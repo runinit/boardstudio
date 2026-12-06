@@ -9,7 +9,7 @@
 
 use super::{evaluation, layout, member_id};
 use crate::model::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn part_key_id(part: &AnchorPart) -> String {
     member_id(&part.matrix_id, part.row, part.column)
@@ -269,181 +269,82 @@ pub fn add(doc: &mut ProjectDoc, id: &str, anchor: &MatrixAnchor) -> Result<Vec<
     // Ticket 20: a linked group creates the mirrored counterpart in the same
     // edit. New local records copy unchanged; anchored relative Origin X and
     // Rotation negate while Y stays, via the stored relative values below.
-    if let Some((source_id, mirrors)) = linked_group(doc, &layout_id) {
-        let mut group_layouts = vec![source_id.clone()];
-        group_layouts.extend(mirrors.clone());
-        group_layouts.sort();
-        group_layouts.dedup();
-        // Map the anchor target into every member layout before mutating.
-        // Aggregate parts map one by one through the pair correspondence by
-        // identity (row/column stay the physical key); method and Follow
-        // cross unchanged. The relative-negate rules then apply to the
-        // resolved aggregate pose, never per part.
-        let mut anchors_by_layout = std::collections::BTreeMap::new();
-        for member in &group_layouts {
-            let mapped_anchor = if let Some(aggregate) = &anchor.aggregate {
-                let mut parts = Vec::with_capacity(aggregate.parts.len());
-                for part in &aggregate.parts {
-                    parts.push(AnchorPart {
-                        matrix_id: counterpart_in_layout(
-                            doc,
-                            &part.matrix_id,
-                            &layout_id,
-                            member,
-                            &source_id,
-                        )?,
-                        row: part.row,
-                        column: part.column,
-                    });
-                }
-                MatrixAnchor {
-                    matrix_id: String::new(),
-                    row: 0,
-                    column: 0,
-                    follow: anchor.follow,
-                    aggregate: Some(AggregateAnchor {
-                        method: aggregate.method,
-                        parts,
-                    }),
-                }
-            } else {
-                let mapped =
-                    counterpart_in_layout(doc, &anchor.matrix_id, &layout_id, member, &source_id)?;
-                MatrixAnchor {
-                    matrix_id: mapped,
-                    row: anchor.row,
-                    column: anchor.column,
-                    follow: anchor.follow,
-                    aggregate: None,
-                }
-            };
-            anchors_by_layout.insert(member.clone(), mapped_anchor);
-        }
-        // Reserve every counterpart identity before any mutation so a clash
-        // leaves the document unchanged.
-        let mut ids_by_layout = std::collections::BTreeMap::new();
-        // The authored layout keeps the requested id; mirrors take a derived
-        // `-mirror` identity with numeric dedup.
-        ids_by_layout.insert(layout_id.clone(), id.to_string());
-        for member in &group_layouts {
-            if member == &layout_id {
-                continue;
-            }
-            let base = format!("{id}-mirror");
-            let mut candidate = base.clone();
-            let mut index = 2;
-            while doc.matrices.iter().any(|matrix| matrix.id == candidate)
-                || ids_by_layout.values().any(|taken| taken == &candidate)
-            {
-                candidate = format!("{base}-{index}");
-                index += 1;
-            }
-            ids_by_layout.insert(member.clone(), candidate);
-        }
-        for taken in ids_by_layout.values() {
-            if doc.matrices.iter().any(|matrix| &matrix.id == taken) {
-                return Err(format!("Duplicate matrix identity {taken:?}"));
-            }
-        }
-        // Validate every counterpart anchor while the document is unchanged.
-        // New identities join their anchor target's Layout, so validate as an
-        // Add (no owner layout yet) rather than as a retarget of an existing
-        // matrix whose board lookup would be empty.
-        for member in &group_layouts {
-            let counterpart_id = &ids_by_layout[member];
-            let counterpart_anchor = &anchors_by_layout[member];
-            validate_target(doc, counterpart_id, None, counterpart_anchor)?;
-            // The mapped anchor must live in the same member layout the new
-            // matrix joins; otherwise the group would silently retarget.
-            // The mapped anchor must live in the same member layout the new
-            // matrix joins; for aggregates every part must live there,
-            // otherwise the group would silently retarget. The single key
-            // is `targets()[0]`, so this covers both arms uniformly.
-            let in_member = counterpart_anchor.targets().iter().all(|part| {
-                owning_layout(doc, &part.matrix_id).is_some_and(|layout| layout.id == *member)
-            });
-            if !in_member {
-                return Err(format!(
-                    "Matrix {counterpart_id} anchor must stay on the same board and Layout"
-                ));
-            }
-        }
-        let pitch = target.pitch;
-        let definition_id = target.definition_id.clone();
-        let board_id = target.board_id.clone();
-        let edge_gap = target.edge_gap;
-        let diode_direction = target.diode_direction;
-        for member in &group_layouts {
-            let counterpart_id = ids_by_layout[member].clone();
-            let is_source = member == &source_id;
-            let layout = doc
-                .layouts
-                .iter_mut()
-                .find(|layout| &layout.id == member)
-                .ok_or_else(|| format!("Linked mirror group layout {member} is missing"))?;
-            layout.matrix_ids.push(counterpart_id.clone());
-            // Record the matrix correspondence on the mirror link.
-            if !is_source
-                && let Some(layout) = doc.layouts.iter_mut().find(|layout| &layout.id == member)
-                && let Some(link) = layout.mirror_link.as_mut()
-                && !link.correspondences.iter().any(|record| {
-                    record.kind == MirroredItemKind::Matrix
-                        && record.source_id == ids_by_layout[&source_id]
-                        && record.mirror_id == counterpart_id
-                })
-            {
-                link.correspondences.push(LayoutLinkPair {
-                    kind: MirroredItemKind::Matrix,
-                    source_id: ids_by_layout[&source_id].clone(),
-                    mirror_id: counterpart_id.clone(),
-                });
-            }
-        }
-        // Materialize every new matrix, then sync pairs and member pairs.
-        // Collect the structs first so each `set_matrix` sees all identities.
-        let mut pending: Vec<Matrix> = Vec::new();
-        for member in &group_layouts {
-            let counterpart_id = ids_by_layout[member].clone();
-            let is_source = member == &source_id;
-            pending.push(Matrix {
-                id: counterpart_id,
-                name: None,
-                rows: 1,
-                columns: 3,
-                pitch,
-                origin: Vec2 {
-                    x: 0.0,
-                    y: -pitch.y,
-                },
-                definition_id: definition_id.clone(),
-                part_ids: vec![],
-                board_id: board_id.clone(),
-                mirror: if is_source { None } else { Some(Mirror::X) },
-                rotation: None,
-                edge_gap,
-                diode_direction,
-                row_layout: vec![],
-                column_layout: vec![],
-                anchor: Some(anchors_by_layout[member].clone()),
-                cells: vec![],
-            });
-        }
-        let mut changed = Vec::new();
-        for matrix in &pending {
-            changed.extend(super::set_matrix(doc, matrix)?);
-        }
-        for matrix in &pending {
-            changed.extend(layout::sync(doc, &matrix.id)?);
-        }
-        for matrix in &pending {
-            layout::sync_member_pairs(doc, &matrix.id)?;
-        }
-        changed.sort();
-        changed.dedup();
-        return Ok(changed);
+    let Some((source_id, mirrors)) = linked_group(doc, &layout_id) else {
+        let matrix = new_matrix(&target, id.into(), None, anchor.clone());
+        let layout = doc
+            .layouts
+            .iter_mut()
+            .find(|layout| layout.id == layout_id)
+            .ok_or_else(|| format!("Matrix layout {layout_id} is missing"))?;
+        layout.matrix_ids.push(id.into());
+        return materialize(doc, std::slice::from_ref(&matrix));
+    };
+    let mut group_layouts = vec![source_id.clone()];
+    group_layouts.extend(mirrors.clone());
+    group_layouts.sort();
+    group_layouts.dedup();
+    // Map the anchor target into every member layout before mutating.
+    // Aggregate parts map one by one through the pair correspondence by
+    // identity (row/column stay the physical key); method and Follow
+    // cross unchanged. The relative-negate rules then apply to the
+    // resolved aggregate pose, never per part.
+    let mut anchors_by_layout = BTreeMap::new();
+    for member in &group_layouts {
+        let mapped_anchor = map_anchor(doc, anchor, &layout_id, member, &source_id)?;
+        anchors_by_layout.insert(member.clone(), mapped_anchor);
     }
-    let matrix = Matrix {
-        id: id.into(),
+    let ids_by_layout = reserve_counterpart_ids(doc, id, &layout_id, &group_layouts)?;
+    // Validate every counterpart anchor while the document is unchanged.
+    // New identities join their anchor target's Layout, so validate as an
+    // Add (no owner layout yet) rather than as a retarget of an existing
+    // matrix whose board lookup would be empty.
+    for member in &group_layouts {
+        let counterpart_id = &ids_by_layout[member];
+        let counterpart_anchor = &anchors_by_layout[member];
+        validate_target(doc, counterpart_id, None, counterpart_anchor)?;
+        // The mapped anchor must live in the same member layout the new
+        // matrix joins; otherwise the group would silently retarget.
+        // The mapped anchor must live in the same member layout the new
+        // matrix joins; for aggregates every part must live there,
+        // otherwise the group would silently retarget. The single key
+        // is `targets()[0]`, so this covers both arms uniformly.
+        let in_member = counterpart_anchor.targets().iter().all(|part| {
+            owning_layout(doc, &part.matrix_id).is_some_and(|layout| layout.id == *member)
+        });
+        if !in_member {
+            return Err(format!(
+                "Matrix {counterpart_id} anchor must stay on the same board and Layout"
+            ));
+        }
+    }
+    // Collect the structs first so each `set_matrix` sees all identities.
+    let pending: Vec<Matrix> = group_layouts
+        .iter()
+        .map(|member| {
+            let mirror = if member == &source_id {
+                None
+            } else {
+                Some(Mirror::X)
+            };
+            new_matrix(
+                &target,
+                ids_by_layout[member].clone(),
+                mirror,
+                anchors_by_layout[member].clone(),
+            )
+        })
+        .collect();
+    register_counterparts(doc, &group_layouts, &ids_by_layout, &source_id)?;
+    let mut changed = materialize(doc, &pending)?;
+    changed.sort();
+    changed.dedup();
+    Ok(changed)
+}
+
+/// The matrix an Add creates from its anchor target's board and template.
+fn new_matrix(target: &Matrix, id: String, mirror: Option<Mirror>, anchor: MatrixAnchor) -> Matrix {
+    Matrix {
+        id,
         name: None,
         rows: 1,
         columns: 3,
@@ -455,24 +356,139 @@ pub fn add(doc: &mut ProjectDoc, id: &str, anchor: &MatrixAnchor) -> Result<Vec<
         definition_id: target.definition_id.clone(),
         part_ids: vec![],
         board_id: target.board_id.clone(),
-        mirror: None,
+        mirror,
         rotation: None,
         edge_gap: target.edge_gap,
         diode_direction: target.diode_direction,
         row_layout: vec![],
         column_layout: vec![],
-        anchor: Some(anchor.clone()),
+        anchor: Some(anchor),
         cells: vec![],
+    }
+}
+
+/// The authored anchor as seen from one linked group member layout.
+fn map_anchor(
+    doc: &ProjectDoc,
+    anchor: &MatrixAnchor,
+    layout_id: &str,
+    member: &str,
+    source_id: &str,
+) -> Result<MatrixAnchor, String> {
+    let Some(aggregate) = &anchor.aggregate else {
+        let mapped = counterpart_in_layout(doc, &anchor.matrix_id, layout_id, member, source_id)?;
+        return Ok(MatrixAnchor {
+            matrix_id: mapped,
+            row: anchor.row,
+            column: anchor.column,
+            follow: anchor.follow,
+            aggregate: None,
+        });
     };
-    let layout = doc
-        .layouts
-        .iter_mut()
-        .find(|layout| layout.id == layout_id)
-        .ok_or_else(|| format!("Matrix layout {layout_id} is missing"))?;
-    layout.matrix_ids.push(id.into());
-    let mut changed = super::set_matrix(doc, &matrix)?;
-    changed.extend(layout::sync(doc, id)?);
-    layout::sync_member_pairs(doc, id)?;
+    let mut parts = Vec::with_capacity(aggregate.parts.len());
+    for part in &aggregate.parts {
+        parts.push(AnchorPart {
+            matrix_id: counterpart_in_layout(doc, &part.matrix_id, layout_id, member, source_id)?,
+            row: part.row,
+            column: part.column,
+        });
+    }
+    Ok(MatrixAnchor {
+        matrix_id: String::new(),
+        row: 0,
+        column: 0,
+        follow: anchor.follow,
+        aggregate: Some(AggregateAnchor {
+            method: aggregate.method,
+            parts,
+        }),
+    })
+}
+
+/// Reserve every counterpart identity before any mutation so a clash
+/// leaves the document unchanged.
+fn reserve_counterpart_ids(
+    doc: &ProjectDoc,
+    id: &str,
+    layout_id: &str,
+    group_layouts: &[String],
+) -> Result<BTreeMap<String, String>, String> {
+    let mut ids_by_layout = BTreeMap::new();
+    // The authored layout keeps the requested id; mirrors take a derived
+    // `-mirror` identity with numeric dedup.
+    ids_by_layout.insert(layout_id.to_string(), id.to_string());
+    for member in group_layouts {
+        if member == layout_id {
+            continue;
+        }
+        let base = format!("{id}-mirror");
+        let mut candidate = base.clone();
+        let mut index = 2;
+        while doc.matrices.iter().any(|matrix| matrix.id == candidate)
+            || ids_by_layout.values().any(|taken| taken == &candidate)
+        {
+            candidate = format!("{base}-{index}");
+            index += 1;
+        }
+        ids_by_layout.insert(member.clone(), candidate);
+    }
+    for taken in ids_by_layout.values() {
+        if doc.matrices.iter().any(|matrix| &matrix.id == taken) {
+            return Err(format!("Duplicate matrix identity {taken:?}"));
+        }
+    }
+    Ok(ids_by_layout)
+}
+
+/// Join each new matrix to its member layout and record the matrix
+/// correspondence on every mirror link.
+fn register_counterparts(
+    doc: &mut ProjectDoc,
+    group_layouts: &[String],
+    ids_by_layout: &BTreeMap<String, String>,
+    source_id: &str,
+) -> Result<(), String> {
+    for member in group_layouts {
+        let counterpart_id = ids_by_layout[member].clone();
+        let is_source = member == source_id;
+        let layout = doc
+            .layouts
+            .iter_mut()
+            .find(|layout| &layout.id == member)
+            .ok_or_else(|| format!("Linked mirror group layout {member} is missing"))?;
+        layout.matrix_ids.push(counterpart_id.clone());
+        // Record the matrix correspondence on the mirror link.
+        if !is_source
+            && let Some(layout) = doc.layouts.iter_mut().find(|layout| &layout.id == member)
+            && let Some(link) = layout.mirror_link.as_mut()
+            && !link.correspondences.iter().any(|record| {
+                record.kind == MirroredItemKind::Matrix
+                    && record.source_id == ids_by_layout[source_id]
+                    && record.mirror_id == counterpart_id
+            })
+        {
+            link.correspondences.push(LayoutLinkPair {
+                kind: MirroredItemKind::Matrix,
+                source_id: ids_by_layout[source_id].clone(),
+                mirror_id: counterpart_id.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Materialize every new matrix, then sync pairs and member pairs.
+fn materialize(doc: &mut ProjectDoc, pending: &[Matrix]) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    for matrix in pending {
+        changed.extend(super::set_matrix(doc, matrix)?);
+    }
+    for matrix in pending {
+        changed.extend(layout::sync(doc, &matrix.id)?);
+    }
+    for matrix in pending {
+        layout::sync_member_pairs(doc, &matrix.id)?;
+    }
     Ok(changed)
 }
 

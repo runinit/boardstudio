@@ -4,16 +4,54 @@
 use super::splay::rotate;
 use super::{OVERRIDE, cell_mut, member_id, valid_projection_matrix};
 use crate::model::{
-    ColumnLayout, EditOperation, Matrix, MatrixPlacementChange, Mirror, MirroredExceptionState,
-    MirroredItemKind, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
+    ColumnLayout, EditOperation, Matrix, MatrixCell, MatrixPlacementChange, Mirror,
+    MirroredExceptionState, MirroredItemKind, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
     convert_offset_available,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+const COLUMN_OUT_OF_BOUNDS: &str = "Matrix placement column is out of bounds";
+const ROW_OUT_OF_BOUNDS: &str = "Matrix placement row is out of bounds";
 
 fn grow<T: Clone + Default>(values: &mut Vec<T>, index: usize) {
     if values.len() <= index {
         values.resize(index + 1, T::default());
     }
+}
+
+/// Check a column or row placement target: bounds first, then the value.
+fn placement_target(
+    index: u32,
+    count: u32,
+    out_of_bounds: &'static str,
+    finite: bool,
+) -> Result<(), &'static str> {
+    if index >= count {
+        return Err(out_of_bounds);
+    }
+    if !finite {
+        return Err("Matrix placement value is not finite");
+    }
+    Ok(())
+}
+
+/// Set one field of the record at `index`, padding the vector with defaults. An
+/// absent record reads as the default, and an equal value leaves the vector
+/// untouched. Returns whether the field changed.
+fn set_field<R: Copy + Default, V: PartialEq>(
+    records: &mut Vec<R>,
+    index: u32,
+    value: V,
+    field: fn(&mut R) -> &mut V,
+) -> bool {
+    let index = index as usize;
+    let mut current = records.get(index).copied().unwrap_or_default();
+    if *field(&mut current) == value {
+        return false;
+    }
+    grow(records, index);
+    *field(&mut records[index]) = value;
+    true
 }
 
 fn set_stagger(
@@ -22,20 +60,11 @@ fn set_stagger(
     column: u32,
     value: f64,
 ) -> Result<bool, &'static str> {
-    if column >= columns {
-        return Err("Matrix placement column is out of bounds");
-    }
-    if !value.is_finite() {
-        return Err("Matrix placement value is not finite");
-    }
-    let index = column as usize;
+    placement_target(column, columns, COLUMN_OUT_OF_BOUNDS, value.is_finite())?;
     // Equal signed zeros are a no-op, retaining the stored value (or absent record).
-    if layout.get(index).map_or(0.0, |record| record.stagger) == value {
-        return Ok(false);
-    }
-    grow(layout, index);
-    layout[index].stagger = value;
-    Ok(true)
+    Ok(set_field(layout, column, value, |record| {
+        &mut record.stagger
+    }))
 }
 
 /// Update a clone of a settled document whose target passed full scene validation.
@@ -187,215 +216,193 @@ pub fn update(
 ) -> Result<Matrix, String> {
     valid_projection_matrix(matrix)?;
     let mut after = matrix.clone();
-    match change {
+    let changed = match *change {
         MatrixPlacementChange::ColumnSpread { column, value } => {
-            if *column == 0 || *column >= matrix.columns || value.is_some_and(|v| !v.is_finite()) {
+            if column == 0 || column >= matrix.columns || value.is_some_and(|v| !v.is_finite()) {
                 return Err("Spread requires a finite value and a nonzero column in bounds".into());
             }
-            if matrix
-                .column_layout
-                .get(*column as usize)
-                .copied()
-                .unwrap_or_default()
-                .spread
-                == *value
-            {
-                return Ok(matrix.clone());
-            }
-            grow(&mut after.column_layout, *column as usize);
-            after.column_layout[*column as usize].spread = *value;
+            set_field(&mut after.column_layout, column, value, |record| {
+                &mut record.spread
+            })
         }
         MatrixPlacementChange::RowPadding { row, value } => {
-            if *row == 0 || *row >= matrix.rows || value.is_some_and(|v| !v.is_finite()) {
+            if row == 0 || row >= matrix.rows || value.is_some_and(|v| !v.is_finite()) {
                 return Err("Padding requires a finite value and a nonzero row in bounds".into());
             }
-            if matrix
-                .row_layout
-                .get(*row as usize)
-                .copied()
-                .unwrap_or_default()
-                .padding
-                == *value
-            {
-                return Ok(matrix.clone());
-            }
-            grow(&mut after.row_layout, *row as usize);
-            after.row_layout[*row as usize].padding = *value;
+            set_field(&mut after.row_layout, row, value, |record| {
+                &mut record.padding
+            })
         }
         MatrixPlacementChange::RowBend { row, value } => {
-            if *row >= matrix.rows || !value.is_finite() {
+            if row >= matrix.rows || !value.is_finite() {
                 return Err("Matrix row Bend must be finite and in bounds".into());
             }
-            if matrix
-                .row_layout
-                .get(*row as usize)
-                .copied()
-                .unwrap_or_default()
-                .bend
-                == *value
-            {
-                return Ok(matrix.clone());
-            }
-            grow(&mut after.row_layout, *row as usize);
-            after.row_layout[*row as usize].bend = *value;
+            set_field(&mut after.row_layout, row, value, |record| &mut record.bend)
         }
-        MatrixPlacementChange::KeyShift { row, column, .. }
-        | MatrixPlacementChange::KeyBend { row, column, .. } => {
-            if *row >= matrix.rows || *column >= matrix.columns {
-                return Err("Matrix placement key is out of bounds".into());
-            }
-            let current = matrix
-                .cells
-                .iter()
-                .find(|cell| cell.row == *row && cell.column == *column);
-            match change {
-                MatrixPlacementChange::KeyShift { value, .. } => {
-                    if !value.is_finite() {
-                        return Err("Key Shift must be finite".into());
-                    }
-                    if current.and_then(|cell| cell.shift).unwrap_or_default() == *value {
-                        return Ok(matrix.clone());
-                    }
-                }
-                MatrixPlacementChange::KeyBend { value, .. } => {
-                    if !value.is_finite() {
-                        return Err("Key Bend must be finite".into());
-                    }
-                    if current.and_then(|cell| cell.bend).unwrap_or_default() == *value {
-                        return Ok(matrix.clone());
-                    }
-                }
-                _ => unreachable!("only key Shift and Bend enter this arm"),
-            }
-            let cell = cell_mut(&mut after, *row, *column);
-            match change {
-                MatrixPlacementChange::KeyShift { value, .. } => cell.shift = Some(*value),
-                MatrixPlacementChange::KeyBend { value, .. } => cell.bend = Some(*value),
-                _ => unreachable!("only key Shift and Bend enter this arm"),
-            }
+        MatrixPlacementChange::KeyShift { row, column, value } => {
+            key_target(
+                matrix,
+                row,
+                column,
+                value.is_finite(),
+                "Key Shift must be finite",
+            )?;
+            set_key(&mut after, row, column, value, |cell| &mut cell.shift)
+        }
+        MatrixPlacementChange::KeyBend { row, column, value } => {
+            key_target(
+                matrix,
+                row,
+                column,
+                value.is_finite(),
+                "Key Bend must be finite",
+            )?;
+            set_key(&mut after, row, column, value, |cell| &mut cell.bend)
         }
         MatrixPlacementChange::RowShift { row, value } => {
-            if *row >= matrix.rows || !value.is_finite() {
+            if row >= matrix.rows || !value.is_finite() {
                 return Err("Matrix row Shift must be finite and in bounds".into());
             }
-            if matrix
-                .row_layout
-                .get(*row as usize)
-                .copied()
-                .unwrap_or_default()
-                .shift
-                == *value
-            {
-                return Ok(matrix.clone());
-            }
-            grow(&mut after.row_layout, *row as usize);
-            after.row_layout[*row as usize].shift = *value;
+            set_field(&mut after.row_layout, row, value, |record| {
+                &mut record.shift
+            })
         }
         MatrixPlacementChange::MatrixTranslation { delta } => {
-            if *delta != Vec2::default() {
+            if delta != Vec2::default() {
                 rigid_translation_available(matrix, None, doc)?;
             }
-            translate_frame(&mut after, *delta, doc)?;
+            translate_frame(&mut after, delta, doc)?;
+            true
         }
         MatrixPlacementChange::ColumnTranslation { column, delta } => {
-            if !delta.is_finite() || *column >= matrix.columns {
-                return Err("Column translation must be finite and in bounds".into());
-            }
-            if *delta == Vec2::default() {
-                return Ok(matrix.clone());
-            }
-            rigid_translation_available(matrix, Some(*column), doc)?;
-            let evaluated = super::evaluated(matrix, doc)?;
-            if *column == 0 {
-                translate_frame(&mut after, *delta, doc)?;
-            } else {
-                translate_step(
-                    &mut after,
-                    *column,
-                    *delta,
-                    &evaluated.columns[*column as usize],
-                );
-            }
-            if *column + 1 < matrix.columns {
-                translate_step(
-                    &mut after,
-                    *column + 1,
-                    Vec2 {
-                        x: -delta.x,
-                        y: -delta.y,
-                    },
-                    &evaluated.columns[*column as usize + 1],
-                );
-            }
+            translate_column(matrix, &mut after, column, delta, doc)?
         }
         MatrixPlacementChange::ColumnStagger { column, value } => {
-            if !set_stagger(&mut after.column_layout, matrix.columns, *column, *value)? {
-                return Ok(after);
-            }
+            set_stagger(&mut after.column_layout, matrix.columns, column, value)?
         }
         MatrixPlacementChange::ColumnOffset { column, value } => {
-            if *column >= matrix.columns {
-                return Err("Matrix placement column is out of bounds".into());
-            }
-            if !value.is_finite() {
-                return Err("Matrix placement value is not finite".into());
-            }
-            if after
-                .column_layout
-                .get(*column as usize)
-                .map(|record| record.offset)
-                .unwrap_or_default()
-                == *value
-            {
-                return Ok(matrix.clone());
-            }
-            grow(&mut after.column_layout, *column as usize);
-            after.column_layout[*column as usize].offset = *value;
+            placement_target(
+                column,
+                matrix.columns,
+                COLUMN_OUT_OF_BOUNDS,
+                value.is_finite(),
+            )?;
+            set_field(&mut after.column_layout, column, value, |record| {
+                &mut record.offset
+            })
         }
         MatrixPlacementChange::RowOffset { row, value } => {
-            if *row >= matrix.rows {
-                return Err("Matrix placement row is out of bounds".into());
-            }
-            if !value.is_finite() {
-                return Err("Matrix placement value is not finite".into());
-            }
-            if after
-                .row_layout
-                .get(*row as usize)
-                .map(|record| record.offset)
-                .unwrap_or_default()
-                == *value
-            {
-                return Ok(matrix.clone());
-            }
-            grow(&mut after.row_layout, *row as usize);
-            after.row_layout[*row as usize].offset = *value;
+            placement_target(row, matrix.rows, ROW_OUT_OF_BOUNDS, value.is_finite())?;
+            set_field(&mut after.row_layout, row, value, |record| {
+                &mut record.offset
+            })
         }
         MatrixPlacementChange::ColumnOffsetToStagger { column } => {
-            if *column >= matrix.columns {
-                return Err("Matrix placement column is out of bounds".into());
-            }
-            let index = *column as usize;
-            let amount = after
-                .column_layout
-                .get(index)
-                .map_or(0.0, |record| record.offset.y);
-            // Nothing to convert is a valid no-op, whatever the splay.
-            if amount == 0.0 {
-                return Ok(matrix.clone());
-            }
-            convert_offset_available(matrix, *column)?;
-            grow(&mut after.column_layout, index);
-            after.column_layout[index].stagger += amount;
-            if *column + 1 < matrix.columns {
-                grow(&mut after.column_layout, index + 1);
-                after.column_layout[index + 1].stagger -= amount;
-            }
-            after.column_layout[index].offset.y = 0.0;
+            offset_to_stagger(matrix, &mut after, column)?
         }
+    };
+    // An unchanged entry returns the untouched clone without re-evaluating it.
+    if !changed {
+        return Ok(after);
     }
     super::evaluated(&after, doc)?;
     Ok(after)
+}
+
+/// Check a key placement target: bounds first, then the value.
+fn key_target(
+    matrix: &Matrix,
+    row: u32,
+    column: u32,
+    finite: bool,
+    not_finite: &'static str,
+) -> Result<(), &'static str> {
+    if row >= matrix.rows || column >= matrix.columns {
+        return Err("Matrix placement key is out of bounds");
+    }
+    if !finite {
+        return Err(not_finite);
+    }
+    Ok(())
+}
+
+/// Set one key's cell override. An absent cell or override reads as the default,
+/// and an equal value leaves the cells untouched.
+fn set_key<V: Copy + Default + PartialEq>(
+    matrix: &mut Matrix,
+    row: u32,
+    column: u32,
+    value: V,
+    field: fn(&mut MatrixCell) -> &mut Option<V>,
+) -> bool {
+    let current = matrix
+        .cells
+        .iter_mut()
+        .find(|cell| cell.row == row && cell.column == column)
+        .and_then(|cell| *field(cell));
+    if current.unwrap_or_default() == value {
+        return false;
+    }
+    *field(cell_mut(matrix, row, column)) = Some(value);
+    true
+}
+
+fn translate_column(
+    matrix: &Matrix,
+    after: &mut Matrix,
+    column: u32,
+    delta: Vec2,
+    doc: &ProjectDoc,
+) -> Result<bool, String> {
+    if !delta.is_finite() || column >= matrix.columns {
+        return Err("Column translation must be finite and in bounds".into());
+    }
+    if delta == Vec2::default() {
+        return Ok(false);
+    }
+    rigid_translation_available(matrix, Some(column), doc)?;
+    let evaluated = super::evaluated(matrix, doc)?;
+    if column == 0 {
+        translate_frame(after, delta, doc)?;
+    } else {
+        translate_step(after, column, delta, &evaluated.columns[column as usize]);
+    }
+    if column + 1 < matrix.columns {
+        translate_step(
+            after,
+            column + 1,
+            Vec2 {
+                x: -delta.x,
+                y: -delta.y,
+            },
+            &evaluated.columns[column as usize + 1],
+        );
+    }
+    Ok(true)
+}
+
+fn offset_to_stagger(matrix: &Matrix, after: &mut Matrix, column: u32) -> Result<bool, String> {
+    if column >= matrix.columns {
+        return Err(COLUMN_OUT_OF_BOUNDS.into());
+    }
+    let index = column as usize;
+    let amount = after
+        .column_layout
+        .get(index)
+        .map_or(0.0, |record| record.offset.y);
+    // Nothing to convert is a valid no-op, whatever the splay.
+    if amount == 0.0 {
+        return Ok(false);
+    }
+    convert_offset_available(matrix, column)?;
+    grow(&mut after.column_layout, index);
+    after.column_layout[index].stagger += amount;
+    if column + 1 < matrix.columns {
+        grow(&mut after.column_layout, index + 1);
+        after.column_layout[index + 1].stagger -= amount;
+    }
+    after.column_layout[index].offset.y = 0.0;
+    Ok(true)
 }
 
 fn rigid_translation_available(
