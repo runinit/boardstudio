@@ -25,255 +25,18 @@ use boardstudio_web_ui_shared::use_owner_generation;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-#[derive(Clone, Debug, PartialEq)]
-struct ModuleProfileDraft {
-    volumes: Vec<ModuleVolume>,
-    openings: Vec<ModuleVolume>,
-    models: Vec<PartModel>,
-}
-
-impl ModuleProfileDraft {
-    fn from_definition(definition: &ModuleDefinition) -> Self {
-        Self {
-            volumes: definition.volumes.clone(),
-            openings: definition.openings.clone(),
-            models: definition.models.clone(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ModuleVolumeDraft {
-    x: Option<f64>,
-    y: Option<f64>,
-    width: Option<f64>,
-    depth: Option<f64>,
-    z: Option<f64>,
-    height: Option<f64>,
-    source: String,
-    purpose: String,
-    qualified: bool,
-}
-
-impl Default for ModuleVolumeDraft {
-    fn default() -> Self {
-        Self {
-            x: Some(0.0),
-            y: Some(0.0),
-            width: None,
-            depth: None,
-            z: None,
-            height: None,
-            source: String::new(),
-            purpose: "occupied".into(),
-            qualified: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct ModuleRotaryDraft {
-    a: String,
-    b: String,
-    common: String,
-    steps: Option<u16>,
-    triggers_per_rotation: Option<u16>,
-    driver: String,
-}
-
-impl ModuleRotaryDraft {
-    fn from_profile(profile: Option<&RotaryProfile>) -> Self {
-        Self {
-            a: profile.map(|profile| profile.a.clone()).unwrap_or_default(),
-            b: profile.map(|profile| profile.b.clone()).unwrap_or_default(),
-            common: profile
-                .map(|profile| profile.common.clone())
-                .unwrap_or_default(),
-            steps: profile.and_then(|profile| profile.steps),
-            triggers_per_rotation: profile.and_then(|profile| profile.triggers_per_rotation),
-            driver: profile
-                .and_then(|profile| profile.driver.as_ref())
-                .map(|driver| match driver {
-                    EncoderDriver::Ec11 => "ec11".into(),
-                })
-                .unwrap_or_default(),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct ModuleProfileError {
-    generation: u64,
-    message: String,
-}
-
-fn module_profile_owner_is_current(
-    runtime: &Runtime,
-    captured: &CapturedPartsOwner,
-    selected: &PartsSelection,
-    selection_generation: u64,
-    workspace: &Signal<Workspace>,
-) -> Option<AcceptedSnapshot> {
-    let live = runtime.model().accepted?;
-    // ADR-0005: session + document + scope lineage via ScopedOwner, never the
-    // snapshot token or revision, so queued profile saves resolve against
-    // whatever document is accepted when they run.
-    captured
-        .is_current(
-            runtime.scope().as_ref(),
-            &live,
-            selected(),
-            selection_generation,
-            Some(workspace()),
-        )
-        .then_some(live)
-}
-
-fn module_profile_resolver(
-    owner: ScopedOwner,
-    project_owned_at_start: bool,
-    original: ModuleDefinition,
-    draft: ModuleProfileDraft,
-    rotary: Option<Option<RotaryProfile>>,
-    reviewed: bool,
-) -> EditResolver {
-    EditResolver::new(
-        "parts-module-profile",
-        move |snapshot: &AcceptedSnapshot| {
-            if !owner.matches_document(snapshot) {
-                return Resolution::Retire("The selected module's project changed.".into());
-            }
-            let resolve = || -> Result<ModuleDefinition, String> {
-                let latest_project = snapshot
-                    .document
-                    .module_definitions
-                    .iter()
-                    .find(|definition| definition.id == original.id);
-                if project_owned_at_start && latest_project.is_none() {
-                    return Err(
-            "This project-owned module definition was removed. Re-select it before saving.".into(),
-        );
-                }
-                let mut latest = latest_project.cloned().unwrap_or_else(|| original.clone());
-                if latest.source != original.source
-                    || latest.circuit != original.circuit
-                    || latest.interfaces != original.interfaces
-                {
-                    return Err("The module source, circuit, or connector mapping changed. Re-select it before editing its profile.".into());
-                }
-                if let Some(rotary) = &rotary {
-                    latest.electrical.rotary_profile = rotary.clone();
-                } else {
-                    latest.volumes = draft.volumes.clone();
-                    latest.openings = draft.openings.clone();
-                    latest.models = draft.models.clone();
-                }
-                if reviewed
-                    && !latest.volumes.is_empty()
-                    && latest
-                        .volumes
-                        .iter()
-                        .chain(&latest.openings)
-                        .all(|volume| volume.qualified)
-                {
-                    latest.gates.retain(|gate| {
-                        !(gate.output == HardwareOutput::Mechanical
-                            && gate.code == "assembled-envelope")
-                    });
-                }
-                if latest
-                    .models
-                    .iter()
-                    .any(|model| !model_transform_is_valid(model))
-                {
-                    return Err(
-                        "Model transforms need finite coordinates and positive scale.".into(),
-                    );
-                }
-                Ok(latest)
-            };
-            match resolve() {
-                Ok(latest)
-                    if snapshot
-                        .document
-                        .module_definitions
-                        .iter()
-                        .any(|definition| definition == &latest) =>
-                {
-                    Resolution::Unchanged
-                }
-                Ok(latest) => replacement_commit(
-                    EditOperation::SetModuleDefinition { definition: latest },
-                    vec![original.id.clone()],
-                ),
-                Err(reason) => Resolution::Retire(reason),
-            }
-        },
-    )
-}
-
-/// A committed numeric field only counts as a pulse count when it is a whole u16.
-fn whole_u16(number: f64) -> Option<u16> {
-    (number.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(&number))
-        .then_some(number as u16)
-}
-
-fn rotary_profile_from_draft(draft: &ModuleRotaryDraft) -> Result<RotaryProfile, String> {
-    let a = draft.a.trim();
-    let b = draft.b.trim();
-    let common = draft.common.trim();
-    let steps = draft.steps;
-    let triggers_per_rotation = draft.triggers_per_rotation;
-    if a.is_empty()
-        || b.is_empty()
-        || common.is_empty()
-        || a == b
-        || a == common
-        || b == common
-        || draft.driver != "ec11"
-        || steps.is_none_or(|value| value == 0)
-        || triggers_per_rotation.is_none_or(|value| value == 0)
-    {
-        return Err("Enter distinct A, B and common terminals and positive whole-number pulses and actions per rotation.".into());
-    }
-    Ok(RotaryProfile {
-        a: a.into(),
-        b: b.into(),
-        common: common.into(),
-        steps,
-        triggers_per_rotation,
-        driver: Some(EncoderDriver::Ec11),
-    })
-}
-
-// A dirty edit belongs to its selection lifetime. Clean fields follow accepted revisions,
-// including Undo and Redo, even when the other half of the form is dirty.
-type ProfileEdit<T> = Signal<Option<(u64, T)>>;
-
-fn use_profile_draft<T: Clone + 'static>(
-    generation: u64,
-    baseline: &T,
-) -> (Callback<(), T>, ProfileEdit<T>) {
-    let edit = use_signal(|| None::<(u64, T)>);
-    let baseline = baseline.clone();
-    let value = use_callback(move |()| {
-        edit()
-            .filter(|(g, _)| *g == generation)
-            .map_or_else(|| baseline.clone(), |(_, value)| value)
-    });
-    (value, edit)
-}
-
-fn edit_draft<T: Clone + 'static>(
-    mut edit: ProfileEdit<T>,
-    generation: u64,
-    value: Callback<(), T>,
-    change: impl FnOnce(&mut T),
-) {
-    let mut next = value.call(());
-    change(&mut next);
-    edit.set(Some((generation, next)));
-}
+#[path = "module_profile_editor/draft.rs"]
+mod draft;
+#[path = "module_profile_editor/resolver.rs"]
+mod resolver;
+#[path = "module_profile_editor/sections.rs"]
+mod sections;
+use draft::{
+    ModuleProfileDraft, ModuleProfileError, ModuleRotaryDraft, ModuleVolumeDraft, ProfileDraft,
+    rotary_profile_from_draft, use_profile_draft, whole_u16,
+};
+use resolver::{module_profile_owner_is_current, module_profile_resolver};
+use sections::{ProfileForm, measured_volumes, model_fieldsets, rotary_fieldset, volume_fields};
 
 #[component]
 pub fn ModuleProfileEditor(
@@ -301,16 +64,22 @@ pub fn ModuleProfileEditor(
     );
     let owner = captured.owner.clone();
     let generation = use_owner_generation(&captured);
-    let (draft, mut profile_edit) = use_profile_draft(generation, &baseline);
-    let (rotary, mut rotary_edit) = use_profile_draft(generation, &baseline_rotary);
+    let profile = use_profile_draft(generation, &baseline);
+    let rotary = use_profile_draft(generation, &baseline_rotary);
     let mut shape = use_signal(ModuleVolumeDraft::default);
     let mut review_choice = use_signal(|| None);
     let commit: ScopedCommit = use_scoped_commit(runtime.clone());
     let mut error = use_signal(|| None::<ModuleProfileError>);
+    let form = ProfileForm {
+        generation,
+        profile,
+        rotary,
+        error,
+    };
     let mut changes = use_hook(|| CopyValue::new(0_u64));
     let edit_generation = use_memo(move || {
-        let _ = profile_edit.read();
-        let _ = rotary_edit.read();
+        let _ = profile.edit.read();
+        let _ = rotary.edit.read();
         let next = changes.read().wrapping_add(1);
         changes.set(next);
         next
@@ -339,10 +108,7 @@ pub fn ModuleProfileEditor(
         });
     let runtime_for_add = runtime.clone();
     let add_volume = {
-        let mut shape = shape;
-        let mut error = error;
         let add_captured = captured.clone();
-        let selected = selected;
         move |_| {
             if module_profile_owner_is_current(
                 &runtime_for_add,
@@ -356,41 +122,19 @@ pub fn ModuleProfileEditor(
                 return;
             }
             let shape_value = shape();
-            let (Some(x), Some(y), Some(width), Some(depth), Some(z), Some(height)) = (
-                shape_value.x,
-                shape_value.y,
-                shape_value.width,
-                shape_value.depth,
-                shape_value.z,
-                shape_value.height,
-            ) else {
-                error.set(Some(ModuleProfileError {
-                    generation,
-                    message: "Enter measured dimensions, a Z position and source evidence.".into(),
-                }));
-                return;
+            let measured = match shape_value.measured() {
+                Ok(measured) => measured,
+                Err(message) => {
+                    error.set(Some(ModuleProfileError {
+                        generation,
+                        message,
+                    }));
+                    return;
+                }
             };
-            if [x, y, width, depth, z, height]
-                .iter()
-                .any(|value| !value.is_finite())
-                || width <= 0.0
-                || depth <= 0.0
-                || height <= 0.0
-                || shape_value.source.trim().is_empty()
-            {
-                error.set(Some(ModuleProfileError {
-                    generation,
-                    message:
-                        "Enter positive finite dimensions, a Z position and dimension evidence."
-                            .into(),
-                }));
-                return;
-            }
-            let half_width = width / 2.0;
-            let half_depth = depth / 2.0;
             let id = loop {
                 let candidate = format!("volume/parts-{}", runtime_for_add.operation().0);
-                let current = draft.call(());
+                let current = profile.current();
                 if current
                     .volumes
                     .iter()
@@ -400,36 +144,9 @@ pub fn ModuleProfileEditor(
                     break candidate;
                 }
             };
-            let volume = ModuleVolume {
-                id,
-                geometry: CaseOpening {
-                    points: vec![
-                        Vec2 {
-                            x: x - half_width,
-                            y: y - half_depth,
-                        },
-                        Vec2 {
-                            x: x + half_width,
-                            y: y - half_depth,
-                        },
-                        Vec2 {
-                            x: x + half_width,
-                            y: y + half_depth,
-                        },
-                        Vec2 {
-                            x: x - half_width,
-                            y: y + half_depth,
-                        },
-                    ],
-                    z,
-                    height,
-                },
-                purpose: shape_value.purpose,
-                source: shape_value.source.trim().into(),
-                qualified: shape_value.qualified,
-            };
+            let volume = shape_value.into_volume(id, measured);
 
-            edit_draft(profile_edit, generation, draft, |draft| {
+            form.edit_profile(|draft| {
                 if volume.purpose == "opening" {
                     draft.openings.push(volume);
                 } else {
@@ -447,8 +164,6 @@ pub fn ModuleProfileEditor(
         let submit_captured = captured.clone();
         let original = definition.clone();
         let baseline = baseline.clone();
-        let mut error = error;
-        let selected = selected;
         let commit = commit.clone();
         move |rotary_override: Option<Option<RotaryProfile>>| {
             if module_profile_owner_is_current(
@@ -463,7 +178,7 @@ pub fn ModuleProfileEditor(
                 return;
             }
             let rotary_override = match rotary_override {
-                Some(_) => match rotary_profile_from_draft(&rotary.call(())) {
+                Some(_) => match rotary_profile_from_draft(&rotary.current()) {
                     Ok(profile) => Some(Some(profile)),
                     Err(message) => {
                         error.set(Some(ModuleProfileError {
@@ -478,7 +193,7 @@ pub fn ModuleProfileEditor(
             let (profile_draft, reviewed) = if rotary_override.is_some() {
                 (baseline.clone(), false)
             } else {
-                (draft.call(()), reviewed())
+                (profile.current(), reviewed())
             };
             let rotary_save = rotary_override.is_some();
             let resolver = module_profile_resolver(
@@ -500,9 +215,9 @@ pub fn ModuleProfileEditor(
                 || resolver,
             );
             if rotary_save {
-                rotary_edit.set(None);
+                rotary.clear();
             } else {
-                profile_edit.set(None);
+                profile.clear();
             }
             error.set(None);
         }
@@ -516,7 +231,7 @@ pub fn ModuleProfileEditor(
                 .iter()
                 .any(|candidate| candidate.asset_id == asset_id)
             {
-                edit_draft(profile_edit, generation, draft, |draft| {
+                form.edit_profile(|draft| {
                     if !draft.models.iter().any(|model| model.asset_id == asset_id) {
                         draft.models.push(new_model(asset_id));
                     }
@@ -524,7 +239,7 @@ pub fn ModuleProfileEditor(
             }
         }
     });
-    let current_draft = draft.call(());
+    let current_draft = profile.current();
     let rotary_profile_exists = definition.electrical.rotary_profile.is_some();
     rsx! {
         PanelAccordion {
@@ -533,64 +248,10 @@ pub fn ModuleProfileEditor(
             default_open: false,
             p { "Coordinates use the module PCB midplane. Positive Z faces the module front. Unknown dimensions remain unqualified." }
             if rotary_profile_exists {
-                fieldset { class: "grid gap-2",
-                    legend { "Rotary encoder profile" }
-                    p { "The source identifies its terminals and EC11 driver. Enter confirmed pulses and actions per rotation before expecting firmware export to qualify this module." }
-                    div { class: "grid gap-2",
-                        TextCommitField { label: "A terminal", aria_label: "Rotary A terminal", value: "{rotary.call(()).a}", on_commit: move |value| { edit_draft(rotary_edit, generation, rotary, |draft| draft.a = value); } }
-                        TextCommitField { label: "B terminal", aria_label: "Rotary B terminal", value: "{rotary.call(()).b}", on_commit: move |value| { edit_draft(rotary_edit, generation, rotary, |draft| draft.b = value); } }
-                        TextCommitField { label: "Common terminal", aria_label: "Rotary common terminal", value: "{rotary.call(()).common}", on_commit: move |value| { edit_draft(rotary_edit, generation, rotary, |draft| draft.common = value); } }
-                        SelectField::<String> {
-                            label: "Driver",
-                            aria_label: "Rotary driver",
-                            value: "{rotary.call(()).driver}",
-                            options: vec![("".to_owned(), "Choose driver…".to_owned()), ("ec11".to_owned(), "EC11".to_owned())],
-                            on_commit: move |value: String| { edit_draft(rotary_edit, generation, rotary, |draft| draft.driver = value); },
-                        }
-                        NumericField { label: "Pulses per rotation", aria_label: "Rotary pulses per rotation", min: Some(1.0), step: Some(1.0), value: rotary.call(()).steps.map(f64::from).unwrap_or_default(), mixed: rotary.call(()).steps.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| { edit_draft(rotary_edit, generation, rotary, |draft| draft.steps = whole_u16(number)); } }
-                        NumericField { label: "Actions per rotation", aria_label: "Rotary actions per rotation", min: Some(1.0), step: Some(1.0), value: rotary.call(()).triggers_per_rotation.map(f64::from).unwrap_or_default(), mixed: rotary.call(()).triggers_per_rotation.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| { edit_draft(rotary_edit, generation, rotary, |draft| draft.triggers_per_rotation = whole_u16(number)); } }
-                    }
-                    Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| submit_profile.call(Some(None)), "Save rotary profile" }
-                }
+                {rotary_fieldset(form, submit_profile)}
             }
-            for (index, volume) in current_draft.volumes.iter().enumerate() {
-                div { class: "flex flex-wrap items-center justify-between gap-2", key: "volume-{volume.id}",
-                    span { "{volume.purpose} · {volume.geometry.height} mm · " if volume.qualified { "Reviewed" } else { "Unreviewed" } " · {volume.source}" }
-                    Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, aria_label: "Remove measured volume {index + 1}", onclick: move |_| {
-                        edit_draft(profile_edit, generation, draft, |draft| if index < draft.volumes.len() { draft.volumes.remove(index); });
-                        error.set(None);
-                    }, "Remove" }
-                }
-            }
-            for (index, opening) in current_draft.openings.iter().enumerate() {
-                div { class: "flex flex-wrap items-center justify-between gap-2", key: "opening-{opening.id}",
-                    span { "Opening · {opening.geometry.height} mm · " if opening.qualified { "Reviewed" } else { "Unreviewed" } " · {opening.source}" }
-                    Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, aria_label: "Remove functional opening {index + 1}", onclick: move |_| {
-                        edit_draft(profile_edit, generation, draft, |draft| if index < draft.openings.len() { draft.openings.remove(index); });
-                        error.set(None);
-                    }, "Remove" }
-                }
-            }
-            SelectField::<String> {
-                label: "Volume purpose",
-                aria_label: "Module volume purpose",
-                value: "{shape().purpose}",
-                options: vec![("occupied".to_owned(), "Component body".to_owned()), ("support".to_owned(), "Mounting hardware".to_owned()), ("service".to_owned(), "Cable / service space".to_owned()), ("opening".to_owned(), "Functional opening".to_owned())],
-                on_commit: move |value: String| shape.with_mut(|shape| shape.purpose = value),
-            }
-            div { class: "grid grid-cols-2 gap-2",
-                NumericField { label: "X · mm", aria_label: "Module volume X", step: Some(0.1), value: shape().x.unwrap_or_default(), mixed: shape().x.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| shape.with_mut(|shape| shape.x = Some(number)) }
-                NumericField { label: "Y · mm", aria_label: "Module volume Y", step: Some(0.1), value: shape().y.unwrap_or_default(), mixed: shape().y.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| shape.with_mut(|shape| shape.y = Some(number)) }
-                NumericField { label: "Width · mm", aria_label: "Module volume width", min: Some(0.1), step: Some(0.1), value: shape().width.unwrap_or_default(), mixed: shape().width.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| shape.with_mut(|shape| shape.width = Some(number)) }
-                NumericField { label: "Depth · mm", aria_label: "Module volume depth", min: Some(0.1), step: Some(0.1), value: shape().depth.unwrap_or_default(), mixed: shape().depth.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| shape.with_mut(|shape| shape.depth = Some(number)) }
-                NumericField { label: "Z from midplane · mm", aria_label: "Module volume Z", step: Some(0.1), value: shape().z.unwrap_or_default(), mixed: shape().z.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| shape.with_mut(|shape| shape.z = Some(number)) }
-                NumericField { label: "Height · mm", aria_label: "Module volume height", min: Some(0.1), step: Some(0.1), value: shape().height.unwrap_or_default(), mixed: shape().height.is_none(), placeholder: "Enter a number", on_commit: move |number: f64| shape.with_mut(|shape| shape.height = Some(number)) }
-            }
-            TextCommitField { label: "Dimension evidence", aria_label: "Module volume evidence", value: "{shape().source}", on_commit: move |value| shape.with_mut(|shape| shape.source = value) }
-            ToggleField {
-                label: "Dimensions and datum reviewed", checked: shape().qualified,
-                on_commit: move |checked| shape.with_mut(|shape| shape.qualified = checked),
-            }
+            {measured_volumes(form, &current_draft)}
+            {volume_fields(shape)}
             Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: add_volume, "Add measured volume" }
             SelectField::<String> {
                 label: "Attach candidate model", aria_label: "Module candidate model", value: String::new(),
@@ -600,30 +261,7 @@ pub fn ModuleProfileEditor(
                     .map(|candidate| (candidate.asset_id.clone(), candidate.name.clone())).collect(),
                 on_commit: attach_candidate,
             }
-            for (model_index, model) in current_draft.models.iter().enumerate() {
-                fieldset { class: "grid gap-2", key: "model-{model.asset_id}-{model_index}",
-                    legend { "{model.asset_id}" }
-                    for (vector_name, field) in [("offset", ModelVector::Offset), ("rotation", ModelVector::Rotation), ("scale", ModelVector::Scale)] {
-                        ModelTransformFieldset { title: vector_name.to_owned(), value: model_vector(model, field), step: Some(0.1),
-                            labels: [format!("{vector_name} x"), format!("{vector_name} y"), format!("{vector_name} z")],
-                            aria_labels: Some([
-                                format!("Module model {} {vector_name} x", model_index + 1),
-                                format!("Module model {} {vector_name} y", model_index + 1),
-                                format!("Module model {} {vector_name} z", model_index + 1),
-                            ]),
-                            on_commit: move |(axis, value)| {
-                                edit_draft(profile_edit, generation, draft, |draft| if let Some(model) = draft.models.get_mut(model_index) {
-                                    set_model_axis(model, field, axis, value);
-                                });
-                            },
-                        }
-                    }
-                    Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, aria_label: "Remove module model {model_index + 1}", onclick: move |_| {
-                        edit_draft(profile_edit, generation, draft, |draft| if model_index < draft.models.len() { draft.models.remove(model_index); });
-                        error.set(None);
-                    }, "Remove model" }
-                }
-            }
+            {model_fieldsets(form, &current_draft.models)}
             ToggleField {
                 label: "Complete assembly, mounts, functional openings and cable clearance reviewed", checked: reviewed(),
                 on_commit: move |checked: bool| review_choice.set(checked.then_some(review_generation)),
