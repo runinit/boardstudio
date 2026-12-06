@@ -603,6 +603,7 @@ pub(crate) fn has_dependent_side_effects(preview: &MechanicalEditPreview) -> boo
                 | MechanicalDependentChange::TrayRimHeightReset
                 | MechanicalDependentChange::IntegratedPlateFrameCleared
                 | MechanicalDependentChange::AutoPlacedGasketTabs { .. }
+                | MechanicalDependentChange::ProcessNormalized { .. }
         )
     })
 }
@@ -689,16 +690,30 @@ fn preview_construction_patches(
     )
 }
 
-fn submit_patches(send: Sender, mut patches: Vec<MechanicalSettingsPatch>) {
+fn submit_patches(
+    send: Sender,
+    mut patches: Vec<MechanicalSettingsPatch>,
+    expected_revision: Option<u64>,
+) {
+    let mut identity = send.identity.peek().clone();
+    if let Some(revision) = expected_revision {
+        identity.revision = revision;
+    }
     match patches.len() {
         0 => {}
         1 => {
             if let Some(patch) = patches.pop() {
-                send.send(patch);
+                let field_id = super::MechanicalSettingsPatchExt::field_id(&patch);
+                submit_settings_request(
+                    &identity,
+                    send.sequence,
+                    send.on_request,
+                    field_id,
+                    MechanicalSettingsEdit::Change(patch),
+                );
             }
         }
         _ => {
-            let identity = send.identity.peek().clone();
             let field_id = patches.first().map_or_else(
                 || "SetArchitecture".to_owned(),
                 super::MechanicalSettingsPatchExt::field_id,
@@ -1172,15 +1187,20 @@ pub(crate) fn ConstructionEditor(
                 draft.set(Some(candidate));
                 return;
             }
-            if let Some(snap) = accepted.as_ref()
-                && let Ok(preview) =
-                    preview_construction_patches(snap, &scope, base_revision, &patches)
-                && has_dependent_side_effects(&preview)
-            {
-                draft.set(Some(candidate));
-                return;
+            if let Some(snap) = accepted.as_ref() {
+                match preview_construction_patches(snap, &scope, base_revision, &patches) {
+                    Ok(preview) if has_dependent_side_effects(&preview) => {
+                        draft.set(Some(candidate));
+                        return;
+                    }
+                    Err(_) => {
+                        draft.set(Some(candidate));
+                        return;
+                    }
+                    Ok(_) => {}
+                }
             }
-            submit_patches(send, patches);
+            submit_patches(send, patches, Some(base_revision));
         }
     };
 
@@ -1398,7 +1418,11 @@ pub(crate) fn ConstructionEditor(
                                     size: ButtonSize::Sm,
                                     disabled: !editable || preview.disposition != MechanicalEditDisposition::Changed,
                                     onclick: move |_| {
-                                        submit_patches(send, patches.clone());
+                                        submit_patches(
+                                            send,
+                                            patches.clone(),
+                                            Some(staged.base_revision),
+                                        );
                                         draft.set(None);
                                     },
                                     "Apply"
@@ -1419,7 +1443,11 @@ pub(crate) fn ConstructionEditor(
                                     size: ButtonSize::Sm,
                                     disabled: !editable || patches.is_empty(),
                                     onclick: move |_| {
-                                        submit_patches(send, patches.clone());
+                                        submit_patches(
+                                            send,
+                                            patches.clone(),
+                                            Some(staged.base_revision),
+                                        );
                                         draft.set(None);
                                     },
                                     "Apply"
@@ -1460,7 +1488,18 @@ pub(crate) fn ConstructionEditor(
                                         two_piece: None,
                                     },
                                 };
-                                rsx! { GasketSection { architecture: gasket_arch, send } }
+                                let tray_profile = config.tray_profile;
+                                let tray_rim_height = config.tray_rim_height;
+                                let mut stage_for_gasket = stage_or_commit.clone();
+                                rsx! {
+                                    GasketSection {
+                                        architecture: gasket_arch,
+                                        send,
+                                        on_architecture_change: move |next| {
+                                            stage_for_gasket(next, tray_profile, tray_rim_height);
+                                        },
+                                    }
+                                }
                             }
                             ArchitectureKind::Rigid => rsx! { RigidSection { config: config.clone(), send } },
                             ArchitectureKind::TopMount

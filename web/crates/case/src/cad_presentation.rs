@@ -1112,7 +1112,7 @@ fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls: bool) -> E
                 && (rows.delivered.len() != preview.pcb.preview().models.len() || !rows.failures.is_empty())
             {
                 div { class: "absolute top-[46px] right-3 z-[6] max-w-[min(420px,calc(100%-24px))] max-[760px]:top-14 max-[760px]:right-2 max-[760px]:max-w-[calc(100%-16px)]",
-                    PanelAccordion { title: format!("Board models: {} of {} decoded", rows.delivered.len(), preview.pcb.preview().models.len()), default_open: false,
+                    PanelAccordion { title: format!("Board models: {} of {} decoded", rows.delivered.len(), preview.pcb.preview().models.len()), default_open: false, lazy: true,
                         for failure in rows.failures.iter() {
                             Alert { variant: AlertVariant::Destructive, AlertDescription { "{failure.reference}: {failure.reason}" } }
                         }

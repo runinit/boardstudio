@@ -113,6 +113,7 @@ pub(super) struct CatalogFooter<'a> {
     pub(super) layout_target: Signal<Option<String>>,
     pub(super) handoff: Option<&'a PartsPlacementHandoff>,
     pub(super) on_override_destination: Callback<Option<String>>,
+    pub(super) quick_options_pending: Signal<bool>,
     pub(super) on_return_to_layout: Callback<()>,
     pub(super) profile_editor: crate::parts_mechanical_profile::ProfileEditorTarget,
     pub(super) selection: CatalogSelection,
@@ -189,6 +190,31 @@ impl CatalogFooter<'_> {
             .copied()
             .unwrap_or(0);
         let title = footer_title(info.name, placed_count);
+        let destination = self.handoff.map(|handoff| {
+            let on_override = self.on_override_destination;
+            rsx! {
+                boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
+                    label: "Destination".to_owned(),
+                    value: destination_label(&self.snapshot.document, handoff),
+                    wrap: true,
+                }
+                {placement_layout_select(
+                    self.snapshot,
+                    self.scope,
+                    handoff.layout_target().map(str::to_owned),
+                    move |value| on_override.call(value),
+                )}
+            }
+        });
+        let target_layout = self
+            .handoff
+            .and_then(|handoff| handoff.layout_target().map(str::to_owned));
+        let mut layout_target = self.layout_target;
+        let mut sync_destination = move || {
+            if *layout_target.peek() != target_layout {
+                layout_target.set(target_layout.clone());
+            }
+        };
         let asm_options = rsx! {
             ChoiceRow::<bool> {
                 aria_label: format!("Mounting mode for {}", info.name),
@@ -218,6 +244,7 @@ impl CatalogFooter<'_> {
                     generation.with_mut(|v| *v = v.wrapping_add(1));
                 },
             }
+            {destination}
             {error}
         };
         rsx! {
@@ -232,7 +259,10 @@ impl CatalogFooter<'_> {
                     button_type: "button",
                     class: TOUCH_CLS,
                     disabled: placement_busy,
-                    onclick: move |_| on_place_assembly.call(crate::objects::MatrixPlacementSource::Preset(preset_id)),
+                    onclick: move |_| {
+                        sync_destination();
+                        on_place_assembly.call(crate::objects::MatrixPlacementSource::Preset(preset_id));
+                    },
                     "+ Place key assembly"
                 }
                 button {
@@ -304,6 +334,7 @@ impl CatalogFooter<'_> {
             }
         };
         let mut sync_controller = sync_destination.clone();
+        let quick_options_pending = self.quick_options_pending;
         let quick_options = quick_options::offers_quick_options(def).then(|| {
             rsx! {
                 quick_options::GeneratorQuickOptions {
@@ -312,6 +343,7 @@ impl CatalogFooter<'_> {
                     scope: self.scope.clone(),
                     selected: self.selection.selected,
                     definition: def.clone(),
+                    pending: quick_options_pending,
                 }
             }
         });
@@ -341,7 +373,7 @@ impl CatalogFooter<'_> {
                         variant: ButtonVariant::Default,
                         button_type: "button",
                         class: TOUCH_CLS,
-                        disabled: placement_busy,
+                        disabled: placement_busy || quick_options_pending(),
                         onclick: move |_| {
                             sync_controller();
                             on_place_controller.call(definition_id.clone());
@@ -353,7 +385,7 @@ impl CatalogFooter<'_> {
                         variant: ButtonVariant::Default,
                         button_type: "button",
                         class: TOUCH_CLS,
-                        disabled: placement_busy || apply_unavailable,
+                        disabled: placement_busy || quick_options_pending() || apply_unavailable,
                         onclick: move |_| {
                             if !apply_to_key {
                                 sync_destination();
@@ -377,7 +409,13 @@ impl CatalogFooter<'_> {
                 button {
                     r#type: "button",
                     class: "od-footer-link",
-                    onclick: move |_| profile_editor.open(clearance_scope.clone(), clearance_id.clone(), true),
+                    onclick: {
+                        let selection = self.selection;
+                        move |_| {
+                            selection.select(None, clearance_scope.clone(), clearance_id.clone());
+                            profile_editor.open(clearance_scope.clone(), clearance_id.clone(), true);
+                        }
+                    },
                     "Clearance…"
                 }
                 if let Some(hint) = placed_hint {

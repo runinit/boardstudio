@@ -9,15 +9,9 @@ use dioxus::prelude::*;
 /// Cross-section SVG diagram rendered inside a visual choice card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaseSectionDiagram {
-    RecessedPreset,
-    TopPreset,
-    FloatingPreset,
-    TabbedPreset,
-    SandwichPreset,
     Tray,
     TrayLow,
     Top,
-    Gasket,
     Sandwich,
     BottomTray,
     FlatSheet,
@@ -47,44 +41,6 @@ const GAP: &str = "case-section-gap";
 fn diagram_paths(diagram: CaseSectionDiagram) -> &'static [(&'static str, &'static str)] {
     use CaseSectionDiagram::*;
     match diagram {
-        RecessedPreset => &[
-            (SHELL, "M8 5h7v15h13v5H15v7h74v-7H76v-5h13V5h7v33H8z"),
-            (PLATE, "M20 18h64"),
-            (PCB, "M30 28h44"),
-        ],
-        TopPreset => &[
-            (SHELL, "M8 6h22v9H16v18h72V15H74V6h22v33H8z"),
-            (PLATE, "M22 17h60"),
-            (PCB, "M29 27h46"),
-            ("", "M25 9v10m54-10v10"),
-        ],
-        FloatingPreset => &[
-            (
-                SHELL,
-                "M8 7h26v6H8zM70 7h26v6H70zM8 24h22v11H8zM74 24h22v11H74z",
-            ),
-            (
-                PAD,
-                "M20 14h12v4H20zM72 14h12v4H72zM20 20h12v4H20zM72 20h12v4H72z",
-            ),
-            (PLATE, "M18 19h68"),
-            (PCB, "M35 30h34"),
-        ],
-        TabbedPreset => &[
-            (SHELL, "M8 6h8v16h14v5H16v10H8zM96 6h-8v16H74v5h14v10h8z"),
-            (PAD, "M17 16h11v6H17zM76 16h11v6H76z"),
-            (PLATE, "M16 16h12l8-7h32l8 7h12"),
-            (PCB, "M33 27h38"),
-        ],
-        SandwichPreset => &[
-            (
-                SHELL,
-                "M8 9h23v6H8zM73 9h23v6H73zM8 23h23v6H8zM73 23h23v6H73z",
-            ),
-            (PLATE, "M9 19h86"),
-            (PCB, "M33 28h38"),
-            ("", "M15 7v24M89 7v24"),
-        ],
         Tray => &[
             (SHELL, "M9 9h7v12h16v6H16v7h72v-7H72v-6h16V9h7v30H9z"),
             (PLATE, "M20 20h64"),
@@ -101,17 +57,6 @@ fn diagram_paths(diagram: CaseSectionDiagram) -> &'static [(&'static str, &'stat
             ),
             (PLATE, "M22 20h60"),
             ("", "M27 11v11m50-11v11"),
-        ],
-        Gasket => &[
-            (
-                SHELL,
-                "M9 8h22v6H9zM73 8h22v6H73zM9 26h23v6H9zM72 26h23v6H72z",
-            ),
-            (
-                PAD,
-                "M19 15h12v4H19zM73 15h12v4H73zM19 22h12v4H19zM73 22h12v4H73z",
-            ),
-            (PLATE, "M18 20h68"),
         ],
         Sandwich => &[
             (SHELL, "M9 8h86v5H9zM9 18h86v5H9zM9 28h86v5H9z"),

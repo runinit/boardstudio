@@ -1126,6 +1126,9 @@ pub enum EditOperation {
     ReplaceDocument {
         document: Box<ProjectDoc>,
     },
+    ApplyMechanicalEdits {
+        edits: Vec<crate::mechanical::change::MechanicalEdit>,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OutlineContourEdit {

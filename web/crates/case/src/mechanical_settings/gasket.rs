@@ -306,7 +306,11 @@ fn compression_commit(
 /// compression/travel stack. Rendered inside the Construction fields so the
 /// surrounding fieldset owns editability.
 #[component]
-pub(crate) fn GasketSection(architecture: EnclosureArchitecture, send: Sender) -> Element {
+pub(crate) fn GasketSection(
+    architecture: EnclosureArchitecture,
+    send: Sender,
+    on_architecture_change: EventHandler<EnclosureArchitecture>,
+) -> Element {
     let EnclosureArchitecture::Gasket {
         style,
         carrier,
@@ -375,9 +379,7 @@ pub(crate) fn GasketSection(architecture: EnclosureArchitecture, send: Sender) -
             on_select: {
                 let architecture = architecture.clone();
                 move |next| {
-                    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                        with_carrier(&architecture, next),
-                    )));
+                    on_architecture_change.call(with_carrier(&architecture, next));
                 }
             },
         }

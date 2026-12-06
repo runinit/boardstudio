@@ -39,31 +39,9 @@ fn dispatch_request(
     hole: Signal<Option<Rc<PartDefinition>>>,
     request: &MechanicalSettingsRequest,
 ) -> Result<(), String> {
-    if let MechanicalSettingsEdit::Sequence(patches) = &request.edit {
-        if patches.is_empty() {
-            return Ok(());
-        }
-        for (index, patch) in patches.iter().enumerate() {
-            let identity = if index == 0 {
-                request.identity.clone()
-            } else {
-                let accepted = runtime
-                    .with_model(|model| model.accepted.clone())
-                    .ok_or("No accepted keyboard.")?;
-                ScopedOwner::new(
-                    request.identity.scope.clone(),
-                    accepted.token,
-                    accepted.document.revision,
-                )
-            };
-            let step = MechanicalSettingsRequest {
-                identity,
-                request_id: request.request_id,
-                field_id: patch.field_id(),
-                edit: MechanicalSettingsEdit::Change(patch.clone()),
-            };
-            dispatch_single_request(runtime, commit, hole, &step)?;
-        }
+    if let MechanicalSettingsEdit::Sequence(patches) = &request.edit
+        && patches.is_empty()
+    {
         return Ok(());
     }
     dispatch_single_request(runtime, commit, hole, request)
@@ -150,11 +128,66 @@ pub(in crate::mechanical_settings) fn plan_patch(
     accepted: &AcceptedSnapshot,
 ) -> Result<EditResolver, String> {
     let identity = &request.identity;
+    if let MechanicalSettingsEdit::Sequence(patches) = &request.edit {
+        if !identity.matches_snapshot(accepted) {
+            return Err("The keyboard changed; review the settings and try again.".into());
+        }
+        let (target, owner) = match &identity.scope.instance_id {
+            Some(id) => (
+                MechanicalTarget::Instance {
+                    instance_id: id.clone(),
+                },
+                id.clone(),
+            ),
+            None => (
+                MechanicalTarget::Board {
+                    board_id: identity.scope.board_id.clone(),
+                },
+                identity.scope.board_id.clone(),
+            ),
+        };
+        let edits: Vec<MechanicalEdit> = patches
+            .iter()
+            .map(|change| MechanicalEdit {
+                target: target.clone(),
+                change: change.clone(),
+                mounting_hole: requires_projection(change)
+                    .then(|| hole.clone())
+                    .flatten()
+                    .map(|definition| Box::new((*definition).clone())),
+            })
+            .collect();
+        let expected_revision = identity.revision;
+        let resolver =
+            EditResolver::new("mechanical-settings", move |accepted: &AcceptedSnapshot| {
+                match boardstudio_core_mechanical::mechanical::edit::preview_edits(
+                    &accepted.document,
+                    &accepted.scene.board_contours,
+                    expected_revision,
+                    &edits,
+                ) {
+                    Ok(preview) if preview.disposition == MechanicalEditDisposition::Unchanged => {
+                        return Resolution::Unchanged;
+                    }
+                    Ok(preview) if preview.disposition == MechanicalEditDisposition::Retire => {
+                        return Resolution::Retire(
+                            "The mechanical target is no longer available.".into(),
+                        );
+                    }
+                    Ok(_) | Err(_) => {}
+                }
+                Resolution::submit(
+                    vec![owner.clone()],
+                    EditOperation::ApplyMechanicalEdits {
+                        edits: edits.clone(),
+                    },
+                )
+            });
+        return Ok(resolver);
+    }
     let (change, review) = match &request.edit {
         MechanicalSettingsEdit::Change(change) => (change, None),
-        MechanicalSettingsEdit::Sequence(_) => {
-            return Err("Multi-step mechanical edits must be dispatched sequentially.".into());
-        }
+        MechanicalSettingsEdit::Sequence(_) => unreachable!("handled above"),
         MechanicalSettingsEdit::Reviewed {
             change,
             fingerprint,

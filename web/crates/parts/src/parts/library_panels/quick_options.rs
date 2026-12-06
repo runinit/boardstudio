@@ -205,12 +205,12 @@ pub(super) fn GeneratorQuickOptions(
     scope: Option<Scope>,
     selected: PartsSelection,
     definition: Rc<PartDefinition>,
+    mut pending: Signal<bool>,
 ) -> Element {
     let runtime = use_context::<Rc<crate::runtime::Runtime>>();
     let workspace = use_context::<crate::WorkspaceState>().0;
     let selection_generation = use_context::<PartsSelectionGeneration>().0;
     let commit = use_scoped_commit(runtime.clone());
-    let mut pending = use_signal(|| false);
     let mut failure = use_signal(|| None::<String>);
     let source = definition
         .generator

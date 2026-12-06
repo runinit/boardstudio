@@ -766,13 +766,15 @@ impl CoreEngine {
         // Mechanical edits resolve against the accepted outline projection the user
         // sees, not a stale or re-derived one, so the accepted cache supplies it.
         let accepted_contours;
-        let board_contours: &[BoardContours] =
-            if matches!(operation, EditOperation::ApplyMechanicalEdit { .. }) {
-                accepted_contours = geometry::board_contours(&self.document, &self.outline_cache).0;
-                &accepted_contours
-            } else {
-                &[]
-            };
+        let board_contours: &[BoardContours] = if matches!(
+            operation,
+            EditOperation::ApplyMechanicalEdit { .. } | EditOperation::ApplyMechanicalEdits { .. }
+        ) {
+            accepted_contours = geometry::board_contours(&self.document, &self.outline_cache).0;
+            &accepted_contours
+        } else {
+            &[]
+        };
         let (mut changed, layout_settled) =
             self.apply_layout_edit(&mut draft, board_contours, operation)?;
         if !preview

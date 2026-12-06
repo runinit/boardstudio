@@ -268,7 +268,7 @@ pub fn ModuleInspector(
             }
         }
         if !definition.gates.is_empty() {
-            PanelAccordion { title: format!("Review {gate_count} remaining {gate_noun}"), default_open: false,
+            PanelAccordion { title: format!("Review {gate_count} remaining {gate_noun}"), default_open: false, lazy: true,
                 ul {
                     for gate in &definition.gates {
                         li { "{gate.message}" }

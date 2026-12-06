@@ -159,14 +159,6 @@ pub(super) fn mount_label(kind: &MountKind) -> &'static str {
     }
 }
 
-pub(super) fn mount_options() -> Vec<(MechanicalMount, String)> {
-    vec![
-        (MechanicalMount::Tray, "Tray mount".into()),
-        (MechanicalMount::Rigid, "Rigid mount".into()),
-        (MechanicalMount::Gasket, "Gasket mount".into()),
-    ]
-}
-
 /// `(port_id, label)` pairs a new port insert can wrap: automatic part ports
 /// plus the daughterboard USB-C corridor when a bay is configured.
 pub(crate) fn attachment_port_options(

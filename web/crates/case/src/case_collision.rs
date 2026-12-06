@@ -205,6 +205,7 @@ pub(crate) fn CaseCollisionChecks() -> Element {
                         "Collision check complete".to_owned()
                     },
                     default_open: true,
+                    lazy: true,
                     div {
                         class: "grid max-h-[30vh] gap-1.5 overflow-y-auto",
                         "data-case-collision-findings": "",
@@ -226,7 +227,7 @@ fn CollisionFindingView(finding: CadCollisionPairFinding, clearance_threshold_mm
     rsx! {
         Item { size: ItemSize::Sm, class: "items-start",
             p { "{finding.summary(clearance_threshold_mm)}" }
-            PanelAccordion { title: "Witness identity".to_owned(), default_open: false,
+            PanelAccordion { title: "Witness identity".to_owned(), default_open: false, lazy: true,
                 for identity in finding.provenance_details() { p { "{identity}" } }
                 for detail in finding.qualification_details() { p { "{detail}" } }
             }

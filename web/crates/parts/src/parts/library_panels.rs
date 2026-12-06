@@ -186,6 +186,7 @@ pub fn PartsLibraryPanel(
         let document = snapshot.document.clone();
         move |(_, scope)| placement_counts(&document, &scope)
     }));
+    let quick_options_pending = use_signal(|| false);
     let catalog_rows = catalog_rows.read();
     let (content, footer) = if let Some(rows) = catalog_rows.as_ref() {
         let selection_value = selected();
@@ -212,6 +213,7 @@ pub fn PartsLibraryPanel(
             scope: &scope,
             layout_target,
             handoff: handoff.as_ref(),
+            quick_options_pending,
             on_override_destination,
             on_return_to_layout,
             profile_editor,

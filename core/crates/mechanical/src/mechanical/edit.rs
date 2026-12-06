@@ -90,6 +90,24 @@ pub fn apply(
     )
 }
 
+/// Applies a sequence of mechanical edits atomically in one transaction.
+/// If any edit fails, `doc` is left untouched.
+pub fn apply_batch_with_ledger(
+    doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
+    edits: &[MechanicalEdit],
+    identities: &MechanicalIdentityLedger,
+) -> Result<Vec<String>, String> {
+    let mut next = doc.clone();
+    let mut changed = Vec::new();
+    for edit in edits {
+        changed.extend(apply_staged(&mut next, board_contours, edit, identities)?);
+    }
+    dedup_changed(&mut changed);
+    *doc = next;
+    Ok(changed)
+}
+
 /// Applies one mechanical edit with the owning Core session's identity high-water
 /// marks. The public [`apply`] path supplies an empty ledger for standalone callers.
 pub fn apply_with_ledger(
@@ -186,6 +204,9 @@ pub fn preview_edits(
         });
     }
     let target = &first.target;
+    if edits.iter().any(|edit| edit.target != *target) {
+        return Err("Mechanical edit previews require all edits to share one target.".into());
+    }
     let before_config = effective_inputs_inner(document, board_contours, target, false)
         .ok()
         .map(|inputs| inputs.configuration);

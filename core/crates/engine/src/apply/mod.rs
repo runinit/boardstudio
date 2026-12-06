@@ -23,6 +23,11 @@ pub(crate) fn affects_outline(op: &EditOperation) -> bool {
     if let EditOperation::ApplyMechanicalEdit { edit } = op {
         return crate::mechanical::edit::affects_outline(&edit.change);
     }
+    if let EditOperation::ApplyMechanicalEdits { edits } = op {
+        return edits
+            .iter()
+            .any(|edit| crate::mechanical::edit::affects_outline(&edit.change));
+    }
     if let EditOperation::ApplyOutlineEdit { edit } = op {
         return crate::outline_edit::affects_outline(&edit.change);
     }
@@ -153,6 +158,9 @@ pub(crate) fn apply_with_ledger(
         }
         EditOperation::ApplyMechanicalEdit { edit } => {
             crate::mechanical::edit::apply_with_ledger(doc, board_contours, edit, identities)
+        }
+        EditOperation::ApplyMechanicalEdits { edits } => {
+            crate::mechanical::edit::apply_batch_with_ledger(doc, board_contours, edits, identities)
         }
         EditOperation::ApplyOutlineEdit { edit } => crate::outline_edit::apply(doc, edit),
         _ => unreachable!("handled by submodule dispatch"),

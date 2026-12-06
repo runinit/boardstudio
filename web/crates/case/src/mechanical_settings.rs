@@ -60,10 +60,8 @@ mod exterior_profile;
 mod gasket;
 mod part_mounting;
 mod tray;
-#[allow(dead_code)] // Unowned sibling module retains legacy preset diagram variants until closeout.
 mod visual_cards;
 
-#[allow(dead_code)] // Unowned sibling module retains legacy mount_options helper until closeout.
 mod controls;
 mod sections;
 mod state;
