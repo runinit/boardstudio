@@ -191,7 +191,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .layout-toolbar-chevron {
+  .layout-toolbar-trigger[data-activation="pointer"] .layout-toolbar-chevron {
     transition: transform 220ms cubic-bezier(.22,1,.36,1);
   }
 

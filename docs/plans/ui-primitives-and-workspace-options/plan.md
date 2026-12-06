@@ -38,7 +38,7 @@ Execute a Codex-Sol pre-reviewed, 6-wave UI architecture and workspace-options c
 
 | Wave | Phase | Status | Commit | Summary / Notes |
 | --- | --- | --- | --- | --- |
-| **UI-1** | Phase A — Theme System, Solid-Selection Tokens, Spatial Motion & Additive Primitives | Pending | — | 6 matrices (incl. Aubergine), Spatial motion, additive `ui-primitives` & `ColorSwatchPicker` |
+| **UI-1** | Phase A — Theme System, Solid-Selection Tokens, Spatial Motion & Additive Primitives | Done | See `git log` | 6 matrices (incl. Aubergine) verified in Chrome, Spatial motion, additive `ui-primitives` & `ColorSwatchPicker`, Codex Sol review findings fixed |
 | **UI-2** | Phase B — Unified Case/Setup Construction, Parts Catalog & `DisclosureCard` I | Pending | — | Single construction editor + staged-diff preview, Parts `OptionTogglePills` + handoff |
 | **UI-3** | Phase C — Layout, PCB, Keymap, Keycaps & Export + `DisclosureCard` Retirement | Pending | — | Atomic Keymap layer replace, PCB proposed pin/outboard review, 0 `DisclosureCard`s |
 | **UI-4a** | Phase D.1 — `case-live` Baseline, Translucent Two-Half Renderer & Core Placement | Pending | — | Validated `case-live` fixture, renderer translucent two-half + pick priority, Core obstacle APIs |

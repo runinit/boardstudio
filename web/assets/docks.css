@@ -1360,7 +1360,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
 @media (max-width: 960px) {
   .dock-inspector [data-slot="collapsible-trigger"],
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-  :is(.od-toggle-pills, .qs-toggles) button,
+  :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
   .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]) {
     min-height: var(--control-touch);
   }
@@ -2239,7 +2239,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .od-swatch,
   .dock-inspector [data-slot="collapsible-trigger"],
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-  :is(.od-toggle-pills, .qs-toggles) button,
+  :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
   .od-pin-row :is([data-slot="select-trigger"], [data-slot="combobox-input"], [data-slot="toggle-group-item"]),
   .workspace-save-trigger[data-slot],
   .dock-pane .od-catalog-footer [data-slot="button"]:not(.rounded-full),
@@ -2289,7 +2289,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
     transition: transform 150ms cubic-bezier(.22, 1, .36, 1);
   }
   .workspace-panel-column[data-panel-enter] {
-    animation: od-panel-enter 150ms cubic-bezier(.22, 1, .36, 1) both;
+    animation: od-panel-enter 150ms cubic-bezier(.22, 1, .36, 1);
   }
   .workspace-panel-column[data-panel-enter="forward"] {
     --panel-slide-from: 4px;
@@ -2317,8 +2317,8 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .toolbar-shelf.is-open[data-shelf-pointer="true"] .toolbar-shelf-scroll {
     transform: translateY(0);
   }
-  .toolbar-shelf[data-shelf-pointer="true"] .toolbar-shelf-items.is-switching {
-    animation: od-shelf-switch 150ms cubic-bezier(.22, 1, .36, 1) both;
+  .toolbar-shelf.is-open[data-shelf-pointer="true"] .toolbar-shelf-items {
+    animation: od-shelf-switch 150ms cubic-bezier(.22, 1, .36, 1);
   }
   @keyframes od-shelf-switch {
     from {
@@ -2342,7 +2342,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   @media (hover: hover) and (pointer: fine) {
     :is(
       .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-      :is(.od-toggle-pills, .qs-toggles) button,
+      :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
       .od-pin-row [data-slot="toggle-group-item"],
       [data-slot="toggle-group"] [data-slot="toggle-group-item"],
       .workspace-panel-footer #m1-tab-Export[data-slot="button"],
@@ -2354,7 +2354,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
     }
     :is(
       .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-      :is(.od-toggle-pills, .qs-toggles) button,
+      :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
       .od-pin-row [data-slot="toggle-group-item"],
       [data-slot="toggle-group"] [data-slot="toggle-group-item"],
       .workspace-panel-footer #m1-tab-Export[data-slot="button"],
@@ -3127,7 +3127,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .od-progress i,
   .panel-resize-handle::before,
   .od-choice-row :is(button, [data-slot="toggle-group-item"]),
-  :is(.od-toggle-pills, .qs-toggles) button,
+  :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button,
   .od-pin-row [data-slot="toggle-group-item"],
   [data-slot="toggle-group"] [data-slot="toggle-group-item"],
   .workspace-panel-footer #m1-tab-Export[data-slot="button"],

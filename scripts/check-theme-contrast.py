@@ -177,11 +177,16 @@ def _check_prepaint_canvas(tokens_by_matrix: dict[str, dict[str, str]]) -> list[
     return failures
 
 
+def _rule_offset(css: str, selector: str) -> int:
+    match = re.search(rf"{re.escape(selector)}\s*\{{", css)
+    return match.start() if match else -1
+
+
 def _check_cascade_order(css: str) -> list[str]:
     failures = []
-    orig_dark_at = css.find(ORIG_DARK)
+    orig_dark_at = _rule_offset(css, ORIG_DARK)
     for dark_selector in (SHADCN_DARK, AUBERGINE_DARK):
-        theme_dark_at = css.find(dark_selector)
+        theme_dark_at = _rule_offset(css, dark_selector)
         if orig_dark_at < 0 or theme_dark_at < 0:
             failures.append(f"missing cascade selector: {dark_selector}")
         elif theme_dark_at < orig_dark_at:

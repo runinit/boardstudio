@@ -356,17 +356,19 @@ pub fn DockLayout(
                                     } else {
                                         PanelSide::Inspector
                                     };
-                                    let via_pointer = pending_pointer.replace(false);
                                     let (prev_side, prev_tabs, _) = last_rendered.get();
                                     let prev_idx = prev_tabs.slot_index(prev_side);
                                     let next_idx = prev_tabs.slot_index(next_side);
-                                    let enter = (via_pointer && !split && prev_idx != next_idx).then(|| {
-                                        let dir = if next_idx > prev_idx { "forward" } else { "backward" };
-                                        (next_side, dir)
-                                    });
+                                    // Default to immediate (keyboard/programmatic); a bubbling pointer
+                                    // click on `.workspace-panel-switcher` upgrades to Spatial motion
+                                    // in the same event tick via `MouseEvent.detail > 0`.
+                                    pending_pointer.set(!split && prev_idx != next_idx);
                                     tab_motion.set(TabMotion {
-                                        pointer: via_pointer,
-                                        enter,
+                                        pointer: false,
+                                        enter: (!split && prev_idx != next_idx).then(|| {
+                                            let dir = if next_idx > prev_idx { "forward" } else { "backward" };
+                                            (next_side, dir)
+                                        }),
                                     });
                                     armed_from_tabs.set(Some(next_side));
                                     select_panel(state, Some(next_side));
@@ -377,9 +379,19 @@ pub fn DockLayout(
                                 "data-active-index": "{active_slot_index}",
                                 "data-tab-pointer": motion.pointer.then_some("true"),
                                 hidden: split || guide_active || single_panel,
-                                onpointerdown: {
+                                onclick: {
                                     let pending_pointer = pending_pointer.clone();
-                                    move |_| pending_pointer.set(true)
+                                    let tab_motion = tab_motion.clone();
+                                    move |event: MouseEvent| {
+                                        let switched = pending_pointer.replace(false);
+                                        if switched && crate::dom::mouse_click_from_pointer(&event) {
+                                            let mut next = tab_motion.get();
+                                            next.pointer = true;
+                                            tab_motion.set(next);
+                                        } else {
+                                            tab_motion.set(TabMotion::default());
+                                        }
+                                    }
                                 },
                                 onkeydown: {
                                     let pending_pointer = pending_pointer.clone();
@@ -408,7 +420,7 @@ pub fn DockLayout(
                                         role: (!split).then_some("tabpanel"),
                                         aria_labelledby: (!split).then_some(format!("{prefix}-{}-tab", side.tab_value())),
                                         tabindex: (!split).then_some(0),
-                                        "data-panel-enter": (!split && shown == side)
+                                        "data-panel-enter": (motion.pointer && !split && shown == side)
                                             .then(|| motion.enter.and_then(|(target, dir)| (target == side).then_some(dir)))
                                             .flatten(),
                                         hidden: !split && shown != side,
