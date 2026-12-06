@@ -30,6 +30,7 @@ pub struct MechanicalSettingsRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MechanicalSettingsEdit {
     Change(MechanicalSettingsPatch),
+    Sequence(Vec<MechanicalSettingsPatch>),
     // Link/rejoin actions are admitted by their reviewed inputs across unrelated edits.
     Reviewed {
         change: MechanicalSettingsPatch,

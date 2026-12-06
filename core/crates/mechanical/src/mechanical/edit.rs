@@ -37,8 +37,38 @@ use ownership::{
     disable, enable, initialize_closures, link_mirror_pair, remove_physical_instance,
     unlink_mirror_pair,
 };
-use projection::target_board_id;
+use projection::{dedup_changed, target_board_id};
 pub use types::MechanicalEditDisposition;
+
+/// One semantic dependent change computed by staging mechanical edit(s)
+/// against an accepted document without mutating it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MechanicalDependentChange {
+    ArchitectureChanged,
+    MountChanged {
+        from: MechanicalMount,
+        to: MechanicalMount,
+    },
+    TrayProfileReset,
+    TrayRimHeightReset,
+    IntegratedPlateFrameCleared,
+    AutoPlacedGasketTabs {
+        part_ids: Vec<String>,
+    },
+    ProcessNormalized {
+        part_ids: Vec<String>,
+    },
+}
+
+/// Revision-bound diff computed by staging mechanical edit(s) over Core's
+/// `apply_staged` without mutating the accepted document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MechanicalEditPreview {
+    pub base_revision: u64,
+    pub disposition: MechanicalEditDisposition,
+    pub changed_ids: Vec<String>,
+    pub dependent_changes: Vec<MechanicalDependentChange>,
+}
 
 /// Applies one mechanical edit, returning the changed durable ids.
 ///
@@ -92,26 +122,8 @@ pub fn evaluate_edit(
     board_contours: &[BoardContours],
     edit: &MechanicalEdit,
 ) -> Result<MechanicalEditDisposition, String> {
-    // A target that no longer exists retires: the queued intent was authored
-    // against an entity that has since been removed, so it must be dropped rather
-    // than redirected at whatever now occupies its place.
-    if !target_exists(document, &edit.target) {
-        return Ok(MechanicalEditDisposition::Retire);
-    }
-    // Pending settings and feature edits retire when their construction is
-    // disabled or otherwise unavailable. Explicit lifecycle edits still apply.
-    if !matches!(
-        edit.change,
-        MechanicalChange::Enable | MechanicalChange::Disable
-    ) {
-        let Ok(inputs) = effective_inputs_inner(document, board_contours, &edit.target, false)
-        else {
-            return Ok(MechanicalEditDisposition::Retire);
-        };
-        // A queued edit must never be redirected at whatever later addition reused the identity.
-        if addressed_entity_is_gone(&inputs.configuration, &edit.change) {
-            return Ok(MechanicalEditDisposition::Retire);
-        }
+    if let Some(disposition) = edit_precheck(document, board_contours, edit) {
+        return Ok(disposition);
     }
     let mut next = document.clone();
     match apply_staged(
@@ -124,6 +136,222 @@ pub fn evaluate_edit(
         Ok(_) => Ok(MechanicalEditDisposition::Changed),
         Err(message) => Err(message),
     }
+}
+
+/// Stages one typed mechanical edit against `document` at `expected_revision`
+/// and computes the resulting dependent changes without mutating `document`.
+pub fn preview_edit(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    expected_revision: u64,
+    edit: &MechanicalEdit,
+) -> Result<MechanicalEditPreview, String> {
+    preview_edits(
+        document,
+        board_contours,
+        expected_revision,
+        std::slice::from_ref(edit),
+    )
+}
+
+/// Stages a sequence of typed mechanical edits against `document` at
+/// `expected_revision` and computes all dependent changes without mutating
+/// `document`.
+pub fn preview_edits(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    expected_revision: u64,
+    edits: &[MechanicalEdit],
+) -> Result<MechanicalEditPreview, String> {
+    if document.revision != expected_revision {
+        return Err(format!(
+            "Document revision {} does not match expected revision {expected_revision}.",
+            document.revision
+        ));
+    }
+    let Some(first) = edits.first() else {
+        return Ok(MechanicalEditPreview {
+            base_revision: document.revision,
+            disposition: MechanicalEditDisposition::Unchanged,
+            changed_ids: Vec::new(),
+            dependent_changes: Vec::new(),
+        });
+    };
+    if let Some(disposition) = edit_precheck(document, board_contours, first) {
+        return Ok(MechanicalEditPreview {
+            base_revision: document.revision,
+            disposition,
+            changed_ids: Vec::new(),
+            dependent_changes: Vec::new(),
+        });
+    }
+    let target = &first.target;
+    let before_config = effective_inputs_inner(document, board_contours, target, false)
+        .ok()
+        .map(|inputs| inputs.configuration);
+    let before_part_ids: std::collections::BTreeSet<&str> =
+        document.parts.iter().map(|part| part.id.as_str()).collect();
+    let mut next = document.clone();
+    let mut changed_ids = Vec::new();
+    for edit in edits {
+        if let Some(disposition) = edit_precheck(&next, board_contours, edit)
+            && disposition == MechanicalEditDisposition::Retire
+        {
+            return Ok(MechanicalEditPreview {
+                base_revision: document.revision,
+                disposition,
+                changed_ids: Vec::new(),
+                dependent_changes: Vec::new(),
+            });
+        }
+        changed_ids.extend(apply_staged(
+            &mut next,
+            board_contours,
+            edit,
+            &MechanicalIdentityLedger::default(),
+        )?);
+    }
+    dedup_changed(&mut changed_ids);
+    if changed_ids.is_empty() {
+        return Ok(MechanicalEditPreview {
+            base_revision: document.revision,
+            disposition: MechanicalEditDisposition::Unchanged,
+            changed_ids,
+            dependent_changes: Vec::new(),
+        });
+    }
+    let after_config = effective_inputs_inner(&next, board_contours, target, false)
+        .ok()
+        .map(|inputs| inputs.configuration);
+    let dependent_changes = collect_dependent_changes(
+        before_config.as_ref(),
+        after_config.as_ref(),
+        &before_part_ids,
+        &next,
+        edits,
+    );
+    Ok(MechanicalEditPreview {
+        base_revision: document.revision,
+        disposition: MechanicalEditDisposition::Changed,
+        changed_ids,
+        dependent_changes,
+    })
+}
+
+fn edit_precheck(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    edit: &MechanicalEdit,
+) -> Option<MechanicalEditDisposition> {
+    // A target that no longer exists retires: the queued intent was authored
+    // against an entity that has since been removed, so it must be dropped rather
+    // than redirected at whatever now occupies its place.
+    if !target_exists(document, &edit.target) {
+        return Some(MechanicalEditDisposition::Retire);
+    }
+    // Pending settings and feature edits retire when their construction is
+    // disabled or otherwise unavailable. Explicit lifecycle edits still apply.
+    if !matches!(
+        edit.change,
+        MechanicalChange::Enable | MechanicalChange::Disable
+    ) {
+        let Ok(inputs) = effective_inputs_inner(document, board_contours, &edit.target, false)
+        else {
+            return Some(MechanicalEditDisposition::Retire);
+        };
+        // A queued edit must never be redirected at whatever later addition reused the identity.
+        if addressed_entity_is_gone(&inputs.configuration, &edit.change) {
+            return Some(MechanicalEditDisposition::Retire);
+        }
+    }
+    None
+}
+
+fn collect_dependent_changes(
+    before_config: Option<&MechanicalConfiguration>,
+    after_config: Option<&MechanicalConfiguration>,
+    before_part_ids: &std::collections::BTreeSet<&str>,
+    after_doc: &ProjectDoc,
+    edits: &[MechanicalEdit],
+) -> Vec<MechanicalDependentChange> {
+    let mut changes = Vec::new();
+    if let (Some(before), Some(after)) = (before_config, after_config) {
+        if before.architecture != after.architecture {
+            changes.push(MechanicalDependentChange::ArchitectureChanged);
+        }
+        if before.mount != after.mount {
+            changes.push(MechanicalDependentChange::MountChanged {
+                from: before.mount.clone(),
+                to: after.mount.clone(),
+            });
+        }
+        if before.tray_profile.is_some() && after.tray_profile.is_none() {
+            changes.push(MechanicalDependentChange::TrayProfileReset);
+        }
+        if before.tray_rim_height.is_some() && after.tray_rim_height.is_none() {
+            changes.push(MechanicalDependentChange::TrayRimHeightReset);
+        }
+        if before.integrated_plate_frame && !after.integrated_plate_frame {
+            changes.push(MechanicalDependentChange::IntegratedPlateFrameCleared);
+        }
+        let is_direct_process_edit = edits.iter().any(|edit| {
+            matches!(
+                edit.change,
+                MechanicalChange::AddProcessOverride { .. }
+                    | MechanicalChange::RemoveProcessOverride { .. }
+                    | MechanicalChange::SetProcessMethod { .. }
+                    | MechanicalChange::SetProcessMaterial { .. }
+                    | MechanicalChange::SetManufacturingPreset { .. }
+                    | MechanicalChange::SetProcessThickness { .. }
+            )
+        });
+        if !is_direct_process_edit && before.part_processes != after.part_processes {
+            let mut normalized = std::collections::BTreeSet::new();
+            let before_procs = before.part_processes.as_deref().unwrap_or_default();
+            let after_procs = after.part_processes.as_deref().unwrap_or_default();
+            for entry in after_procs {
+                if !before_procs.contains(entry) {
+                    normalized.insert(entry.part_id.clone());
+                }
+            }
+            for entry in before_procs {
+                if !after_procs
+                    .iter()
+                    .any(|other| other.part_id == entry.part_id)
+                {
+                    normalized.insert(entry.part_id.clone());
+                }
+            }
+            if !normalized.is_empty() {
+                changes.push(MechanicalDependentChange::ProcessNormalized {
+                    part_ids: normalized.into_iter().collect(),
+                });
+            }
+        }
+    }
+    let gasket_tabs: Vec<String> = after_doc
+        .parts
+        .iter()
+        .filter(|part| !before_part_ids.contains(part.id.as_str()))
+        .filter(|part| {
+            part.id.starts_with("gasket-tab/")
+                || after_doc.definitions.iter().any(|def| {
+                    def.id == part.definition_id
+                        && (!def.mounting_tabs.is_empty()
+                            || def
+                                .generator
+                                .as_ref()
+                                .is_some_and(|g| g.source == "boardstudio/gasket_tab"))
+                })
+        })
+        .map(|part| part.id.clone())
+        .collect();
+    if !gasket_tabs.is_empty() {
+        changes.push(MechanicalDependentChange::AutoPlacedGasketTabs {
+            part_ids: gasket_tabs,
+        });
+    }
+    changes
 }
 
 /// Whether the change addresses an opening/vertex identity that no longer exists.
@@ -223,3 +451,218 @@ mod battery_tests;
 
 #[cfg(test)]
 mod identity_merge_tests;
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::test_support::{board, configuration, definition, part_at, rectangle};
+
+    fn board_target() -> MechanicalTarget {
+        MechanicalTarget::Board {
+            board_id: "board".into(),
+        }
+    }
+
+    #[test]
+    fn preview_rejects_stale_revision_without_mutating() {
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        doc.revision = 4;
+        doc.boards.push(board("board", vec![], 1.6));
+        doc.mechanical = Some(configuration("board"));
+        let edit = MechanicalEdit {
+            target: board_target(),
+            change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+            mounting_hole: None,
+        };
+        let err = preview_edit(&doc, &[], 3, &edit).unwrap_err();
+        assert!(err.contains("4") && err.contains("3"), "{err}");
+    }
+
+    #[test]
+    fn preview_detects_tray_resets_and_mount_change_without_mutating() {
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        doc.revision = 7;
+        doc.boards.push(board("board", vec![], 1.6));
+        let mut config = configuration("board");
+        config.architecture = Some(EnclosureArchitecture::Rigid {
+            integrated_plate_frame: true,
+            bottom_style: Some(MechanicalBottomStyle::Shell),
+            middle_frame: false,
+        });
+        config.mount = MechanicalMount::Rigid;
+        config.integrated_plate_frame = true;
+        config.tray_profile = Some(TrayProfile::LowProfile);
+        config.tray_rim_height = Some(6.5);
+        doc.mechanical = Some(config);
+        let original = doc.clone();
+
+        let tray_preview = preview_edit(
+            &doc,
+            &[],
+            7,
+            &MechanicalEdit {
+                target: board_target(),
+                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(tray_preview.base_revision, 7);
+        assert_eq!(tray_preview.disposition, MechanicalEditDisposition::Changed);
+        assert!(
+            tray_preview
+                .dependent_changes
+                .contains(&MechanicalDependentChange::ArchitectureChanged)
+        );
+        assert!(tray_preview.dependent_changes.contains(
+            &MechanicalDependentChange::MountChanged {
+                from: MechanicalMount::Rigid,
+                to: MechanicalMount::Tray,
+            }
+        ));
+        assert!(
+            tray_preview
+                .dependent_changes
+                .contains(&MechanicalDependentChange::TrayProfileReset)
+        );
+        assert!(
+            tray_preview
+                .dependent_changes
+                .contains(&MechanicalDependentChange::TrayRimHeightReset)
+        );
+        assert_eq!(doc, original);
+
+        let profile_preview = preview_edit(
+            &doc,
+            &[],
+            7,
+            &MechanicalEdit {
+                target: board_target(),
+                change: MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            profile_preview
+                .dependent_changes
+                .contains(&MechanicalDependentChange::TrayRimHeightReset)
+        );
+        assert!(
+            !profile_preview
+                .dependent_changes
+                .contains(&MechanicalDependentChange::TrayProfileReset)
+        );
+    }
+
+    #[test]
+    fn preview_detects_auto_placed_pcb_gasket_tabs_and_cleared_integrated_frame() {
+        let mut switch = definition("switch", "switch", None);
+        switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        doc.revision = 2;
+        doc.boards
+            .push(board("board", vec!["a".into(), "b".into()], 1.6));
+        doc.parts = vec![
+            part_at("a", "switch", 30.0, 20.0),
+            part_at("b", "switch", 100.0, 20.0),
+        ];
+        doc.definitions = vec![switch];
+        let mut config = configuration("board");
+        config.mount = MechanicalMount::Rigid;
+        config.integrated_plate_frame = true;
+        config.architecture = Some(EnclosureArchitecture::Rigid {
+            integrated_plate_frame: true,
+            bottom_style: Some(MechanicalBottomStyle::Shell),
+            middle_frame: false,
+        });
+        doc.mechanical = Some(config);
+        let contours = vec![BoardContours {
+            board_id: "board".into(),
+            contours: vec![
+                rectangle(0.0, 0.0, 60.0, 40.0),
+                rectangle(70.0, 0.0, 130.0, 40.0),
+            ],
+        }];
+        let original = doc.clone();
+
+        let preview = preview_edit(
+            &doc,
+            &contours,
+            2,
+            &MechanicalEdit {
+                target: board_target(),
+                change: MechanicalChange::SetArchitecture(Some(
+                    EnclosureArchitecture::floating_pcb_gasket_default(),
+                )),
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(preview.disposition, MechanicalEditDisposition::Changed);
+        assert!(
+            preview
+                .dependent_changes
+                .contains(&MechanicalDependentChange::IntegratedPlateFrameCleared)
+        );
+        assert!(
+            preview
+                .dependent_changes
+                .contains(&MechanicalDependentChange::MountChanged {
+                    from: MechanicalMount::Rigid,
+                    to: MechanicalMount::Gasket,
+                })
+        );
+        let tabs = preview
+            .dependent_changes
+            .iter()
+            .find_map(|change| match change {
+                MechanicalDependentChange::AutoPlacedGasketTabs { part_ids } => Some(part_ids),
+                _ => None,
+            });
+        let tabs = tabs.expect("expected auto-placed gasket tabs in preview");
+        assert_eq!(tabs.len(), 8);
+        assert_eq!(doc, original);
+    }
+
+    #[test]
+    fn preview_reports_unchanged_and_retire_dispositions() {
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        doc.revision = 5;
+        doc.boards.push(board("board", vec![], 1.6));
+        let mut config = configuration("board");
+        config.architecture = Some(EnclosureArchitecture::Tray);
+        config.mount = MechanicalMount::Tray;
+        doc.mechanical = Some(config);
+
+        let unchanged = preview_edit(
+            &doc,
+            &[],
+            5,
+            &MechanicalEdit {
+                target: board_target(),
+                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(unchanged.disposition, MechanicalEditDisposition::Unchanged);
+        assert!(unchanged.dependent_changes.is_empty());
+
+        let retired = preview_edit(
+            &doc,
+            &[],
+            5,
+            &MechanicalEdit {
+                target: MechanicalTarget::Board {
+                    board_id: "missing".into(),
+                },
+                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+                mounting_hole: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(retired.disposition, MechanicalEditDisposition::Retire);
+        assert!(retired.dependent_changes.is_empty());
+    }
+}

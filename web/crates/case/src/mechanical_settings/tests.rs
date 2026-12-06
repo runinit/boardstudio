@@ -1133,40 +1133,357 @@ fn foam_toggles_omit_the_layer_off_and_restore_the_default_on() {
 }
 
 #[test]
-fn effective_architecture_and_preset_detection_match_curated_presets() {
+fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
     use super::architecture::*;
-    use boardstudio_model::model::TrayProfile;
+    use super::gasket::with_carrier;
+    use boardstudio_model::model::{
+        EnclosureArchitecture, GasketCarrier, GasketStyle, MechanicalBottomStyle, PlateMode,
+    };
     use boardstudio_web_runtime::test_support::default_mech_config;
 
+    // Auto / legacy Tray config resolves to One-piece tray / Tray / Separate plate.
     let mut config = default_mech_config("board");
     config.architecture = None;
     config.mount = MechanicalMount::Tray;
-    assert_eq!(effective_architecture_kind(&config), ArchitectureKind::Tray);
-    assert_eq!(active_preset(&config), Some(CasePreset::RecessedTray));
+    let tray = effective_architecture(&config);
+    assert_eq!(tray, EnclosureArchitecture::Tray);
+    assert_eq!(
+        construction_axes(&tray),
+        (CaseStyle::Tray, MountStyle::Tray, PlateDesign::Separate)
+    );
 
-    config.tray_profile = Some(TrayProfile::LowProfile);
-    assert_eq!(active_preset(&config), None);
+    // 5 construction recipes round-trip through Case style, Mounting style, Plate design & sub-axes:
+    // 1) Recessed Tray
+    assert_eq!(
+        with_case_style(
+            &EnclosureArchitecture::TopMount {
+                two_piece: default_two_piece()
+            },
+            CaseStyle::Tray
+        ),
+        EnclosureArchitecture::Tray
+    );
+    // 2) Top Mount
+    let top = with_mount_style(&tray, MountStyle::TopMount);
+    assert_eq!(
+        construction_axes(&top),
+        (
+            CaseStyle::TwoPiece,
+            MountStyle::TopMount,
+            PlateDesign::Separate
+        )
+    );
+    // 3) Plate-Tab Gasket & 4) Floating-PCB Gasket
+    let plate_gasket = with_mount_style(&tray, MountStyle::Gasket);
+    assert!(matches!(
+        plate_gasket,
+        EnclosureArchitecture::Gasket {
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            ..
+        }
+    ));
+    let pcb_gasket = with_carrier(&plate_gasket, GasketCarrier::Pcb);
+    assert!(matches!(
+        pcb_gasket,
+        EnclosureArchitecture::Gasket {
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            ..
+        }
+    ));
+    // 5) Sandwich (Framed)
+    let sandwich = with_case_style(&tray, CaseStyle::Sandwich);
+    assert_eq!(
+        construction_axes(&sandwich),
+        (
+            CaseStyle::Sandwich,
+            MountStyle::Sandwich,
+            PlateDesign::Separate
+        )
+    );
 
-    config.tray_profile = None;
-    config.tray_rim_height = Some(9.5);
-    assert_eq!(active_preset(&config), None);
+    // Plate design transitions: Integrated & Plateless
+    let integrated_two_piece = with_plate_design(&top, PlateDesign::Integrated);
+    assert!(matches!(
+        integrated_two_piece,
+        EnclosureArchitecture::IntegratedPlate { .. }
+    ));
+    assert_eq!(
+        construction_axes(&integrated_two_piece),
+        (
+            CaseStyle::TwoPiece,
+            MountStyle::TopMount,
+            PlateDesign::Integrated
+        )
+    );
+    assert!(matches!(
+        with_plate_design(&integrated_two_piece, PlateDesign::Separate),
+        EnclosureArchitecture::TopMount { .. }
+    ));
 
-    config.tray_rim_height = None;
-    for preset in [
-        CasePreset::RecessedTray,
-        CasePreset::TopMount,
-        CasePreset::FloatingPcbGasket,
-        CasePreset::PlateTabGasket,
-        CasePreset::SandwichFramed,
-    ] {
-        config.architecture = Some(preset_architecture(preset));
-        assert_eq!(active_preset(&config), Some(preset));
+    let rigid = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: Some(MechanicalBottomStyle::Shell),
+        middle_frame: false,
+    };
+    let rigid_integrated = with_plate_design(&rigid, PlateDesign::Integrated);
+    assert_eq!(
+        construction_axes(&rigid_integrated),
+        (CaseStyle::Shell, MountStyle::Rigid, PlateDesign::Integrated)
+    );
+
+    let plateless = with_plate_design(&plate_gasket, PlateDesign::Plateless);
+    assert!(matches!(
+        plateless,
+        EnclosureArchitecture::Gasket {
+            carrier: GasketCarrier::Pcb,
+            style: GasketStyle::PoronStrip,
+            plate_mode: PlateMode::Plateless,
+            ..
+        }
+    ));
+    assert_eq!(
+        construction_axes(&plateless),
+        (
+            CaseStyle::TwoPiece,
+            MountStyle::Gasket,
+            PlateDesign::Plateless
+        )
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
+    use dioxus::core::{AttributeValue, Mutation};
+    use std::cell::Cell;
+
+    fn mount_with(basics_only: bool) -> (VirtualDom, Vec<Mutation>) {
+        fn host() -> Element {
+            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+            use_hook(move || store.workspace.set(Workspace::Case));
+            let case_state = crate::workspace::use_case_workspace_state();
+            let on_finding = use_callback(|_: String| {});
+            let state = use_mechanical_settings(case_state, on_finding);
+            let slot = use_reactive_slot(state);
+            use_context_provider(|| MechanicalSettingsSlot(slot));
+            let basics_only = use_context::<bool>();
+            use_context_provider(|| store.instance_selection);
+            boardstudio_web_ui_model::state::use_test_case_generation_state();
+            let actions = crate::cad_presentation::compute_case_actions(true);
+            let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
+            use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
+            rsx! {
+                MechanicalSettings { basics_only }
+                if !basics_only {
+                    MechanicalDiagnosticsPopup { on_show_finding: on_finding }
+                }
+            }
+        }
+
+        let mut config = default_mech_config("board");
+        config.closure_mounts = Some(vec![]);
+        let document = TestDoc::new("unified-case")
+            .board("board", &[])
+            .rect_outline(
+                "board",
+                boardstudio_model::model::Vec2::default(),
+                boardstudio_model::model::Vec2 { x: 80.0, y: 60.0 },
+            )
+            .with(|doc| doc.mechanical = Some(config))
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+        let mut dom = VirtualDom::new(host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(basics_only);
+        dom.provide_root_context(Rc::new(Cell::new(None::<bool>)));
+        let edits = dom.rebuild_to_vec().edits;
+        (dom, edits)
     }
 
-    config.architecture = default_architecture(ArchitectureKind::Rigid);
-    assert_eq!(
-        effective_architecture_kind(&config),
-        ArchitectureKind::Rigid
+    for basics_only in [true, false] {
+        let (dom, edits) = mount_with(basics_only);
+        use dioxus::core::{DynamicNode, TemplateAttribute, TemplateNode, VNode};
+        fn has_static_attr(
+            dom: &VirtualDom,
+            node: &VNode,
+            roots: &[TemplateNode],
+            attr: &str,
+            expected: &str,
+        ) -> bool {
+            roots.iter().any(|root| match root {
+                TemplateNode::Element { attrs, children, .. } => {
+                    attrs.iter().any(|a| matches!(a, TemplateAttribute::Static { name, value, .. } if *name == attr && *value == expected))
+                        || has_static_attr(dom, node, children, attr, expected)
+                }
+                TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                    DynamicNode::Fragment(nodes) => nodes
+                        .iter()
+                        .any(|c| has_static_attr(dom, c, c.template.roots, attr, expected)),
+                    DynamicNode::Component(child) => child.mounted_scope(*id, node, dom).is_some_and(|scope| {
+                        let r = scope.root_node();
+                        has_static_attr(dom, r, r.template.roots, attr, expected)
+                    }),
+                    _ => false,
+                },
+                TemplateNode::Text { .. } => false,
+            })
+        }
+        let has_attr = |attr: &str, expected: &str| {
+            edits.iter().any(|edit| {
+                matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name,
+                        value: AttributeValue::Text(v),
+                        ..
+                    } if *name == attr && v == expected
+                )
+            }) || has_static_attr(
+                &dom,
+                dom.base_scope().root_node(),
+                dom.base_scope().root_node().template.roots,
+                attr,
+                expected,
+            )
+        };
+        assert!(has_attr("aria-label", "Case construction"));
+        assert!(has_attr("aria-label", "Case style"));
+        assert!(has_attr("aria-label", "Mounting style"));
+        assert!(has_attr("aria-label", "Plate design"));
+        assert!(has_attr("data-choice-style", "mode"));
+        assert!(
+            !crate::cad_presentation::test_support::contains_rendered_text(
+                &dom,
+                "Apply Recessed Tray preset"
+            )
+        );
+        if !basics_only {
+            // Diagnostics uses PanelAccordion (with lazy Callout body when empty)
+            // and Process & manufacturing defers LazyManufacturingSection.
+            assert!(
+                crate::cad_presentation::test_support::contains_rendered_text(
+                    &dom,
+                    "Mechanical diagnostics"
+                )
+            );
+            assert!(
+                !crate::cad_presentation::test_support::contains_rendered_text(
+                    &dom,
+                    "Per-part process overrides"
+                )
+            );
+            assert!(
+                !crate::cad_presentation::test_support::contains_rendered_text(
+                    &dom,
+                    "No current mechanical findings."
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
+    use super::architecture::*;
+    use super::gasket::with_carrier;
+    use boardstudio_application::{Scope, SnapshotToken};
+    use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
+    use boardstudio_core_mechanical::mechanical::edit::preview_edits;
+    use boardstudio_model::model::{EnclosureArchitecture, GasketCarrier, TrayProfile, Vec2};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+    let mut config = default_mech_config("board");
+    config.architecture = Some(EnclosureArchitecture::Tray);
+    config.tray_profile = Some(TrayProfile::LowProfile);
+    config.tray_rim_height = Some(6.0);
+    let document = TestDoc::new("draft-preview")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .with(|doc| doc.mechanical = Some(config.clone()))
+        .build();
+    let runtime = Runtime::new().unwrap();
+    runtime.open_project(document).unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let scope: Scope = runtime.scope().unwrap();
+    let token: SnapshotToken = accepted.token;
+
+    // Resetting to Tray clears tray_profile & tray_rim_height; helper flags side effects.
+    let reset_draft = ConstructionDraft {
+        base_revision: accepted.document.revision,
+        architecture: EnclosureArchitecture::Tray,
+        tray_profile: Some(TrayProfile::Recessed),
+        tray_rim_height: None,
+    };
+    let reset_patches = draft_patches(&config, &reset_draft);
+    let reset_edits: Vec<_> = reset_patches
+        .iter()
+        .cloned()
+        .map(|change| MechanicalEdit {
+            target: MechanicalTarget::Board {
+                board_id: scope.board_id.clone(),
+            },
+            change,
+            mounting_hole: None,
+        })
+        .collect();
+    let reset_preview = preview_edits(
+        &accepted.document,
+        &accepted.scene.board_contours,
+        accepted.document.revision,
+        &reset_edits,
+    )
+    .unwrap();
+    assert!(has_dependent_side_effects(&reset_preview));
+    assert!(reset_preview.dependent_changes.iter().any(|c| {
+        dependent_change_summary(c, &reset_draft.architecture).contains("tray rim height")
+    }));
+
+    // Switching from Tray -> Floating-PCB Gasket auto-places tabs or changes mount.
+    let gasket_arch = with_carrier(
+        &with_mount_style(&EnclosureArchitecture::Tray, MountStyle::Gasket),
+        GasketCarrier::Pcb,
     );
-    assert_eq!(active_preset(&config), None);
+    let gasket_draft = ConstructionDraft {
+        base_revision: accepted.document.revision,
+        architecture: gasket_arch.clone(),
+        tray_profile: Some(TrayProfile::LowProfile),
+        tray_rim_height: Some(6.0),
+    };
+    let gasket_patches = draft_patches(&config, &gasket_draft);
+    assert_eq!(gasket_patches.len(), 1);
+
+    // Sequence commit applies multi-patch Tray transition cleanly.
+    let mut current_identity = ScopedOwner::new(scope, token, accepted.document.revision);
+    for patch in reset_patches {
+        let req = MechanicalSettingsRequest {
+            identity: current_identity.clone(),
+            request_id: 1,
+            field_id: patch.field_id(),
+            edit: MechanicalSettingsEdit::Change(patch),
+        };
+        let next = runtime
+            .commit(
+                "mechanical-settings",
+                plan_patch(&req, None, &runtime.model().accepted.unwrap()).unwrap(),
+            )
+            .unwrap();
+        current_identity =
+            ScopedOwner::new(current_identity.scope, next.token, next.document.revision);
+    }
+    let updated_model = runtime.model();
+    let updated = updated_model
+        .accepted
+        .as_ref()
+        .unwrap()
+        .document
+        .mechanical
+        .as_ref()
+        .unwrap();
+    assert_eq!(updated.tray_profile, Some(TrayProfile::Recessed));
+    assert_eq!(updated.tray_rim_height, None);
 }

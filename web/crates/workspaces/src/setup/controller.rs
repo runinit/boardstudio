@@ -105,7 +105,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     let wiring_error = try_use_context::<SetupWiringError>()
         .map(|slot| slot.0)
         .unwrap_or(fallback_wiring_error);
-    let full_case_settings = use_signal(|| false);
+    let case_return_stage = use_signal(|| None::<SetupGuideStage>);
     let resolution = use_guide_wiring(
         &runtime,
         shared_wiring.as_ref(),
@@ -132,7 +132,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
         adapter,
         workspace,
         guide_preferences,
-        full_case_settings,
+        case_return_stage,
     );
     let Some(preferences) = guide else {
         return ChromeGuideSlots::default();
@@ -149,7 +149,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
     let guide_error = name_edit
         .failure_message(session_epoch, project_id)
         .or(wiring_error());
-    let show_full_case = full_case_settings() && active_workspace == Workspace::Case;
+    let show_full_case = case_return_stage().is_some() && active_workspace == Workspace::Case;
     render_guide_slots(
         ProjectSetupGuideProps {
             stage,
@@ -176,7 +176,7 @@ pub fn use_setup_guide_chrome(input: SetupGuideChromeInput) -> ChromeGuideSlots 
                 .filter(|_| stage == SetupGuideStage::Project),
         },
         guide_error,
-        show_full_case.then_some(full_case_settings),
+        show_full_case.then_some(actions.on_back_to_guide),
         input.full_case_settings_panel,
         input.hardware_split,
         input.hardware_wired,
@@ -288,6 +288,7 @@ fn use_auto_open_matrix(
 struct GuideActions {
     on_stage_change: EventHandler<SetupGuideStage>,
     on_open_workspace: EventHandler<Workspace>,
+    on_back_to_guide: EventHandler<()>,
     on_dismiss: EventHandler<()>,
     on_finish: EventHandler<()>,
 }
@@ -299,7 +300,7 @@ fn use_guide_actions(
     adapter: SelectionAdapter,
     workspace: Signal<Workspace>,
     preferences: Signal<Option<SetupGuidePreferences>>,
-    mut full_case_settings: Signal<bool>,
+    mut case_return_stage: Signal<Option<SetupGuideStage>>,
 ) -> GuideActions {
     let runtime = store.runtime();
     let panels = store.panels;
@@ -322,7 +323,7 @@ fn use_guide_actions(
             prefs.open = true;
             persist_preferences(preferences, prefs);
             if stage != SetupGuideStage::Case {
-                full_case_settings.set(false);
+                case_return_stage.set(None);
             }
             activate_stage(stage, workspace, requested_workspace_panel, panels);
             clear_selection(&runtime, &adapter);
@@ -333,7 +334,9 @@ fn use_guide_actions(
         let mut workspace = workspace;
         use_callback(move |target: Workspace| {
             if target == Workspace::Case {
-                full_case_settings.set(true);
+                let return_stage = current_preferences(&project_id)
+                    .map_or(SetupGuideStage::Case, |prefs| prefs.current_stage);
+                case_return_stage.set(Some(return_stage));
                 workspace.set(Workspace::Case);
                 return;
             }
@@ -356,9 +359,22 @@ fn use_guide_actions(
             clear_selection(&runtime, &adapter);
         })
     };
+    let on_back_to_guide = {
+        let project_id = project_id.to_owned();
+        use_callback(move |()| {
+            let return_stage = (*case_return_stage.peek()).unwrap_or(SetupGuideStage::Case);
+            case_return_stage.set(None);
+            if let Some(mut prefs) = current_preferences(&project_id) {
+                prefs.current_stage = return_stage;
+                prefs.open = true;
+                persist_preferences(preferences, prefs);
+            }
+            activate_stage(return_stage, workspace, requested_workspace_panel, panels);
+        })
+    };
     let dismiss_guide = move |project_id: &str| {
-        let mut full_case = full_case_settings;
-        full_case.set(false);
+        let mut return_stage = case_return_stage;
+        return_stage.set(None);
         if let Some(mut prefs) = current_preferences(project_id) {
             prefs.open = false;
             persist_preferences(preferences, prefs);
@@ -384,6 +400,7 @@ fn use_guide_actions(
     GuideActions {
         on_stage_change,
         on_open_workspace,
+        on_back_to_guide,
         on_dismiss,
         on_finish,
     }
@@ -400,7 +417,7 @@ fn clear_selection(runtime: &Rc<Runtime>, adapter: &SelectionAdapter) {
 fn render_guide_slots(
     guide: ProjectSetupGuideProps,
     guide_error: Option<String>,
-    full_case_settings: Option<Signal<bool>>,
+    on_back_to_guide: Option<EventHandler<()>>,
     full_case_settings_panel: Option<Element>,
     hardware_split: bool,
     hardware_wired: bool,
@@ -410,22 +427,22 @@ fn render_guide_slots(
         section {
             class: "absolute inset-y-0 left-0 z-24 flex w-[min(380px,calc(100vw-32px))] max-w-[calc(100%-16px)] flex-col overflow-hidden border-r border-border-strong bg-card shadow-[8px_0_24px_rgb(0_0_0/16%)] [&>[role=alert]]:mx-4 [&>[role=alert]]:mt-3 [&>[role=alert]]:text-destructive max-[760px]:z-40 max-[760px]:w-[min(380px,calc(100vw-16px))]",
             aria_label: "Keyboard setup",
-            if let Some(mut full_case_settings) = full_case_settings {
+            if let Some(on_back) = on_back_to_guide {
                 aside {
-                    class: "flex min-h-0 flex-1 flex-col bg-card p-4 [&>header]:flex [&>header]:items-center [&>header]:gap-3 [&>header]:pb-4 [&>header_h2]:m-0 [&>header_h2]:text-lg",
+                    class: "flex min-h-0 min-w-0 flex-1 flex-col bg-card p-4 [&>header]:flex [&>header]:items-center [&>header]:gap-3 [&>header]:pb-4 [&>header_h2]:m-0 [&>header_h2]:text-lg",
                     aria_label: "Full case settings",
                     header {
                         Button {
                             variant: ButtonVariant::Secondary,
                             class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
                             aria_label: "Back to setup guide",
-                            onclick: move |_| full_case_settings.set(false),
+                            onclick: move |_| on_back.call(()),
                             boardstudio_web_ui_shared::ui::icons::ArrowLeft { class: "size-5" }
                             "Back to guide"
                         }
                         h2 { "Case settings" }
                     }
-                    div { class: "min-h-0 overflow-y-auto",
+                    div { class: "min-h-0 min-w-0 overflow-y-auto",
                         if let Some(full_panel) = full_case_settings_panel {
                             {full_panel}
                         }

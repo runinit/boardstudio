@@ -140,7 +140,7 @@ pub fn ProjectSetupGuide(
                             aria_label: title,
                             aria_current: (stage == item_stage).then_some("step"),
                             "aria-description": if ready { "Ready" } else { "Not ready" },
-                            class: if stage == item_stage { "flex min-h-11 w-full items-center gap-2.5 bg-selected px-2 py-1.5 text-left [&_[data-slot=stepper-item]]:items-center [&_[data-slot=stepper-title]]:text-left" } else { "flex min-h-11 w-full items-center gap-2.5 px-2 py-1.5 text-left [&_[data-slot=stepper-item]]:items-center [&_[data-slot=stepper-title]]:text-left" },
+                            class: if stage == item_stage { "relative flex min-h-11 w-full items-center gap-2.5 rounded-md bg-selected pl-3 pr-2 py-1.5 text-left text-selected-foreground before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-[3px] before:-translate-y-1/2 before:rounded-r-xs before:bg-[var(--selection-edge)] [&_[data-slot=stepper-item]]:items-center [&_[data-slot=stepper-title]]:text-left [&_[data-slot=stepper-title]]:font-semibold" } else { "flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-[var(--hover-surface)] [&_[data-slot=stepper-item]]:items-center [&_[data-slot=stepper-title]]:text-left" },
                             // Readiness is independent of stage order; only this status presentation remounts.
                             Stepper {
                                 key: "{stage == item_stage}-{ready}",
@@ -214,7 +214,7 @@ pub fn ProjectSetupGuide(
                                     }
                                 } else if item_stage == SetupGuideStage::Case {
                                     p {
-                                        "Optional. Set the basics here, then refine your case in the full editor."
+                                        "Optional. Configure your case style, mount, and plate here, or open the full case editor for dimensions and hardware."
                                     }
                                     if let Some(case_basics) = case_basics.clone() {
                                         {case_basics}

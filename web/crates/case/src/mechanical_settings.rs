@@ -40,7 +40,8 @@ use boardstudio_web_runtime::captured_case::try_resolved_mechanical_cached;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace, use_app_store};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    DisclosureCard, FindingCard, ItemCard, PanelAccordion, PanelSection, SectionHeading, SubSection,
+    ChoiceRow, ChoiceStyle, FindingCard, ItemCard, PanelAccordion, PanelSection, SectionHeading,
+    SubSection,
 };
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
@@ -59,8 +60,10 @@ mod exterior_profile;
 mod gasket;
 mod part_mounting;
 mod tray;
+#[allow(dead_code)] // Unowned sibling module retains legacy preset diagram variants until closeout.
 mod visual_cards;
 
+#[allow(dead_code)] // Unowned sibling module retains legacy mount_options helper until closeout.
 mod controls;
 mod sections;
 mod state;
@@ -80,12 +83,11 @@ pub(crate) use controls::{
     gasket_anchor, gasket_support_id, is_gasket_layer, method_options,
 };
 use controls::{
-    SettingsBanner, bottom_foam_toggle_patch, mount_label, mount_options, plate_foam_toggle_patch,
+    SettingsBanner, bottom_foam_toggle_patch, mount_label, plate_foam_toggle_patch,
     submit_settings_request,
 };
 use sections::{
-    ArchitectureSectionAccordion, ConstructionPresetSection, DimensionsSection,
-    OpeningsHardwareSection, ProcessManufacturingSection,
+    ConstructionSection, DimensionsSection, OpeningsHardwareSection, ProcessManufacturingSection,
 };
 
 #[cfg(test)]
@@ -202,15 +204,47 @@ fn MechanicalSettingsBody(
             return rsx! { p { role: "status", "Case settings are loading." } };
         };
         let reason = (!status.editable).then(|| "Read-only right now.".to_owned());
+        let disabled = status.disabled_reason.clone().filter(|_| !status.editable);
         return rsx! {
-            section { class: "grid gap-4 border-0 bg-transparent p-0", aria_label: "Basic case setup",
-                SelectField::<MechanicalMount> { label: "Mounting style", aria_label: "Case mounting style", value: config.mount.clone(), disabled_reason: reason.clone(),
-                    options: mount_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMount(v)) }
-                ToggleField { label: "Include a battery", aria_label: "Include a battery", checked: config.battery.is_some(),
+            section { class: "grid min-w-0 gap-4 border-0 bg-transparent p-0", aria_label: "Basic case setup",
+                SettingsBanner {
+                    disabled,
+                    feedback: state.feedback,
+                    hole_error: state.hole_error,
+                    retry_hole: state.retry_hole,
+                    hole_loaded: source.hole_loaded,
+                    editable: status.editable,
+                    send,
+                }
+                architecture::ConstructionEditor {
+                    config: config.clone(),
+                    send,
+                    compact: true,
+                    hydrated: true,
+                    editable: status.editable,
+                }
+                ToggleField {
+                    label: "Include a battery",
+                    aria_label: "Include a battery",
+                    checked: config.battery.is_some(),
                     disabled_reason: wireless_battery.or_else(|| reason.clone()),
-                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
-                SelectField::<PlateMethod> { label: "Case process", aria_label: "Case fabrication process", value: config.method.clone(), disabled_reason: reason,
-                    options: method_options(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)) }
+                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)),
+                }
+                div { class: "case-option-group",
+                    div { class: "case-option-intro",
+                        span { "Case process" }
+                        small { "Default fabrication process" }
+                    }
+                    ChoiceRow::<PlateMethod> {
+                        aria_label: "Case fabrication process".to_owned(),
+                        value: config.method.clone(),
+                        options: method_options(),
+                        wrap: true,
+                        disabled: !status.editable,
+                        choice_style: ChoiceStyle::Mode,
+                        on_select: move |v| send.send(MechanicalSettingsPatch::SetMethod(v)),
+                    }
+                }
             }
         };
     }
@@ -336,15 +370,10 @@ fn MechanicalSettingsBody(
     let stack_count = resolved_stack_rows(&scene.layers).len();
     rsx! {
         div { class: "flex flex-col min-w-0 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
-            ConstructionPresetSection {
+            ConstructionSection {
                 config: config.clone(),
                 source: source.clone(),
                 banner,
-                editable,
-                send,
-            }
-            ArchitectureSectionAccordion {
-                config: config.clone(),
                 show_secondary,
                 editable,
                 send,

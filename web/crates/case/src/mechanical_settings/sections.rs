@@ -19,8 +19,10 @@ pub(crate) fn DiagnosticsSection(
     rsx! {
         section { class: "od-panel-section", "aria-label": "Mechanical diagnostics",
             if findings.is_empty() {
-                DisclosureCard {
+                PanelAccordion {
                     title: "Mechanical diagnostics".to_owned(),
+                    default_open: false,
+                    lazy: true,
                     Callout { "No current mechanical findings." }
                 }
             } else {
@@ -42,37 +44,30 @@ pub(crate) fn DiagnosticsSection(
 }
 
 #[component]
-pub(super) fn ConstructionPresetSection(
+pub(super) fn ConstructionSection(
     config: Rc<MechanicalConfiguration>,
     source: Source,
     banner: Element,
-    editable: bool,
-    send: Sender,
-) -> Element {
-    rsx! {
-        PanelSection { title: "Construction preset".to_owned(),
-            {banner}
-            if source.mechanical_state == MechanicalState::Auto {
-                Callout { "Auto-generated defaults · edits save to project" }
-            }
-            Fields { editable,
-                architecture::PresetStrip { config, send }
-            }
-        }
-    }
-}
-
-#[component]
-pub(super) fn ArchitectureSectionAccordion(
-    config: Rc<MechanicalConfiguration>,
     show_secondary: bool,
     editable: bool,
     send: Sender,
 ) -> Element {
     rsx! {
-        PanelAccordion { title: "Architecture & mount".to_owned(), default_open: true,
+        PanelSection {
+            title: "Construction".to_owned(),
+            aria_label: "Construction".to_owned(),
+            {banner}
+            if source.mechanical_state == MechanicalState::Auto {
+                Callout { "Auto-generated defaults · edits save to project" }
+            }
             Fields { editable,
-                architecture::ArchitectureSection { config, send, hydrated: show_secondary }
+                architecture::ConstructionEditor {
+                    config,
+                    send,
+                    compact: false,
+                    hydrated: show_secondary,
+                    editable,
+                }
             }
         }
     }
@@ -118,7 +113,7 @@ pub(super) fn ProcessManufacturingSection(
         .map(|(method, label, detail, diagram)| VisualChoice::new(method, label, detail, diagram))
         .collect();
     rsx! {
-        PanelAccordion { title: "Process & manufacturing".to_owned(), default_open: false,
+        PanelAccordion { title: "Process & manufacturing".to_owned(), default_open: false, lazy: true,
             Fields { editable,
                 VisualChoiceGrid::<PlateMethod> {
                     label: "Manufacturing process",
@@ -128,9 +123,8 @@ pub(super) fn ProcessManufacturingSection(
                     on_select: move |method| send.send(MechanicalSettingsPatch::SetMethod(method)),
                 }
             }
-            DisclosureCard {
+            SubSection {
                 title: "Per-part overrides & JLCPCB presets".to_owned(),
-                default_open: false,
                 LazyManufacturingSection { owner, config, assembly, editable, send }
             }
         }

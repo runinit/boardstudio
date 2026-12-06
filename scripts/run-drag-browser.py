@@ -450,7 +450,7 @@ class Smoke:
             }
             const buttons = [...document.querySelectorAll('button,[role="button"]')]
                 .filter(button => button.getClientRects().length && !button.disabled && !button.closest('[inert]'));
-            if (buttons.some(button => button.getAttribute('aria-label') === 'Apply Recessed Tray preset')) {
+            if (buttons.some(button => button.closest('[aria-label="Case construction"], [aria-label="Mounting style"]'))) {
                 return 'open';
             }
             if (buttons.some(button => button.textContent.trim() === 'Open full case settings')) {
@@ -822,7 +822,7 @@ class Smoke:
                 .some(el => el.textContent.trim() === 'Assembly settings'
                     && el.getClientRects().length && !el.disabled)"""):
             self.button("Assembly settings")
-        self.button("Rigid")
+        self.click('[aria-label="Mounting style"] button', "Rigid")
         rigid_doc = wait_for(lambda: (project if (project := self.persisted_after(before_preset["revision"]))
                                       and mechanical_mounts(project) == ["rigid"] else None),
                              "rigid mount save", 60)

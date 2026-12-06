@@ -39,6 +39,42 @@ fn dispatch_request(
     hole: Signal<Option<Rc<PartDefinition>>>,
     request: &MechanicalSettingsRequest,
 ) -> Result<(), String> {
+    if let MechanicalSettingsEdit::Sequence(patches) = &request.edit {
+        if patches.is_empty() {
+            return Ok(());
+        }
+        for (index, patch) in patches.iter().enumerate() {
+            let identity = if index == 0 {
+                request.identity.clone()
+            } else {
+                let accepted = runtime
+                    .with_model(|model| model.accepted.clone())
+                    .ok_or("No accepted keyboard.")?;
+                ScopedOwner::new(
+                    request.identity.scope.clone(),
+                    accepted.token,
+                    accepted.document.revision,
+                )
+            };
+            let step = MechanicalSettingsRequest {
+                identity,
+                request_id: request.request_id,
+                field_id: patch.field_id(),
+                edit: MechanicalSettingsEdit::Change(patch.clone()),
+            };
+            dispatch_single_request(runtime, commit, hole, &step)?;
+        }
+        return Ok(());
+    }
+    dispatch_single_request(runtime, commit, hole, request)
+}
+
+fn dispatch_single_request(
+    runtime: &Rc<Runtime>,
+    commit: &ScopedCommit,
+    hole: Signal<Option<Rc<PartDefinition>>>,
+    request: &MechanicalSettingsRequest,
+) -> Result<(), String> {
     let field = Some(request.field_id.as_str());
     // Read-only projection: clone only the accepted snapshot,
     // not the whole `ReadModel`.
@@ -94,6 +130,7 @@ fn dispatch_request(
 fn is_reviewed_link(edit: &MechanicalSettingsEdit) -> bool {
     let change = match edit {
         MechanicalSettingsEdit::Change(change) => change,
+        MechanicalSettingsEdit::Sequence(_) => return false,
         MechanicalSettingsEdit::Reviewed { change, .. } => change,
     };
     matches!(
@@ -115,6 +152,9 @@ pub(in crate::mechanical_settings) fn plan_patch(
     let identity = &request.identity;
     let (change, review) = match &request.edit {
         MechanicalSettingsEdit::Change(change) => (change, None),
+        MechanicalSettingsEdit::Sequence(_) => {
+            return Err("Multi-step mechanical edits must be dispatched sequentially.".into());
+        }
         MechanicalSettingsEdit::Reviewed {
             change,
             fingerprint,
