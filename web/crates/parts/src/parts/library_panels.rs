@@ -7,102 +7,44 @@ use boardstudio_web_ui_shared::inspector_primitives::{
     ChoiceRow, SectionHeading, StatusBadgeTone, StickyActionFooter,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CatalogFilter {
-    All,
-    Assemblies,
-    Category(CatalogCategory),
+#[path = "library_panels/catalog.rs"]
+mod catalog;
+#[path = "library_panels/footer.rs"]
+mod footer;
+use catalog::{CatalogFilter, CatalogRows, catalog_list, category_sprites};
+use footer::{CatalogFooter, placement_counts};
+
+/// Selection signals the catalog rows and sticky footer write when the user
+/// picks an entry, a key assembly preset, or an assembly option.
+#[derive(Clone, Copy)]
+struct CatalogSelection {
+    selected: PartsSelection,
+    view_generation: Signal<u64>,
+    generation: Signal<u64>,
+    preview_activation: Signal<u64>,
+    assembly_selection: Signal<Option<assembly_editor::MatrixPresetId>>,
+    assembly_orientation: Signal<assembly_editor::SwitchOrientation>,
 }
 
-fn entry_spec_meta(entry: &CatalogEntry) -> String {
-    let pads = entry.definition.pads.len();
-    let envelope = details_logic::envelope_size(&entry.definition);
-    match (&entry.definition.kind, pads, envelope) {
-        (PartKind::Switch | PartKind::Controller, p, Some((w, _))) if p > 0 => {
-            format!("{p}-pin · {w:.1} mm")
-        }
-        (PartKind::Controller, p, None) if p > 0 => format!("{p} pins"),
-        (_, p, Some((w, _))) if p > 0 => format!("{p}-pad · {w:.1} mm"),
-        (_, p, None) if p > 0 => format!("{p} pads"),
-        (_, 0, Some((w, h))) => format!("{w:.1} × {h:.1} mm"),
-        _ => details_logic::category_label(&entry.definition).to_owned(),
+impl CatalogSelection {
+    /// Selects a definition (with its key assembly preset, if any) and restarts its preview.
+    fn select(
+        mut self,
+        preset: Option<assembly_editor::MatrixPresetId>,
+        scope: Option<Scope>,
+        definition_id: String,
+    ) {
+        self.assembly_selection.set(preset);
+        self.selected.set(Some((scope, definition_id)));
+        self.view_generation.set((self.view_generation)() + 1);
+        self.bump_preview();
     }
-}
 
-fn footer_title(base: &str, placed_count: usize) -> String {
-    if placed_count > 0 {
-        format!("{base} · placed ×{placed_count}")
-    } else {
-        base.to_owned()
-    }
-}
-
-fn entry_footer_subtitle(entry: &CatalogEntry) -> String {
-    let source = details_logic::source_name(entry.source, &entry.definition);
-    let pads = entry.definition.pads.len();
-    let envelope = details_logic::envelope_size(&entry.definition);
-    match (pads, envelope) {
-        (p, Some((w, h))) if p > 0 => format!("{p} pads · {w:.1} × {h:.1} mm"),
-        (p, None) if p > 0 => format!("{p} pads · {source}"),
-        (0, Some((w, h))) => format!("{w:.1} × {h:.1} mm · {source}"),
-        _ => source.to_owned(),
-    }
-}
-
-fn category_glyph_suffix(kind: CatalogFilter) -> &'static str {
-    match kind {
-        CatalogFilter::Assemblies => "asm",
-        CatalogFilter::Category(category) => match category {
-            CatalogCategory::Switches => "sw",
-            CatalogCategory::Controllers => "mcu",
-            CatalogCategory::Stabilizers => "stab",
-            CatalogCategory::Displays => "disp",
-            CatalogCategory::Connectors => "conn",
-            CatalogCategory::Input => "input",
-            CatalogCategory::Led => "led",
-            CatalogCategory::Mounting => "mount",
-            CatalogCategory::Utility => "util",
-        },
-        CatalogFilter::All => "util",
-    }
-}
-
-fn category_glyph(sprite_prefix: &str, kind: CatalogFilter) -> Element {
-    let suffix = category_glyph_suffix(kind);
-    rsx! {
-        svg {
-            view_box: "0 0 24 24",
-            fill: "none",
-            stroke: "currentColor",
-            stroke_width: "1.7",
-            stroke_linecap: "round",
-            stroke_linejoin: "round",
-            "aria-hidden": "true",
-            r#use { href: "#{sprite_prefix}-{suffix}" }
-        }
-    }
-}
-
-#[component]
-fn CatalogRowItem(
-    id: Rc<str>,
-    label: Rc<str>,
-    spec: Rc<str>,
-    sprite_prefix: Rc<str>,
-    category: CatalogFilter,
-    selected: bool,
-    on_select: EventHandler<Rc<str>>,
-) -> Element {
-    rsx! {
-        button {
-            r#type: "button",
-            class: if selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
-            aria_pressed: selected,
-            onclick: move |_| on_select.call(id.clone()),
-            span { class: "objects-tree-glyph", {category_glyph(&sprite_prefix, category)} }
-            span { class: "objects-tree-label", "{label}" }
-            span { class: "objects-tree-meta", "{spec}" }
-        }
+    fn bump_preview(mut self) {
+        self.generation
+            .with_mut(|value| *value = value.wrapping_add(1));
+        self.preview_activation
+            .with_mut(|value| *value = value.wrapping_add(1));
     }
 }
 
@@ -113,7 +55,7 @@ pub fn PartsLibraryPanel(
     scope: Option<Scope>,
     workspace: Signal<Workspace>,
     mut query: PartsQuery,
-    mut selected: PartsSelection,
+    selected: PartsSelection,
     mut view_generation: Signal<u64>,
     selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
     on_place_controller: EventHandler<String>,
@@ -127,15 +69,20 @@ pub fn PartsLibraryPanel(
 ) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:parts_library");
     let mut category = use_signal(|| CatalogFilter::All);
-    let mut generation = use_context::<PartsSelectionGeneration>().0;
-    let mut preview_activation = use_context::<PartsPreviewActivation>().0;
-    let mut assembly_selection = use_context::<PartsAssemblySelection>().0;
-    let mut assembly_orientation = use_context::<PartsAssemblyOrientation>().0;
+    let selection = CatalogSelection {
+        selected,
+        view_generation,
+        generation: use_context::<PartsSelectionGeneration>().0,
+        preview_activation: use_context::<PartsPreviewActivation>().0,
+        assembly_selection: use_context::<PartsAssemblySelection>().0,
+        assembly_orientation: use_context::<PartsAssemblyOrientation>().0,
+    };
+    let mut generation = selection.generation;
     let catalogue = use_catalogue(&snapshot, &scope);
 
     let active_category = category();
     let search = query().trim().to_lowercase();
-    let active_assembly = assembly_selection();
+    let active_assembly = (selection.assembly_selection)();
     let apply_to_key = selected_context().as_ref().is_some_and(|ctx| {
         scope.as_ref() == Some(&ctx.scope)
             && matches!(ctx.context, crate::objects::TreeContext::Key { .. })
@@ -145,44 +92,7 @@ pub fn PartsLibraryPanel(
     let catalog_rows = use_memo(use_reactive(
         (&entries, &active_category, &search),
         |(entries, active_category, search)| {
-            let entries = entries?;
-            let listed = catalogue_choices(&entries);
-            let default_id = selected_definition_id(&listed, &search, None, &None);
-            let assemblies = if matches!(
-                active_category,
-                CatalogFilter::All | CatalogFilter::Assemblies
-            ) {
-                matching_assembly_presets(&search)
-                    .into_iter()
-                    .map(|preset| preset.id)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut groups = CatalogCategory::ALL
-                .iter()
-                .map(|&cat| (cat, cat.label(), Vec::new()))
-                .collect::<Vec<_>>();
-            let mut by_id = std::collections::HashMap::new();
-            for entry in listed {
-                by_id
-                    .entry(entry.definition.id.clone())
-                    .or_insert_with(|| entry.clone());
-                let category = catalog_category(&entry.definition);
-                if (active_category == CatalogFilter::All
-                    || active_category == CatalogFilter::Category(category))
-                    && details_logic::matches_catalog_search(entry, &search)
-                    && let Some((_, _, rows)) =
-                        groups.iter_mut().find(|(kind, _, _)| *kind == category)
-                {
-                    rows.push((
-                        Rc::<str>::from(entry.definition.id.as_str()),
-                        Rc::<str>::from(preferred_label(&entry.definition)),
-                        Rc::<str>::from(entry_spec_meta(entry)),
-                    ));
-                }
-            }
-            Some((by_id, default_id, assemblies, groups))
+            Some(CatalogRows::build(&entries?, active_category, &search))
         },
     ));
     let scope_id = dioxus::core::current_scope_id().0;
@@ -214,283 +124,58 @@ pub fn PartsLibraryPanel(
 
     let on_select_entry = use_callback({
         let scope = scope.clone();
-        move |id: Rc<str>| {
-            assembly_selection.set(None);
-            selected.set(Some((scope.clone(), id.to_string())));
-            view_generation.set(view_generation() + 1);
-            generation.with_mut(|value| *value = value.wrapping_add(1));
-            preview_activation.with_mut(|value| *value = value.wrapping_add(1));
+        move |id: Rc<str>| selection.select(None, scope.clone(), id.to_string())
+    });
+    let on_select_assembly = use_callback({
+        let scope = scope.clone();
+        move |preset_id: assembly_editor::MatrixPresetId| {
+            let definition_id = assembly_editor::preset_info(preset_id).definition_id;
+            selection.select(Some(preset_id), scope.clone(), definition_id.to_owned());
         }
     });
     let placement_counts = use_memo(use_reactive((&snapshot.token, &scope), {
         let document = snapshot.document.clone();
-        move |(_, scope)| {
-            let board_part_ids: Option<std::collections::HashSet<&str>> =
-                scope.as_ref().and_then(|s| {
-                    document
-                        .boards
-                        .iter()
-                        .find(|board| board.id == s.board_id)
-                        .map(|board| board.part_ids.iter().map(String::as_str).collect())
-                });
-            let mut by_def = std::collections::HashMap::<String, usize>::new();
-            let mut total = 0usize;
-            for part in &document.parts {
-                if board_part_ids
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(part.id.as_str()))
-                {
-                    *by_def.entry(part.definition_id.clone()).or_default() += 1;
-                    total += 1;
-                }
-            }
-            (by_def, total)
-        }
+        move |(_, scope)| placement_counts(&document, &scope)
     }));
     let catalog_rows = catalog_rows.read();
-    let (content, footer) = if let Some((by_id, default_id, visible_assemblies, groups)) =
-        catalog_rows.as_ref()
-    {
-        let selection = selected();
-        let selected_id = selection
+    let (content, footer) = if let Some(rows) = catalog_rows.as_ref() {
+        let selection_value = selected();
+        let selected_id = selection_value
             .as_ref()
-            .filter(|(selected_scope, id)| selected_scope == &scope && by_id.contains_key(id))
+            .filter(|(selected_scope, id)| selected_scope == &scope && rows.by_id.contains_key(id))
             .map(|(_, id)| id)
-            .or(default_id.as_ref());
-        let selected_entry = selected_id.and_then(|id| by_id.get(id));
-        let no_matches =
-            visible_assemblies.is_empty() && groups.iter().all(|(_, _, rows)| rows.is_empty());
-
-        let mut remaining_rows = row_limit.saturating_sub(visible_assemblies.len());
-        let list = rsx! {
-            div { class: "od-catalog-list",
-                if !visible_assemblies.is_empty() {
-                    div { class: "od-catalog-group", role: "group", aria_label: "Key assemblies",
-                        SectionHeading { title: "Key assemblies".to_owned() }
-                        for &preset_id in visible_assemblies {
-                            {
-                                let preset = assembly_editor::preset_info(preset_id);
-                                let is_selected = active_assembly == Some(preset_id);
-                                let definition_id = preset.definition_id.to_owned();
-                                let scope = scope.clone();
-                                rsx! {
-                                    button {
-                                        key: "asm-{preset.name}",
-                                        r#type: "button",
-                                        class: if is_selected { "objects-tree-item is-selected w-full" } else { "objects-tree-item w-full" },
-                                        aria_pressed: is_selected,
-                                        onclick: move |_| {
-                                            assembly_selection.set(Some(preset_id));
-                                            selected.set(Some((scope.clone(), definition_id.clone())));
-                                            view_generation.set(view_generation() + 1);
-                                            generation.with_mut(|value| *value = value.wrapping_add(1));
-                                            preview_activation.with_mut(|value| *value = value.wrapping_add(1));
-                                        },
-                                        span { class: "objects-tree-glyph", {category_glyph(&sprite_prefix, CatalogFilter::Assemblies)} }
-                                        span { class: "objects-tree-label", "{preset.name}" }
-                                        span { class: "objects-tree-meta", "{preset.spec_label()}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                for (group_category, label, rows) in groups.iter().filter(|(_, _, rows)| !rows.is_empty()) {
-                    {
-                        let visible = rows.len().min(remaining_rows);
-                        remaining_rows -= visible;
-                        let selected_extra = selected_id.and_then(|sel| {
-                            rows[visible..]
-                                .iter()
-                                .find(|(id, _, _)| id.as_ref() == sel.as_str())
-                        });
-                        (visible > 0 || selected_extra.is_some()).then(|| rsx! {
-                            div { key: "{label}", class: "od-catalog-group", role: "group", aria_label: "{label}",
-                                SectionHeading { title: (*label).to_owned() }
-                                for (id, name, spec) in &rows[..visible] {
-                                    CatalogRowItem {
-                                        key: "{id}",
-                                        id: id.clone(),
-                                        label: name.clone(),
-                                        spec: spec.clone(),
-                                        sprite_prefix: sprite_prefix.clone(),
-                                        category: CatalogFilter::Category(*group_category),
-                                        selected: active_assembly.is_none() && selected_id.map(String::as_str) == Some(id.as_ref()),
-                                        on_select: on_select_entry,
-                                    }
-                                }
-                                if let Some((id, name, spec)) = selected_extra {
-                                    CatalogRowItem {
-                                        key: "{id}",
-                                        id: id.clone(),
-                                        label: name.clone(),
-                                        spec: spec.clone(),
-                                        sprite_prefix: sprite_prefix.clone(),
-                                        category: CatalogFilter::Category(*group_category),
-                                        selected: active_assembly.is_none(),
-                                        on_select: on_select_entry,
-                                    }
-                                }
-                            }
-                        })
-                    }
-                }
-
-                if no_matches {
-                    p { class: "od-hint", role: "status", "No parts match this search or filter." }
-                }
-            }
-        };
+            .or(rows.default_id.as_ref());
+        let selected_entry = selected_id.and_then(|id| rows.by_id.get(id));
+        let list = catalog_list(
+            rows,
+            selected_id,
+            active_assembly,
+            row_limit,
+            &sprite_prefix,
+            on_select_entry,
+            on_select_assembly,
+        );
 
         let placement_counts_ref = placement_counts.read();
         let (placed_by_def, placed_total) = &*placement_counts_ref;
-        let placed_total = *placed_total;
-        let placed_hint = (placed_total > 0).then(|| {
-            let mut ws = workspace;
-            let plural = if placed_total == 1 { "" } else { "s" };
-            rsx! {
-                p { class: "od-catalog-footer-hint",
-                    "{placed_total} placement{plural} on the board. "
-                    button {
-                        r#type: "button",
-                        class: "od-footer-link",
-                        onclick: move |_| ws.set(Workspace::Layout),
-                        "View in Layout"
-                    }
-                }
-            }
-        });
-        let error = placement_error.map(|message| {
-            rsx! { Alert { variant: AlertVariant::Destructive, "{message}" } }
-        });
-        let sticky = if let Some(preset_id) = active_assembly {
-            let info = assembly_editor::preset_info(preset_id);
-            let placed_count = placed_by_def.get(info.definition_id).copied().unwrap_or(0);
-            let title = footer_title(info.name, placed_count);
-            let asm_options = rsx! {
-                ChoiceRow::<bool> {
-                    aria_label: format!("Mounting mode for {}", info.name),
-                    value: info.hotswap,
-                    options: vec![
-                        (false, "Solder".to_owned()),
-                        (true, "Hotswap".to_owned()),
-                    ],
-                    on_select: move |hotswap| {
-                        let next = info.with_hotswap(hotswap);
-                        assembly_selection.set(Some(next));
-                        generation.with_mut(|v| *v = v.wrapping_add(1));
-                        preview_activation.with_mut(|v| *v = v.wrapping_add(1));
-                    },
-                }
-                ChoiceRow::<assembly_editor::SwitchOrientation> {
-                    aria_label: "LED orientation".to_owned(),
-                    value: assembly_orientation(),
-                    options: vec![
-                        (assembly_editor::SwitchOrientation::South, "South-facing LED".to_owned()),
-                        (assembly_editor::SwitchOrientation::North, "North-facing LED".to_owned()),
-                    ],
-                    on_select: move |next| {
-                        assembly_orientation.set(next);
-                        generation.with_mut(|v| *v = v.wrapping_add(1));
-                    },
-                }
-                {error}
-            };
-            rsx! {
-                StickyActionFooter {
-                    title,
-                    badge: "Assembly",
-                    badge_tone: StatusBadgeTone::Neutral,
-                    subtitle: format!("{} · {}", info.composition_label(), info.cutout_label()),
-                    options: Some(asm_options),
-                    Button {
-                        variant: ButtonVariant::Default,
-                        button_type: "button",
-                        class: TOUCH_CLS,
-                        disabled: placement_busy,
-                        onclick: move |_| on_place_assembly.call(crate::objects::MatrixPlacementSource::Preset(preset_id)),
-                        "+ Place key assembly"
-                    }
-                    button {
-                        r#type: "button",
-                        class: "od-footer-link",
-                        onclick: move |_| on_open_customize.call(()),
-                        "Customize…"
-                    }
-                    if let Some(hint) = placed_hint {
-                        {hint}
-                    }
-                }
-            }
-        } else if let Some(entry) = selected_entry {
-            let def = &entry.definition;
-            let placed_count = placed_by_def.get(&def.id).copied().unwrap_or(0);
-            let title = footer_title(preferred_label(def), placed_count);
-            let badge = details_logic::category_label(def);
-            let subtitle = entry_footer_subtitle(entry);
-            let is_controller = matches!(def.kind, PartKind::Controller);
-            let definition_id = def.id.clone();
-            let kind = def.kind;
-            let can_apply_to_key = matrix_input_available(def);
-            let place_controller = controller_placement_enabled && is_controller;
-            let apply_unavailable = apply_to_key && !can_apply_to_key && !place_controller;
-            let footer_options = (error.is_some() || place_controller || apply_unavailable).then(|| {
-                rsx! {
-                    if place_controller {
-                        {placement_layout_select(&snapshot, &scope, layout_target)}
-                    }
-                    if apply_unavailable {
-                        Callout { "This footprint needs an independent press contact pair to replace a matrix key. Clear the key selection to place it as a standalone component." }
-                    }
-                    {error}
-                }
-            });
-            rsx! {
-                StickyActionFooter {
-                    title,
-                    badge,
-                    badge_tone: StatusBadgeTone::Neutral,
-                    subtitle,
-                    options: footer_options,
-                    if place_controller {
-                        Button {
-                            variant: ButtonVariant::Default,
-                            button_type: "button",
-                            class: TOUCH_CLS,
-                            disabled: placement_busy,
-                            onclick: move |_| on_place_controller.call(definition_id.clone()),
-                            if placement_busy { "Preparing controller…" } else { "+ Place controller" }
-                        }
-                    } else {
-                        Button {
-                            variant: ButtonVariant::Default,
-                            button_type: "button",
-                            class: TOUCH_CLS,
-                            disabled: placement_busy || apply_unavailable,
-                            onclick: move |_| on_place_component.call(
-                                crate::part_placement::ComponentPlacementAction::PartsInspector {
-                                    definition_id: definition_id.clone(),
-                                    kind,
-                                }
-                            ),
-                            if apply_to_key { "Apply to selected key" } else { "+ Place on board" }
-                        }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "od-footer-link",
-                        onclick: move |_| on_open_customize.call(()),
-                        "Customize…"
-                    }
-                    if let Some(hint) = placed_hint {
-                        {hint}
-                    }
-                }
-            }
-        } else {
-            rsx! {}
-        };
+        let sticky = CatalogFooter {
+            snapshot: &snapshot,
+            scope: &scope,
+            workspace,
+            layout_target,
+            selection,
+            placed_by_def,
+            placed_total: *placed_total,
+            apply_to_key,
+            controller_placement_enabled,
+            placement_busy,
+            placement_error,
+            on_place_controller,
+            on_place_component,
+            on_place_assembly,
+            on_open_customize,
+        }
+        .render(active_assembly, selected_entry);
 
         (list, sticky)
     } else {
@@ -506,40 +191,7 @@ pub fn PartsLibraryPanel(
 
     rsx! {
         section { class: "od-catalog-pane", "aria-label": "Parts catalog",
-            svg { class: "pointer-events-none absolute size-0 overflow-hidden", width: "0", height: "0", "aria-hidden": "true",
-                defs {
-                    symbol { id: "{sprite_prefix}-asm", view_box: "0 0 24 24",
-                        path { d: "M12 2 2 7l10 5 10-5-10-5ZM2 17l10 5 10-5M2 12l10 5 10-5" }
-                    }
-                    symbol { id: "{sprite_prefix}-sw", view_box: "0 0 24 24",
-                        path { d: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 9h10M7 13h4M15 13h2" }
-                    }
-                    symbol { id: "{sprite_prefix}-mcu", view_box: "0 0 24 24",
-                        path { d: "M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7ZM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" }
-                    }
-                    symbol { id: "{sprite_prefix}-stab", view_box: "0 0 24 24",
-                        path { d: "M4 10h16M6 7v10M18 7v10M9 14h6" }
-                    }
-                    symbol { id: "{sprite_prefix}-disp", view_box: "0 0 24 24",
-                        path { d: "M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM6 10h12v4H6z" }
-                    }
-                    symbol { id: "{sprite_prefix}-conn", view_box: "0 0 24 24",
-                        path { d: "M7 7h10v6a5 5 0 0 1-10 0V7ZM10 3v4M14 3v4M12 18v3" }
-                    }
-                    symbol { id: "{sprite_prefix}-input", view_box: "0 0 24 24",
-                        path { d: "M12 5a7 7 0 1 0 0 14 7 7 0 1 0 0-14ZM12 12l4-2" }
-                    }
-                    symbol { id: "{sprite_prefix}-led", view_box: "0 0 24 24",
-                        path { d: "M9 18h6M10 21h4M12 3a5 5 0 0 0-3 9v2h6v-2a5 5 0 0 0-3-9Z" }
-                    }
-                    symbol { id: "{sprite_prefix}-mount", view_box: "0 0 24 24",
-                        path { d: "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16ZM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z" }
-                    }
-                    symbol { id: "{sprite_prefix}-util", view_box: "0 0 24 24",
-                        path { d: "M4 6h16M4 12h16M4 18h10" }
-                    }
-                }
-            }
+            {category_sprites(&sprite_prefix)}
             crate::parts_view_generation::PartsViewGenerationOwner {
                 workspace,
                 view_generation,
