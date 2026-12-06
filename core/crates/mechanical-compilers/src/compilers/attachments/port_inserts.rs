@@ -1,0 +1,103 @@
+use super::positive_finite;
+use crate::compilers::shared::{
+    CompileContext, CompiledEnclosure, is_gasket_architecture, push_issue,
+};
+use crate::mechanical::ports::{is_walled_enclosure_body, straddled_bodies};
+use crate::mechanical::profiles::plate_case_ir;
+use crate::model::{BodyRole, Severity};
+
+pub(super) fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+    if ctx.config.attachments.port_inserts.is_empty() {
+        return;
+    }
+    let walled = out
+        .bodies
+        .iter()
+        .filter(|body| is_walled_enclosure_body(body))
+        .count();
+    for spec in &ctx.config.attachments.port_inserts {
+        if spec.id.trim().is_empty()
+            || spec.port_id.trim().is_empty()
+            || ![spec.width, spec.height, spec.depth]
+                .iter()
+                .all(|v| positive_finite(*v))
+        {
+            super::warn_invalid_spec(out, "port-insert-invalid", "Port insert", &spec.id);
+            continue;
+        }
+        // An unsettled shell (empty contours, zero thickness) fails
+        // `case::prepare`, so only allocate when Stage 3 can settle it: a
+        // multi-body housing whose seam the referenced port straddles.
+        if walled < 2 {
+            push_issue(
+                out,
+                "port-insert-single-body",
+                Severity::Warning,
+                &format!(
+                    "Port insert {} requires a multi-body seam-straddling port; it was skipped.",
+                    spec.id
+                ),
+                vec![],
+            );
+            continue;
+        }
+        if is_gasket_architecture(ctx.config) {
+            push_issue(
+                out,
+                "port-insert-gasket",
+                Severity::Warning,
+                &format!(
+                    "Port insert {} requires a split seam-straddling port; gasket housings pre-distribute ports without splitting, so it was skipped.",
+                    spec.id
+                ),
+                vec![],
+            );
+            continue;
+        }
+        let port = ctx
+            .auto_openings
+            .iter()
+            .chain(out.extra_ports.iter())
+            .find(|port| port.part_id == spec.port_id);
+        let Some(port) = port else {
+            push_issue(
+                out,
+                "port-insert-unknown-port",
+                Severity::Warning,
+                &format!(
+                    "Port insert {} references unknown port {}; it was skipped.",
+                    spec.id, spec.port_id
+                ),
+                vec![],
+            );
+            continue;
+        };
+        let straddles = straddled_bodies(&out.bodies, &port.opening, port.max_reach).len() >= 2;
+        if !straddles {
+            push_issue(
+                out,
+                "port-insert-no-seam",
+                Severity::Warning,
+                &format!(
+                    "Port insert {} does not straddle a multi-body seam; it was skipped.",
+                    spec.id
+                ),
+                vec![],
+            );
+            continue;
+        }
+        // The id must match `ports::emit_port_insert`'s lookup exactly; Stage 3
+        // settles the plug footprint, Z, and thickness from the straddled port.
+        let mut shell = plate_case_ir(
+            ctx.document.revision,
+            spec.id.clone(),
+            spec.id.clone(),
+            ctx.config.board_id.clone(),
+            None,
+            0.0,
+            Vec::new(),
+        );
+        shell.body.role = Some(BodyRole::PortInsert);
+        out.bodies.push(shell);
+    }
+}
