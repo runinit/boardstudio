@@ -29,7 +29,7 @@ use crate::{
     decode_stl, decode_wrl, is_stale_scene_revision,
     math::{
         aabb_corners, camera_pan_delta, is_board_body, is_print_layer, live_pose_matrices,
-        pcb_model_transform, physical_pcb_transform, ray_intersects_aabb,
+        pcb_model_transform, physical_pcb_transform, ray_aabb_t_min, ray_intersects_aabb,
     },
 };
 use boardstudio_board_mesh::{
@@ -2426,36 +2426,6 @@ fn mesh_positions(mesh: &CpuMesh) -> &[Vec3] {
         unreachable!("scene mesh positions are F32");
     };
     positions
-}
-
-fn ray_aabb_t_min(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3, max_t: f32) -> Option<f32> {
-    const EPS: f32 = 1e-4;
-    let mut t_min = 0.0_f32;
-    let mut t_max = max_t;
-    for (o, d, lo, hi) in [
-        (origin.x, direction.x, min.x - EPS, max.x + EPS),
-        (origin.y, direction.y, min.y - EPS, max.y + EPS),
-        (origin.z, direction.z, min.z - EPS, max.z + EPS),
-    ] {
-        if d.abs() < 1e-12 {
-            if o < lo || o > hi {
-                return None;
-            }
-        } else {
-            let inv = 1.0 / d;
-            let mut t0 = (lo - o) * inv;
-            let mut t1 = (hi - o) * inv;
-            if t0 > t1 {
-                std::mem::swap(&mut t0, &mut t1);
-            }
-            t_min = t_min.max(t0);
-            t_max = t_max.min(t1);
-            if t_min > t_max {
-                return None;
-            }
-        }
-    }
-    Some(t_min)
 }
 
 fn mesh_triangle_count(mesh: &CpuMesh) -> usize {

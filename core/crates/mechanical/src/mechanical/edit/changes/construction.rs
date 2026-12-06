@@ -24,6 +24,32 @@ pub(super) fn try_apply(
     board_id: &str,
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
+    if let Some(()) = try_apply_battery(configuration, change, document, board_contours, target)? {
+        return Ok(Some(()));
+    }
+    if let Some(()) = try_apply_body_and_architecture(
+        configuration,
+        change,
+        document,
+        board_contours,
+        board_id,
+        changed,
+    )? {
+        return Ok(Some(()));
+    }
+    if let Some(()) = try_apply_process(configuration, change, document, board_id, changed)? {
+        return Ok(Some(()));
+    }
+    try_apply_part_mounting(configuration, change, document, board_id, changed)
+}
+
+fn try_apply_battery(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+) -> Result<Option<()>, String> {
     match change {
         MechanicalChange::SetBatteryEnabled(enabled) => {
             if document
@@ -114,6 +140,20 @@ pub(super) fn try_apply(
                 ..placed
             });
         }
+        _ => return Ok(None),
+    }
+    Ok(Some(()))
+}
+
+fn try_apply_body_and_architecture(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+    document: &mut ProjectDoc,
+    board_contours: &[BoardContours],
+    board_id: &str,
+    changed: &mut Vec<String>,
+) -> Result<Option<()>, String> {
+    match change {
         MechanicalChange::SetMethod(method) => configuration.method = method.clone(),
         MechanicalChange::SetBottomStyle(style) => {
             configuration.bottom_style = Some(style.clone());
@@ -212,6 +252,19 @@ pub(super) fn try_apply(
             validate_dimension(*field, *value)?;
             set_dimension(configuration, *field, *value)?;
         }
+        _ => return Ok(None),
+    }
+    Ok(Some(()))
+}
+
+fn try_apply_process(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+    document: &ProjectDoc,
+    board_id: &str,
+    changed: &mut Vec<String>,
+) -> Result<Option<()>, String> {
+    match change {
         MechanicalChange::AddProcessOverride { part_id } => {
             if !is_process_target(part_id) {
                 return Err("The selected Case part is no longer available.".into());
@@ -321,93 +374,6 @@ pub(super) fn try_apply(
             }
             changed.push(part_id.clone());
         }
-        MechanicalChange::SetAutoPortEnabled { part_id, enabled } => {
-            if !crate::mechanical::ports::auto_port_candidates(document, board_id)
-                .any(|(part, _)| part.id == *part_id)
-            {
-                return Err("The selected automatic port is no longer available.".into());
-            }
-            let disabled = &mut configuration.disabled_auto_ports;
-            if *enabled {
-                disabled.retain(|id| id != part_id);
-            } else if !disabled.contains(part_id) {
-                disabled.push(part_id.clone());
-                disabled.sort();
-            }
-        }
-        MechanicalChange::SetPartSocket { part_id, socket } => {
-            if let Some(socket) = socket {
-                socket.validate()?;
-            }
-            let part = board_part_mut(document, board_id, part_id)?;
-            if part.socket_kind() != *socket {
-                part.set_socket_kind(*socket);
-                changed.push(part_id.clone());
-            }
-        }
-        MechanicalChange::SetPartStackedOn {
-            part_id,
-            stacked_on,
-        } => {
-            if let Some(spec) = stacked_on {
-                spec.validate()?;
-            }
-            if let Some(spec) = stacked_on {
-                if spec.parent_part_id == *part_id {
-                    return Err("A part cannot be stacked on itself.".into());
-                }
-                let parent_member = document.boards.iter().any(|board| {
-                    board.id == board_id
-                        && board.part_ids.iter().any(|id| id == &spec.parent_part_id)
-                });
-                let Some(parent) = document
-                    .parts
-                    .iter()
-                    .find(|part| part.id == spec.parent_part_id)
-                else {
-                    return Err("The selected parent part is no longer on this board.".into());
-                };
-                if !parent_member {
-                    return Err("The selected parent part is no longer on this board.".into());
-                }
-                let parent_def = document
-                    .definitions
-                    .iter()
-                    .find(|def| def.id == parent.definition_id);
-                if !parent_def.is_some_and(|def| {
-                    crate::mechanical::clearance::nominal_part_height_mm(parent, def).is_some()
-                }) {
-                    return Err(
-                        "The selected parent part has no nominal height to stack onto.".into(),
-                    );
-                }
-                let child = document.parts.iter().find(|part| part.id == *part_id);
-                let child_def = child.and_then(|c| {
-                    document
-                        .definitions
-                        .iter()
-                        .find(|def| def.id == c.definition_id)
-                });
-                if let (Some(child), Some(child_def), Some(parent_def)) =
-                    (child, child_def, parent_def)
-                    && crate::mechanical::keepouts::component_band(child, child_def)
-                        != crate::mechanical::keepouts::component_band(parent, parent_def)
-                {
-                    return Err(
-                        "A part cannot be stacked on a parent mounted on the opposite PCB face."
-                            .into(),
-                    );
-                }
-                if stack_reaches(document, &spec.parent_part_id, part_id) {
-                    return Err("Stacking these parts would create a mounting cycle.".into());
-                }
-            }
-            let part = board_part_mut(document, board_id, part_id)?;
-            if part.stacked_on() != *stacked_on {
-                part.set_stacked_on(stacked_on.clone());
-                changed.push(part_id.clone());
-            }
-        }
         MechanicalChange::SetProcessThickness { part_id, thickness } => {
             if !is_process_target(part_id) {
                 return Err("The selected Case part is no longer available.".into());
@@ -443,8 +409,111 @@ pub(super) fn try_apply(
             changed.push(stabilizer.part_id.clone());
         }
         _ => return Ok(None),
-    };
+    }
     Ok(Some(()))
+}
+
+fn try_apply_part_mounting(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+    document: &mut ProjectDoc,
+    board_id: &str,
+    changed: &mut Vec<String>,
+) -> Result<Option<()>, String> {
+    match change {
+        MechanicalChange::SetAutoPortEnabled { part_id, enabled } => {
+            if !crate::mechanical::ports::auto_port_candidates(document, board_id)
+                .any(|(part, _)| part.id == *part_id)
+            {
+                return Err("The selected automatic port is no longer available.".into());
+            }
+            let disabled = &mut configuration.disabled_auto_ports;
+            if *enabled {
+                disabled.retain(|id| id != part_id);
+            } else if !disabled.contains(part_id) {
+                disabled.push(part_id.clone());
+                disabled.sort();
+            }
+        }
+        MechanicalChange::SetPartSocket { part_id, socket } => {
+            if let Some(socket) = socket {
+                socket.validate()?;
+            }
+            let part = board_part_mut(document, board_id, part_id)?;
+            if part.socket_kind() != *socket {
+                part.set_socket_kind(*socket);
+                changed.push(part_id.clone());
+            }
+        }
+        MechanicalChange::SetPartStackedOn {
+            part_id,
+            stacked_on,
+        } => {
+            if let Some(spec) = stacked_on {
+                spec.validate()?;
+                validate_part_stacking(document, board_id, part_id, spec)?;
+            }
+            let part = board_part_mut(document, board_id, part_id)?;
+            if part.stacked_on() != *stacked_on {
+                part.set_stacked_on(stacked_on.clone());
+                changed.push(part_id.clone());
+            }
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(()))
+}
+
+fn validate_part_stacking(
+    document: &ProjectDoc,
+    board_id: &str,
+    part_id: &str,
+    spec: &PartStackSpec,
+) -> Result<(), String> {
+    if spec.parent_part_id == part_id {
+        return Err("A part cannot be stacked on itself.".into());
+    }
+    let parent_member = document.boards.iter().any(|board| {
+        board.id == board_id && board.part_ids.iter().any(|id| id == &spec.parent_part_id)
+    });
+    let Some(parent) = document
+        .parts
+        .iter()
+        .find(|part| part.id == spec.parent_part_id)
+    else {
+        return Err("The selected parent part is no longer on this board.".into());
+    };
+    if !parent_member {
+        return Err("The selected parent part is no longer on this board.".into());
+    }
+    let parent_def = document
+        .definitions
+        .iter()
+        .find(|def| def.id == parent.definition_id);
+    if !parent_def.is_some_and(|def| {
+        crate::mechanical::clearance::nominal_part_height_mm(parent, def).is_some()
+    }) {
+        return Err("The selected parent part has no nominal height to stack onto.".into());
+    }
+    let child = document.parts.iter().find(|part| part.id == part_id);
+    let child_def = child.and_then(|c| {
+        document
+            .definitions
+            .iter()
+            .find(|def| def.id == c.definition_id)
+    });
+    if let (Some(child), Some(child_def), Some(parent_def)) = (child, child_def, parent_def)
+        && crate::mechanical::keepouts::component_band(child, child_def)
+            != crate::mechanical::keepouts::component_band(parent, parent_def)
+    {
+        return Err(
+            "A part cannot be stacked on a parent mounted on the opposite PCB face.".into(),
+        );
+    }
+    if stack_reaches(document, &spec.parent_part_id, part_id) {
+        return Err("Stacking these parts would create a mounting cycle.".into());
+    }
+    Ok(())
 }
 
 /// The board member a part-mounting change addresses, or an error when the

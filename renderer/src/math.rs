@@ -302,14 +302,18 @@ pub(crate) fn aabb_corners(min: Vec3, max: Vec3) -> [Vec3; 8] {
 /// Slab intersection test between ray `origin + t * direction` (`0 <= t <= max_t`)
 /// and axis-aligned bounding box `[min, max]`. Pads each slab slightly so flat
 /// axis-aligned triangles never suffer false-negative culls from float rounding.
+/// Returns the entry distance `t_min` along the ray where it intersects the
+/// axis-aligned bounding box `[min, max]` within `[0, max_t]`, or `None` on miss.
+/// Pads each slab slightly so flat axis-aligned triangles never suffer
+/// false-negative culls from float rounding.
 #[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn ray_intersects_aabb(
+pub(crate) fn ray_aabb_t_min(
     origin: Vec3,
     direction: Vec3,
     min: Vec3,
     max: Vec3,
     max_t: f32,
-) -> bool {
+) -> Option<f32> {
     const EPS: f32 = 1e-4;
     let mut t_min = 0.0_f32;
     let mut t_max = max_t;
@@ -320,7 +324,7 @@ pub(crate) fn ray_intersects_aabb(
     ] {
         if d.abs() < 1e-12 {
             if o < lo || o > hi {
-                return false;
+                return None;
             }
         } else {
             let inv = 1.0 / d;
@@ -332,11 +336,22 @@ pub(crate) fn ray_intersects_aabb(
             t_min = t_min.max(t0);
             t_max = t_max.min(t1);
             if t_min > t_max {
-                return false;
+                return None;
             }
         }
     }
-    true
+    Some(t_min)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn ray_intersects_aabb(
+    origin: Vec3,
+    direction: Vec3,
+    min: Vec3,
+    max: Vec3,
+    max_t: f32,
+) -> bool {
+    ray_aabb_t_min(origin, direction, min, max, max_t).is_some()
 }
 
 #[cfg(test)]

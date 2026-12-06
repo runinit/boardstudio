@@ -32,6 +32,22 @@ pub(super) fn try_apply(
     identity_floor: IdentityFloor,
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
+    if let Some(()) = try_apply_closure_hardware(configuration, change)? {
+        return Ok(Some(()));
+    }
+    if let Some(()) = try_apply_critical_fit(configuration, change, identity_floor, changed)? {
+        return Ok(Some(()));
+    }
+    if let Some(()) = try_apply_hardware(configuration, change, identity_floor, changed)? {
+        return Ok(Some(()));
+    }
+    try_apply_mounts(configuration, change, document, identity_floor, changed)
+}
+
+fn try_apply_closure_hardware(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+) -> Result<Option<()>, String> {
     match change {
         MechanicalChange::SetClosureInsertPreset(id) => {
             resize_closure_insert(closure_hardware_mut(configuration)?, id)?;
@@ -81,6 +97,18 @@ pub(super) fn try_apply(
         MechanicalChange::SetClosureLengthDatum(datum) => {
             closure_hardware_mut(configuration)?.length_datum = datum.clone();
         }
+        _ => return Ok(None),
+    }
+    Ok(Some(()))
+}
+
+fn try_apply_critical_fit(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+    identity_floor: IdentityFloor,
+    changed: &mut Vec<String>,
+) -> Result<Option<()>, String> {
+    match change {
         MechanicalChange::AddCriticalFit { part_id } => {
             if part_id.is_empty() {
                 return Err("A generated part must be selected for a critical fit.".into());
@@ -156,6 +184,18 @@ pub(super) fn try_apply(
             *endpoint(critical_fit_mut(configuration, fit_id)?) = *value;
             changed.push(fit_id.clone());
         }
+        _ => return Ok(None),
+    }
+    Ok(Some(()))
+}
+
+fn try_apply_hardware(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+    identity_floor: IdentityFloor,
+    changed: &mut Vec<String>,
+) -> Result<Option<()>, String> {
+    match change {
         MechanicalChange::AddHardware {
             part_id,
             feature_id,
@@ -248,6 +288,19 @@ pub(super) fn try_apply(
             }
             changed.push(hardware_id.clone());
         }
+        _ => return Ok(None),
+    }
+    Ok(Some(()))
+}
+
+fn try_apply_mounts(
+    configuration: &mut MechanicalConfiguration,
+    change: &MechanicalChange,
+    document: &ProjectDoc,
+    identity_floor: IdentityFloor,
+    changed: &mut Vec<String>,
+) -> Result<Option<()>, String> {
+    match change {
         MechanicalChange::SetMount(mount) => {
             configuration.architecture = None;
             configuration.mount = mount.clone();
@@ -426,6 +479,6 @@ pub(super) fn try_apply(
             changed.push(removed.id);
         }
         _ => return Ok(None),
-    };
+    }
     Ok(Some(()))
 }
