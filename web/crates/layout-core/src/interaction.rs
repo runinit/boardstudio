@@ -154,6 +154,29 @@ pub struct ActiveRailDrag {
     pub preview: Option<EditOperation>,
 }
 
+impl ActiveRailDrag {
+    fn from_seed(
+        seed: RailDragSeed,
+        pointer_id: i32,
+        start_client: (f64, f64),
+        quick_offset: bool,
+    ) -> Self {
+        Self {
+            pointer_id,
+            transaction_id: seed.transaction_id,
+            tool_label: seed.tool_label,
+            kind: seed.kind,
+            token: seed.token,
+            revision: seed.revision,
+            board_id: seed.board_id,
+            start_client,
+            last_preview: None,
+            quick_offset,
+            preview: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveOutlineDrag {
     pub pointer_id: i32,
@@ -174,6 +197,26 @@ pub struct ActiveOutlineDrag {
 }
 
 impl ActiveOutlineDrag {
+    fn from_seed(seed: OutlineHandleSeed, pointer_id: i32, start_client: (f64, f64)) -> Self {
+        Self {
+            pointer_id,
+            start_client,
+            point_index: seed.point_index,
+            pending: seed.points.clone(),
+            points: seed.points,
+            preview_points: seed.preview_points,
+            original_world: seed.original_world,
+            target: seed.target,
+            anchor: seed.anchor,
+            envelope: seed.envelope,
+            transaction_id: seed.transaction_id,
+            snap: None,
+            preview_submitted: false,
+            moved: false,
+            preview: None,
+        }
+    }
+
     pub fn apply_sample(
         &mut self,
         world: Vec2,
@@ -235,6 +278,60 @@ enum State {
 }
 
 impl State {
+    fn from_seed(
+        seed: GestureSeed,
+        pointer_id: i32,
+        client: (f64, f64),
+        quick_offset: bool,
+    ) -> Self {
+        match seed {
+            GestureSeed::Pan {
+                scope,
+                generation,
+                start_camera,
+                ..
+            } => Self::Panning(ActivePan {
+                pointer_id,
+                scope,
+                generation,
+                origin_px: client,
+                start_camera,
+            }),
+            GestureSeed::PartDrag {
+                scope,
+                generation,
+                origin_mm,
+                positions,
+            } => Self::DraggingParts(ActivePartDrag {
+                pointer_id,
+                scope,
+                generation,
+                gesture_generation: None,
+                origin_px: client,
+                origin_mm,
+                positions,
+                last_sample: None,
+                preview: None,
+                active: false,
+            }),
+            GestureSeed::MatrixRail(seed) => Self::DraggingMatrixRail(ActiveRailDrag::from_seed(
+                seed,
+                pointer_id,
+                client,
+                quick_offset,
+            )),
+            GestureSeed::PartRail(seed) => Self::DraggingPartRail(ActiveRailDrag::from_seed(
+                seed,
+                pointer_id,
+                client,
+                quick_offset,
+            )),
+            GestureSeed::OutlineHandle(seed) => {
+                Self::DraggingOutlineHandle(ActiveOutlineDrag::from_seed(seed, pointer_id, client))
+            }
+        }
+    }
+
     fn mode(&self) -> Option<CanvasMode> {
         match self {
             State::Idle => None,
@@ -459,156 +556,14 @@ impl CanvasInteraction {
                 client,
                 control,
                 seed,
-            } => match &mut self.state {
-                State::Idle => {
-                    let Some(seed) = seed else {
-                        return Vec::new();
-                    };
-                    let direct = matches!(seed, GestureSeed::Pan { direct: true, .. });
-                    if seed.mode() == CanvasMode::Panning
-                        && !(self.space_down || self.pan_tool || direct)
-                    {
-                        return Vec::new();
-                    }
-                    let quick_offset =
-                        matches!(seed, GestureSeed::MatrixRail(_) | GestureSeed::PartRail(_))
-                            && (control || self.control_down);
-                    let rail_active = |seed: RailDragSeed| ActiveRailDrag {
-                        pointer_id: id,
-                        transaction_id: seed.transaction_id,
-                        tool_label: seed.tool_label,
-                        kind: seed.kind,
-                        token: seed.token,
-                        revision: seed.revision,
-                        board_id: seed.board_id,
-                        start_client: client,
-                        last_preview: None,
-                        quick_offset,
-                        preview: None,
-                    };
-                    self.state = match seed {
-                        GestureSeed::Pan {
-                            scope,
-                            generation,
-                            start_camera,
-                            ..
-                        } => State::Panning(ActivePan {
-                            pointer_id: id,
-                            scope,
-                            generation,
-                            origin_px: client,
-                            start_camera,
-                        }),
-                        GestureSeed::PartDrag {
-                            scope,
-                            generation,
-                            origin_mm,
-                            positions,
-                        } => State::DraggingParts(ActivePartDrag {
-                            pointer_id: id,
-                            scope,
-                            generation,
-                            gesture_generation: None,
-                            origin_px: client,
-                            origin_mm,
-                            positions,
-                            last_sample: None,
-                            preview: None,
-                            active: false,
-                        }),
-                        GestureSeed::MatrixRail(seed) => {
-                            State::DraggingMatrixRail(rail_active(seed))
-                        }
-                        GestureSeed::PartRail(seed) => State::DraggingPartRail(rail_active(seed)),
-                        GestureSeed::OutlineHandle(seed) => {
-                            State::DraggingOutlineHandle(ActiveOutlineDrag {
-                                pointer_id: id,
-                                start_client: client,
-                                point_index: seed.point_index,
-                                pending: seed.points.clone(),
-                                points: seed.points,
-                                preview_points: seed.preview_points,
-                                original_world: seed.original_world,
-                                target: seed.target,
-                                anchor: seed.anchor,
-                                envelope: seed.envelope,
-                                transaction_id: seed.transaction_id,
-                                snap: None,
-                                preview_submitted: false,
-                                moved: false,
-                                preview: None,
-                            })
-                        }
-                    };
-                    vec![CapturePointer(id)]
-                }
-                State::Armed { pointer, .. } if seed.is_none() && pointer.is_none() => {
-                    *pointer = Some(id);
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            },
+            } => self.handle_pointer_down(id, client, control, seed),
             CanvasEvent::PointerMove {
                 id,
-                client: point,
+                client,
                 operation,
-            } => match &mut self.state {
-                State::DraggingParts(drag) if drag.pointer_id == id => {
-                    let mut effects = Vec::new();
-                    if !drag.active && point != drag.origin_px {
-                        drag.active = true;
-                        effects.push(StartPartDrag);
-                    }
-                    if let Some(operation) = operation
-                        && drag.preview.as_ref() != Some(&operation)
-                    {
-                        drag.preview = Some(operation.clone());
-                        effects.push(Preview(operation));
-                    }
-                    effects
-                }
-                State::DraggingMatrixRail(ActiveRailDrag {
-                    pointer_id: owner,
-                    preview,
-                    ..
-                })
-                | State::DraggingPartRail(ActiveRailDrag {
-                    pointer_id: owner,
-                    preview,
-                    ..
-                })
-                | State::DraggingOutlineHandle(ActiveOutlineDrag {
-                    pointer_id: owner,
-                    preview,
-                    ..
-                }) if *owner == id => {
-                    if let Some(operation) = operation
-                        && preview.as_ref() != Some(&operation)
-                    {
-                        *preview = Some(operation.clone());
-                        vec![Preview(operation)]
-                    } else {
-                        Vec::new()
-                    }
-                }
-                _ => Vec::new(),
-            },
+            } => self.handle_pointer_move(id, client, operation),
             CanvasEvent::PointerUp { id, operation } if self.pointer() == Some(id) => {
-                if let State::Armed { pointer, .. } = &mut self.state {
-                    *pointer = None;
-                    return Vec::new();
-                }
-                match std::mem::take(&mut self.state) {
-                    State::Panning(_) => vec![ReleasePointer(id), FinishPan],
-                    State::DraggingParts(drag) => release_commit(id, operation, drag.preview),
-                    State::DraggingMatrixRail(drag) | State::DraggingPartRail(drag) => {
-                        release_commit(id, operation, drag.preview)
-                    }
-                    State::DraggingOutlineHandle(drag) => {
-                        release_commit(id, operation, drag.preview)
-                    }
-                    State::Idle | State::Armed { .. } => Vec::new(),
-                }
+                self.handle_pointer_up(id, operation)
             }
             CanvasEvent::PointerCancel(id) | CanvasEvent::LostPointerCapture(id)
                 if self.pointer() == Some(id) =>
@@ -621,34 +576,7 @@ impl CanvasInteraction {
                 canvas,
                 typing,
                 prevented,
-            } => match key {
-                CanvasKey::Control if layout && !self.control_down => {
-                    self.control_down = true;
-                    vec![ModifiersChanged]
-                }
-                CanvasKey::Space if canvas && !typing && !prevented => {
-                    let changed = !std::mem::replace(&mut self.space_down, true);
-                    let mut effects = vec![PreventDefault];
-                    if changed {
-                        effects.push(ModifiersChanged);
-                    }
-                    effects
-                }
-                CanvasKey::PanTool if canvas && !typing && !prevented => {
-                    self.pan_tool = !self.pan_tool;
-                    vec![PreventDefault, ModifiersChanged]
-                }
-                CanvasKey::Escape if canvas && !typing && !prevented && self.mode().is_some() => {
-                    let mut effects = self.cancel();
-                    effects.push(PreventDefault);
-                    effects
-                }
-                CanvasKey::Escape if canvas && !typing && !prevented && self.pan_tool => {
-                    self.pan_tool = false;
-                    vec![PreventDefault, ModifiersChanged]
-                }
-                _ => Vec::new(),
-            },
+            } => self.handle_key_down(key, layout, canvas, typing, prevented),
             CanvasEvent::KeyUp(key) => {
                 let changed = match key {
                     CanvasKey::Space => std::mem::take(&mut self.space_down),
@@ -668,6 +596,142 @@ impl CanvasInteraction {
             }
             CanvasEvent::Blur => self.release_modifiers(false),
             CanvasEvent::WorkspaceChanged => self.release_modifiers(true),
+            _ => Vec::new(),
+        }
+    }
+
+    fn admits_seed(&self, seed: &GestureSeed) -> bool {
+        match seed {
+            GestureSeed::Pan { direct, .. } => self.space_down || self.pan_tool || *direct,
+            _ => true,
+        }
+    }
+
+    fn handle_pointer_down(
+        &mut self,
+        id: i32,
+        client: (f64, f64),
+        control: bool,
+        seed: Option<GestureSeed>,
+    ) -> Vec<InteractionEffect> {
+        match &mut self.state {
+            State::Idle => {
+                let Some(seed) = seed else {
+                    return Vec::new();
+                };
+                if !self.admits_seed(&seed) {
+                    return Vec::new();
+                }
+                self.state = State::from_seed(seed, id, client, control || self.control_down);
+                vec![InteractionEffect::CapturePointer(id)]
+            }
+            State::Armed { pointer, .. } if seed.is_none() && pointer.is_none() => {
+                *pointer = Some(id);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_pointer_move(
+        &mut self,
+        id: i32,
+        point: (f64, f64),
+        operation: Option<EditOperation>,
+    ) -> Vec<InteractionEffect> {
+        let mut effects = Vec::new();
+        match &mut self.state {
+            State::DraggingParts(drag) if drag.pointer_id == id => {
+                if !drag.active && point != drag.origin_px {
+                    drag.active = true;
+                    effects.push(InteractionEffect::StartPartDrag);
+                }
+                push_preview(&mut drag.preview, operation, &mut effects);
+            }
+            State::DraggingMatrixRail(ActiveRailDrag {
+                pointer_id: owner,
+                preview,
+                ..
+            })
+            | State::DraggingPartRail(ActiveRailDrag {
+                pointer_id: owner,
+                preview,
+                ..
+            })
+            | State::DraggingOutlineHandle(ActiveOutlineDrag {
+                pointer_id: owner,
+                preview,
+                ..
+            }) if *owner == id => {
+                push_preview(preview, operation, &mut effects);
+            }
+            _ => {}
+        }
+        effects
+    }
+
+    fn handle_pointer_up(
+        &mut self,
+        id: i32,
+        operation: Option<EditOperation>,
+    ) -> Vec<InteractionEffect> {
+        use InteractionEffect::*;
+        if let State::Armed { pointer, .. } = &mut self.state {
+            *pointer = None;
+            return Vec::new();
+        }
+        match std::mem::take(&mut self.state) {
+            State::Panning(_) => vec![ReleasePointer(id), FinishPan],
+            State::DraggingParts(drag) => release_commit(id, operation, drag.preview),
+            State::DraggingMatrixRail(drag) | State::DraggingPartRail(drag) => {
+                release_commit(id, operation, drag.preview)
+            }
+            State::DraggingOutlineHandle(drag) => release_commit(id, operation, drag.preview),
+            State::Idle | State::Armed { .. } => Vec::new(),
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        key: CanvasKey,
+        layout: bool,
+        canvas: bool,
+        typing: bool,
+        prevented: bool,
+    ) -> Vec<InteractionEffect> {
+        use InteractionEffect::*;
+        if key == CanvasKey::Control {
+            if layout && !self.control_down {
+                self.control_down = true;
+                return vec![ModifiersChanged];
+            }
+            return Vec::new();
+        }
+        if !canvas || typing || prevented {
+            return Vec::new();
+        }
+        match key {
+            CanvasKey::Space => {
+                let changed = !std::mem::replace(&mut self.space_down, true);
+                let mut effects = vec![PreventDefault];
+                if changed {
+                    effects.push(ModifiersChanged);
+                }
+                effects
+            }
+            CanvasKey::PanTool => {
+                self.pan_tool = !self.pan_tool;
+                vec![PreventDefault, ModifiersChanged]
+            }
+            CanvasKey::Escape if self.mode().is_some() => {
+                let mut effects = self.cancel();
+                effects.push(PreventDefault);
+                effects
+            }
+            CanvasKey::Escape if self.pan_tool => {
+                self.pan_tool = false;
+                vec![PreventDefault, ModifiersChanged]
+            }
             _ => Vec::new(),
         }
     }
@@ -711,6 +775,19 @@ impl CanvasInteraction {
         }
         effects.push(ReleasePointer(id));
         effects
+    }
+}
+
+fn push_preview(
+    slot: &mut Option<EditOperation>,
+    operation: Option<EditOperation>,
+    effects: &mut Vec<InteractionEffect>,
+) {
+    if let Some(operation) = operation
+        && slot.as_ref() != Some(&operation)
+    {
+        *slot = Some(operation.clone());
+        effects.push(InteractionEffect::Preview(operation));
     }
 }
 

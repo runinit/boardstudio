@@ -202,39 +202,137 @@ impl View<'_> {
         {
             return None;
         }
-        let member = self.member(row, column).map(str::to_owned);
-        let highlight: Vec<String> = member.iter().cloned().collect();
-        let facts = self.contributions(row, column).unwrap_or_default();
-        let row_offset = self.row_offset(row);
-        let column_offset = self.column_offset(column);
-        let row_members = self.members(|r, _| r == row);
-        let column_members = self.members(|_, c| c == column);
+        let member = self.member(row, column);
+        let companions = member
+            .map(|key| self.companions_of(key))
+            .unwrap_or_default();
+        let highlight: Vec<String> = member.map(str::to_owned).into_iter().collect();
+
+        let mut structure = self.key_frame_structure(row, column, &highlight);
+        self.push_key_carry_structure(&mut structure, row, column, &highlight);
+        self.push_key_links(&mut structure, row, column, &companions);
+
+        Some(MatrixRelations {
+            structure,
+            departures: self.key_departures(row, column, &highlight, &companions),
+            constraints: self.constraints_touching(&highlight),
+            selection_note: None,
+        })
+    }
+
+    fn key_frame_structure(
+        &self,
+        row: u32,
+        column: u32,
+        highlight: &[String],
+    ) -> Vec<RelationItem> {
         let mirror = match self.matrix.mirror {
             Some(Mirror::X) => "X",
             Some(Mirror::Y) => "Y",
             _ => "none",
         };
+        let mut structure = vec![item(
+            "Pitch cell",
+            format!("Row {}, Column {}", row + 1, column + 1),
+            None,
+            highlight.to_vec(),
+        )];
+        if self.key_state(row, column) == KeyState::Disabled {
+            structure.push(item(
+                "Key state",
+                "disabled (stored values still carry)".into(),
+                None,
+                highlight.to_vec(),
+            ));
+        }
         // The chain follows kernel order: matrix frame, column step and turn,
         // row padding, carried row/key shift and bend with their matrix-axes
         // totals, then the independent offsets that never carry.
-        let mut structure = vec![
-            item(
-                "Pitch cell",
-                format!("Row {}, Column {}", row + 1, column + 1),
+        structure.push(parameter(
+            "Matrix frame",
+            format!(
+                "rotation {}°, mirror {mirror}",
+                mm(self.matrix.rotation.unwrap_or(0.0))
+            ),
+            Some(TreeContext::Matrix {
+                matrix_id: self.matrix.id.clone(),
+            }),
+            self.members(|_, _| true),
+        ));
+        // Anchor frame right after the matrix frame: an anchored matrix derives
+        // its world frame from its anchor key, then follows it.
+        structure.extend(self.anchor_frame_items());
+        match self.key_overlay(row, column) {
+            Some(MirroredExceptionState::Local) => structure.push(item(
+                "Local key",
+                "holds its final pose; carried fields stay shared".into(),
                 None,
-                highlight.clone(),
-            ),
-            parameter(
-                "Matrix frame",
-                format!(
-                    "rotation {}°, mirror {mirror}",
-                    mm(self.matrix.rotation.unwrap_or(0.0))
-                ),
+                highlight.to_vec(),
+            )),
+            Some(MirroredExceptionState::Omitted) => structure.push(item(
+                "Omitted key",
+                "live logical pose only; inherited parts stay suppressed. Clear the omission in the Key inspector to rejoin.".into(),
+                None,
+                Vec::new(),
+            )),
+            None => {}
+        }
+        // An independent offset here can still move another matrix anchored to
+        // this key's resulting pose; list that relationship directly.
+        for dependant in self.key_dependants(row, column) {
+            structure.push(item(
+                "Followed by",
+                format!("Matrix {}", dependant.id),
                 Some(TreeContext::Matrix {
-                    matrix_id: self.matrix.id.clone(),
+                    matrix_id: dependant.id.clone(),
                 }),
-                self.members(|_, _| true),
-            ),
+                self.scene_members(&dependant.id),
+            ));
+        }
+        // Ticket 13: independent parts anchored to this key move with it too.
+        let mut anchored: Vec<&Part> = self
+            .document
+            .parts
+            .iter()
+            .filter(|part| {
+                part.anchor.as_ref().is_some_and(|anchor| {
+                    anchor.matrix_id == self.matrix.id
+                        && anchor.row == row
+                        && anchor.column == column
+                })
+            })
+            .collect();
+        anchored.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        for part in anchored {
+            structure.push(item(
+                "Anchors part",
+                self.label(&part.id),
+                Some(TreeContext::Component {
+                    part_id: Some(part.id.clone()),
+                    matrix_id: None,
+                    row: None,
+                    column: None,
+                    assembly_id: None,
+                }),
+                vec![part.id.clone()],
+            ));
+        }
+        structure
+    }
+
+    fn push_key_carry_structure(
+        &self,
+        structure: &mut Vec<RelationItem>,
+        row: u32,
+        column: u32,
+        highlight: &[String],
+    ) {
+        let facts = self.contributions(row, column).unwrap_or_default();
+        let row_offset = self.row_offset(row);
+        let column_offset = self.column_offset(column);
+        let row_members = self.members(|r, _| r == row);
+        let column_members = self.members(|_, c| c == column);
+        structure.extend([
             parameter(
                 "Column step",
                 self.column_step_text(column),
@@ -269,7 +367,7 @@ impl View<'_> {
                 "Key shift",
                 offset_text(facts.key_shift),
                 None,
-                highlight.clone(),
+                highlight.to_vec(),
             ),
             parameter(
                 "Row bend",
@@ -281,7 +379,7 @@ impl View<'_> {
                 "Key bend",
                 bend_text(facts.key_bend),
                 None,
-                highlight.clone(),
+                highlight.to_vec(),
             ),
             item(
                 "Cumulative shift",
@@ -291,13 +389,13 @@ impl View<'_> {
                     mm(facts.cumulative_shift.y)
                 ),
                 None,
-                highlight.clone(),
+                highlight.to_vec(),
             ),
             item(
                 "Cumulative bend",
                 format!("{}° (row and key only)", mm(facts.cumulative_bend)),
                 None,
-                highlight.clone(),
+                highlight.to_vec(),
             ),
             parameter(
                 "Row offset",
@@ -311,104 +409,16 @@ impl View<'_> {
                 Some(self.column_context(column)),
                 column_members,
             ),
-        ];
-        if self.key_state(row, column) == KeyState::Disabled {
-            structure.insert(
-                1,
-                item(
-                    "Key state",
-                    "disabled (stored values still carry)".into(),
-                    None,
-                    highlight.clone(),
-                ),
-            );
-        }
-        // Anchor frame right after the matrix frame: an anchored matrix derives
-        // its world frame from its anchor key, then follows it.
-        let mut insert_at = structure
-            .iter()
-            .position(|item| item.label == "Matrix frame")
-            .map(|index| index + 1)
-            .unwrap_or(1);
-        for frame in self.anchor_frame_items() {
-            structure.insert(insert_at, frame);
-            insert_at += 1;
-        }
-        match self.key_overlay(row, column) {
-            Some(MirroredExceptionState::Local) => {
-                structure.insert(
-                    insert_at,
-                    item(
-                        "Local key",
-                        "holds its final pose; carried fields stay shared".into(),
-                        None,
-                        highlight.clone(),
-                    ),
-                );
-                insert_at += 1;
-            }
-            Some(MirroredExceptionState::Omitted) => {
-                structure.insert(
-                    insert_at,
-                    item(
-                        "Omitted key",
-                        "live logical pose only; inherited parts stay suppressed. Clear the omission in the Key inspector to rejoin.".into(),
-                        None,
-                        Vec::new(),
-                    ),
-                );
-                insert_at += 1;
-            }
-            None => {}
-        }
-        // An independent offset here can still move another matrix anchored to
-        // this key's resulting pose; list that relationship directly.
-        for dependant in self.key_dependants(row, column) {
-            structure.insert(
-                insert_at,
-                item(
-                    "Followed by",
-                    format!("Matrix {}", dependant.id),
-                    Some(TreeContext::Matrix {
-                        matrix_id: dependant.id.clone(),
-                    }),
-                    self.scene_members(&dependant.id),
-                ),
-            );
-            insert_at += 1;
-        }
-        // Ticket 13: independent parts anchored to this key move with it too.
-        let mut anchored: Vec<&Part> = self
-            .document
-            .parts
-            .iter()
-            .filter(|part| {
-                part.anchor.as_ref().is_some_and(|anchor| {
-                    anchor.matrix_id == self.matrix.id
-                        && anchor.row == row
-                        && anchor.column == column
-                })
-            })
-            .collect();
-        anchored.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-        for part in anchored {
-            structure.insert(
-                insert_at,
-                item(
-                    "Anchors part",
-                    self.label(&part.id),
-                    Some(TreeContext::Component {
-                        part_id: Some(part.id.clone()),
-                        matrix_id: None,
-                        row: None,
-                        column: None,
-                        assembly_id: None,
-                    }),
-                    vec![part.id.clone()],
-                ),
-            );
-            insert_at += 1;
-        }
+        ]);
+    }
+
+    fn push_key_links(
+        &self,
+        structure: &mut Vec<RelationItem>,
+        row: u32,
+        column: u32,
+        companions: &[&MatrixCompanionPlacement],
+    ) {
         if let Some((layout, partner)) = self.partner() {
             let partner_member = format!("matrix/{}/r{row}c{column}", partner.id);
             structure.push(item(
@@ -422,11 +432,7 @@ impl View<'_> {
                 vec![partner_member],
             ));
         }
-        let companions = member
-            .as_deref()
-            .map(|key| self.companions_of(key))
-            .unwrap_or_default();
-        for companion in &companions {
+        for companion in companions {
             structure.push(item(
                 &format!("Companion {}", self.label(&companion.part_id)),
                 self.mode_text(&companion.mode),
@@ -434,7 +440,15 @@ impl View<'_> {
                 vec![companion.part_id.clone()],
             ));
         }
+    }
 
+    fn key_departures(
+        &self,
+        row: u32,
+        column: u32,
+        highlight: &[String],
+        companions: &[&MatrixCompanionPlacement],
+    ) -> Vec<Departure> {
         let mut departures = Vec::new();
         let cell = self.cell(row, column);
         if let Some(offset) = cell.and_then(|cell| cell.offset).filter(|v| *v != ZERO) {
@@ -442,7 +456,7 @@ impl View<'_> {
                 parameter: "Key local offset".into(),
                 value: format!("{}, {} mm", mm(offset.x), mm(offset.y)),
                 target: None,
-                highlight: highlight.clone(),
+                highlight: highlight.to_vec(),
                 actions: vec![DepartureAction::Reset],
             });
         }
@@ -451,7 +465,7 @@ impl View<'_> {
                 parameter: "Key local rotation".into(),
                 value: format!("{}°", mm(rotation)),
                 target: None,
-                highlight: highlight.clone(),
+                highlight: highlight.to_vec(),
                 actions: vec![DepartureAction::Reset],
             });
         }
@@ -467,13 +481,7 @@ impl View<'_> {
                 actions: vec![],
             });
         }
-        let touched: Vec<String> = member.into_iter().collect();
-        Some(MatrixRelations {
-            structure,
-            departures,
-            constraints: self.constraints_touching(&touched),
-            selection_note: None,
-        })
+        departures
     }
 
     pub(super) fn component(&self, part_id: &str) -> Option<MatrixRelations> {
