@@ -5,22 +5,9 @@ use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use boardstudio_core_kernel::case::readers::BodyDetails;
 mod edits;
+mod spec;
 use edits::color_valid;
 pub(crate) use edits::{apply_edit, apply_key_edit};
-
-fn mount_for_family(family: MechanicalSwitchFamily) -> Option<KeycapMount> {
-    match family {
-        MechanicalSwitchFamily::ChocV1 => Some(KeycapMount::ChocV1),
-        MechanicalSwitchFamily::ChocV2 => Some(KeycapMount::ChocV2),
-        MechanicalSwitchFamily::Mx => Some(KeycapMount::Mx),
-        MechanicalSwitchFamily::GateronLowProfile => None,
-    }
-}
-
-fn catalog_mount(part: &Part, definition: &PartDefinition) -> Option<KeycapMount> {
-    crate::mechanical::generator_switch_family(definition, part.generator_parameters.as_ref())
-        .and_then(mount_for_family)
-}
 
 fn finding(id: String, message: String, targets: Vec<String>, severity: Severity) -> Finding {
     Finding {
@@ -155,227 +142,23 @@ pub(crate) fn project(
         ));
         return projection;
     }
-    let bindings = doc
-        .hardware
-        .as_ref()
-        .and_then(|h| h.board(board_id))
-        .map(|b| &b.key_bindings);
+    let ctx = spec::SpecContext {
+        doc,
+        board,
+        config,
+        defaults: &defaults,
+        bindings: doc
+            .hardware
+            .as_ref()
+            .and_then(|h| h.board(board_id))
+            .map(|b| &b.key_bindings),
+    };
     for part in doc.parts.iter().filter(|p| board.part_ids.contains(&p.id)) {
-        let Some(def) = doc.definitions.iter().find(|d| d.id == part.definition_id) else {
-            continue;
-        };
-        let matrix = doc.matrices.iter().find(|m| m.part_ids.contains(&part.id));
-        let settings = matrix
-            .and_then(|m| config.matrices.get(&m.id))
-            .cloned()
-            .unwrap_or_default();
-        let key = config.keys.get(&part.id).cloned().unwrap_or_default();
-        let Some(profile) = key.profile.or(settings.profile) else {
-            continue;
-        };
-        if def.kind != PartKind::Switch && matrix.is_none() && !config.keys.contains_key(&part.id) {
-            continue;
+        match spec::resolve_key_spec(&ctx, part) {
+            Ok(Some(spec)) => result.specs.push(spec),
+            Ok(None) => {}
+            Err(finding) => result.findings.push(finding),
         }
-        let family = def
-            .mechanical_profile
-            .as_ref()
-            .and_then(|p| p.switch_family)
-            .or_else(|| {
-                doc.mechanical
-                    .as_ref()
-                    .and_then(|config| config.profiles.iter().find(|p| p.definition_id == def.id))
-                    .and_then(|p| p.switch_family)
-            });
-        let inferred = match family {
-            Some(family) => mount_for_family(family),
-            None => catalog_mount(part, def),
-        };
-        if def.kind != PartKind::Switch && inferred.is_none() {
-            result.findings.push(finding(
-                format!("keycaps/{}/unsupported-input", part.id),
-                format!("{}: saved keycap settings are retained, but this input has no verified keycap mount. Choose a suitable knob or qualify its fit before generating a keycap.", part.reference),
-                vec![part.id.clone()],
-                Severity::Warning,
-            ));
-            continue;
-        }
-        let Some(mount) = key.mount.or(settings.mount).or(inferred) else {
-            result.findings.push(finding(
-                format!("keycaps/{}/socket", part.id),
-                "Choose a keycap socket or assign the switch a fit family".into(),
-                vec![part.id.clone()],
-                Severity::Error,
-            ));
-            continue;
-        };
-        let row_index = part
-            .id
-            .split('/')
-            .find_map(|s| {
-                s.strip_prefix('r')
-                    .and_then(|s| s.split('c').next())
-                    .and_then(|s| s.parse::<u32>().ok())
-            })
-            .unwrap_or(0)
-            .min(4) as u8;
-        let row = key
-            .row
-            .unwrap_or(settings.first_row.saturating_add(row_index).min(5));
-        let size = boardstudio_model::keycaps::keycap_display_size(part, Some(def), key.units);
-        let typed = doc
-            .keymap
-            .as_ref()
-            .and_then(|map| map.layers.first())
-            .and_then(|layer| layer.bindings.get(&part.id));
-        let role = boardstudio_model::keycaps::classify_key_role(
-            typed,
-            bindings.and_then(|b| b.get(&part.id)).map(String::as_str),
-        );
-        let colors = boardstudio_model::keycaps::resolve_keycap_colors(
-            &defaults.color,
-            &defaults.legend_color,
-            key.color.as_deref(),
-            role,
-        );
-        let legend = key.legend.unwrap_or_else(|| {
-            if let Some(binding) = typed {
-                return match binding {
-                    KeyBinding::KeyPress { keycode } | KeyBinding::StickyKey { keycode } => {
-                        binding_legend(&format!("&kp {keycode}"))
-                    }
-                    KeyBinding::ModTap { tap, .. } | KeyBinding::LayerTap { tap, .. } => {
-                        binding_legend(&format!("&kp {tap}"))
-                    }
-                    _ => String::new(),
-                };
-            }
-            bindings
-                .and_then(|b| b.get(&part.id))
-                .map(|b| binding_legend(b))
-                .unwrap_or_default()
-        });
-        let error = if inferred.is_some_and(|inferred| mount != inferred) {
-            Some("Keycap socket does not match the switch family")
-        } else if !(1..=5).contains(&row) || !(1..=5).contains(&settings.first_row) {
-            Some("Keycap row must be 1–5")
-        } else if !settings.wall_thickness.is_finite()
-            || !(0.8..=2.0).contains(&settings.wall_thickness)
-        {
-            Some("Keycap wall thickness must be 0.8–2 mm")
-        } else if key
-            .units
-            .is_some_and(|u| !u.x.is_finite() || !u.y.is_finite() || u.x <= 0.0 || u.y <= 0.0)
-            || !size.x.is_finite()
-            || !size.y.is_finite()
-            || !(12.0..=150.0).contains(&size.x)
-            || !(12.0..=150.0).contains(&size.y)
-        {
-            Some("Keycap dimensions must be 12–150 mm")
-        } else if !color_valid(&colors.cap) {
-            Some("Keycap color must be #RRGGBB")
-        } else if legend.chars().count() > 12 || legend.chars().any(|c| c.is_control()) {
-            Some("Keycap legends must contain at most 12 printable characters")
-        } else if profile == KeycapProfile::Choc
-            && !matches!(mount, KeycapMount::ChocV1 | KeycapMount::ChocV2)
-        {
-            Some("The low Choc profile requires a Choc switch")
-        } else {
-            None
-        };
-        if let Some(message) = error {
-            result.findings.push(finding(
-                format!("keycaps/{}/settings", part.id),
-                message.into(),
-                vec![part.id.clone()],
-                Severity::Error,
-            ));
-            continue;
-        }
-        let (height, tilt, dish_depth, spherical) = match profile {
-            KeycapProfile::Cherry => (
-                8.0 + f64::from(row.abs_diff(3)) * 0.7,
-                (f64::from(row) - 3.0) * 3.0,
-                0.55,
-                false,
-            ),
-            KeycapProfile::Oem => (
-                10.0 + f64::from(row.abs_diff(3)) * 0.8,
-                (f64::from(row) - 3.0) * 4.0,
-                0.65,
-                false,
-            ),
-            KeycapProfile::Dcs => (
-                8.5 + f64::from(row.abs_diff(3)) * 0.6,
-                (f64::from(row) - 3.0) * 3.5,
-                0.6,
-                false,
-            ),
-            KeycapProfile::Dsa => (7.5, 0.0, 0.65, true),
-            KeycapProfile::Sa => (
-                12.0 + f64::from(row.abs_diff(3)),
-                (f64::from(row) - 3.0) * 4.0,
-                0.7,
-                true,
-            ),
-            KeycapProfile::HiPro => (
-                13.0 + f64::from(row.abs_diff(3)),
-                (f64::from(row) - 3.0) * 4.0,
-                0.7,
-                true,
-            ),
-            KeycapProfile::G20 => (6.5, 0.0, 0.0, false),
-            KeycapProfile::Choc => (4.2, 0.0, 0.4, true),
-        };
-        let socket_depth = if matches!(mount, KeycapMount::ChocV1 | KeycapMount::ChocV2) {
-            2.3
-        } else {
-            3.6
-        };
-        if height - dish_depth - settings.wall_thickness < socket_depth + 0.2 {
-            result.findings.push(finding(
-                format!("keycaps/{}/roof", part.id),
-                "Keycap roof is too low for the socket; reduce wall thickness".into(),
-                vec![part.id.clone()],
-                Severity::Error,
-            ));
-            continue;
-        }
-        let (base, travel) = match mount {
-            KeycapMount::Mx => (8.4, 4.0),
-            KeycapMount::ChocV1 => (4.0, 3.0),
-            KeycapMount::ChocV2 => (5.0, 3.0),
-            KeycapMount::Alps => (8.0, 3.5),
-        };
-        result.specs.push(KeycapSpec {
-            id: part.id.clone(),
-            reference: part.reference.clone(),
-            profile,
-            mount,
-            row,
-            size,
-            top_size: Vec2 {
-                x: size.x - 5.0,
-                y: size.y - 5.0,
-            },
-            height,
-            tilt,
-            dish_depth,
-            spherical,
-            wall_thickness: settings.wall_thickness,
-            // Ticket 12: keycaps render half-frame parts at their evaluated
-            // board pose.
-            pose: crate::matrix::layout::evaluated_part_pose(doc, part),
-            side: part.side.clone(),
-            z: if part.side == Side::Front {
-                board.thickness + base
-            } else {
-                -base
-            },
-            travel,
-            legend,
-            color: colors.cap,
-            legend_color: colors.legend,
-        });
     }
     if cases.is_some_and(|cases| cases.revision != doc.revision) {
         result.findings.push(finding(
@@ -400,102 +183,142 @@ pub(crate) fn project(
                 .map(|case| (&case.body, BodyDetails::new(case)))
                 .collect::<Vec<_>>()
         });
-    let broad_phase_distance = defaults.clearance + CLEARANCE_TOLERANCE;
     for (i, (a, footprint)) in result.specs.iter().zip(&projection.footprints).enumerate() {
-        let footprint_bounds = bounds[i].as_ref();
-        for ((b, other), other_bounds) in result.specs[i + 1..]
-            .iter()
-            .zip(&projection.footprints[i + 1..])
-            .zip(&bounds[i + 1..])
+        check_pair_clearance(
+            &result.specs,
+            &projection.footprints,
+            &bounds,
+            i,
+            defaults.clearance,
+            &mut result.findings,
+        );
+        if let Some(cases) = &case_details {
+            check_case_clearance(
+                a,
+                footprint,
+                cases,
+                defaults.clearance,
+                &mut result.findings,
+            );
+        }
+    }
+    projection
+}
+
+/// Same-side pairs after `i` whose envelopes are closer than `clearance`.
+fn check_pair_clearance(
+    specs: &[KeycapSpec],
+    footprints: &[[Vec2; 4]],
+    bounds: &[Option<ClearanceBounds>],
+    i: usize,
+    clearance: f64,
+    findings: &mut Vec<Finding>,
+) {
+    let (a, footprint, footprint_bounds) = (&specs[i], &footprints[i], bounds[i].as_ref());
+    let broad_phase_distance = clearance + CLEARANCE_TOLERANCE;
+    for ((b, other), other_bounds) in specs[i + 1..]
+        .iter()
+        .zip(&footprints[i + 1..])
+        .zip(&bounds[i + 1..])
+    {
+        if a.side != b.side
+            || footprint_bounds
+                .zip(other_bounds.as_ref())
+                .is_some_and(|(a, b)| a.separated_from(b, broad_phase_distance))
         {
-            if a.side != b.side
-                || footprint_bounds
-                    .zip(other_bounds.as_ref())
-                    .is_some_and(|(a, b)| a.separated_from(b, broad_phase_distance))
+            continue;
+        }
+        let gap = rectangle_gap(footprint, other);
+        if gap + CLEARANCE_TOLERANCE < clearance {
+            findings.push(finding(
+                format!("keycaps/{}/{}", a.id, b.id),
+                format!(
+                    "{} and {}: keycap clearance {:.2} mm (required {:.2} mm)",
+                    a.reference, b.reference, gap, clearance
+                ),
+                vec![a.id.clone(), b.id.clone()],
+                Severity::Warning,
+            ));
+        }
+    }
+}
+
+/// Swept-envelope contacts with case features, then each body's shell.
+fn check_case_clearance(
+    a: &KeycapSpec,
+    footprint: &[Vec2; 4],
+    cases: &[(&CaseBody, BodyDetails<'_>)],
+    clearance: f64,
+    findings: &mut Vec<Finding>,
+) {
+    let top = a.height + a.top_size.y * 0.5 * a.tilt.to_radians().tan().abs();
+    let (min_z, max_z) = if a.side == Side::Front {
+        (a.z - a.travel, a.z + top)
+    } else {
+        (a.z - top, a.z + a.travel)
+    };
+    for (body, details) in cases {
+        for feature in &details.features {
+            let (id, points, z, height) = feature_footprint(feature.feature.as_ref());
+            if z + height >= min_z
+                && z <= max_z
+                && polygon_distance(&points, footprint) < clearance.max(1e-6)
             {
-                continue;
-            }
-            let gap = rectangle_gap(footprint, other);
-            if gap + CLEARANCE_TOLERANCE < defaults.clearance {
-                result.findings.push(finding(
-                    format!("keycaps/{}/{}", a.id, b.id),
+                findings.push(finding(
+                    format!("keycaps/{}/feature/{id}", a.id),
                     format!(
-                        "{} and {}: keycap clearance {:.2} mm (required {:.2} mm)",
-                        a.reference, b.reference, gap, defaults.clearance
+                        "{}: swept keycap envelope may contact {} / {}",
+                        a.reference, body.name, id
                     ),
-                    vec![a.id.clone(), b.id.clone()],
+                    vec![a.id.clone(), body.id.clone()],
                     Severity::Warning,
                 ));
             }
         }
-        if let Some(cases) = &case_details {
-            let top = a.height + a.top_size.y * 0.5 * a.tilt.to_radians().tan().abs();
-            let (min_z, max_z) = if a.side == Side::Front {
-                (a.z - a.travel, a.z + top)
-            } else {
-                (a.z - top, a.z + a.travel)
-            };
-            for (body, details) in cases {
-                for feature in &details.features {
-                    let (id, points, z, height) = match feature.feature.as_ref() {
-                        CaseFeature::SupportPrism {
-                            id,
-                            points,
-                            z,
-                            height,
-                        } => (id, points.clone(), *z, *height),
-                        CaseFeature::RoundSeat {
-                            id,
-                            at,
-                            z,
-                            height,
-                            diameter,
-                        } => (id, round_boundary(*at, *diameter), *z, *height),
-                        CaseFeature::ConicalSeat {
-                            id,
-                            at,
-                            z,
-                            height,
-                            diameter,
-                            end_diameter,
-                        } => (
-                            id,
-                            round_boundary(*at, diameter.max(*end_diameter)),
-                            *z,
-                            *height,
-                        ),
-                    };
-                    if z + height >= min_z
-                        && z <= max_z
-                        && polygon_distance(&points, footprint) < defaults.clearance.max(1e-6)
-                    {
-                        result.findings.push(finding(
-                            format!("keycaps/{}/feature/{id}", a.id),
-                            format!(
-                                "{}: swept keycap envelope may contact {} / {}",
-                                a.reference, body.name, id
-                            ),
-                            vec![a.id.clone(), body.id.clone()],
-                            Severity::Warning,
-                        ));
-                    }
-                }
-                if case_shell_collision(body, details, footprint, min_z, max_z, defaults.clearance)
-                {
-                    result.findings.push(finding(
-                        format!("keycaps/{}/case/{}", a.id, body.id),
-                        format!(
-                            "{}: swept keycap envelope may contact {} during {:.1} mm travel",
-                            a.reference, body.name, a.travel
-                        ),
-                        vec![a.id.clone(), body.id.clone()],
-                        Severity::Warning,
-                    ));
-                }
-            }
+        if case_shell_collision(body, details, footprint, min_z, max_z, clearance) {
+            findings.push(finding(
+                format!("keycaps/{}/case/{}", a.id, body.id),
+                format!(
+                    "{}: swept keycap envelope may contact {} during {:.1} mm travel",
+                    a.reference, body.name, a.travel
+                ),
+                vec![a.id.clone(), body.id.clone()],
+                Severity::Warning,
+            ));
         }
     }
-    projection
+}
+
+/// `(id, plan boundary, z, height)` of a case feature's solid.
+fn feature_footprint(feature: &CaseFeature) -> (&String, Vec<Vec2>, f64, f64) {
+    match feature {
+        CaseFeature::SupportPrism {
+            id,
+            points,
+            z,
+            height,
+        } => (id, points.clone(), *z, *height),
+        CaseFeature::RoundSeat {
+            id,
+            at,
+            z,
+            height,
+            diameter,
+        } => (id, round_boundary(*at, *diameter), *z, *height),
+        CaseFeature::ConicalSeat {
+            id,
+            at,
+            z,
+            height,
+            diameter,
+            end_diameter,
+        } => (
+            id,
+            round_boundary(*at, diameter.max(*end_diameter)),
+            *z,
+            *height,
+        ),
+    }
 }
 fn case_shell_collision(
     body: &CaseBody,
