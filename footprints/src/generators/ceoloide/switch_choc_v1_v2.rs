@@ -5,7 +5,7 @@
 //! SPDX-License-Identifier: CC-BY-NC-SA-4.0
 //! Authors: @ergogen + @infused-kim, @ceoloide, @grazfather, @nxtk improvements
 use crate::Result;
-use crate::context::RenderContext;
+use crate::context::{NetRef, RenderContext};
 use crate::error::GeneratorError;
 use crate::generators::switch_shared::{
     CORNER_MARKS, emit_keycap_rect, emit_switch_routes, outer_pad_rratio,
@@ -57,45 +57,369 @@ const SILK_B: &str = "-1.5 -8.2 -2 -7.7; 1.5 -8.2 -1.5 -8.2; 2 -7.7 1.5 -8.2; 2 
 const LAYERS_ALL: &str = "\"*.Cu\" \"*.Mask\"";
 
 fn body(p: &RenderContext<'_>) -> Result<String> {
-    const DEFAULT_SWITCH: &str = "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Switch.step";
-    const DEFAULT_HOTSWAP: &str = "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Hotswap.step";
-    const DEFAULT_KEYCAP: &str =
-        "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Keycap_MBK_Black_1u.step";
-    for name in [
-        "switch_3dmodel_xyz_scale",
-        "hotswap_3dmodel_xyz_scale",
-        "keycap_3dmodel_xyz_scale",
-    ] {
-        p.vec3(name)?;
+    let models = Models::resolve(p)?;
+    let switch = Switch {
+        p,
+        side: p.side(),
+        reversible: p.flag("reversible"),
+        hotswap: p.flag("hotswap"),
+        solder: p.flag("solder"),
+        plated: p.flag("include_plated_holes"),
+    };
+    let rot = p.rotation();
+    let mut w = SexprWriter::kicad7(16 * 1024, rot);
+    let side = switch.side;
+    w.fp_head("ceoloide:switch_choc_v1_v2", side_layer(side, "Cu"), p)
+        .ref_prop(p, [0.0, 8.8], Some(rot), side_layer(side, "SilkS"))
+        .raw(if p.flag("allow_soldermask_bridges") {
+            "\n  (attr exclude_from_pos_files exclude_from_bom allow_soldermask_bridges)"
+        } else {
+            "\n  (attr exclude_from_pos_files exclude_from_bom)"
+        });
+    switch.emit_courtyard(&mut w);
+    switch.emit_mounting_holes(&mut w);
+    switch.emit_switch_details(&mut w);
+    if switch.hotswap {
+        switch.emit_hotswap(&mut w);
+        models.emit_hotswap(&mut w, p)?;
+    }
+    if switch.solder {
+        switch.emit_solder(&mut w);
+    }
+    models.emit_switch_and_keycap(&mut w, p)?;
+    w.raw("\n  )\n");
+    if switch.reversible && switch.hotswap && p.flag("include_traces_vias") && !switch.plated {
+        let routes = if p.flag("hotswap_pads_same_side") {
+            ROUTES_SAME_SIDE
+        } else {
+            ROUTES_UNPLATED
+        };
+        emit_switch_routes(&mut w, p, routes);
+    }
+    Ok(w.finish())
+}
+
+struct Switch<'a, 'p> {
+    p: &'a RenderContext<'p>,
+    side: &'a str,
+    reversible: bool,
+    hotswap: bool,
+    solder: bool,
+    plated: bool,
+}
+
+impl Switch<'_, '_> {
+    fn faces(&self) -> impl Iterator<Item = (&'static str, f64)> {
+        [("F", 1.0), ("B", -1.0)]
+            .into_iter()
+            .filter(|(face, _)| self.reversible || self.side == *face)
     }
 
-    // Without Choc V1 support the bundled V1 models no longer match the footprint.
-    let (mut sw_file, mut hs_file, mut kc_file) = (
-        p.text("switch_3dmodel_filename"),
-        p.text("hotswap_3dmodel_filename"),
-        p.text("keycap_3dmodel_filename"),
-    );
-    let (mut sw_rot_p, mut sw_off_p) = (
-        p.vec3("switch_3dmodel_xyz_rotation")?,
-        p.vec3("switch_3dmodel_xyz_offset")?,
-    );
-    let (side, reversible, hotswap) = (p.side(), p.flag("reversible"), p.flag("hotswap"));
-    let pcb_thickness = p.number("pcb_thickness");
-    if !p.flag("choc_v1_support") {
-        if !p.flag("choc_v2_support") {
-            if sw_file == DEFAULT_SWITCH {
-                sw_file = "";
+    fn emit_courtyard(&self, w: &mut SexprWriter) {
+        // Per-face bounds: the front outer pad sits on the left and the back outer
+        // pad on the right, so each face extends only toward its own pads. The
+        // 19.65 mm union stays the definition-level envelope; emitting it on both
+        // faces would overlap adjacent keys at 18 mm pitch on each face.
+        let mut bounds = [-7.0_f64, -7.0, 7.0, 7.0];
+        if self.p.flag("choc_v1_support") {
+            let allowance = if self.plated { 0.3 } else { 0.0 };
+            let sz = self.p.number("choc_v1_stabilizers_diameter") + allowance;
+            let reach = 5.5 + sz / 2.0 + 0.25;
+            bounds[0] = bounds[0].min(-reach);
+            bounds[2] = bounds[2].max(reach);
+        }
+        if self.hotswap {
+            bounds[1] = bounds[1].min(-8.45);
+        }
+        if self.solder {
+            // Solder pad "2" (2.032 mm circle at y = ±5.9) reaches ±6.916 mm (+0.25 mm = ±7.166 mm).
+            if self.hotswap {
+                bounds[3] = bounds[3].max(7.166);
+            } else {
+                bounds[1] = bounds[1].min(-7.166);
             }
-            if hs_file == DEFAULT_HOTSWAP {
-                hs_file = "";
+        }
+        let (mut front, mut back) = (bounds, bounds);
+        if self.hotswap {
+            // Outer pad center shifts outward from ±8.275 when width differs from 2.6 mm,
+            // placing its outer edge at 6.975 + ow.
+            if self.reversible || self.side == "F" {
+                front[0] = front[0].min(-(6.975 + self.p.number("outer_pad_width_front") + 0.25));
             }
-            if kc_file == DEFAULT_KEYCAP {
-                kc_file = "";
+            if self.reversible || self.side == "B" {
+                back[2] = back[2].max(6.975 + self.p.number("outer_pad_width_back") + 0.25);
             }
+        }
+        emit_courtyard_rect_faces(w, self.side, self.reversible, front, back);
+    }
+
+    fn emit_mounting_holes(&self, w: &mut SexprWriter) {
+        let p = self.p;
+        let center_d = p.number("center_hole_diameter");
+        let center_d = if center_d > 0.0 {
+            center_d
+        } else if p.flag("choc_v2_support") {
+            5.0
         } else {
-            if sw_file == DEFAULT_SWITCH {
-                let automatic = sw_rot_p.is_none()
-                    && sw_off_p.is_none()
+            3.4
+        };
+        let center_net =
+            (self.plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
+        let center_size = if self.plated {
+            center_d + 0.3
+        } else {
+            center_d
+        };
+        let plating = self.plated.then_some(("", center_net));
+        round_hole(w, [0.0, 0.0], center_d, center_size, plating);
+        if p.flag("choc_v1_support") {
+            let d = p.number("choc_v1_stabilizers_diameter");
+            let sz = d + if self.plated { 0.3 } else { 0.0 };
+            for x in [5.5, -5.5] {
+                round_hole(w, [x, 0.0], d, sz, self.plated.then_some(("", None)));
+            }
+        }
+    }
+
+    fn emit_switch_details(&self, w: &mut SexprWriter) {
+        let p = self.p;
+        if p.flag("include_corner_marks") {
+            w.draw("Dwgs.User", "0.15", CORNER_MARKS);
+        }
+        if p.flag("include_keycap") {
+            emit_keycap_rect(w, p, StrokeStyle::LayerStroke);
+        }
+        if p.flag("include_stabilizer_pad") && p.flag("choc_v2_support") {
+            self.emit_v2_stabilizers(w);
+        }
+        if p.flag("include_choc_v1_led_cutout_marks") {
+            w.raw("\n  (fp_rect (start -2.65 6.325) (end 2.65 3.075) (layer \"Dwgs.User\") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))");
+        }
+        if p.flag("include_choc_v2_led_cutout_marks") {
+            w.raw("\n  (fp_rect (start -2.75 6.405) (end 2.75 3.455) (layer \"Dwgs.User\") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))");
+        }
+    }
+
+    fn emit_v2_stabilizers(&self, w: &mut SexprWriter) {
+        let p = self.p;
+        let swapped = self.hotswap && self.solder;
+        for (face, net_name, x) in [("F", "RIGHTSTAB", 5.0), ("B", "LEFTSTAB", -5.0)] {
+            if !(self.reversible || swapped || self.side == face) {
+                continue;
+            }
+            let x = if swapped { -x } else { x };
+            let net = if swapped {
+                Some(p.net("to"))
+            } else {
+                p.flag("include_stabilizer_nets").then(|| p.net(net_name))
+            };
+            if p.flag("oval_stabilizer_pad") {
+                w.tht(
+                    "",
+                    "oval",
+                    [x, 5.15],
+                    [2.4, 1.2],
+                    Drill::Oval(1.6, 0.4),
+                    net,
+                );
+            } else {
+                let xr = if x < 0.0 { "-5.00" } else { "5.00" };
+                w.pad_raw_x(
+                    "",
+                    "thru_hole",
+                    "circle",
+                    (xr, 5.15),
+                    [1.9, 1.9],
+                    (LAYERS_ALL, Some(1.6), net),
+                );
+            }
+        }
+    }
+
+    fn emit_hotswap(&self, w: &mut SexprWriter) {
+        let (from, to) = (self.p.net("from"), self.p.net("to"));
+        let center = if self.reversible {
+            ("", None)
+        } else {
+            ("1", Some(from))
+        };
+        let size = if self.plated { 3.3 } else { 3.0 };
+        round_hole(w, [0.0, -5.95], 3.0, size, self.plated.then_some(center));
+        for (face, sign) in self.faces() {
+            self.emit_hotswap_face(w, face, sign, [from, to]);
+        }
+    }
+
+    fn emit_hotswap_face(
+        &self,
+        w: &mut SexprWriter,
+        face: &str,
+        sign: f64,
+        [from, to]: [&NetRef; 2],
+    ) {
+        let front = face == "F";
+        let (silk, width_param, layers, copper, paste_mask) = if front {
+            (
+                SILK_F,
+                "outer_pad_width_front",
+                "\"F.Cu\" \"F.Paste\" \"F.Mask\"",
+                "\"F.Cu\"",
+                "\"F.Paste\" \"F.Mask\"",
+            )
+        } else {
+            (
+                SILK_B,
+                "outer_pad_width_back",
+                "\"B.Cu\" \"B.Paste\" \"B.Mask\"",
+                "\"B.Cu\"",
+                "\"B.Paste\" \"B.Mask\"",
+            )
+        };
+        w.draw(side_layer(face, "SilkS"), "0.15", silk);
+        let ow = self.p.number(width_param);
+        let shift = (2.6 - ow) / 2.0;
+        let outer_x = |x: f64| if front { -x + shift } else { x - shift };
+        let (hole_number, hole_net) = if front && self.reversible {
+            ("1", from)
+        } else {
+            ("2", to)
+        };
+        let emit_peg_hole = |w: &mut SexprWriter| {
+            let rot = self.p.rotation();
+            let size = if self.plated { 3.3 } else { 3.0 };
+            let plating = self.plated.then_some((hole_number, Some(hole_net)));
+            w.rot(195.0 + rot);
+            round_hole(w, [-sign * 5.0, -3.75], 3.0, size, plating);
+            w.rot(rot);
+        };
+        // Keep the back unplated hole after its surface pads in the emitted footprint.
+        if self.plated || front {
+            emit_peg_hole(w);
+        }
+        if self.plated {
+            if self.reversible {
+                let (number, net) = if front { ("2", to) } else { ("1", from) };
+                let at = [sign * 3.245, -5.95];
+                w.smd_r(number, at, [2.65, 2.15], layers, 0.1, Some(net));
+            } else {
+                let copper_at = [sign * 2.648, -5.95];
+                let mask_at = [sign * 3.248, -5.95];
+                w.smd_r("1", copper_at, [3.8, 2.15], copper, 0.1, Some(from))
+                    .smd_r("", mask_at, [2.6, 2.15], paste_mask, 0.1, None);
+            }
+            let copper_at = [outer_x(7.6475), -3.75];
+            let mask_at = [outer_x(8.2475), -3.75];
+            let rr = outer_pad_rratio(2.15, ow);
+            w.smd_r(
+                hole_number,
+                copper_at,
+                [ow + 1.2, 2.15],
+                copper,
+                0.1,
+                Some(hole_net),
+            )
+            .smd_r("", mask_at, [ow, 2.15], paste_mask, rr, None);
+        } else {
+            let (net1, net2) = if !front && self.p.flag("hotswap_pads_same_side") {
+                (to, from)
+            } else {
+                (from, to)
+            };
+            let inner = [sign * 3.275, -5.95];
+            if self.reversible {
+                let corner = if front { "bottom_right" } else { "bottom_left" };
+                w.smd_chamfer("1", inner, [2.6, 2.6], layers, 0.455, (corner, Some(net1)));
+            } else {
+                w.smd("1", inner, [2.6, 2.6], layers, Some(net1));
+            }
+            w.smd("2", [outer_x(8.275), -3.75], [ow, 2.6], layers, Some(net2));
+            if !front {
+                emit_peg_hole(w);
+            }
+        }
+    }
+
+    fn emit_solder(&self, w: &mut SexprWriter) {
+        let sign = if self.hotswap { 1.0 } else { -1.0 };
+        let rot = self.p.rotation();
+        let (from, to) = (self.p.net("from"), self.p.net("to"));
+        w.rot(195.0 + rot);
+        round_hole(w, [0.0, sign * 5.9], 1.27, 2.032, Some(("2", Some(from))));
+        for (_, face_sign) in self.faces() {
+            let at = [face_sign * sign * 5.0, sign * 3.8];
+            round_hole(w, at, 1.27, 2.032, Some(("1", Some(to))));
+        }
+        w.rot(rot);
+    }
+}
+
+fn round_hole(
+    w: &mut SexprWriter,
+    at: [f64; 2],
+    drill: f64,
+    size: f64,
+    plated: Option<(&str, Option<&NetRef>)>,
+) {
+    let drill = Drill::Circle(drill);
+    if let Some((number, net)) = plated {
+        w.tht(number, "circle", at, [size; 2], drill, net);
+    } else {
+        w.npth("circle", at, [size; 2], drill);
+    }
+}
+
+struct Models<'a> {
+    switch: &'a str,
+    hotswap: &'a str,
+    keycap: &'a str,
+    switch_rotation: [f64; 3],
+    switch_offset: [f64; 3],
+    rotation: [f64; 3],
+    thickness: f64,
+}
+
+impl<'a> Models<'a> {
+    fn resolve(p: &'a RenderContext<'_>) -> Result<Self> {
+        const DEFAULT_SWITCH: &str =
+            "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Switch.step";
+        const DEFAULT_HOTSWAP: &str =
+            "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Hotswap.step";
+        const DEFAULT_KEYCAP: &str =
+            "${KIPRJMOD}/models/boardstudio/infused-kim/Choc_V1_Keycap_MBK_Black_1u.step";
+        for name in [
+            "switch_3dmodel_xyz_scale",
+            "hotswap_3dmodel_xyz_scale",
+            "keycap_3dmodel_xyz_scale",
+        ] {
+            p.vec3(name)?;
+        }
+        let mut switch = p.text("switch_3dmodel_filename");
+        let mut hotswap = p.text("hotswap_3dmodel_filename");
+        let mut keycap = p.text("keycap_3dmodel_filename");
+        let mut switch_rotation = p.vec3("switch_3dmodel_xyz_rotation")?;
+        let mut switch_offset = p.vec3("switch_3dmodel_xyz_offset")?;
+        let side = p.side();
+        let thickness = p.number("pcb_thickness");
+        let rotation = if side == "B" {
+            [180.0, 0.0, 0.0]
+        } else {
+            [0.0, 180.0, 0.0]
+        };
+        // Without Choc V1 support the bundled V1 models no longer match the footprint.
+        if !p.flag("choc_v1_support") {
+            if keycap == DEFAULT_KEYCAP {
+                keycap = "";
+            }
+            if !p.flag("choc_v2_support") {
+                if switch == DEFAULT_SWITCH {
+                    switch = "";
+                }
+                if hotswap == DEFAULT_HOTSWAP {
+                    hotswap = "";
+                }
+            } else if switch == DEFAULT_SWITCH {
+                let automatic = switch_rotation.is_none()
+                    && switch_offset.is_none()
                     && p.list("switch_3dmodel_xyz_scale")
                         .iter()
                         .all(|v| v.as_f64() == Some(1.0));
@@ -111,414 +435,53 @@ fn body(p: &RenderContext<'_>) -> Result<String> {
                         "The bundled Choc V2 model requires the round stabilizer hole and a center drill of at least 4.8 mm. Use a matching model or transform for modified hardware.",
                     ));
                 }
-                sw_file = "${KIPRJMOD}/models/boardstudio/koktoh/Choc_V2_Red.step";
-                if sw_rot_p.is_none() {
-                    sw_rot_p = Some(if side == "F" {
-                        [180.0, 0.0, 0.0]
-                    } else {
-                        [0.0, 180.0, 0.0]
-                    });
-                }
-                if sw_off_p.is_none() {
-                    sw_off_p = Some([0.0, 0.0, -pcb_thickness]);
-                }
-            }
-            if kc_file == DEFAULT_KEYCAP {
-                kc_file = "";
-            }
-        }
-    }
-
-    let center_d = if p.number("center_hole_diameter") > 0.0 {
-        p.number("center_hole_diameter")
-    } else if p.flag("choc_v2_support") {
-        5.0
-    } else {
-        3.4
-    };
-    let swapped = hotswap && p.flag("solder");
-    let plated = p.flag("include_plated_holes");
-    // Per-face bounds: the front outer pad sits on the left and the back outer
-    // pad on the right, so each face extends only toward its own pads. The
-    // 19.65 mm union stays the definition-level envelope; emitting it on both
-    // faces would overlap adjacent keys at 18 mm pitch on each face.
-    let mut front = [-7.0_f64, -7.0, 7.0, 7.0];
-    let mut back = [-7.0_f64, -7.0, 7.0, 7.0];
-    if p.flag("choc_v1_support") {
-        let sz = p.number("choc_v1_stabilizers_diameter") + if plated { 0.3 } else { 0.0 };
-        let reach = 5.5 + sz / 2.0 + 0.25;
-        front[0] = front[0].min(-reach);
-        front[2] = front[2].max(reach);
-        back[0] = back[0].min(-reach);
-        back[2] = back[2].max(reach);
-    }
-    if hotswap {
-        // Outer pad center shifts outward from ±8.275 when width differs from 2.6 mm,
-        // placing its outer edge at 6.975 + ow.
-        if reversible || side == "F" {
-            front[0] = front[0].min(-(6.975 + p.number("outer_pad_width_front") + 0.25));
-        }
-        if reversible || side == "B" {
-            back[2] = back[2].max(6.975 + p.number("outer_pad_width_back") + 0.25);
-        }
-        front[1] = front[1].min(-8.45);
-        back[1] = back[1].min(-8.45);
-    }
-    if p.flag("solder") {
-        // Solder pad "2" (2.032 mm circle at y = ±5.9) reaches ±6.916 mm (+0.25 mm = ±7.166 mm).
-        if swapped {
-            front[3] = front[3].max(7.166);
-            back[3] = back[3].max(7.166);
-        } else {
-            front[1] = front[1].min(-7.166);
-            back[1] = back[1].min(-7.166);
-        }
-    }
-
-    let model_rot = if side == "B" {
-        [180.0, 0.0, 0.0]
-    } else {
-        [0.0, 180.0, 0.0]
-    };
-    let model_off = [0.0, 0.0, -pcb_thickness];
-    let (rot, r195) = (p.rotation(), 195.0 + p.rotation());
-    let sc = |k| [0, 1, 2].map(|i| p.component(k, i));
-
-    let mut w = SexprWriter::kicad7(16 * 1024, rot);
-    w.fp_head("ceoloide:switch_choc_v1_v2", side_layer(side, "Cu"), p)
-        .ref_prop(p, [0.0, 8.8], Some(rot), side_layer(side, "SilkS"))
-        .raw(if p.flag("allow_soldermask_bridges") {
-            "\n  (attr exclude_from_pos_files exclude_from_bom allow_soldermask_bridges)"
-        } else {
-            "\n  (attr exclude_from_pos_files exclude_from_bom)"
-        });
-
-    emit_courtyard_rect_faces(&mut w, side, reversible, front, back);
-
-    let center_net = (plated && p.flag("include_centerhole_net")).then(|| p.net("CENTERHOLE"));
-    if plated {
-        w.tht(
-            "",
-            "circle",
-            [0.0, 0.0],
-            [center_d + 0.3; 2],
-            Drill::Circle(center_d),
-            center_net,
-        );
-    } else {
-        w.npth("circle", [0.0, 0.0], [center_d; 2], Drill::Circle(center_d));
-    }
-    if p.flag("choc_v1_support") {
-        let d = p.number("choc_v1_stabilizers_diameter");
-        let sz = d + if plated { 0.3 } else { 0.0 };
-        for x in [5.5, -5.5] {
-            if plated {
-                w.tht("", "circle", [x, 0.0], [sz; 2], Drill::Circle(d), None);
-            } else {
-                w.npth("circle", [x, 0.0], [sz; 2], Drill::Circle(d));
-            }
-        }
-    }
-    if p.flag("include_corner_marks") {
-        w.draw("Dwgs.User", "0.15", CORNER_MARKS);
-    }
-    if p.flag("include_keycap") {
-        emit_keycap_rect(&mut w, p, StrokeStyle::LayerStroke);
-    }
-    if p.flag("include_stabilizer_pad") && p.flag("choc_v2_support") {
-        let (both_stabs, oval) = (reversible || swapped, p.flag("oval_stabilizer_pad"));
-        let xs = if swapped { -1.0 } else { 1.0 };
-        let stab_net = |k| {
-            swapped
-                .then(|| p.net("to"))
-                .or_else(|| p.flag("include_stabilizer_nets").then(|| p.net(k)))
-        };
-        for (cond, x, xr, net) in [
-            (
-                both_stabs || side == "F",
-                xs * 5.0,
-                if swapped { "-5.00" } else { "5.00" },
-                stab_net("RIGHTSTAB"),
-            ),
-            (
-                both_stabs || side == "B",
-                -xs * 5.0,
-                if swapped { "5.00" } else { "-5.00" },
-                stab_net("LEFTSTAB"),
-            ),
-        ] {
-            if cond && oval {
-                w.tht(
-                    "",
-                    "oval",
-                    [x, 5.15],
-                    [2.4, 1.2],
-                    Drill::Oval(1.6, 0.4),
-                    net,
-                );
-            } else if cond {
-                w.pad_raw_x(
-                    "",
-                    "thru_hole",
-                    "circle",
-                    (xr, 5.15),
-                    [1.9, 1.9],
-                    (LAYERS_ALL, Some(1.6), net),
-                );
-            }
-        }
-    }
-    if p.flag("include_choc_v1_led_cutout_marks") {
-        w.raw("\n  (fp_rect (start -2.65 6.325) (end 2.65 3.075) (layer \"Dwgs.User\") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))");
-    }
-    if p.flag("include_choc_v2_led_cutout_marks") {
-        w.raw("\n  (fp_rect (start -2.75 6.405) (end 2.75 3.455) (layer \"Dwgs.User\") (width 0.15) (stroke (width 0.15) (type solid)) (fill none))");
-    }
-
-    if hotswap {
-        let (same_side, from_net, to_net) =
-            (p.flag("hotswap_pads_same_side"), p.net("from"), p.net("to"));
-        if plated {
-            w.tht(
-                if reversible { "" } else { "1" },
-                "circle",
-                [0.0, -5.95],
-                [3.3, 3.3],
-                Drill::Circle(3.0),
-                (!reversible).then_some(from_net),
-            );
-        } else {
-            w.npth("circle", [0.0, -5.95], [3.0, 3.0], Drill::Circle(3.0));
-        }
-
-        if reversible || side == "F" {
-            const FL: &str = "\"F.Cu\" \"F.Paste\" \"F.Mask\"";
-            w.draw("F.SilkS", "0.15", SILK_F);
-            let ow = p.number("outer_pad_width_front");
-            let rr = outer_pad_rratio(2.15, ow);
-            let (ox, mx) = (-7.6475 + (2.6 - ow) / 2.0, -8.2475 + (2.6 - ow) / 2.0);
-            if plated {
-                w.rot(r195)
-                    .tht(
-                        if reversible { "1" } else { "2" },
-                        "circle",
-                        [-5.0, -3.75],
-                        [3.3, 3.3],
-                        Drill::Circle(3.0),
-                        Some(if reversible { from_net } else { to_net }),
-                    )
-                    .rot(rot);
-                if reversible {
-                    w.smd_r("2", [3.245, -5.95], [2.65, 2.15], FL, 0.1, Some(to_net))
-                        .smd_r(
-                            "1",
-                            [ox, -3.75],
-                            [ow + 1.2, 2.15],
-                            "\"F.Cu\"",
-                            0.1,
-                            Some(from_net),
-                        );
+                switch = "${KIPRJMOD}/models/boardstudio/koktoh/Choc_V2_Red.step";
+                switch_rotation.get_or_insert(if side == "F" {
+                    [180.0, 0.0, 0.0]
                 } else {
-                    w.smd_r(
-                        "1",
-                        [2.648, -5.95],
-                        [3.8, 2.15],
-                        "\"F.Cu\"",
-                        0.1,
-                        Some(from_net),
-                    )
-                    .smd_r(
-                        "",
-                        [3.248, -5.95],
-                        [2.6, 2.15],
-                        "\"F.Paste\" \"F.Mask\"",
-                        0.1,
-                        None,
-                    )
-                    .smd_r(
-                        "2",
-                        [ox, -3.75],
-                        [ow + 1.2, 2.15],
-                        "\"F.Cu\"",
-                        0.1,
-                        Some(to_net),
-                    );
-                }
-                w.smd_r(
-                    "",
-                    [mx, -3.75],
-                    [ow, 2.15],
-                    "\"F.Paste\" \"F.Mask\"",
-                    rr,
-                    None,
-                );
-            } else {
-                w.rot(r195)
-                    .npth("circle", [-5.0, -3.75], [3.0, 3.0], Drill::Circle(3.0))
-                    .rot(rot);
-                if reversible {
-                    w.smd_chamfer(
-                        "1",
-                        [3.275, -5.95],
-                        [2.6, 2.6],
-                        FL,
-                        0.455,
-                        ("bottom_right", Some(from_net)),
-                    );
-                } else {
-                    w.smd("1", [3.275, -5.95], [2.6, 2.6], FL, Some(from_net));
-                }
-                w.smd(
-                    "2",
-                    [-8.275 + (2.6 - ow) / 2.0, -3.75],
-                    [ow, 2.6],
-                    FL,
-                    Some(to_net),
-                );
+                    [0.0, 180.0, 0.0]
+                });
+                switch_offset.get_or_insert([0.0, 0.0, -thickness]);
             }
         }
-        if reversible || side == "B" {
-            const BL: &str = "\"B.Cu\" \"B.Paste\" \"B.Mask\"";
-            w.draw("B.SilkS", "0.15", SILK_B);
-            let ow = p.number("outer_pad_width_back");
-            let rr = outer_pad_rratio(2.15, ow);
-            let (ox, mx) = (7.6475 - (2.6 - ow) / 2.0, 8.2475 - (2.6 - ow) / 2.0);
-            if plated {
-                w.rot(r195)
-                    .tht(
-                        "2",
-                        "circle",
-                        [5.0, -3.75],
-                        [3.3, 3.3],
-                        Drill::Circle(3.0),
-                        Some(to_net),
-                    )
-                    .rot(rot);
-                if reversible {
-                    w.smd_r("1", [-3.245, -5.95], [2.65, 2.15], BL, 0.1, Some(from_net));
-                } else {
-                    w.smd_r(
-                        "1",
-                        [-2.648, -5.95],
-                        [3.8, 2.15],
-                        "\"B.Cu\"",
-                        0.1,
-                        Some(from_net),
-                    )
-                    .smd_r(
-                        "",
-                        [-3.248, -5.95],
-                        [2.6, 2.15],
-                        "\"B.Paste\" \"B.Mask\"",
-                        0.1,
-                        None,
-                    );
-                }
-                w.smd_r(
-                    "2",
-                    [ox, -3.75],
-                    [ow + 1.2, 2.15],
-                    "\"B.Cu\"",
-                    0.1,
-                    Some(to_net),
-                )
-                .smd_r(
-                    "",
-                    [mx, -3.75],
-                    [ow, 2.15],
-                    "\"B.Paste\" \"B.Mask\"",
-                    rr,
-                    None,
-                );
-            } else {
-                let (net1, net2) = if same_side {
-                    (to_net, from_net)
-                } else {
-                    (from_net, to_net)
-                };
-                if reversible {
-                    w.smd_chamfer(
-                        "1",
-                        [-3.275, -5.95],
-                        [2.6, 2.6],
-                        BL,
-                        0.455,
-                        ("bottom_left", Some(net1)),
-                    );
-                } else {
-                    w.smd("1", [-3.275, -5.95], [2.6, 2.6], BL, Some(net1));
-                }
-                w.smd(
-                    "2",
-                    [8.275 - (2.6 - ow) / 2.0, -3.75],
-                    [ow, 2.6],
-                    BL,
-                    Some(net2),
-                )
-                .rot(r195)
-                .npth("circle", [5.0, -3.75], [3.0, 3.0], Drill::Circle(3.0))
-                .rot(rot);
-            }
-        }
-        let hs_rot = p.vec3("hotswap_3dmodel_xyz_rotation")?.unwrap_or(model_rot);
-        let hs_off = p.vec3("hotswap_3dmodel_xyz_offset")?.unwrap_or(model_off);
-        w.model_kicad(hs_file, hs_off, sc("hotswap_3dmodel_xyz_scale"), hs_rot);
+        Ok(Self {
+            switch,
+            hotswap,
+            keycap,
+            switch_rotation: switch_rotation.unwrap_or(rotation),
+            switch_offset: switch_offset.unwrap_or([0.0, 0.0, -thickness]),
+            rotation,
+            thickness,
+        })
     }
-    if p.flag("solder") {
-        let s = if swapped { 1.0 } else { -1.0 };
-        let (from_net, to_net) = (p.net("from"), p.net("to"));
-        w.rot(r195).tht(
-            "2",
-            "circle",
-            [0.0, s * 5.9],
-            [2.032, 2.032],
-            Drill::Circle(1.27),
-            Some(from_net),
-        );
-        if reversible || side == "F" {
-            w.tht(
-                "1",
-                "circle",
-                [s * 5.0, s * 3.8],
-                [2.032, 2.032],
-                Drill::Circle(1.27),
-                Some(to_net),
-            );
-        }
-        if reversible || side == "B" {
-            w.tht(
-                "1",
-                "circle",
-                [-s * 5.0, s * 3.8],
-                [2.032, 2.032],
-                Drill::Circle(1.27),
-                Some(to_net),
-            );
-        }
-        w.rot(rot);
+
+    fn emit_hotswap(&self, w: &mut SexprWriter, p: &RenderContext<'_>) -> Result<()> {
+        let rot = p
+            .vec3("hotswap_3dmodel_xyz_rotation")?
+            .unwrap_or(self.rotation);
+        let off = p
+            .vec3("hotswap_3dmodel_xyz_offset")?
+            .unwrap_or([0.0, 0.0, -self.thickness]);
+        let scale = [0, 1, 2].map(|i| p.component("hotswap_3dmodel_xyz_scale", i));
+        w.model_kicad(self.hotswap, off, scale, rot);
+        Ok(())
     }
-    let kc_rot = p.vec3("keycap_3dmodel_xyz_rotation")?.unwrap_or(model_rot);
-    let kc_off = p
-        .vec3("keycap_3dmodel_xyz_offset")?
-        .unwrap_or([0.0, 0.0, -pcb_thickness - 6.6]);
-    w.model_kicad(
-        sw_file,
-        sw_off_p.unwrap_or(model_off),
-        sc("switch_3dmodel_xyz_scale"),
-        sw_rot_p.unwrap_or(model_rot),
-    )
-    .model_kicad(kc_file, kc_off, sc("keycap_3dmodel_xyz_scale"), kc_rot)
-    .raw("\n  )\n");
-    if reversible && hotswap && p.flag("include_traces_vias") && !plated {
-        emit_switch_routes(
-            &mut w,
-            p,
-            if p.flag("hotswap_pads_same_side") {
-                ROUTES_SAME_SIDE
-            } else {
-                ROUTES_UNPLATED
-            },
-        );
+
+    fn emit_switch_and_keycap(&self, w: &mut SexprWriter, p: &RenderContext<'_>) -> Result<()> {
+        let rot = p
+            .vec3("keycap_3dmodel_xyz_rotation")?
+            .unwrap_or(self.rotation);
+        let off = p
+            .vec3("keycap_3dmodel_xyz_offset")?
+            .unwrap_or([0.0, 0.0, -self.thickness - 6.6]);
+        let scale = |name| [0, 1, 2].map(|i| p.component(name, i));
+        w.model_kicad(
+            self.switch,
+            self.switch_offset,
+            scale("switch_3dmodel_xyz_scale"),
+            self.switch_rotation,
+        )
+        .model_kicad(self.keycap, off, scale("keycap_3dmodel_xyz_scale"), rot);
+        Ok(())
     }
-    Ok(w.finish())
 }
