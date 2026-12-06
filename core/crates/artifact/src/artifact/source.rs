@@ -4,6 +4,7 @@
 //! is only a preview projection; callers must retain `KicadSource.source` for
 //! export and must not regenerate an imported footprint from that projection.
 
+use super::deterministic_uuid;
 use super::footprint_geometry::project_source_geometry;
 use super::sexpr::{self, format_decimal as num, is_back_layer};
 use crate::model::{
@@ -884,25 +885,6 @@ fn remap_uuids(root: &Node, scope: &str, edits: &mut Vec<(Span, String)>) {
     let mut mapping = BTreeMap::new();
     collect(root, scope, false, "root", &mut mapping, edits);
     refs(root, &mapping, edits);
-}
-
-fn deterministic_uuid(value: &str) -> String {
-    let mut words = [0x811c9dc5u32, 0x91f832ec, 0xd1f5ab43, 0x67ed3a21];
-    for ch in value.chars() {
-        let code = ch as u32;
-        for (index, word) in words.iter_mut().enumerate() {
-            *word = (*word ^ code.wrapping_add(index as u32)).wrapping_mul(0x01000193);
-        }
-    }
-    let hex: String = words.iter().map(|word| format!("{word:08x}")).collect();
-    format!(
-        "{}-{}-5{}-a{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[13..16],
-        &hex[17..20],
-        &hex[20..32]
-    )
 }
 
 #[cfg(test)]

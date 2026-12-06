@@ -280,6 +280,29 @@ pub(super) fn validate_source_version(definition: &PartDefinition) -> Result<(),
     Ok(())
 }
 
+// Keep object identities stable and byte-compatible with the TS FNV-style UUID.
+pub(crate) fn deterministic_uuid(value: &str) -> String {
+    let mut words = [0x811c9dc5_u32, 0x91f832ec, 0xd1f5ab43, 0x67ed3a21];
+    for character in value.chars() {
+        let code = character as u32;
+        for (index, word) in words.iter_mut().enumerate() {
+            *word = (*word ^ code.wrapping_add(index as u32)).wrapping_mul(0x01000193);
+        }
+    }
+    let hex = words
+        .iter()
+        .map(|word| format!("{word:08x}"))
+        .collect::<String>();
+    format!(
+        "{}-{}-5{}-a{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[13..16],
+        &hex[17..20],
+        &hex[20..32]
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -160,7 +160,7 @@ fn numbers_match_javascript_fixed_six_decimal_semantics() {
 #[test]
 fn unicode_uuid_is_stable_and_matches_javascript_codepoints() {
     assert_eq!(
-        uuid("definition:café🚀"),
+        deterministic_uuid("definition:café🚀"),
         "5d140fed-df0d-59c4-a661-76ff4c486855"
     );
 }

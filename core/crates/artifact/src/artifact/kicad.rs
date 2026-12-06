@@ -6,7 +6,7 @@ pub use generation::{export, preview};
 pub use output::{finish_export, finish_preview};
 pub use planning::{prepare_export, prepare_preview};
 
-use super::{ArtifactError, ArtifactErrorCode, sexpr};
+use super::{ArtifactError, ArtifactErrorCode, deterministic_uuid, sexpr};
 use crate::artifact::{compile, source};
 use crate::model::*;
 use kiutils_sexpr::{Atom, CstDocument, Node};
@@ -79,31 +79,8 @@ fn safe_name(value: &str) -> String {
     if out.is_empty() { "board".into() } else { out }
 }
 
-// Keep object identities stable and byte-compatible with the TS FNV-style UUID.
-fn uuid(value: &str) -> String {
-    let mut words = [0x811c9dc5_u32, 0x91f832ec, 0xd1f5ab43, 0x67ed3a21];
-    for character in value.chars() {
-        let code = character as u32;
-        for (index, word) in words.iter_mut().enumerate() {
-            *word = (*word ^ code.wrapping_add(index as u32)).wrapping_mul(0x01000193);
-        }
-    }
-    let hex = words
-        .iter()
-        .map(|word| format!("{word:08x}"))
-        .collect::<String>();
-    format!(
-        "{}-{}-5{}-a{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[13..16],
-        &hex[17..20],
-        &hex[20..32]
-    )
-}
-
 fn uuid_text(scope: &str, kind: &str, id: &str) -> Result<String, ArtifactError> {
-    q(&uuid(&format!("{scope}:{kind}:{id}")))
+    q(&deterministic_uuid(&format!("{scope}:{kind}:{id}")))
 }
 
 fn render(form: &str) -> Result<String, ArtifactError> {
@@ -399,7 +376,7 @@ fn native_footprint(
     }
     let models = model_forms(definition, model_paths)?;
     forms.extend(models);
-    let uuid = q(&uuid(scope))?;
+    let uuid = q(&deterministic_uuid(scope))?;
     let body = forms.join(" ");
     render(&format!(
         "(footprint {} (layer {}){placement} (uuid {uuid}) {body})",
