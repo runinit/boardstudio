@@ -78,9 +78,10 @@ fn is_better_pick(distance: f32, order: usize, nearest: f32, best_order: usize) 
     distance < nearest || (distance == nearest && order < best_order)
 }
 
-/// A world pick ray expressed in one object's local frame. Hit distances are
-/// measured along the local (unnormalized) direction, so they scale with the
-/// object's transform.
+/// A world pick ray expressed in one object's local frame. Because the inverse
+/// transform applies to both the origin and the unnormalized direction, the same
+/// ray parameter `t` identifies the hit in both frames even under scale, allowing
+/// `t` to be compared directly across objects.
 #[derive(Clone, Copy)]
 pub(super) struct LocalRay {
     origin: Vec3,
@@ -450,7 +451,8 @@ mod tests {
         assert!(small_cell.get().is_none());
         assert_eq!(hits.picked, Some("small"));
 
-        let large = soup(CHUNKED_PICK_TRIANGLES + 1);
+        let mut large = soup(CHUNKED_PICK_TRIANGLES + 1);
+        *large.last_mut().unwrap() = flat_triangle(3.0);
         let cell = OnceCell::new();
         let mut chunked = PickHits::new(None);
         chunked.test_slice(&ray, 0, &large, Some(&cell), "large");
@@ -461,6 +463,7 @@ mod tests {
         let mut flat = PickHits::new(None);
         flat.test_slice(&ray, 0, &large, None, "large");
         assert_eq!(chunked.picked, Some("large"));
+        assert!((chunked.nearest - 7.0).abs() < 1e-5);
         assert_eq!(chunked.nearest, flat.nearest);
     }
 
