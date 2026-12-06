@@ -34,7 +34,7 @@ pub use electrical::{connection_findings, connection_locks, host_requirements};
 pub use occupancy::case_findings;
 pub use occupancy::{attach_board_supports, attach_case_supports};
 pub use placement::finding_markers;
-pub use placement::resolve;
+pub use placement::resolve_modules;
 pub use placement::resolved_mount_supports;
 pub use placement::{remove, set, set_definition};
 pub use preview::prepare_preview;

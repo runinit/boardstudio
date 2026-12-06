@@ -160,7 +160,7 @@ impl CoreEngine {
     ) -> Result<ModuleResolution, String> {
         let resolved = mirrored_half::project_document(document);
         let document = resolved.geometry();
-        let mut result = modules::resolve(document, board_id);
+        let mut result = modules::resolve_modules(document, board_id);
         modules::prepare_preview(
             document,
             board_id,

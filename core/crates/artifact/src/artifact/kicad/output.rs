@@ -53,7 +53,7 @@ fn finish_preview_inner(
 }
 
 fn missing_module_support_diagnostics(doc: &ProjectDoc, board_id: &str) -> Vec<String> {
-    let resolved = crate::modules::resolve(doc, board_id);
+    let resolved = crate::modules::resolve_modules(doc, board_id);
     doc.modules
         .iter()
         .filter(|instance| {
@@ -833,7 +833,7 @@ fn finish_board(
             .chain(vias.iter().map(|item| item.id.as_str())),
         "copper",
     )?;
-    let module_resolution = crate::modules::resolve(doc, board_id);
+    let module_resolution = crate::modules::resolve_modules(doc, board_id);
     for instance in doc.modules.iter().filter(|instance| {
         instance.host_board_id == board_id
             && !instance.detached

@@ -494,7 +494,7 @@ pub(super) fn scene_diagnostics(doc: &ProjectDoc) -> SceneDiagnostics {
             findings.append(&mut keycap_projection.resolution.findings);
             keycaps.push(keycap_projection);
         }
-        let module_projection = crate::modules::resolve(doc, &board.id);
+        let module_projection = crate::modules::resolve_modules(doc, &board.id);
         findings.extend(module_projection.findings);
         modules.extend(module_projection.modules);
         findings.extend(crate::modules::embedded_findings(doc, &board.id));

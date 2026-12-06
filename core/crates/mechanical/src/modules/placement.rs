@@ -662,7 +662,7 @@ fn issue(
     });
 }
 
-pub fn resolve(doc: &ProjectDoc, board_id: &str) -> ModuleResolution {
+pub fn resolve_modules(doc: &ProjectDoc, board_id: &str) -> ModuleResolution {
     let mut result = ModuleResolution {
         revision: doc.revision,
         modules: vec![],
@@ -977,7 +977,7 @@ pub fn finding_markers(doc: &ProjectDoc, findings: &[Finding]) -> Vec<FindingMar
     let poses = crate::matrix::layout::EvaluatedPartIndex::build(doc);
     let mut markers = Vec::new();
     for board in &doc.boards {
-        let resolved = resolve(doc, &board.id);
+        let resolved = resolve_modules(doc, &board.id);
         markers.extend(resolved.markers.clone());
         for finding in findings.iter().filter(|f| f.id.starts_with("module/")) {
             if resolved.markers.iter().any(|m| m.finding_id == finding.id) {

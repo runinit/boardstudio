@@ -197,7 +197,8 @@ pub(crate) fn build_keepouts(
         super::part_geometry::collect_part_geometry(resolver, board, contours, &mut keepouts);
     let component_volumes = &mut geometry.component_volumes;
     let profile_openings = &mut geometry.profile_openings;
-    let module_resolution = crate::modules::resolve(resolver.document, &resolver.config.board_id);
+    let module_resolution =
+        crate::modules::resolve_modules(resolver.document, &resolver.config.board_id);
     let part_volume_count = component_volumes.len();
     let module_floor = resolver.collect_module_and_hardware(
         board,
