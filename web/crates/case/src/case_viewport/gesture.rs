@@ -27,13 +27,14 @@ use crate::mechanical_settings::{
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
+use boardstudio_core_mechanical::mechanical::LiveInterference;
 use boardstudio_model::model::{
     MechanicalBattery, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
     Mount, Vec2,
 };
 use boardstudio_web_host::renderer_host::LivePreviewBuffers;
 use dioxus::prelude::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub(super) enum CaseGestureDraft {
     Gasket {
@@ -191,298 +192,349 @@ pub(super) struct CaseGestureContext<'a> {
     pub(super) live_preview: bool,
 }
 
+impl<'a> CaseGestureContext<'a> {
+    /// Whether the scene still exactly matches the armed identity.
+    fn identity_current(&self) -> bool {
+        self.scene.is_exact()
+            && self.scene.scope == self.identity.scope
+            && self.scene.token == self.identity.snapshot_token
+            && self.scene.prepared.revision == self.scene.snapshot.document.revision
+    }
+
+    /// Settings editable against this scene; `None` once superseded.
+    fn editable_settings(&self, identity_current: bool) -> Option<&'a Settings> {
+        self.settings.filter(|settings| {
+            identity_current && settings.is_editable_for(&self.identity.scope, &self.scene.snapshot)
+        })
+    }
+
+    /// Clear every live artifact (preview handles, live frame, callout).
+    fn clear_live_artifacts(&mut self) {
+        self.preview.set(None);
+        self.live_frame.set(None);
+        self.callout.set(None);
+    }
+}
+
 pub(super) fn handle_case_gesture(
-    ctx: CaseGestureContext<'_>,
+    mut ctx: CaseGestureContext<'_>,
     phase: HandleGesturePhase,
     handle_id: &str,
     point: Option<[f32; 3]>,
 ) {
-    let CaseGestureContext {
-        scene,
-        identity,
-        settings,
-        handles,
-        gesture,
-        mut preview,
-        mut live_frame,
-        mut callout,
-        mut feedback_field,
-        mut message,
-        selection,
-        runtime,
-        live_preview,
-    } = ctx;
-    let identity_current = scene.is_exact()
-        && scene.scope == identity.scope
-        && scene.token == identity.snapshot_token
-        && scene.prepared.revision == scene.snapshot.document.revision;
-    let settings = settings.filter(|settings| {
-        identity_current && settings.is_editable_for(&identity.scope, &scene.snapshot)
-    });
+    let identity_current = ctx.identity_current();
+    let settings = ctx.editable_settings(identity_current);
     match phase {
-        HandleGesturePhase::Start if identity_current => {
-            let Some(handle) = handles.iter().find(|handle| handle.id == handle_id) else {
-                return;
-            };
-            let Some(draft) = start_drag(scene, settings, selection, &handle.target) else {
-                return;
-            };
-            // Capture once at Start; every frame carries the proxy set
-            // (fingerprint-reused by the renderer) and poses it by id.
-            let battery = matches!(draft, CaseGestureDraft::Battery { .. });
-            let (capture, frame, start_callout) = if live_preview && !battery {
-                match start_live_capture(scene, settings, runtime, &draft).zip(pending_of(&draft)) {
-                    Some((mut capture, pending)) => {
-                        let hits = evaluate_live(&capture, &pending);
-                        let frame = Rc::new(build_case_live_frame(&capture, &pending, &hits));
-                        capture.last_frame = Some(frame.clone());
-                        let start_callout = worst_callout(Some(capture.part_references()), &hits);
-                        (Some(capture), Some(frame), start_callout)
-                    }
-                    None => (None, None, None),
-                }
-            } else {
-                (None, None, None)
-            };
-            let live_unavailable = live_preview && !battery && frame.is_none();
-            {
-                let mut gesture = gesture.borrow_mut();
-                gesture.draft = Some(draft);
-                gesture.preview = capture;
-            }
-            if let Some(frame) = frame {
-                live_frame.set(Some(frame));
-            }
-            callout.set(start_callout);
-            feedback_field.set(None);
-            message.set(Some(if live_unavailable {
-                "Live fit preview unavailable for this drag.".to_owned()
-            } else if battery {
-                "Drag the battery; release to save its position.".to_owned()
-            } else if handle_id.starts_with("gasket-handle:") {
-                "Drag the gasket support; release to save its position.".to_owned()
-            } else {
-                "Drag the mount; release to save its case position.".to_owned()
-            }));
-        }
-        HandleGesturePhase::Move if identity_current => {
-            let Some(point) = point.map(world_xy) else {
-                return;
-            };
-            let (handle_overlay, guidance, update, move_callout) = {
-                let mut gesture = gesture.borrow_mut();
-                let Drag {
-                    draft,
-                    preview: capture,
-                } = &mut *gesture;
-                let Some(draft) = draft.as_mut() else {
-                    return;
-                };
-                let valid = draft.move_to(point);
-                let (suspension, closure) = config_mounts(settings);
-                let was_live = capture.is_some();
-                let gate_ok = capture.as_ref().is_some_and(|capture| {
-                    is_case_pose_only_compatible(capture, scene, suspension, closure)
-                });
-                if was_live && !gate_ok {
-                    *capture = None;
-                }
-                let hits = if gate_ok {
-                    capture
-                        .as_ref()
-                        .zip(pending_of(draft))
-                        .map(|(capture, pending)| evaluate_live(capture, &pending))
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                let references = capture.as_ref().map(|capture| capture.part_references());
-                // Resolve labels before the frame update mutably borrows the
-                // capture for its no-op culling slot.
-                let move_callout = if gate_ok {
-                    worst_callout(references, &hits)
-                } else {
-                    None
-                };
-                let invalid = (!valid || !hits.is_empty()).then_some(());
-                let (overlay, guidance) = match draft {
-                    CaseGestureDraft::Gasket {
-                        support_id,
-                        pending,
-                        ..
-                    } => (
-                        gasket_handles(handles, pending, invalid.map(|()| support_id.as_str())),
-                        if !valid {
-                            "No valid gasket perimeter position here.".to_owned()
-                        } else if gate_ok {
-                            guidance_text(references, &hits)
-                        } else if live_preview {
-                            "Live fit preview unavailable \u{2014} release to place.".to_owned()
-                        } else {
-                            "Release to place; fit is checked after placement.".to_owned()
-                        },
-                    ),
-                    CaseGestureDraft::Mount {
-                        target,
-                        mount_id,
-                        pending,
-                        ..
-                    } => (
-                        mount_handles(
-                            handles,
-                            target,
-                            pending,
-                            invalid.map(|()| mount_id.as_str()),
-                        ),
-                        if !valid {
-                            "Placement blocked by the case edge, openings, or another mount."
-                                .to_owned()
-                        } else if gate_ok {
-                            guidance_text(references, &hits)
-                        } else if live_preview {
-                            "Live fit preview unavailable \u{2014} release to save mount position."
-                                .to_owned()
-                        } else {
-                            "Release to save mount position.".to_owned()
-                        },
-                    ),
-                    CaseGestureDraft::Battery { pending, .. } => (
-                        battery_handles(handles, pending, invalid.is_some()),
-                        if valid {
-                            "Release to save the battery position; fit is checked after placement."
-                                .to_owned()
-                        } else {
-                            "Battery placement blocked by the case edge or openings.".to_owned()
-                        },
-                    ),
-                };
-                let update = if gate_ok {
-                    match capture.as_mut().zip(pending_of(draft)) {
-                        Some((capture, pending)) => {
-                            let frame = Rc::new(build_case_live_frame(capture, &pending, &hits));
-                            if capture
-                                .last_frame
-                                .as_ref()
-                                .is_some_and(|last| **last == *frame)
-                            {
-                                FrameUpdate::Keep
-                            } else {
-                                capture.last_frame = Some(frame.clone());
-                                FrameUpdate::Set(frame)
-                            }
-                        }
-                        None => FrameUpdate::Keep,
-                    }
-                } else if was_live {
-                    FrameUpdate::Clear
-                } else {
-                    FrameUpdate::Keep
-                };
-                (overlay, guidance, update, move_callout)
-            };
-            preview.set(Some(handle_overlay));
-            message.set(Some(guidance));
-            match update {
-                FrameUpdate::Set(frame) => live_frame.set(Some(frame)),
-                FrameUpdate::Clear => live_frame.set(None),
-                FrameUpdate::Keep => {}
-            }
-            callout.set(move_callout);
-        }
-        HandleGesturePhase::End => {
-            let current = retire_drag(gesture);
-            preview.set(None);
-            live_frame.set(None);
-            callout.set(None);
-            if !identity_current {
-                message.set(None);
-                return;
-            }
-            let Some(mut current) = current else { return };
-            if point.is_some_and(|point| !current.move_to(world_xy(point))) {
-                message.set(Some("Blocked move was not saved.".into()));
-                return;
-            }
-            let patch = match current {
-                CaseGestureDraft::Gasket {
-                    support_id,
-                    before,
-                    pending,
-                    ..
-                } => {
-                    if supports_equal_positions(&before, &pending) {
-                        None
-                    } else {
-                        let anchors = changed_anchors(&before, &pending).collect::<Vec<_>>();
-                        (!anchors.is_empty()).then_some(
-                            mechanical_settings::MechanicalSettingsPatch::SetGasketSupportPlacement {
-                                support_id,
-                                anchors,
-                            },
-                        )
-                    }
-                }
-                CaseGestureDraft::Mount {
-                    target,
-                    mount_id,
-                    before,
-                    pending,
-                    ..
-                } => pending
-                    .iter()
-                    .find(|mount| mount.id == mount_id)
-                    .zip(before.iter().find(|mount| mount.id == mount_id))
-                    .filter(|(next, old)| {
-                        (next.at.x - old.at.x).abs() > 1e-7 || (next.at.y - old.at.y).abs() > 1e-7
-                    })
-                    .map(|(mount, _)| {
-                        mechanical_settings::MechanicalSettingsPatch::SetMountPosition {
-                            collection: target,
-                            mount_id,
-                            at: mount.at,
-                        }
-                    }),
-                CaseGestureDraft::Battery {
-                    before, pending, ..
-                } => ((pending.at.x - before.at.x).abs() > 1e-7
-                    || (pending.at.y - before.at.y).abs() > 1e-7)
-                    .then_some(
-                        mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
-                            at: pending.at,
-                            cable_exit: pending.cable_exit,
-                        },
-                    ),
-            };
-            if let Some(patch) = patch {
-                let field_id = patch.field_id();
-                if settings.is_some_and(|settings| settings.submit_patch(patch)) {
-                    feedback_field.set(Some(field_id));
-                    message.set(Some("Saving position\u{2026}".into()));
-                } else {
-                    message.set(Some("Position could not be submitted.".into()));
-                }
-            } else {
-                message.set(None);
-            }
-        }
+        HandleGesturePhase::Start if identity_current => handle_start(ctx, settings, handle_id),
+        HandleGesturePhase::Move if identity_current => handle_move(ctx, settings, point),
+        HandleGesturePhase::End => handle_end(ctx, settings, identity_current, point),
         HandleGesturePhase::Cancel => {
-            retire_drag(gesture);
-            preview.set(None);
-            live_frame.set(None);
-            callout.set(None);
-            feedback_field.set(None);
-            message.set(Some("Move cancelled.".into()));
+            retire_drag(ctx.gesture);
+            ctx.clear_live_artifacts();
+            ctx.feedback_field.set(None);
+            ctx.message.set(Some("Move cancelled.".into()));
         }
         // Identity mismatch (superseded scene) mid-drag: retire silently with
         // every live artifact cleared and zero revision, like Cancel.
-        HandleGesturePhase::Move if gesture.borrow().draft.is_some() => {
-            retire_drag(gesture);
-            preview.set(None);
-            live_frame.set(None);
-            callout.set(None);
-            message.set(None);
+        HandleGesturePhase::Move if ctx.gesture.borrow().draft.is_some() => {
+            retire_drag(ctx.gesture);
+            ctx.clear_live_artifacts();
+            ctx.message.set(None);
         }
         _ => {}
+    }
+}
+
+/// Start: arm the draft, capture the live snapshot once, publish the
+/// first frame, and prompt for the drag.
+fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, handle_id: &str) {
+    let Some(handle) = ctx.handles.iter().find(|handle| handle.id == handle_id) else {
+        return;
+    };
+    let Some(draft) = start_drag(ctx.scene, settings, ctx.selection, &handle.target) else {
+        return;
+    };
+    // Capture once at Start; every frame carries the proxy set
+    // (fingerprint-reused by the renderer) and poses it by id.
+    let battery = matches!(draft, CaseGestureDraft::Battery { .. });
+    let (capture, frame, start_callout) = if ctx.live_preview && !battery {
+        match start_live_capture(ctx.scene, settings, ctx.runtime, &draft).zip(pending_of(&draft)) {
+            Some((mut capture, pending)) => {
+                let hits = evaluate_live(&capture, &pending);
+                let frame = Rc::new(build_case_live_frame(&capture, &pending, &hits));
+                capture.last_frame = Some(frame.clone());
+                let start_callout = worst_callout(Some(capture.part_references()), &hits);
+                (Some(capture), Some(frame), start_callout)
+            }
+            None => (None, None, None),
+        }
+    } else {
+        (None, None, None)
+    };
+    let live_unavailable = ctx.live_preview && !battery && frame.is_none();
+    {
+        let mut gesture = ctx.gesture.borrow_mut();
+        gesture.draft = Some(draft);
+        gesture.preview = capture;
+    }
+    if let Some(frame) = frame {
+        ctx.live_frame.set(Some(frame));
+    }
+    ctx.callout.set(start_callout);
+    ctx.feedback_field.set(None);
+    ctx.message.set(Some(if live_unavailable {
+        "Live fit preview unavailable for this drag.".to_owned()
+    } else if battery {
+        "Drag the battery; release to save its position.".to_owned()
+    } else if handle_id.starts_with("gasket-handle:") {
+        "Drag the gasket support; release to save its position.".to_owned()
+    } else {
+        "Drag the mount; release to save its case position.".to_owned()
+    }));
+}
+
+/// Move: advance the draft and publish the posed handles, guidance,
+/// live frame, and callout for this step.
+fn handle_move(
+    mut ctx: CaseGestureContext<'_>,
+    settings: Option<&Settings>,
+    point: Option<[f32; 3]>,
+) {
+    let Some(point) = point.map(world_xy) else {
+        return;
+    };
+    let Some((overlay, guidance, update, move_callout)) = step_drag(&ctx, settings, point) else {
+        return;
+    };
+    ctx.preview.set(Some(overlay));
+    ctx.message.set(Some(guidance));
+    match update {
+        FrameUpdate::Set(frame) => ctx.live_frame.set(Some(frame)),
+        FrameUpdate::Clear => ctx.live_frame.set(None),
+        FrameUpdate::Keep => {}
+    }
+    ctx.callout.set(move_callout);
+}
+
+/// Advance the active draft by one Move inside the gesture borrow and
+/// compute what to publish; `None` when no drag is active.
+fn step_drag(
+    ctx: &CaseGestureContext<'_>,
+    settings: Option<&Settings>,
+    point: Vec2,
+) -> Option<(Vec<ViewerHandle>, String, FrameUpdate, Option<LiveCallout>)> {
+    let mut gesture = ctx.gesture.borrow_mut();
+    let Drag {
+        draft,
+        preview: capture,
+    } = &mut *gesture;
+    let draft = draft.as_mut()?;
+    let valid = draft.move_to(point);
+    let (suspension, closure) = config_mounts(settings);
+    let was_live = capture.is_some();
+    let gate_ok = capture.as_ref().is_some_and(|capture| {
+        is_case_pose_only_compatible(capture, ctx.scene, suspension, closure)
+    });
+    if was_live && !gate_ok {
+        *capture = None;
+    }
+    let hits = if gate_ok {
+        capture
+            .as_ref()
+            .zip(pending_of(draft))
+            .map(|(capture, pending)| evaluate_live(capture, &pending))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let references = capture.as_ref().map(|capture| capture.part_references());
+    // Resolve labels before the frame update mutably borrows the
+    // capture for its no-op culling slot.
+    let move_callout = if gate_ok {
+        worst_callout(references, &hits)
+    } else {
+        None
+    };
+    let (overlay, guidance) = move_overlay_and_guidance(
+        draft,
+        ctx.handles,
+        valid,
+        gate_ok,
+        ctx.live_preview,
+        references,
+        &hits,
+    );
+    let update = if gate_ok {
+        match capture.as_mut().zip(pending_of(draft)) {
+            Some((capture, pending)) => {
+                let frame = Rc::new(build_case_live_frame(capture, &pending, &hits));
+                if capture
+                    .last_frame
+                    .as_ref()
+                    .is_some_and(|last| **last == *frame)
+                {
+                    FrameUpdate::Keep
+                } else {
+                    capture.last_frame = Some(frame.clone());
+                    FrameUpdate::Set(frame)
+                }
+            }
+            None => FrameUpdate::Keep,
+        }
+    } else if was_live {
+        FrameUpdate::Clear
+    } else {
+        FrameUpdate::Keep
+    };
+    Some((overlay, guidance, update, move_callout))
+}
+
+/// Posed handles and guidance line for one Move, per draft kind.
+fn move_overlay_and_guidance(
+    draft: &CaseGestureDraft,
+    handles: &[ViewerHandle],
+    valid: bool,
+    gate_ok: bool,
+    live_preview: bool,
+    references: Option<&BTreeMap<String, String>>,
+    hits: &[LiveInterference],
+) -> (Vec<ViewerHandle>, String) {
+    let invalid = (!valid || !hits.is_empty()).then_some(());
+    match draft {
+        CaseGestureDraft::Gasket {
+            support_id,
+            pending,
+            ..
+        } => (
+            gasket_handles(handles, pending, invalid.map(|()| support_id.as_str())),
+            if !valid {
+                "No valid gasket perimeter position here.".to_owned()
+            } else if gate_ok {
+                guidance_text(references, hits)
+            } else if live_preview {
+                "Live fit preview unavailable \u{2014} release to place.".to_owned()
+            } else {
+                "Release to place; fit is checked after placement.".to_owned()
+            },
+        ),
+        CaseGestureDraft::Mount {
+            target,
+            mount_id,
+            pending,
+            ..
+        } => (
+            mount_handles(
+                handles,
+                target,
+                pending,
+                invalid.map(|()| mount_id.as_str()),
+            ),
+            if !valid {
+                "Placement blocked by the case edge, openings, or another mount.".to_owned()
+            } else if gate_ok {
+                guidance_text(references, hits)
+            } else if live_preview {
+                "Live fit preview unavailable \u{2014} release to save mount position.".to_owned()
+            } else {
+                "Release to save mount position.".to_owned()
+            },
+        ),
+        CaseGestureDraft::Battery { pending, .. } => (
+            battery_handles(handles, pending, invalid.is_some()),
+            if valid {
+                "Release to save the battery position; fit is checked after placement.".to_owned()
+            } else {
+                "Battery placement blocked by the case edge or openings.".to_owned()
+            },
+        ),
+    }
+}
+
+/// End: retire the drag, clear live artifacts, and submit exactly one
+/// patch for the final pose (none when the pose did not move).
+fn handle_end(
+    mut ctx: CaseGestureContext<'_>,
+    settings: Option<&Settings>,
+    identity_current: bool,
+    point: Option<[f32; 3]>,
+) {
+    let current = retire_drag(ctx.gesture);
+    ctx.clear_live_artifacts();
+    if !identity_current {
+        ctx.message.set(None);
+        return;
+    }
+    let Some(mut current) = current else { return };
+    if point.is_some_and(|point| !current.move_to(world_xy(point))) {
+        ctx.message.set(Some("Blocked move was not saved.".into()));
+        return;
+    }
+    if let Some(patch) = draft_patch(current) {
+        let field_id = patch.field_id();
+        if settings.is_some_and(|settings| settings.submit_patch(patch)) {
+            ctx.feedback_field.set(Some(field_id));
+            ctx.message.set(Some("Saving position\u{2026}".into()));
+        } else {
+            ctx.message
+                .set(Some("Position could not be submitted.".into()));
+        }
+    } else {
+        ctx.message.set(None);
+    }
+}
+
+/// The single commit patch for a finished draft; `None` when the final
+/// pose matches the Start pose (within float tolerance).
+fn draft_patch(draft: CaseGestureDraft) -> Option<mechanical_settings::MechanicalSettingsPatch> {
+    match draft {
+        CaseGestureDraft::Gasket {
+            support_id,
+            before,
+            pending,
+            ..
+        } => {
+            if supports_equal_positions(&before, &pending) {
+                None
+            } else {
+                let anchors = changed_anchors(&before, &pending).collect::<Vec<_>>();
+                (!anchors.is_empty()).then_some(
+                    mechanical_settings::MechanicalSettingsPatch::SetGasketSupportPlacement {
+                        support_id,
+                        anchors,
+                    },
+                )
+            }
+        }
+        CaseGestureDraft::Mount {
+            target,
+            mount_id,
+            before,
+            pending,
+            ..
+        } => pending
+            .iter()
+            .find(|mount| mount.id == mount_id)
+            .zip(before.iter().find(|mount| mount.id == mount_id))
+            .filter(|(next, old)| {
+                (next.at.x - old.at.x).abs() > 1e-7 || (next.at.y - old.at.y).abs() > 1e-7
+            })
+            .map(
+                |(mount, _)| mechanical_settings::MechanicalSettingsPatch::SetMountPosition {
+                    collection: target,
+                    mount_id,
+                    at: mount.at,
+                },
+            ),
+        CaseGestureDraft::Battery {
+            before, pending, ..
+        } => ((pending.at.x - before.at.x).abs() > 1e-7
+            || (pending.at.y - before.at.y).abs() > 1e-7)
+            .then_some(
+                mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
+                    at: pending.at,
+                    cable_exit: pending.cable_exit,
+                },
+            ),
     }
 }
 
