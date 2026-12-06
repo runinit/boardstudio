@@ -4,16 +4,14 @@ use boardstudio_model::model::Contour;
 use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
 use crate::{
-    keycaps_fit::{self, KeycapsFitInspector},
+    keycaps_fit,
     keycaps_navigation::{
         AcceptedNavigationSource, NavigationAdmission, RouteAction, admit_accepted_request,
         dispatch_route_with_camera_basis, focused_finding_for_admitted_route,
     },
     keycaps_scene::{KeycapsCanvas, project},
     keycaps_settings::{
-        KeycapsBoardSettingsEditor, KeycapsClearanceField, KeycapsEditSource,
-        KeycapsMatrixSettingsEditor, KeycapsSettingsEditor, PROFILES, profile_label,
-        project_selected_key, use_colorway_palette_controller, use_keycaps_settings_actions,
+        KeycapsEditSource, use_colorway_palette_controller, use_keycaps_settings_actions,
     },
     runtime::Runtime,
 };
@@ -34,25 +32,22 @@ use boardstudio_web_ui_shared::{
     },
     dom,
     findings_inspector::{FindingNavigator, current_case_layer_ids},
-    inspector_primitives::{KeyValueRow, PanelAccordion, PanelSection, SectionHeading},
     layout_camera::layout_camera_basis,
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
-    stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
-        stage_view_shelf, use_stage_toolbar_state,
-    },
     viewport_3d::{
         assembly_viewer::AssemblyViewer3d,
         morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
     },
-    workbench_actions::{
-        design_consumer_view_mode_handler, design_key_select_handler, jump_to_inspector_selector,
-        toggle_footprints,
-    },
+    workbench_actions::{design_consumer_view_mode_handler, design_key_select_handler},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
 use std::{collections::BTreeSet, rc::Rc};
+
+mod panels;
+mod toolbar;
+use panels::{render_inspector, render_objects, uniform_profile};
+use toolbar::{target_matrix_profile, use_keycaps_toolbar};
 
 /// World-space bounding box of the projected Keycaps keys and board contours.
 pub fn keycaps_bounds(view: &KeycapsView, contours: &[Contour]) -> Option<(f64, f64, f64, f64)> {
@@ -122,29 +117,15 @@ fn KeycapsWorkspaceBody(
     let navigation = try_use_context::<FindingNavigator>();
     let colorway_palettes = use_colorway_palette_controller();
 
-    let workspace = store.workspace;
     let instance_selection = store.instance_selection;
-    let model = Rc::new(runtime.model());
+    let model = runtime.model();
     let document = store.resolved_document_or(&snapshot);
-
     let layout_owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
         &runtime,
         Workspace::Keycaps,
     );
-    let current_scope = Some(render_scope.clone());
-    let fit = use_clearance_assessment(&model, current_scope.as_ref());
-    let on_finding = {
-        let navigation = navigation;
-        let scope = render_scope.clone();
-        use_callback(move |request: FindingNavigationRequest| {
-            if store.scope.peek().as_ref() != Some(&scope) {
-                return;
-            }
-            if let Some(nav) = &navigation {
-                navigate_keycaps_finding(store, nav, scope.clone(), request);
-            }
-        })
-    };
+    let fit = use_clearance_assessment(&model, Some(&render_scope));
+    let on_finding = use_finding_navigation(store, navigation, render_scope.clone());
 
     let keycaps_edit_source = (active_board_scope_matches(&model, &render_scope)
         && instance_selection.is_current(&model))
@@ -153,12 +134,12 @@ fn KeycapsWorkspaceBody(
         token: snapshot.token,
         revision: snapshot.document.revision,
     });
-    let keycaps_settings_actions =
-        use_keycaps_settings_actions(runtime.clone(), keycaps_edit_source, workspace);
+    let actions =
+        use_keycaps_settings_actions(runtime.clone(), keycaps_edit_source, store.workspace);
     let projection = use_projection(
         runtime.clone(),
         Some(snapshot.token),
-        current_scope,
+        Some(render_scope.clone()),
         model.active_board_id.clone(),
     );
     let (keycaps_view, contours) = projection.map_or_else(
@@ -167,7 +148,7 @@ fn KeycapsWorkspaceBody(
     );
     let on_select_key = design_key_select_handler(
         store,
-        adapter.clone(),
+        adapter,
         render_scope.clone(),
         Workspace::Keycaps,
         false,
@@ -176,264 +157,47 @@ fn KeycapsWorkspaceBody(
         },
         crate::keycaps_scene::use_board_key_selection(&snapshot, &model.active_board_id),
     );
-    let selected_part_ids = store.selection.read().part_ids.clone();
+    let selected_key_id = store.selection.read().part_ids.first().cloned();
     let on_view_mode = design_consumer_view_mode_handler(
         store.runtime(),
         store.workspace,
         layout_owner.clone(),
         assembly_3d,
     );
-    let on_toggle_footprints = toggle_footprints(store.layers);
-    let footprints_visible =
-        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
-    let toolbar_state = use_stage_toolbar_state(!guide.active);
-    let active_group = toolbar_state.active();
-    let selection_empty = selected_part_ids.is_empty();
-    let selected_key_id = selected_part_ids.first().cloned();
-    let matrix_count = keycaps_view.as_deref().map_or(0, |v| v.matrices.len());
-    let target_matrix = keycaps_view.as_deref().and_then(|view| {
-        let by_selected_key = selected_key_id.as_deref().and_then(|key_id| {
-            document
-                .matrices
-                .iter()
-                .find(|m| m.part_ids.iter().any(|id| id == key_id))
-                .and_then(|m| view.matrices.iter().find(|vm| vm.id.as_ref() == m.id))
-        });
-        let matrix = by_selected_key.or_else(|| {
-            (view.matrices.len() == 1)
-                .then(|| view.matrices.first())
-                .flatten()
-        })?;
-        Some((matrix.id.to_string(), matrix.settings.profile))
-    });
-    let on_matrix_profile = {
-        let target_matrix_id = target_matrix.as_ref().map(|(id, _)| id.clone());
-        let actions = keycaps_settings_actions.clone();
-        use_callback(move |profile: boardstudio_model::model::KeycapProfile| {
-            if let (Some(matrix_id), Some(actions)) = (target_matrix_id.clone(), actions.clone()) {
-                actions.set_matrix_profile(matrix_id, Some(profile));
-            }
-        })
-    };
-    let toolbar_shelf_content = match active_group {
-        Some("profile") => {
-            if let (Some((_, current_profile)), Some(_)) =
-                (target_matrix.as_ref(), keycaps_settings_actions.as_ref())
-            {
-                stage_choice_shelf(
-                    "Matrix keycap profile",
-                    *current_profile,
-                    &PROFILES.map(|profile| (profile_label(profile), profile)),
-                    on_matrix_profile,
-                )
-            } else if matrix_count > 1 {
-                rsx! { span { class: "layout-toolbar-note", "Select a key to choose which matrix profile to edit." } }
-            } else {
-                rsx! { span { class: "layout-toolbar-note", "Add a matrix in Layout to set a profile." } }
-            }
-        }
-        Some("keycap") => rsx! {
-            div { class: "layout-toolbar-controls", role: "group", aria_label: "Keycaps tools",
-                for (name, selector) in [
-                    ("Profile override", "[aria-label^='Keycap overrides for '] [data-slot='select-trigger'][aria-label^='Profile override for ']"),
-                    ("Legend", "[aria-label^='Keycap overrides for '] [aria-label^='Legend for ']"),
-                    ("Color", "[aria-label^='Keycap overrides for '] [aria-label^='Keycap color for '] button"),
-                ] {
-                    button {
-                        key: "{name}",
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_label: name,
-                        disabled: selection_empty,
-                        onclick: move |_| {
-                            jump_to_inspector_selector(store, workspace, PanelSide::Inspector, selector, false);
-                        },
-                        "{name}"
-                    }
-                }
-            }
-        },
-        Some("view") => stage_view_shelf(
-            "Keycaps view",
-            assembly_3d(),
-            on_view_mode,
-            Some((footprints_visible, on_toggle_footprints)),
-        ),
-        _ => rsx! {},
-    };
-    let (toolbar, toolbar_shelf, toolbar_shelf_open) = render_stage_toolbar(StageToolbarConfig {
-        group_id: None,
-        shelf_id: "m1-keycaps-toolbar-shelf",
-        aria_label: "Keycaps commands".to_owned(),
-        groups: vec![
-            StageToolbarGroup::new("profile", "m1-keycaps-profile-trigger", "Profile"),
-            StageToolbarGroup::new("keycap", "m1-keycaps-edit-trigger", "Keycap"),
-            StageToolbarGroup::new("view", "m1-keycaps-view-trigger", "View"),
-        ],
-        active_group,
-        on_toggle: toolbar_state.on_toggle,
-        on_close: toolbar_state.on_close,
-        leading: None,
-        trailing: None,
-        shelf_content: toolbar_shelf_content,
-        visible: !guide.active,
-    });
+    let view = keycaps_view.as_deref();
+    let selected_key_id = selected_key_id.as_deref();
+    let (toolbar, toolbar_shelf, toolbar_shelf_open) = use_keycaps_toolbar(
+        store,
+        !guide.active,
+        (assembly_3d, on_view_mode),
+        selected_key_id,
+        view.map_or(0, |v| v.matrices.len()),
+        target_matrix_profile(&document, view, selected_key_id),
+        actions.as_ref(),
+    );
     let mechanical_layer_ids =
         current_case_layer_ids(&runtime, &render_scope, &snapshot).unwrap_or_else(|| Rc::from([]));
-    let settings_editor = keycaps_view.as_deref().and_then(|view| {
-        let selected = project_selected_key(&document, view, selected_key_id.as_deref())?;
-        keycaps_settings_actions
-            .clone()
-            .map(|actions| (selected, actions))
-    });
-
-    let uniform_profile = keycaps_view.as_deref().and_then(|view| {
-        let profile = view.matrices.first()?.settings.profile?;
-        view.matrices
-            .iter()
-            .all(|m| m.settings.profile == Some(profile))
-            .then_some(profile)
-    });
-    let objects_view = if let Some(view) = keycaps_view.clone() {
-        let matrix_profiles_summary = uniform_profile.map_or_else(
-            || {
-                if view.matrices.iter().any(|m| m.settings.profile.is_some()) {
-                    "Mixed"
-                } else {
-                    "Unassigned"
-                }
-            },
-            profile_label,
-        );
-        rsx! {
-            div { class: "od-panel-stack",
-                KeycapsFitInspector {
-                    document: document.clone(),
-                    state: fit.state.clone(),
-                    mechanical_layer_ids,
-                    on_retry: fit.on_retry,
-                    on_navigate: on_finding,
-                    key_count: view.keys.len(),
-                    clearance_mm: Some(view.board_settings.clearance),
-                }
-
-                PanelSection {
-                    title: "Key groups".to_owned(),
-                    badge: format!("{} keys", view.keys.len()),
-                    div { class: "grid gap-0.5",
-                        for m in view.matrices.iter() {
-                            {
-                                let count = document
-                                    .matrices
-                                    .iter()
-                                    .find(|dm| dm.id == m.id.as_ref())
-                                    .map_or(0, |dm| dm.part_ids.len());
-                                let prof = m.settings.profile.map_or("Unassigned", profile_label);
-                                rsx! {
-                                    KeyValueRow { key: "{m.id}", label: m.name.to_string(), value: format!("{count} keys · {prof}") }
-                                }
-                            }
-                        }
-                        if view.matrices.is_empty() {
-                            p { class: "od-hint", "No key matrices on this board." }
-                        }
-                    }
-                }
-
-                PanelSection { title: "Board clearances".to_owned(),
-                    if let Some(actions) = keycaps_settings_actions.clone() {
-                        KeycapsClearanceField {
-                            clearance: view.board_settings.clearance,
-                            actions,
-                        }
-                    }
-                    div { class: "flex flex-col",
-                        KeyValueRow { label: "Keys".to_owned(), value: format!("{}", view.keys.len()) }
-                        KeyValueRow { label: "Matrices".to_owned(), value: format!("{}", view.matrices.len()) }
-                        KeyValueRow { label: "Assigned legends".to_owned(), value: format!("{}/{}", view.assigned_count, view.keys.len()) }
-                        KeyValueRow { label: "Profile".to_owned(), value: matrix_profiles_summary.to_owned() }
-                    }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            div { class: "od-panel-stack",
-                p { class: "od-hint", role: "status", "Keycaps fit data is unavailable for the current board." }
-            }
-        }
-    };
-
-    let inspector_view = if let Some(view) = keycaps_view.clone() {
-        let selected_ref = selected_key_id
-            .as_deref()
-            .and_then(|id| view.keys.iter().find(|k| k.id.as_ref() == id))
-            .map(|k| k.reference.to_string());
-        let matrix_ids: Vec<String> = view.matrices.iter().map(|m| m.id.to_string()).collect();
-        let active_palette =
-            colorway_palettes.resolve(view.board_id.as_ref(), &view.board_settings);
-
-        rsx! {
-            div { class: "od-panel-stack",
-                if view.keys.is_empty() {
-                    PanelSection { title: "Board colorway".to_owned(),
-                        p { class: "od-hint", role: "status", "Add switches in Layout to style keycaps." }
-                    }
-                } else if let Some(actions) = keycaps_settings_actions.clone() {
-                    KeycapsBoardSettingsEditor {
-                        settings: view.board_settings.clone(),
-                        actions: actions.clone(),
-                        palettes: colorway_palettes,
-                        active_palette: active_palette.clone(),
-                        uniform_profile,
-                        matrix_ids,
-                    }
-                    if !view.matrices.is_empty() {
-                        PanelAccordion {
-                            title: "Per-matrix profiles".to_owned(),
-                            badge: view.matrices.len().to_string(),
-                            default_open: false,
-                            div { class: "grid min-w-0 gap-3", "aria-label": "Matrix profiles",
-                                for m in view.matrices.iter() {
-                                    KeycapsMatrixSettingsEditor {
-                                        key: "{m.id}",
-                                        matrix_id: m.id.to_string(),
-                                        matrix_name: m.name.to_string(),
-                                        settings: m.settings.clone(),
-                                        actions: actions.clone(),
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                PanelSection {
-                    title: "Selected-key overrides".to_owned(),
-                    badge: selected_ref,
-                    if let Some((selected, actions)) = settings_editor {
-                        KeycapsSettingsEditor {
-                            selected,
-                            actions,
-                            palette_swatches: active_palette.swatches,
-                        }
-                    } else {
-                        p { class: "od-hint", "Click a key on the canvas to override its color, legend, or size." }
-                    }
-                }
-            }
-        }
-    } else {
-        rsx! {
-            div { class: "od-panel-stack",
-                SectionHeading { title: "Keycaps unavailable".to_owned() }
-                p { class: "od-hint", "The current board has no Keycaps projection." }
-            }
-        }
-    };
+    let uniform_profile = view.and_then(uniform_profile);
+    let objects = render_objects(
+        view,
+        &document,
+        actions.as_ref(),
+        uniform_profile,
+        &fit,
+        mechanical_layer_ids,
+        on_finding,
+    );
+    let inspector = render_inspector(
+        view,
+        &document,
+        selected_key_id,
+        actions.as_ref(),
+        colorway_palettes,
+        uniform_profile,
+    );
     rsx! {
         KeycapsStage2d {
-            render_scope: render_scope.clone(),
+            render_scope,
             snapshot,
             layout_owner,
             assembly_3d,
@@ -442,8 +206,8 @@ fn KeycapsWorkspaceBody(
             keycaps_fit: fit.state,
             on_select_key,
             on_view_mode,
-            objects: objects_view,
-            inspector: inspector_view,
+            objects,
+            inspector,
             toolbar,
             toolbar_shelf,
             toolbar_shelf_open,
@@ -577,6 +341,21 @@ fn KeycapsStage2d(
             guide,
         }
     }
+}
+
+fn use_finding_navigation(
+    store: AppStore,
+    navigation: Option<FindingNavigator>,
+    scope: Scope,
+) -> EventHandler<FindingNavigationRequest> {
+    use_callback(move |request: FindingNavigationRequest| {
+        if store.scope.peek().as_ref() != Some(&scope) {
+            return;
+        }
+        if let Some(nav) = &navigation {
+            navigate_keycaps_finding(store, nav, scope.clone(), request);
+        }
+    })
 }
 
 fn navigate_keycaps_finding(
