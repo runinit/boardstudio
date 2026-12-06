@@ -329,11 +329,14 @@ impl View<'_> {
             } else {
                 continue;
             };
-            let partner_layout = self
+            let Some(partner_layout) = self
                 .document
                 .layouts
                 .iter()
-                .find(|layout| layout.id == partner_layout_id)?;
+                .find(|layout| layout.id == partner_layout_id)
+            else {
+                continue;
+            };
             if let Some(partner_matrix) = self
                 .document
                 .matrices

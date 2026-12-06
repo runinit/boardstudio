@@ -306,6 +306,7 @@ pub(super) struct CapOutline {
     /// cap's surviving triangles and counts.
     bottom_counts: Option<CapEdgeCounts>,
     z_top: f64,
+    top_z_key: i32,
     bottom_z: Option<f64>,
     bottom_flat: bool,
 }
@@ -341,6 +342,7 @@ impl CapOutline {
             top_counts,
             bottom_counts,
             z_top,
+            top_z_key: quantize_coord(z_top as f32),
             bottom_z,
             bottom_flat,
         }
@@ -356,10 +358,10 @@ impl CapOutline {
     fn is_bottom_outline(&self, ka: [i32; 3], kb: [i32; 3]) -> bool {
         match &self.bottom_counts {
             Some(counts) => matches!(counts.get(&(ka.min(kb), ka.max(kb))), Some((1, _, _))),
-            None => {
-                let top_z_key = quantize_coord(self.z_top as f32);
-                self.is_top_outline([ka[0], ka[1], top_z_key], [kb[0], kb[1], top_z_key])
-            }
+            None => self.is_top_outline(
+                [ka[0], ka[1], self.top_z_key],
+                [kb[0], kb[1], self.top_z_key],
+            ),
         }
     }
 
