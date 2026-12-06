@@ -17,8 +17,8 @@ mod sections;
 use header_actions::LibraryHeader;
 pub use header_actions::{ProjectHeaderMenu, use_project_tools};
 use project_list::{
-    count_switch_keys, load_sorted_projects, matches_project_search, open_saved_project,
-    ordered_projects, project_display_name, use_mounted, use_project_tool_effect,
+    count_switch_keys, focus_element_by_selector, matches_project_search, open_saved_project,
+    ordered_projects, project_display_name, sort_saved, use_mounted, use_project_tool_effect,
     use_saved_projects,
 };
 use sections::{
@@ -73,7 +73,7 @@ pub fn Library(
     let store = boardstudio_web_ui_model::use_app_store();
     let pending_new = use_context::<Signal<Option<PendingNewKeyboard>>>();
     let new_error = use_context::<Signal<String>>();
-    let rename_open = use_signal(|| false);
+    let mut rename_open = use_signal(|| false);
     let demo_open = use_signal(|| false);
     let search_query = use_signal(String::new);
     let pending_delete = use_signal(|| None::<Arc<ProjectDoc>>);
@@ -98,7 +98,15 @@ pub fn Library(
             if let Err(err) = &storage_readiness { p { role: "alert", class: "mb-3 text-sm text-destructive", "{err}" } }
             LibraryHeader { saved_count, current_id, import_disabled: !matches!(storage_readiness, Ok(true)), demo_open }
             if rename_open() && let Some(doc) = current.as_ref() {
-                RenameProjectBar { project_id: doc.id.clone(), current_name: doc.name.clone(), mounted: list.mounted.clone(), rename_open }
+                RenameProjectBar {
+                    project_id: doc.id.clone(),
+                    current_name: doc.name.clone(),
+                    mounted: list.mounted.clone(),
+                    on_close: move |_| {
+                        rename_open.set(false);
+                        focus_element_by_selector("[aria-label='Rename project']");
+                    },
+                }
             }
             if demo_open() { DemoTray { open: demo_open } }
             {saved_projects_section(saved_count, (list.status)(), cards, search_query, move || retry_list.reload(), rename_open)}
@@ -129,10 +137,18 @@ pub fn LibrarySidePanel() -> Element {
         }
         let m = mounted.clone();
         spawn(async move {
-            if let Ok((docs, _)) = load_sorted_projects(&store.runtime()).await
+            if let Ok(mut listing) = store.runtime().store.list_projects().await
                 && m.get()
             {
-                recent.set(docs.into_iter().take(6).collect());
+                sort_saved(&mut listing.documents);
+                recent.set(
+                    listing
+                        .documents
+                        .into_iter()
+                        .take(6)
+                        .map(Arc::new)
+                        .collect(),
+                );
             }
         });
     }));
@@ -168,8 +184,28 @@ pub fn LibrarySidePanel() -> Element {
 
 #[cfg(test)]
 mod tests {
+    use super::project_list::{count_switch_keys, preview};
     use super::sections::visible_demo_projects;
     use super::stress_fixtures_enabled;
+    use crate::demo_projects::DEMO_PROJECTS;
+    use boardstudio_model::model::PartKind;
+
+    #[test]
+    fn duplicate_definition_id_uses_first_matching_definition() {
+        let mut doc = DEMO_PROJECTS[2].document().expect("Macro 12 demo");
+        let switch_def = doc
+            .definitions
+            .iter()
+            .find(|d| d.kind == PartKind::Switch)
+            .expect("switch definition")
+            .clone();
+        let mut non_switch_shadow = switch_def.clone();
+        non_switch_shadow.kind = PartKind::Passive;
+        doc.definitions.insert(0, non_switch_shadow);
+
+        assert_eq!(count_switch_keys(&doc), 0);
+        assert!(preview(&doc).expect("preview").keys.is_empty());
+    }
 
     #[test]
     fn stress_fixtures_enabled_parses_query_string() {

@@ -209,17 +209,12 @@ pub(super) fn RenameProjectBar(
     project_id: String,
     current_name: String,
     mounted: Rc<Cell<bool>>,
-    mut rename_open: Signal<bool>,
+    on_close: EventHandler<()>,
 ) -> Element {
     let store = boardstudio_web_ui_model::use_app_store();
     let mut name_failure = use_signal(|| None::<String>);
     let owner = (*store.snapshot_meta.read())
         .map(|m| boardstudio_web_ui_model::ScopedOwner::for_document(m.session_epoch, project_id));
-    let mut close_rename = move || {
-        rename_open.set(false);
-        name_failure.set(None);
-        focus_element_by_selector("[aria-label='Rename project']");
-    };
     rsx! {
         div { class: "library-rename-bar",
             div { class: "min-w-[220px] flex-1",
@@ -232,7 +227,7 @@ pub(super) fn RenameProjectBar(
                             Ok(resolver) => {
                                 let err = runtime.commit("project-name", resolver).err();
                                 if err.is_none() {
-                                    close_rename();
+                                    on_close.call(());
                                 } else {
                                     name_failure.set(err);
                                 }
@@ -243,7 +238,7 @@ pub(super) fn RenameProjectBar(
                     }
                 }
             }
-            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, button_type: "button", onclick: move |_| close_rename(), "Done" }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, button_type: "button", onclick: move |_| on_close.call(()), "Done" }
             if let Some(msg) = name_failure() { div { id: "library-project-name-error", class: "w-full", FieldError { "{msg}" } } }
         }
     }

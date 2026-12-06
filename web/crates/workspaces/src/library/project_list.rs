@@ -97,7 +97,8 @@ pub(super) fn focus_element_by_selector(selector: &'static str) {
 fn switch_part_definition<'a>(doc: &'a ProjectDoc, part: &Part) -> Option<&'a PartDefinition> {
     doc.definitions
         .iter()
-        .find(|d| d.id == part.definition_id && d.kind == PartKind::Switch)
+        .find(|d| d.id == part.definition_id)
+        .filter(|d| d.kind == PartKind::Switch)
 }
 
 pub(super) fn count_switch_keys(doc: &ProjectDoc) -> usize {
@@ -229,17 +230,6 @@ pub(super) fn use_project_tool_effect(
     });
 }
 
-pub(super) async fn load_sorted_projects(
-    rt: &Runtime,
-) -> Result<(Vec<Arc<ProjectDoc>>, Vec<UnreadableProject>), ()> {
-    let mut listing = rt.store.list_projects().await.map_err(|_| ())?;
-    sort_saved(&mut listing.documents);
-    Ok((
-        listing.documents.into_iter().map(Arc::new).collect(),
-        listing.unreadable,
-    ))
-}
-
 pub(super) fn use_saved_projects(
     store: AppStore,
     current_id: Option<String>,
@@ -273,22 +263,23 @@ pub(super) fn use_saved_projects(
         );
         spawn(async move {
             let rt = store.runtime();
-            let res = load_sorted_projects(&rt).await;
+            let res = rt.store.list_projects().await;
             let latest = rt.with_model(|m| m.accepted.as_ref().map(|s| s.document.id.clone()));
             if !m.get() || gens.get() != g || latest != req_id {
                 return;
             }
             match res {
-                Ok((docs, unr)) => {
-                    unreadable.set(unr);
-                    let empty = docs.is_empty() && req_id.is_none();
-                    saved.set(docs);
+                Ok(mut listing) => {
+                    sort_saved(&mut listing.documents);
+                    unreadable.set(listing.unreadable);
+                    let empty = listing.documents.is_empty() && req_id.is_none();
+                    saved.set(listing.documents.into_iter().map(Arc::new).collect());
                     if empty && !auto_demos.replace(true) {
                         demo_open.set(true);
                     }
                     status.set(ListStatus::Ready);
                 }
-                Err(()) => status.set(ListStatus::Failed),
+                Err(_) => status.set(ListStatus::Failed),
             }
         });
     }));

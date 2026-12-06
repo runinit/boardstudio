@@ -432,10 +432,8 @@ impl Runtime {
             Ok(batch)
         })
         .collect::<Result<Vec<_>, CadJobError>>()?;
-        meshes.extend(
-            self.dispatch_preview_batches(scope, job, identity, prepared, batches, guard)
-                .await?,
-        );
+        self.dispatch_preview_batches(scope, job, identity, prepared, batches, guard, &mut meshes)
+            .await?;
         meshes.sort_unstable_by_key(|(index, ..)| *index);
         let mut result = CadResult {
             revision: prepared.revision,
@@ -501,6 +499,7 @@ impl Runtime {
     }
 
     /// Dispatch planned batches to preview workers and drain them cooperatively.
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch_preview_batches(
         &self,
         scope: &Scope,
@@ -509,8 +508,8 @@ impl Runtime {
         prepared: &PreparedCaseAssemblyIR,
         batches: Vec<PlannedPreviewBatch>,
         guard: &impl Fn() -> Result<(), CadJobError>,
-    ) -> Result<Vec<PreviewMesh>, CadJobError> {
-        let mut meshes = Vec::new();
+        meshes: &mut Vec<PreviewMesh>,
+    ) -> Result<(), CadJobError> {
         let failed = Cell::new(false);
         let mut tasks = batches
             .into_iter()
@@ -607,7 +606,7 @@ impl Runtime {
             return Err(error);
         }
         guard()?;
-        Ok(meshes)
+        Ok(())
     }
 
     pub(super) fn require_export_current(
@@ -696,30 +695,31 @@ pub(super) fn plan_preview_batches(
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    let readiness_rank: Vec<u8> = (0..capacity)
-        .map(|slot| match slot_states.get(slot).copied() {
-            Some(WorkerSlotState::Ready) => 0,
-            Some(WorkerSlotState::Warming) => 1,
-            Some(WorkerSlotState::Cold) | None => 2,
-        })
-        .collect();
-    let has_ready_slot = readiness_rank.contains(&0);
-    let cold_startup_ms = if readiness_rank.iter().any(|rank| *rank < 2) {
+    let slot_rank = |slot: usize| match slot_states.get(slot).copied() {
+        Some(WorkerSlotState::Ready) => 0_u8,
+        Some(WorkerSlotState::Warming) => 1_u8,
+        Some(WorkerSlotState::Cold) | None => 2_u8,
+    };
+    let has_ready_slot = slot_states.contains(&WorkerSlotState::Ready);
+    let cold_startup_ms = if slot_states
+        .iter()
+        .any(|state| matches!(state, WorkerSlotState::Ready | WorkerSlotState::Warming))
+    {
         startup_ms * 2.0
     } else {
         startup_ms
     };
     let mut loads = (0..capacity)
-        .map(|slot| match readiness_rank[slot] {
-            0 => 0.0,
-            1 if !has_ready_slot => 0.0,
+        .map(|slot| match slot_states.get(slot).copied() {
+            Some(WorkerSlotState::Ready) => 0.0,
+            Some(WorkerSlotState::Warming) if !has_ready_slot => 0.0,
             _ => cold_startup_ms,
         })
         .collect::<Vec<_>>();
 
     const LOAD_EPSILON: f64 = 1e-9;
     for (idx, cost, affinity) in order {
-        let slot_key = |slot: usize| (readiness_rank[slot], usize::from(slot != affinity), slot);
+        let slot_key = |slot: usize| (slot_rank(slot), usize::from(slot != affinity), slot);
         let best_slot = (0..capacity)
             .min_by(|&a, &b| {
                 if (loads[a] - loads[b]).abs() > LOAD_EPSILON {
