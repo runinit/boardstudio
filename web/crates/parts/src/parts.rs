@@ -9,7 +9,7 @@ pub use boardstudio_web_catalogue::bundled::{
 };
 use boardstudio_web_catalogue::catalogue;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
@@ -206,7 +206,7 @@ pub fn AddObjectComponentChooser(
             let groups = add_object_groups(&choices);
             rsx! {
                 for (label, items) in groups {
-                    DisclosureCard { key: "{label}", title: label.to_owned(), default_open: label == "Components",
+                    PanelAccordion { key: "{label}", title: label.to_owned(), badge: items.len().to_string(), default_open: label == "Components", lazy: true,
                         ItemGroup { class: "gap-px",
                             for entry in items {
                                 { let definition_id = entry.definition.id.clone();
@@ -258,7 +258,10 @@ pub fn AddObjectComponentChooser(
     };
     rsx! {
         div { class: "grid gap-2 min-w-0",
-            {placement_layout_select(&snapshot, &scope, layout_target)}
+            {placement_layout_select(&snapshot, &scope, layout_target(), move |value| {
+                let mut layout_target = layout_target;
+                layout_target.set(value);
+            })}
             Field {
                 Label { html_for: format!("parts-add-search-{}", dioxus::core::current_scope_id().0), "Parts" }
                 InputGroup { class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch", InputGroupInput { class: "max-[960px]:h-control-touch [@media(pointer:coarse)]:h-control-touch",
@@ -280,11 +283,13 @@ pub fn AddObjectComponentChooser(
     }
 }
 
-/// Shared "Place in" layout picker; renders nothing without board layouts.
+/// Shared "Place in" layout picker (the explicit destination override);
+/// renders nothing without board layouts.
 fn placement_layout_select(
     snapshot: &AcceptedSnapshot,
     scope: &Option<Scope>,
-    mut layout_target: Signal<Option<String>>,
+    layout_target: Option<String>,
+    mut on_commit: impl FnMut(Option<String>) + 'static,
 ) -> Element {
     let board_id = scope.as_ref().map(|scope| scope.board_id.as_str());
     let layouts = snapshot
@@ -296,7 +301,7 @@ fn placement_layout_select(
     if layouts.is_empty() {
         return rsx! {};
     }
-    let selected = layout_target()
+    let selected = layout_target
         .filter(|id| layouts.iter().any(|layout| layout.id == *id))
         .unwrap_or_default();
     rsx! {
@@ -304,7 +309,7 @@ fn placement_layout_select(
             label: "Place in", aria_label: "Part placement layout", value: selected,
             options: std::iter::once((String::new(), "Board / ungrouped".into()))
                 .chain(layouts.iter().map(|layout| (layout.id.clone(), layout.name.clone()))).collect(),
-            on_commit: move |value: String| layout_target.set((!value.is_empty()).then_some(value)),
+            on_commit: move |value: String| on_commit((!value.is_empty()).then_some(value)),
         }
     }
 }
@@ -356,6 +361,7 @@ pub fn PartsInspectorPanel(
     let assembly_selection_sig = use_context::<PartsAssemblySelection>().0;
     let assembly_orientation_sig = use_context::<PartsAssemblyOrientation>().0;
     let active_assembly = assembly_selection_sig();
+    let profile_editor = crate::parts_mechanical_profile::use_profile_editor_target();
     let catalogue = use_catalogue(&snapshot, &scope);
     let noop_created = use_callback(|_: ()| {});
     let selected_module_id = modules_catalogue::selected_id(selected(), &scope);
@@ -473,6 +479,41 @@ pub fn PartsInspectorPanel(
                     }
                 }
                 SelectedDefinition { entry: entry.clone(), active_assembly }
+                if let Some(entry) = entry.as_ref() {
+                    {
+                        let (socket, contours) = crate::parts_mechanical_profile::clearance_summary(&entry.definition);
+                        let definition_id = entry.definition.id.clone();
+                        let clearance_scope = scope.clone();
+                        rsx! {
+                            boardstudio_web_ui_shared::inspector_primitives::PanelSection {
+                                title: "Clearance".to_owned(),
+                                aria_label: "Part clearance",
+                                boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
+                                    label: "Socket standoff".to_owned(),
+                                    value: socket,
+                                }
+                                boardstudio_web_ui_shared::inspector_primitives::KeyValueRow {
+                                    label: "Clearance contours".to_owned(),
+                                    value: contours,
+                                }
+                                p { class: "od-hint",
+                                    "Clearance is edited in one place: the fit profile opened from Catalog."
+                                }
+                                if let Some(on_open_catalog) = on_open_catalog {
+                                    Button {
+                                        variant: ButtonVariant::Secondary,
+                                        class: "justify-self-start {TOUCH_CLS}",
+                                        onclick: move |_| {
+                                            profile_editor.open(clearance_scope.clone(), definition_id.clone(), true);
+                                            on_open_catalog.call(());
+                                        },
+                                        "Edit clearance in Catalog"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(definition) = editable_definition {
                     crate::parts_custom_definition::CustomDefinitionFields {
                         key: "{definition.id}",

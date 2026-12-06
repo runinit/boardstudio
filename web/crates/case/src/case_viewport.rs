@@ -22,7 +22,7 @@ use boardstudio_application::Scope;
 use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_web_runtime::captured_case::captured_case_inputs_cached;
 use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
@@ -149,7 +149,7 @@ fn use_case_keycaps(
         }
         if !findings.is_empty() {
             div { class: "flex-none max-h-[min(25vh,180px)] overflow-auto overscroll-contain",
-                DisclosureCard { title: format!("Keycap clearance · {} findings", findings.len()), default_open: true,
+                PanelAccordion { title: format!("Keycap clearance · {} findings", findings.len()), default_open: true,
                     for finding in findings { Item { size: ItemSize::Sm, key: "{finding.id}", p { "{finding.message}" } } }
                 }
             }

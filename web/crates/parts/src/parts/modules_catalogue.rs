@@ -11,7 +11,7 @@ use boardstudio_model::model::{HardwareOutput, ModuleDefinition, Side};
 use boardstudio_web_catalogue::module_index::{cached_index, fetch_json, load_index};
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
@@ -268,7 +268,7 @@ pub fn ModuleInspector(
             }
         }
         if !definition.gates.is_empty() {
-            DisclosureCard { title: format!("Review {gate_count} remaining {gate_noun}"),
+            PanelAccordion { title: format!("Review {gate_count} remaining {gate_noun}"), default_open: false,
                 ul {
                     for gate in &definition.gates {
                         li { "{gate.message}" }

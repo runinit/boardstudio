@@ -14,6 +14,9 @@ use crate::parts_custom_definition::{
 
 pub(crate) const PROFILE_GONE: &str = "This part definition no longer exists.";
 
+/// DOM anchor of the fit-profile editor's Clearance section.
+pub(crate) const CLEARANCE_SECTION_ID: &str = "parts-clearance-home";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileDefinitionSource {
     Generator,
@@ -132,6 +135,76 @@ pub fn initial_profile(
     }
 }
 
+/// The fit-profile editor is the single editable home of a part's production
+/// Clearance (socket standoff plus clearance contours). Catalog opens it from
+/// the placement footer and Customize links straight to its Clearance section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileEditRequest {
+    pub scope: Option<Scope>,
+    pub definition_id: String,
+    /// Scroll the Clearance section into view when the editor mounts.
+    pub clearance: bool,
+}
+
+impl ProfileEditRequest {
+    fn targets(&self, scope: &Option<Scope>, definition_id: &str) -> bool {
+        self.scope == *scope && self.definition_id == definition_id
+    }
+}
+
+/// Root-owned so the Catalog, Customize and center-stage siblings share one
+/// open editor; requests carry the session-scoped `Scope`, so a stale one
+/// never opens an editor in another project or visit.
+#[derive(Clone, Copy)]
+pub struct ProfileEditorTarget(dioxus::prelude::Signal<Option<ProfileEditRequest>>);
+
+impl ProfileEditorTarget {
+    pub fn open(mut self, scope: Option<Scope>, definition_id: String, clearance: bool) {
+        dioxus::prelude::WritableExt::set(
+            &mut self.0,
+            Some(ProfileEditRequest {
+                scope,
+                definition_id,
+                clearance,
+            }),
+        );
+    }
+
+    fn close(mut self) {
+        dioxus::prelude::WritableExt::set(&mut self.0, None);
+    }
+
+    fn request_for(self, scope: &Option<Scope>, definition_id: &str) -> Option<ProfileEditRequest> {
+        (self.0)().filter(|request| request.targets(scope, definition_id))
+    }
+}
+
+pub fn use_profile_editor_target() -> ProfileEditorTarget {
+    use dioxus::prelude::*;
+    use_root_context(|| ProfileEditorTarget(Signal::new_in_scope(None, ScopeId::ROOT)))
+}
+
+/// One-line summary of a definition's production Clearance for Customize.
+pub fn clearance_summary(definition: &PartDefinition) -> (String, String) {
+    let profile = definition.mechanical_profile.as_ref();
+    let (_, socket_height) =
+        LibrarySocketChoice::from_socket(profile.and_then(|profile| profile.socket));
+    let contours = profile
+        .and_then(|profile| profile.clearances.as_ref())
+        .map_or(0, Vec::len);
+    let socket = if profile.is_some_and(|profile| profile.socket.is_some()) {
+        format!("{socket_height:.1} mm")
+    } else {
+        "Direct (0 mm)".to_owned()
+    };
+    let contours = match (profile.is_some(), contours) {
+        (false, _) => "Not defined".to_owned(),
+        (true, 1) => "1 contour".to_owned(),
+        (true, count) => format!("{count} contours"),
+    };
+    (socket, contours)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LibrarySocketChoice {
     Direct,
@@ -200,14 +273,15 @@ pub(crate) mod ui {
         #[props(default)] preset_cutout: Option<String>,
         source: ProfileDefinitionSource,
     ) -> Element {
-        let mut editing = use_signal(|| false);
+        let editor = use_profile_editor_target();
         let profile_defined = definition.mechanical_profile.is_some();
-        if editing() {
+        if let Some(request) = editor.request_for(&scope, &definition.id) {
             return rsx! {
                 ProfileEditor {
                     key: "{snapshot.session_epoch.0}:{definition.id}:{scope:?}",
                     snapshot, scope, selection, definition, source,
-                    on_close: move |_| editing.set(false),
+                    focus_clearance: request.clearance,
+                    on_close: move |_| editor.close(),
                 }
             };
         }
@@ -221,7 +295,7 @@ pub(crate) mod ui {
                     move |_| {
                         let mut selection = selection;
                         selection.set(Some((scope.clone(), id.clone())));
-                        editing.set(true);
+                        editor.open(scope.clone(), id.clone(), false);
                     }
                 },
                 if profile_defined { "Edit profile" } else { "Define profile" }
@@ -250,6 +324,7 @@ pub(crate) mod ui {
         selection: Signal<Option<(Option<Scope>, String)>>,
         definition: PartDefinition,
         source: ProfileDefinitionSource,
+        focus_clearance: bool,
         on_close: EventHandler<()>,
     ) -> Element {
         let runtime = use_context::<Rc<Runtime>>();
@@ -391,46 +466,6 @@ pub(crate) mod ui {
                         on_commit: move |family| if let Some(family) = family { load.call(GeometryRequest::Standard(family)); },
                     }
                 }
-                if definition.kind == boardstudio_model::model::PartKind::Controller
-                    || !definition.top_interfaces.is_empty()
-                    || !definition.port_interfaces.is_empty()
-                    || profile.socket.is_some()
-                {
-                    {
-                        let (socket_choice, socket_height) = super::LibrarySocketChoice::from_socket(profile.socket);
-                        rsx! {
-                            SelectField::<super::LibrarySocketChoice> {
-                                label: "Socket standoff",
-                                value: socket_choice,
-                                disabled_reason: read_only.clone(),
-                                options: vec![
-                                    (super::LibrarySocketChoice::Direct, "Direct (0 mm)".to_owned()),
-                                    (super::LibrarySocketChoice::MillMaxLow, "Mill-Max low-profile (2.5 mm)".to_owned()),
-                                    (super::LibrarySocketChoice::PinHeader, "Pin header (5.0 mm)".to_owned()),
-                                    (super::LibrarySocketChoice::Custom, "Custom".to_owned()),
-                                ],
-                                on_commit: move |choice: super::LibrarySocketChoice| {
-                                    draft.with_mut(|profile| profile.socket = choice.to_socket(socket_height));
-                                },
-                            }
-                            if socket_choice == super::LibrarySocketChoice::Custom {
-                                NumericField {
-                                    label: "Socket height",
-                                    unit: "mm",
-                                    value: socket_height,
-                                    min: Some(0.0),
-                                    step: Some(0.5),
-                                    disabled_reason: read_only.clone(),
-                                    on_commit: move |height| {
-                                        draft.with_mut(|profile| {
-                                            profile.socket = Some(boardstudio_model::model::SocketKind::Custom { height_mm: height });
-                                        });
-                                    },
-                                }
-                            }
-                        }
-                    }
-                }
                 if let Some(family) = profile.switch_family {
                     p { "Plate underside to PCB top: {profile.plate_to_pcb:.2} mm" }
                     if show_standard {
@@ -471,8 +506,61 @@ pub(crate) mod ui {
                         }
                     }
                 }
-                {contours(draft, false)}
-                {contours(draft, true)}
+                SubSection { title: "Plate cutouts", {contours(draft, false)} }
+                div {
+                    id: CLEARANCE_SECTION_ID,
+                    onmounted: move |event: MountedEvent| {
+                        if focus_clearance {
+                            spawn(async move {
+                                let _ = event.scroll_to(ScrollBehavior::Smooth).await;
+                            });
+                        }
+                    },
+                    SubSection { title: "Clearance",
+                        p { class: "od-hint", "Production clearance for this part: socket standoff and keep-clear contours used by Case and PCB." }
+                        if definition.kind == boardstudio_model::model::PartKind::Controller
+                            || !definition.top_interfaces.is_empty()
+                            || !definition.port_interfaces.is_empty()
+                            || profile.socket.is_some()
+                        {
+                            {
+                                let (socket_choice, socket_height) = super::LibrarySocketChoice::from_socket(profile.socket);
+                                rsx! {
+                                    SelectField::<super::LibrarySocketChoice> {
+                                        label: "Socket standoff",
+                                        value: socket_choice,
+                                        disabled_reason: read_only.clone(),
+                                        options: vec![
+                                            (super::LibrarySocketChoice::Direct, "Direct (0 mm)".to_owned()),
+                                            (super::LibrarySocketChoice::MillMaxLow, "Mill-Max low-profile (2.5 mm)".to_owned()),
+                                            (super::LibrarySocketChoice::PinHeader, "Pin header (5.0 mm)".to_owned()),
+                                            (super::LibrarySocketChoice::Custom, "Custom".to_owned()),
+                                        ],
+                                        on_commit: move |choice: super::LibrarySocketChoice| {
+                                            draft.with_mut(|profile| profile.socket = choice.to_socket(socket_height));
+                                        },
+                                    }
+                                    if socket_choice == super::LibrarySocketChoice::Custom {
+                                        NumericField {
+                                            label: "Socket height",
+                                            unit: "mm",
+                                            value: socket_height,
+                                            min: Some(0.0),
+                                            step: Some(0.5),
+                                            disabled_reason: read_only.clone(),
+                                            on_commit: move |height| {
+                                                draft.with_mut(|profile| {
+                                                    profile.socket = Some(boardstudio_model::model::SocketKind::Custom { height_mm: height });
+                                                });
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        {contours(draft, true)}
+                    }
+                }
                 if busy() { div { role: "status", Spinner {} "Loading fit geometry…" } }
                 if let Some(message) = error().or_else(|| commit.error()) { Alert { variant: AlertVariant::Destructive, "{message}" } }
                 Button { disabled: busy(), onclick: move |_| {
@@ -516,7 +604,6 @@ pub(crate) mod ui {
         };
 
         rsx! {
-            SubSection { title: if clearance { "Component clearances" } else { "Plate cutouts" },
                 Button { onclick: move |_| draft.with_mut(|profile| {
                     profile_contours(profile, clearance).push([(-2.5, -2.5), (2.5, -2.5), (2.5, 2.5), (-2.5, 2.5)].map(|(x, y)| Vec2 { x, y }).into());
                 }), if clearance { "Add clearance" } else { "Add cutout" } }
@@ -546,7 +633,6 @@ pub(crate) mod ui {
                         }), "Remove contour" }
                     }
                 }
-            }
         }
     }
 }
@@ -578,6 +664,30 @@ mod tests {
             standard_profile_controls(&definition, &draft),
             (false, true)
         );
+    }
+
+    #[test]
+    fn clearance_summary_reports_socket_and_contours() {
+        let mut definition = switch();
+        assert_eq!(
+            clearance_summary(&definition),
+            ("Direct (0 mm)".to_owned(), "Not defined".to_owned())
+        );
+        let mut profile = initial_profile(&definition, None);
+        profile.socket = Some(boardstudio_model::model::SocketKind::MillMaxLow);
+        profile.clearances = Some(vec![Vec::new(), Vec::new()]);
+        definition.mechanical_profile = Some(profile);
+        assert_eq!(
+            clearance_summary(&definition),
+            ("2.5 mm".to_owned(), "2 contours".to_owned())
+        );
+        let request = ProfileEditRequest {
+            scope: None,
+            definition_id: "switch".into(),
+            clearance: true,
+        };
+        assert!(request.targets(&None, "switch"));
+        assert!(!request.targets(&None, "other"));
     }
 
     #[test]

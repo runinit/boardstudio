@@ -13,8 +13,8 @@ type MemberEdit = Rc<dyn Fn(&mut AssemblyMember)>;
 fn member_edit(edit: impl Fn(&mut AssemblyMember) + 'static) -> MemberEdit {
     Rc::new(edit)
 }
-use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, TOUCH_CLS, ToggleField};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_fields::{FilePickerButton, TOUCH_CLS};
+use boardstudio_web_ui_shared::inspector_primitives::{OptionTogglePills, SubSection};
 
 #[component]
 pub(super) fn AssemblyDraftFields(
@@ -409,10 +409,12 @@ fn AssemblyMemberFields(
                 && let Some(parameters) = member.parameters.as_ref() {
                 { let checked = parameters.get("hotswap").and_then(serde_json::Value::as_bool).unwrap_or(false);
                   let mut params = parameters.clone();
-                  rsx! { ToggleField {
-                    label: "Hotswap socket", checked,
+                  rsx! { OptionTogglePills::<&'static str> {
+                    aria_label: "Switch options".to_owned(),
+                    options: vec![("hotswap", "Hotswap socket".to_owned(), checked)],
+                    disabled,
                     disabled_reason: disabled.then(|| "Assembly is read-only".to_owned()),
-                    on_commit: move |enabled| {
+                    on_toggle: move |(_, enabled): (&'static str, bool)| {
                         params.insert("hotswap".into(), serde_json::Value::Bool(enabled));
                         params.insert("solder".into(), serde_json::Value::Bool(!enabled));
                         let updated = params.clone();
@@ -509,7 +511,7 @@ fn AssemblyModelFields(
     edit: Callback<MemberEdit>,
 ) -> Element {
     rsx! {
-        DisclosureCard { title: format!("Model {}", index + 1), default_open: true,
+        SubSection { title: format!("Model {}", index + 1),
             SelectField::<String> {
                 label: "Asset", value: "{model.asset_id}",
                 options: model_option_rows(&options, Some(model.asset_id.as_str()), "Saved model asset unavailable"),

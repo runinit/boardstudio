@@ -4,13 +4,16 @@ use boardstudio_web_catalogue::catalogue::{CatalogCategory, catalog_category};
 use boardstudio_web_ui_model::{PtrRc, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{TOUCH_CLS, TextField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, SectionHeading, StatusBadgeTone, StickyActionFooter,
+    ChoiceRow, ChoiceStyle, SectionHeading, StatusBadgeTone, StickyActionFooter,
 };
 
 #[path = "library_panels/catalog.rs"]
 mod catalog;
 #[path = "library_panels/footer.rs"]
 mod footer;
+#[path = "library_panels/quick_options.rs"]
+mod quick_options;
+use boardstudio_web_ui_model::handoffs::PartsPlacementHandoff;
 use catalog::{CatalogFilter, CatalogRows, catalog_list, category_sprites};
 use footer::{CatalogFooter, placement_counts};
 
@@ -88,6 +91,52 @@ pub fn PartsLibraryPanel(
             && matches!(ctx.context, crate::objects::TreeContext::Key { .. })
     });
 
+    // Destination handoff: folded every render so catalog browsing keeps the
+    // board/half, source matrix and explicit override the user came with.
+    let handoff_cell = use_hook(|| Rc::new(RefCell::new(None::<PartsPlacementHandoff>)));
+    let handoff = scope.as_ref().map(|scope| {
+        let next = PartsPlacementHandoff::observe(
+            handoff_cell.borrow().as_ref(),
+            scope,
+            selected_context().as_ref(),
+            layout_target().as_deref(),
+        );
+        *handoff_cell.borrow_mut() = Some(next.clone());
+        next
+    });
+    let on_override_destination = use_callback({
+        let handoff_cell = handoff_cell.clone();
+        move |layout_id: Option<String>| {
+            if let Some(handoff) = handoff_cell.borrow_mut().as_mut() {
+                handoff.override_destination(layout_id.clone());
+            }
+            let mut layout_target = layout_target;
+            layout_target.set(layout_id);
+        }
+    });
+    let on_return_to_layout = use_callback({
+        let handoff_cell = handoff_cell.clone();
+        let document = snapshot.document.clone();
+        let scope = scope.clone();
+        move |()| {
+            let target = handoff_cell
+                .borrow()
+                .as_ref()
+                .and_then(PartsPlacementHandoff::return_target)
+                .filter(|target| footer::return_target_exists(&document, &target.context))
+                .map(|target| crate::objects::ScopedTreeContext {
+                    scope: scope.clone().unwrap_or_else(|| target.scope.clone()),
+                    context: target.context.clone(),
+                });
+            let mut selected_context = selected_context;
+            if target.is_some() && *selected_context.peek() != target {
+                selected_context.set(target);
+            }
+            let mut workspace = workspace;
+            workspace.set(Workspace::Layout);
+        }
+    });
+    let profile_editor = crate::parts_mechanical_profile::use_profile_editor_target();
     let entries = catalogue.entries.map(PtrRc);
     let catalog_rows = use_memo(use_reactive(
         (&entries, &active_category, &search),
@@ -161,8 +210,11 @@ pub fn PartsLibraryPanel(
         let sticky = CatalogFooter {
             snapshot: &snapshot,
             scope: &scope,
-            workspace,
             layout_target,
+            handoff: handoff.as_ref(),
+            on_override_destination,
+            on_return_to_layout,
+            profile_editor,
             selection,
             placed_by_def,
             placed_total: *placed_total,

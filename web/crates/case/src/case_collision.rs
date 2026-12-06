@@ -5,7 +5,7 @@ use crate::{
 };
 use boardstudio_web_ui_model::use_app_store;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     callout::Callout,
@@ -196,7 +196,7 @@ pub(crate) fn CaseCollisionChecks() -> Element {
                     }, "Cancel check" }
             }
             if !shown.errors.is_empty() || shown.message.is_some() || !shown.findings.is_empty() {
-                DisclosureCard {
+                PanelAccordion {
                     title: if !shown.findings.is_empty() {
                         format!("{} collision findings", shown.findings.len())
                     } else if !shown.errors.is_empty() {
@@ -226,7 +226,7 @@ fn CollisionFindingView(finding: CadCollisionPairFinding, clearance_threshold_mm
     rsx! {
         Item { size: ItemSize::Sm, class: "items-start",
             p { "{finding.summary(clearance_threshold_mm)}" }
-            DisclosureCard { title: "Witness identity".to_owned(),
+            PanelAccordion { title: "Witness identity".to_owned(), default_open: false,
                 for identity in finding.provenance_details() { p { "{identity}" } }
                 for detail in finding.qualification_details() { p { "{detail}" } }
             }

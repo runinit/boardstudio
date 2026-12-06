@@ -16,7 +16,7 @@ use boardstudio_model::model::{
     ScrewHeadProfile, ScrewLengthDatum,
 };
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TextCommitField};
-use boardstudio_web_ui_shared::inspector_primitives::{DisclosureCard, ItemCard, SubSection};
+use boardstudio_web_ui_shared::inspector_primitives::{ItemCard, PanelAccordion, SubSection};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
@@ -87,7 +87,7 @@ pub(crate) fn ClosureHardwareSection(
                         Err(message) => lengths_error.set(Some(message)),
                     } }
                 if let Some(message) = lengths_error() { Alert { variant: AlertVariant::Destructive, "{message}" } }
-                DisclosureCard { title: "Advanced closure dimensions · mm".to_owned(), default_open: false,
+                PanelAccordion { title: "Advanced closure dimensions · mm".to_owned(), default_open: false, lazy: true,
                     TextCommitField { label: "Thread designation", value: hardware.thread.clone(), on_commit: move |v| send.send(MechanicalSettingsPatch::SetClosureThread(v)) }
                     SelectField::<ScrewHeadProfile> { label: "Screw head profile", value: hardware.head_profile.clone(),
                         options: vec![(ScrewHeadProfile::Flat, "Flat bearing surface".into()), (ScrewHeadProfile::Countersunk, "Countersunk".into())],
