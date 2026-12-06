@@ -4,7 +4,9 @@ const { createHash } = require('node:crypto');
 const {
   mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { gunzipSync, gzipSync } = require('node:zlib');
 const loadProvider = require('../wasm/tests/load-provider.cjs');
 
@@ -135,7 +137,113 @@ function verify(cad, compressed, sourceSha256, { file, bytes }) {
   assert.throws(() => cad.read_baked_step_model(payload, '0'.repeat(64)), /Invalid baked STEP/);
   assert.throws(() => cad.read_baked_step_model(payload.subarray(0, -1), sourceSha256), /Invalid baked STEP/);
   const fallbackFaces = baked.vendorStep.accuracy.fallbackMeshedFaces;
-  console.log(`cad: matched ${file} (${baked.vendorStep.triangleFaceOccurrenceIndices.length} triangles, ${compressed.length} bytes, ${fallbackFaces} fallback faces)`);
+  return `cad: matched ${file} (${baked.vendorStep.triangleFaceOccurrenceIndices.length} triangles, ${compressed.length} bytes, ${fallbackFaces} fallback faces)`;
+}
+
+function processTask(cad, task) {
+  const { index, mode, sha, file, bytes, compressedPath, temporary } = task;
+  const source = { file, bytes };
+  if (mode === 'verify') {
+    const logLine = verify(cad, readFileSync(compressedPath), sha, source);
+    return { index, logLine };
+  }
+  const payload = cad.bake_bundled_step_model(bytes, sha);
+  const compressed = gzipSync(payload, { level: 9 });
+  const logLine = verify(cad, compressed, sha, source);
+  const digest = sha256(compressed);
+  writeFileSync(path.join(temporary, `${digest}.bstep`), compressed);
+  return { index, sha, digest, length: compressed.length, logLine };
+}
+
+async function runTasksInPool(tasks) {
+  const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  const maxWorkers = process.env.BOARDSTUDIO_CHECK_JOBS === '1' ? 1 : Math.max(1, cpuCount);
+  const workerCount = Math.min(maxWorkers, tasks.length);
+  if (workerCount <= 1) {
+    const cad = await loadProvider(binding, true);
+    return tasks.map(task => {
+      try {
+        return processTask(cad, task);
+      } catch (error) {
+        throw new Error(`bundled STEP ${task.mode} failed for ${task.file}`, { cause: error });
+      }
+    });
+  }
+
+  // Dispatch largest STEP files first so heavy models do not create a tail.
+  const queue = tasks
+    .map((task, idx) => idx)
+    .sort((a, b) => tasks[b].bytes.length - tasks[a].bytes.length);
+  const results = new Array(tasks.length);
+  let nextQueuePos = 0;
+  let completed = 0;
+  let failed = false;
+
+  return await new Promise((resolve, reject) => {
+    const workers = [];
+    const abortAll = error => {
+      if (failed) return;
+      failed = true;
+      Promise.allSettled(workers.map(w => w.terminate())).finally(() => reject(error));
+    };
+
+    const dispatch = worker => {
+      if (failed) return;
+      if (nextQueuePos >= queue.length) {
+        worker.postMessage(null);
+        return;
+      }
+      const task = tasks[queue[nextQueuePos++]];
+      worker.postMessage(task);
+    };
+
+    for (let i = 0; i < workerCount; i++) {
+      const worker = new Worker(__filename, { workerData: { binding } });
+      workers.push(worker);
+      worker.on('message', message => {
+        if (failed) return;
+        if (!message.ok) {
+          abortAll(new Error(`bundled STEP ${message.mode} failed for ${message.file}: ${message.error}`));
+          return;
+        }
+        results[message.result.index] = message.result;
+        completed += 1;
+        if (completed === tasks.length) {
+          Promise.allSettled(workers.map(w => w.terminate())).finally(() => resolve(results));
+        } else {
+          dispatch(worker);
+        }
+      });
+      worker.on('error', error => abortAll(error));
+      worker.on('exit', code => {
+        if (!failed && completed < tasks.length && code !== 0) {
+          abortAll(new Error(`bundled STEP worker exited unexpectedly with code ${code}`));
+        }
+      });
+      dispatch(worker);
+    }
+  });
+}
+
+async function runWorker() {
+  const cad = await loadProvider(workerData.binding, true);
+  parentPort.on('message', task => {
+    if (task === null) {
+      parentPort.close();
+      return;
+    }
+    try {
+      const result = processTask(cad, task);
+      parentPort.postMessage({ ok: true, result });
+    } catch (error) {
+      parentPort.postMessage({
+        ok: false,
+        mode: task.mode,
+        file: task.file,
+        error: error && error.stack ? error.stack : String(error),
+      });
+    }
+  });
 }
 
 async function main() {
@@ -154,32 +262,40 @@ async function main() {
     return;
   }
 
-  const cad = await loadProvider(binding, true);
+  const entries = [...selected.entries()];
   if (verifyOnly) {
     assert(current, 'bundled STEP previews must be current before verification');
-    for (const [sha, source] of selected) {
-      verify(cad, readFileSync(path.join(output, `${current[sha]}.bstep`)), sha, source);
-    }
+    const tasks = entries.map(([sha, source], index) => ({
+      index,
+      mode: 'verify',
+      sha,
+      file: source.file,
+      bytes: source.bytes,
+      compressedPath: path.join(output, `${current[sha]}.bstep`),
+    }));
+    const results = await runTasksInPool(tasks);
+    for (const result of results) console.log(result.logLine);
     return;
   }
 
   mkdirSync(output, { recursive: true });
   const temporary = mkdtempSync(path.join(output, 'bake-'));
   try {
+    const tasks = entries.map(([sha, source], index) => ({
+      index,
+      mode: 'bake',
+      sha,
+      file: source.file,
+      bytes: source.bytes,
+      temporary,
+    }));
+    const results = await runTasksInPool(tasks);
     const assets = {};
     let bytes = 0;
-    for (const [sha, source] of selected) {
-      try {
-        const payload = cad.bake_bundled_step_model(source.bytes, sha);
-        const compressed = gzipSync(payload, { level: 9 });
-        verify(cad, compressed, sha, source);
-        const digest = sha256(compressed);
-        writeFileSync(path.join(temporary, `${digest}.bstep`), compressed);
-        assets[sha] = digest;
-        bytes += compressed.length;
-      } catch (error) {
-        throw new Error(`bundled STEP bake failed for ${source.file}`, { cause: error });
-      }
+    for (const result of results) {
+      console.log(result.logLine);
+      assets[result.sha] = result.digest;
+      bytes += result.length;
     }
     assert(bytes <= compressedBudget, `bundled STEP payloads total ${bytes} bytes, budget is ${compressedBudget}`);
     const wanted = new Set(Object.values(assets).map(digest => `${digest}.bstep`));
@@ -196,7 +312,14 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (isMainThread) {
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+} else {
+  runWorker().catch(error => {
+    console.error(error);
+    process.exit(1);
+  });
+}

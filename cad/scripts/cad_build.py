@@ -5,6 +5,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -240,5 +241,40 @@ def _test_cad_unified(output):
         raise first_error
 
 
+def _use_nextest():
+    return (
+        check_jobs() > 1
+        and not os.environ.get("BOARDSTUDIO_NO_NEXTEST")
+        and shutil.which("cargo-nextest") is not None
+    )
+
+
+def _test_cad_nextest(output):
+    (native_target,) = NATIVE_TEST_TARGETS
+    env = dict(os.environ, CARGO_TARGET_DIR=str(CAD_ROOT / native_target))
+    production_targets = _production_targets()
+    production_tests = sorted({name for _, kind, name, _ in production_targets if kind == "test"})
+    example_names = sorted({name for _, kind, name, _ in production_targets if kind == "example"})
+    command = [
+        "cargo", "nextest", "run", "--manifest-path", "Cargo.toml",
+        *(arg for pkg in PRODUCTION_PACKAGES for arg in ("-p", pkg)),
+        "--lib",
+        *(arg for name in production_tests for arg in ("--test", name)),
+        *(arg for name in example_names for arg in ("--example", name)),
+        "--cargo-profile", "cad-test", "--locked",
+        "--status-level", "skip", "--show-progress", "none", "--color", "never",
+    ]
+    try:
+        result = run(command, cwd=CAD_ROOT, env=env,
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except subprocess.CalledProcessError as error:
+        output.write(error.stdout or "")
+        raise
+    output.write(result.stdout)
+
+
 def test_cad():
-    _test_cad_unified(sys.stdout)
+    if _use_nextest():
+        _test_cad_nextest(sys.stdout)
+    else:
+        _test_cad_unified(sys.stdout)

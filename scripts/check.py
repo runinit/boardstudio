@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import browser_tools
 import check_native_tests
-from tailwind_tools import IN_OVERLAP_ENV, TEST_CSS_READY, check_jobs, test_css_command
+from tailwind_tools import IN_OVERLAP_ENV, TEST_CSS_READY, check_jobs, overlap_jobserver, test_css_command
 import wasm_bindgen_tools
 
 
@@ -193,20 +194,21 @@ def no_raw_launch() -> int:
     return 0
 
 
-@contextmanager
-def overlap_jobserver(directory, cpus):
-    parent_flags = os.environ.get("MAKEFLAGS", "")
-    if "--jobserver" in parent_flags:
-        yield parent_flags
-        return
-    path = directory / "jobserver"
-    os.mkfifo(path, 0o600)
-    fd = os.open(path, os.O_RDWR)
-    try:
-        os.write(fd, b"+" * (cpus - 1))
-        yield f"{parent_flags} --jobserver-auth=fifo:{path}".strip()
-    finally:
-        os.close(fd)
+def has_nextest() -> bool:
+    return not os.environ.get("BOARDSTUDIO_NO_NEXTEST") and shutil.which("cargo-nextest") is not None
+
+
+def resolve_native_test_command(command: Command) -> Command:
+    if command[:2] == ["cargo", "test"] and has_nextest():
+        return [
+            "cargo", "nextest", "run", *command[2:],
+            "--no-tests=pass", "--status-level", "skip", "--show-progress", "none", "--color", "never",
+        ]
+    return command
+
+
+def is_native_test_command(command: Command) -> bool:
+    return command[:2] == ["cargo", "test"] or command[:3] == ["cargo", "nextest", "run"]
 
 
 
@@ -304,18 +306,21 @@ def run_parallel(batch, environment, *, captured=None):
 
 def run_native_tests(environment, cwd, state):
     captured = []
+    native_cmds = [resolve_native_test_command(command) for command in CARGO_TESTS]
     with tempfile.TemporaryDirectory(prefix="check-native-") as temporary:
         with overlap_jobserver(Path(temporary), os.cpu_count() or 1) as flags:
             env = dict(environment, MAKEFLAGS=flags)
             kicad_env = env.copy()
             kicad_env.pop("APPDIR", None)  # KiCad must use its system libraries.
+            # Run KICAD_PARTS_TEST after CARGO_TESTS in Lane 1 so its `cargo build --example
+            # artifact_request` reuses freshly compiled Core without contending on `target/`.
             batch = [
-                [(command, cwd, env) for command in CARGO_TESTS],
-                [(CAD_TEST, cwd, env), (KICAD_PARTS_TEST, cwd, kicad_env)],
+                [*((command, cwd, env) for command in native_cmds), (KICAD_PARTS_TEST, cwd, kicad_env)],
+                [(CAD_TEST, cwd, env)],
             ]
             elapsed, passed = run_parallel(batch, env, captured=captured)
     if passed:
-        state["native"] = [output for command, output in captured if command in CARGO_TESTS]
+        state["native"] = [output for command, output in captured if command in native_cmds]
     return elapsed, passed
 
 
@@ -363,9 +368,10 @@ def run_commands(name, commands, environment, cwd=ROOT, *, state=None, keep_goin
             if not code:
                 state["page"] = output[0][1].strip()
         else:
-            if command[:2] == ["cargo", "test"] and name == "test":
+            effective = resolve_native_test_command(command) if name == "test" else command
+            if is_native_test_command(effective) and name == "test":
                 capture = []
-            _, code = run_serial(command, environment, cwd, captured=capture)
+            _, code = run_serial(effective, environment, cwd, captured=capture)
             if capture and not code:
                 state.setdefault("native", []).extend(text for _, text in capture)
             if not code and ("scripts/build-web.py" in command or name == "test-css"):
@@ -379,9 +385,7 @@ def run_commands(name, commands, environment, cwd=ROOT, *, state=None, keep_goin
     return time.monotonic() - started, passed
 
 
-def run_browser(commands, environment, cwd, state, keep_going):
-    started = time.monotonic()
-    failed = False
+def _browser_lanes(commands, environment, cwd, state, keep_going):
     lanes, support_checks = [], []
     for command in commands:
         env = environment
@@ -399,6 +403,13 @@ def run_browser(commands, environment, cwd, state, keep_going):
             support_checks.append((command, directory, env))
         else:
             lanes.append([(command, directory, env)])
+    return lanes
+
+
+def run_browser(commands, environment, cwd, state, keep_going):
+    started = time.monotonic()
+    failed = False
+    lanes = _browser_lanes(commands, environment, cwd, state, keep_going)
     if check_jobs() > 1:
         _, passed = run_parallel(lanes, environment)
         failed |= not passed
@@ -453,17 +464,147 @@ def run_overlapped_steps(group, update_native_baseline, *, keep_going=False):
                 if name == "lint":
                     child_env["CARGO_TARGET_DIR"] = str(ROOT / "target/lint")
                 elif name == "test":
-                    child_env.setdefault("RUST_TEST_THREADS", str(max(2, (os.cpu_count() or 8) // 4)))
+                    # `test` runs workspace + CAD test suites concurrently alongside `lint` and
+                    # `browser`; giving each runner ~3/8 of cores (6 on 16 cores) prevents 32-process
+                    # oversubscription from starving Chrome and tooling while keeping both test
+                    # runners near their single-test lower bounds.
+                    overlap_threads = str(max(4, (os.cpu_count() or 8) * 3 // 8))
+                    child_env.setdefault("NEXTEST_TEST_THREADS", overlap_threads)
+                    child_env.setdefault("RUST_TEST_THREADS", overlap_threads)
                 batch.append([(command, ROOT, child_env)])
             return run_parallel(batch, env)
 
 
-def run_plan(plan, update_native_baseline=False, *, keep_going=False, partial=False):
+def can_overlap_quick(plan) -> bool:
+    if os.environ.get("CI") or check_jobs() <= 1 or (os.cpu_count() or 1) < OVERLAP_MIN_CPUS:
+        return False
+    lane_kinds = set()
+    for name, commands in plan:
+        if not commands or name == "test-css":
+            continue
+        if name == "test":
+            for cmd in commands:
+                lane_kinds.add("cad" if cmd == CAD_TEST else "native")
+        else:
+            lane_kinds.add(name)
+    return len(lane_kinds) > 1
+
+
+def run_quick_overlapped(plan, update_native_baseline=False, *, keep_going=False, totals=None):
+    if totals is None:
+        totals = {}
+    browser_tools._inherited_build_lock()
+    env = os.environ.copy()
+    css_ready = IN_OVERLAP_ENV in env
+    for name, commands in plan:
+        if name == "test-css" and not css_ready:
+            print("== test-css", flush=True)
+            for cmd in commands:
+                elapsed, code = run_serial(cmd, env, ROOT / "web")
+                totals["test-css"] = totals.get("test-css", 0) + elapsed
+                if code:
+                    print("check: command failed: " + shlex.join(cmd), file=sys.stderr)
+                    return 1
+            css_ready = True
+    if css_ready:
+        env[TEST_CSS_READY] = "1"
+
+    captured = []
+    native_lane: list[tuple[Command, Path, dict]] = []
+    cad_lane: list[tuple[Command, Path, dict]] = []
+    resolved_native: list[Command] = []
+    raw_native: list[Command] = []
+    step_labels: list[str] = []
+
+    with tempfile.TemporaryDirectory(prefix="check-quick-") as temporary:
+        with overlap_jobserver(Path(temporary), os.cpu_count() or OVERLAP_MIN_CPUS) as flags:
+            base_env = dict(env, MAKEFLAGS=flags, **{IN_OVERLAP_ENV: "1"})
+            batch: list[list[tuple[Command, Path, dict]]] = []
+            for name, commands in plan:
+                if name == "test-css" or not commands:
+                    continue
+                if name == "repo":
+                    step_labels.append("repo")
+                    batch.append([(cmd, ROOT, base_env) for cmd in commands])
+                elif name == "tooling":
+                    step_labels.append("tooling")
+                    batch.append([([sys.executable, "scripts/check.py", "tooling"], ROOT, base_env)])
+                elif name == "lint":
+                    step_labels.append("lint")
+                    lint_env = dict(base_env, CARGO_TARGET_DIR=str(ROOT / "target/lint"))
+                    batch.append([(cmd, ROOT, lint_env) for cmd in commands])
+                elif name == "test":
+                    for cmd in commands:
+                        if cmd == CAD_TEST:
+                            cad_lane.append((cmd, ROOT, base_env))
+                        elif cmd == KICAD_PARTS_TEST:
+                            kicad_env = base_env.copy()
+                            kicad_env.pop("APPDIR", None)  # KiCad must use its system libraries.
+                            native_lane.append((cmd, ROOT, kicad_env))
+                        else:
+                            effective = resolve_native_test_command(cmd)
+                            raw_native.append(cmd)
+                            if is_native_test_command(effective):
+                                resolved_native.append(effective)
+                            test_env = base_env.copy()
+                            test_env.pop("APPDIR", None)
+                            native_lane.append((effective, ROOT, test_env))
+                elif is_browser_step(name):
+                    step_labels.append("browser")
+                    browser_env = base_env
+                    if wasm_bindgen_tools.DIRECTORY_ENV in browser_env:
+                        browser_env = wasm_bindgen_tools.configure(browser_env, ROOT)
+                    batch.extend(_browser_lanes(commands, browser_env, ROOT, {}, keep_going))
+                else:
+                    step_labels.append(name)
+                    batch.append([(cmd, ROOT, base_env) for cmd in commands])
+
+            if native_lane:
+                # Keep cargo tests ahead of KICAD_PARTS_TEST on root `target/` so there is zero lock stall.
+                ordered_native = [item for item in native_lane if item[0] != KICAD_PARTS_TEST] + [
+                    item for item in native_lane if item[0] == KICAD_PARTS_TEST
+                ]
+                step_labels.append("test")
+                batch.append(ordered_native)
+            if cad_lane:
+                step_labels.append("cad-test")
+                batch.append(cad_lane)
+
+            group_name = "/".join(dict.fromkeys(step_labels))
+            elapsed, passed = run_parallel(batch, env, captured=captured)
+            totals[group_name] = elapsed
+
+    if not passed:
+        return 1
+    baseline_checked = False
+    if resolved_native:
+        native_outputs = [output for command, output in captured if command in resolved_native]
+        if native_outputs:
+            passed, written = check_native_tests.verify(
+                native_outputs,
+                full=all(cmd in raw_native for cmd in CARGO_TESTS),
+                update=update_native_baseline,
+                baseline_path=check_native_tests.BASELINE,
+            )
+            baseline_checked |= written
+            if not passed:
+                print("check: step 'test' failed", file=sys.stderr)
+                return 1
+    if update_native_baseline and not baseline_checked:
+        print("check: no native cargo test ran; the baseline is unchanged", file=sys.stderr)
+        return 1
+    return 0
+
+
+def run_plan(plan, update_native_baseline=False, *, keep_going=False, partial=False, overlap_quick=False):
     started = time.monotonic()
     totals = {}
     result = 1
     try:
-        result = _run_plan(plan, update_native_baseline, keep_going=keep_going, totals=totals)
+        if overlap_quick and can_overlap_quick(plan):
+            result = run_quick_overlapped(plan, update_native_baseline, keep_going=keep_going, totals=totals)
+        else:
+            result = _run_plan(plan, update_native_baseline, keep_going=keep_going, totals=totals)
         return result
     except KeyboardInterrupt:
         result = 130
@@ -576,7 +717,9 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
     if selection.tooling:
         plan.append(("tooling", STEPS["tooling"][1]))
     if selection.rust:
-        plan += [("test-css", [test_css_command()]), ("lint", LINT), ("typecheck", typecheck())]
+        # WASM Clippy in `LINT` checks `boardstudio-web --target wasm32-unknown-unknown --all-targets`
+        # with default feature `page`, which is a strict superset of `typecheck()`.
+        plan += [("test-css", [test_css_command()]), ("lint", LINT)]
         if selection.full_rust:
             native = list(CARGO_TESTS)
         else:
@@ -633,7 +776,7 @@ def quick(files: list[str] | None, update_native_baseline: bool = False,
         print(f"quick: {path}: not mapped to a crate, so every Rust check applies")
     plan = quick_plan(selection, packages)
     print("quick: running " + ", ".join(dict.fromkeys(name for name, _ in plan)))
-    return run_plan(plan, update_native_baseline, keep_going=keep_going)
+    return run_plan(plan, update_native_baseline, keep_going=keep_going, overlap_quick=True)
 
 
 def main(argv: list[str] | None = None) -> int:

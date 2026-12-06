@@ -148,6 +148,7 @@ class CheckTests(unittest.TestCase):
              patch.object(check.os, "cpu_count", return_value=16), \
              patch.object(check, "run_parallel", return_value=(0, True)) as parallel:
             os.environ.pop("RUST_TEST_THREADS", None)
+            os.environ.pop("NEXTEST_TEST_THREADS", None)
             self.assertEqual(check.run_overlapped_steps(group, True), (0, True))
         batch = [lane[0] for lane in parallel.call_args.args[0]]
         self.assertEqual([command[2] for command, _, _ in batch], names)
@@ -156,7 +157,8 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(len(flags), 1)
         self.assertIn("--jobserver-auth=fifo:", flags.pop())
         self.assertEqual(batch[3][2]["CARGO_TARGET_DIR"], str(check.ROOT / "target/lint"))
-        self.assertEqual(batch[4][2]["RUST_TEST_THREADS"], "4")
+        self.assertEqual(batch[4][2]["NEXTEST_TEST_THREADS"], "6")
+        self.assertEqual(batch[4][2]["RUST_TEST_THREADS"], "6")
 
     def test_overlap_runs_css_first_for_a_contiguous_full_plan(self):
         names = ["repo", "tooling", "build", "lint", "test"]
@@ -212,6 +214,7 @@ class CheckTests(unittest.TestCase):
         with patch.dict(os.environ, {"CI": "1", "APPDIR": "/app",
                                      "MAKEFLAGS": "--jobserver-auth=fifo:/parent/fifo"}), \
              patch.object(check, "check_jobs", return_value=2), \
+             patch.object(check, "has_nextest", return_value=False), \
              patch.object(check, "run_parallel", side_effect=capture) as parallel, \
              patch.object(check.check_native_tests, "verify", return_value=(True, False)) as verify:
             self.assertEqual(check._run_plan([("test", commands)]), 0)
@@ -219,10 +222,24 @@ class CheckTests(unittest.TestCase):
                                            full=True, update=False,
                                            baseline_path=check.check_native_tests.BASELINE)
         lanes = parallel.call_args.args[0]
-        self.assertEqual([[cmd for cmd, _, _ in lane] for lane in lanes], [check.CARGO_TESTS, commands[-2:]])
-        self.assertNotIn("APPDIR", lanes[1][1][2])
+        # KICAD_PARTS_TEST follows CARGO_TESTS on root `target/` while CAD_TEST runs on `cad/target/`.
+        self.assertEqual([[cmd for cmd, _, _ in lane] for lane in lanes],
+                         [[*check.CARGO_TESTS, check.KICAD_PARTS_TEST], [check.CAD_TEST]])
+        self.assertNotIn("APPDIR", lanes[0][1][2])
         self.assertEqual({env["MAKEFLAGS"] for lane in lanes for _, _, env in lane},
                          {"--jobserver-auth=fifo:/parent/fifo"})
+
+    def test_native_test_command_uses_nextest_when_available_and_falls_back_to_cargo_test(self):
+        cmd = check.CARGO_TESTS[0]
+        with patch.object(check, "has_nextest", return_value=True):
+            resolved = check.resolve_native_test_command(cmd)
+            self.assertEqual(resolved[:3], ["cargo", "nextest", "run"])
+            self.assertIn("--workspace", resolved)
+            self.assertIn("--no-tests=pass", resolved)
+            self.assertTrue(check.is_native_test_command(resolved))
+        with patch.object(check, "has_nextest", return_value=False):
+            self.assertEqual(check.resolve_native_test_command(cmd), cmd)
+            self.assertTrue(check.is_native_test_command(cmd))
 
     def test_release_passes_wasm_budget_only_when_env_is_set(self):
         with patch.dict(os.environ, {}, clear=False):

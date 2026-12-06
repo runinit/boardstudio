@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -20,6 +21,9 @@ SOURCE = '(footprint "test" (layer "F.Cu") (pad "1" smd rect (at 0 0) (size 1 1)
 class ImportKicadPartsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        prebuilt = os.environ.get("BOARDSTUDIO_ARTIFACT_DRIVER")
+        if prebuilt and Path(prebuilt).is_file():
+            return
         root = SCRIPT.parents[1]
         fd = browser_tools._inherited_build_lock()
         # Use the same feature set as the workspace tests so Cargo can reuse Core.

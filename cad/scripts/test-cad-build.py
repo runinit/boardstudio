@@ -256,6 +256,26 @@ class CadBuildTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertEqual(stdout.getvalue(), "diagnostic\n" + "production failure output\n")
 
+    def test_nextest_runs_production_targets_when_available_and_parallel(self):
+        prod = self.production_targets()
+        with patch.dict(os.environ, {"BOARDSTUDIO_CHECK_JOBS": "4"}), \
+                patch.object(build.shutil, "which", return_value="/usr/bin/cargo-nextest"), \
+                patch.object(build, "_production_targets", return_value=prod), \
+                patch.object(build, "run", return_value=self.PASSED) as run, \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            build.test_cad()
+        run.assert_called_once()
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:3], ["cargo", "nextest", "run"])
+        self.assertIn("--cargo-profile", cmd)
+        self.assertEqual(cmd[cmd.index("--cargo-profile") + 1], "cad-test")
+        self.assertIn("--test", cmd)
+        self.assertIn("step_import", cmd)
+        self.assertIn("--example", cmd)
+        self.assertIn("step_replay", cmd)
+        self.assertEqual(run.call_args.kwargs["env"]["CARGO_TARGET_DIR"], str(self.root / "target"))
+        self.assertEqual(stdout.getvalue(), self.PASSED.stdout)
+
     def test_provider_tests_are_registered_or_accounted_for(self):
         scripts = {path.name for path in (REPO_ROOT / "cad/wasm/tests").glob("*.cjs")}
         opt_in = {

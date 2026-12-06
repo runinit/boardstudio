@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -199,6 +200,63 @@ class QuickPlanTests(unittest.TestCase):
             return mock.Mock(returncode=0, stdout=outputs[args[1]])
         with mock.patch.object(quick.subprocess, "run", side_effect=fake):
             self.assertEqual(quick.changed_files(ROOT), ["a.rs", "b.rs", "c.rs"])
+
+    def test_quick_drops_redundant_typecheck_while_keeping_explicit_step(self):
+        plan = check.quick_plan(quick.select(["web/crates/layout/src/lib.rs"], PACKAGES), PACKAGES)
+        names = [name for name, _ in plan]
+        self.assertNotIn("typecheck", names)
+        self.assertIn("lint", names)
+        self.assertEqual(check.STEPS["typecheck"][1], check.typecheck())
+        self.assertEqual(check.STEPS["precommit"][1], check.typecheck())
+
+    def test_quick_overlaps_disjoint_lanes_with_shared_jobserver_after_css(self):
+        selection = quick.select(["web/crates/layout/src/lib.rs", "cad/core/src/lib.rs", "scripts/check.py"], PACKAGES)
+        plan = check.quick_plan(selection, PACKAGES)
+        css_calls = []
+        recorded_batches = []
+
+        def fake_serial(command, env, cwd, **kwargs):
+            css_calls.append((command, cwd))
+            return 0.1, 0
+
+        def fake_parallel(batch, env, *, captured=None):
+            recorded_batches.append(batch)
+            if captured is not None:
+                for lane in batch:
+                    for cmd, _, _ in lane:
+                        if check.is_native_test_command(cmd):
+                            captured.append((cmd, "native output"))
+            return 1.0, True
+
+        clean_env = {k: v for k, v in os.environ.items() if k != check.IN_OVERLAP_ENV}
+        clean_env.update({"CI": "", "MAKEFLAGS": "", "APPDIR": "/app"})
+        with mock.patch.dict("os.environ", clean_env, clear=True), \
+             mock.patch.object(check.os, "cpu_count", return_value=16), \
+             mock.patch.object(check, "check_jobs", return_value=6), \
+             mock.patch.object(check, "has_nextest", return_value=True), \
+             mock.patch.object(check, "run_serial", side_effect=fake_serial), \
+             mock.patch.object(check, "run_parallel", side_effect=fake_parallel), \
+             mock.patch.object(check.check_native_tests, "verify", return_value=(True, False)) as verify:
+            self.assertTrue(check.can_overlap_quick(plan))
+            self.assertFalse(check.can_overlap_quick([("repo", check.STEPS["repo"][1])]))
+            self.assertEqual(check.run_quick_overlapped(plan), 0)
+            verify.assert_called_once_with(["native output"], full=False, update=False,
+                                           baseline_path=check.check_native_tests.BASELINE)
+
+        self.assertEqual(len(css_calls), 1)
+        self.assertEqual(css_calls[0][1], check.ROOT / "web")
+        self.assertEqual(len(recorded_batches), 1)
+        batch = recorded_batches[0]
+        makeflags = {env["MAKEFLAGS"] for lane in batch for _, _, env in lane}
+        self.assertEqual(len(makeflags), 1)
+        self.assertIn("--jobserver-auth=fifo:", makeflags.pop())
+        lint_lane = next(lane for lane in batch if lane[0][0] == check.LINT[0])
+        self.assertEqual(lint_lane[0][2]["CARGO_TARGET_DIR"], str(check.ROOT / "target/lint"))
+        native_lane = next(lane for lane in batch if check.is_native_test_command(lane[0][0]))
+        self.assertEqual(native_lane[-1][0], check.KICAD_PARTS_TEST)
+        self.assertNotIn("APPDIR", native_lane[-1][2])
+        cad_lane = next(lane for lane in batch if lane[0][0] == check.CAD_TEST)
+        self.assertEqual(len(cad_lane), 1)
 
 
 if __name__ == "__main__":

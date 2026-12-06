@@ -6,6 +6,7 @@ importing one another.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -25,6 +26,23 @@ def check_jobs() -> int:
         return max(1, int(os.environ.get("BOARDSTUDIO_CHECK_JOBS", str(default))))
     except ValueError:
         return default
+
+
+@contextmanager
+def overlap_jobserver(directory: Path, cpus: int):
+    """Create a GNU Make FIFO jobserver unless one is already inherited via MAKEFLAGS."""
+    parent_flags = os.environ.get("MAKEFLAGS", "")
+    if "--jobserver" in parent_flags:
+        yield parent_flags
+        return
+    path = directory / "jobserver"
+    os.mkfifo(path, 0o600)
+    fd = os.open(path, os.O_RDWR)
+    try:
+        os.write(fd, b"+" * max(1, cpus - 1))
+        yield f"{parent_flags} --jobserver-auth=fifo:{path}".strip()
+    finally:
+        os.close(fd)
 
 
 def tailwind_cli() -> Path | None:

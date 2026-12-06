@@ -35,6 +35,90 @@ SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (
                      r"(\d+) measured; (\d+) filtered out; finished in \d+\.\d+s", re.M)
 OUTCOME = {"ok": "passed", "FAILED": "failed", "ignored": "ignored"}
 
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+NEXTEST_STARTING = re.compile(
+    r"^\s*Starting\s+(\d+)\s+tests?\s+across\s+(\d+)\s+binar(?:y|ies)"
+    r"(?:\s+\((\d+)\s+tests?\s+skipped\))?\s*$"
+)
+NEXTEST_RESULT = re.compile(
+    r"^\s*(PASS|LEAK|FAIL|ABORT|TIMEOUT|EXECFAIL|SKIP)\s+\[[^\]]*\]\s+(\S+)\s+(\S+)\s*$"
+)
+NEXTEST_SUMMARY = re.compile(
+    r"^\s*Summary\s+\[\s*\d+\.\d+s\]\s+(\d+)\s+tests?\s+run:\s+(.+?)\s*$"
+)
+NEXTEST_COUNT = re.compile(r"(\d+)\s+(passed|failed|skipped|timed out|exec failed)")
+NEXTEST_OUTCOME = {
+    "PASS": "passed",
+    "LEAK": "passed",
+    "FAIL": "failed",
+    "ABORT": "failed",
+    "TIMEOUT": "failed",
+    "EXECFAIL": "failed",
+    "SKIP": "ignored",
+}
+
+
+def nextest_binary_name(label: str) -> str:
+    """Normalize a cargo-nextest binary label to match cargo-test's binary_name()."""
+    target = label.split("::", 1)[1] if "::" in label else label
+    if target.startswith("bin/"):
+        target = target[4:]
+    return target.replace("-", "_")
+
+
+def _strip_ansi(line: str) -> str:
+    return ANSI_ESCAPE.sub("", line) if "\x1b" in line else line
+
+
+def _is_nextest_output(output: str) -> bool:
+    for raw_line in output.splitlines():
+        line = _strip_ansi(raw_line)
+        if RUNNING.match(line):
+            return False
+        if NEXTEST_STARTING.match(line) or NEXTEST_SUMMARY.match(line) or NEXTEST_RESULT.match(line):
+            return True
+    return False
+
+
+def _parse_nextest_launch(output: str) -> Launch:
+    launch = Launch("nextest")
+    announced_run: int | None = None
+    announced_skipped = 0
+    observed_executed = 0
+    observed_ignored = 0
+    for raw_line in output.splitlines():
+        line = _strip_ansi(raw_line)
+        if starting := NEXTEST_STARTING.match(line):
+            announced_run = int(starting.group(1))
+            announced_skipped = int(starting.group(3) or 0)
+            launch.announced = announced_run + announced_skipped
+        elif result := NEXTEST_RESULT.match(line):
+            status, label, test_name = result.groups()
+            outcome = NEXTEST_OUTCOME[status]
+            key = f"{nextest_binary_name(label)}::{test_name}"
+            launch.outcomes[key] = outcome
+            if outcome == "ignored":
+                observed_ignored += 1
+            else:
+                observed_executed += 1
+        elif summary := NEXTEST_SUMMARY.match(line):
+            run_count = int(summary.group(1))
+            counts: dict[str, int] = {}
+            for count_str, kind in NEXTEST_COUNT.findall(summary.group(2)):
+                counts[kind] = counts.get(kind, 0) + int(count_str)
+            passed = counts.get("passed", 0)
+            failed = (counts.get("failed", 0)
+                      + counts.get("timed out", 0)
+                      + counts.get("exec failed", 0))
+            skipped = counts.get("skipped", 0)
+            if (passed + failed == run_count
+                    and (announced_run is None or run_count == announced_run)
+                    and observed_executed == run_count
+                    and observed_ignored == skipped):
+                status = "ok" if failed == 0 else "FAILED"
+                launch.summary = (status, passed, failed, skipped, 0, 0)
+    return launch
+
 
 @dataclass
 class Launch:
@@ -53,6 +137,9 @@ def launches(outputs: list[str]) -> list[Launch]:
     """
     found: list[Launch] = []
     for output in outputs:
+        if _is_nextest_output(output):
+            found.append(_parse_nextest_launch(output))
+            continue
         current: Launch | None = None
         for line in output.splitlines():
             if running := RUNNING.match(line):
@@ -95,6 +182,21 @@ def collect(outputs: list[str]) -> Run:
     """Executed (ok or failed) and ignored test names of each test binary, over cargo outputs."""
     run = Run()
     for output in outputs:
+        if _is_nextest_output(output):
+            saw_starting = False
+            for raw_line in output.splitlines():
+                line = _strip_ansi(raw_line)
+                if NEXTEST_STARTING.match(line):
+                    saw_starting = True
+                elif result := NEXTEST_RESULT.match(line):
+                    status, label, test_name = result.groups()
+                    binary = nextest_binary_name(label)
+                    run.binaries.add(binary)
+                    bucket = run.ignored if status == "SKIP" else run.executed
+                    bucket.setdefault(binary, set()).add(test_name)
+            if saw_starting and not run.binaries:
+                run.binaries.add("nextest")
+            continue
         current: str | None = None
         for line in output.splitlines():
             running = RUNNING.match(line)

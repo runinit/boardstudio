@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 import base64
 import hashlib
 import time
@@ -13,11 +13,14 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import browser_tools
 import cargo_json
-from tailwind_tools import DX_TOOLS, IN_OVERLAP_ENV, check_jobs, tailwind_cli
+from tailwind_tools import DX_TOOLS, IN_OVERLAP_ENV, check_jobs, overlap_jobserver, tailwind_cli
 import wasm_bindgen_tools
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,10 +98,71 @@ BINDGEN_BINDINGS = (r"^let [^;\n]*\bwasm\b[^;\n]*;", r"^function __wbg_get_impor
                     r"^function initSync\(", r"^async function __wbg_init\(")
 
 
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_PROCS: set[tuple[subprocess.Popen, bool]] = set()
+
+
+def _signal_active(signum: int) -> None:
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE_PROCS)
+    for process, own_group in procs:
+        try:
+            if own_group:
+                os.killpg(process.pid, signum)
+            else:
+                process.send_signal(signum)
+        except ProcessLookupError:
+            pass
+
+
+def _run_popen(command, *, cwd=ROOT, env=None, capture_output: bool = False) -> subprocess.CompletedProcess:
+    fd = browser_tools._inherited_build_lock()
+    effective_env = env if env is not None else os.environ
+    own_group = IN_OVERLAP_ENV not in effective_env
+    pipe = subprocess.PIPE if capture_output else None
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=pipe,
+        stderr=pipe,
+        text=capture_output,
+        pass_fds=() if fd is None else (fd,),
+        start_new_session=own_group,
+    )
+    entry = (process, own_group)
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.add(entry)
+    try:
+        stdout, stderr = process.communicate()
+    except BaseException:
+        try:
+            if own_group:
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
+            process.wait(timeout=2)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            try:
+                if own_group:
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            except ProcessLookupError:
+                pass
+            process.wait()
+        raise
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_PROCS.discard(entry)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def run(command, *, cwd=ROOT, env=None):
     print("$ " + " ".join(command), flush=True)
-    fd = browser_tools._inherited_build_lock()
-    subprocess.run(command, cwd=cwd, env=env, check=True, pass_fds=() if fd is None else (fd,))
+    result = _run_popen(command, cwd=cwd, env=env)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, command)
 
 
 def worker_providers():
@@ -224,12 +288,16 @@ def _stage_provider_entries(assets: Path, provider_root: Path, *, include_site_a
             "modules", "modules-index.json", "imported-modules.json"} if Path(d) == site_assets else ())
     stage_module_catalogue(provider_root / MODULE_CATALOGUE, assets)
     stage_imported_parts(provider_root / PARTS_CATALOGUE, assets)
-    shutil.copytree(provider_root / "cad/wasm/pkg", assets / "cad", dirs_exist_ok=True)
-    shutil.copytree(provider_root / "web/target/providers/cad-worker", assets / "cad-worker",
-                    dirs_exist_ok=True)
-    shutil.copytree(provider_root / "web/target/providers/mechanical-worker", assets / "mechanical-worker",
-                    dirs_exist_ok=True)
-    shutil.copytree(provider_root / "renderer/pkg", assets / "renderer", dirs_exist_ok=True)
+    for source_dir, sub in (
+        (provider_root / "cad/wasm/pkg", "cad"),
+        (provider_root / "web/target/providers/cad-worker", "cad-worker"),
+        (provider_root / "web/target/providers/mechanical-worker", "mechanical-worker"),
+        (provider_root / "renderer/pkg", "renderer"),
+    ):
+        destination = assets / sub
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.copytree(source_dir, destination)
     baked_loader = _stage_baked_step(assets / "cad-worker", provider_root)
     loader_argument = ", loadBakedStep" if baked_loader else ""
     (assets / "cad-worker/entry.js").write_text(
@@ -339,9 +407,7 @@ def cargo_messages(command: list[str], *, cwd=ROOT, env=None) -> list[dict]:
     """Run a `--message-format=json` Cargo build and return its JSON messages."""
     out = sys.stdout
     print("$ " + " ".join(command), file=out, flush=True)
-    fd = browser_tools._inherited_build_lock()
-    result = subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True,
-                            pass_fds=() if fd is None else (fd,))
+    result = _run_popen(command, cwd=cwd, env=env, capture_output=True)
     messages = list(cargo_json.messages(result.stdout, out))
     out.write(result.stderr)
     out.flush()
@@ -609,43 +675,139 @@ def provider_inputs():
             ROOT / MODULE_CATALOGUE, ROOT / PARTS_CATALOGUE, Path(__file__)]
 
 
-def prepare_runtime_providers(fast=False):
+def _run_concurrent_lanes(lanes: list) -> None:
+    """Execute independent callables concurrently, aborting sibling subprocesses on error."""
+    if len(lanes) <= 1:
+        for lane in lanes:
+            lane()
+        return
+    with ThreadPoolExecutor(max_workers=min(check_jobs(), len(lanes))) as pool:
+        futures = [pool.submit(lane) for lane in lanes]
+        try:
+            done, pending = wait(futures, return_when=FIRST_EXCEPTION)
+            first_error = next((f.exception() for f in futures if f in done and f.exception() is not None), None)
+            if first_error is not None:
+                for future in pending:
+                    future.cancel()
+                _signal_active(signal.SIGTERM)
+                if wait(pending, timeout=2).not_done:
+                    _signal_active(signal.SIGKILL)
+                    wait(pending, timeout=2)
+                raise first_error
+            for future in futures:
+                future.result()
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            _signal_active(signal.SIGTERM)
+            if wait(futures, timeout=2).not_done:
+                _signal_active(signal.SIGKILL)
+            raise
+
+
+def _release_provider_lanes(commands, targets, *, after_renderer=None):
+    """Build release providers (and optional release page) across disjoint Cargo target dirs."""
+    worker_cmds, renderer_cmds, cad_cmds, ergogen_cmds, other_cmds = [], [], [], [], []
+    for command in commands:
+        if command[:2] == ["wasm-pack", "build"]:
+            name = command[command.index("--out-name") + 1]
+            (worker_cmds if name in targets else renderer_cmds).append(command)
+        elif any("build-cad-wasm.py" in part for part in command):
+            cad_cmds.append(command)
+        elif any("stage-ergogen-models.py" in part for part in command):
+            ergogen_cmds.append(command)
+        else:
+            other_cmds.append(command)
+
+    # Stage Ergogen models before launching parallel lanes so `bake_bundled_step` (Lane A)
+    # and `dx build --release` (Lane C, reading `web/assets/`) never race on `web/assets/`.
+    for command in (*ergogen_cmds, *other_cmds):
+        run(command)
+
+    def run_cad_lane(lane_env):
+        for command in cad_cmds:
+            if lane_env is not None:
+                run(command, env=lane_env)
+            else:
+                run(command)
+        bake_bundled_step()
+
+    def run_worker_lane(lane_env):
+        for command in worker_cmds:
+            name = command[command.index("--out-name") + 1]
+            fast_provider_stamp(name).unlink(missing_ok=True)
+            base_env = lane_env if lane_env is not None else os.environ
+            release_provider(command, env=dict(base_env, CARGO_TARGET_DIR=str(targets[name])))
+
+    def run_root_lane(lane_env):
+        for command in renderer_cmds:
+            name = command[command.index("--out-name") + 1]
+            fast_provider_stamp(name).unlink(missing_ok=True)
+            release_provider(command, env=lane_env)
+        if after_renderer is not None:
+            after_renderer(lane_env)
+
+    if check_jobs() <= 1:
+        run_worker_lane(None)
+        run_root_lane(None)
+        run_cad_lane(None)
+        return
+
+    with tempfile.TemporaryDirectory(prefix="build-web-release-") as temporary:
+        with overlap_jobserver(Path(temporary), os.cpu_count() or 1) as flags:
+            lane_env = dict(os.environ, MAKEFLAGS=flags)
+            _run_concurrent_lanes([
+                lambda: run_cad_lane(lane_env),
+                lambda: run_worker_lane(lane_env),
+                lambda: run_root_lane(lane_env),
+            ])
+
+
+def prepare_runtime_providers(fast=False, *, after_renderer=None):
     commands = provider_commands(fast)
     bindgen = locked_wasm_bindgen() if fast else None
     targets = {name: target for name, _, _, target in worker_providers()}
-    handled = set()
-    if bindgen:
-        providers = [(name, output, "boardstudio-web-workers", feature, target)
-                     for name, output, feature, target in worker_providers()]
-        providers.append(("boardstudio_renderer_wasm", ROOT / "renderer/pkg", "boardstudio-renderer", None, ROOT / "target"))
-        # All three workers compile `boardstudio-web-workers --lib` to the same output path
-        # (`target/wasm-workers/.../boardstudio_web_workers.wasm`), so overlapping them could let one
-        # worker's `wasm-bindgen` bind the other's WASM; group shared targets into one sequential lane.
-        groups: dict[Path, list[tuple]] = {}
-        for provider in providers:
-            groups.setdefault(provider[4], []).append(provider)
+    if not fast:
+        _release_provider_lanes(commands, targets, after_renderer=after_renderer)
+    else:
+        handled = set()
+        cad_handled = False
+        if bindgen:
+            providers = [(name, output, "boardstudio-web-workers", feature, target)
+                         for name, output, feature, target in worker_providers()]
+            providers.append(("boardstudio_renderer_wasm", ROOT / "renderer/pkg", "boardstudio-renderer", None, ROOT / "target"))
+            # All three workers compile `boardstudio-web-workers --lib` to the same output path
+            # (`target/wasm-workers/.../boardstudio_web_workers.wasm`), so overlapping them could let one
+            # worker's `wasm-bindgen` bind the other's WASM; group shared targets into one sequential lane.
+            groups: dict[Path, list[tuple]] = {}
+            for provider in providers:
+                groups.setdefault(provider[4], []).append(provider)
 
-        def build_group(group):
-            for provider in group:
-                fast_provider(*provider, bindgen)
-        with ThreadPoolExecutor(max_workers=min(check_jobs(), len(groups))) as pool:
-            list(pool.map(build_group, groups.values()))
-        handled = {name for name, *_ in providers}
-    for command in commands:
-        if command[:2] != ["wasm-pack", "build"]:
-            run(command)
-            continue
-        name = command[command.index("--out-name") + 1]
-        if name in handled:
-            continue
-        fast_provider_stamp(name).unlink(missing_ok=True)
-        if not fast:
-            release_provider(command, env=dict(os.environ, CARGO_TARGET_DIR=str(targets[name])) if name in targets else None)
-        elif name in targets:
-            run(command, env=dict(os.environ, CARGO_TARGET_DIR=str(targets[name])))
-        else:
-            run(command)
-    bake_bundled_step()
+            lanes = [
+                (lambda grp=group: [fast_provider(*provider, bindgen) for provider in grp])
+                for group in groups.values()
+            ]
+            cad_cmds = [cmd for cmd in commands if any("build-cad-wasm.py" in part for part in cmd)]
+            if cad_cmds and check_jobs() > 1:
+                lanes.append(lambda: [run(cmd) for cmd in cad_cmds])
+                cad_handled = True
+            _run_concurrent_lanes(lanes)
+            handled = {name for name, *_ in providers}
+        for command in commands:
+            if command[:2] != ["wasm-pack", "build"]:
+                if cad_handled and any("build-cad-wasm.py" in part for part in command):
+                    continue
+                run(command)
+                continue
+            name = command[command.index("--out-name") + 1]
+            if name in handled:
+                continue
+            fast_provider_stamp(name).unlink(missing_ok=True)
+            if name in targets:
+                run(command, env=dict(os.environ, CARGO_TARGET_DIR=str(targets[name])))
+            else:
+                run(command)
+        bake_bundled_step()
     outputs = [WEB / "assets" / name for name in ("cad", "renderer", "cad-worker", "mechanical-worker",
                                                      "modules-index.json", "modules", "imported-parts.min.json")]
     stamp = WEB / "target/providers/.staged-assets.json"
@@ -664,8 +826,36 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
     output = output.resolve()
     tools = page_tools() if fast and not release else None
     profile = "release" if release else "debug"
+    dx_built_routes: set[str] = set()
+
+    def build_dx_route(route: str, *, env=None) -> Path:
+        public = ROOT / f"target/dx/boardstudio-web/{profile}/web/public"
+        dx_route = public.parent / ".boardstudio-route"
+        route_tag = f"{route}:{'bench' if bench else profile}"
+        dx_route.unlink(missing_ok=True)
+        if public.exists():
+            shutil.rmtree(public)
+        command = dx_command(route, release=release, fast=fast, bench=bench)
+        if env is not None:
+            run(command, cwd=WEB, env=env)
+        else:
+            run(command, cwd=WEB)
+        dx_route.write_text(route_tag)
+        return public
+
     if prepare_providers:
-        prepare_runtime_providers(fast)
+        if release and not tools and not reuse_page and routes:
+            # Overlap the first release route's `dx build` right behind `boardstudio_renderer_wasm`
+            # on the root `target/` lane while workers and CAD WASM/STEP bake run on disjoint targets.
+            # Additional routes (if `--routes subpath,root`) build after `routes[0]` is packaged so
+            # they never overwrite `target/dx/.../public` before packaging.
+            def build_first_release_route(lane_env):
+                build_dx_route(routes[0], env=lane_env)
+                dx_built_routes.add(routes[0])
+
+            prepare_runtime_providers(fast, after_renderer=build_first_release_route)
+        else:
+            prepare_runtime_providers(fast)
     if tools and IN_OVERLAP_ENV not in os.environ:
         run([str(tools[0]), "-i", "tailwind.css", "-o", "assets/tailwind.css"], cwd=WEB)
     for route in routes:
@@ -680,12 +870,8 @@ def build(output, *, release=True, prepare_providers=True, routes=DEFAULT_ROUTES
             print(f"build-web: reusing page {public}", flush=True)
         elif tools:
             plain_page(route, tools, public)
-        else:
-            dx_route.unlink(missing_ok=True)
-            if public.exists():
-                shutil.rmtree(public)
-            run(dx_command(route, release=release, fast=fast, bench=bench), cwd=WEB)
-            dx_route.write_text(route_tag)
+        elif route not in dx_built_routes:
+            build_dx_route(route)
         site = package_route(output, public, route, fast=fast)
         if max_page_wasm_bytes is not None:
             check_page_wasm_budget(site, max_page_wasm_bytes)
@@ -735,5 +921,11 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _stop_on_sigterm(signum, _frame):
+    _signal_active(signal.SIGTERM)
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _stop_on_sigterm)
     raise SystemExit(main())

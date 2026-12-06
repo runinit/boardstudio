@@ -360,6 +360,7 @@ class BuildWebTests(unittest.TestCase):
         root = self.root
         with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
              patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+             patch.object(BUILD, "check_jobs", return_value=1), \
              patch.object(BUILD, "run") as run, patch.object(BUILD, "release_provider") as release, \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
              patch.object(BUILD, "bake_bundled_step"), patch.object(BUILD, "_stage_provider_entries"):
@@ -375,6 +376,73 @@ class BuildWebTests(unittest.TestCase):
             release.reset_mock()
             BUILD.prepare_runtime_providers(fast=True)
             release.assert_not_called()
+
+    def test_release_build_overlaps_disjoint_lanes_with_shared_jobserver(self):
+        root = self.root
+        barrier = threading.Barrier(3, timeout=3)
+        lock = threading.Lock()
+        events = []
+        makeflags = set()
+        worker_order = []
+
+        def fake_release(command, env=None):
+            name = command[command.index("--out-name") + 1]
+            with lock:
+                makeflags.add((env or {}).get("MAKEFLAGS"))
+                events.append(("release", name))
+            if name == "m1_cad_worker":
+                worker_order.append(name)
+                barrier.wait()
+            elif name in ("boardstudio_mechanical_worker", "boardstudio_offline_worker"):
+                worker_order.append(name)
+            elif name == "boardstudio_renderer_wasm":
+                self.assertNotIn("CARGO_TARGET_DIR", env or {})
+                barrier.wait()
+
+        def fake_run(command, *, cwd=BUILD.ROOT, env=None):
+            with lock:
+                events.append(("run", command[0], command[1] if len(command) > 1 else ""))
+            if any("build-cad-wasm.py" in part for part in command):
+                with lock:
+                    makeflags.add((env or {}).get("MAKEFLAGS"))
+                barrier.wait()
+            elif command[0] == "dx":
+                base = command[command.index("--base-path") + 1]
+                if base == "/boardstudio/":
+                    with lock:
+                        makeflags.add((env or {}).get("MAKEFLAGS"))
+                public = root / "target/dx/boardstudio-web/release/web/public"
+                public.mkdir(parents=True, exist_ok=True)
+                (public / "index.html").write_text("route:" + base)
+
+        def fake_bake():
+            with lock:
+                events.append(("bake",))
+
+        staged_routes = []
+        def fake_package(output, public, route, *, fast=False):
+            staged_routes.append((route, (public / "index.html").read_text()))
+            return output / route
+
+        with patch.dict(os.environ, {"MAKEFLAGS": ""}), \
+             patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+             patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+             patch.object(BUILD, "check_jobs", return_value=4), \
+             patch.object(BUILD, "release_provider", side_effect=fake_release), \
+             patch.object(BUILD, "run", side_effect=fake_run), \
+             patch.object(BUILD, "bake_bundled_step", side_effect=fake_bake), \
+             patch.object(BUILD, "_stage_provider_entries"), \
+             patch.object(BUILD, "package_route", side_effect=fake_package):
+            BUILD.build(root / "output", release=True, routes=("subpath", "root"))
+
+        self.assertEqual(worker_order, ["m1_cad_worker", "boardstudio_mechanical_worker", "boardstudio_offline_worker"])
+        self.assertEqual(len(makeflags), 1)
+        self.assertIn("--jobserver-auth=fifo:", makeflags.pop() or "")
+        # Ergogen model staging must finish before parallel lanes start, and multi-route packaging
+        # must preserve subpath's public dir before root overwrites it.
+        self.assertEqual(events[0][0:3], ("run", BUILD.sys.executable, "scripts/stage-ergogen-models.py"))
+        self.assertIn(("bake",), events)
+        self.assertEqual(staged_routes, [("subpath", "route:/boardstudio/"), ("root", "route:/")])
 
     def test_reuse_page_restages_without_rebuilding_and_needs_a_matching_page(self):
         root = self.root

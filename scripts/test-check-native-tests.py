@@ -207,5 +207,67 @@ class VerifyTests(unittest.TestCase):
             self.assertEqual(guard.verify([], full=True, update=True), (False, False))
 
 
+NEXTEST_OUTPUT = """\
+    Finished `test` profile [unoptimized] target(s) in 0.12s
+────────────
+ Nextest run ID 1234 with nextest profile: default
+    Starting 4 tests across 3 binaries (1 test skipped)
+        PASS [   0.007s] boardstudio-core alpha::tests::keeps_pairs
+        PASS [   0.008s] boardstudio-core beta::roundtrip
+        PASS [   0.009s] boardstudio_core::durable_session restores_session
+        PASS [   0.005s] boardstudio-web::bin/boardstudio-web cli_smoke
+        SKIP [         ] boardstudio-core alpha::tests::needs_kicad
+────────────
+     Summary [   0.050s] 4 tests run: 4 passed, 1 skipped
+"""
+
+
+class NextestTests(unittest.TestCase):
+    def test_nextest_collect_normalizes_binary_names_and_skipped_tests(self):
+        run = guard.collect([NEXTEST_OUTPUT])
+        self.assertEqual({k: sorted(v) for k, v in run.executed.items()}, {
+            "boardstudio_core": ["alpha::tests::keeps_pairs", "beta::roundtrip"],
+            "durable_session": ["restores_session"],
+            "boardstudio_web": ["cli_smoke"],
+        })
+        self.assertEqual(run.ignored, {"boardstudio_core": {"alpha::tests::needs_kicad"}})
+        self.assertEqual(run.binaries, {"boardstudio_core", "durable_session", "boardstudio_web"})
+
+    def test_nextest_verify_passes_complete_run_and_rejects_failures_and_truncation(self):
+        self.assertEqual(guard.verify([NEXTEST_OUTPUT], full=True), (True, False))
+        failed = NEXTEST_OUTPUT.replace(
+            "PASS [   0.008s] boardstudio-core beta::roundtrip",
+            "FAIL [   0.008s] boardstudio-core beta::roundtrip",
+        ).replace("4 passed, 1 skipped", "3 passed, 1 failed, 1 skipped")
+        truncated = NEXTEST_OUTPUT.split("Summary")[0]
+        short_run = NEXTEST_OUTPUT.replace("4 tests run: 4 passed", "3 tests run: 3 passed")
+        for bad in (failed, truncated, short_run):
+            with self.subTest(bad=bad[:60]), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(guard.verify([bad], full=True), (False, False))
+
+    def test_nextest_verify_checks_baseline_identically_to_cargo_test(self):
+        with tempfile.TemporaryDirectory() as directory:
+            baseline_path = Path(directory) / "baseline.json"
+            self.assertEqual(guard.verify([NEXTEST_OUTPUT], full=True, update=True, baseline_path=baseline_path),
+                             (True, True))
+            self.assertEqual(guard.verify([NEXTEST_OUTPUT], full=True, baseline_path=baseline_path),
+                             (True, False))
+            dropped = NEXTEST_OUTPUT.replace(
+                "        PASS [   0.008s] boardstudio-core beta::roundtrip\n", ""
+            ).replace("Starting 4 tests", "Starting 3 tests").replace(
+                "4 tests run: 4 passed", "3 tests run: 3 passed"
+            )
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(guard.verify([dropped], full=True, baseline_path=baseline_path),
+                                 (False, False))
+
+    def test_nextest_zero_test_run_passes(self):
+        zero = (
+            "    Starting 0 tests across 1 binary\n"
+            "     Summary [   0.000s] 0 tests run: 0 passed\n"
+        )
+        self.assertEqual(guard.verify([zero], full=False), (True, False))
+
+
 if __name__ == "__main__":
     unittest.main()
