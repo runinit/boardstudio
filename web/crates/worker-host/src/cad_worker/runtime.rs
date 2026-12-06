@@ -8,11 +8,10 @@ use super::types::{
 use crate::cad_jobs::{CadOperation, CadReplyOutcome, MAX_CAD_REVISION};
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use std::{cell::RefCell, rc::Rc};
-use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 
-#[wasm_bindgen]
 pub fn start_cad_worker(
     cad_module_url: String,
     load_baked_step: Option<Function>,

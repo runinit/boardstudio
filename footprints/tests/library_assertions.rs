@@ -6,7 +6,6 @@
 //! three vendored generators the catalogue excludes (`choc`, `diode`,
 //! `nice_nano_pretty`) and for the upstream refresh and inventory scripts are
 //! retired with that code.
-mod common;
 
 use std::collections::BTreeMap;
 

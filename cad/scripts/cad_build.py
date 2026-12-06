@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import browser_tools
 import cargo_json
 from tailwind_tools import check_jobs
+import wasm_bindgen_tools
 
 CAD_ROOT = Path(__file__).resolve().parents[1]
 OUT_NAME = "boardstudio_cad_wasm"
@@ -89,11 +90,14 @@ def wasm_inputs_digest(*, no_opt=False):
                 continue
             digest.update(file.relative_to(CAD_ROOT.parent).as_posix().encode() + b"\0")
             digest.update(file.read_bytes())
+    if not no_opt and (external_wasm_opt := wasm_bindgen_tools.find_wasm_opt()) is not None:
+        digest.update(f"{external_wasm_opt}\n{external_wasm_opt.stat().st_mtime_ns}\n".encode())
     return digest.hexdigest()
 
 
 def build_wasm(*, no_opt=False):
     stamp = CAD_ROOT / ".cache/cad/wasm-build.sha256"
+    external_wasm_opt = None if no_opt else wasm_bindgen_tools.find_wasm_opt()
     inputs = wasm_inputs_digest(no_opt=no_opt)
     pkg = CAD_ROOT / "wasm/pkg"
     output = pkg / f"{OUT_NAME}_bg.wasm"
@@ -106,7 +110,7 @@ def build_wasm(*, no_opt=False):
         for stale in pkg.glob("boardstudio_cadrum_wasm*"):
             stale.unlink(missing_ok=True)
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    wasm_opt = ["--no-opt"] if no_opt else []
+    wasm_opt = ["--no-opt"] if (no_opt or external_wasm_opt is not None) else []
     env = dict(os.environ, CARGO_TARGET_DIR=str(CAD_ROOT / WASM_BUILD_TARGET))
     run(
         [
@@ -125,6 +129,8 @@ def build_wasm(*, no_opt=False):
         ],
         env=env,
     )
+    if external_wasm_opt is not None:
+        run([str(external_wasm_opt), "-Oz", "--low-memory-unused", str(output), "-o", str(output)], env=env)
     stamp.write_text(inputs + "\n")
 
 

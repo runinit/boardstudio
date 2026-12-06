@@ -16,11 +16,17 @@ mod diode_sod123_qualification;
 #[path = "encoder_ec11e15244g1_qualification.rs"]
 mod encoder_ec11e15244g1_qualification;
 
+#[path = "framework.rs"]
+mod framework;
+
 #[path = "generators.rs"]
 mod generators;
 
 #[path = "golden_forms.rs"]
 mod golden_forms;
+
+#[path = "library_assertions.rs"]
+mod library_assertions;
 
 #[path = "licenses.rs"]
 mod licenses;
@@ -33,6 +39,9 @@ mod numeric;
 
 #[path = "parameter_check.rs"]
 mod parameter_check;
+
+#[path = "parameter_lint.rs"]
+mod parameter_lint;
 
 #[path = "reset_switch_smd_side_qualification.rs"]
 mod reset_switch_smd_side_qualification;

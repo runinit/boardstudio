@@ -1,16 +1,13 @@
-//! Core's integration tests, linked as four balanced binaries instead of one per file.
+//! Core's integration tests, linked as one binary instead of one per file.
 //!
 //! Each module is a former `tests/<name>.rs` test crate, included in place so its
 //! relative `include_str!` fixtures and `#[path]` helpers keep resolving.
-//!
-//! This root holds the core engine, document integrity, contracts, schema, firmware,
-//! keymap, keycap and outline suites; the matrix, mechanical and module suites live in
-//! `integration_matrix.rs`, `integration_mechanical.rs` and `integration_modules.rs`.
 
-#[allow(dead_code)] // This shard uses only some of the shared helpers.
+#[allow(dead_code)] // Not every module uses every shared helper.
 #[path = "support.rs"]
 mod support;
 
+// Core engine, document integrity, contracts, schema, firmware, keymap, keycap, outline suites.
 #[path = "constraint_depth.rs"]
 mod constraint_depth;
 #[path = "contracts.rs"]
@@ -45,3 +42,77 @@ mod outline_repairs;
 mod outline_versions;
 #[path = "outlines.rs"]
 mod outlines;
+
+// Matrix kernel, anchor, placement, and companion suites.
+#[path = "matrix_anchors.rs"]
+mod matrix_anchors;
+#[path = "matrix_companions.rs"]
+mod matrix_companions;
+#[path = "matrix_kernel.rs"]
+mod matrix_kernel;
+#[path = "matrix_placement.rs"]
+mod matrix_placement;
+
+// Mechanical workflows, settings, case, gasket, generators, and matrix aggregate suites.
+#[path = "boundary_parity.rs"]
+mod boundary_parity;
+#[path = "case.rs"]
+mod case;
+#[path = "closure_generator_parameters.rs"]
+mod closure_generator_parameters;
+#[path = "gasket_features.rs"]
+mod gasket_features;
+#[path = "generator_export.rs"]
+mod generator_export;
+#[path = "generator_parameters.rs"]
+mod generator_parameters;
+#[path = "matrix_aggregate_anchors.rs"]
+mod matrix_aggregate_anchors;
+#[path = "mechanical_identity_monotonic.rs"]
+mod mechanical_identity_monotonic;
+#[path = "mechanical_integration.rs"]
+mod mechanical_integration;
+#[path = "mechanical_settings_edits.rs"]
+mod mechanical_settings_edits;
+#[path = "mechanical_workflow.rs"]
+mod mechanical_workflow;
+#[path = "part_offset_constraint.rs"]
+mod part_offset_constraint;
+
+// Mounted modules, wiring, acceptance suites, split halves, splay, key moves, and project library.
+#[path = "electrical_wiring.rs"]
+mod electrical_wiring;
+#[path = "encoder_inputs.rs"]
+mod encoder_inputs;
+#[path = "end_to_end_acceptance.rs"]
+mod end_to_end_acceptance;
+#[path = "finding_locations.rs"]
+mod finding_locations;
+#[path = "key_move_assemblies.rs"]
+mod key_move_assemblies;
+#[path = "kicad_integration.rs"]
+mod kicad_integration;
+#[path = "mixed_project_acceptance.rs"]
+mod mixed_project_acceptance;
+#[path = "module_board_supports.rs"]
+mod module_board_supports;
+#[path = "module_case_supports.rs"]
+mod module_case_supports;
+#[path = "module_circuit_electrical.rs"]
+mod module_circuit_electrical;
+#[path = "module_host_connector.rs"]
+mod module_host_connector;
+#[path = "module_import.rs"]
+mod module_import;
+#[path = "module_preview_footprints.rs"]
+mod module_preview_footprints;
+#[path = "module_service_clearance.rs"]
+mod module_service_clearance;
+#[path = "mounted_modules.rs"]
+mod mounted_modules;
+#[path = "splay_companions.rs"]
+mod splay_companions;
+#[path = "splay_reconciliation.rs"]
+mod splay_reconciliation;
+#[path = "thqwgd001_library.rs"]
+mod thqwgd001_library;

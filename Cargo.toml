@@ -10,7 +10,9 @@ members = [
   "renderer/board-mesh",
   "web",
   "web/crates/worker-host",
-  "web/crates/workers",
+  "web/crates/cad-worker",
+  "web/crates/mechanical-worker",
+  "web/crates/offline-worker",
   "web/crates/host",
   "web/crates/runtime",
   "web/crates/ui-model",
@@ -127,6 +129,9 @@ regex-automata = { opt-level = 1 }
 regex-syntax = { opt-level = 1 }
 aho-corasick = { opt-level = 1 }
 # Optimize hot workspace compute crates (inherited by wasm-check); leave UI crates at opt-level = 0.
+# Phase 2 A/B: opt-level = 1 on mechanical/kernel/renderer saved ~5.5s on touched compile but
+# regressed standalone `check.py test` by +4.2s (+15%) and drag/collision browser smokes by +2-3s,
+# so opt-level = 2 stays the net winner.
 boardstudio-renderer = { opt-level = 2 }
 boardstudio-board-mesh = { opt-level = 2 }
 boardstudio-contracts = { opt-level = 2 }
@@ -190,10 +195,17 @@ incremental = false
 # companions m1 841,844 / offline 65,913 / renderer 666,268 / cad 8,268,898 bytes.
 # subsecond stays an unpatched non-optional dioxus =0.7.10 dependency, mitigated by LTO +
 # release debug-assertions = false.
+# Phase 2 A/B: `dx build --release` implicitly overrode `opt-level = "s"` on `wasm-release`,
+# isolating its rlibs from the workers/renderer. Setting `opt-level = "s"` + `codegen-units = 16`
+# + `lto = "fat"` directly in `[profile.release]` lets all 5 root WASM targets share one batched
+# `cargo build --release` and parallel Binaryen v127 `wasm-opt -Oz --low-memory-unused` pass:
+# clean-root warm-CAD release dropped 290.69s -> 216.56s (-25.5%; cgu=16 beat cgu=1's 255.94s
+# by -39.4s), while page wasm shrank 17,250,577 -> 17,018,318 raw (br11 4,306,128 -> 4,264,123)
+# and workers/renderer shrank 1.7%-29.5% (-309 KiB aggregate br11 across all 6 shipped WASMs).
 [profile.release]
-codegen-units = 1
+codegen-units = 16
 lto = "fat"
-opt-level = 2
+opt-level = "s"
 panic = "abort"
 # Not "symbols": wasm-ld's --strip-all also drops the `target_features` section, and wasm-pack's
 # wasm-opt then rejects the module ("Bulk memory operations require bulk memory").

@@ -3,7 +3,7 @@ use boardstudio_model::constraints::relation::ConstraintRelation;
 use boardstudio_model::constraints::retune::*;
 use boardstudio_model::model::{Pose2, Vec2};
 
-mod common;
+use crate::common;
 use common::{assert_close, pair_map};
 
 const TOLERANCE: f64 = 1e-9;

@@ -27,17 +27,5 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 name = "footprints_integration"
 path = "tests/integration.rs"
 
-[[test]]
-name = "framework"
-path = "tests/framework.rs"
-
-[[test]]
-name = "library_assertions"
-path = "tests/library_assertions.rs"
-
-[[test]]
-name = "parameter_lint"
-path = "tests/parameter_lint.rs"
-
 [lints]
 workspace = true

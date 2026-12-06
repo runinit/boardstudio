@@ -24,8 +24,12 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self.option_values(runner.PAGE_BUILD, "-p"), ["boardstudio-web"])
         packages = {"boardstudio-web"} | {
             f"boardstudio-web-{crate}" for crate in (
-                "host", "worker-host", "workers", "runtime",
+                "host", "worker-host", "runtime",
             )
+        } | {
+            "boardstudio-cad-worker",
+            "boardstudio-mechanical-worker",
+            "boardstudio-offline-worker",
         }
         self.assertEqual(set(self.option_values(check.LINT[-1], "--package")), packages)
 

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
+autotests = false
 
 [dependencies]
 boardstudio-model = { path = "../core/crates/model" }
@@ -16,6 +17,10 @@ serde_json = "1"
 [lib]
 name = "boardstudio_application"
 path = "src/lib.rs"
+
+[[test]]
+name = "application_integration"
+path = "tests/integration.rs"
 
 [lints]
 workspace = true

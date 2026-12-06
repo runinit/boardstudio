@@ -53,17 +53,5 @@ zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate
 name = "integration"
 path = "tests/integration.rs"
 
-[[test]]
-name = "integration_matrix"
-path = "tests/integration_matrix.rs"
-
-[[test]]
-name = "integration_mechanical"
-path = "tests/integration_mechanical.rs"
-
-[[test]]
-name = "integration_modules"
-path = "tests/integration_modules.rs"
-
 [lints]
 workspace = true

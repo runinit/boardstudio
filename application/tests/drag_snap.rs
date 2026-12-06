@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use boardstudio_application::interactions::{
     DragSnapOptions, MagneticSnapState, normalize_drag, snap_part_in_board,

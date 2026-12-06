@@ -116,15 +116,36 @@ class CadBuildTests(unittest.TestCase):
         (pkg / "package.json").write_text("generated")
         (pkg / "boardstudio_cadrum_wasm.js").write_text("stale")
         output = pkg / "boardstudio_cad_wasm_bg.wasm"
-        with patch.object(build, "run", side_effect=lambda *a, **k: output.write_bytes(b"wasm")) as run:
+        with patch.object(build.wasm_bindgen_tools, "find_wasm_opt", return_value=None), \
+                patch.object(build, "run", side_effect=lambda *a, **k: output.write_bytes(b"wasm")) as run:
             build.build_wasm()
         run.assert_called_once()
         self.assertFalse((pkg / "package.json").exists())
         self.assertFalse((pkg / "boardstudio_cadrum_wasm.js").exists())
-        with patch.object(build, "run") as run, contextlib.redirect_stdout(io.StringIO()) as printed:
+        with patch.object(build.wasm_bindgen_tools, "find_wasm_opt", return_value=None), \
+                patch.object(build, "run") as run, contextlib.redirect_stdout(io.StringIO()) as printed:
             build.build_wasm()
         run.assert_not_called()
         self.assertIn("skipping the WASM build", printed.getvalue())
+
+    def test_release_build_uses_external_wasm_opt_when_available(self):
+        self.wasm_sources()
+        fake_opt = self.project / "wasm-opt"
+        fake_opt.write_bytes(b"opt")
+        pkg = self.root / "wasm/pkg"
+        output = pkg / "boardstudio_cad_wasm_bg.wasm"
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["wasm-pack", "build"]:
+                pkg.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b"raw")
+
+        with patch.object(build.wasm_bindgen_tools, "find_wasm_opt", return_value=fake_opt), \
+                patch.object(build, "run", side_effect=fake_run) as run:
+            build.build_wasm()
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("--no-opt", run.call_args_list[0].args[0])
+        self.assertEqual(run.call_args_list[1].args[0], [str(fake_opt), "-Oz", "--low-memory-unused", str(output), "-o", str(output)])
 
     def production_targets(self):
         return [

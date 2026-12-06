@@ -33,8 +33,10 @@ class BuildWebTests(unittest.TestCase):
     def test_provider_commands_use_retained_build_steps(self):
         joined = "\n".join(" ".join(command) for command in BUILD.provider_commands())
         self.assertNotIn("wasm-pack build core", joined)
-        for retained in ("web/crates/workers", "--features cad-worker", "--features mechanical-worker",
-                         "--features service-worker", "cad/scripts/build-cad-wasm.py", "stage-ergogen-models.py"):
+        self.assertNotIn("web/crates/workers", joined)
+        for retained in ("web/crates/cad-worker", "web/crates/mechanical-worker",
+                         "web/crates/offline-worker", "cad/scripts/build-cad-wasm.py",
+                         "stage-ergogen-models.py"):
             self.assertIn(retained, joined)
 
     def test_fast_provider_commands_skip_wasm_opt_and_the_shipped_ones_keep_it(self):
@@ -152,78 +154,86 @@ class BuildWebTests(unittest.TestCase):
                     alternate.touch()
                     assert_miss((tools[0], alternate, tools[2]))
 
-    def test_worker_builds_use_a_separate_cargo_target(self):
+    def test_worker_builds_share_root_cargo_target(self):
         root = self.root
         with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
              patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+             patch.object(BUILD, "check_jobs", return_value=1), \
              patch.object(BUILD, "run") as run, \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
              patch.object(BUILD, "bake_bundled_step"), \
              patch.object(BUILD, "_stage_provider_entries"):
             BUILD.prepare_runtime_providers(fast=True)
         self.assertEqual(run.call_count, 6)
-        for call in run.call_args_list[:3]:
-            self.assertEqual(call.kwargs["env"]["CARGO_TARGET_DIR"], str(root / "target" / "wasm-workers"))
-            self.assertNotIn("wasm-offline-worker", call.kwargs["env"]["CARGO_TARGET_DIR"])
-        self.assertNotIn("env", run.call_args_list[3].kwargs)
+        for call in run.call_args_list:
+            env = call.kwargs.get("env") or {}
+            self.assertNotIn("CARGO_TARGET_DIR", env)
 
-    def test_same_target_fast_providers_build_sequentially(self):
+    def test_batched_providers_compile_once_and_postprocess_in_parallel(self):
+        root = self.root
+        bindgen = self.write("bindgen", b"tool")
+        wasm_opt = self.write("wasm-opt", b"opt")
+        artifacts = {
+            pkg: self.write(f"target/{pkg}.wasm", pkg.encode())
+            for _, _, pkg, _ in BUILD.root_wasm_providers()
+        }
+        artifacts["boardstudio-web"] = self.write("target/boardstudio-web.wasm", b"page")
+        barrier = threading.Barrier(2, timeout=3)
+        post_calls = []
         lock = threading.Lock()
-        active_by_target = set()
-        overlaps = []
-        events = []
-        calls = []
+        cargo_calls = []
 
-        def fake_fast_provider(name, output, package, feature, target, bindgen):
-            target_key = str(target)
+        def fake_batch(packages, *, profile, env=None):
+            cargo_calls.append((list(packages), profile, dict(env or {})))
+            barrier.wait()
+            return {pkg: artifacts[pkg] for pkg in packages}
+
+        def fake_bind(name, output, artifact, bg, *, wasm_opt=None, opt_flags=("-Oz",)):
             with lock:
-                if target_key in active_by_target:
-                    overlaps.append((name, target_key))
-                active_by_target.add(target_key)
-                events.append(("start", name, target_key))
-            try:
-                time.sleep(0.03)
-                with lock:
-                    calls.append((name, target_key))
-            finally:
-                with lock:
-                    active_by_target.remove(target_key)
-                    events.append(("end", name, target_key))
+                post_calls.append((name, artifact, wasm_opt))
 
-        providers = [
-            ("m1_cad_worker", Path("cad-worker"), "cad-worker", Path("shared")),
-            ("boardstudio_offline_worker", Path("offline"), "service-worker", Path("shared")),
-            ("boardstudio_renderer_wasm", Path("renderer"), None, Path("other")),
-        ]
-        with patch.object(BUILD, "worker_providers", return_value=tuple(providers[:2])), \
-             patch.object(BUILD, "locked_wasm_bindgen", return_value=Path("bindgen")), \
-             patch.object(BUILD, "fast_provider", side_effect=fake_fast_provider), \
+        def fake_page(route, tools, public, *, artifact=None, wasm_opt=None, opt_flags=("-Oz",)):
+            with lock:
+                post_calls.append(("page:" + route, artifact, wasm_opt))
+
+        def fake_run(command, *, cwd=BUILD.ROOT, env=None):
+            if any("build-cad-wasm.py" in part for part in command):
+                barrier.wait()
+
+        with patch.dict(os.environ, {"MAKEFLAGS": ""}), \
+             patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+             patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
+             patch.object(BUILD, "check_jobs", return_value=4), \
+             patch.object(BUILD, "locked_wasm_bindgen", return_value=bindgen), \
+             patch.object(BUILD, "find_wasm_opt", return_value=wasm_opt), \
+             patch.object(BUILD, "cargo_wasm_batch", side_effect=fake_batch), \
+             patch.object(BUILD, "bind_and_opt_provider", side_effect=fake_bind), \
+             patch.object(BUILD, "plain_page", side_effect=fake_page), \
+             patch.object(BUILD, "run", side_effect=fake_run), \
              patch.object(BUILD, "bake_bundled_step"), \
-             patch.object(BUILD, "provider_commands", return_value=[]), \
-             patch.object(BUILD, "snapshot", return_value={}), \
              patch.object(BUILD, "_stage_provider_entries"):
-            BUILD.prepare_runtime_providers(fast=True)
-        # Both workers write to the same target output path, so they must never overlap
-        # inside one sequential lane even when distinct target dirs run concurrently.
-        self.assertEqual(overlaps, [])
-        self.assertEqual(len(calls), 3)
-        shared_events = [event for event in events if event[2] == "shared"]
-        worker_calls = [name for name, target in calls if target == "shared"]
-        self.assertEqual(sorted(worker_calls),
-                         ["boardstudio_offline_worker", "m1_cad_worker"])
+            BUILD.prepare_runtime_providers(
+                fast=False,
+                page_route="subpath",
+                page_tools_tuple=(Path("tw"), bindgen, "dx"),
+                page_public=root / "public",
+                cargo_profile="release",
+                wasm_opt=wasm_opt,
+            )
+        self.assertEqual(len(cargo_calls), 1)
+        self.assertEqual(cargo_calls[0][0], [
+            "boardstudio-cad-worker", "boardstudio-mechanical-worker",
+            "boardstudio-offline-worker", "boardstudio-renderer", "boardstudio-web",
+        ])
+        self.assertEqual(cargo_calls[0][1], "release")
+        self.assertEqual(cargo_calls[0][2].get("DIOXUS_ASSET_ROOT"), "boardstudio")
+        self.assertIn("--jobserver-auth=fifo:", cargo_calls[0][2].get("MAKEFLAGS", ""))
         self.assertEqual(
-            shared_events,
-            [
-                ("start", worker_calls[0], "shared"),
-                ("end", worker_calls[0], "shared"),
-                ("start", worker_calls[1], "shared"),
-                ("end", worker_calls[1], "shared"),
-            ],
+            {name for name, _, _ in post_calls},
+            {"m1_cad_worker", "boardstudio_mechanical_worker", "boardstudio_offline_worker",
+             "boardstudio_renderer_wasm", "page:subpath"},
         )
-        targets = {name: str(target) for name, _, _, target in BUILD.worker_providers()}
-        self.assertEqual(targets["m1_cad_worker"], targets["boardstudio_offline_worker"])
-        self.assertEqual(targets["boardstudio_mechanical_worker"], targets["m1_cad_worker"])
-        self.assertNotIn("wasm-offline-worker", targets["boardstudio_offline_worker"])
+        self.assertTrue(all(opt == wasm_opt for _, _, opt in post_calls))
 
     def test_two_fast_builds_skip_staging_and_packaging_when_unchanged(self):
         root, web = self.root, self.root / "web"
@@ -243,7 +253,8 @@ class BuildWebTests(unittest.TestCase):
              patch.object(BUILD, "PAGE_TARGET", public), patch.object(BUILD, "page_tools", return_value=tools), \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
              patch.object(BUILD, "bake_bundled_step"), patch.object(BUILD, "run"), \
-             patch.object(BUILD, "plain_page", side_effect=page), \
+             patch.object(BUILD, "cargo_page_artifact", return_value=root / "page.wasm"), \
+             patch.object(BUILD, "plain_page", side_effect=lambda r, t, d, **kw: page(r, t, d)), \
              patch.object(BUILD, "_stage_provider_entries", side_effect=stage) as staged, \
              patch.object(BUILD, "embed_offline_worker") as packaged:
             for _ in range(2):
@@ -253,7 +264,7 @@ class BuildWebTests(unittest.TestCase):
 
     def test_fast_provider_rebinds_only_when_wasm_tool_or_output_changes(self):
         root = self.root
-        artifact = self.write("target/wasm32-unknown-unknown/wasm-check/boardstudio_web_workers.wasm", b"one")
+        artifact = self.write("target/wasm32-unknown-unknown/wasm-check/boardstudio_cad_worker.wasm", b"one")
         bindgen = self.write("bindgen", b"tool")
         output = root / "out"
         calls = []
@@ -265,7 +276,7 @@ class BuildWebTests(unittest.TestCase):
                 (output / "worker_bg.wasm").write_bytes(b"bound")
         with patch.object(BUILD, "WEB", root / "web"), patch.object(BUILD, "run", side_effect=run):
             def build():
-                BUILD.fast_provider("worker", output, "boardstudio-web-workers", "cad-worker", root / "target", bindgen)
+                BUILD.bind_and_opt_provider("worker", output, artifact, bindgen)
             build()
             build()
             self.assertEqual(sum(call[0] == str(bindgen) for call in calls), 1)
@@ -363,15 +374,15 @@ class BuildWebTests(unittest.TestCase):
              patch.object(BUILD, "check_jobs", return_value=1), \
              patch.object(BUILD, "run") as run, patch.object(BUILD, "release_provider") as release, \
              patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
+             patch.object(BUILD, "find_wasm_opt", return_value=None), \
              patch.object(BUILD, "bake_bundled_step"), patch.object(BUILD, "_stage_provider_entries"):
             BUILD.prepare_runtime_providers(fast=False)
             self.assertEqual([call.args[0][command_index] for call in release.call_args_list
                               for command_index in [call.args[0].index("--out-name") + 1]],
                              ["m1_cad_worker", "boardstudio_mechanical_worker", "boardstudio_offline_worker",
                               "boardstudio_renderer_wasm"])
-            for call in release.call_args_list[:3]:
-                self.assertEqual(call.kwargs["env"]["CARGO_TARGET_DIR"], str(root / "target/wasm-workers"))
-            self.assertIsNone(release.call_args_list[3].kwargs["env"])
+            for call in release.call_args_list:
+                self.assertIsNone(call.kwargs["env"])
             self.assertFalse(any(call.args[0][0] == "wasm-pack" for call in run.call_args_list))
             release.reset_mock()
             BUILD.prepare_runtime_providers(fast=True)
@@ -379,7 +390,7 @@ class BuildWebTests(unittest.TestCase):
 
     def test_release_build_overlaps_disjoint_lanes_with_shared_jobserver(self):
         root = self.root
-        barrier = threading.Barrier(3, timeout=3)
+        barrier = threading.Barrier(2, timeout=3)
         lock = threading.Lock()
         events = []
         makeflags = set()
@@ -390,12 +401,8 @@ class BuildWebTests(unittest.TestCase):
             with lock:
                 makeflags.add((env or {}).get("MAKEFLAGS"))
                 events.append(("release", name))
+                worker_order.append(name)
             if name == "m1_cad_worker":
-                worker_order.append(name)
-                barrier.wait()
-            elif name in ("boardstudio_mechanical_worker", "boardstudio_offline_worker"):
-                worker_order.append(name)
-            elif name == "boardstudio_renderer_wasm":
                 self.assertNotIn("CARGO_TARGET_DIR", env or {})
                 barrier.wait()
 
@@ -428,6 +435,9 @@ class BuildWebTests(unittest.TestCase):
              patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
              patch.object(BUILD, "OFFLINE_WORKER", root / "web/target/providers/offline-worker"), \
              patch.object(BUILD, "check_jobs", return_value=4), \
+             patch.object(BUILD, "release_page_tools", return_value=None), \
+             patch.object(BUILD, "locked_wasm_bindgen", return_value=None), \
+             patch.object(BUILD, "find_wasm_opt", return_value=None), \
              patch.object(BUILD, "release_provider", side_effect=fake_release), \
              patch.object(BUILD, "run", side_effect=fake_run), \
              patch.object(BUILD, "bake_bundled_step", side_effect=fake_bake), \
@@ -435,7 +445,8 @@ class BuildWebTests(unittest.TestCase):
              patch.object(BUILD, "package_route", side_effect=fake_package):
             BUILD.build(root / "output", release=True, routes=("subpath", "root"))
 
-        self.assertEqual(worker_order, ["m1_cad_worker", "boardstudio_mechanical_worker", "boardstudio_offline_worker"])
+        self.assertEqual(worker_order, ["m1_cad_worker", "boardstudio_mechanical_worker",
+                                        "boardstudio_offline_worker", "boardstudio_renderer_wasm"])
         self.assertEqual(len(makeflags), 1)
         self.assertIn("--jobserver-auth=fifo:", makeflags.pop() or "")
         # Ergogen model staging must finish before parallel lanes start, and multi-route packaging
@@ -448,6 +459,7 @@ class BuildWebTests(unittest.TestCase):
         root = self.root
         public = root / "target/dx/boardstudio-web/release/web/public"
         with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
+             patch.object(BUILD, "release_page_tools", return_value=None), \
              patch.object(BUILD, "prepare_runtime_providers") as providers, \
              patch.object(BUILD, "run") as run, \
              patch.object(BUILD, "package_route", return_value=root / "site") as package:
@@ -471,11 +483,11 @@ class BuildWebTests(unittest.TestCase):
             self.assertEqual((public / "index.html").read_bytes(), b"page")
             self.assertEqual(providers.call_count, 5)
 
-            def dx(command, *, cwd):
+            def dx(command, *, cwd, env=None):
                 public.mkdir(parents=True, exist_ok=True)
                 (public / "index.html").write_text("root page")
             run.side_effect = dx
-            BUILD.build(root / "output", routes=("root",))
+            BUILD.build(root / "output", routes=("root",), prepare_providers=False)
             self.assertEqual((public.parent / ".boardstudio-route").read_text(), "root:release")
             build(("root",))
             self.assertEqual(run.call_count, 1)
@@ -717,21 +729,25 @@ class BuildWebTests(unittest.TestCase):
         public = root / "public"
         events = []
         tools = (Path("tailwindcss"), Path("wasm-bindgen"), "dx")
-        def page(route, tools, public):
+        def page(route, tools, public, **kwargs):
             events.append(route)
-            public.mkdir(parents=True)
+            public.mkdir(parents=True, exist_ok=True)
             (public / "index.html").write_text(route)
+        def fake_providers(fast, **kwargs):
+            events.append(fast)
+            return False
         with patch.object(BUILD, "PAGE_TARGET", public), \
              patch.object(BUILD, "page_tools", return_value=tools), \
              patch.dict(os.environ), \
-             patch.object(BUILD, "prepare_runtime_providers", side_effect=lambda fast: events.append(fast)), \
+             patch.object(BUILD, "prepare_runtime_providers", side_effect=fake_providers), \
              patch.object(BUILD, "run", side_effect=lambda command, **kw: events.append(command)), \
+             patch.object(BUILD, "cargo_page_artifact", return_value=root / "page.wasm"), \
              patch.object(BUILD, "plain_page", page), \
              patch.object(BUILD, "_stage_provider_entries"), patch.object(BUILD, "embed_offline_worker"):
             os.environ.pop(BUILD.IN_OVERLAP_ENV, None)
             BUILD.build(root / "output", release=False, fast=True, routes=("subpath", "root"))
-        self.assertEqual(events, [True, ["tailwindcss", "-i", "tailwind.css", "-o", "assets/tailwind.css"],
-                                  "subpath", "root"])
+        self.assertEqual(events, [["tailwindcss", "-i", "tailwind.css", "-o", "assets/tailwind.css"],
+                                  True, "subpath", "root"])
         for route, site in (("subpath", "site-subpath/boardstudio"), ("root", "site-root")):
             self.assertEqual((root / "output" / site / "index.html").read_text(), route)
 

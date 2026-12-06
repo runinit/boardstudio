@@ -848,10 +848,13 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
 /// Split 42 and Macro 12 fit all presets except `YDL546280` (62 × 80 mm),
 /// stacking wider cells beneath hotswap sockets / switch pins and deepening the
 /// case cavity accordingly.
-#[test]
-fn demo_battery_presets_fit_or_explain() {
+fn assert_demo_battery_presets_fit_or_explain(demo_name: &str) {
     use boardstudio_core_mechanical::mechanical::inputs::effective_document_with_contours;
     use boardstudio_model::model::{BATTERY_PRESETS, Severity};
+    let demo = DEMO_PROJECTS
+        .iter()
+        .find(|d| d.name == demo_name)
+        .unwrap_or_else(|| panic!("unknown demo project {demo_name}"));
     let target = MechanicalTarget::Board {
         board_id: "demo-board".into(),
     };
@@ -862,58 +865,81 @@ fn demo_battery_presets_fit_or_explain() {
             mounting_hole: None,
         }),
     };
-    for demo in DEMO_PROJECTS {
-        let name = demo.name;
-        let accepted = CoreEngine::new()
-            .open(demo.document().expect("build demo"))
-            .expect("reopen demo")
-            .scene
-            .board_contours;
-        for preset in BATTERY_PRESETS {
-            let mut builder =
-                DemoBuilder::open(demo.document().expect("build demo")).expect("open demo");
-            builder
-                .commit(change(MechanicalChange::SetBatteryEnabled(true)))
-                .expect("enable battery");
-            let (doc, _) = builder
-                .commit(change(MechanicalChange::SetBatteryPreset(Some(
-                    preset.id.into(),
-                ))))
-                .expect("a preset is always selectable");
-            let (effective, contours) =
-                effective_document_with_contours(&doc, &target, &accepted).expect("effective");
-            let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
-            let errors: Vec<String> = assembly
-                .diagnostics
-                .into_iter()
-                .filter(|finding| finding.severity == Severity::Error)
-                .map(|finding| finding.id)
-                .collect();
-            if errors.is_empty() {
-                assert!(
-                    assembly.battery.is_some(),
-                    "{name} {} must publish resolved battery geometry for 3D rendering",
-                    preset.id
-                );
-                println!("{name} {}: fits", preset.id);
-                continue;
-            }
-            println!("{name} {}: {errors:?}", preset.id);
+    let name = demo.name;
+    let doc_base = demo.document().expect("build demo");
+    let accepted = CoreEngine::new()
+        .open(doc_base.clone())
+        .expect("reopen demo")
+        .scene
+        .board_contours;
+    for preset in BATTERY_PRESETS {
+        let mut builder = DemoBuilder::open(doc_base.clone()).expect("open demo");
+        builder
+            .commit(change(MechanicalChange::SetBatteryEnabled(true)))
+            .expect("enable battery");
+        let (doc, _) = builder
+            .commit(change(MechanicalChange::SetBatteryPreset(Some(
+                preset.id.into(),
+            ))))
+            .expect("a preset is always selectable");
+        let (effective, contours) =
+            effective_document_with_contours(&doc, &target, &accepted).expect("effective");
+        let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
+        let errors: Vec<String> = assembly
+            .diagnostics
+            .into_iter()
+            .filter(|finding| finding.severity == Severity::Error)
+            .map(|finding| finding.id)
+            .collect();
+        if errors.is_empty() {
             assert!(
-                errors.iter().all(|id| id.contains("battery")),
-                "{name} {} reports non-battery errors: {errors:?}",
+                assembly.battery.is_some(),
+                "{name} {} must publish resolved battery geometry for 3D rendering",
                 preset.id
             );
-            let refused = builder
-                .commit(change(MechanicalChange::AutoPlaceBattery))
-                .expect_err("auto-place must explain a misfit");
-            assert!(
-                format!("{refused:?}").contains("No clear underside fits"),
-                "{name} {}: {refused:?}",
-                preset.id
-            );
+            println!("{name} {}: fits", preset.id);
+            continue;
         }
+        println!("{name} {}: {errors:?}", preset.id);
+        assert!(
+            errors.iter().all(|id| id.contains("battery")),
+            "{name} {} reports non-battery errors: {errors:?}",
+            preset.id
+        );
+        let refused = builder
+            .commit(change(MechanicalChange::AutoPlaceBattery))
+            .expect_err("auto-place must explain a misfit");
+        assert!(
+            format!("{refused:?}").contains("No clear underside fits"),
+            "{name} {}: {refused:?}",
+            preset.id
+        );
     }
+}
+
+#[test]
+fn demo_battery_presets_fit_or_explain_split42() {
+    assert_demo_battery_presets_fit_or_explain("Split 42");
+}
+
+#[test]
+fn demo_battery_presets_fit_or_explain_studio60() {
+    assert_demo_battery_presets_fit_or_explain("Studio 60");
+}
+
+#[test]
+fn demo_battery_presets_fit_or_explain_macro12() {
+    assert_demo_battery_presets_fit_or_explain("Macro 12");
+}
+
+#[test]
+fn demo_battery_presets_fit_or_explain_covers_all_demos() {
+    let actual: Vec<&str> = DEMO_PROJECTS.iter().map(|demo| demo.name).collect();
+    assert_eq!(
+        actual,
+        ["Split 42", "Studio 60", "Macro 12"],
+        "every DEMO_PROJECTS entry must have a dedicated battery preset test"
+    );
 }
 
 #[test]

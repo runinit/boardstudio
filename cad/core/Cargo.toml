@@ -3,6 +3,7 @@ name = "boardstudio-cad"
 version = "0.1.0"
 edition = "2024"
 publish = false
+autotests = false
 
 [lib]
 crate-type = ["rlib"]
@@ -29,3 +30,7 @@ serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.79"
+
+[[test]]
+name = "cad_integration"
+path = "tests/integration.rs"

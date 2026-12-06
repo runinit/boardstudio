@@ -207,6 +207,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardstudio-cad-worker"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-web-worker-host",
+ "futures-channel",
+ "futures-core",
+ "futures-sink",
+ "futures-util",
+ "js-sys",
+ "num-integer",
+ "num-traits",
+ "once_cell",
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "slab",
+ "syn 2.0.119",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "boardstudio-contracts"
 version = "0.1.0"
 dependencies = [
@@ -304,12 +327,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardstudio-mechanical-worker"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-web-worker-host",
+ "futures-channel",
+ "futures-core",
+ "futures-sink",
+ "futures-util",
+ "js-sys",
+ "num-integer",
+ "num-traits",
+ "once_cell",
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "slab",
+ "syn 2.0.119",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "boardstudio-model"
 version = "0.1.0"
 dependencies = [
  "boardstudio-contracts",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "boardstudio-offline-worker"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-web-worker-host",
+ "futures-channel",
+ "futures-core",
+ "futures-sink",
+ "futures-util",
+ "js-sys",
+ "num-integer",
+ "num-traits",
+ "once_cell",
+ "proc-macro2",
+ "serde",
+ "slab",
+ "syn 2.0.119",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -571,29 +639,6 @@ dependencies = [
  "js-sys",
  "serde",
  "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "boardstudio-web-workers"
-version = "0.1.0"
-dependencies = [
- "boardstudio-web-worker-host",
- "futures-channel",
- "futures-core",
- "futures-sink",
- "futures-util",
- "js-sys",
- "num-integer",
- "num-traits",
- "once_cell",
- "proc-macro2",
- "serde",
- "serde_json",
- "slab",
- "syn 2.0.119",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

@@ -3,7 +3,7 @@ use boardstudio_model::constraints::relation::ConstraintRelation;
 use boardstudio_model::model::{Pose2, Vec2};
 use serde_json::json;
 
-mod common;
+use crate::common;
 use common::{assert_close, pair_map};
 
 const TOLERANCE: f64 = 1e-9;

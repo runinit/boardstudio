@@ -97,15 +97,18 @@ def release_commands() -> list[Command]:
 
 WEB_WASM_LINT_PACKAGES = (
     "boardstudio-web", "boardstudio-web-host", "boardstudio-web-worker-host",
-    "boardstudio-web-workers", "boardstudio-web-runtime",
+    "boardstudio-cad-worker", "boardstudio-mechanical-worker", "boardstudio-offline-worker",
+    "boardstudio-web-runtime",
 )
 
 BROWSER_PREBUILDS = [PAGE_TEST_BUILD]
 
 
+FMT_CHECK: Command = ["cargo", "fmt", "--all", "--check"]
+
 # `--no-deps` keeps Clippy off the vendored cgmath fork; its lints are audited separately.
 LINT: list[list[str]] = [
-    ["cargo", "fmt", "--all", "--check"],
+    FMT_CHECK,
     ["cargo", "clippy", "--profile", "lint", "--workspace", "--locked", "--all-targets", "--no-deps", "--", "-D", "warnings"],
     # Native Clippy compiles non-WASM stubs for browser-gated modules and tests, so all
     # web workspace crates are also linted under an explicit WASM target.
@@ -310,6 +313,9 @@ def run_native_tests(environment, cwd, state):
     with tempfile.TemporaryDirectory(prefix="check-native-") as temporary:
         with overlap_jobserver(Path(temporary), os.cpu_count() or 1) as flags:
             env = dict(environment, MAKEFLAGS=flags)
+            half_threads = str(max(2, (os.cpu_count() or 8) // 2))
+            env.setdefault("NEXTEST_TEST_THREADS", half_threads)
+            env.setdefault("RUST_TEST_THREADS", half_threads)
             kicad_env = env.copy()
             kicad_env.pop("APPDIR", None)  # KiCad must use its system libraries.
             # Run KICAD_PARTS_TEST after CARGO_TESTS in Lane 1 so its `cargo build --example
@@ -356,6 +362,10 @@ def run_commands(name, commands, environment, cwd=ROOT, *, state=None, keep_goin
         return time.monotonic() - started, passed
     if is_browser_step(name):
         return run_browser(commands, environment, cwd, state, keep_going)
+    if name == "lint" and check_jobs() > 1 and FMT_CHECK in commands and len(commands) > 1:
+        clippy_cmds = [cmd for cmd in commands if cmd != FMT_CHECK]
+        batch = [[(FMT_CHECK, cwd, environment)], [(cmd, cwd, environment) for cmd in clippy_cmds]]
+        return run_parallel(batch, environment)
     if name == "test" and commands == STEPS["test"][1] and check_jobs() > 1:
         return run_native_tests(environment, cwd, state)
 
@@ -532,7 +542,12 @@ def run_quick_overlapped(plan, update_native_baseline=False, *, keep_going=False
                 elif name == "lint":
                     step_labels.append("lint")
                     lint_env = dict(base_env, CARGO_TARGET_DIR=str(ROOT / "target/lint"))
-                    batch.append([(cmd, ROOT, lint_env) for cmd in commands])
+                    fmt_cmds = [cmd for cmd in commands if cmd == FMT_CHECK]
+                    clippy_cmds = [cmd for cmd in commands if cmd != FMT_CHECK]
+                    if fmt_cmds:
+                        batch.append([(cmd, ROOT, base_env) for cmd in fmt_cmds])
+                    if clippy_cmds:
+                        batch.append([(cmd, ROOT, lint_env) for cmd in clippy_cmds])
                 elif name == "test":
                     for cmd in commands:
                         if cmd == CAD_TEST:
@@ -548,6 +563,9 @@ def run_quick_overlapped(plan, update_native_baseline=False, *, keep_going=False
                                 resolved_native.append(effective)
                             test_env = base_env.copy()
                             test_env.pop("APPDIR", None)
+                            overlap_threads = str(max(4, (os.cpu_count() or 8) * 3 // 8))
+                            test_env.setdefault("NEXTEST_TEST_THREADS", overlap_threads)
+                            test_env.setdefault("RUST_TEST_THREADS", overlap_threads)
                             native_lane.append((effective, ROOT, test_env))
                 elif is_browser_step(name):
                     step_labels.append("browser")

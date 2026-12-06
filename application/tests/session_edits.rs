@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use boardstudio_application::{
     CommitOutcome, Completion, DirtySlices, Durability, Effect, ExportCommitOutcome,

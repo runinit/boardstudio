@@ -1,7 +1,6 @@
 //! Provider behaviour that no recorded generator output can reach in step 2:
 //! normalization, terminal discovery, the catalogue, typed parameters and
 //! registry validation, exercised with synthetic generators.
-mod common;
 
 use std::collections::BTreeMap;
 

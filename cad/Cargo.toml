@@ -36,8 +36,20 @@ opt-level = 2
 [profile.cad-test.package.cadmpeg-tessellate]
 opt-level = 2
 
+[profile.cad-test.package.boardstudio-cad]
+opt-level = 2
+
+[profile.cad-test.package.step-p21]
+opt-level = 2
+
+[profile.cad-test.package.cadmpeg-ir]
+opt-level = 2
+
+# Phase 2 A/B: `codegen-units = 16` + `lto = "fat"` with Binaryen v127 `wasm-opt -Oz
+# --low-memory-unused` cuts cold `cad-wasm` + STEP bake from 584s -> 250s (-57%) for +1.2% br11
+# (+23 KiB vs Phase 1; offset >13x by the -332 KiB br11 reduction across root WASMs).
 [profile.release]
-codegen-units = 1
+codegen-units = 16
 lto = "fat"
 opt-level = 2
 panic = "abort"

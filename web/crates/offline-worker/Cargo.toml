@@ -1,25 +1,17 @@
 [package]
-name = "boardstudio-web-workers"
+name = "boardstudio-offline-worker"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "WASM worker cdylib entry points for BoardStudio: CAD worker, mechanical worker and offline service worker."
+description = "WASM offline service worker cdylib entry point for BoardStudio."
 
 [lib]
 crate-type = ["cdylib"]
 
-[features]
-cad-worker = ["boardstudio-web-worker-host/cad", "dep:serde_json"]
-mechanical-worker = ["boardstudio-web-worker-host/mechanical", "dep:serde_json"]
-service-worker = ["dep:boardstudio-web-worker-host"]
-
 [dependencies]
-boardstudio-web-worker-host = { path = "../worker-host", optional = true }
+boardstudio-web-worker-host = { path = "../worker-host" }
 serde = { version = "1", features = ["derive"] }
-# `alloc` matches what wasm-bindgen-test turns on, so the page, workers and page tests resolve
-# serde_json identically and share every unit built on it.
-serde_json = { version = "1", features = ["float_roundtrip", "alloc"], optional = true }
 
 # No build script uses these. Cargo resolves build dependencies with the proc macros, so this turns on
 # the `syn` and `proc-macro2` features the page's Dioxus macros need in every wasm build too, and

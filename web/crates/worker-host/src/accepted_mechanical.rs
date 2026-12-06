@@ -342,7 +342,6 @@ mod worker {
             const { RefCell::new(None) };
     }
 
-    #[wasm_bindgen]
     pub fn resolve_accepted_mechanical_frame(
         frame: &[u8],
         send_preview: &js_sys::Function,

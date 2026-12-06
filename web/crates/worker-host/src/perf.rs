@@ -83,36 +83,73 @@ impl Drop for PerfSpan {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use wasm_bindgen::prelude::*;
+    use js_sys::{Function, Object, Reflect};
+    use wasm_bindgen::{JsCast, JsValue};
 
-    #[wasm_bindgen(inline_js = r#"
-export function bsWorkerPerfNow() {
-    const p = globalThis.performance;
-    return p && typeof p.now === 'function' ? p.now() : -1;
-}
-export function bsWorkerPerfMeasure(name, start) {
-    if (!(start >= 0)) return;
-    const p = globalThis.performance;
-    if (!p || typeof p.measure !== 'function') return;
-    try {
-        p.measure(name, { start });
-    } catch (_) {}
-}
-export function bsWorkerPerfMeasureRange(name, start, end) {
-    if (!(start >= 0) || !(end >= start)) return;
-    const p = globalThis.performance;
-    if (!p || typeof p.measure !== 'function') return;
-    try {
-        p.measure(name, { start, end });
-    } catch (_) {}
-}
-"#)]
-    extern "C" {
-        #[wasm_bindgen(js_name = bsWorkerPerfNow)]
-        pub(super) fn perf_now() -> f64;
-        #[wasm_bindgen(js_name = bsWorkerPerfMeasure)]
-        pub(super) fn perf_measure(name: &str, start: f64);
-        #[wasm_bindgen(js_name = bsWorkerPerfMeasureRange)]
-        pub(super) fn perf_measure_range(name: &str, start: f64, end: f64);
+    fn performance() -> Option<JsValue> {
+        let perf = Reflect::get(&js_sys::global(), &JsValue::from_str("performance")).ok()?;
+        (!perf.is_null() && !perf.is_undefined()).then_some(perf)
+    }
+
+    pub(super) fn perf_now() -> f64 {
+        let Some(perf) = performance() else {
+            return -1.0;
+        };
+        let Ok(now_fn) = Reflect::get(&perf, &JsValue::from_str("now")) else {
+            return -1.0;
+        };
+        let Ok(now_fn) = now_fn.dyn_into::<Function>() else {
+            return -1.0;
+        };
+        now_fn
+            .call0(&perf)
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(-1.0)
+    }
+
+    pub(super) fn perf_measure(name: &str, start: f64) {
+        if !start.is_finite() || start < 0.0 {
+            return;
+        }
+        let Some(perf) = performance() else {
+            return;
+        };
+        let Ok(measure_fn) = Reflect::get(&perf, &JsValue::from_str("measure")) else {
+            return;
+        };
+        let Ok(measure_fn) = measure_fn.dyn_into::<Function>() else {
+            return;
+        };
+        let opts = Object::new();
+        let _ = Reflect::set(
+            &opts,
+            &JsValue::from_str("start"),
+            &JsValue::from_f64(start),
+        );
+        let _ = measure_fn.call2(&perf, &JsValue::from_str(name), &opts);
+    }
+
+    pub(super) fn perf_measure_range(name: &str, start: f64, end: f64) {
+        if !start.is_finite() || start < 0.0 || !end.is_finite() || end < start {
+            return;
+        }
+        let Some(perf) = performance() else {
+            return;
+        };
+        let Ok(measure_fn) = Reflect::get(&perf, &JsValue::from_str("measure")) else {
+            return;
+        };
+        let Ok(measure_fn) = measure_fn.dyn_into::<Function>() else {
+            return;
+        };
+        let opts = Object::new();
+        let _ = Reflect::set(
+            &opts,
+            &JsValue::from_str("start"),
+            &JsValue::from_f64(start),
+        );
+        let _ = Reflect::set(&opts, &JsValue::from_str("end"), &JsValue::from_f64(end));
+        let _ = measure_fn.call2(&perf, &JsValue::from_str(name), &opts);
     }
 }

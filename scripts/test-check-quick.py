@@ -250,8 +250,11 @@ class QuickPlanTests(unittest.TestCase):
         makeflags = {env["MAKEFLAGS"] for lane in batch for _, _, env in lane}
         self.assertEqual(len(makeflags), 1)
         self.assertIn("--jobserver-auth=fifo:", makeflags.pop())
-        lint_lane = next(lane for lane in batch if lane[0][0] == check.LINT[0])
+        fmt_lane = next(lane for lane in batch if lane[0][0] == check.FMT_CHECK)
+        self.assertEqual(len(fmt_lane), 1)
+        lint_lane = next(lane for lane in batch if lane[0][0] == check.LINT[1])
         self.assertEqual(lint_lane[0][2]["CARGO_TARGET_DIR"], str(check.ROOT / "target/lint"))
+        self.assertNotIn(check.FMT_CHECK, [cmd for cmd, _, _ in lint_lane])
         native_lane = next(lane for lane in batch if check.is_native_test_command(lane[0][0]))
         self.assertEqual(native_lane[-1][0], check.KICAD_PARTS_TEST)
         self.assertNotIn("APPDIR", native_lane[-1][2])

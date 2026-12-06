@@ -17,6 +17,23 @@ DIRECTORY_ENV = "BOARDSTUDIO_WASM_BINDGEN_DIR"
 TEST_RUNNER = "wasm-bindgen-test-runner"
 
 
+def find_wasm_opt(*, prefer_dx: bool = True) -> Path | None:
+    """Locate an executable `wasm-opt`, preferring Dioxus's newer Binaryen over wasm-pack's cache."""
+    candidates: list[Path] = []
+    if prefer_dx:
+        dx_tools = Path.home() / ".local/share/.dx/tools"
+        candidates.extend(sorted(dx_tools.glob("binaryen-*/bin/wasm-opt"), reverse=True))
+    if found := shutil.which("wasm-opt"):
+        candidates.append(Path(found))
+    cache = Path(os.environ.get("WASM_PACK_CACHE")
+                 or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / ".wasm-pack")
+    candidates.extend(sorted(cache.glob("wasm-opt-*/bin/wasm-opt"), reverse=True))
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    return None
+
+
 def test_build_env(environment, root):
     env = dict(environment, CARGO_TARGET_DIR=str(Path(root) / "target/wasm-tests"))
     env.setdefault("CARGO_PROFILE_DEV_DEBUG", "false")

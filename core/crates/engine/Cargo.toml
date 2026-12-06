@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
+autotests = false
 
 [features]
 wire-json = ["boardstudio-model/wire-json"]
@@ -22,6 +23,10 @@ zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate
 
 [dev-dependencies]
 boardstudio-core-engine = { path = ".", features = ["wire-json"] }
+
+[[test]]
+name = "engine_integration"
+path = "tests/integration.rs"
 
 [lints]
 workspace = true
