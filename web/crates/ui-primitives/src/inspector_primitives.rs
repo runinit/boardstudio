@@ -228,7 +228,31 @@ pub fn KeyValueRow(
     }
 }
 
-/// Recessed segmented pill choice row (`.od-choice-row`) for filters and modes.
+/// Selected-state treatment for a [`ChoiceRow`], exposed as `data-choice-style`
+/// on `.od-choice-row` for the theme's solid-selection tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChoiceStyle {
+    /// Exclusive mode switch: solid `--choice-fill` / `--choice-ink` pressed fill.
+    #[default]
+    Mode,
+    /// List filter: quiet `--selected` tint with a centered 40% × 2px
+    /// `--selection-edge` bottom bar, so it never reads as a mode switch.
+    Filter,
+}
+
+impl ChoiceStyle {
+    #[must_use]
+    pub const fn attr_value(self) -> &'static str {
+        match self {
+            Self::Mode => "mode",
+            Self::Filter => "filter",
+        }
+    }
+}
+
+/// Recessed segmented pill choice row (`.od-choice-row`) for exclusive filters
+/// and modes. Independent on/off visibility toggles belong in
+/// [`OptionTogglePills`], not here.
 #[component]
 pub fn ChoiceRow<T: Clone + PartialEq + 'static>(
     aria_label: String,
@@ -238,12 +262,14 @@ pub fn ChoiceRow<T: Clone + PartialEq + 'static>(
     #[props(default)] wrap: bool,
     #[props(default)] disabled: bool,
     #[props(into, optional)] disabled_reason: Option<String>,
+    #[props(default)] choice_style: ChoiceStyle,
 ) -> Element {
     rsx! {
         div {
             class: if wrap { "od-choice-row is-wrap" } else { "od-choice-row" },
             role: "group",
             aria_label: "{aria_label}",
+            "data-choice-style": choice_style.attr_value(),
             for (index, (option_value, label)) in options.into_iter().enumerate() {
                 {
                     let pressed = option_value == value;
@@ -264,12 +290,59 @@ pub fn ChoiceRow<T: Clone + PartialEq + 'static>(
     }
 }
 
-/// Bordered finding / diagnostic card with warning or error icon.
+/// Checkbox-free multi-select toggle pills (`.od-option-pills`) for independent
+/// on/off options. Each option is `(value, label, pressed)`; `on_toggle`
+/// receives the option and its requested next pressed state. Pills wrap onto
+/// new lines instead of overflowing a 328px dock.
 #[component]
-pub fn FindingCard(title: String, message: String, #[props(default)] is_error: bool) -> Element {
+pub fn OptionTogglePills<T: Clone + PartialEq + 'static>(
+    aria_label: String,
+    options: Vec<(T, String, bool)>,
+    on_toggle: EventHandler<(T, bool)>,
+    #[props(default)] disabled: bool,
+    #[props(into, optional)] disabled_reason: Option<String>,
+) -> Element {
     rsx! {
         div {
-            class: if is_error { "od-finding-row is-error" } else { "od-finding-row" },
+            class: "od-option-pills flex min-w-0 flex-wrap gap-1",
+            role: "group",
+            aria_label: "{aria_label}",
+            for (index, (option_value, label, pressed)) in options.into_iter().enumerate() {
+                button {
+                    key: "{index}",
+                    r#type: "button",
+                    class: "od-option-pill inline-flex h-[26px] max-w-full min-w-0 items-center truncate rounded-[5px] border border-border bg-transparent px-2 text-[11px] font-semibold leading-none text-muted-foreground disabled:pointer-events-none disabled:opacity-50 hover:bg-(--hover-surface) hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-transparent aria-pressed:bg-(--choice-fill) aria-pressed:text-(--choice-ink) aria-pressed:hover:bg-(--choice-fill) aria-pressed:hover:text-(--choice-ink)",
+                    aria_pressed: pressed,
+                    disabled,
+                    title: disabled_reason.clone(),
+                    onclick: move |_| on_toggle.call((option_value.clone(), !pressed)),
+                    "{label}"
+                }
+            }
+        }
+    }
+}
+
+/// Bordered finding / diagnostic card with warning or error icon. `selected`
+/// marks the current placement blocker (`is-selected` + `aria-current`, drawn
+/// as a 3px × 16px left `--selection-edge` bar).
+#[component]
+pub fn FindingCard(
+    title: String,
+    message: String,
+    #[props(default)] is_error: bool,
+    #[props(default)] selected: bool,
+) -> Element {
+    let class = match (is_error, selected) {
+        (false, false) => "od-finding-row",
+        (true, false) => "od-finding-row is-error",
+        (false, true) => "od-finding-row is-selected",
+        (true, true) => "od-finding-row is-error is-selected",
+    };
+    rsx! {
+        div {
+            class,
+            "aria-current": selected.then_some("true"),
             crate::ui::icons::TriangleAlert {}
             div { class: "min-w-0",
                 strong { "{title}" }
@@ -280,15 +353,20 @@ pub fn FindingCard(title: String, message: String, #[props(default)] is_error: b
 }
 
 /// Compact 26px inspector list item (`label` left, tabular `meta` right).
+/// `selected` adds `is-selected` + `aria-current` (3px × 16px left
+/// `--selection-edge` bar).
 #[component]
 pub fn CompactListRow(
     label: String,
     meta: String,
     #[props(into, optional)] title: Option<String>,
+    #[props(default)] selected: bool,
 ) -> Element {
     let tooltip = title.unwrap_or_else(|| label.clone());
     rsx! {
-        li { class: "od-net-row",
+        li {
+            class: if selected { "od-net-row is-selected" } else { "od-net-row" },
+            "aria-current": selected.then_some("true"),
             strong { title: "{tooltip}", "{label}" }
             span { "{meta}" }
         }
@@ -610,6 +688,100 @@ mod tests {
             .count();
         assert_eq!(disabled_count, 2);
         assert_eq!(titled_count, 2);
+    }
+
+    fn text_attr_count(edits: &[Mutation], attr_name: &str, expected: &str) -> usize {
+        edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name,
+                        value: AttributeValue::Text(value),
+                        ..
+                    } if *name == attr_name && value == expected
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn choice_row_style_defaults_to_mode_and_accepts_filter() {
+        fn fixture() -> Element {
+            rsx! {
+                ChoiceRow::<u8> {
+                    aria_label: "Mode".to_owned(),
+                    value: 0,
+                    options: vec![(0, "A".to_owned())],
+                    on_select: |_| {},
+                }
+                ChoiceRow::<u8> {
+                    aria_label: "Filter".to_owned(),
+                    value: 0,
+                    options: vec![(0, "All".to_owned())],
+                    choice_style: ChoiceStyle::Filter,
+                    on_select: |_| {},
+                }
+            }
+        }
+
+        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        assert_eq!(text_attr_count(&edits, "data-choice-style", "mode"), 1);
+        assert_eq!(text_attr_count(&edits, "data-choice-style", "filter"), 1);
+    }
+
+    #[test]
+    fn option_toggle_pills_render_independent_pressed_buttons() {
+        fn fixture() -> Element {
+            rsx! {
+                OptionTogglePills::<u8> {
+                    aria_label: "Show".to_owned(),
+                    options: vec![
+                        (0, "Keepouts".to_owned(), true),
+                        (1, "Labels".to_owned(), false),
+                        (2, "Holes".to_owned(), true),
+                    ],
+                    on_toggle: |_| {},
+                }
+            }
+        }
+
+        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        let pressed = |want: bool| {
+            edits
+                .iter()
+                .filter(|edit| {
+                    matches!(
+                        edit,
+                        Mutation::SetAttribute { name: "aria-pressed", value: AttributeValue::Bool(v), .. }
+                            if *v == want
+                    )
+                })
+                .count()
+        };
+        assert_eq!(pressed(true), 2);
+        assert_eq!(pressed(false), 1);
+    }
+
+    #[test]
+    fn selected_rows_and_findings_carry_marker_hooks() {
+        fn fixture() -> Element {
+            rsx! {
+                ul {
+                    CompactListRow { label: "GND".to_owned(), meta: "12".to_owned(), selected: true }
+                    CompactListRow { label: "VCC".to_owned(), meta: "4".to_owned() }
+                }
+                FindingCard { title: "Blocked".to_owned(), message: "Overlap".to_owned(), is_error: true, selected: true }
+                FindingCard { title: "Near".to_owned(), message: "Tight".to_owned() }
+            }
+        }
+
+        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        assert_eq!(text_attr_count(&edits, "aria-current", "true"), 2);
+        let serialized = format!("{edits:?}");
+        assert!(serialized.contains("od-net-row is-selected"));
+        assert!(serialized.contains("od-finding-row is-error is-selected"));
     }
 
     #[test]
