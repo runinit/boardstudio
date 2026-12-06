@@ -105,7 +105,7 @@ pub fn keycaps_input_fingerprint(snapshot: &AcceptedSnapshot, scope: &Scope) -> 
                 .find(|matrix| matrix.part_ids.contains(&part.id));
             (
                 part,
-                boardstudio_core::evaluated_part_pose(document, part),
+                boardstudio_core_kernel::matrix::layout::evaluated_part_pose(document, part),
                 definition,
                 switch_family_override,
                 matrix.map(|matrix| &matrix.id),

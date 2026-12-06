@@ -1,10 +1,10 @@
-use boardstudio_core::{
+use boardstudio_core_engine::firmware::{FirmwareScanMode, ScanPin, SplitTransport};
+use boardstudio_core_mechanical::{
     electrical::{ElectricalAssignment, ElectricalDiagnostic, ElectricalMode, ElectricalPlan},
     electrical_peripherals::PeripheralRequirement,
-    firmware::{FirmwareScanMode, ScanPin, SplitTransport},
-    model::{
-        Board, ElectricalBoardConfiguration, HardwareConfiguration, HardwareTransport, ProjectDoc,
-    },
+};
+use boardstudio_model::model::{
+    Board, ElectricalBoardConfiguration, HardwareConfiguration, HardwareTransport, ProjectDoc,
 };
 use std::collections::BTreeMap;
 
@@ -270,13 +270,13 @@ fn encoder_plan(id: &str, a: &str, b: &str, rotary_b: Option<&str>) -> Electrica
             (b_terminal.into(), format!("{id}/encoder/{b_terminal}")),
         ],
         fixed_terminals: vec![],
-        rotary: rotary_b.map(|terminal| boardstudio_core::model::RotaryProfile {
+        rotary: rotary_b.map(|terminal| boardstudio_model::model::RotaryProfile {
             a: "A".into(),
             b: terminal.into(),
             common: "common".into(),
             steps: Some(24),
             triggers_per_rotation: Some(4),
-            driver: Some(boardstudio_core::model::EncoderDriver::Ec11),
+            driver: Some(boardstudio_model::model::EncoderDriver::Ec11),
         }),
         press_key_id: None,
     });

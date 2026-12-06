@@ -568,7 +568,7 @@ impl Runtime {
                         ensure_reply_current()?;
                         let _span =
                             crate::perf::PerfSpan::new("bs:preview_pcb_main_thread_fallback");
-                        boardstudio_core::artifact::preview_pcb(request.clone())
+                        boardstudio_core_artifact::artifact::preview_pcb(request.clone())
                             .map_err(|error| error.format_with_diagnostics())
                     }
                 }

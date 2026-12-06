@@ -542,7 +542,7 @@ impl Runtime {
             &primary,
             secondary.as_ref(),
         )?;
-        let mut files = boardstudio_core::firmware::generate(&request)?.files;
+        let mut files = boardstudio_core_engine::firmware::generate(&request)?.files;
         let mut plan_value = serde_json::Map::new();
         plan_value.insert(
             "central".into(),
@@ -592,7 +592,7 @@ impl Runtime {
             .or_else(|| {
                 configuration.and_then(|configuration| configuration.controller_part_id.clone())
             });
-        let plan = boardstudio_core::electrical::resolve(ElectricalPlanRequest {
+        let plan = boardstudio_core_mechanical::electrical::resolve(ElectricalPlanRequest {
             document: (*snapshot.document).clone(),
             instance_id: instance_id.map(str::to_owned),
             mode: configuration.map_or(ElectricalMode::Matrix, |configuration| configuration.mode),

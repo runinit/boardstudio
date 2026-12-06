@@ -248,7 +248,7 @@ impl Runtime {
         if !is_current() {
             return Err("Imported board preview source changed.".into());
         }
-        boardstudio_core::artifact::preview_board(&source, revision)
+        boardstudio_core_artifact::artifact::preview_board(&source, revision)
             .map_err(|error| error.format_with_diagnostics())
     }
 
@@ -263,7 +263,7 @@ impl Runtime {
         if request_id.is_empty() {
             return Err("Routed-board preview request identity must not be empty".into());
         }
-        boardstudio_core::artifact::preview_board(&source, revision)
+        boardstudio_core_artifact::artifact::preview_board(&source, revision)
             .map_err(|error| error.format_with_diagnostics())
     }
 

@@ -2,7 +2,7 @@
 //! workspace router.
 use super::actions::use_workbench_actions;
 use boardstudio_application::{AcceptedSnapshot, Lifecycle, Scope, SessionEpoch, SnapshotToken};
-use boardstudio_core::model::{HardwareTopology, HardwareTransport};
+use boardstudio_model::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_case::workspace::{
     CaseGuideBasicsPanel, CaseGuideFullSettingsPanel, CaseWorkspace, use_case_workspace_state,
 };

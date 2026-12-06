@@ -911,7 +911,7 @@ impl Runtime {
         let expected_revision = request.expected_revision;
         let preview = {
             let _span = crate::perf::PerfSpan::new("bs:preview_pcb");
-            boardstudio_core::artifact::preview_pcb(request)
+            boardstudio_core_artifact::artifact::preview_pcb(request)
                 .map_err(|error| error.format_with_diagnostics())?
         };
         self.finish_authored_preview(expected_revision, key, preview)

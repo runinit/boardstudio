@@ -234,7 +234,7 @@ impl Runtime {
 
     fn import_archive(self: &Rc<Self>, bytes: Vec<u8>) -> Result<(), String> {
         let (metadata, mut buffers) =
-            boardstudio_core::archive::request("{\"kind\":\"unpack-project\"}", &[bytes]);
+            boardstudio_core_engine::archive::request("{\"kind\":\"unpack-project\"}", &[bytes]);
         let reply = serde_json::from_str(&metadata).map_err(|error| error.to_string())?;
         let ArchiveReply::Unpacked {
             project_json,
@@ -424,7 +424,7 @@ impl Runtime {
         )?;
         guard()?;
         let (metadata, buffers) =
-            boardstudio_core::archive::request(&prepared.metadata, &prepared.buffers);
+            boardstudio_core_engine::archive::request(&prepared.metadata, &prepared.buffers);
         match serde_json::from_str::<ArchiveReply>(&metadata).map_err(|e| e.to_string())? {
             ArchiveReply::Packed => buffers
                 .into_iter()

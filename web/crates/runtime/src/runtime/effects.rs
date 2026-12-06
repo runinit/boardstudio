@@ -410,14 +410,15 @@ impl Runtime {
                     };
                     let (board, contours) = super::exports::outline_geometry(&snapshot, &scope)?;
                     let filename = format!("{name}.{extension}");
-                    let file =
-                        boardstudio_core::artifact::outline::export_outline(OutlineExportRequest {
+                    let file = boardstudio_core_artifact::artifact::outline::export_outline(
+                        OutlineExportRequest {
                             filename: filename.clone(),
                             board: board.clone(),
                             contours: contours.to_vec(),
                             format,
-                        })
-                        .map_err(|error| error.message)?;
+                        },
+                    )
+                    .map_err(|error| error.message)?;
                     (file.content.into_bytes(), filename, Some(media))
                 }
                 ExportKind::ProjectCopy { embed_used_models } => (

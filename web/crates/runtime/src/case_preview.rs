@@ -75,7 +75,12 @@ pub(crate) fn pcb_fingerprint_for_inputs(
         .parts
         .iter()
         .filter(|part| part_ids.contains(&part.id))
-        .map(|part| (part, boardstudio_core::evaluated_part_pose(document, part)))
+        .map(|part| {
+            (
+                part,
+                boardstudio_core_kernel::matrix::layout::evaluated_part_pose(document, part),
+            )
+        })
         .collect();
     let definition_ids: BTreeSet<_> = parts.iter().map(|(part, _)| &part.definition_id).collect();
     let definitions: Vec<_> = document
@@ -633,7 +638,7 @@ mod native_preview_pick_tests {
             ],
             hole: false,
         };
-        let preview = boardstudio_core::artifact::preview_pcb(PrepareExportRequest {
+        let preview = boardstudio_core_artifact::artifact::preview_pcb(PrepareExportRequest {
             snapshot_token: "mirrored-export".into(),
             expected_revision: document.revision,
             document: document.clone(),

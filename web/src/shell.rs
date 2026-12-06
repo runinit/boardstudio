@@ -7,7 +7,7 @@ mod runtime;
 mod shortcuts;
 
 use boardstudio_application::Durability;
-use boardstudio_core::model::ProjectDoc;
+use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_layout::canvas_interaction::{CanvasEvent, CanvasMode, LayoutInteraction};
 use boardstudio_web_layout::workspace::use_layout_input;
 use boardstudio_web_runtime::runtime::Runtime;

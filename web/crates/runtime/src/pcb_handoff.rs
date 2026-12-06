@@ -75,7 +75,7 @@ pub async fn build_handoff(
         board_id: scope.board_id.clone(),
     };
     is_current()?;
-    let exported = boardstudio_core::artifact::export_pcb(PrepareExportRequest {
+    let exported = boardstudio_core_artifact::artifact::export_pcb(PrepareExportRequest {
         snapshot_token: snapshot.token.0.to_string(),
         expected_revision: snapshot.document.revision,
         document: document.clone(),

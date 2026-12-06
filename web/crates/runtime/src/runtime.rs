@@ -741,7 +741,7 @@ impl Runtime {
         definition_id: String,
         source: String,
     ) -> Result<CompiledFootprint, String> {
-        boardstudio_core::artifact::import_footprint(&source, &definition_id)
+        boardstudio_core_artifact::artifact::import_footprint(&source, &definition_id)
             .map_err(|error| error.format_with_diagnostics())
     }
 
@@ -753,8 +753,12 @@ impl Runtime {
         mappings: Vec<MechanicalPurposeMapping>,
         max_deviation_mm: f64,
     ) -> Result<MechanicalExtraction, String> {
-        boardstudio_core::artifact::extract_mechanical(&source, &mappings, max_deviation_mm)
-            .map_err(|error| error.format_with_diagnostics())
+        boardstudio_core_artifact::artifact::extract_mechanical(
+            &source,
+            &mappings,
+            max_deviation_mm,
+        )
+        .map_err(|error| error.format_with_diagnostics())
     }
 
     /// Ask the document Core to project candidate matrices with its authoritative

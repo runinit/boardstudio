@@ -1309,7 +1309,7 @@ fn authored_worker_request_contours_match_case_scene_base() {
     // renderer's live outline and fallback read the scene base's contours.
     let sent = request.contours.clone();
     assert!(!sent.is_empty());
-    let preview = boardstudio_core::artifact::preview_pcb((**request).clone()).unwrap();
+    let preview = boardstudio_core_artifact::artifact::preview_pcb((**request).clone()).unwrap();
     let snapshot = accept_native_preview(capture, preview).unwrap();
     assert_eq!(snapshot.pcb.contours(), sent.as_slice());
 }

@@ -111,7 +111,8 @@ impl Runtime {
             .map_err(|error| format!("Could not project accepted case contours: {error:?}"))?
             .unwrap_or_default();
 
-        let assembly = boardstudio_core::mechanical::resolve(&effective_document, &contours);
+        let assembly =
+            boardstudio_core_mechanical::mechanical::resolve(&effective_document, &contours);
         Ok((assembly, configuration))
     }
 

@@ -1,7 +1,7 @@
 //! Project-scoped `WorkbenchActions` provider wiring tree selection, navigation,
 //! keyboard nudge, parts browsing, and mounted-module selection across workspaces.
 use boardstudio_application::{Scope, SelectionMode};
-use boardstudio_core::model::Vec2;
+use boardstudio_model::model::Vec2;
 use boardstudio_web_layout::{
     canvas_interaction::LayoutInteraction,
     component_inspector::layout_component_edits,

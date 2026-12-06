@@ -9,7 +9,7 @@ use boardstudio_web_host::cad_jobs::{CadSnapshotIdentity, PreparedCadSnapshot};
 
 #[test]
 fn source_pcb_nested_curve_ownership_survives_core_preparation() {
-    let board = boardstudio_core::artifact::read_board_source(
+    let board = boardstudio_core_artifact::artifact::read_board_source(
         r#"(kicad_pcb (general (thickness 1.6))
                 (gr_circle (center 10 20) (end 11 20) (layer "Edge.Cuts") (tstamp island-hole))
                 (gr_circle (center 10 20) (end 20 20) (layer "Edge.Cuts") (tstamp outer))

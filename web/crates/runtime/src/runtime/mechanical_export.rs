@@ -278,8 +278,9 @@ impl Runtime {
                 })
                 .map(|item| item.contours.as_slice())
                 .ok_or_else(|| "The selected board has no resolved outline contours.".to_owned())?;
-            let result = boardstudio_core::artifact::export_mechanical_plate(document, contours)
-                .map_err(|error| error.format_with_diagnostics())?;
+            let result =
+                boardstudio_core_artifact::artifact::export_mechanical_plate(document, contours)
+                    .map_err(|error| error.format_with_diagnostics())?;
             if result.revision != initial_snapshot.document.revision {
                 return Err("Core returned a mechanical plate for another revision.".into());
             }
@@ -417,7 +418,7 @@ impl Runtime {
                     ("svg", boardstudio_model::model::OutlineExportFormat::Svg),
                 ] {
                     let filename = format!("{part_name}.{extension}");
-                    let file = boardstudio_core::artifact::export_outline(
+                    let file = boardstudio_core_artifact::artifact::export_outline(
                         boardstudio_model::model::OutlineExportRequest {
                             filename: filename.clone(),
                             board: export_board.clone(),

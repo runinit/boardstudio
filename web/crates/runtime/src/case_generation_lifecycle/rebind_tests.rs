@@ -1,7 +1,7 @@
 use super::{CadScene, CaseSceneFidelity, current_cad_scene, physical_case_fingerprint};
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_core::model::{
+use boardstudio_model::model::{
     Asset, Board, BoardReference, EditOperation, Pose2, PreparedCaseAssemblyIR, ProjectDoc, Vec2,
 };
 use boardstudio_web_host::cad_jobs::CadResult;

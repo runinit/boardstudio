@@ -1,4 +1,4 @@
-use boardstudio_core::model::{
+use boardstudio_model::model::{
     Asset, Board, BoardReference, Operation, OutlineFeature, Pose2, ProjectDoc, Vec2,
 };
 

@@ -20,7 +20,7 @@ pub(crate) fn install_source_pcb(
 ) -> Result<Option<f64>, String> {
     let source_str = String::from_utf8(bytes)
         .map_err(|error| format!("PCB source is not valid UTF-8: {error}"))?;
-    let board = boardstudio_core::artifact::read_board_source(
+    let board = boardstudio_core_artifact::artifact::read_board_source(
         &source_str,
         source.placement,
         source.flipped,

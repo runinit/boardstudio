@@ -1,5 +1,5 @@
 use super::builders::TestDoc;
-use boardstudio_core::model::{ProjectDoc, Vec2};
+use boardstudio_model::model::{ProjectDoc, Vec2};
 
 pub fn position_edit_document() -> ProjectDoc {
     TestDoc::new("remainder-doc")

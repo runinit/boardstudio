@@ -16,7 +16,7 @@ pub(crate) fn pack_files(
     }
     let request = serde_json::to_string(&ArchiveRequest::PackFiles { entries })
         .map_err(|error| error.to_string())?;
-    let (metadata, buffers) = boardstudio_core::archive::request(&request, &buffers);
+    let (metadata, buffers) = boardstudio_core_engine::archive::request(&request, &buffers);
     match serde_json::from_str(&metadata).map_err(|error| error.to_string())? {
         ArchiveReply::Packed => buffers
             .into_iter()
@@ -219,13 +219,13 @@ mod tests {
             )
             .unwrap();
             let (reply, packed) =
-                boardstudio_core::archive::request(&prepared.metadata, &prepared.buffers);
+                boardstudio_core_engine::archive::request(&prepared.metadata, &prepared.buffers);
             assert_eq!(
                 serde_json::from_str::<ArchiveReply>(&reply).unwrap(),
                 ArchiveReply::Packed
             );
             let (reply, buffers) =
-                boardstudio_core::archive::request(r#"{"kind":"unpack-project"}"#, &packed);
+                boardstudio_core_engine::archive::request(r#"{"kind":"unpack-project"}"#, &packed);
             let ArchiveReply::Unpacked {
                 project_json,
                 assets,
