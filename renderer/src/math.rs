@@ -354,6 +354,22 @@ pub(crate) fn ray_intersects_aabb(
     ray_aabb_t_min(origin, direction, min, max, max_t).is_some()
 }
 
+/// Fold transformed points into an axis-aligned bounding box.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn bounds_of(points: impl IntoIterator<Item = Vec3>) -> (Vec3, Vec3) {
+    let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    let mut high = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for point in points {
+        low.x = low.x.min(point.x);
+        low.y = low.y.min(point.y);
+        low.z = low.z.min(point.z);
+        high.x = high.x.max(point.x);
+        high.y = high.y.max(point.y);
+        high.z = high.z.max(point.z);
+    }
+    (low, high)
+}
+
 #[cfg(test)]
 mod live_preview_tests {
     use super::*;

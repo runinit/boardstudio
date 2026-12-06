@@ -3,6 +3,7 @@ mod edges;
 mod gpu_mesh;
 mod ground;
 mod legend;
+mod pick;
 mod render;
 mod scene;
 
@@ -14,9 +15,8 @@ use edges::{EdgeInstances, EdgeTemplate};
 use gpu_mesh::GpuMesh;
 use ground::GroundStage;
 use legend::{LegendAtlasInput, LegendBatch, LegendDecalsInput};
-use render::{
-    BatchMember, MeshBatch, build_live_proxies, shows_all_edges, validate_live_highlights,
-};
+use pick::{LocalRay, PickChunk, PickHits};
+use render::{MeshBatch, build_live_proxies, shows_all_edges, validate_live_highlights};
 use scene::{
     BOARD_BODY_COLOR, BoardBaseContext, BuiltScene, RawBoardMesh, board_body_mesh,
     board_selection_color, board_selection_meshes, body_base_color, build_scene, push_data,
@@ -28,8 +28,8 @@ use crate::{
     contact_shadow::{BoardShadowCaps, for_each_cpu_mesh_triangle, for_each_raw_triangle},
     decode_stl, decode_wrl, is_stale_scene_revision,
     math::{
-        aabb_corners, camera_pan_delta, is_board_body, is_print_layer, live_pose_matrices,
-        pcb_model_transform, physical_pcb_transform, ray_aabb_t_min, ray_intersects_aabb,
+        aabb_corners, bounds_of, camera_pan_delta, is_board_body, is_print_layer,
+        live_pose_matrices, pcb_model_transform, physical_pcb_transform,
     },
 };
 use boardstudio_board_mesh::{
@@ -702,71 +702,6 @@ impl SceneObject {
             None => self.mesh.colors.is_some(),
         }
     }
-}
-
-/// One chunk of a large object's triangle soup with its local-space bounds,
-/// built lazily on first pick so upload stays O(1).
-struct PickChunk {
-    min: Vec3,
-    max: Vec3,
-    start: usize,
-    end: usize,
-}
-
-/// Split `triangles` into 64-triangle chunks with precomputed AABBs.
-fn build_pick_chunks(triangles: &[[Vec3; 3]]) -> Vec<PickChunk> {
-    const CHUNK_TRIANGLES: usize = 64;
-    triangles
-        .chunks(CHUNK_TRIANGLES)
-        .enumerate()
-        .map(|(index, chunk)| {
-            let (low, high) = bounds_of(chunk.iter().flatten().copied());
-            PickChunk {
-                min: low,
-                max: high,
-                start: index * CHUNK_TRIANGLES,
-                end: index * CHUNK_TRIANGLES + chunk.len(),
-            }
-        })
-        .collect()
-}
-
-/// Möller–Trumbore hit distance for one triangle, or `None` when the ray
-/// misses or the hit is not nearer than `nearest`.
-fn pick_triangle_distance(
-    origin: Vec3,
-    direction: Vec3,
-    triangle: &[Vec3; 3],
-    nearest: f32,
-) -> Option<f32> {
-    let a = triangle[1] - triangle[0];
-    let b = triangle[2] - triangle[0];
-    let h = direction.cross(b);
-    let det = a.dot(h);
-    if det.abs() < 0.000001 {
-        return None;
-    }
-    let inv_det = 1.0 / det;
-    let delta = origin - triangle[0];
-    let u = delta.dot(h) * inv_det;
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = delta.cross(a);
-    let v = direction.dot(q) * inv_det;
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let distance = b.dot(q) * inv_det;
-    if distance < 0.0 || distance > nearest {
-        return None;
-    }
-    Some(distance)
-}
-
-#[inline]
-fn is_better_pick(distance: f32, order: usize, nearest: f32, best_order: usize) -> bool {
-    distance < nearest || (distance == nearest && order < best_order)
 }
 
 struct WorldLines {
@@ -2046,274 +1981,37 @@ impl Renderer {
 
     #[wasm_bindgen(js_name = pick)]
     pub fn pick(&self, x: f32, y: f32) -> Option<String> {
-        let section = self.section_clip;
         let (origin, direction) = self.ray(x, y);
-        let mut nearest = f32::INFINITY;
-        let mut best_order = usize::MAX;
-        let mut picked: Option<&str> = None;
-        let mut picked_handle = false;
-        let test_triangle = |local_origin: Vec3,
-                             local_direction: Vec3,
-                             world_transform: Mat4,
-                             identity_pose: bool,
-                             offset: f32,
-                             order: usize,
-                             triangle: &[Vec3; 3],
-                             nearest: &mut f32,
-                             best_order: &mut usize|
-         -> bool {
-            let Some(distance) =
-                pick_triangle_distance(local_origin, local_direction, triangle, *nearest)
+        let (view, amount) = (&self.state.view, self.state.explode_amount);
+        let mut hits = PickHits::new(self.section_clip);
+        // Handles win outright; their tie order is the index among visible handles.
+        for (order, object) in self.handles.iter().filter(|o| o.visible).enumerate() {
+            let offset = exploded_view_offset(view, object.explode, amount);
+            let Some(ray) = LocalRay::new(origin, direction, object.world_transform(), offset)
             else {
-                return false;
-            };
-            if !is_better_pick(distance, order, *nearest, *best_order) {
-                return false;
-            }
-            let p = local_origin + local_direction * distance;
-            if section.is_some_and(|plane| {
-                let world = if identity_pose {
-                    p
-                } else {
-                    (world_transform * p.extend(1.)).truncate()
-                } + Vec3::new(0., 0., offset);
-                world.dot(plane.truncate()) > plane.w
-            }) {
-                return false;
-            }
-            *nearest = distance;
-            *best_order = order;
-            true
-        };
-
-        for (handle_idx, object) in self.handles.iter().filter(|o| o.visible).enumerate() {
-            let offset =
-                exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
-            let world_transform = object.world_transform();
-            let identity_pose = world_transform == Mat4::identity();
-            let (local_origin, local_direction) = if identity_pose {
-                (origin - Vec3::new(0., 0., offset), direction)
-            } else {
-                let Some(inverse) = world_transform.invert() else {
-                    continue;
-                };
-                (
-                    (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
-                    (inverse * direction.extend(0.)).truncate(),
-                )
-            };
-            if let Some((min, max)) = object.local_aabb
-                && !ray_intersects_aabb(local_origin, local_direction, min, max, nearest)
-            {
                 continue;
-            }
-            for triangle in object.triangles() {
-                if test_triangle(
-                    local_origin,
-                    local_direction,
-                    world_transform,
-                    identity_pose,
-                    offset,
-                    handle_idx,
-                    triangle,
-                    &mut nearest,
-                    &mut best_order,
-                ) {
-                    picked = Some(&object.id);
-                    picked_handle = true;
-                }
+            };
+            if ray.entry_t(object.local_aabb, hits.nearest).is_some() {
+                hits.test_slice(&ray, order, object.triangles(), None, &object.id);
             }
         }
-        if picked_handle {
-            return picked.map(str::to_owned);
+        if hits.picked.is_some() {
+            return hits.picked.map(str::to_owned);
         }
 
-        enum PickTarget<'a> {
-            Object(&'a RenderObject),
-            BatchMember(&'a MeshBatch, &'a BatchMember),
-        }
-        struct PickCandidate<'a> {
-            t_min: f32,
-            order: usize,
-            target: PickTarget<'a>,
-            local_origin: Vec3,
-            local_direction: Vec3,
-            world_transform: Mat4,
-            identity_pose: bool,
-            offset: f32,
-        }
-        let mut candidates: Vec<PickCandidate<'_>> = Vec::new();
-        for object in self.pickable_objects() {
-            let offset =
-                exploded_view_offset(&self.state.view, object.explode, self.state.explode_amount);
-            let world_transform = object.world_transform();
-            let identity_pose = world_transform == Mat4::identity();
-            let (local_origin, local_direction) = if identity_pose {
-                (origin - Vec3::new(0., 0., offset), direction)
-            } else {
-                let Some(inverse) = world_transform.invert() else {
-                    continue;
-                };
-                (
-                    (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
-                    (inverse * direction.extend(0.)).truncate(),
-                )
-            };
-            let t_min = match object.local_aabb {
-                Some((min, max)) => {
-                    let Some(t) = ray_aabb_t_min(local_origin, local_direction, min, max, nearest)
-                    else {
-                        continue;
-                    };
-                    t
-                }
-                None => 0.0,
-            };
-            candidates.push(PickCandidate {
-                t_min,
-                order: object.scene_order,
-                target: PickTarget::Object(object),
-                local_origin,
-                local_direction,
-                world_transform,
-                identity_pose,
-                offset,
-            });
-        }
-        for batch in &self.batches {
-            if !batch.render_object.visible {
-                continue;
-            }
-            let offset =
-                exploded_view_offset(&self.state.view, batch.explode, self.state.explode_amount);
-            let world_transform = batch.base_transform;
-            let identity_pose = world_transform == Mat4::identity();
-            let (local_origin, local_direction) = if identity_pose {
-                (origin - Vec3::new(0., 0., offset), direction)
-            } else {
-                let Some(inverse) = world_transform.invert() else {
-                    continue;
-                };
-                (
-                    (inverse * (origin - Vec3::new(0., 0., offset)).extend(1.)).truncate(),
-                    (inverse * direction.extend(0.)).truncate(),
-                )
-            };
-            if let Some((min, max)) = batch.render_object.local_aabb
-                && ray_aabb_t_min(local_origin, local_direction, min, max, nearest).is_none()
-            {
-                continue;
-            }
-            for member in &batch.members {
-                if !member.visible || member.excluded {
-                    continue;
-                }
-                let t_min = match member.local_aabb {
-                    Some((min, max)) => {
-                        let Some(t) =
-                            ray_aabb_t_min(local_origin, local_direction, min, max, nearest)
-                        else {
-                            continue;
-                        };
-                        t
-                    }
-                    None => 0.0,
-                };
-                candidates.push(PickCandidate {
-                    t_min,
-                    order: member.scene_order,
-                    target: PickTarget::BatchMember(batch, member),
-                    local_origin,
-                    local_direction,
-                    world_transform,
-                    identity_pose,
-                    offset,
-                });
-            }
-        }
+        let mut candidates = self.pick_candidates(origin, direction, hits.nearest);
         candidates.sort_unstable_by(|a, b| {
             a.t_min
                 .total_cmp(&b.t_min)
                 .then_with(|| a.order.cmp(&b.order))
         });
-
-        for candidate in candidates {
-            if candidate.t_min > nearest {
+        for candidate in &candidates {
+            if candidate.t_min > hits.nearest {
                 break;
             }
-            match candidate.target {
-                PickTarget::Object(object) => {
-                    let triangles = object.triangles();
-                    // Large objects walk lazily built 64-triangle AABB chunks so most
-                    // of the soup is rejected without per-triangle tests.
-                    if triangles.len() > 500 {
-                        let chunks = object
-                            .pick_chunks
-                            .get_or_init(|| build_pick_chunks(triangles));
-                        for chunk in chunks {
-                            if !ray_intersects_aabb(
-                                candidate.local_origin,
-                                candidate.local_direction,
-                                chunk.min,
-                                chunk.max,
-                                nearest,
-                            ) {
-                                continue;
-                            }
-                            for triangle in &triangles[chunk.start..chunk.end] {
-                                if test_triangle(
-                                    candidate.local_origin,
-                                    candidate.local_direction,
-                                    candidate.world_transform,
-                                    candidate.identity_pose,
-                                    candidate.offset,
-                                    candidate.order,
-                                    triangle,
-                                    &mut nearest,
-                                    &mut best_order,
-                                ) {
-                                    picked = Some(&object.id);
-                                }
-                            }
-                        }
-                    } else {
-                        for triangle in triangles {
-                            if test_triangle(
-                                candidate.local_origin,
-                                candidate.local_direction,
-                                candidate.world_transform,
-                                candidate.identity_pose,
-                                candidate.offset,
-                                candidate.order,
-                                triangle,
-                                &mut nearest,
-                                &mut best_order,
-                            ) {
-                                picked = Some(&object.id);
-                            }
-                        }
-                    }
-                }
-                PickTarget::BatchMember(batch, member) => {
-                    for triangle in &batch.all_triangles[member.tri_range.clone()] {
-                        if test_triangle(
-                            candidate.local_origin,
-                            candidate.local_direction,
-                            candidate.world_transform,
-                            candidate.identity_pose,
-                            candidate.offset,
-                            candidate.order,
-                            triangle,
-                            &mut nearest,
-                            &mut best_order,
-                        ) {
-                            picked = Some(&member.id);
-                        }
-                    }
-                }
-            }
+            candidate.walk(&mut hits);
         }
-        picked.map(str::to_owned)
+        hits.picked.map(str::to_owned)
     }
 
     #[wasm_bindgen(js_name = dispose)]
@@ -2579,21 +2277,6 @@ fn exploded_view_offset(view: &str, explode: f32, amount: Option<f32>) -> f32 {
     } else {
         0.
     }
-}
-
-/// Fold transformed points into an axis-aligned bounding box.
-fn bounds_of(points: impl IntoIterator<Item = Vec3>) -> (Vec3, Vec3) {
-    let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-    let mut high = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for point in points {
-        low.x = low.x.min(point.x);
-        low.y = low.y.min(point.y);
-        low.z = low.z.min(point.z);
-        high.x = high.x.max(point.x);
-        high.y = high.y.max(point.y);
-        high.z = high.z.max(point.z);
-    }
-    (low, high)
 }
 
 fn hex_rgb(value: &str) -> Option<[u8; 3]> {

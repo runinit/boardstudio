@@ -14,6 +14,10 @@ mod mechanical;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+// Native tests for the pure picking geometry; wasm builds mount it under `wasm`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "wasm/pick.rs"]
+mod pick;
 
 pub use assets::decode_stl;
 pub use math::{mat4_to_f64_cols, pcb_model_transform, physical_pcb_transform, transform_point};
