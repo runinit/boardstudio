@@ -16,10 +16,10 @@ Execute a Codex-Sol pre-reviewed, 6-wave UI architecture and workspace-options c
 ## Non-Negotiable Guardrails (All Waves)
 
 - **Code exploration (Gortex first):** Query Gortex MCP tools (`explore`/`search`/`read`/`relations`) before falling back to `rg`/`fd`/native reads. Every delegate brief must state this explicitly along with allowed search roots.
-- **Provider routing (3 independent pools — Muse excluded):**
+- **Provider routing (spread across independent pools, including Muse Spark & Wonder):**
   - **Lane 1:** `antigravity` / `gemini-4-hydrogen` (`thought_level: "high"`)
-  - **Lane 2:** `claudeAgent` / `claude-opus-5-5` (`effort: "medium"`)
-  - **Lane 3:** `codex` / `gpt-6.2-sol` (`reasoningEffort: "high"`)
+  - **Lane 2:** `claudeAgent` / `claude-opus-5-5` (`effort: "medium"`) or `muse` / `muse-wonder-1.0` (`reasoningEffort: "high"`) / `muse` / `muse-spark-1.3` (`reasoningEffort: "max"`/`"high"`)
+  - **Lane 3:** `codex` / `gpt-6.2-sol` (`reasoningEffort: "high"`) or `muse` / `muse-spark-1.3` / `muse-wonder-1.0`
   - **Read-only wave reviews:** `codex` / `gpt-6.2-sol` (`reasoningEffort: "high"`, `isolation: "shared"`)
 - **UI, safety & architecture invariants:**
   - Keep `#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]` green across `core/crates/*` and `web/crates/runtime`.
