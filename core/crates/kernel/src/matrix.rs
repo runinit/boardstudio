@@ -746,7 +746,7 @@ fn materialize_members(
                 }
             }
             for (id, definition_id, pose, side, variant) in members {
-                let index = if let Some(&index) = part_index.get(&id) {
+                if let Some(&index) = part_index.get(&id) {
                     if !old_ids.contains(&id) {
                         return Err(format!("Matrix member ID {id} is already owned"));
                     }
@@ -756,7 +756,13 @@ fn materialize_members(
                         part.pose = pose;
                     }
                     part.side = side;
-                    index
+                    if let Some(variant) = variant {
+                        part.properties
+                            .get_or_insert_with(BTreeMap::new)
+                            .insert("variant".into(), json!(variant));
+                    } else if let Some(properties) = &mut part.properties {
+                        properties.remove("variant");
+                    }
                 } else {
                     let reference = loop {
                         let candidate = format!("SW{next_reference}");
@@ -765,8 +771,9 @@ fn materialize_members(
                             break candidate;
                         }
                     };
-                    let index = doc.parts.len();
-                    part_index.insert(id.clone(), index);
+                    let properties =
+                        variant.map(|variant| BTreeMap::from([("variant".into(), json!(variant))]));
+                    part_index.insert(id.clone(), doc.parts.len());
                     doc.parts.push(Part {
                         id: id.clone(),
                         definition_id,
@@ -777,18 +784,9 @@ fn materialize_members(
                         locked: None,
                         keycap: None,
                         outline: None,
-                        properties: None,
+                        properties,
                         generator_parameters: None,
                     });
-                    index
-                };
-                let part = &mut doc.parts[index];
-                if let Some(variant) = variant {
-                    part.properties
-                        .get_or_insert_with(BTreeMap::new)
-                        .insert("variant".into(), json!(variant));
-                } else if let Some(properties) = &mut part.properties {
-                    properties.remove("variant");
                 }
                 matrix.part_ids.push(id.clone());
                 changed.push(id);

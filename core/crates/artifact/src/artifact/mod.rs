@@ -281,7 +281,7 @@ pub(super) fn validate_source_version(definition: &PartDefinition) -> Result<(),
 }
 
 // Keep object identities stable and byte-compatible with the TS FNV-style UUID.
-pub(crate) fn deterministic_uuid(value: &str) -> String {
+fn deterministic_uuid(value: &str) -> String {
     let mut words = [0x811c9dc5_u32, 0x91f832ec, 0xd1f5ab43, 0x67ed3a21];
     for character in value.chars() {
         let code = character as u32;

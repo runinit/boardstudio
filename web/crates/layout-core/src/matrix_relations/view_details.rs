@@ -231,12 +231,13 @@ impl View<'_> {
             Some(Mirror::Y) => "Y",
             _ => "none",
         };
-        let mut structure = vec![item(
+        let mut structure = Vec::with_capacity(14);
+        structure.push(item(
             "Pitch cell",
             format!("Row {}, Column {}", row + 1, column + 1),
             None,
             highlight.to_vec(),
-        )];
+        ));
         if self.key_state(row, column) == KeyState::Disabled {
             structure.push(item(
                 "Key state",

@@ -73,7 +73,7 @@ fn snap_shapes(shapes: &mut Shapes) {
     }
 }
 
-pub(crate) fn path_bounds(path: &Path) -> [f64; 4] {
+fn path_bounds(path: &Path) -> [f64; 4] {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
