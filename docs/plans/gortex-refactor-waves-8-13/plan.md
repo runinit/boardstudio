@@ -36,7 +36,7 @@ Follow Waves 0–7 (`d403cf610`) and Build Performance Phases 1–3 (`b83f3cbe4`
 | Wave | Scope | Status | Commits on `dev` |
 | --- | --- | --- | --- |
 | **Wave 8** | `boardstudio-web-dom` extraction, `boardstudio_core` prod facade removal, dead `PanZoomSvg` cleanup & `docs/architecture.md` sync | Done | `a40fb0a13`, `8f1429c27`, `7bff8cb80`, `eaa0a5697`, `15f938e57` |
-| **Wave 9** | `renderer` WASM split & `Renderer` state grouping, `ui-shared::viewport_3d` lifecycle, `worker-host/cad_jobs` & `host/packets` | Planned | — |
+| **Wave 9** | `renderer` WASM split & `Renderer` state grouping, `ui-shared::viewport_3d` lifecycle, `worker-host/cad_jobs` & `host/packets` | Done | `ad3e26d91`, `a6a0e786d`, `34420860a`, `526e3f134`, `7644c6c28`, `5870bc469`, `dd2f4c429` |
 | **Wave 10** | `core/crates/mechanical-base` gasket motion & module placement, `kernel` matrix/outline, `engine` firmware/archive & `mechanical-compilers` | Planned | — |
 | **Wave 11** | `cad/core` B-rep clipping/topology & STEP qualification/export, `runtime` `CadWorkerPool` & name-preserving test extraction | Planned | — |
 | **Wave 12** | Workspace UI monoliths I: `web/crates/layout`, `web/crates/parts`, `web/crates/pcb` | Planned | — |
