@@ -483,6 +483,7 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                     }
                     if show_switch {
                         div { class: "view-seg-wrap",
+                            onkeydown: crate::keyboard::stop_space_pan,
                             ToggleGroup {
                                 aria_label: "View mode",
                                 class: "view-seg",
@@ -513,7 +514,6 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                                     r#type: "button",
                                     aria_pressed: split_active,
                                     title: "Split footprint and 3D model",
-                                    onkeydown: crate::keyboard::stop_space_pan,
                                     onclick: move |_| on_split.call(()),
                                     "Split"
                                 }

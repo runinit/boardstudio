@@ -1,6 +1,6 @@
 use crate::case_display::CaseDisplay;
 use crate::inspector_fields::{SelectField, ToggleField};
-use crate::inspector_primitives::DisclosureCard;
+use crate::inspector_primitives::PanelAccordion;
 use crate::ui::{
     button::{Button as UiButton, ButtonSize as UiButtonSize, ButtonVariant as UiButtonVariant},
     collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
@@ -243,7 +243,7 @@ pub(crate) fn ViewerChrome(
             Tooltip {
                 TooltipTrigger { as: move |attributes: Vec<Attribute>| rsx! {
                         ToggleItem { index: 0usize, aria_label: "Show hidden lines",
-                            class: "max-[960px]:min-h-11 max-[960px]:min-w-11 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5]",
+                            class: ICON_CONTROL,
                             attributes,
                             svg { view_box: "0 0 24 24", "aria-hidden": "true",
                                 path { d: "m12 2 9 5v10l-9 5-9-5V7ZM3 7l9 5 9-5M12 12v10" }
@@ -410,7 +410,7 @@ fn layer_controls(
     change_display: EventHandler<CaseDisplay>,
 ) -> Element {
     rsx! {
-        DisclosureCard { title: "Case layers and colors".to_owned(),
+        PanelAccordion { title: "Case layers and colors".to_owned(), lazy: true,
             div { class: "max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11",
                 div { role: "group", "aria-label": "Case layers",
                     for (id, label) in layers {
@@ -432,6 +432,7 @@ fn layer_controls(
                             rsx! {
                                 div { class: "flex flex-wrap items-center gap-1.5 border-b border-border py-2 [&_label]:flex [&_label]:gap-1.5 [&_label]:text-muted-foreground [&_input[type=color]]:w-11 [&_input[type=color]]:p-[3px]", key: "{id}",
                                     UiButton { variant: UiButtonVariant::Ghost,
+                                        class: "{VIEWER_ACTION_HOVER} aria-pressed:bg-[var(--choice-fill)] aria-pressed:text-[var(--choice-ink)] aria-pressed:hover:bg-[var(--choice-fill)] aria-pressed:hover:text-[var(--choice-ink)]",
                                         aria_pressed: selected_layer == id.as_str(),
                                         onclick: move |_| select_layer.call(select_id.clone()),
                                         "Select {label}"
@@ -464,6 +465,7 @@ fn layer_controls(
                                         }
                                     }
                                     UiButton { variant: UiButtonVariant::Secondary,
+                                        class: VIEWER_ACTION_HOVER,
                                         disabled: !has_color,
                                         onclick: move |_| reset_color(""),
                                         "Reset color"
@@ -491,17 +493,22 @@ fn compact_view_controls(
         Collapsible { keep_mounted: true,
             Tooltip {
                 TooltipTrigger { as: move |attributes| rsx! {
-                        CollapsibleTrigger { aria_label: "View controls", class: "size-control-compact justify-center max-[960px]:min-h-11 max-[960px]:min-w-11 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5]", attributes, {viewer_control_icon("View controls")} }
+                        CollapsibleTrigger {
+                            aria_label: "View controls",
+                            class: "{ICON_CONTROL} {VIEWER_ACTION_HOVER} size-control-compact justify-center aria-expanded:bg-[var(--choice-fill)] aria-expanded:text-[var(--choice-ink)] aria-expanded:hover:bg-[var(--choice-fill)] aria-expanded:hover:text-[var(--choice-ink)]",
+                            attributes,
+                            {viewer_control_icon("View controls")}
+                        }
                     } }
                 TooltipContent { "View controls" }
             }
             CollapsibleContent { class: "absolute left-0 top-full z-50 mt-2 max-h-[min(60vh,max(0px,calc(100cqh-5rem)))] w-[min(320px,calc(100vw-32px))] overflow-auto rounded-md bg-card p-3 shadow-md data-[open=false]:hidden max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11 max-[960px]:[&_[data-slot=select-trigger]]:min-h-11",
                 div { role: "group", "aria-label": format!("{} camera", context.name()),
                     for (_, label, command) in CAMERA_VIEWS {
-                        UiButton { variant: UiButtonVariant::Ghost, onclick: move |_| camera.call(command), "{label}" }
+                        UiButton { variant: UiButtonVariant::Ghost, class: VIEWER_ACTION_HOVER, onclick: move |_| camera.call(command), "{label}" }
                     }
                     for (label, command) in CAMERA_NAVIGATION {
-                        UiButton { variant: UiButtonVariant::Ghost, onclick: move |_| camera.call(command), "{label}" }
+                        UiButton { variant: UiButtonVariant::Ghost, class: VIEWER_ACTION_HOVER, onclick: move |_| camera.call(command), "{label}" }
                     }
                 }
                 {display_mode}
@@ -553,6 +560,8 @@ const CAMERA_NAVIGATION: [(&str, Viewport3dCommand); 4] = [
     ("Zoom out", Viewport3dCommand::ZoomOut),
 ];
 
+const VIEWER_ACTION_HOVER: &str = "hover:bg-[var(--hover-surface)] hover:text-foreground";
+
 const ICON_CONTROL: &str = "max-[960px]:min-h-11 max-[960px]:min-w-11 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.5]";
 
 pub(crate) fn camera_button(
@@ -566,7 +575,7 @@ pub(crate) fn camera_button(
         Tooltip {
             TooltipTrigger { as: move |attributes| rsx! {
                 UiButton { attributes, variant: UiButtonVariant::Secondary, size: UiButtonSize::IconSm,
-                    class: ICON_CONTROL, aria_label: name, onclick: move |_| camera.call(command),
+                    class: "{ICON_CONTROL} {VIEWER_ACTION_HOVER}", aria_label: name, onclick: move |_| camera.call(command),
                     {viewer_control_icon(icon)}
                 }
             } }
