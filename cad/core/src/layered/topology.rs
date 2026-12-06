@@ -555,6 +555,25 @@ fn surface_key(
         ))
     }
 }
+struct WallSegment<'a> {
+    low_z: f64,
+    high_z: f64,
+    a: PlineVertex,
+    b: PlineVertex,
+    c: PlineVertex,
+    d: PlineVertex,
+    low_source: Option<&'a contours::Source>,
+    high_source: Option<&'a contours::Source>,
+}
+
+struct WallBuildCtx<'a> {
+    points: &'a PartitionIndex,
+    cache: &'a mut Cache,
+    lower_scratch: &'a mut Vec<(f64, [f64; 2], u8)>,
+    upper_scratch: &'a mut Vec<(f64, [f64; 2], u8)>,
+    groups: BTreeMap<SurfaceKey, Vec<Patch>>,
+}
+
 fn wall_patches(
     bands: &[Band],
     points: &PartitionIndex,
@@ -564,8 +583,21 @@ fn wall_patches(
 ) -> Result<BTreeMap<SurfaceKey, Vec<Patch>>> {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::WallPatches);
-    let mut groups: BTreeMap<SurfaceKey, Vec<Patch>> = BTreeMap::new();
+    let mut ctx = WallBuildCtx {
+        points,
+        cache,
+        lower_scratch,
+        upper_scratch,
+        groups: BTreeMap::new(),
+    };
     for band in bands {
+        ctx.add_band(band)?;
+    }
+    Ok(ctx.groups)
+}
+
+impl WallBuildCtx<'_> {
+    fn add_band(&mut self, band: &Band) -> Result<()> {
         let lower = rings(&band.lower);
         // Non-cone bands share one profile `Rc` for both faces; cloning the ring `Vec`
         // only bumps `Rc`s (holes were already inverted once above).
@@ -581,143 +613,162 @@ fn wall_patches(
             ));
         }
         for (low, high) in lower.iter().zip(&upper) {
-            if low.vertex_count() != high.vertex_count() {
-                return Err(format!(
-                    "varying profile changes edge count in z={}..{}",
-                    band.low, band.high
-                ));
-            }
-            // One comparison per ring pair: the whole-ring path cannot change mid-ring.
-            let same = low.same_path(high);
+            self.add_ring_pair(band.low, band.high, low, high)?;
+        }
+        Ok(())
+    }
 
-            for (index, ((a, b), (c, d))) in
-                low.iter_segments().zip(high.iter_segments()).enumerate()
-            {
-                if a.bulge != c.bulge || b.bulge != d.bulge {
-                    return Err(format!(
-                        "varying profile changes arc spans in z={}..{}",
-                        band.low, band.high
-                    ));
-                }
-                let lower =
-                    partitions_into(a, b, low.sources()[index].as_ref(), points, lower_scratch);
-                // Non-cone bands share identical lower/upper rings: reuse the lower
-                // partitions instead of re-walking the same segment index twice.
-                let upper = if same {
-                    lower
-                } else {
-                    partitions_into(c, d, high.sources()[index].as_ref(), points, upper_scratch)
-                };
-                if lower.len() != upper.len() {
-                    return Err(format!(
-                        "wall partitions disagree from ({}, {}, {}) to ({}, {}, {})",
-                        a.x, a.y, band.low, c.x, c.y, band.high
-                    ));
-                }
-                for (lower, upper) in lower.windows(2).zip(upper.windows(2)) {
-                    // Cap and wall keep the same exact indexed vertex at each elevation.
-                    let point = |xy: [f64; 2], z| Point3::new(xy[0], xy[1], z);
-                    let p = point(lower[0].1, band.low);
-                    let q = point(lower[1].1, band.low);
-                    let r = point(upper[0].1, band.high);
-                    let s = point(upper[1].1, band.high);
-                    let bulge = a.bulge;
-                    let lower = cache.edge(p, q, bulge, low.sources()[index].as_ref())?;
-                    let right = cache.edge(q, s, 0., None)?;
-                    let upper = cache.edge(r, s, bulge, high.sources()[index].as_ref())?;
-                    let left = cache.edge(p, r, 0., None)?;
-                    let wire = [lower, right, upper.inverse(), left.inverse()];
-                    let authored = if bulge == 0. {
-                        None
-                    } else {
-                        let source = low.sources()[index]
-                            .as_ref()
-                            .and_then(|source| {
-                                if let contours::Source::Circle(circle) = source {
-                                    Some(circle)
-                                } else {
-                                    None
-                                }
-                            })
-                            .ok_or("circular wall has no structural authored source")?;
-                        let top = high.sources()[index]
-                            .as_ref()
-                            .and_then(|source| {
-                                if let contours::Source::Circle(circle) = source {
-                                    Some(circle)
-                                } else {
-                                    None
-                                }
-                            })
-                            .ok_or("upper circular wall has no structural authored source")?;
-                        if source.id != top.id || source.center != top.center {
-                            return Err("circular wall changed authored source".into());
-                        }
-                        // Lineage selects the source. Residuals only reject inconsistent output.
-                        for (first, last, source) in [(a, b, source), (c, d, top)] {
-                            let (radius, center) = seg_arc_radius_and_center(first, last);
-                            if (center.x - source.center[0]).abs() > 1e-10
-                                || (center.y - source.center[1]).abs() > 1e-10
-                                || (radius - source.radius).abs() > 1e-10
-                            {
-                                return Err(format!(
-                                    "circular wall '{}' exceeds the 2D source residual budget",
-                                    source.id
-                                ));
-                            }
-                        }
-                        Some((source.center, source.radius, top.radius))
-                    };
-                    let authored_line = if bulge == 0. {
-                        if low.sources()[index] != high.sources()[index] {
-                            return Err("planar wall changed authored source".into());
-                        }
-                        match low.sources()[index] {
-                            Some(contours::Source::Line(a, b)) => Some((a, b)),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    let (key, support, reversed) =
-                        surface_key(p, q, r, bulge, authored, authored_line)?;
-                    groups.entry(key).or_default().push(Patch {
-                        wire,
-                        support,
-                        reversed,
-                        strip: Strip { lower, upper },
-                    });
-                }
-            }
+    fn add_ring_pair(&mut self, low_z: f64, high_z: f64, low: &Ring, high: &Ring) -> Result<()> {
+        if low.vertex_count() != high.vertex_count() {
+            return Err(format!(
+                "varying profile changes edge count in z={low_z}..{high_z}"
+            ));
+        }
+        // One comparison per ring pair: the whole-ring path cannot change mid-ring.
+        let same = low.same_path(high);
+        for (index, ((a, b), (c, d))) in low.iter_segments().zip(high.iter_segments()).enumerate() {
+            let seg = WallSegment {
+                low_z,
+                high_z,
+                a,
+                b,
+                c,
+                d,
+                low_source: low.sources()[index].as_ref(),
+                high_source: high.sources()[index].as_ref(),
+            };
+            self.add_segment(&seg, same)?;
+        }
+        Ok(())
+    }
+
+    fn add_segment(&mut self, seg: &WallSegment<'_>, same_path: bool) -> Result<()> {
+        if seg.a.bulge != seg.c.bulge || seg.b.bulge != seg.d.bulge {
+            return Err(format!(
+                "varying profile changes arc spans in z={}..{}",
+                seg.low_z, seg.high_z
+            ));
+        }
+        let lower = partitions_into(
+            seg.a,
+            seg.b,
+            seg.low_source,
+            self.points,
+            self.lower_scratch,
+        );
+        // Non-cone bands share identical lower/upper rings: reuse the lower
+        // partitions instead of re-walking the same segment index twice.
+        let upper = if same_path {
+            lower
+        } else {
+            partitions_into(
+                seg.c,
+                seg.d,
+                seg.high_source,
+                self.points,
+                self.upper_scratch,
+            )
+        };
+        if lower.len() != upper.len() {
+            return Err(format!(
+                "wall partitions disagree from ({}, {}, {}) to ({}, {}, {})",
+                seg.a.x, seg.a.y, seg.low_z, seg.c.x, seg.c.y, seg.high_z
+            ));
+        }
+        for (low_span, high_span) in lower.windows(2).zip(upper.windows(2)) {
+            emit_wall_patch(seg, low_span, high_span, self.cache, &mut self.groups)?;
+        }
+        Ok(())
+    }
+}
+
+fn emit_wall_patch(
+    seg: &WallSegment<'_>,
+    low_span: &[(f64, [f64; 2], u8)],
+    high_span: &[(f64, [f64; 2], u8)],
+    cache: &mut Cache,
+    groups: &mut BTreeMap<SurfaceKey, Vec<Patch>>,
+) -> Result<()> {
+    // Cap and wall keep the same exact indexed vertex at each elevation.
+    let point = |xy: [f64; 2], z| Point3::new(xy[0], xy[1], z);
+    let p = point(low_span[0].1, seg.low_z);
+    let q = point(low_span[1].1, seg.low_z);
+    let r = point(high_span[0].1, seg.high_z);
+    let s = point(high_span[1].1, seg.high_z);
+    let bulge = seg.a.bulge;
+    let lower = cache.edge(p, q, bulge, seg.low_source)?;
+    let right = cache.edge(q, s, 0., None)?;
+    let upper = cache.edge(r, s, bulge, seg.high_source)?;
+    let left = cache.edge(p, r, 0., None)?;
+    let wire = [lower, right, upper.inverse(), left.inverse()];
+    let authored = wall_authored_sources(seg)?;
+    let (key, support, reversed) = surface_key(p, q, r, bulge, authored.circle, authored.line)?;
+    groups.entry(key).or_default().push(Patch {
+        wire,
+        support,
+        reversed,
+        strip: Strip { lower, upper },
+    });
+    Ok(())
+}
+
+struct WallAuthoredSources {
+    circle: Option<([f64; 2], f64, f64)>,
+    line: Option<([f64; 2], [f64; 2])>,
+}
+
+fn wall_authored_sources(seg: &WallSegment<'_>) -> Result<WallAuthoredSources> {
+    if seg.a.bulge == 0. {
+        if seg.low_source != seg.high_source {
+            return Err("planar wall changed authored source".into());
+        }
+        let line = match seg.low_source {
+            Some(contours::Source::Line(a, b)) => Some((*a, *b)),
+            _ => None,
+        };
+        return Ok(WallAuthoredSources { circle: None, line });
+    }
+    fn as_circle(source: Option<&contours::Source>) -> Option<&contours::CircleSource> {
+        match source {
+            Some(contours::Source::Circle(circle)) => Some(circle),
+            _ => None,
         }
     }
-    Ok(groups)
+    let source =
+        as_circle(seg.low_source).ok_or("circular wall has no structural authored source")?;
+    let top = as_circle(seg.high_source)
+        .ok_or("upper circular wall has no structural authored source")?;
+    if source.id != top.id || source.center != top.center {
+        return Err("circular wall changed authored source".into());
+    }
+    // Lineage selects the source. Residuals only reject inconsistent output.
+    for (first, last, circle) in [(seg.a, seg.b, source), (seg.c, seg.d, top)] {
+        let (radius, center) = seg_arc_radius_and_center(first, last);
+        if (center.x - circle.center[0]).abs() > 1e-10
+            || (center.y - circle.center[1]).abs() > 1e-10
+            || (radius - circle.radius).abs() > 1e-10
+        {
+            return Err(format!(
+                "circular wall '{}' exceeds the 2D source residual budget",
+                circle.id
+            ));
+        }
+    }
+    Ok(WallAuthoredSources {
+        circle: Some((source.center, source.radius, top.radius)),
+        line: None,
+    })
 }
+
 fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Merge);
     // Single-patch fast path: one quad closes on itself, so skip the
     // adjacency map, candidate heap, and boundary re-chaining entirely.
-    if let [patch] = patches.as_slice() {
-        let [e0, e1, e2, e3] = patch.wire;
-        let closed = e0.vertices(topology)[1] == e1.vertices(topology)[0]
-            && e1.vertices(topology)[1] == e2.vertices(topology)[0]
-            && e2.vertices(topology)[1] == e3.vertices(topology)[0]
-            && e3.vertices(topology)[1] == e0.vertices(topology)[0];
-        if closed {
-            let mut wires = vec![vec![e0, e1, e2, e3]];
-            if patch.reversed {
-                for ring in &mut wires {
-                    brep::reverse(ring);
-                }
-            }
-            return Ok(vec![Face {
-                rings: wires,
-                support: patch.support,
-                forward: !patch.reversed,
-                strips: vec![patch.strip],
-            }]);
-        }
+    if let [patch] = patches.as_slice()
+        && let Some(face) = try_single_patch_face(patch, topology)
+    {
+        return Ok(vec![face]);
     }
     // Patches tile a grid, so unique wall edges run ~2x the patch count.
     let mut adjacent: FxHashMap<usize, Vec<usize>> =
@@ -735,95 +786,156 @@ fn merge(patches: Vec<Patch>, topology: &Topology) -> Result<Vec<Face>> {
         let Some(seed) = patches[seed_index].take() else {
             continue;
         };
-        let support = seed.support;
-        let reversed = seed.reversed;
-        // Tombstones preserve the former insertion order when choosing each wire's seed.
-        let mut boundary = seed.wire.map(Some).to_vec();
-        let mut boundary_edges: FxHashMap<_, _> = seed
-            .wire
-            .iter()
-            .enumerate()
-            .map(|(i, e)| (e.index, i))
-            .collect();
-        let mut strips = vec![seed.strip];
-        // The former scan chose the earliest surviving patch adjacent to the
-        // current boundary. Keep that order even when an edge is canceled.
-        candidates.clear();
-        let enqueue = |edge, candidates: &mut BinaryHeap<_>| {
-            candidates.extend(adjacent[&edge].iter().map(|&i| Reverse((i, edge))));
-        };
-        for edge in seed.wire {
-            enqueue(edge.index, &mut candidates);
-        }
-        while let Some(Reverse((index, edge))) = candidates.pop() {
-            if !boundary_edges.contains_key(&edge) {
-                continue;
-            }
-            let Some(patch) = patches[index].take() else {
-                continue;
-            };
-            strips.push(patch.strip);
-            for edge in patch.wire {
-                if let Some(i) = boundary_edges.remove(&edge.index) {
-                    let Some(old) = boundary[i].take() else {
-                        return Err("wall merge boundary disagrees with its edge set".into());
-                    };
-                    if old.forward == edge.forward {
-                        return Err("coincident wall patches have inconsistent orientation".into());
-                    }
-                } else {
-                    boundary_edges.insert(edge.index, boundary.len());
-                    boundary.push(Some(edge));
-                    enqueue(edge.index, &mut candidates);
-                }
-            }
-        }
-        let mut outgoing: FxHashMap<usize, Vec<usize>> = fx_map_with_capacity(boundary.len());
-        for (i, edge) in boundary.iter().enumerate() {
-            if let Some(edge) = edge {
-                outgoing
-                    .entry(edge.vertices(topology)[0])
-                    .or_default()
-                    .push(i);
-            }
-        }
-        let mut wires = vec![];
-        for i in (0..boundary.len()).rev() {
-            let Some(first) = boundary[i].take() else {
-                continue;
-            };
-            let [start, mut end] = first.vertices(topology);
-            outgoing.get_mut(&start).and_then(Vec::pop);
-            let mut edges = vec![first];
-            while end != start {
-                let Some(indices) = outgoing.get_mut(&end) else {
-                    return Err("wall merge leaves an open or branching boundary".into());
-                };
-                let &[next] = indices.as_slice() else {
-                    return Err("wall merge leaves an open or branching boundary".into());
-                };
-                indices.clear();
-                let Some(edge) = boundary[next].take() else {
-                    return Err("wall merge boundary disagrees with its adjacency map".into());
-                };
-                end = edge.vertices(topology)[1];
-                edges.push(edge);
-            }
-            wires.push(edges);
-        }
-        if reversed {
-            for ring in &mut wires {
-                brep::reverse(ring);
-            }
-        }
-        faces.push(Face {
-            rings: wires,
-            support,
-            forward: !reversed,
-            strips,
-        });
+        let mut component = grow_patch_component(seed, &mut patches, &adjacent, &mut candidates)?;
+        let wires = chain_boundary_wires(&mut component.boundary, topology)?;
+        faces.push(oriented_face(
+            wires,
+            component.support,
+            component.reversed,
+            component.strips,
+        ));
     }
     Ok(faces)
+}
+
+fn try_single_patch_face(patch: &Patch, topology: &Topology) -> Option<Face> {
+    let [e0, e1, e2, e3] = patch.wire;
+    let closed = e0.vertices(topology)[1] == e1.vertices(topology)[0]
+        && e1.vertices(topology)[1] == e2.vertices(topology)[0]
+        && e2.vertices(topology)[1] == e3.vertices(topology)[0]
+        && e3.vertices(topology)[1] == e0.vertices(topology)[0];
+    if !closed {
+        return None;
+    }
+    Some(oriented_face(
+        vec![vec![e0, e1, e2, e3]],
+        patch.support,
+        patch.reversed,
+        vec![patch.strip],
+    ))
+}
+
+fn oriented_face(
+    mut rings: Vec<EdgeRing>,
+    support: Support,
+    reversed: bool,
+    strips: Vec<Strip>,
+) -> Face {
+    if reversed {
+        for ring in &mut rings {
+            brep::reverse(ring);
+        }
+    }
+    Face {
+        rings,
+        support,
+        forward: !reversed,
+        strips,
+    }
+}
+
+struct MergedComponent {
+    boundary: Vec<Option<EdgeUse>>,
+    strips: Vec<Strip>,
+    support: Support,
+    reversed: bool,
+}
+
+fn grow_patch_component(
+    seed: Patch,
+    patches: &mut [Option<Patch>],
+    adjacent: &FxHashMap<usize, Vec<usize>>,
+    candidates: &mut BinaryHeap<Reverse<(usize, usize)>>,
+) -> Result<MergedComponent> {
+    let support = seed.support;
+    let reversed = seed.reversed;
+    // Tombstones preserve the former insertion order when choosing each wire's seed.
+    let mut boundary = seed.wire.map(Some).to_vec();
+    let mut boundary_edges: FxHashMap<_, _> = seed
+        .wire
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.index, i))
+        .collect();
+    let mut strips = vec![seed.strip];
+    // The former scan chose the earliest surviving patch adjacent to the
+    // current boundary. Keep that order even when an edge is canceled.
+    candidates.clear();
+    let enqueue = |edge, candidates: &mut BinaryHeap<_>| {
+        candidates.extend(adjacent[&edge].iter().map(|&i| Reverse((i, edge))));
+    };
+    for edge in seed.wire {
+        enqueue(edge.index, candidates);
+    }
+    while let Some(Reverse((index, edge))) = candidates.pop() {
+        if !boundary_edges.contains_key(&edge) {
+            continue;
+        }
+        let Some(patch) = patches[index].take() else {
+            continue;
+        };
+        strips.push(patch.strip);
+        for edge in patch.wire {
+            if let Some(i) = boundary_edges.remove(&edge.index) {
+                let Some(old) = boundary[i].take() else {
+                    return Err("wall merge boundary disagrees with its edge set".into());
+                };
+                if old.forward == edge.forward {
+                    return Err("coincident wall patches have inconsistent orientation".into());
+                }
+            } else {
+                boundary_edges.insert(edge.index, boundary.len());
+                boundary.push(Some(edge));
+                enqueue(edge.index, candidates);
+            }
+        }
+    }
+    Ok(MergedComponent {
+        boundary,
+        strips,
+        support,
+        reversed,
+    })
+}
+
+fn chain_boundary_wires(
+    boundary: &mut [Option<EdgeUse>],
+    topology: &Topology,
+) -> Result<Vec<EdgeRing>> {
+    let mut outgoing: FxHashMap<usize, Vec<usize>> = fx_map_with_capacity(boundary.len());
+    for (i, edge) in boundary.iter().enumerate() {
+        if let Some(edge) = edge {
+            outgoing
+                .entry(edge.vertices(topology)[0])
+                .or_default()
+                .push(i);
+        }
+    }
+    let mut wires = vec![];
+    for i in (0..boundary.len()).rev() {
+        let Some(first) = boundary[i].take() else {
+            continue;
+        };
+        let [start, mut end] = first.vertices(topology);
+        outgoing.get_mut(&start).and_then(Vec::pop);
+        let mut edges = vec![first];
+        while end != start {
+            let Some(indices) = outgoing.get_mut(&end) else {
+                return Err("wall merge leaves an open or branching boundary".into());
+            };
+            let &[next] = indices.as_slice() else {
+                return Err("wall merge leaves an open or branching boundary".into());
+            };
+            indices.clear();
+            let Some(edge) = boundary[next].take() else {
+                return Err("wall merge boundary disagrees with its adjacency map".into());
+            };
+            end = edge.vertices(topology)[1];
+            edges.push(edge);
+        }
+        wires.push(edges);
+    }
+    Ok(wires)
 }
 /// Material-overlap test between two profile regions at a shared z face:
 /// outer∩outer with BOTH regions' holes removed (a pillar landing inside

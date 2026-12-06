@@ -24,30 +24,7 @@ pub(super) fn clip_planar_face(
     }
     let d_line = line_cross / line_len;
 
-    let mut kept_uses = Vec::new();
-    for ring in &face.rings {
-        for &eu in ring {
-            match &edge_results[eu.index] {
-                ClippedEdge::Discarded => {}
-                ClippedEdge::Kept(idx) => kept_uses.push(EdgeUse {
-                    index: *idx,
-                    forward: eu.forward,
-                }),
-                ClippedEdge::Split(subs) => append_directed(&mut kept_uses, subs, eu.forward),
-                ClippedEdge::OnPlane(idx) => {
-                    let mapped = EdgeUse {
-                        index: *idx,
-                        forward: eu.forward,
-                    };
-                    let tangent = edge_midpoint_tangent(mapped, &builder.topology);
-                    let left = n_hat.cross(tangent);
-                    if left.dot(unit_n) < 0. {
-                        kept_uses.push(mapped);
-                    }
-                }
-            }
-        }
-    }
+    let kept_uses = collect_kept_uses(face, edge_results, &builder.topology, unit_n, |_, _| n_hat);
 
     if kept_uses.is_empty() {
         return Ok(Vec::new());
@@ -61,15 +38,8 @@ pub(super) fn clip_planar_face(
     if !exits.is_empty() {
         let mut sorted_exits = exits;
         let mut sorted_entries = entries;
-        sorted_exits.sort_by(|&a, &b| {
-            (builder.topology.vertices[a] - origin)
-                .dot(d_line)
-                .total_cmp(&(builder.topology.vertices[b] - origin).dot(d_line))
-        });
-        sorted_entries.sort_by(|&a, &b| {
-            (builder.topology.vertices[a] - origin)
-                .dot(d_line)
-                .total_cmp(&(builder.topology.vertices[b] - origin).dot(d_line))
+        sort_vertex_pair_by(&mut sorted_exits, &mut sorted_entries, |v| {
+            (builder.topology.vertices[v] - origin).dot(d_line)
         });
         for (v_exit, v_entry) in sorted_exits.into_iter().zip(sorted_entries) {
             if v_exit != v_entry {
@@ -100,27 +70,62 @@ pub(super) fn clip_planar_face(
         .collect())
 }
 
-pub(super) fn clip_round_face(
-    face: &Face,
-    (c_origin, axis, ref_x, radius, outward): (Point3, Vector3, Vector3, f64, bool),
-    edge_results: &[ClippedEdge],
-    builder: &mut ClipBuilder,
-    id: &str,
-    plane: ClipPlane,
-) -> Result<Vec<Face>, String> {
-    let ClipPlane { origin, unit_n } = plane;
-    let ref_y = axis.cross(ref_x);
-    let cyl_normal_at = |p: Point3| {
-        let t = (p - c_origin).dot(axis);
-        let r = (p - (c_origin + axis * t)).normalize();
-        if outward { r } else { -r }
-    };
-    let angle_at = |p: Point3| {
-        let t = (p - c_origin).dot(axis);
-        let r = p - (c_origin + axis * t);
-        r.dot(ref_y).atan2(r.dot(ref_x))
-    };
+struct RoundSurface {
+    origin: Point3,
+    axis: Vector3,
+    ref_x: Vector3,
+    ref_y: Vector3,
+    radius: f64,
+    outward: bool,
+}
 
+impl RoundSurface {
+    fn new(origin: Point3, axis: Vector3, ref_x: Vector3, radius: f64, outward: bool) -> Self {
+        Self {
+            origin,
+            axis,
+            ref_x,
+            ref_y: axis.cross(ref_x),
+            radius,
+            outward,
+        }
+    }
+
+    fn normal_at(&self, p: Point3) -> Vector3 {
+        let t = (p - self.origin).dot(self.axis);
+        let r = (p - (self.origin + self.axis * t)).normalize();
+        if self.outward { r } else { -r }
+    }
+
+    fn angle_at(&self, p: Point3) -> f64 {
+        let t = (p - self.origin).dot(self.axis);
+        let r = p - (self.origin + self.axis * t);
+        r.dot(self.ref_y).atan2(r.dot(self.ref_x))
+    }
+}
+
+struct TransverseCut<'a> {
+    cyl: &'a RoundSurface,
+    center: Point3,
+    dot: f64,
+    theta_sign: f64,
+    anchor_theta: f64,
+}
+
+impl TransverseCut<'_> {
+    fn unwrap_angle(&self, topology: &Topology, v: usize) -> f64 {
+        let raw = self.cyl.angle_at(topology.vertices[v]);
+        self.anchor_theta + wrap_angle(raw - self.anchor_theta)
+    }
+}
+
+fn collect_kept_uses(
+    face: &Face,
+    edge_results: &[ClippedEdge],
+    topology: &Topology,
+    unit_n: Vector3,
+    face_normal_at: impl Fn(EdgeUse, &Topology) -> Vector3,
+) -> Vec<EdgeUse> {
     let mut kept_uses = Vec::new();
     for ring in &face.rings {
         for &eu in ring {
@@ -136,10 +141,9 @@ pub(super) fn clip_round_face(
                         index: *idx,
                         forward: eu.forward,
                     };
-                    let mid = eval_edge_use_point(mapped, &builder.topology, 0.5);
-                    let n_cyl = cyl_normal_at(mid);
-                    let tangent = edge_midpoint_tangent(mapped, &builder.topology);
-                    let left = n_cyl.cross(tangent);
+                    let n_face = face_normal_at(mapped, topology);
+                    let tangent = edge_midpoint_tangent(mapped, topology);
+                    let left = n_face.cross(tangent);
                     if left.dot(unit_n) < 0. {
                         kept_uses.push(mapped);
                     }
@@ -147,6 +151,30 @@ pub(super) fn clip_round_face(
             }
         }
     }
+    kept_uses
+}
+
+fn sort_vertex_pair_by(exits: &mut [usize], entries: &mut [usize], key: impl Fn(usize) -> f64) {
+    exits.sort_by(|&a, &b| key(a).total_cmp(&key(b)));
+    entries.sort_by(|&a, &b| key(a).total_cmp(&key(b)));
+}
+
+pub(super) fn clip_round_face(
+    face: &Face,
+    (c_origin, axis, ref_x, radius, outward): (Point3, Vector3, Vector3, f64, bool),
+    edge_results: &[ClippedEdge],
+    builder: &mut ClipBuilder,
+    id: &str,
+    plane: ClipPlane,
+) -> Result<Vec<Face>, String> {
+    let cyl = RoundSurface::new(c_origin, axis, ref_x, radius, outward);
+    let kept_uses = collect_kept_uses(
+        face,
+        edge_results,
+        &builder.topology,
+        plane.unit_n,
+        |mapped, topology| cyl.normal_at(eval_edge_use_point(mapped, topology, 0.5)),
+    );
 
     if kept_uses.is_empty() {
         return Ok(Vec::new());
@@ -161,153 +189,221 @@ pub(super) fn clip_round_face(
 
     let mut all_uses = kept_uses;
     if !exits.is_empty() {
-        let dot = axis.dot(unit_n);
+        let dot = cyl.axis.dot(plane.unit_n);
         if dot.abs() <= 1e-8 {
-            // Clip plane parallel to cylinder axis -> longitudinal ruling lines.
-            let mut endpoints: Vec<(f64, bool, usize)> = Vec::with_capacity(exits.len() * 2);
-            for v in exits {
-                let p = builder.topology.vertices[v];
-                endpoints.push((angle_at(p), true, v));
-            }
-            for v in entries {
-                let p = builder.topology.vertices[v];
-                endpoints.push((angle_at(p), false, v));
-            }
-            // Group into ruling lines by angle.
-            let mut groups: Vec<(f64, Vec<usize>, Vec<usize>)> = Vec::new();
-            for (ang, is_exit, v) in endpoints {
-                if let Some(g) = groups
-                    .iter_mut()
-                    .find(|(ga, _, _)| wrap_angle(ang - *ga).abs() <= 1e-4)
-                {
-                    if is_exit {
-                        g.1.push(v);
-                    } else {
-                        g.2.push(v);
-                    }
-                } else {
-                    let mut g = (ang, Vec::new(), Vec::new());
-                    if is_exit {
-                        g.1.push(v);
-                    } else {
-                        g.2.push(v);
-                    }
-                    groups.push(g);
-                }
-            }
-            for (ang, mut g_exits, mut g_entries) in groups {
-                if g_exits.len() != g_entries.len() {
-                    return Err(format!(
-                        "ClipPlane '{id}': parallel ruling endpoints unbalanced"
-                    ));
-                }
-                let radial = ref_x * ang.cos() + ref_y * ang.sin();
-                let n_cyl = if outward { radial } else { -radial };
-                let t_sign = if n_cyl.cross(axis).dot(unit_n) < 0. {
-                    1.
-                } else {
-                    -1.
-                };
-                let t_key = |v: usize| (builder.topology.vertices[v] - c_origin).dot(axis) * t_sign;
-                g_exits.sort_by(|&a, &b| t_key(a).total_cmp(&t_key(b)));
-                g_entries.sort_by(|&a, &b| t_key(a).total_cmp(&t_key(b)));
-                for (ve, vn) in g_exits.into_iter().zip(g_entries) {
-                    if ve != vn {
-                        let idx = builder.add_edge([ve, vn], EdgeCurve::Line);
-                        all_uses.push(EdgeUse {
-                            index: idx,
-                            forward: true,
-                        });
-                    }
-                }
-            }
+            add_parallel_ruling_edges(&cyl, plane, id, exits, entries, builder, &mut all_uses)?;
         } else {
-            // Clip plane oblique or perpendicular to cylinder axis -> Circle or Ellipse arc(s).
-            let t_c = (origin - c_origin).dot(unit_n) / dot;
-            let c_e = c_origin + axis * t_c;
-            let proj = axis - unit_n * dot;
-            let theta_sign = if outward { -dot.signum() } else { dot.signum() };
-
-            // Unwrap all kept vertex angles continuously relative to mean kept angle.
-            let anchor_theta = compute_anchor_theta(&all_uses, &builder.topology, angle_at);
-            let unwrap = |topology: &Topology, v: usize| -> f64 {
-                let raw = angle_at(topology.vertices[v]);
-                anchor_theta + wrap_angle(raw - anchor_theta)
-            };
-
-            let mut sorted_exits = exits;
-            let mut sorted_entries = entries;
-            sorted_exits.sort_by(|&a, &b| {
-                (unwrap(&builder.topology, a) * theta_sign)
-                    .total_cmp(&(unwrap(&builder.topology, b) * theta_sign))
-            });
-            sorted_entries.sort_by(|&a, &b| {
-                (unwrap(&builder.topology, a) * theta_sign)
-                    .total_cmp(&(unwrap(&builder.topology, b) * theta_sign))
-            });
-
-            if proj.magnitude() <= 1e-9 {
-                // Perpendicular plane -> exact Circle arcs.
-                for (ve, vn) in sorted_exits.into_iter().zip(sorted_entries) {
-                    if ve == vn {
-                        continue;
-                    }
-                    let d_theta = unwrap(&builder.topology, vn) - unwrap(&builder.topology, ve);
-                    add_split_circle_arc(
-                        builder,
-                        &mut all_uses,
-                        [ve, vn],
-                        SplitCircleArc {
-                            center: c_e,
-                            normal: axis,
-                            ref_x,
-                            radius,
-                            sweep: d_theta,
-                        },
-                    );
-                }
-            } else {
-                // Oblique plane -> exact Ellipse arcs.
-                let major_axis = proj.normalize();
-                let ellipse_normal = if dot > 0. { unit_n } else { -unit_n };
-                let minor_axis = ellipse_normal.cross(major_axis);
-                let major_radius = radius / dot.abs();
-                let minor_radius = radius;
-                let s_at = |p: Point3| -> f64 {
-                    let d = p - c_e;
-                    (d.dot(minor_axis) / minor_radius).atan2(d.dot(major_axis) / major_radius)
-                };
-                for (ve, vn) in sorted_exits.into_iter().zip(sorted_entries) {
-                    if ve == vn {
-                        continue;
-                    }
-                    let s0 = s_at(builder.topology.vertices[ve]);
-                    let s1_raw = s_at(builder.topology.vertices[vn]);
-                    let mut ds = wrap_angle(s1_raw - s0);
-                    if ds * theta_sign <= 0. {
-                        ds += theta_sign * 2. * PI;
-                    }
-                    add_split_ellipse_arc(
-                        builder,
-                        &mut all_uses,
-                        [ve, vn],
-                        SplitEllipseArc {
-                            center: c_e,
-                            normal: ellipse_normal,
-                            major_axis,
-                            major_radius,
-                            minor_radius,
-                            start_angle: s0,
-                            sweep: ds,
-                        },
-                    );
-                }
-            }
+            clip_round_transverse_cut(&cyl, plane, dot, exits, entries, builder, &mut all_uses);
         }
     }
 
-    let loops = chain_directed_loops(all_uses, &builder.topology, |dir_prev, dir_next| {
-        let sin = ref_x.cross(ref_y).dot(dir_prev.cross(dir_next));
+    build_round_faces(face, &cyl, all_uses, &builder.topology)
+}
+
+fn group_ruling_endpoints(
+    cyl: &RoundSurface,
+    topology: &Topology,
+    exits: Vec<usize>,
+    entries: Vec<usize>,
+) -> Vec<(f64, Vec<usize>, Vec<usize>)> {
+    let mut endpoints: Vec<(f64, bool, usize)> = Vec::with_capacity(exits.len() * 2);
+    for v in exits {
+        endpoints.push((cyl.angle_at(topology.vertices[v]), true, v));
+    }
+    for v in entries {
+        endpoints.push((cyl.angle_at(topology.vertices[v]), false, v));
+    }
+    // Group into ruling lines by angle.
+    let mut groups: Vec<(f64, Vec<usize>, Vec<usize>)> = Vec::new();
+    for (ang, is_exit, v) in endpoints {
+        if let Some(g) = groups
+            .iter_mut()
+            .find(|(ga, _, _)| wrap_angle(ang - *ga).abs() <= 1e-4)
+        {
+            if is_exit {
+                g.1.push(v);
+            } else {
+                g.2.push(v);
+            }
+        } else {
+            let mut g = (ang, Vec::new(), Vec::new());
+            if is_exit {
+                g.1.push(v);
+            } else {
+                g.2.push(v);
+            }
+            groups.push(g);
+        }
+    }
+    groups
+}
+
+/// Clip plane parallel to cylinder axis -> longitudinal ruling lines.
+fn add_parallel_ruling_edges(
+    cyl: &RoundSurface,
+    plane: ClipPlane,
+    id: &str,
+    exits: Vec<usize>,
+    entries: Vec<usize>,
+    builder: &mut ClipBuilder,
+    out: &mut Vec<EdgeUse>,
+) -> Result<(), String> {
+    let groups = group_ruling_endpoints(cyl, &builder.topology, exits, entries);
+    for (ang, mut g_exits, mut g_entries) in groups {
+        if g_exits.len() != g_entries.len() {
+            return Err(format!(
+                "ClipPlane '{id}': parallel ruling endpoints unbalanced"
+            ));
+        }
+        let radial = cyl.ref_x * ang.cos() + cyl.ref_y * ang.sin();
+        let n_cyl = if cyl.outward { radial } else { -radial };
+        let t_sign = if n_cyl.cross(cyl.axis).dot(plane.unit_n) < 0. {
+            1.
+        } else {
+            -1.
+        };
+        sort_vertex_pair_by(&mut g_exits, &mut g_entries, |v| {
+            (builder.topology.vertices[v] - cyl.origin).dot(cyl.axis) * t_sign
+        });
+        for (ve, vn) in g_exits.into_iter().zip(g_entries) {
+            if ve != vn {
+                let idx = builder.add_edge([ve, vn], EdgeCurve::Line);
+                out.push(EdgeUse {
+                    index: idx,
+                    forward: true,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Clip plane oblique or perpendicular to cylinder axis -> Circle or Ellipse arc(s).
+fn clip_round_transverse_cut(
+    cyl: &RoundSurface,
+    plane: ClipPlane,
+    dot: f64,
+    mut exits: Vec<usize>,
+    mut entries: Vec<usize>,
+    builder: &mut ClipBuilder,
+    out: &mut Vec<EdgeUse>,
+) {
+    let t_c = (plane.origin - cyl.origin).dot(plane.unit_n) / dot;
+    let center = cyl.origin + cyl.axis * t_c;
+    let proj = cyl.axis - plane.unit_n * dot;
+    let theta_sign = if cyl.outward {
+        -dot.signum()
+    } else {
+        dot.signum()
+    };
+    // Unwrap all kept vertex angles continuously relative to mean kept angle.
+    let anchor_theta = compute_anchor_theta(out, &builder.topology, |p| cyl.angle_at(p));
+    let cut = TransverseCut {
+        cyl,
+        center,
+        dot,
+        theta_sign,
+        anchor_theta,
+    };
+
+    sort_vertex_pair_by(&mut exits, &mut entries, |v| {
+        cut.unwrap_angle(&builder.topology, v) * cut.theta_sign
+    });
+
+    if proj.magnitude() <= 1e-9 {
+        add_perpendicular_circle_edges(&cut, exits, entries, builder, out);
+    } else {
+        add_oblique_ellipse_edges(&cut, plane, proj, exits, entries, builder, out);
+    }
+}
+
+/// Perpendicular plane -> exact Circle arcs.
+fn add_perpendicular_circle_edges(
+    cut: &TransverseCut<'_>,
+    exits: Vec<usize>,
+    entries: Vec<usize>,
+    builder: &mut ClipBuilder,
+    out: &mut Vec<EdgeUse>,
+) {
+    for (ve, vn) in exits.into_iter().zip(entries) {
+        if ve == vn {
+            continue;
+        }
+        let d_theta =
+            cut.unwrap_angle(&builder.topology, vn) - cut.unwrap_angle(&builder.topology, ve);
+        add_split_circle_arc(
+            builder,
+            out,
+            [ve, vn],
+            SplitCircleArc {
+                center: cut.center,
+                normal: cut.cyl.axis,
+                ref_x: cut.cyl.ref_x,
+                radius: cut.cyl.radius,
+                sweep: d_theta,
+            },
+        );
+    }
+}
+
+/// Oblique plane -> exact Ellipse arcs.
+fn add_oblique_ellipse_edges(
+    cut: &TransverseCut<'_>,
+    plane: ClipPlane,
+    proj: Vector3,
+    exits: Vec<usize>,
+    entries: Vec<usize>,
+    builder: &mut ClipBuilder,
+    out: &mut Vec<EdgeUse>,
+) {
+    let major_axis = proj.normalize();
+    let ellipse_normal = if cut.dot > 0. {
+        plane.unit_n
+    } else {
+        -plane.unit_n
+    };
+    let minor_axis = ellipse_normal.cross(major_axis);
+    let major_radius = cut.cyl.radius / cut.dot.abs();
+    let minor_radius = cut.cyl.radius;
+    let s_at = |p: Point3| -> f64 {
+        let d = p - cut.center;
+        (d.dot(minor_axis) / minor_radius).atan2(d.dot(major_axis) / major_radius)
+    };
+    for (ve, vn) in exits.into_iter().zip(entries) {
+        if ve == vn {
+            continue;
+        }
+        let s0 = s_at(builder.topology.vertices[ve]);
+        let s1_raw = s_at(builder.topology.vertices[vn]);
+        let mut ds = wrap_angle(s1_raw - s0);
+        if ds * cut.theta_sign <= 0. {
+            ds += cut.theta_sign * 2. * PI;
+        }
+        add_split_ellipse_arc(
+            builder,
+            out,
+            [ve, vn],
+            SplitEllipseArc {
+                center: cut.center,
+                normal: ellipse_normal,
+                major_axis,
+                major_radius,
+                minor_radius,
+                start_angle: s0,
+                sweep: ds,
+            },
+        );
+    }
+}
+
+fn build_round_faces(
+    face: &Face,
+    cyl: &RoundSurface,
+    all_uses: Vec<EdgeUse>,
+    topology: &Topology,
+) -> Result<Vec<Face>, String> {
+    let loops = chain_directed_loops(all_uses, topology, |dir_prev, dir_next| {
+        let sin = cyl.ref_x.cross(cyl.ref_y).dot(dir_prev.cross(dir_next));
         let cos = dir_prev.dot(dir_next);
         sin.atan2(cos)
     })?;

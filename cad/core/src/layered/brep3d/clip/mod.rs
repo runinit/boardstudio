@@ -20,6 +20,11 @@ use crate::layered::brep::{EdgeUse, Face, Point3, Region, Support, Topology, Vec
 use cgmath::InnerSpace;
 use std::collections::HashMap;
 
+enum ShellOutput {
+    Orig(Vec<Face>),
+    Clipped(Topology, Vec<Face>),
+}
+
 pub(super) fn clip_region(
     region: Region,
     id: &str,
@@ -30,19 +35,17 @@ pub(super) fn clip_region(
     if !n_len.is_finite() || n_len <= 1e-12 {
         return Err(format!("ClipPlane '{id}' has zero or non-finite normal"));
     }
-    let unit_n = normal / n_len;
-
-    enum ShellOutput {
-        Orig(Vec<Face>),
-        Clipped(Topology, Vec<Face>),
-    }
+    let plane = ClipPlane {
+        origin,
+        unit_n: normal / n_len,
+    };
 
     let orig_topology = region.topology;
     let mut kept_shells: Vec<ShellOutput> = Vec::with_capacity(region.shells.len());
     let mut any_modified = false;
 
     for shell in region.shells {
-        let (min_sd, max_sd) = shell_sd_extrema(&orig_topology, &shell, origin, unit_n);
+        let (min_sd, max_sd) = shell_sd_extrema(&orig_topology, &shell, plane.origin, plane.unit_n);
         if max_sd <= B_REP_EPS {
             kept_shells.push(ShellOutput::Orig(shell));
             continue;
@@ -52,12 +55,21 @@ pub(super) fn clip_region(
             continue;
         }
         any_modified = true;
-        let (shell_topo, clipped_faces) = clip_shell(&orig_topology, shell, id, origin, unit_n)?;
+        let (shell_topo, clipped_faces) = clip_shell(&orig_topology, shell, id, plane)?;
         if !clipped_faces.is_empty() {
             kept_shells.push(ShellOutput::Clipped(shell_topo, clipped_faces));
         }
     }
 
+    finalize_clipped_region(orig_topology, kept_shells, any_modified, id)
+}
+
+fn finalize_clipped_region(
+    orig_topology: Topology,
+    mut kept_shells: Vec<ShellOutput>,
+    any_modified: bool,
+    id: &str,
+) -> Result<Region, String> {
     if kept_shells.is_empty() {
         return Err(format!("ClipPlane '{id}' removes entire solid"));
     }
@@ -70,7 +82,6 @@ pub(super) fn clip_region(
             .collect();
         return Region::new(orig_topology, all_faces);
     }
-
     if kept_shells.len() == 1 {
         // A single kept shell already owns a deduplicated topology, so the
         // second re-compaction below would only renumber vertices. Validate
@@ -82,13 +93,20 @@ pub(super) fn clip_region(
         };
         return Region::new(topology, faces);
     }
-    // Re-compact every kept and clipped shell into a single shared topology
-    // and validate the whole region through Region::new.
+    recompact_shells(kept_shells, &orig_topology)
+}
+
+/// Re-compact every kept and clipped shell into a single shared topology
+/// and validate the whole region through Region::new.
+fn recompact_shells(
+    kept_shells: Vec<ShellOutput>,
+    orig_topology: &Topology,
+) -> Result<Region, String> {
     let mut builder = ClipBuilder::new();
     let mut new_faces = Vec::new();
     for shell_out in kept_shells {
         let (src_topo, faces) = match shell_out {
-            ShellOutput::Orig(faces) => (&orig_topology, faces),
+            ShellOutput::Orig(faces) => (orig_topology, faces),
             ShellOutput::Clipped(ref topo, faces) => (topo, faces),
         };
         let mut v_remap = vec![None; src_topo.vertices.len()];
@@ -155,154 +173,183 @@ fn clip_shell(
     orig_topology: &Topology,
     mut faces: Vec<Face>,
     id: &str,
-    origin: Point3,
-    unit_n: Vector3,
+    plane: ClipPlane,
 ) -> Result<(Topology, Vec<Face>), String> {
     let mut local_topology = orig_topology.clone();
-    split_cut_periodic_round_faces(&mut local_topology, &mut faces, id, origin, unit_n)?;
+    split_cut_periodic_round_faces(
+        &mut local_topology,
+        &mut faces,
+        id,
+        plane.origin,
+        plane.unit_n,
+    )?;
+    let (mut builder, edge_results) = clip_shell_edges(&local_topology, plane);
+
     let mut sd_cache = HashMap::new();
-
-    let mut builder = ClipBuilder::new();
-    let mut v_map: Vec<Option<usize>> = vec![None; local_topology.vertices.len()];
-    let mut map_vertex = |builder: &mut ClipBuilder, vi: usize| -> usize {
-        if let Some(mapped) = v_map[vi] {
-            return mapped;
-        }
-        let p = local_topology.vertices[vi];
-        let sd = (p - origin).dot(unit_n);
-        let mapped = builder.add_vertex(p, sd.abs() <= B_REP_EPS);
-        v_map[vi] = Some(mapped);
-        mapped
-    };
-
-    let mut edge_results = Vec::with_capacity(local_topology.edges.len());
-    for edge in &local_topology.edges {
-        let res = clip_single_edge(
-            edge,
-            &local_topology,
-            &mut builder,
-            &mut map_vertex,
-            origin,
-            unit_n,
-        );
-        edge_results.push(res);
-    }
-
     let mut new_faces = Vec::new();
     for face in faces {
-        let (f_min, f_max) = face_sd_extrema(&face, &local_topology, origin, unit_n, &mut sd_cache);
+        let (f_min, f_max) = face_sd_extrema(
+            &face,
+            &local_topology,
+            plane.origin,
+            plane.unit_n,
+            &mut sd_cache,
+        );
         if f_min >= -B_REP_EPS {
             // Entire face lies on sd >= 0 (including coplanar faces on sd == 0).
             continue;
         }
         if f_max <= B_REP_EPS {
             // Entire face lies in sd <= 0; remap kept edges directly.
-            let mut remapped_rings = Vec::with_capacity(face.rings.len());
-            for ring in &face.rings {
-                let mut new_ring = Vec::with_capacity(ring.len());
-                for &eu in ring {
-                    match &edge_results[eu.index] {
-                        ClippedEdge::Kept(idx) | ClippedEdge::OnPlane(idx) => {
-                            new_ring.push(EdgeUse {
-                                index: *idx,
-                                forward: eu.forward,
-                            });
-                        }
-                        ClippedEdge::Split(subs) => {
-                            append_directed(&mut new_ring, subs, eu.forward);
-                        }
-                        ClippedEdge::Discarded => {
-                            return Err(format!(
-                                "ClipPlane '{id}': kept face unexpectedly had discarded edge"
-                            ));
-                        }
-                    }
-                }
-                remapped_rings.push(new_ring);
-            }
-            let mut remapped_strips = Vec::with_capacity(face.strips.len());
-            let mut strips_valid = !face.strips.is_empty();
-            for strip in &face.strips {
-                match (
-                    &edge_results[strip.lower.index],
-                    &edge_results[strip.upper.index],
-                ) {
-                    (
-                        ClippedEdge::Kept(l) | ClippedEdge::OnPlane(l),
-                        ClippedEdge::Kept(u) | ClippedEdge::OnPlane(u),
-                    ) => {
-                        remapped_strips.push(crate::layered::brep::Strip {
-                            lower: EdgeUse {
-                                index: *l,
-                                forward: strip.lower.forward,
-                            },
-                            upper: EdgeUse {
-                                index: *u,
-                                forward: strip.upper.forward,
-                            },
-                        });
-                    }
-                    _ => {
-                        strips_valid = false;
-                        break;
-                    }
-                }
-            }
-            new_faces.push(Face {
-                rings: remapped_rings,
-                support: face.support,
-                forward: face.forward,
-                strips: if strips_valid {
-                    remapped_strips
-                } else {
-                    Vec::new()
-                },
-            });
+            new_faces.push(remap_kept_face(&face, &edge_results, id)?);
             continue;
         }
+        new_faces.extend(clip_transverse_face(
+            &face,
+            &edge_results,
+            &mut builder,
+            id,
+            plane,
+        )?);
+    }
 
-        // Face is transversely cut by the clip plane.
-        let plane = ClipPlane { origin, unit_n };
-        match face.support {
-            Support::Plane {
-                origin: f_origin,
-                u,
-                v,
-            } => {
-                new_faces.extend(clip_planar_face(
-                    &face,
-                    (f_origin, u, v),
-                    &edge_results,
-                    &mut builder,
-                    plane,
-                )?);
-            }
-            Support::Round {
-                origin: c_origin,
-                axis,
-                ref_x,
-                lower: [_, r0],
-                upper: [_, r1],
-                outward,
-            } => {
-                if r0 != r1 {
-                    return Err(format!("ClipPlane '{id}' cannot trim conical surface"));
+    // Build clip-plane cap face(s) from all on-plane edges with exactly 1 kept face use.
+    let cap_faces = build_clip_cap(&new_faces, &mut builder, plane.origin, plane.unit_n)?;
+    new_faces.extend(cap_faces);
+
+    Ok((builder.topology, new_faces))
+}
+
+fn clip_shell_edges(topology: &Topology, plane: ClipPlane) -> (ClipBuilder, Vec<ClippedEdge>) {
+    let mut builder = ClipBuilder::new();
+    let mut v_map: Vec<Option<usize>> = vec![None; topology.vertices.len()];
+    let mut map_vertex = |builder: &mut ClipBuilder, vi: usize| -> usize {
+        if let Some(mapped) = v_map[vi] {
+            return mapped;
+        }
+        let p = topology.vertices[vi];
+        let sd = (p - plane.origin).dot(plane.unit_n);
+        let mapped = builder.add_vertex(p, sd.abs() <= B_REP_EPS);
+        v_map[vi] = Some(mapped);
+        mapped
+    };
+
+    let edge_results = topology
+        .edges
+        .iter()
+        .map(|edge| {
+            clip_single_edge(
+                edge,
+                topology,
+                &mut builder,
+                &mut map_vertex,
+                plane.origin,
+                plane.unit_n,
+            )
+        })
+        .collect();
+    (builder, edge_results)
+}
+
+fn remap_kept_face(face: &Face, edge_results: &[ClippedEdge], id: &str) -> Result<Face, String> {
+    let mut remapped_rings = Vec::with_capacity(face.rings.len());
+    for ring in &face.rings {
+        let mut new_ring = Vec::with_capacity(ring.len());
+        for &eu in ring {
+            match &edge_results[eu.index] {
+                ClippedEdge::Kept(idx) | ClippedEdge::OnPlane(idx) => {
+                    new_ring.push(EdgeUse {
+                        index: *idx,
+                        forward: eu.forward,
+                    });
                 }
-                new_faces.extend(clip_round_face(
-                    &face,
-                    (c_origin, axis, ref_x, r0, outward),
-                    &edge_results,
-                    &mut builder,
-                    id,
-                    plane,
-                )?);
+                ClippedEdge::Split(subs) => {
+                    append_directed(&mut new_ring, subs, eu.forward);
+                }
+                ClippedEdge::Discarded => {
+                    return Err(format!(
+                        "ClipPlane '{id}': kept face unexpectedly had discarded edge"
+                    ));
+                }
+            }
+        }
+        remapped_rings.push(new_ring);
+    }
+
+    let mut remapped_strips = Vec::with_capacity(face.strips.len());
+    let mut strips_valid = !face.strips.is_empty();
+    for strip in &face.strips {
+        match (
+            &edge_results[strip.lower.index],
+            &edge_results[strip.upper.index],
+        ) {
+            (
+                ClippedEdge::Kept(l) | ClippedEdge::OnPlane(l),
+                ClippedEdge::Kept(u) | ClippedEdge::OnPlane(u),
+            ) => {
+                remapped_strips.push(crate::layered::brep::Strip {
+                    lower: EdgeUse {
+                        index: *l,
+                        forward: strip.lower.forward,
+                    },
+                    upper: EdgeUse {
+                        index: *u,
+                        forward: strip.upper.forward,
+                    },
+                });
+            }
+            _ => {
+                strips_valid = false;
+                break;
             }
         }
     }
 
-    // Build clip-plane cap face(s) from all on-plane edges with exactly 1 kept face use.
-    let cap_faces = build_clip_cap(&new_faces, &mut builder, origin, unit_n)?;
-    new_faces.extend(cap_faces);
+    Ok(Face {
+        rings: remapped_rings,
+        support: face.support,
+        forward: face.forward,
+        strips: if strips_valid {
+            remapped_strips
+        } else {
+            Vec::new()
+        },
+    })
+}
 
-    Ok((builder.topology, new_faces))
+/// Face is transversely cut by the clip plane.
+fn clip_transverse_face(
+    face: &Face,
+    edge_results: &[ClippedEdge],
+    builder: &mut ClipBuilder,
+    id: &str,
+    plane: ClipPlane,
+) -> Result<Vec<Face>, String> {
+    match face.support {
+        Support::Plane {
+            origin: f_origin,
+            u,
+            v,
+        } => clip_planar_face(face, (f_origin, u, v), edge_results, builder, plane),
+        Support::Round {
+            origin: c_origin,
+            axis,
+            ref_x,
+            lower: [_, r0],
+            upper: [_, r1],
+            outward,
+        } => {
+            if r0 != r1 {
+                return Err(format!("ClipPlane '{id}' cannot trim conical surface"));
+            }
+            clip_round_face(
+                face,
+                (c_origin, axis, ref_x, r0, outward),
+                edge_results,
+                builder,
+                id,
+                plane,
+            )
+        }
+    }
 }
