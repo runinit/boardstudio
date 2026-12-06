@@ -395,20 +395,91 @@ impl Renderer {
         }
 
         let legends_changed = if let Some(decals) = input.legend_decals {
-            self.legends = match self.upload_legends(input.legend_atlas, decals) {
-                Ok(batch) => batch,
-                Err(error) => {
-                    web_sys::console::warn_2(
-                        &JsValue::from_str("Skipping keycap legends after patch upload failure:"),
-                        &error,
-                    );
-                    None
-                }
-            };
+            self.replace_patch_legends(input.legend_atlas, decals);
             true
         } else {
             false
         };
+        let removed_any = self.remove_patched_bodies(&removals);
+        let mut touched_ids = self.upsert_patched_bodies(upserts, &input.mechanical_stack);
+        let mut batches_dropped = self.drop_inactive_batches();
+        self.revision = input.revision;
+        let stack_was_empty = self.mechanical_stack.is_empty();
+        let stack_is_empty = input.mechanical_stack.is_empty();
+        self.mechanical_stack = input.mechanical_stack;
+        let was_focused = !self.focused_ids.is_empty();
+        let was_live = self.live_preview_active;
+        self.focused_ids.clear();
+        self.clear_live_preview();
+
+        let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
+        let pcb_explode = explode_offset(pcb_index);
+        let pcb_z_delta = self.shift_patch_board_base(
+            pcb_explode,
+            input.pcb_z_shift,
+            stack_was_empty != stack_is_empty,
+        );
+        let pcb_shift_matrix =
+            (pcb_z_delta != 0.0).then(|| Mat4::from_translation(Vec3::new(0.0, 0.0, pcb_z_delta)));
+        let pcb_explode = (pcb_index >= 0).then_some(pcb_explode);
+        let mut explode_changed = self.refresh_patched_objects(
+            &stack_ranks,
+            pcb_explode,
+            pcb_shift_matrix,
+            &mut touched_ids,
+        );
+        let (batch_explode_changed, split_batches_dropped) = self.refresh_patched_batches(
+            &stack_ranks,
+            pcb_explode,
+            pcb_shift_matrix,
+            &mut touched_ids,
+        );
+        explode_changed |= batch_explode_changed;
+        batches_dropped |= split_batches_dropped;
+
+        let any_batch_mask_dirty = self.batches.iter().any(|b| b.mask_dirty);
+        let bodies_changed =
+            removed_any || !touched_ids.is_empty() || any_batch_mask_dirty || batches_dropped;
+        let geometry_changed = bodies_changed || pcb_z_delta != 0.0;
+        if geometry_changed {
+            self.update_scene_bounds();
+        }
+        if pcb_z_delta != 0.0
+            || explode_changed
+            || was_focused
+            || was_live
+            || self.state.view == "section"
+        {
+            self.apply_state();
+        } else if bodies_changed {
+            self.apply_incremental_body_patch(&touched_ids);
+        } else if legends_changed {
+            self.sync_legends();
+        }
+        if geometry_changed || explode_changed {
+            self.update_camera();
+        }
+        Ok(true)
+    }
+
+    fn replace_patch_legends(
+        &mut self,
+        atlas: Option<LegendAtlasInput>,
+        decals: LegendDecalsInput,
+    ) {
+        self.legends = match self.upload_legends(atlas, decals) {
+            Ok(batch) => batch,
+            Err(error) => {
+                web_sys::console::warn_2(
+                    &JsValue::from_str("Skipping keycap legends after patch upload failure:"),
+                    &error,
+                );
+                None
+            }
+        };
+    }
+
+    fn remove_patched_bodies(&mut self, removals: &HashSet<String>) -> bool {
         let prev_objects_len = self.objects.len();
         self.objects
             .retain(|item| item.body.is_none() || !removals.contains(&item.id));
@@ -422,6 +493,14 @@ impl Renderer {
                 }
             }
         }
+        removed_any
+    }
+
+    fn upsert_patched_bodies(
+        &mut self,
+        upserts: Vec<SceneObject>,
+        mechanical_stack: &[StackLayerInput],
+    ) -> HashSet<String> {
         // Index body objects by id once so per-upsert matching is O(1).
         let mut body_index: HashMap<String, usize> = HashMap::with_capacity(self.objects.len());
         for (index, old) in self.objects.iter().enumerate() {
@@ -478,7 +557,7 @@ impl Renderer {
                 let can_keep_in_batch = {
                     let batch = &self.batches[b_idx];
                     let member = &batch.members[m_idx];
-                    batch_key(&item, &input.mechanical_stack).as_ref() == Some(&batch.key)
+                    batch_key(&item, mechanical_stack).as_ref() == Some(&batch.key)
                         && member.groups == item.groups
                         && member.fingerprint.same_upload(fingerprint)
                 };
@@ -502,26 +581,29 @@ impl Renderer {
                 self.objects.push(uploaded);
             }
         }
+        touched_ids
+    }
+
+    fn drop_inactive_batches(&mut self) -> bool {
         let before_batches = self.batches.len();
         self.batches
             .retain(|batch| batch.members.iter().any(|m| m.active));
-        let mut batches_dropped = self.batches.len() != before_batches;
-        self.revision = input.revision;
-        let stack_was_empty = self.mechanical_stack.is_empty();
-        let stack_is_empty = input.mechanical_stack.is_empty();
-        self.mechanical_stack = input.mechanical_stack;
-        let was_focused = !self.focused_ids.is_empty();
-        let was_live = self.live_preview_active;
-        self.focused_ids.clear();
-        self.clear_live_preview();
-        let pcb_index = stack_index_with_ranks(&stack_ranks, "pcb");
-        let pcb_explode = explode_offset(pcb_index);
+        self.batches.len() != before_batches
+    }
+
+    fn shift_patch_board_base(
+        &mut self,
+        pcb_explode: f32,
+        pcb_z_shift: Option<f32>,
+        stack_presence_changed: bool,
+    ) -> f32 {
+        let stack_is_empty = self.mechanical_stack.is_empty();
         let mut pcb_z_delta = 0.0_f32;
         if let Some(base) = &mut self.board_base {
             base.explode = pcb_explode;
-            let next_z_shift = if let Some(shift) = input.pcb_z_shift.filter(|v| v.is_finite()) {
+            let next_z_shift = if let Some(shift) = pcb_z_shift.filter(|v| v.is_finite()) {
                 shift
-            } else if stack_was_empty != stack_is_empty {
+            } else if stack_presence_changed {
                 if stack_is_empty { 0.0 } else { -base.thickness }
             } else {
                 base.pcb_z_shift
@@ -533,8 +615,16 @@ impl Renderer {
                     base.pcb_transform * Mat4::from_translation(Vec3::new(0.0, 0.0, pcb_z_delta));
             }
         }
-        let pcb_shift_matrix =
-            (pcb_z_delta != 0.0).then(|| Mat4::from_translation(Vec3::new(0.0, 0.0, pcb_z_delta)));
+        pcb_z_delta
+    }
+
+    fn refresh_patched_objects(
+        &mut self,
+        stack_ranks: &HashMap<String, i32>,
+        pcb_explode: Option<f32>,
+        pcb_shift_matrix: Option<Mat4>,
+        touched_ids: &mut HashSet<String>,
+    ) -> bool {
         let mut explode_changed = false;
         for object in &mut self.objects {
             if let Some(delta) = pcb_shift_matrix
@@ -550,17 +640,28 @@ impl Renderer {
                 }
             }
             let next_explode = object_explode_with_ranks(
-                &stack_ranks,
+                stack_ranks,
                 &object.id,
                 &object.groups,
                 object.body.as_ref(),
-                (pcb_index >= 0).then_some(pcb_explode),
+                pcb_explode,
             );
             if object.explode != next_explode {
                 object.explode = next_explode;
                 explode_changed = true;
             }
         }
+        explode_changed
+    }
+
+    fn refresh_patched_batches(
+        &mut self,
+        stack_ranks: &HashMap<String, i32>,
+        pcb_explode: Option<f32>,
+        pcb_shift_matrix: Option<Mat4>,
+        touched_ids: &mut HashSet<String>,
+    ) -> (bool, bool) {
+        let mut explode_changed = false;
         let mut promoted_from_batches: Vec<RenderObject> = Vec::new();
         for batch in &mut self.batches {
             if let Some(delta) = pcb_shift_matrix
@@ -569,47 +670,8 @@ impl Renderer {
                 batch.base_transform = batch.base_transform * delta;
                 batch.render_object.base_transform = batch.base_transform;
             }
-            let mut batch_target_explode: Option<f32> = None;
-            let mut split_indices: Vec<(usize, f32)> = Vec::new();
-            for (m_idx, member) in batch.members.iter_mut().enumerate() {
-                if !member.active {
-                    continue;
-                }
-                let mut groups_diverged = false;
-                if let Some(body) = &member.body {
-                    let prev_groups = member.groups.clone();
-                    refresh_body_groups(
-                        &member.id,
-                        body,
-                        &mut member.groups,
-                        &self.mechanical_stack,
-                    );
-                    groups_diverged = member.groups != prev_groups
-                        || (batch.key.kind == BatchKind::ComponentBody
-                            && self
-                                .mechanical_stack
-                                .iter()
-                                .any(|layer| layer.id == member.id));
-                }
-                let next_explode = object_explode_with_ranks(
-                    &stack_ranks,
-                    &member.id,
-                    &member.groups,
-                    member.body.as_ref(),
-                    (pcb_index >= 0).then_some(pcb_explode),
-                );
-                if groups_diverged {
-                    split_indices.push((m_idx, next_explode));
-                    continue;
-                }
-                match batch_target_explode {
-                    None => batch_target_explode = Some(next_explode),
-                    Some(target) if target != next_explode => {
-                        split_indices.push((m_idx, next_explode));
-                    }
-                    Some(_) => {}
-                }
-            }
+            let (batch_target_explode, split_indices) =
+                batch.plan_patch_splits(&self.mechanical_stack, stack_ranks, pcb_explode);
             if !split_indices.is_empty() {
                 let batch_lines = batch.render_object.lines.as_ref().map(|l| &l.geometry);
                 for (m_idx, member_explode) in split_indices {
@@ -652,69 +714,47 @@ impl Renderer {
                 explode_changed = true;
             }
         }
-        if !promoted_from_batches.is_empty() {
+        let batches_dropped = if promoted_from_batches.is_empty() {
+            false
+        } else {
             self.objects.extend(promoted_from_batches);
-            let before_after_split = self.batches.len();
-            self.batches
-                .retain(|batch| batch.members.iter().any(|m| m.active));
-            batches_dropped |= self.batches.len() != before_after_split;
-        }
-        let any_batch_mask_dirty = self.batches.iter().any(|b| b.mask_dirty);
-        let geometry_changed = removed_any
-            || !touched_ids.is_empty()
-            || any_batch_mask_dirty
-            || batches_dropped
-            || pcb_z_delta != 0.0;
-        if geometry_changed {
-            self.update_scene_bounds();
-        }
-        if pcb_z_delta != 0.0
-            || explode_changed
-            || was_focused
-            || was_live
-            || self.state.view == "section"
+            self.drop_inactive_batches()
+        };
+        (explode_changed, batches_dropped)
+    }
+
+    fn apply_incremental_body_patch(&mut self, touched_ids: &HashSet<String>) {
         {
-            self.apply_state();
-        } else if removed_any || !touched_ids.is_empty() || any_batch_mask_dirty || batches_dropped
-        {
-            {
-                let _edges_span = PerfSpan::new("bs:apply_state_edges");
-                let clip = self.section_clip;
-                for item in &mut self.objects {
-                    if touched_ids.contains(&item.id) {
-                        item.visible = object_visible(item, &self.state, &self.focused_ids);
-                        ensure_edges(&self.context, &self.edge_template, item, &self.state, true);
-                        let highlight = self.live_highlights.get(&item.id).copied();
-                        apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
-                    }
-                }
-                for batch in &mut self.batches {
-                    if batch.mask_dirty {
-                        batch.mask_dirty = false;
-                        batch.apply_state(
-                            &self.context,
-                            &self.edge_template,
-                            &self.state,
-                            &self.focused_ids,
-                            clip,
-                            &self.live_highlights,
-                            true,
-                        );
-                    }
+            let _edges_span = PerfSpan::new("bs:apply_state_edges");
+            let clip = self.section_clip;
+            for item in &mut self.objects {
+                if touched_ids.contains(&item.id) {
+                    item.visible = object_visible(item, &self.state, &self.focused_ids);
+                    ensure_edges(&self.context, &self.edge_template, item, &self.state, true);
+                    let highlight = self.live_highlights.get(&item.id).copied();
+                    apply_object_state(item, &self.state, &self.focused_ids, clip, highlight);
                 }
             }
-            self.sync_legends();
-            {
-                let _shadows_span = PerfSpan::new("bs:apply_state_shadows");
-                self.update_shadows();
+            for batch in &mut self.batches {
+                if batch.mask_dirty {
+                    batch.mask_dirty = false;
+                    batch.apply_state(
+                        &self.context,
+                        &self.edge_template,
+                        &self.state,
+                        &self.focused_ids,
+                        clip,
+                        &self.live_highlights,
+                        true,
+                    );
+                }
             }
-        } else if legends_changed {
-            self.sync_legends();
         }
-        if geometry_changed || explode_changed {
-            self.update_camera();
+        self.sync_legends();
+        {
+            let _shadows_span = PerfSpan::new("bs:apply_state_shadows");
+            self.update_shadows();
         }
-        Ok(true)
     }
 
     fn update_scene_bounds(&mut self) {
@@ -1934,6 +1974,190 @@ fn transform_is_finite(transform: Mat4) -> bool {
     cols.iter().flatten().all(|v| v.is_finite())
 }
 
+struct BatchMeshData {
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    colors: Option<Vec<Srgba>>,
+    all_indices: Vec<u32>,
+    all_triangles: Vec<[Vec3; 3]>,
+    all_lines: Vec<Vec3>,
+    finite_shadow_vertices: bool,
+}
+
+impl BatchMeshData {
+    fn with_capacity(total_verts: usize, total_lines: usize, has_vertex_colors: bool) -> Self {
+        Self {
+            positions: Vec::with_capacity(total_verts),
+            normals: Vec::with_capacity(total_verts),
+            colors: has_vertex_colors.then(|| Vec::with_capacity(total_verts)),
+            all_indices: Vec::with_capacity(total_verts),
+            all_triangles: Vec::with_capacity(total_verts / 3),
+            all_lines: Vec::with_capacity(total_lines),
+            finite_shadow_vertices: true,
+        }
+    }
+
+    fn append_member(
+        &mut self,
+        scene_order: usize,
+        item: SceneObject,
+        fp: MeshFingerprint,
+    ) -> BatchMember {
+        let v_start = self.positions.len();
+        let i_start = self.all_indices.len();
+        let t_start = self.all_triangles.len();
+        let l_start = self.all_lines.len();
+        let member_template = item.template;
+        if let Some(template) = &member_template {
+            self.append_template(template, &item.lines, v_start);
+        } else {
+            self.append_mesh(&item.mesh, &item.lines, v_start);
+        }
+
+        let points = self.positions[v_start..]
+            .iter()
+            .chain(&self.all_lines[l_start..])
+            .copied();
+        let (m_low, m_high) = if member_template.is_some() && self.finite_shadow_vertices {
+            bounds_of(points)
+        } else {
+            bounds_of(points.inspect(|point| {
+                self.finite_shadow_vertices &=
+                    point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+            }))
+        };
+        let local_aabb = m_low.x.is_finite().then_some((m_low, m_high));
+        BatchMember {
+            id: item.id,
+            groups: item.groups,
+            body: item.body,
+            model: item.model,
+            template: member_template,
+            fingerprint: fp,
+            local_aabb,
+            vertex_range: v_start..self.positions.len(),
+            index_range: i_start..self.all_indices.len(),
+            tri_range: t_start..self.all_triangles.len(),
+            line_range: l_start..self.all_lines.len(),
+            pose: Mat4::identity(),
+            active: true,
+            visible: true,
+            excluded: false,
+            needs_override: false,
+            scene_order,
+        }
+    }
+
+    fn append_template(&mut self, instance: &TemplateInstance, lines: &[Vec3], v_start: usize) {
+        let tpl = &instance.template;
+        let transform = instance.transform;
+        let identity = transform == Mat4::identity();
+        let pure_translation = !identity && super::scene::is_pure_translation(transform);
+        let append_points = |destination: &mut Vec<Vec3>, points: &[Vec3]| {
+            if identity {
+                destination.extend_from_slice(points);
+            } else if pure_translation {
+                let offset = transform.w.truncate();
+                destination.extend(points.iter().map(|&p| p + offset));
+            } else {
+                destination.extend(
+                    points
+                        .iter()
+                        .map(|&p| (transform * p.extend(1.0)).truncate()),
+                );
+            }
+        };
+        append_points(&mut self.positions, &tpl.positions);
+        if !tpl.has_explicit_normals && !(identity || pure_translation) {
+            for [a, b, c] in self.positions[v_start..].as_chunks::<3>().0 {
+                let n = (*b - *a).cross(*c - *a).normalize();
+                self.normals.extend_from_slice(&[n, n, n]);
+            }
+        } else if identity || pure_translation {
+            self.normals.extend_from_slice(&tpl.normals);
+        } else {
+            let normal_matrix = transform
+                .invert()
+                .unwrap_or_else(Mat4::identity)
+                .transpose();
+            self.normals.extend(
+                tpl.normals
+                    .iter()
+                    .map(|&n| (normal_matrix * n.extend(0.0)).truncate().normalize()),
+            );
+        }
+        self.append_colors(tpl.colors.as_deref());
+        self.append_unindexed_triangles(v_start);
+        if instance.has_instance_lines {
+            self.all_lines.extend_from_slice(lines);
+        } else if !tpl.lines.is_empty() {
+            append_points(&mut self.all_lines, &tpl.lines);
+        }
+        self.finite_shadow_vertices &= tpl.finite_vertices && transform_is_finite(transform);
+    }
+
+    fn append_mesh(&mut self, mesh: &CpuMesh, lines: &[Vec3], v_start: usize) {
+        let item_positions = mesh_positions(mesh);
+        let item_normals = mesh.normals.as_deref().unwrap_or_default();
+        self.positions.extend_from_slice(item_positions);
+        if item_normals.len() == item_positions.len() {
+            self.normals.extend_from_slice(item_normals);
+        } else {
+            self.normals
+                .resize(self.positions.len(), Vec3::new(0.0, 0.0, 1.0));
+        }
+        self.append_colors(mesh.colors.as_deref());
+        match &mesh.indices {
+            Indices::None => self.append_unindexed_triangles(v_start),
+            Indices::U8(indices) => self.append_indexed_triangles(v_start, item_positions, indices),
+            Indices::U16(indices) => {
+                self.append_indexed_triangles(v_start, item_positions, indices)
+            }
+            Indices::U32(indices) => {
+                self.append_indexed_triangles(v_start, item_positions, indices)
+            }
+        }
+        self.all_lines.extend_from_slice(lines);
+    }
+
+    fn append_colors(&mut self, source: Option<&[Srgba]>) {
+        if let Some(colors) = &mut self.colors {
+            if let Some(source) = source {
+                colors.extend_from_slice(source);
+            } else {
+                colors.resize(self.positions.len(), Srgba::WHITE);
+            }
+        }
+    }
+
+    fn append_unindexed_triangles(&mut self, v_start: usize) {
+        let positions = &self.positions[v_start..];
+        let base_v = v_start as u32;
+        for i in 0..positions.len() as u32 {
+            self.all_indices.push(base_v + i);
+        }
+        for tri in positions.as_chunks::<3>().0 {
+            self.all_triangles.push(*tri);
+        }
+    }
+
+    fn append_indexed_triangles<I: Copy + Into<u32>>(
+        &mut self,
+        v_start: usize,
+        positions: &[Vec3],
+        indices: &[I],
+    ) {
+        let base_v = v_start as u32;
+        for &idx in indices {
+            self.all_indices.push(base_v + idx.into());
+        }
+        for tri in indices.as_chunks::<3>().0 {
+            self.all_triangles
+                .push(tri.map(|idx| positions[idx.into() as usize]));
+        }
+    }
+}
+
 impl MeshBatch {
     #[allow(clippy::too_many_arguments)]
     fn upload(
@@ -1960,182 +2184,20 @@ impl MeshBatch {
 
         let total_verts: usize = objects.iter().map(SceneObject::vertex_count).sum();
         let total_lines: usize = objects.iter().map(SceneObject::line_count).sum();
-        let mut positions = Vec::with_capacity(total_verts);
-        let mut normals = Vec::with_capacity(total_verts);
-        let mut colors = has_vertex_colors.then(|| Vec::with_capacity(total_verts));
-        let mut all_indices = Vec::with_capacity(total_verts);
-        let mut all_triangles = Vec::with_capacity(total_verts / 3);
-        let mut all_lines = Vec::with_capacity(total_lines);
+        let mut mesh = BatchMeshData::with_capacity(total_verts, total_lines, has_vertex_colors);
         let mut members = Vec::with_capacity(objects.len());
-        let mut finite_shadow_vertices = true;
-
         for ((scene_order, item), fp) in slots.into_iter().zip(objects).zip(fps) {
-            let v_start = positions.len();
-            let i_start = all_indices.len();
-            let t_start = all_triangles.len();
-            let l_start = all_lines.len();
-            let base_v = v_start as u32;
-
-            let member_template = if let Some(tpl_inst) = item.template {
-                let tpl = &tpl_inst.template;
-                let transform = tpl_inst.transform;
-                let identity = transform == Mat4::identity();
-                let pure_translation = !identity && super::scene::is_pure_translation(transform);
-                if identity {
-                    positions.extend_from_slice(&tpl.positions);
-                } else if pure_translation {
-                    let offset = transform.w.truncate();
-                    positions.extend(tpl.positions.iter().map(|&p| p + offset));
-                } else {
-                    positions.extend(
-                        tpl.positions
-                            .iter()
-                            .map(|&p| (transform * p.extend(1.0)).truncate()),
-                    );
-                }
-                if !tpl.has_explicit_normals && !(identity || pure_translation) {
-                    for [a, b, c] in positions[v_start..].as_chunks::<3>().0 {
-                        let n = (*b - *a).cross(*c - *a).normalize();
-                        normals.extend_from_slice(&[n, n, n]);
-                    }
-                } else if identity || pure_translation {
-                    normals.extend_from_slice(&tpl.normals);
-                } else {
-                    let normal_matrix = transform
-                        .invert()
-                        .unwrap_or_else(Mat4::identity)
-                        .transpose();
-                    normals.extend(
-                        tpl.normals
-                            .iter()
-                            .map(|&n| (normal_matrix * n.extend(0.0)).truncate().normalize()),
-                    );
-                }
-                if let Some(dst_colors) = &mut colors {
-                    if let Some(src_colors) = &tpl.colors {
-                        dst_colors.extend_from_slice(src_colors);
-                    } else {
-                        dst_colors.resize(positions.len(), Srgba::WHITE);
-                    }
-                }
-                for i in 0..tpl.positions.len() as u32 {
-                    all_indices.push(base_v + i);
-                }
-                for tri in positions[v_start..].as_chunks::<3>().0 {
-                    all_triangles.push(*tri);
-                }
-                if tpl_inst.has_instance_lines {
-                    all_lines.extend_from_slice(&item.lines);
-                } else if !tpl.lines.is_empty() {
-                    if identity {
-                        all_lines.extend_from_slice(&tpl.lines);
-                    } else if pure_translation {
-                        let offset = transform.w.truncate();
-                        all_lines.extend(tpl.lines.iter().map(|&p| p + offset));
-                    } else {
-                        all_lines.extend(
-                            tpl.lines
-                                .iter()
-                                .map(|&p| (transform * p.extend(1.0)).truncate()),
-                        );
-                    }
-                }
-                finite_shadow_vertices &= tpl.finite_vertices && transform_is_finite(transform);
-                Some(tpl_inst)
-            } else {
-                let item_positions = mesh_positions(&item.mesh);
-                let item_normals = item.mesh.normals.as_deref().unwrap_or_default();
-                positions.extend_from_slice(item_positions);
-                if item_normals.len() == item_positions.len() {
-                    normals.extend_from_slice(item_normals);
-                } else {
-                    normals.resize(positions.len(), Vec3::new(0.0, 0.0, 1.0));
-                }
-                if let Some(dst_colors) = &mut colors {
-                    if let Some(src_colors) = &item.mesh.colors {
-                        dst_colors.extend_from_slice(src_colors);
-                    } else {
-                        dst_colors.resize(positions.len(), Srgba::WHITE);
-                    }
-                }
-                match &item.mesh.indices {
-                    Indices::None => {
-                        for i in 0..item_positions.len() as u32 {
-                            all_indices.push(base_v + i);
-                        }
-                        for tri in item_positions.as_chunks::<3>().0 {
-                            all_triangles.push(*tri);
-                        }
-                    }
-                    Indices::U8(indices) => {
-                        for &idx in indices {
-                            all_indices.push(base_v + u32::from(idx));
-                        }
-                        for tri in indices.as_chunks::<3>().0 {
-                            all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
-                        }
-                    }
-                    Indices::U16(indices) => {
-                        for &idx in indices {
-                            all_indices.push(base_v + u32::from(idx));
-                        }
-                        for tri in indices.as_chunks::<3>().0 {
-                            all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
-                        }
-                    }
-                    Indices::U32(indices) => {
-                        for &idx in indices {
-                            all_indices.push(base_v + idx);
-                        }
-                        for tri in indices.as_chunks::<3>().0 {
-                            all_triangles.push(tri.map(|idx| item_positions[idx as usize]));
-                        }
-                    }
-                }
-                all_lines.extend_from_slice(&item.lines);
-                None
-            };
-
-            let (m_low, m_high) = if member_template.is_some() && finite_shadow_vertices {
-                bounds_of(
-                    positions[v_start..]
-                        .iter()
-                        .chain(&all_lines[l_start..])
-                        .copied(),
-                )
-            } else {
-                bounds_of(
-                    positions[v_start..]
-                        .iter()
-                        .chain(&all_lines[l_start..])
-                        .copied()
-                        .inspect(|point| {
-                            finite_shadow_vertices &=
-                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                        }),
-                )
-            };
-            let local_aabb = m_low.x.is_finite().then_some((m_low, m_high));
-            members.push(BatchMember {
-                id: item.id,
-                groups: item.groups,
-                body: item.body,
-                model: item.model,
-                template: member_template,
-                fingerprint: fp,
-                local_aabb,
-                vertex_range: v_start..positions.len(),
-                index_range: i_start..all_indices.len(),
-                tri_range: t_start..all_triangles.len(),
-                line_range: l_start..all_lines.len(),
-                pose: Mat4::identity(),
-                active: true,
-                visible: true,
-                excluded: false,
-                needs_override: false,
-                scene_order,
-            });
+            members.push(mesh.append_member(scene_order, item, fp));
         }
+        let BatchMeshData {
+            positions,
+            normals,
+            colors,
+            all_indices,
+            all_triangles,
+            all_lines,
+            finite_shadow_vertices,
+        } = mesh;
 
         let (low, high) = bounds_of(
             members
@@ -2247,6 +2309,48 @@ impl MeshBatch {
             mask_dirty: false,
             all_default_visible: true,
         }
+    }
+
+    fn plan_patch_splits(
+        &mut self,
+        mechanical_stack: &[StackLayerInput],
+        stack_ranks: &HashMap<String, i32>,
+        pcb_explode: Option<f32>,
+    ) -> (Option<f32>, Vec<(usize, f32)>) {
+        let mut batch_target_explode: Option<f32> = None;
+        let mut split_indices = Vec::new();
+        for (m_idx, member) in self.members.iter_mut().enumerate() {
+            if !member.active {
+                continue;
+            }
+            let mut groups_diverged = false;
+            if let Some(body) = &member.body {
+                let prev_groups = member.groups.clone();
+                refresh_body_groups(&member.id, body, &mut member.groups, mechanical_stack);
+                groups_diverged = member.groups != prev_groups
+                    || (self.key.kind == BatchKind::ComponentBody
+                        && mechanical_stack.iter().any(|layer| layer.id == member.id));
+            }
+            let next_explode = object_explode_with_ranks(
+                stack_ranks,
+                &member.id,
+                &member.groups,
+                member.body.as_ref(),
+                pcb_explode,
+            );
+            if groups_diverged {
+                split_indices.push((m_idx, next_explode));
+                continue;
+            }
+            match batch_target_explode {
+                None => batch_target_explode = Some(next_explode),
+                Some(target) if target != next_explode => {
+                    split_indices.push((m_idx, next_explode));
+                }
+                Some(_) => {}
+            }
+        }
+        (batch_target_explode, split_indices)
     }
 
     fn reuse_with(
