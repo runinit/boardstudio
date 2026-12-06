@@ -1,6 +1,8 @@
 use crate::footprint_graphics::Graphic;
+use crate::parts_preview::PartsPreviewRecipeMember;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::{EnvelopeOrigin, Pad, PartDefinition, Side, Vec2};
+use boardstudio_web_ui_model::PtrRc;
 use dioxus::prelude::{Signal, WritableExt};
 use std::{
     cell::{Cell, RefCell},
@@ -446,6 +448,106 @@ pub(super) fn visible_hidden(definition_id: &str, visibility: &Visibility) -> BT
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum PreviewFailure {
+    Unsupported,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PreviewContent {
+    pub(super) members: Vec<PreviewGeometry>,
+    pub(super) layers: Vec<PreviewLayer>,
+    pub(super) view_box: String,
+}
+
+/// Memo dependencies of one preview request: `(scope, snapshot_token,
+/// definition, recipe_identity, recipe, selection_generation, use_fallback_recipe)`.
+pub(super) type PreviewInputDeps = (
+    Option<Scope>,
+    SnapshotToken,
+    Option<PtrRc<PartDefinition>>,
+    String,
+    Vec<PartsPreviewRecipeMember>,
+    u64,
+    bool,
+);
+
+/// Source identity of one preview request plus the recipe it renders. The
+/// definition and recipe are serialized into the identity so any content change
+/// advances `next_preview_owner`'s generation. An empty, settled recipe falls
+/// back to previewing the selected definition alone.
+pub(super) fn preview_input(
+    (
+        scope,
+        snapshot_token,
+        definition,
+        recipe_identity,
+        recipe,
+        selection_generation,
+        use_fallback_recipe,
+    ): PreviewInputDeps,
+) -> (PreviewInput, Rc<Vec<PartsPreviewRecipeMember>>) {
+    let definition = definition.as_deref();
+    let recipe = if use_fallback_recipe {
+        definition
+            .map(|definition| PartsPreviewRecipeMember {
+                id: "switch".into(),
+                definition: definition.clone(),
+                assets: Vec::new(),
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+                side: Side::Front,
+                generator_parameters: Default::default(),
+            })
+            .into_iter()
+            .collect()
+    } else {
+        recipe
+    };
+    let input = PreviewInput {
+        scope,
+        snapshot_token,
+        definition_id: definition.map_or_else(String::new, |definition| definition.id.clone()),
+        definition_json: definition
+            .and_then(|definition| serde_json::to_string(definition).ok())
+            .unwrap_or_default(),
+        recipe_identity: format!(
+            "{}:{}",
+            recipe_identity,
+            serde_json::to_string(&recipe).unwrap_or_default()
+        ),
+        selection_generation,
+    };
+    (input, Rc::new(recipe))
+}
+
+/// Projects an owner-tagged async result onto the current owner; a result
+/// captured for any other generation is never shown.
+pub(super) fn current_result<T>(
+    state: Option<(PreviewOwner, T)>,
+    current: &PreviewOwner,
+) -> Option<T> {
+    state
+        .filter(|(owner, _)| owner_is_current(owner, current))
+        .map(|(_, result)| result)
+}
+
+/// Layers the stage toolbar may show: only a ready 2D preview publishes any.
+pub(super) fn published_stage_layers(
+    definition: Option<&PartDefinition>,
+    show_2d: bool,
+    matching: Option<&Result<PreviewContent, PreviewFailure>>,
+) -> StageLayersSnapshot {
+    match (definition, show_2d, matching) {
+        (Some(definition), true, Some(Ok(content))) => StageLayersSnapshot {
+            definition_id: definition.id.clone(),
+            layers: content.layers.clone(),
+        },
+        _ => StageLayersSnapshot::default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_fixtures::{definition, pad};
@@ -707,6 +809,78 @@ mod tests {
             Some((None, "module:controller".into())),
             &scope,
         ));
+    }
+
+    #[test]
+    fn fallback_recipe_previews_the_definition_and_identity_tracks_content() {
+        let definition = definition();
+        let deps = |definition: Option<PartDefinition>| {
+            let definition = definition.map(|definition| PtrRc(Rc::new(definition)));
+            (
+                None,
+                SnapshotToken(3),
+                definition,
+                "id".into(),
+                vec![],
+                9,
+                true,
+            )
+        };
+        let (input, recipe) = preview_input(deps(Some(definition.clone())));
+        assert_eq!((recipe.len(), recipe[0].id.as_str()), (1, "switch"));
+        assert_eq!(recipe[0].definition, definition);
+        assert_eq!(input.definition_id, definition.id);
+        assert!(input.recipe_identity.starts_with("id:"));
+        let mut edited = definition.clone();
+        edited.name = "edited".into();
+        assert_ne!(preview_input(deps(Some(edited))).0, input);
+        let (empty, recipe) = preview_input(deps(None));
+        assert!(recipe.is_empty() && empty.definition_id.is_empty());
+    }
+
+    #[test]
+    fn only_current_ready_2d_results_publish_stage_layers() {
+        let definition = definition();
+        let input = preview_input((None, SnapshotToken(1), None, String::new(), vec![], 1, true)).0;
+        let current = PreviewOwner {
+            input,
+            generation: 2,
+        };
+        let stale = PreviewOwner {
+            generation: 1,
+            ..current.clone()
+        };
+        assert_eq!(
+            current_result(Some((current.clone(), 7)), &current),
+            Some(7)
+        );
+        assert_eq!(current_result(Some((stale, 7)), &current), None);
+
+        let layers = vec![PreviewLayer {
+            id: "drills".into(),
+            label: "Drills".into(),
+            group: "Footprint",
+        }];
+        let ready = Ok(PreviewContent {
+            members: vec![],
+            layers: layers.clone(),
+            view_box: String::new(),
+        });
+        let published = published_stage_layers(Some(&definition), true, Some(&ready));
+        assert_eq!(
+            (published.definition_id, published.layers),
+            (definition.id.clone(), layers)
+        );
+        let unsupported = Err(PreviewFailure::Unsupported);
+        for (definition, show_2d, matching) in [
+            (Some(&definition), false, Some(&ready)),
+            (None, true, Some(&ready)),
+            (Some(&definition), true, Some(&unsupported)),
+            (Some(&definition), true, None),
+        ] {
+            let published = published_stage_layers(definition, show_2d, matching);
+            assert_eq!(published, StageLayersSnapshot::default());
+        }
     }
 }
 

@@ -30,171 +30,71 @@ use std::{
     rc::Rc,
 };
 
-#[derive(Clone, Debug)]
-enum PreviewFailure {
-    Unsupported,
-    Failed(String),
+type RecipeMembers = Vec<crate::parts_preview::PartsPreviewRecipeMember>;
+type SourceState = (PreviewOwner, Result<PreviewContent, PreviewFailure>);
+type SampleState = (
+    PreviewOwner,
+    Option<Result<Rc<crate::parts_preview::PartsPreviewSnapshot>, String>>,
+);
+
+/// 2D/3D/Split mode: dock-driven stage previews share the workspace dock's
+/// mode while embedded inline previews keep their own local 2D/3D toggle.
+#[derive(Clone, Copy)]
+struct PreviewViewMode {
+    dock: Option<PartsDockViewMode>,
+    local_show_3d: Signal<bool>,
+    set: Callback<PartsViewMode>,
 }
 
-#[derive(Clone, Debug)]
-struct PreviewContent {
-    members: Vec<PreviewGeometry>,
-    layers: Vec<PreviewLayer>,
-    view_box: String,
+impl PreviewViewMode {
+    fn mode(self) -> PartsViewMode {
+        effective_view_mode(self.dock.map(|mode| mode.0()), (self.local_show_3d)())
+    }
+
+    fn show_3d(self) -> bool {
+        self.mode().shows_3d()
+    }
 }
 
-/// The Parts slot supplies accepted immutable source identity; this component
-/// owns only its transient generator request and visibility controls.
-#[component]
-pub fn PartsPreviewPanel(
-    definition: Option<Rc<PartDefinition>>,
-    recipe: Vec<crate::parts_preview::PartsPreviewRecipeMember>,
-    recipe_error: Option<String>,
-    recipe_pending: bool,
-    recipe_identity: String,
-    preview_title: Option<String>,
-    scope: Option<Scope>,
-    snapshot_token: SnapshotToken,
-    generator_draft: Option<GeneratorPreviewDraft>,
-    #[props(default = false)] start_in_3d: bool,
-    #[props(default)] header_action: Option<Element>,
-    #[props(default)] preset_cutout: Option<String>,
-) -> Element {
-    let runtime = use_context::<Rc<crate::runtime::Runtime>>();
-    let selection_generation = use_context::<PartsSelectionGeneration>().0;
-    let preview_activation = use_context::<PartsPreviewActivation>().0;
-    let use_fallback_recipe = recipe.is_empty() && recipe_error.is_none() && !recipe_pending;
-    let definition_key = definition.clone().map(PtrRc);
-    let preview_input = use_memo(use_reactive(
-        (
-            &scope,
-            &snapshot_token,
-            &definition_key,
-            &recipe_identity,
-            &recipe,
-            &selection_generation(),
-            &use_fallback_recipe,
-        ),
-        |(
-            scope,
-            snapshot_token,
-            definition,
-            recipe_identity,
-            recipe,
-            selection_generation,
-            use_fallback_recipe,
-        )| {
-            let definition = definition.as_deref();
-            let recipe = if use_fallback_recipe {
-                definition
-                    .map(
-                        |definition| crate::parts_preview::PartsPreviewRecipeMember {
-                            id: "switch".into(),
-                            definition: definition.clone(),
-                            assets: Vec::new(),
-                            at: Vec2 { x: 0.0, y: 0.0 },
-                            rotation: 0.0,
-                            side: Side::Front,
-                            generator_parameters: Default::default(),
-                        },
-                    )
-                    .into_iter()
-                    .collect()
-            } else {
-                recipe
-            };
-            let input = PreviewInput {
-                scope,
-                snapshot_token,
-                definition_id: definition
-                    .map_or_else(String::new, |definition| definition.id.clone()),
-                definition_json: definition
-                    .and_then(|definition| serde_json::to_string(definition).ok())
-                    .unwrap_or_default(),
-                recipe_identity: format!(
-                    "{}:{}",
-                    recipe_identity,
-                    serde_json::to_string(&recipe).unwrap_or_default()
-                ),
-                selection_generation,
-            };
-            (input, Rc::new(recipe))
-        },
-    ));
-    let preview_input = preview_input.read();
-    let (input, recipe) = &*preview_input;
-    let recipe = PtrRc(recipe.clone());
-    let last_input = use_hook(|| Rc::new(RefCell::new(None::<PreviewInput>)));
-    let generation_counter = use_hook(|| Rc::new(Cell::new(0_u64)));
-    let current_owner = next_preview_owner(&last_input, &generation_counter, input.clone());
-    let generation = current_owner.generation;
-    let lease_slot = use_hook(|| Rc::new(crate::parts_preview::PartsPreviewLeaseSlot::default()));
-    lease_slot.select_generation(generation);
-    use_drop({
-        let lease_slot = lease_slot.clone();
-        move || lease_slot.invalidate()
-    });
-    // Dock-driven stage previews share the workspace dock's 2D/3D/Split mode
-    // while embedded inline previews keep their own local 2D/3D toggle.
-    let dock_view_mode = try_use_context::<PartsDockViewMode>();
-    let dock_driven = dock_view_mode.is_some();
+fn use_preview_view_mode(start_in_3d: bool) -> PreviewViewMode {
+    let dock = try_use_context::<PartsDockViewMode>();
     let mut local_show_3d = use_signal(|| start_in_3d);
-    let view_mode =
-        move || effective_view_mode(dock_view_mode.map(|mode| mode.0()), local_show_3d());
-    let show_3d = move || view_mode().shows_3d();
-    let show_2d = move || view_mode().shows_2d();
-    let set_view_mode = use_callback(move |value: PartsViewMode| {
-        if let Some(mode) = dock_view_mode {
+    let set = use_callback(move |value: PartsViewMode| {
+        if let Some(mode) = dock {
             let mut dock = mode.0;
             dock.set(value);
         } else {
             local_show_3d.set(value.shows_3d());
         }
     });
-    let previous_activation = use_hook(|| Rc::new(RefCell::new(None::<(String, u64, u64)>)));
-    use_effect(use_reactive(
-        (&input.definition_id, &preview_activation(), &generation),
-        {
-            let previous_activation = previous_activation.clone();
-            let lease_slot = lease_slot.clone();
-            move |(definition_id, activation_generation, generation)| {
-                let activation = (definition_id.clone(), activation_generation, generation);
-                let mut previous = previous_activation.borrow_mut();
-                if let Some((previous_definition, previous_activation, previous_generation)) =
-                    previous.replace(activation)
-                {
-                    if should_reset_preview_mode(
-                        Some((previous_definition.as_str(), previous_activation)),
-                        (definition_id.as_str(), activation_generation),
-                    ) {
-                        set_view_mode.call(PartsViewMode::Footprint2D);
-                    }
-                    if previous_generation != generation {
-                        lease_slot.invalidate_generation(previous_generation);
-                    }
-                }
-            }
-        },
-    ));
-    // Retire the 3D lease whenever the preview leaves 3D, however the switch
-    // was initiated (dock-owned or local toggle). `invalidate` is idempotent.
-    let was_3d = use_hook(|| Rc::new(Cell::new(show_3d())));
-    use_effect(use_reactive(&show_3d(), {
-        let lease_slot = lease_slot.clone();
-        let was_3d = was_3d.clone();
-        move |now_3d| {
-            if was_3d.replace(now_3d) && !now_3d {
-                lease_slot.invalidate();
-            }
-        }
-    }));
-    let source = use_resource(use_reactive(
+    PreviewViewMode {
+        dock,
+        local_show_3d,
+        set,
+    }
+}
+
+/// The owner-tagged 2D footprint and isolated 3D sample resources. Every result is tagged with the `PreviewOwner` it was requested for, so a
+/// superseded generation never renders; the 3D sample replaces the lease only
+/// while the preview shows 3D.
+fn use_preview_sources(
+    definition: &Option<Rc<PartDefinition>>,
+    current_owner: &PreviewOwner,
+    recipe: &PtrRc<RecipeMembers>,
+    recipe_error: &Option<String>,
+    recipe_pending: bool,
+    show_3d: bool,
+    lease_slot: &Rc<crate::parts_preview::PartsPreviewLeaseSlot>,
+) -> (Resource<SourceState>, Resource<SampleState>) {
+    let runtime = use_context::<Rc<crate::runtime::Runtime>>();
+    let PreviewOwner { input, generation } = current_owner;
+    let footprint = use_resource(use_reactive(
         (
-            &definition,
+            definition,
             input,
-            &generation,
-            &recipe,
-            &recipe_error,
+            generation,
+            recipe,
+            recipe_error,
             &recipe_pending,
         ),
         |(definition, input, generation, recipe, recipe_error, recipe_pending)| async move {
@@ -205,26 +105,24 @@ pub fn PartsPreviewPanel(
             } else {
                 match definition {
                     Some(_) if !recipe.is_empty() => load_recipe_preview(&recipe).await,
-                    None => Err(PreviewFailure::Unsupported),
                     _ => Err(PreviewFailure::Unsupported),
                 }
             };
             (PreviewOwner { input, generation }, result)
         },
     ));
-    let sample_source = use_resource(use_reactive(
+    let sample = use_resource(use_reactive(
         (
-            &definition,
+            definition,
             input,
-            &generation,
-            &scope,
-            &show_3d(),
-            &recipe,
-            &recipe_error,
+            generation,
+            &input.scope,
+            &show_3d,
+            recipe,
+            recipe_error,
             &recipe_pending,
         ),
         {
-            let runtime = runtime.clone();
             let lease_slot = lease_slot.clone();
             move |(
                 definition,
@@ -240,10 +138,7 @@ pub fn PartsPreviewPanel(
                 let lease_slot = lease_slot.clone();
                 let recipe_error = recipe_error.clone();
                 async move {
-                    if !show_3d {
-                        return (PreviewOwner { input, generation }, None);
-                    }
-                    if recipe_pending {
+                    if !show_3d || recipe_pending {
                         return (PreviewOwner { input, generation }, None);
                     }
                     if let Some(error) = recipe_error {
@@ -291,21 +186,112 @@ pub fn PartsPreviewPanel(
             }
         },
     ));
+    (footprint, sample)
+}
+
+/// The Parts slot supplies accepted immutable source identity; this component
+/// owns only its transient generator request and visibility controls.
+#[component]
+pub fn PartsPreviewPanel(
+    definition: Option<Rc<PartDefinition>>,
+    recipe: RecipeMembers,
+    recipe_error: Option<String>,
+    recipe_pending: bool,
+    recipe_identity: String,
+    preview_title: Option<String>,
+    scope: Option<Scope>,
+    snapshot_token: SnapshotToken,
+    generator_draft: Option<GeneratorPreviewDraft>,
+    #[props(default = false)] start_in_3d: bool,
+    #[props(default)] header_action: Option<Element>,
+    #[props(default)] preset_cutout: Option<String>,
+) -> Element {
+    let selection_generation = use_context::<PartsSelectionGeneration>().0;
+    let preview_activation = use_context::<PartsPreviewActivation>().0;
+    let use_fallback_recipe = recipe.is_empty() && recipe_error.is_none() && !recipe_pending;
+    let definition_key = definition.clone().map(PtrRc);
+    let preview_input = use_memo(use_reactive(
+        (
+            &scope,
+            &snapshot_token,
+            &definition_key,
+            &recipe_identity,
+            &recipe,
+            &selection_generation(),
+            &use_fallback_recipe,
+        ),
+        preview_input,
+    ));
+    let preview_input = preview_input.read();
+    let (input, recipe) = &*preview_input;
+    let recipe = PtrRc(recipe.clone());
+    let last_input = use_hook(|| Rc::new(RefCell::new(None::<PreviewInput>)));
+    let generation_counter = use_hook(|| Rc::new(Cell::new(0_u64)));
+    let current_owner = next_preview_owner(&last_input, &generation_counter, input.clone());
+    let generation = current_owner.generation;
+    let lease_slot = use_hook(|| Rc::new(crate::parts_preview::PartsPreviewLeaseSlot::default()));
+    lease_slot.select_generation(generation);
+    use_drop({
+        let lease_slot = lease_slot.clone();
+        move || lease_slot.invalidate()
+    });
+    let view_mode = use_preview_view_mode(start_in_3d);
+    let dock_driven = view_mode.dock.is_some();
+    let previous_activation = use_hook(|| Rc::new(RefCell::new(None::<(String, u64, u64)>)));
+    use_effect(use_reactive(
+        (&input.definition_id, &preview_activation(), &generation),
+        {
+            let previous_activation = previous_activation.clone();
+            let lease_slot = lease_slot.clone();
+            move |(definition_id, activation_generation, generation)| {
+                let activation = (definition_id.clone(), activation_generation, generation);
+                let mut previous = previous_activation.borrow_mut();
+                if let Some((previous_definition, previous_activation, previous_generation)) =
+                    previous.replace(activation)
+                {
+                    if should_reset_preview_mode(
+                        Some((previous_definition.as_str(), previous_activation)),
+                        (definition_id.as_str(), activation_generation),
+                    ) {
+                        view_mode.set.call(PartsViewMode::Footprint2D);
+                    }
+                    if previous_generation != generation {
+                        lease_slot.invalidate_generation(previous_generation);
+                    }
+                }
+            }
+        },
+    ));
+    // Retire the 3D lease whenever the preview leaves 3D, however the switch
+    // was initiated (dock-owned or local toggle). `invalidate` is idempotent.
+    let was_3d = use_hook(|| Rc::new(Cell::new(view_mode.show_3d())));
+    use_effect(use_reactive(&view_mode.show_3d(), {
+        let lease_slot = lease_slot.clone();
+        let was_3d = was_3d.clone();
+        move |now_3d| {
+            if was_3d.replace(now_3d) && !now_3d {
+                lease_slot.invalidate();
+            }
+        }
+    }));
+    let (source, sample_source) = use_preview_sources(
+        &definition,
+        &current_owner,
+        &recipe,
+        &recipe_error,
+        recipe_pending,
+        view_mode.show_3d(),
+        &lease_slot,
+    );
     let local_visibility = use_signal(Visibility::default);
     let stage_layers = try_use_context::<PartsStageViewLayers>();
     let visibility = stage_layers.map_or(local_visibility, |layers| layers.visibility);
-    let matching = source
-        .read()
-        .clone()
-        .filter(|(owner, _)| owner_is_current(owner, &current_owner))
-        .map(|(_, result)| result);
-    let published_layers = match (&definition, show_2d(), &matching) {
-        (Some(def), true, Some(Ok(content))) => StageLayersSnapshot {
-            definition_id: def.id.clone(),
-            layers: content.layers.clone(),
-        },
-        _ => StageLayersSnapshot::default(),
-    };
+    let matching = current_result(source.read().clone(), &current_owner);
+    let published_layers = published_stage_layers(
+        definition.as_deref(),
+        view_mode.mode().shows_2d(),
+        matching.as_ref(),
+    );
     use_effect(use_reactive((&published_layers,), move |(published,)| {
         let Some(mut target) = stage_layers.map(|layers| layers.layers) else {
             return;
@@ -339,10 +325,7 @@ pub fn PartsPreviewPanel(
     let definition_id = definition.id.clone();
     let stored_visibility = visibility.read().clone();
     let hidden = visible_hidden(&definition_id, &stored_visibility);
-    let sample_state = sample_source.read().clone();
-    let matching_sample = sample_state
-        .filter(|(owner, _)| owner_is_current(owner, &current_owner))
-        .and_then(|(_, result)| result);
+    let matching_sample = current_result(sample_source.read().clone(), &current_owner).flatten();
 
     let toggle_layer = move |layer_id: String| {
         toggle_layer_in(visibility, &definition_id, &layer_id);
@@ -356,12 +339,12 @@ pub fn PartsPreviewPanel(
         rsx! {
         ToggleGroup {
             aria_label: "Part preview view", horizontal: true,
-            pressed: Some([usize::from(show_3d())].into_iter().collect()),
+            pressed: Some([usize::from(view_mode.show_3d())].into_iter().collect()),
             on_pressed_change: move |next: std::collections::HashSet<usize>| {
                 if next.contains(&0) {
-                    set_view_mode.call(PartsViewMode::Footprint2D);
+                    view_mode.set.call(PartsViewMode::Footprint2D);
                     lease_slot.invalidate();
-                } else if next.contains(&1) { set_view_mode.call(PartsViewMode::Model3D); }
+                } else if next.contains(&1) { view_mode.set.call(PartsViewMode::Model3D); }
             },
             ToggleItem { index: 0usize, aria_label: "2D footprint", class: "max-[960px]:min-h-11 max-[960px]:min-w-11 [@media(pointer:coarse)]:min-h-control-touch [@media(pointer:coarse)]:min-w-control-touch",
                 svg { class: "fill-none stroke-current stroke-[1.5]", view_box: "0 0 20 20", "aria-hidden": "true",
@@ -382,7 +365,7 @@ pub fn PartsPreviewPanel(
     let sample_failed = matching_sample
         .as_ref()
         .is_none_or(|result| result.is_err());
-    let mode = view_mode();
+    let mode = view_mode.mode();
     let sample_ready = matching_sample.as_ref().is_some_and(Result::is_ok);
     let content_3d = mode.shows_3d().then(|| {
         rsx! {
@@ -575,7 +558,7 @@ pub fn PartsPreviewPanel(
     rsx! {
         section { class: "relative order-2 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl bg-card shadow-sm [section[aria-roledescription=carousel]_&]:order-none [section[aria-roledescription=carousel]_&]:min-h-[260px] [section[aria-roledescription=carousel]_&]:h-[320px] [section[aria-roledescription=carousel]_&]:p-3 [section[aria-roledescription=carousel]_&]:bg-canvas", "aria-label": "Parts footprint preview",
             h2 { class: "display-font flex-none min-h-[72px] m-0 pt-5 pr-[120px] pb-5 pl-4 text-[17px] font-normal [section[aria-roledescription=carousel]_&]:min-h-0 [section[aria-roledescription=carousel]_&]:p-0 [section[aria-roledescription=carousel]_&]:text-base", "{heading}" }
-            if !show_3d() || recipe_pending || sample_failed {
+            if !mode.shows_3d() || recipe_pending || sample_failed {
                 div { class: "absolute right-3 top-3 z-10 [section[aria-roledescription=carousel]_&]:static [section[aria-roledescription=carousel]_&]:my-2 [section[aria-roledescription=carousel]_&]:self-start", {view_controls.clone()} }
             }
             if let Some(draft) = generator_draft.as_ref() {
