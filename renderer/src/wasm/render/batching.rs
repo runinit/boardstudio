@@ -412,31 +412,13 @@ fn batch_local_bounds(members: &[BatchMember]) -> Option<(Vec3, Vec3)> {
     low.x.is_finite().then_some((low, high))
 }
 
-struct BatchRenderObjectSpec {
-    geometry_fingerprint: u64,
-    explode: f32,
-    pcb_placed: bool,
-    base_transform: Mat4,
-    raw_color: Srgba,
-    roughness: f32,
-    metallic: f32,
-    has_vertex_colors: bool,
-    has_lines: bool,
-    has_models_group: bool,
-    is_keycap: bool,
+fn upload_batch_gpu_geometry(
+    env: &BatchUploadEnv<'_>,
+    mesh: &BatchMeshData,
     full_aabb: Option<(Vec3, Vec3)>,
     full_lines_aabb: AxisAlignedBoundingBox,
-    finite_shadow_vertices: bool,
-}
-
-fn build_batch_render_object(
-    env: &BatchUploadEnv<'_>,
-    spec: &BatchRenderObjectSpec,
-    mesh: &BatchMeshData,
-    all_triangles: &Rc<[[Vec3; 3]]>,
-) -> (RenderObject, Srgba) {
-    let gpu_aabb = spec
-        .full_aabb
+) -> (GpuMesh, Option<Gm<WorldLines, SectionMaterial>>) {
+    let gpu_aabb = full_aabb
         .map(|(lo, hi)| AxisAlignedBoundingBox::new_with_positions(&[lo, hi]))
         .unwrap_or(AxisAlignedBoundingBox::EMPTY);
     let geometry = GpuMesh::from_parts(
@@ -453,72 +435,10 @@ fn build_batch_render_object(
             env.gl,
             env.line_vertex_shader,
             &mesh.all_lines,
-            spec.full_lines_aabb,
+            full_lines_aabb,
         )
     });
-    let physical = material_from_parts(
-        env.context,
-        spec.raw_color,
-        spec.roughness,
-        spec.metallic,
-        spec.has_vertex_colors,
-    );
-    let base_color = physical.albedo;
-    let mut groups = Vec::new();
-    if spec.has_models_group {
-        groups.push("Models".to_owned());
-    }
-    if spec.is_keycap {
-        groups.push("Keycaps".to_owned());
-    }
-    let edges_pending = !all_triangles.is_empty() && !spec.has_lines;
-    let render_object = RenderObject {
-        id: String::new(),
-        groups,
-        body: None,
-        explode: spec.explode,
-        fingerprint: MeshFingerprint {
-            geometry: spec.geometry_fingerprint,
-            attributes: 0,
-            material: [
-                u32::from_le_bytes([
-                    spec.raw_color.r,
-                    spec.raw_color.g,
-                    spec.raw_color.b,
-                    spec.raw_color.a,
-                ]),
-                spec.roughness.to_bits(),
-                spec.metallic.to_bits(),
-            ],
-        },
-        model: None,
-        visible: true,
-        triangles: RenderTriangles::Ready(Rc::clone(all_triangles)),
-        pick_chunks: std::cell::OnceCell::new(),
-        shadow_footprint: Default::default(),
-        shadow_caps: None,
-        local_aabb: spec.full_aabb,
-        finite_shadow_vertices: spec.finite_shadow_vertices,
-        lines,
-        edges: None,
-        edges_pending,
-        precomputed_edges: None,
-        object: Gm::new(
-            geometry,
-            SectionMaterial {
-                physical,
-                section: None,
-                depth_only: false,
-            },
-        ),
-        base_transform: spec.base_transform,
-        pcb_placed: spec.pcb_placed,
-        pose: Mat4::identity(),
-        handle_length: None,
-        base_color,
-        scene_order: 0,
-    };
-    (render_object, base_color)
+    (geometry, lines)
 }
 
 impl MeshBatch {
@@ -550,24 +470,64 @@ impl MeshBatch {
             AxisAlignedBoundingBox::new_with_positions(&mesh.all_lines)
         };
         let all_triangles: Rc<[[Vec3; 3]]> = Rc::from(std::mem::take(&mut mesh.all_triangles));
-        let spec = BatchRenderObjectSpec {
-            geometry_fingerprint,
-            explode,
-            pcb_placed,
-            base_transform,
+        let (geometry, lines) = upload_batch_gpu_geometry(env, &mesh, full_aabb, full_lines_aabb);
+        let physical = material_from_parts(
+            env.context,
             raw_color,
             roughness,
             metallic,
             has_vertex_colors,
-            has_lines,
-            has_models_group: key.has_models_group,
-            is_keycap,
-            full_aabb,
-            full_lines_aabb,
+        );
+        let base_color = physical.albedo;
+        let mut groups = Vec::new();
+        if key.has_models_group {
+            groups.push("Models".to_owned());
+        }
+        if is_keycap {
+            groups.push("Keycaps".to_owned());
+        }
+        let edges_pending = !all_triangles.is_empty() && !has_lines;
+        let render_object = RenderObject {
+            id: String::new(),
+            groups,
+            body: None,
+            explode,
+            fingerprint: MeshFingerprint {
+                geometry: geometry_fingerprint,
+                attributes: 0,
+                material: [
+                    u32::from_le_bytes([raw_color.r, raw_color.g, raw_color.b, raw_color.a]),
+                    roughness.to_bits(),
+                    metallic.to_bits(),
+                ],
+            },
+            model: None,
+            visible: true,
+            triangles: RenderTriangles::Ready(Rc::clone(&all_triangles)),
+            pick_chunks: std::cell::OnceCell::new(),
+            shadow_footprint: Default::default(),
+            shadow_caps: None,
+            local_aabb: full_aabb,
             finite_shadow_vertices: mesh.finite_shadow_vertices,
+            lines,
+            edges: None,
+            edges_pending,
+            precomputed_edges: None,
+            object: Gm::new(
+                geometry,
+                SectionMaterial {
+                    physical,
+                    section: None,
+                    depth_only: false,
+                },
+            ),
+            base_transform,
+            pcb_placed,
+            pose: Mat4::identity(),
+            handle_length: None,
+            base_color,
+            scene_order: 0,
         };
-        let (render_object, base_color) =
-            build_batch_render_object(env, &spec, &mesh, &all_triangles);
         let BatchMeshData {
             positions,
             normals,

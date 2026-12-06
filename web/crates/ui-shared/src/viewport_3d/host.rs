@@ -362,15 +362,7 @@ pub fn Viewport3D(
         &source,
         &view,
         inputs,
-        SceneProjectionInput {
-            theme: &theme,
-            board_style,
-            preview: view.preview.map(Rc::as_ref),
-            model_rows: matching_model_rows,
-            keycaps_preview: keycaps_preview.as_deref(),
-            warm_scene_key: None,
-        },
-        case.map(|_| view.preview.is_some()),
+        keycaps_preview.as_deref(),
     ) {
         Ok(projection) => projection,
         Err(error) => return rsx! { p { role: "alert", "3D preview unavailable: {error}" } },
@@ -396,7 +388,10 @@ pub fn Viewport3D(
         .cloned();
     let assembly_layers = assembly_layers_with_descriptors(
         generated_layers,
-        assembly.into_iter().flat_map(assembly_part_rows),
+        assembly
+            .into_iter()
+            .flat_map(assembly_part_rows)
+            .map(|(id, label)| (id.to_owned(), label.to_owned())),
     );
     let stage_overlay = overlay;
     let overlay = ViewerOverlayConfig {
@@ -455,8 +450,7 @@ fn resolve_projection(
     source: &ViewportSource,
     view: &SourceView<'_>,
     inputs: ProjectionInputs,
-    scene: SceneProjectionInput<'_>,
-    case_pcb_ready: Option<bool>,
+    keycaps_preview: Option<&KeycapsCadPreview>,
 ) -> Result<Rc<RendererSceneProjection>, String> {
     let cached = projection_cache
         .borrow()
@@ -468,11 +462,13 @@ fn resolve_projection(
     let key = warm_scene_key(
         source,
         view.identity,
-        scene.theme,
-        scene.board_style,
-        scene.model_rows,
-        scene.keycaps_preview,
+        &inputs.theme,
+        inputs.board_style,
+        view.model_rows,
+        keycaps_preview,
     );
+    let case_pcb_ready =
+        matches!(source, ViewportSource::Case(_)).then_some(view.preview.is_some());
     let projected = owner.next(view.identity).and_then(|identity| {
         let payload = warm_projection(key, |warm_scene_key| {
             let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:viewport_project_scene");
@@ -480,8 +476,12 @@ fn resolve_projection(
                 source,
                 &identity,
                 SceneProjectionInput {
+                    theme: &inputs.theme,
+                    board_style: inputs.board_style,
+                    preview: view.preview.map(Rc::as_ref),
+                    model_rows: view.model_rows,
+                    keycaps_preview,
                     warm_scene_key,
-                    ..scene
                 },
             )
         })?;
@@ -512,11 +512,11 @@ fn resolve_projection(
 /// stack layers no descriptor covers.
 fn assembly_part_rows(
     assembly: &boardstudio_model::model::MechanicalAssembly,
-) -> impl Iterator<Item = (String, String)> + '_ {
+) -> impl Iterator<Item = (&str, &str)> + '_ {
     assembly
         .part_descriptors
         .iter()
-        .map(|descriptor| (descriptor.id.clone(), descriptor.label.clone()))
+        .map(|descriptor| (descriptor.id.as_str(), descriptor.label.as_str()))
         .chain(
             assembly
                 .stack
@@ -529,11 +529,11 @@ fn assembly_part_rows(
                 })
                 .map(|layer| {
                     let label = if layer.id == "battery" {
-                        "Battery".to_owned()
+                        "Battery"
                     } else {
-                        layer.id.clone()
+                        layer.id.as_str()
                     };
-                    (layer.id.clone(), label)
+                    (layer.id.as_str(), label)
                 }),
         )
 }
@@ -542,7 +542,7 @@ fn selectable_layers(scene: Option<&CadScene>) -> Vec<String> {
     let mut layers = vec!["pcb".to_owned()];
     if let Some(scene) = scene {
         if let Some(assembly) = &scene.mechanical {
-            layers.extend(assembly_part_rows(assembly).map(|(id, _)| id));
+            layers.extend(assembly_part_rows(assembly).map(|(id, _)| id.to_owned()));
             if !assembly.gasket_supports.is_empty() {
                 layers.push("gaskets".to_owned());
             }

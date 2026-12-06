@@ -971,7 +971,7 @@ struct GpuResources {
 }
 
 impl GpuResources {
-    fn new(canvas: HtmlCanvasElement) -> Result<Self, JsValue> {
+    fn new(canvas: HtmlCanvasElement) -> Result<(Self, GroundStage), JsValue> {
         let options = Object::new();
         Reflect::set(&options, &JsValue::from_str("alpha"), &JsValue::TRUE)?;
         Reflect::set(&options, &JsValue::from_str("antialias"), &JsValue::TRUE)?;
@@ -993,6 +993,7 @@ impl GpuResources {
         )]
         let context = three_d::core::Context::from_gl_context(Arc::new(low_level))
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let ground = GroundStage::new(&context);
         let line_vertex_shader = Mesh::new(
             &context,
             &CpuMesh {
@@ -1024,17 +1025,20 @@ impl GpuResources {
                 },
             )
         };
-        Ok(Self {
-            context,
-            gl,
-            section_plane,
-            legend_program: None,
-            supersample: None,
-            max_texture_size,
-            line_vertex_shader,
-            edge_template,
-            has_rendered: false,
-        })
+        Ok((
+            Self {
+                context,
+                gl,
+                section_plane,
+                legend_program: None,
+                supersample: None,
+                max_texture_size,
+                line_vertex_shader,
+                edge_template,
+                has_rendered: false,
+            },
+            ground,
+        ))
     }
 
     fn resize_supersample(&mut self, width: u32, height: u32) {
@@ -1063,8 +1067,11 @@ impl GpuResources {
         }
     }
 
-    fn dispose(&mut self) {
+    fn clear_supersample(&mut self) {
         self.supersample = None;
+    }
+
+    fn clear_program_cache(&mut self) {
         // Cached Programs hold cloned Contexts. Empty the cache to break that
         // ownership cycle before the renderer's final Context is dropped.
         if let Ok(mut programs) = self.context.programs.write() {
@@ -1294,7 +1301,7 @@ struct LightingAndShadows {
 }
 
 impl LightingAndShadows {
-    fn new(context: &three_d::core::Context) -> Self {
+    fn new(context: &three_d::core::Context, ground: GroundStage) -> Self {
         Self {
             light: DirectionalLight::new(
                 context,
@@ -1315,7 +1322,7 @@ impl LightingAndShadows {
                 Vec3::new(0.15, -0.82, 0.55).normalize(),
             ),
             ambient: AmbientLight::new(context, 0.36, Srgba::WHITE),
-            ground: GroundStage::new(context),
+            ground,
             directional_shadow_key: None,
             desired_directional_shadow_key: None,
             directional_shadow_dirty: false,
@@ -1393,8 +1400,8 @@ impl Renderer {
     #[wasm_bindgen(constructor)]
     pub fn new(canvas: HtmlCanvasElement) -> Result<Renderer, JsValue> {
         let _span = PerfSpan::new("bs:renderer_new");
-        let gpu = GpuResources::new(canvas)?;
-        let lighting = LightingAndShadows::new(&gpu.context);
+        let (gpu, ground) = GpuResources::new(canvas)?;
+        let lighting = LightingAndShadows::new(&gpu.context, ground);
         let camera_rig = CameraRig::new(Viewport::new_at_origo(1, 1));
         Ok(Renderer {
             gpu,
@@ -2200,9 +2207,10 @@ impl Renderer {
         self.live_preview.proxies.clear();
         self.live_preview.live_highlights.clear();
         self.live_preview.transient_board = None;
+        self.gpu.clear_supersample();
         self.lighting.clear_shadows();
         self.lighting.ground.clear_scene();
-        self.gpu.dispose();
+        self.gpu.clear_program_cache();
     }
 }
 

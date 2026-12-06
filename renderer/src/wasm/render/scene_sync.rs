@@ -90,17 +90,12 @@ impl Renderer {
         &mut self,
         atlas: Option<LegendAtlasInput>,
         decals: LegendDecalsInput,
-        phase: &str,
+        warning: &'static str,
     ) {
         self.scene.legends = match self.upload_legends(atlas, decals) {
             Ok(batch) => batch,
             Err(error) => {
-                web_sys::console::warn_2(
-                    &JsValue::from_str(&format!(
-                        "Skipping keycap legends after {phase} upload failure:"
-                    )),
-                    &error,
-                );
+                web_sys::console::warn_2(&JsValue::from_str(warning), &error);
                 None
             }
         };
@@ -157,7 +152,7 @@ impl Renderer {
         self.replace_legends_with_warning(
             items.legend_atlas,
             items.legend_decals.unwrap_or_default(),
-            "scene",
+            "Skipping keycap legends after scene upload failure:",
         );
         self.scene.focused_ids.clear();
         let mut prev = PreviousScene::take(self, reservations, &mut items.objects);
@@ -390,7 +385,11 @@ impl Renderer {
         }
 
         let legends_changed = if let Some(decals) = input.legend_decals {
-            self.replace_legends_with_warning(input.legend_atlas, decals, "patch");
+            self.replace_legends_with_warning(
+                input.legend_atlas,
+                decals,
+                "Skipping keycap legends after patch upload failure:",
+            );
             true
         } else {
             false
