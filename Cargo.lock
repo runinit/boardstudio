@@ -460,16 +460,19 @@ dependencies = [
  "num-traits",
  "once_cell",
  "proc-macro2",
+ "regex",
  "serde",
  "serde_json",
  "slab",
  "syn 2.0.119",
+ "tokio",
  "tracing-subscriber",
  "tracing-wasm",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
+ "zerocopy",
 ]
 
 [[package]]

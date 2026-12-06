@@ -81,6 +81,16 @@ web-sys = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.79"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# Match the native dev/test feature union resolved by `--workspace` (from `core`'s `regex`,
+# `renderer`'s `half` -> `zerocopy`, `parts`'s `tokio`, and `layout`'s
+# `boardstudio-web-catalogue/test-support`) so `-p <subset>` quick checks reuse `dioxus`
+# and every web crate unit compiled by full `check.py` instead of rebuilding them.
+boardstudio-web-catalogue = { path = "crates/catalogue", features = ["test-support"] }
+regex = { version = "=1.13.1", default-features = false, features = ["std", "perf", "unicode"] }
+tokio = { version = "=1.53.1", features = ["macros", "rt", "time"] }
+zerocopy = { version = "=0.8.59", default-features = false, features = ["derive", "simd"] }
+
 [[example]]
 name = "case-settings"
 required-features = ["page"]
