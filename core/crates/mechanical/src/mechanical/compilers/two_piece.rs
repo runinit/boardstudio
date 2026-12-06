@@ -2,6 +2,7 @@
 
 use super::exact_lowering::{FilletOps, has_arcs};
 use super::mounts;
+use super::sandwich::{clip_z, push_opening};
 use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, PlateMount, apply_opening_allowance,
     closure_joint, cnc_body_contours, difference, enclosure_openings, intersection,
@@ -56,10 +57,7 @@ pub(super) fn inset_windows(
         windows.extend(
             crate::case::offset_polygon(&ring.points, -inset, id)?
                 .into_iter()
-                .map(|points| Contour {
-                    points,
-                    hole: false,
-                }),
+                .map(solid_contour),
         );
     }
     if windows.is_empty() {
@@ -90,13 +88,7 @@ fn profile_contains(contours: &[Contour], at: Vec2, radius: f64) -> bool {
 }
 
 fn cut_window(windows: &[Contour], points: Vec<Vec2>) -> Result<Vec<Contour>, String> {
-    difference(
-        windows,
-        &[Contour {
-            points,
-            hole: false,
-        }],
-    )
+    difference(windows, &[solid_contour(points)])
 }
 
 fn blocker_windows(
@@ -110,22 +102,6 @@ fn blocker_windows(
     // rectangles fall back to the boolean union. Touching rectangles also
     // take the overlay path so shared edges merge exactly as before.
     let mut bounds: Option<(Vec2, Vec2)> = None;
-    let extend_bounds = |bounds: &mut Option<(Vec2, Vec2)>, points: &[Vec2]| {
-        let (lo, hi) = points_bounds(points);
-        *bounds = Some(match *bounds {
-            Some((blo, bhi)) => (
-                Vec2 {
-                    x: blo.x.min(lo.x),
-                    y: blo.y.min(lo.y),
-                },
-                Vec2 {
-                    x: bhi.x.max(hi.x),
-                    y: bhi.y.max(hi.y),
-                },
-            ),
-            None => (lo, hi),
-        });
-    };
     if let Some(board) = ctx
         .document
         .boards
@@ -160,30 +136,33 @@ fn blocker_windows(
             })
             .map(|point| part_to_world(point, &part.pose, part.side.clone()))
             .to_vec();
+            let (lo, hi) = points_bounds(&points);
             let disjoint = match bounds {
-                Some((blo, bhi)) => {
-                    let (lo, hi) = points_bounds(&points);
-                    hi.x < blo.x || lo.x > bhi.x || hi.y < blo.y || lo.y > bhi.y
-                }
+                Some((blo, bhi)) => hi.x < blo.x || lo.x > bhi.x || hi.y < blo.y || lo.y > bhi.y,
                 None => true,
             };
             if disjoint {
-                extend_bounds(&mut bounds, &points);
-                windows.push(Contour {
-                    points,
-                    hole: false,
-                });
+                windows.push(solid_contour(points));
             } else {
                 windows = profile_overlay(
                     &windows,
-                    &[Contour {
-                        points: points.clone(),
-                        hole: false,
-                    }],
+                    &[solid_contour(points.clone())],
                     BooleanOverlayRule::Union,
                 )?;
-                extend_bounds(&mut bounds, &points);
             }
+            bounds = Some(match bounds {
+                Some((blo, bhi)) => (
+                    Vec2 {
+                        x: blo.x.min(lo.x),
+                        y: blo.y.min(lo.y),
+                    },
+                    Vec2 {
+                        x: bhi.x.max(hi.x),
+                        y: bhi.y.max(hi.y),
+                    },
+                ),
+                None => (lo, hi),
+            });
         }
     }
     if windows.is_empty() {
@@ -254,21 +233,19 @@ fn add_blind_closure_seats(
     seam: f64,
     seat_depth: f64,
 ) -> Result<(), (&'static str, String)> {
-    if !closures.is_empty() && !mounts::can_receive_blind_screw(ctx.config, "top-case") {
-        return Err((
-            "blind-receiver",
-            "Select a solid upper-shell process for the blind closure receivers.".into(),
-        ));
-    }
+    require_land(
+        closures.is_empty() || mounts::can_receive_blind_screw(ctx.config, "top-case"),
+        "blind-receiver",
+        "Select a solid upper-shell process for the blind closure receivers.".into(),
+    )?;
     for mount in closures {
         let (semantic, hardware) =
             mounts::receiver_hardware(ctx.config, "top-case", mount.hole_diameter, 0.0, seat_depth);
-        if seat_depth < hardware.thread_diameter * 0.75 {
-            return Err((
-                "blind-receiver",
-                "The bezel needs more stock above the seam for blind closure screws.".into(),
-            ));
-        }
+        require_land(
+            seat_depth >= hardware.thread_diameter * 0.75,
+            "blind-receiver",
+            "The bezel needs more stock above the seam for blind closure screws.".into(),
+        )?;
         let id = format!("seat:{}", mount.id);
         top.body.feature_semantics.insert(id.clone(), semantic);
         top.body
@@ -295,14 +272,7 @@ fn tabbed_plate(
     let mut plate = core.to_vec();
     for mount in mounts.iter().filter(|m| !inside_outline(m.at, &edges)) {
         let points = connected_pad(mount.at, mounts::boss_diameter(config, mount) / 2.0, &edges);
-        plate = profile_overlay(
-            &plate,
-            &[Contour {
-                points,
-                hole: false,
-            }],
-            BooleanOverlayRule::Union,
-        )?;
+        plate = profile_overlay(&plate, &[solid_contour(points)], BooleanOverlayRule::Union)?;
     }
     // A tab bridge can enter the plate core but must preserve its apertures.
     difference(&intersection(&plate, cavity)?, &cutout_windows(core))
@@ -312,11 +282,48 @@ fn cutout_windows(plate: &[Contour]) -> Vec<Contour> {
     plate
         .iter()
         .filter(|ring| ring.hole)
-        .map(|ring| Contour {
-            hole: false,
-            points: ring.points.clone(),
-        })
+        .map(|ring| solid_contour(ring.points.clone()))
         .collect()
+}
+
+type RimCavity = (Vec<Contour>, Vec<Contour>, Vec<Contour>, Option<f64>);
+type ClosureSet = (Vec<Mount>, Vec<Contour>);
+
+fn solid_contour(points: Vec<Vec2>) -> Contour {
+    Contour {
+        points,
+        hole: false,
+    }
+}
+
+pub(super) fn case_ir(
+    ctx: &CompileContext<'_>,
+    id: &str,
+    name: &str,
+    z: f64,
+    thickness: f64,
+    contours: Vec<Contour>,
+) -> CaseIR {
+    plate_case_ir(
+        ctx.document.revision,
+        id,
+        name,
+        &ctx.config.board_id,
+        Some(z),
+        thickness,
+        contours,
+    )
+}
+
+fn outboard(
+    ctx: &CompileContext<'_>,
+    around: &[Contour],
+    protected: &[Contour],
+    prefix: &str,
+    radius: f64,
+    z: (f64, f64),
+) -> Result<Vec<Mount>, (&'static str, String)> {
+    mounts::outboard_mounts(ctx, around, protected, prefix, radius, z).map_err(geometry_error)
 }
 
 pub(super) fn build_two_piece(
@@ -360,162 +367,52 @@ fn build_shells(
     let seam = spec.parting_seam_z.unwrap_or(default_seam);
     let top_z = d.plate_top.max(spec.bezel_top_height);
     let closure_depth = mounts::INSERT_SEAT_DEPTH.min(top_z - seam - joints::MIN_BLIND_ROOF_MM);
-    if !(seam > d.floor_z && seam < top_z) {
-        return Err((
-            "parting-seam",
-            "The parting seam must be above the case floor and below the top of the bezel.".into(),
-        ));
-    }
-    if integrated && seam > d.plate_bottom {
-        return Err((
-            "parting-seam",
-            format!(
-                "The integrated plate seam (+{seam:.2} mm) must stay at or below the plate \
-                 underside (+{:.2} mm) so the 1.50 mm switch web is never truncated. Lower \
-                 parting_seam_z to +{:.2} mm or below.",
-                d.plate_bottom, d.plate_bottom
-            ),
-        ));
-    }
-    if mode == PlateMount::Top && top_z <= d.plate_top {
-        return Err((
-            "plate-mount-receiver",
-            "Top Mount has a zero-depth receiver. Raise bezel_top_height above the plate top."
-                .into(),
-        ));
-    }
-    if mode == PlateMount::Top && seam > d.plate_top {
-        return Err((
-            "parting-seam",
-            "The Top Mount parting seam must stay at or below the upper bearing pads.".into(),
-        ));
-    }
-    if mode == PlateMount::Bottom && top_z <= mounts::head_pocket_ceiling(d.plate_top) {
-        return Err((
-            "plate-mount-head-clearance",
-            "Raise bezel_top_height to enclose the plate screw heads and their 0.40 mm clearance."
-                .into(),
-        ));
-    }
-    let geometry_error = |message| ("two-piece-profile", message);
-    let revision = ctx.document.revision;
+    require_land(
+        seam > d.floor_z && seam < top_z,
+        "parting-seam",
+        "The parting seam must be above the case floor and below the top of the bezel.".into(),
+    )?;
+    require_land(
+        !integrated || seam <= d.plate_bottom,
+        "parting-seam",
+        format!(
+            "The integrated plate seam (+{seam:.2} mm) must stay at or below the plate underside (+{:.2} mm) so the 1.50 mm switch web is never truncated. Lower parting_seam_z to +{:.2} mm or below.",
+            d.plate_bottom, d.plate_bottom
+        ),
+    )?;
+    require_land(
+        mode != PlateMount::Top || top_z > d.plate_top,
+        "plate-mount-receiver",
+        "Top Mount has a zero-depth receiver. Raise bezel_top_height above the plate top.".into(),
+    )?;
+    require_land(
+        mode != PlateMount::Top || seam <= d.plate_top,
+        "parting-seam",
+        "The Top Mount parting seam must stay at or below the upper bearing pads.".into(),
+    )?;
+    require_land(
+        mode != PlateMount::Bottom || top_z > mounts::head_pocket_ceiling(d.plate_top),
+        "plate-mount-head-clearance",
+        "Raise bezel_top_height to enclose the plate screw heads and their 0.40 mm clearance."
+            .into(),
+    )?;
     let wall = config.wall_thickness.max(spec.bezel_margin);
     let wall_height = (seam - d.floor_z).max(0.0);
     let mut out = CompiledEnclosure::default();
-    let frame = outer_rings(ctx.frame_contours);
-    let bezel_offset = wall - config.wall_thickness;
-    let rim = if precise {
-        // Earlier generic closure proposals may have enlarged the frame. Size
-        // the precision rim once from the PCB, then reserve separate fastener lands.
-        expanded_outline(
-            &outer_rings(ctx.contours),
-            wall + config.clearance,
-            revision,
-        )
-        .map_err(geometry_error)?
-    } else if bezel_offset > 0.0 {
-        expanded_outline(&frame, bezel_offset, revision).map_err(geometry_error)?
-    } else {
-        frame
-    };
-    let radius = dfm::cavity_corner_radius(config, "bottom", wall_height);
-    let rim = cnc_body_contours(config, revision, rim, radius, &mut out);
-    let core = inset_windows(&rim, wall, "top-case").map_err(geometry_error)?;
-    // Leave enough radial room for an entire receiver and its edge clearance
-    // beyond the switch plate, without reusing the exterior as the plate outline.
-    let closure_diameter = mounts::M2_CLEARANCE + 2.0 * placement::radial_wall(config);
-    let plate_mount_diameter =
-        mounts::default_plate_mount_diameter(config, mode, mounts::M2_CLEARANCE);
-    let fastener_band =
-        closure_diameter.max(plate_mount_diameter) + 2.0 * config.clearance.max(0.4);
-    let extra_rim = if tabbed {
-        fastener_band + config.clearance.max(0.4)
-    } else if integrated {
-        (fastener_band + config.clearance.max(0.4) - wall).max(0.0)
-    } else {
-        0.0
-    };
-    let outer = if extra_rim > 0.0 {
-        expanded_outline(&rim, extra_rim, revision).map_err(geometry_error)?
-    } else {
-        rim
-    };
-    let mut cavity = if tabbed {
-        inset_windows(&outer, wall, "top-case").map_err(geometry_error)?
-    } else {
-        core.clone()
-    };
-
-    // The lower skirt and every bezel boolean start on the same grid, even
-    // when no closure pad was cut into the cavity.
-    cavity = difference(&cavity, &[]).map_err(geometry_error)?;
+    let (outer, core, mut cavity, radius) = rim_and_cavity(ctx, mode, wall, wall_height, &mut out)?;
 
     // The resolver may have filled the effective configuration with generic
     // proposals before the precision rim was built. Use only saved anchors.
     let authored = ctx.document.mechanical.as_ref().unwrap_or(config);
-    let closure_anchors = if precise {
-        &authored.closure_mounts
-    } else {
-        &config.closure_mounts
-    };
-    let protected = if precise {
-        profile_overlay(&core, &outer_rings(ctx.contours), BooleanOverlayRule::Union)
-            .map_err(geometry_error)?
-    } else {
-        Vec::new()
-    };
-    let mut closures = match closure_anchors {
-        Some(anchors) => anchors.clone(),
-        None if precise => mounts::outboard_mounts(
-            ctx,
-            &outer,
-            &protected,
-            placement::MOUNT_PROPOSAL_PREFIX,
-            closure_diameter / 2.0,
-            (d.bottom_z, top_z),
-        )
-        .map_err(geometry_error)?,
-        None => placement::closures(config, ctx.contours, &outer, ctx.keepouts, wall_height),
-    };
-    if precise && closure_anchors.is_none() && closures.is_empty() {
-        return Err((
-            "closure-land",
-            "No outboard shell closure sites fit around the plate and PCB.".into(),
-        ));
-    }
-    for mount in &mut closures {
-        if precise {
-            let diameter = mounts::boss_diameter(config, mount);
-            let envelope = diameter + 2.0 * config.clearance;
-            let radius = envelope / 2.0;
-            if overlaps_pcb(mount.at, envelope, &protected)
-                || !profile_contains(&outer, mount.at, radius)
-            {
-                return Err((
-                    "closure-land",
-                    format!(
-                        "Shell closure '{}' requires an outboard land clear of the plate and PCB.",
-                        mount.id
-                    ),
-                ));
-            }
-            mount.boss_diameter = Some(diameter);
-            // The closure column runs from the exterior bottom up to the blind upper receiver.
-            reserve_fastener_material(&mut cavity, mount).map_err(geometry_error)?;
-        }
-        let mut joint = closure_joint(
-            mount,
-            d,
-            config.clearance,
-            "top-case",
-            vec!["bottom".into()],
-            false,
-        );
-        joint.z_from = d.bottom_z;
-        joint.z_to = if precise { seam + closure_depth } else { top_z };
-        joint.boss_diameter = None;
-        out.joints.push(joint);
-    }
+    let (closures, protected) = closures_and_joints(
+        ctx,
+        &mut out,
+        mode,
+        &core,
+        &outer,
+        &mut cavity,
+        (seam, top_z, closure_depth),
+    )?;
     if precise {
         out.suggested_mounts = Some(closures.clone());
     }
@@ -531,12 +428,11 @@ fn build_shells(
 
     apply_opening_allowance(ctx, &mut out);
 
-    let mut bottom = plate_case_ir(
-        revision,
+    let mut bottom = case_ir(
+        ctx,
         "bottom",
         "Bottom case",
-        &config.board_id,
-        Some(d.bottom_z),
+        d.bottom_z,
         d.bottom_thickness,
         outer.clone(),
     );
@@ -546,67 +442,11 @@ fn build_shells(
     bottom.body.wall_thickness = Some(wall);
     bottom.body.cavity_corner_radius = radius;
 
-    let mut plate_mounts = Vec::new();
-    if tabbed {
-        let receiver = if mode == PlateMount::Top {
-            "top-case"
-        } else {
-            "bottom"
-        };
-        if !mounts::can_receive_blind_screw(config, receiver)
-            || (mode == PlateMount::Bottom && super::super::rules::uses_sheet_bottom(config))
-        {
-            return Err((
-                "blind-receiver",
-                format!(
-                    "Select a solid process for '{receiver}' to receive blind suspension screws."
-                ),
-            ));
-        }
-        plate_mounts = if authored.mounts.is_empty() {
-            mounts::outboard_mounts(
-                ctx,
-                &cavity,
-                &protected,
-                "plate-mount-",
-                plate_mount_diameter / 2.0,
-                (d.floor_z, top_z),
-            )
-            .map_err(geometry_error)?
-        } else {
-            authored.mounts.clone()
-        };
-        if plate_mounts.is_empty() {
-            return Err((
-                "plate-mount-land",
-                "No outboard suspension sites fit next to the plate.".into(),
-            ));
-        }
-        for mount in &mut plate_mounts {
-            let diameter = mount.boss_diameter.unwrap_or_else(|| {
-                mounts::default_plate_mount_diameter(config, mode, mount.hole_diameter)
-            });
-            let radius = diameter / 2.0;
-            if !profile_contains(&cavity, mount.at, radius) {
-                return Err((
-                    "plate-mount-land",
-                    format!(
-                        "Suspension mount '{}' needs clearance from the walls and shell closures.",
-                        mount.id
-                    ),
-                ));
-            }
-            mount.boss_diameter = Some(diameter);
-            let mut pad = mount.clone();
-            if mode == PlateMount::Bottom {
-                // Preserve solid bezel stock around the head pocket even when an
-                // authored lower receiver is narrower than the screw head.
-                let cover = mounts::head_pocket_diameter(mount.hole_diameter) + 2.0;
-                pad.boss_diameter = Some(diameter.max(cover));
-            }
-            reserve_fastener_material(&mut window, &pad).map_err(geometry_error)?;
-        }
-    }
+    let plate_mounts = if tabbed {
+        resolve_plate_mounts(ctx, mode, &cavity, &mut window, &protected, top_z)?
+    } else {
+        Vec::new()
+    };
 
     let receiver_top = if mode == PlateMount::Top {
         top_z.max(d.plate_top + mounts::INSERT_SEAT_DEPTH + joints::MIN_BLIND_ROOF_MM)
@@ -641,24 +481,21 @@ fn build_shells(
         .map_err(geometry_error)?;
         for mount in &plate_mounts {
             let radius = mount.hole_diameter / 2.0 + config.clearance;
-            if !profile_contains(&plate_profile, mount.at, radius)
-                || overlaps_pcb(mount.at, 1.8 * mount.hole_diameter, &cutouts)
-            {
-                return Err((
-                    "plate-mount-land",
-                    format!(
-                        "Suspension mount '{}' requires plate material clear of switch and stabilizer openings.",
-                        mount.id,
-                    ),
-                ));
-            }
+            require_land(
+                profile_contains(&plate_profile, mount.at, radius)
+                    && !overlaps_pcb(mount.at, 1.8 * mount.hole_diameter, &cutouts),
+                "plate-mount-land",
+                format!(
+                    "Suspension mount '{}' requires plate material clear of switch and stabilizer openings.",
+                    mount.id
+                ),
+            )?;
         }
-        let mut plate = plate_case_ir(
-            revision,
+        let mut plate = case_ir(
+            ctx,
             "plate",
             "Switch plate",
-            &config.board_id,
-            Some(d.plate_bottom),
+            d.plate_bottom,
             config.plate_thickness,
             plate_profile,
         );
@@ -666,12 +503,11 @@ fn build_shells(
         out.bodies.push(plate);
     }
     let top_profile = frame_profile(&outer, &window);
-    let mut top = plate_case_ir(
-        revision,
+    let mut top = case_ir(
+        ctx,
         "top-case",
         "Top case",
-        &config.board_id,
-        Some(seam),
+        seam,
         receiver_top - if lower_skirt { d.plate_top } else { seam },
         top_profile,
     );
@@ -698,14 +534,11 @@ fn build_shells(
     );
 
     if mode == PlateMount::Separate {
-        for mount in ctx.suspension_bosses {
-            out.joints.push(suspension_joint(
-                mount,
-                joints::JointKind::RigidSupport,
-                d,
-                config,
-            ));
-        }
+        out.joints.extend(
+            ctx.suspension_bosses
+                .iter()
+                .map(|mount| suspension_joint(mount, joints::JointKind::RigidSupport, d, config)),
+        );
     }
 
     out.stack = stack::build_stack(
@@ -739,15 +572,7 @@ fn build_shells(
         ),
     ] {
         if thickness > 0.0 {
-            let mut foam = plate_case_ir(
-                revision,
-                id,
-                id,
-                &config.board_id,
-                Some(z),
-                thickness,
-                contours.to_vec(),
-            );
+            let mut foam = case_ir(ctx, id, id, z, thickness, contours.to_vec());
             foam.body.role = Some(BodyRole::Foam);
             out.bodies.push(foam);
         }
@@ -788,10 +613,7 @@ fn build_shells(
                 });
             }
             if mode == PlateMount::Bottom && relief.is_none() {
-                let land = Contour {
-                    points: connected_pad(mount.at, radius, &cavity),
-                    hole: false,
-                };
+                let land = solid_contour(connected_pad(mount.at, radius, &cavity));
                 let land = intersection(&[land], &outer)
                     .and_then(|land| difference(&land, ctx.contours))
                     .map_err(geometry_error)?;
@@ -806,8 +628,8 @@ fn build_shells(
                 );
             }
         }
-        out.pending_exact_shells.push(("bottom".into(), bottom_ops));
-        out.pending_exact_shells.push(("top-case".into(), top_ops));
+        out.pending_exact_shells
+            .extend([("bottom".into(), bottom_ops), ("top-case".into(), top_ops)]);
     }
     if precise {
         // Stage 4 checks authored hardware against the full stock. Stage 5
@@ -815,6 +637,222 @@ fn build_shells(
         out.plate_contours = Some(frame_profile(&outer, &cutouts));
     }
     Ok(out)
+}
+
+fn rim_and_cavity(
+    ctx: &CompileContext<'_>,
+    mode: PlateMount,
+    wall: f64,
+    wall_height: f64,
+    out: &mut CompiledEnclosure,
+) -> Result<RimCavity, (&'static str, String)> {
+    let config = ctx.config;
+    let revision = ctx.document.revision;
+    let tabbed = matches!(mode, PlateMount::Top | PlateMount::Bottom);
+    let precise = precise_mode(mode);
+    let frame = outer_rings(ctx.frame_contours);
+    let rim = if precise {
+        // Earlier generic closure proposals may have enlarged the frame. Size
+        // the precision rim once from the PCB, then reserve separate fastener lands.
+        expanded_outline(
+            &outer_rings(ctx.contours),
+            wall + config.clearance,
+            revision,
+        )
+        .map_err(geometry_error)?
+    } else if wall > config.wall_thickness {
+        expanded_outline(&frame, wall - config.wall_thickness, revision).map_err(geometry_error)?
+    } else {
+        frame
+    };
+    let radius = dfm::cavity_corner_radius(config, "bottom", wall_height);
+    let rim = cnc_body_contours(config, revision, rim, radius, out);
+    let core = inset_windows(&rim, wall, "top-case").map_err(geometry_error)?;
+    // Leave enough radial room for an entire receiver and its edge clearance
+    // beyond the switch plate, without reusing the exterior as the plate outline.
+    let closure_diameter = mounts::M2_CLEARANCE + 2.0 * placement::radial_wall(config);
+    let plate_mount_diameter =
+        mounts::default_plate_mount_diameter(config, mode, mounts::M2_CLEARANCE);
+    let fastener_band =
+        closure_diameter.max(plate_mount_diameter) + 2.0 * config.clearance.max(0.4);
+    let extra_rim = if tabbed {
+        fastener_band + config.clearance.max(0.4)
+    } else if mode == PlateMount::Integrated {
+        (fastener_band + config.clearance.max(0.4) - wall).max(0.0)
+    } else {
+        0.0
+    };
+    let outer = if extra_rim > 0.0 {
+        expanded_outline(&rim, extra_rim, revision).map_err(geometry_error)?
+    } else {
+        rim
+    };
+    let cavity = if tabbed {
+        inset_windows(&outer, wall, "top-case").map_err(geometry_error)?
+    } else {
+        core.clone()
+    };
+    // The lower skirt and every bezel boolean start on the same grid, even
+    // when no closure pad was cut into the cavity.
+    let cavity = difference(&cavity, &[]).map_err(geometry_error)?;
+    Ok((outer, core, cavity, radius))
+}
+
+fn geometry_error(message: String) -> (&'static str, String) {
+    ("two-piece-profile", message)
+}
+
+fn precise_mode(mode: PlateMount) -> bool {
+    matches!(
+        mode,
+        PlateMount::Top | PlateMount::Bottom | PlateMount::Integrated
+    )
+}
+
+fn require_land(ok: bool, id: &'static str, message: String) -> Result<(), (&'static str, String)> {
+    if ok { Ok(()) } else { Err((id, message)) }
+}
+
+fn closures_and_joints(
+    ctx: &CompileContext<'_>,
+    out: &mut CompiledEnclosure,
+    mode: PlateMount,
+    core: &[Contour],
+    outer: &[Contour],
+    cavity: &mut Vec<Contour>,
+    (seam, top_z, closure_depth): (f64, f64, f64),
+) -> Result<ClosureSet, (&'static str, String)> {
+    let d = ctx.datums;
+    let config = ctx.config;
+    let wall_height = (seam - d.floor_z).max(0.0);
+    let precise = precise_mode(mode);
+    let authored = ctx.document.mechanical.as_ref().unwrap_or(config);
+    let closure_anchors = if precise {
+        &authored.closure_mounts
+    } else {
+        &config.closure_mounts
+    };
+    let protected = if precise {
+        profile_overlay(core, &outer_rings(ctx.contours), BooleanOverlayRule::Union)
+            .map_err(geometry_error)?
+    } else {
+        Vec::new()
+    };
+    let closure_diameter = mounts::M2_CLEARANCE + 2.0 * placement::radial_wall(config);
+    let mut closures = match closure_anchors {
+        Some(anchors) => anchors.clone(),
+        None if precise => outboard(
+            ctx,
+            outer,
+            &protected,
+            placement::MOUNT_PROPOSAL_PREFIX,
+            closure_diameter / 2.0,
+            (d.bottom_z, top_z),
+        )?,
+        None => placement::closures(config, ctx.contours, outer, ctx.keepouts, wall_height),
+    };
+    require_land(
+        !precise || !closure_anchors.is_none() || !closures.is_empty(),
+        "closure-land",
+        "No outboard shell closure sites fit around the plate and PCB.".into(),
+    )?;
+    for mount in closures.iter_mut() {
+        if precise {
+            let diameter = mounts::boss_diameter(config, mount);
+            let envelope = diameter + 2.0 * config.clearance;
+            require_land(
+                !overlaps_pcb(mount.at, envelope, &protected)
+                    && profile_contains(outer, mount.at, envelope / 2.0),
+                "closure-land",
+                format!(
+                    "Shell closure '{}' requires an outboard land clear of the plate and PCB.",
+                    mount.id
+                ),
+            )?;
+            mount.boss_diameter = Some(diameter);
+            // The closure column runs from the exterior bottom up to the blind upper receiver.
+            reserve_fastener_material(cavity, mount).map_err(geometry_error)?;
+        }
+        let mut joint = closure_joint(
+            mount,
+            d,
+            config.clearance,
+            "top-case",
+            vec!["bottom".into()],
+            false,
+        );
+        joint.z_from = d.bottom_z;
+        joint.z_to = if precise { seam + closure_depth } else { top_z };
+        joint.boss_diameter = None;
+        out.joints.push(joint);
+    }
+    Ok((closures, protected))
+}
+
+fn resolve_plate_mounts(
+    ctx: &CompileContext<'_>,
+    mode: PlateMount,
+    cavity: &[Contour],
+    window: &mut Vec<Contour>,
+    protected: &[Contour],
+    top_z: f64,
+) -> Result<Vec<Mount>, (&'static str, String)> {
+    let d = ctx.datums;
+    let config = ctx.config;
+    let receiver = if mode == PlateMount::Top {
+        "top-case"
+    } else {
+        "bottom"
+    };
+    require_land(
+        mounts::can_receive_blind_screw(config, receiver)
+            && !(mode == PlateMount::Bottom && super::super::rules::uses_sheet_bottom(config)),
+        "blind-receiver",
+        format!("Select a solid process for '{receiver}' to receive blind suspension screws."),
+    )?;
+    let authored = ctx.document.mechanical.as_ref().unwrap_or(config);
+    let plate_mount_diameter =
+        mounts::default_plate_mount_diameter(config, mode, mounts::M2_CLEARANCE);
+    let mut plate_mounts = if authored.mounts.is_empty() {
+        outboard(
+            ctx,
+            cavity,
+            protected,
+            "plate-mount-",
+            plate_mount_diameter / 2.0,
+            (d.floor_z, top_z),
+        )?
+    } else {
+        authored.mounts.clone()
+    };
+    require_land(
+        !plate_mounts.is_empty(),
+        "plate-mount-land",
+        "No outboard suspension sites fit next to the plate.".into(),
+    )?;
+    for mount in &mut plate_mounts {
+        let diameter = mount.boss_diameter.unwrap_or_else(|| {
+            mounts::default_plate_mount_diameter(config, mode, mount.hole_diameter)
+        });
+        require_land(
+            profile_contains(cavity, mount.at, diameter / 2.0),
+            "plate-mount-land",
+            format!(
+                "Suspension mount '{}' needs clearance from the walls and shell closures.",
+                mount.id
+            ),
+        )?;
+        mount.boss_diameter = Some(diameter);
+        let mut pad = mount.clone();
+        if mode == PlateMount::Bottom {
+            // Preserve solid bezel stock around the head pocket even when an
+            // authored lower receiver is narrower than the screw head.
+            let cover = mounts::head_pocket_diameter(mount.hole_diameter) + 2.0;
+            pad.boss_diameter = Some(diameter.max(cover));
+        }
+        reserve_fastener_material(window, &pad).map_err(geometry_error)?;
+    }
+    Ok(plate_mounts)
 }
 
 fn add_openings(
@@ -831,17 +869,8 @@ fn add_openings(
             (&mut *bottom, ctx.datums.bottom_z, seam),
             (&mut *top, seam, top_z),
         ] {
-            let z = opening.z.max(low);
-            let end = (opening.z + opening.height).min(high);
-            if end > z {
-                body.body
-                    .openings
-                    .get_or_insert_with(Vec::new)
-                    .push(CaseOpening {
-                        points: opening.points.clone(),
-                        z,
-                        height: end - z,
-                    });
+            if let Some((z, end)) = clip_z(&opening, low, high) {
+                push_opening(&mut *body, opening.points.clone(), z, end);
             }
         }
     }
@@ -918,25 +947,14 @@ fn shell_ops(
                 let points = if let Some(((_, sampled), (_, exact))) = rounded {
                     exact_cuts.extend(exact.into_iter().zip(&sampled).filter_map(
                         |(ring, points)| {
-                            has_arcs(&ring).then(|| {
-                                (
-                                    Contour {
-                                        points: points.clone(),
-                                        hole: false,
-                                    },
-                                    ring,
-                                )
-                            })
+                            has_arcs(&ring).then(|| (solid_contour(points.clone()), ring))
                         },
                     ));
                     sampled
                 } else {
                     owned
                 };
-                points.into_iter().map(|points| Contour {
-                    points,
-                    hole: false,
-                })
+                points.into_iter().map(solid_contour)
             })
             .collect()
     } else {
@@ -1017,17 +1035,15 @@ fn shell_ops(
             };
             let mut changed = false;
             for (hole, exact) in holes.iter().zip(exact_holes) {
-                let polygon = Contour {
-                    points: hole
-                        .segments
+                let polygon = solid_contour(
+                    hole.segments
                         .iter()
                         .filter_map(|segment| match segment {
                             RingSegment::Line { end } => Some(*end),
                             RingSegment::Arc { .. } => None,
                         })
                         .collect(),
-                    hole: false,
-                };
+                );
                 if let Some((_, ring)) = exact_cuts
                     .iter()
                     .find(|(sampled, _)| same_ring(sampled, &polygon))
@@ -1166,12 +1182,7 @@ pub(in crate::mechanical) fn lower_pending_exact_shells(
             &body.feature_semantics,
             &mut ops,
         );
-        let features = body
-            .features
-            .take()
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
+        let features = body.features.take().unwrap_or_default();
         if let Err(message) =
             lower_legacy_features_to_ops(&features, &mut body.feature_semantics, &mut ops)
         {

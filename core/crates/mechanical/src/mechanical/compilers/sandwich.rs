@@ -18,23 +18,17 @@ impl ArchitectureCompiler for SandwichCompiler {
     }
 
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
-        let mut out = CompiledEnclosure::default();
         if self.layers.is_empty()
             || self
                 .layers
                 .iter()
                 .any(|layer| !layer.thickness.is_finite() || layer.thickness <= 0.0)
         {
-            push_issue(
-                &mut out,
+            return blocked(
                 "sandwich-layers",
-                Severity::Error,
                 "A sandwich requires layers with finite positive thickness.",
-                vec![],
             );
-            return out;
         }
-
         let anchor = self
             .layers
             .iter()
@@ -54,16 +48,12 @@ impl ArchitectureCompiler for SandwichCompiler {
             .windows(2)
             .any(|pair| !pair[0].is_finite() || !pair[1].is_finite() || pair[0] >= pair[1])
         {
-            push_issue(
-                &mut out,
+            return blocked(
                 "sandwich-elevations",
-                Severity::Error,
                 "Sandwich layers must advance to distinct finite elevations.",
-                vec![],
             );
-            return out;
         }
-
+        let mut out = CompiledEnclosure::default();
         let low = elevations[0];
         let high = elevations[self.layers.len()];
         let mut occupied_bands = vec![(ctx.datums.pcb_bottom, ctx.datums.pcb_top)];
@@ -88,12 +78,13 @@ impl ArchitectureCompiler for SandwichCompiler {
         let (manual_openings, _) = super::shared::enclosure_openings(ctx, false);
 
         for (index, spec) in self.layers.iter().enumerate() {
+            let last = index == self.layers.len() - 1;
             let (id, role, inset) = match spec.kind {
                 StackLayerKind::ClosedPlate if index == 0 => {
                     ("bottom".into(), BodyRole::BottomCase, None)
                 }
                 StackLayerKind::ClosedPlate | StackLayerKind::OpenMidFrame => {
-                    let role = if index == self.layers.len() - 1 {
+                    let role = if last {
                         BodyRole::TopCase
                     } else {
                         BodyRole::MidLayer
@@ -116,15 +107,14 @@ impl ArchitectureCompiler for SandwichCompiler {
                 ),
             };
             let z = elevations[index];
-            let is_solid_plate = matches!(
+            let solid = matches!(
                 spec.kind,
                 StackLayerKind::ClosedPlate | StackLayerKind::Diffuser
             ) && inset.is_none();
-            if is_solid_plate
-                && let Some(&(band_lo, band_hi)) =
-                    occupied_bands.iter().find(|&&(band_lo, band_hi)| {
-                        z < band_hi - 1e-6 && z + spec.thickness > band_lo + 1e-6
-                    })
+            if solid
+                && let Some(&(lo, hi)) = occupied_bands
+                    .iter()
+                    .find(|&&(lo, hi)| z < hi - 1e-6 && z + spec.thickness > lo + 1e-6)
             {
                 push_issue(
                     &mut out,
@@ -135,8 +125,8 @@ impl ArchitectureCompiler for SandwichCompiler {
                         spec.name,
                         z,
                         z + spec.thickness,
-                        band_lo,
-                        band_hi
+                        lo,
+                        hi
                     ),
                     vec![id.clone()],
                 );
@@ -144,42 +134,13 @@ impl ArchitectureCompiler for SandwichCompiler {
             let contours = if role == BodyRole::Plate {
                 ctx.plate_contours.to_vec()
             } else if let Some(inset) = inset {
-                if inset <= 0.0 || !inset.is_finite() {
-                    push_issue(
-                        &mut out,
-                        "sandwich-inset",
-                        Severity::Error,
-                        "A sandwich frame requires a finite positive wall inset.",
-                        vec![id],
-                    );
-                    return out;
-                }
-                let mut windows = match inset_windows(&outer, inset, &id) {
-                    Ok(windows) => windows,
-                    Err(message) => {
-                        push_issue(
-                            &mut out,
-                            "sandwich-inset",
-                            Severity::Error,
-                            &message,
-                            vec![id],
-                        );
-                        return out;
-                    }
-                };
-                for bolt in &bolts {
-                    if let Err(message) = reserve_fastener_material(&mut windows, bolt) {
-                        push_issue(
-                            &mut out,
-                            "sandwich-profile",
-                            Severity::Error,
-                            &message,
-                            vec![id],
-                        );
+                match framed_contours(&outer, inset, &id, &bolts) {
+                    Ok(contours) => contours,
+                    Err((code, message)) => {
+                        push_issue(&mut out, code, Severity::Error, &message, vec![id]);
                         return out;
                     }
                 }
-                frame_profile(&outer, &windows)
             } else {
                 outer.clone()
             };
@@ -201,18 +162,8 @@ impl ArchitectureCompiler for SandwichCompiler {
             };
             // Clip manual/profile openings into each overlapping sandwich layer (B2).
             for opening in &manual_openings {
-                let lo = opening.z.max(z);
-                let hi = (opening.z + opening.height).min(z + spec.thickness);
-                if hi > lo {
-                    layer
-                        .body
-                        .openings
-                        .get_or_insert_with(Vec::new)
-                        .push(CaseOpening {
-                            points: opening.points.clone(),
-                            z: lo,
-                            height: hi - lo,
-                        });
+                if let Some((lo, hi)) = clip_z(opening, z, z + spec.thickness) {
+                    push_opening(&mut layer, opening.points.clone(), lo, hi);
                 }
             }
             out.bodies.push(layer);
@@ -225,40 +176,7 @@ impl ArchitectureCompiler for SandwichCompiler {
 
         // Single-layer automatic ports are clipped directly here; ports straddling
         // two or more layers are split across all straddled layers in Stage 3.
-        for port in ctx.auto_openings {
-            let opening = &port.opening;
-            let mut overlapping: Vec<(usize, f64, f64)> = out
-                .bodies
-                .iter()
-                .enumerate()
-                .filter_map(|(i, body)| {
-                    if !matches!(
-                        body.body.role,
-                        Some(BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer)
-                    ) {
-                        return None;
-                    }
-                    let bz = body.body.z?;
-                    let lo = opening.z.max(bz);
-                    let hi = (opening.z + opening.height).min(bz + body.body.thickness);
-                    (hi > lo).then_some((i, lo, hi))
-                })
-                .collect();
-            if overlapping.len() == 1 {
-                let (idx, lo, hi) = overlapping.remove(0);
-                let list = out.bodies[idx].body.openings.get_or_insert_with(Vec::new);
-                let pos = list.len();
-                list.push(CaseOpening {
-                    points: opening.points.clone(),
-                    z: lo,
-                    height: hi - lo,
-                });
-                out.bodies[idx]
-                    .body
-                    .feature_semantics
-                    .insert(format!("opening:{pos}"), FeatureSemantic::PortCutout);
-            }
-        }
+        clip_auto_ports(ctx, &mut out);
 
         let pcb_thickness = (ctx.datums.pcb_top - ctx.datums.pcb_bottom).max(0.0);
         if pcb_thickness > 0.0 {
@@ -271,19 +189,16 @@ impl ArchitectureCompiler for SandwichCompiler {
 
         let pass_through: Vec<_> = out.bodies.iter().map(|body| body.body.id.clone()).collect();
         for bolt in &bolts {
-            let clearance_diameter = (bolt.hole_diameter + 2.0 * config.clearance).max(0.0);
-            let intersects_pcb = crate::mechanical::clearance::overlaps_pcb(
-                bolt.at,
-                clearance_diameter,
-                ctx.contours,
-            );
+            let diameter = (bolt.hole_diameter + 2.0 * config.clearance).max(0.0);
+            let intersects =
+                crate::mechanical::clearance::overlaps_pcb(bolt.at, diameter, ctx.contours);
             let mut joint = closure_joint(
                 bolt,
                 ctx.datums,
                 config.clearance,
                 "",
                 pass_through.clone(),
-                intersects_pcb,
+                intersects,
             );
             joint.kind = JointKind::SandwichThroughBolt;
             joint.z_from = low;
@@ -302,6 +217,77 @@ impl ArchitectureCompiler for SandwichCompiler {
             }
         }
         out
+    }
+}
+
+fn blocked(id: &str, message: &str) -> CompiledEnclosure {
+    let mut out = CompiledEnclosure::default();
+    push_issue(&mut out, id, Severity::Error, message, vec![]);
+    out
+}
+
+fn framed_contours(
+    outer: &[Contour],
+    inset: f64,
+    id: &str,
+    bolts: &[Mount],
+) -> Result<Vec<Contour>, (&'static str, String)> {
+    if inset <= 0.0 || !inset.is_finite() {
+        return Err((
+            "sandwich-inset",
+            "A sandwich frame requires a finite positive wall inset.".into(),
+        ));
+    }
+    let mut windows = inset_windows(outer, inset, id).map_err(|m| ("sandwich-inset", m))?;
+    for bolt in bolts {
+        reserve_fastener_material(&mut windows, bolt).map_err(|m| ("sandwich-profile", m))?;
+    }
+    Ok(frame_profile(outer, &windows))
+}
+
+pub(super) fn clip_z(opening: &CaseOpening, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    let lo = opening.z.max(lo);
+    let hi = (opening.z + opening.height).min(hi);
+    (hi > lo).then_some((lo, hi))
+}
+
+pub(super) fn push_opening(body: &mut CaseIR, points: Vec<Vec2>, lo: f64, hi: f64) -> usize {
+    let list = body.body.openings.get_or_insert_with(Vec::new);
+    let pos = list.len();
+    list.push(CaseOpening {
+        points,
+        z: lo,
+        height: hi - lo,
+    });
+    pos
+}
+
+fn clip_auto_ports(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+    for port in ctx.auto_openings {
+        let opening = &port.opening;
+        let mut overlapping: Vec<(usize, f64, f64)> = out
+            .bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, body)| {
+                if !matches!(
+                    body.body.role,
+                    Some(BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer)
+                ) {
+                    return None;
+                }
+                clip_z(opening, body.body.z?, body.body.z? + body.body.thickness)
+                    .map(|(lo, hi)| (i, lo, hi))
+            })
+            .collect();
+        if overlapping.len() == 1 {
+            let (idx, lo, hi) = overlapping.remove(0);
+            let pos = push_opening(&mut out.bodies[idx], opening.points.clone(), lo, hi);
+            out.bodies[idx]
+                .body
+                .feature_semantics
+                .insert(format!("opening:{pos}"), FeatureSemantic::PortCutout);
+        }
     }
 }
 

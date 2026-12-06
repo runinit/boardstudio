@@ -338,19 +338,10 @@ pub(super) fn compile_joints(
             } else {
                 hole_mount(joint)
             };
-            compiled
-                .mounts_by_body
-                .entry(joint.receiver_body_id.clone())
-                .or_default()
-                .push(receiver_mount);
+            push_mount(&mut compiled, &joint.receiver_body_id, receiver_mount);
         }
-
         for pass_id in &joint.pass_through_body_ids {
-            compiled
-                .mounts_by_body
-                .entry(pass_id.clone())
-                .or_default()
-                .push(hole_mount(joint));
+            push_mount(&mut compiled, pass_id, hole_mount(joint));
         }
 
         if emits_seat_features(joint.kind) {
@@ -360,92 +351,15 @@ pub(super) fn compile_joints(
             let hw = joint.hardware.clone().unwrap_or_else(|| {
                 JointHardwareSpec::default_for_hole(joint.hole_diameter, span, semantic)
             });
-            let upward = joint.axis.z >= 0.0;
 
             if has_receiver
                 && receiver_accepts_boss
                 && span > 0.0
                 && let Some(semantic) = semantic
             {
-                let seat_id = format!("seat:{}", joint.id);
-                let z_lo = joint.z_from.min(joint.z_to);
-                let z_hi = joint.z_from.max(joint.z_to);
-                let enters_from_top = seat_enters_from_top(joint);
-                // Anchor the pilot/insert seat at the mating face of the receiver:
-                // upward screws enter from `z_lo`, top-entry screws from `z_hi`.
-                let entry_z = if enters_from_top { z_hi } else { z_lo };
-                let requested = hw.seat_depth.min(span).max(0.0);
-                let solved =
-                    if super::compilers::exact_lowering::is_blind_receiver_semantic(semantic) {
-                        let (stock_lo, stock_hi) = receiver.map_or((z_lo, z_hi), receiver_stock);
-                        Some(BlindReceiver::solve(
-                            &joint.id,
-                            entry_z,
-                            !enters_from_top,
-                            stock_lo,
-                            stock_hi,
-                            requested,
-                        ))
-                    } else {
-                        None
-                    };
-                let solved_seat = match solved {
-                    Some(Ok(bore)) => {
-                        if bore.seat_depth < requested {
-                            compiled.diagnostics.push(Finding {
-                                id: "mechanical:blind-receiver".into(),
-                                severity: Severity::Warning,
-                                scope: Scope::Case,
-                                message: format!(
-                                    "Joint '{}' seat depth reduced from {requested:.2} mm to \
-                                     {:.2} mm to preserve {MIN_BLIND_ROOF_MM:.2} mm of solid \
-                                     blind roof.",
-                                    joint.id, bore.seat_depth
-                                ),
-                                target_ids: vec![joint.receiver_body_id.clone(), joint.id.clone()],
-                            });
-                        }
-                        Some((bore.seat_z, bore.seat_depth))
-                    }
-                    Some(Err(message)) => {
-                        compiled.diagnostics.push(Finding {
-                            id: "mechanical:blind-receiver".into(),
-                            severity: Severity::Error,
-                            scope: Scope::Case,
-                            message,
-                            target_ids: vec![joint.receiver_body_id.clone(), joint.id.clone()],
-                        });
-                        None
-                    }
-                    None => {
-                        let seat_height = requested;
-                        let seat_z = if enters_from_top {
-                            z_hi - seat_height
-                        } else {
-                            z_lo
-                        };
-                        Some((seat_z, seat_height))
-                    }
-                };
-                if let Some((seat_z, seat_height)) = solved_seat {
-                    compiled
-                        .features_by_body
-                        .entry(joint.receiver_body_id.clone())
-                        .or_default()
-                        .push(CaseFeature::RoundSeat {
-                            id: seat_id.clone(),
-                            at: joint.at,
-                            z: seat_z,
-                            height: seat_height,
-                            diameter: hw.pilot_diameter,
-                        });
-                    compiled
-                        .semantics_by_body
-                        .entry(joint.receiver_body_id.clone())
-                        .or_default()
-                        .insert(seat_id, semantic);
-                }
+                emit_receiver_seat(&mut compiled, joint, receiver, &hw, span, semantic);
             }
+            let upward = joint.axis.z >= 0.0;
             if emits_counterbore(joint.kind)
                 && let Some(entry_id) = joint.pass_through_body_ids.first()
                 && let Some(entry_body) = bodies_by_id.get(entry_id.as_str()).copied()
@@ -455,9 +369,10 @@ pub(super) fn compile_joints(
                     ScrewHeadProfile::Countersunk => FeatureSemantic::Countersink,
                     ScrewHeadProfile::Flat => FeatureSemantic::Counterbore,
                 };
-                let prefix = match head_semantic {
-                    FeatureSemantic::Countersink => "countersink",
-                    _ => "counterbore",
+                let prefix = if head_semantic == FeatureSemantic::Countersink {
+                    "countersink"
+                } else {
+                    "counterbore"
                 };
                 let cb_id = format!("{prefix}:{}", joint.id);
                 let cb_height = hw.head_height.min(entry_body.body.thickness * 0.6).min(1.5);
@@ -505,27 +420,120 @@ pub(super) fn compile_joints(
             let keepout_diameter = joint.pcb_keepout_diameter.unwrap_or_else(|| {
                 joint.boss_diameter.unwrap_or(joint.hole_diameter) + 2.0 * config.clearance
             });
-            let drill_diameter = pcb_drill_diameter(joint, config.clearance);
             let is_suspension = matches!(
                 joint.kind,
                 JointKind::TrayStandoff | JointKind::RigidSupport
             );
-            let is_boss_or_suspension =
-                is_suspension || is_boss || (!has_receiver && joint.boss_diameter.is_some());
             compiled.pcb_requirements.push(CompiledPcbRequirement {
                 requirement: PcbMountRequirement {
                     id: joint.id.clone(),
                     at: joint.at,
-                    drill_diameter,
+                    drill_diameter: pcb_drill_diameter(joint, config.clearance),
                     keepout_diameter,
                 },
                 is_suspension,
-                is_boss_or_suspension,
+                is_boss_or_suspension: is_suspension
+                    || is_boss
+                    || (!has_receiver && joint.boss_diameter.is_some()),
             });
         }
     }
 
     compiled
+}
+
+fn push_mount(compiled: &mut CompiledJoints, body_id: &str, mount: Mount) {
+    compiled
+        .mounts_by_body
+        .entry(body_id.into())
+        .or_default()
+        .push(mount);
+}
+
+fn emit_receiver_seat(
+    compiled: &mut CompiledJoints,
+    joint: &JointSpec,
+    receiver: Option<&CaseIR>,
+    hw: &JointHardwareSpec,
+    span: f64,
+    semantic: FeatureSemantic,
+) {
+    let z_lo = joint.z_from.min(joint.z_to);
+    let z_hi = joint.z_from.max(joint.z_to);
+    let enters_from_top = seat_enters_from_top(joint);
+    // Anchor the pilot/insert seat at the mating face of the receiver:
+    // upward screws enter from `z_lo`, top-entry screws from `z_hi`.
+    let entry_z = if enters_from_top { z_hi } else { z_lo };
+    let requested = hw.seat_depth.min(span).max(0.0);
+    let solved = if super::compilers::exact_lowering::is_blind_receiver_semantic(semantic) {
+        let (stock_lo, stock_hi) = receiver.map_or((z_lo, z_hi), receiver_stock);
+        Some(BlindReceiver::solve(
+            &joint.id,
+            entry_z,
+            !enters_from_top,
+            stock_lo,
+            stock_hi,
+            requested,
+        ))
+    } else {
+        None
+    };
+    let solved_seat = match solved {
+        Some(Ok(bore)) => {
+            if bore.seat_depth < requested {
+                compiled.diagnostics.push(Finding {
+                    id: "mechanical:blind-receiver".into(),
+                    severity: Severity::Warning,
+                    scope: Scope::Case,
+                    message: format!(
+                        "Joint '{}' seat depth reduced from {requested:.2} mm to \
+                         {:.2} mm to preserve {MIN_BLIND_ROOF_MM:.2} mm of solid \
+                         blind roof.",
+                        joint.id, bore.seat_depth
+                    ),
+                    target_ids: vec![joint.receiver_body_id.clone(), joint.id.clone()],
+                });
+            }
+            Some((bore.seat_z, bore.seat_depth))
+        }
+        Some(Err(message)) => {
+            compiled.diagnostics.push(Finding {
+                id: "mechanical:blind-receiver".into(),
+                severity: Severity::Error,
+                scope: Scope::Case,
+                message,
+                target_ids: vec![joint.receiver_body_id.clone(), joint.id.clone()],
+            });
+            None
+        }
+        None => {
+            let seat_z = if enters_from_top {
+                z_hi - requested
+            } else {
+                z_lo
+            };
+            Some((seat_z, requested))
+        }
+    };
+    if let Some((seat_z, seat_height)) = solved_seat {
+        let seat_id = format!("seat:{}", joint.id);
+        compiled
+            .features_by_body
+            .entry(joint.receiver_body_id.clone())
+            .or_default()
+            .push(CaseFeature::RoundSeat {
+                id: seat_id.clone(),
+                at: joint.at,
+                z: seat_z,
+                height: seat_height,
+                diameter: hw.pilot_diameter,
+            });
+        compiled
+            .semantics_by_body
+            .entry(joint.receiver_body_id.clone())
+            .or_default()
+            .insert(seat_id, semantic);
+    }
 }
 
 /// Applies compiled mounts, features, and semantic tags onto resolved case bodies.
@@ -534,6 +542,11 @@ pub(super) fn compile_joints(
 /// `StepRabbet` lips or `IntegratedPlate` top cases), mounts and round seats are
 /// appended as `UnionCylinder` / `SubtractCylinder` ops so kernel validation never
 /// sees mixed legacy and `ops` fields.
+fn extend_slot<T: Clone>(slot: &mut Option<Vec<T>>, items: &[T]) {
+    slot.get_or_insert_with(Vec::new)
+        .extend(items.iter().cloned());
+}
+
 pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
     for body in bodies {
         let id = body.body.id.clone();
@@ -580,16 +593,10 @@ pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJo
             continue;
         }
         if let Some(mounts) = compiled.mounts_by_body.get(&id) {
-            body.body
-                .mounts
-                .get_or_insert_with(Vec::new)
-                .extend(mounts.iter().cloned());
+            extend_slot(&mut body.body.mounts, mounts);
         }
         if let Some(features) = compiled.features_by_body.get(&id) {
-            body.body
-                .features
-                .get_or_insert_with(Vec::new)
-                .extend(features.iter().cloned());
+            extend_slot(&mut body.body.features, features);
         }
         if let Some(semantics) = compiled.semantics_by_body.get(&id) {
             body.body
