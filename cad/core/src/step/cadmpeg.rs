@@ -52,10 +52,11 @@ fn tessellate_instance(
     ir: &CadIr,
     geometry: &analytic::Geometry<'_>,
     face_ids: &[FaceId],
+    by_solid: &HashMap<u64, Range<usize>>,
     occurrence: usize,
-    face_range: Range<usize>,
 ) -> Result<(), String> {
     let (solid, matrix, representation_id) = asset.occurrences[occurrence];
+    let face_range = by_solid[&solid].clone();
     units::validate_placement_matrix(matrix)?;
     let scale = [matrix.x, matrix.y, matrix.z]
         .map(|v| v.truncate().magnitude())
@@ -451,21 +452,13 @@ pub(super) fn build(
         },
     };
     for occurrence in 0..asset.occurrences.len() {
-        let solid = asset.occurrences[occurrence].0;
-        tessellate_instance(
-            &mut asset,
-            ir,
-            &geometry,
-            &face_ids,
-            occurrence,
-            by_solid[&solid].clone(),
-        )?;
+        tessellate_instance(&mut asset, ir, &geometry, &face_ids, &by_solid, occurrence)?;
     }
     if !asset.accuracy.bounds_from_source_geometry {
         // A mixed asset reports preview bounds. Include the displayed points
         // of every face, even when some faces also have analytic bounds.
-        for i in 0..asset.preview_positions_f64.len() {
-            include_point(&mut asset.bounds, asset.preview_positions_f64[i]);
+        for &point in &asset.preview_positions_f64 {
+            include_point(&mut asset.bounds, point);
         }
     }
     asset.wireframe.include_bounds(&mut asset.bounds);

@@ -893,3 +893,20 @@ pub(super) fn intersection(subject: &[Contour], clip: &[Contour]) -> Result<Vec<
 pub(super) fn difference(subject: &[Contour], clip: &[Contour]) -> Result<Vec<Contour>, String> {
     profile_overlay(subject, clip, BooleanOverlayRule::Difference)
 }
+
+pub(super) fn clip_z(opening: &CaseOpening, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    let lo = opening.z.max(lo);
+    let hi = (opening.z + opening.height).min(hi);
+    (hi > lo).then_some((lo, hi))
+}
+
+pub(super) fn push_opening(body: &mut CaseIR, points: Vec<Vec2>, lo: f64, hi: f64) -> usize {
+    let list = body.body.openings.get_or_insert_with(Vec::new);
+    let pos = list.len();
+    list.push(CaseOpening {
+        points,
+        z: lo,
+        height: hi - lo,
+    });
+    pos
+}

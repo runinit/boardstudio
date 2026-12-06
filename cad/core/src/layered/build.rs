@@ -773,11 +773,7 @@ fn validated_circle(center: [f64; 2], radius: f64, id: &str, label: &str) -> Res
     Ok(ring)
 }
 
-fn lower_body_op(
-    op: &BodyOp,
-    extrude_outer_rings: &mut Vec<Ring>,
-    constrained_unions: &mut Vec<(String, Ring)>,
-) -> Result<Feature, String> {
+fn lower_body_op(op: &BodyOp) -> Result<Feature, String> {
     op.validate()?;
     let make = |ring, low, high, add, cone, profile| Feature {
         id: op.id().to_owned(),
@@ -798,7 +794,6 @@ fn lower_body_op(
             ..
         } => {
             let outer_ring = contours::exact_ring_to_ring(outer, id, false)?;
-            extrude_outer_rings.push(outer_ring.clone());
             let mut rings = Vec::with_capacity(1 + holes.len());
             rings.push((outer_ring.clone(), true));
             for (h_idx, hole) in holes.iter().enumerate() {
@@ -813,13 +808,9 @@ fn lower_body_op(
             ring,
             z_min,
             z_max,
-            allow_exterior,
             ..
         } => {
             let ring = contours::exact_ring_to_ring(ring, id, false)?;
-            if !allow_exterior {
-                constrained_unions.push((id.clone(), ring.clone()));
-            }
             Ok(make(ring, *z_min, *z_max, true, None, None))
         }
         BodyOp::SubtractPrism {
@@ -919,30 +910,46 @@ fn lower_body_op(
     }
 }
 
-fn validate_constrained_unions(
-    constrained_unions: Vec<(String, Ring)>,
-    extrude_outer_rings: &[Ring],
-) -> Result<(), String> {
-    if constrained_unions.is_empty() {
+fn validate_constrained_unions(layered_ops: &[BodyOp], features: &[Feature]) -> Result<(), String> {
+    let mut constrained = layered_ops
+        .iter()
+        .zip(features)
+        .filter_map(|(op, feature)| {
+            matches!(
+                op,
+                BodyOp::UnionPrism {
+                    allow_exterior: false,
+                    ..
+                }
+            )
+            .then_some(feature)
+        })
+        .peekable();
+    let Some(&first) = constrained.peek() else {
         return Ok(());
-    }
+    };
     // Constrained unions (`allow_exterior == false`) must stay inside the 2D footprint
     // formed by the union of all `Extrude` outers in this body.
-    if extrude_outer_rings.is_empty() {
+    let mut extrude_outers = Vec::new();
+    let mut has_extrude = false;
+    for (op, feature) in layered_ops.iter().zip(features) {
+        if matches!(op, BodyOp::Extrude { .. }) {
+            has_extrude = true;
+            extrude_outers = union(&extrude_outers, &feature.ring)?;
+        }
+    }
+    if !has_extrude {
         return Err(format!(
             "UnionPrism '{}' with allow_exterior=false requires at least one Extrude op",
-            constrained_unions[0].0
+            first.id
         ));
     }
-    let mut extrude_outers = Vec::new();
-    for outer in extrude_outer_rings {
-        extrude_outers = union(&extrude_outers, outer)?;
-    }
-    for (id, ring) in constrained_unions {
-        let prism = from_rings(vec![(ring, true)])?;
+    for feature in constrained {
+        let prism = from_rings(vec![(feature.ring.clone(), true)])?;
         if !contours::subtract_profile(&prism, &extrude_outers)?.is_empty() {
             return Err(format!(
-                "UnionPrism '{id}' extends outside body exterior with allow_exterior=false"
+                "UnionPrism '{}' extends outside body exterior with allow_exterior=false",
+                feature.id
             ));
         }
     }
@@ -952,10 +959,8 @@ fn validate_constrained_unions(
 fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>), String> {
     let mut features = Vec::with_capacity(layered_ops.len());
     let mut spans = Vec::with_capacity(layered_ops.len());
-    let mut extrude_outer_rings = Vec::new();
-    let mut constrained_unions = Vec::new();
     for op in layered_ops {
-        let feature = lower_body_op(op, &mut extrude_outer_rings, &mut constrained_unions)?;
+        let feature = lower_body_op(op)?;
         spans.push([feature.low, feature.high]);
         features.push(feature);
     }
@@ -967,7 +972,7 @@ fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>),
         feature.low = low;
         feature.high = high;
     }
-    validate_constrained_unions(constrained_unions, &extrude_outer_rings)?;
+    validate_constrained_unions(layered_ops, &features)?;
     Ok((features, heights))
 }
 

@@ -536,17 +536,17 @@ fn emit_receiver_seat(
     }
 }
 
+fn extend_slot<T: Clone>(slot: &mut Option<Vec<T>>, items: &[T]) {
+    slot.get_or_insert_with(Vec::new)
+        .extend(items.iter().cloned());
+}
+
 /// Applies compiled mounts, features, and semantic tags onto resolved case bodies.
 ///
 /// For bodies already lowered to `BodyOp` ops (such as `TwoPiece` shells with
 /// `StepRabbet` lips or `IntegratedPlate` top cases), mounts and round seats are
 /// appended as `UnionCylinder` / `SubtractCylinder` ops so kernel validation never
 /// sees mixed legacy and `ops` fields.
-fn extend_slot<T: Clone>(slot: &mut Option<Vec<T>>, items: &[T]) {
-    slot.get_or_insert_with(Vec::new)
-        .extend(items.iter().cloned());
-}
-
 pub(super) fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
     for body in bodies {
         let id = body.body.id.clone();

@@ -1,7 +1,7 @@
 //! Consecutive sandwich layers with a shared through-bolt pattern.
 use super::shared::{
-    ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
-    closure_joint, push_issue,
+    ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance, clip_z,
+    closure_joint, push_issue, push_opening,
 };
 use super::two_piece::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
 use crate::mechanical::{joints::JointKind, placement, plate_case_ir};
@@ -243,23 +243,6 @@ fn framed_contours(
         reserve_fastener_material(&mut windows, bolt).map_err(|m| ("sandwich-profile", m))?;
     }
     Ok(frame_profile(outer, &windows))
-}
-
-pub(super) fn clip_z(opening: &CaseOpening, lo: f64, hi: f64) -> Option<(f64, f64)> {
-    let lo = opening.z.max(lo);
-    let hi = (opening.z + opening.height).min(hi);
-    (hi > lo).then_some((lo, hi))
-}
-
-pub(super) fn push_opening(body: &mut CaseIR, points: Vec<Vec2>, lo: f64, hi: f64) -> usize {
-    let list = body.body.openings.get_or_insert_with(Vec::new);
-    let pos = list.len();
-    list.push(CaseOpening {
-        points,
-        z: lo,
-        height: hi - lo,
-    });
-    pos
 }
 
 fn clip_auto_ports(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
