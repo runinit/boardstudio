@@ -4495,7 +4495,7 @@ fn magnetic_rail_and_pocket_proxies_have_distinct_colors_pose_updates_and_explos
             .transformation()
             .w
             .z,
-        -12.0
+        -60.0
     );
     assert_eq!(
         proxy_by_id(&renderer, POCKET_LOWER)
@@ -4504,7 +4504,7 @@ fn magnetic_rail_and_pocket_proxies_have_distinct_colors_pose_updates_and_explos
             .transformation()
             .w
             .z,
-        -12.0
+        -60.0
     );
     assert_eq!(
         proxy_by_id(&renderer, RAIL_UPPER)
