@@ -2045,3 +2045,222 @@ fn preview_step_rabbet_inner_hole_matches_exact() {
         assert_preview_matches_exact(&preview, mesh.volume());
     }
 }
+
+pub(super) fn stadium_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: bool) -> ExactRing {
+    let radius = width / 2.0;
+    if !rounded {
+        return exact_rect(
+            cx - length / 2.0,
+            cy - radius,
+            cx + length / 2.0,
+            cy + radius,
+        );
+    }
+    let half_straight = ((length - width) / 2.0).max(0.0);
+    if half_straight <= 1e-6 {
+        let p0 = Vec2 {
+            x: cx,
+            y: cy + radius,
+        };
+        let p1 = Vec2 {
+            x: cx,
+            y: cy - radius,
+        };
+        let center = Vec2 { x: cx, y: cy };
+        return ExactRing {
+            start: p0,
+            segments: vec![
+                RingSegment::Arc {
+                    end: p1,
+                    center,
+                    ccw: true,
+                },
+                RingSegment::Arc {
+                    end: p0,
+                    center,
+                    ccw: true,
+                },
+            ],
+        };
+    }
+    let c_neg = Vec2 {
+        x: cx - half_straight,
+        y: cy,
+    };
+    let c_pos = Vec2 {
+        x: cx + half_straight,
+        y: cy,
+    };
+    let p0 = Vec2 {
+        x: c_neg.x,
+        y: cy + radius,
+    };
+    let p1 = Vec2 {
+        x: c_neg.x,
+        y: cy - radius,
+    };
+    let p2 = Vec2 {
+        x: c_pos.x,
+        y: cy - radius,
+    };
+    let p3 = Vec2 {
+        x: c_pos.x,
+        y: cy + radius,
+    };
+    ExactRing {
+        start: p0,
+        segments: vec![
+            RingSegment::Arc {
+                end: p1,
+                center: c_neg,
+                ccw: true,
+            },
+            RingSegment::Line { end: p2 },
+            RingSegment::Arc {
+                end: p3,
+                center: c_pos,
+                ccw: true,
+            },
+            RingSegment::Line { end: p0 },
+        ],
+    }
+}
+
+#[test]
+fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind_roof() {
+    for (rounded, expected_area, expected_cylinders) in [
+        (false, 20.0 * 3.2, 0usize),
+        (true, 3.2 * 16.8 + 1.6 * 1.6 * std::f64::consts::PI, 2usize),
+    ] {
+        let mut input = tray_input();
+        input.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+        input.regions[0].outer = rectangle(0., 0., 40., 24.);
+        input.regions[0].cavities = vec![rectangle(2., 2., 36., 20.)];
+        input.regions[0].mounts.clear();
+        input.body.thickness = 2.0;
+        input.body.wall_height = Some(4.0); // stock 0..6
+        input.body.features = Some(vec![
+            CaseFeature::SupportPrism {
+                id: "magnet-rail-land:0".into(),
+                points: rectangle(6., 2., 28., 8.),
+                z: 2.0,
+                height: 4.0,
+            },
+            CaseFeature::PrismPocket {
+                id: "magnet-rail-lower:0".into(),
+                ring: stadium_ring(20., 6., 20., 3.2, rounded),
+                z: 3.9,
+                height: 2.1,
+            },
+        ]);
+        input
+            .body
+            .feature_semantics
+            .insert("magnet-rail-lower:0".into(), FeatureSemantic::MagnetRail);
+
+        // Floor (40*24*2 = 1920) + outer walls ((960 - 36*20)*4 = 960) +
+        // rail land (28*8*4 = 896) = 3776 minus pocket 2.1*area.
+        let expected_volume = 3776.0 - 2.1 * expected_area;
+        let (model, step) = verify(
+            &input,
+            expected_volume,
+            [[0., 0., 0.], [40., 24., 6.]],
+            &[
+                ([20., 6., 5.0], false),
+                ([20., 6., 1.5], true),
+                ([20., 3.5, 5.0], true),
+            ],
+            expected_cylinders,
+            0,
+        );
+        assert!(!step.contains("B_SPLINE_SURFACE"));
+        assert_eq!(model.test_solids().len(), 1);
+    }
+
+    // Blind MagnetRail and MagnetPocket enforce >= 1.0 mm roof/floor and containment,
+    // while invalid PrismPocket coordinates fail validation cleanly.
+    let mut bad_floor = tray_input();
+    bad_floor.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    bad_floor.regions[0].outer = rectangle(0., 0., 40., 24.);
+    bad_floor.regions[0].mounts.clear();
+    bad_floor.body.features = Some(vec![CaseFeature::PrismPocket {
+        id: "magnet-rail-lower:thin".into(),
+        ring: stadium_ring(20., 6., 20., 3.2, true),
+        z: 0.5,
+        height: 5.5,
+    }]);
+    bad_floor
+        .body
+        .feature_semantics
+        .insert("magnet-rail-lower:thin".into(), FeatureSemantic::MagnetRail);
+    assert_rejected_all(
+        build_layered_case(&bad_floor),
+        &["Blind seat 'magnet-rail-lower:thin'", "solid roof"],
+        "bottom magnet rail must preserve 1.0 mm floor",
+    );
+
+    let mut bad_top_roof = plate();
+    bad_top_roof.body.role = Some(boardstudio_contracts::BodyRole::TopCase);
+    bad_top_roof.body.z = Some(2.0);
+    bad_top_roof.body.thickness = 4.0; // 2..6
+    bad_top_roof.regions[0].mounts.clear();
+    bad_top_roof.body.features = Some(vec![round_seat(
+        "magnet-pocket-upper:0",
+        10.,
+        8.,
+        2.0,
+        3.2,
+        3.1,
+    )]);
+    bad_top_roof.body.feature_semantics.insert(
+        "magnet-pocket-upper:0".into(),
+        FeatureSemantic::MagnetPocket,
+    );
+    assert_rejected_all(
+        build_layered_case(&bad_top_roof),
+        &["Blind seat 'magnet-pocket-upper:0'", "solid roof"],
+        "top magnet pocket must preserve 1.0 mm roof",
+    );
+
+    let mut out_of_stock = tray_input();
+    out_of_stock.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    out_of_stock.regions[0].outer = rectangle(0., 0., 40., 24.);
+    out_of_stock.regions[0].mounts.clear();
+    out_of_stock.body.features = Some(vec![CaseFeature::PrismPocket {
+        id: "magnet-rail-lower:oob".into(),
+        ring: stadium_ring(20., 6., 20., 3.2, false),
+        z: 4.0,
+        height: 3.0, // 4..7 exceeds 0..6
+    }]);
+    out_of_stock
+        .body
+        .feature_semantics
+        .insert("magnet-rail-lower:oob".into(), FeatureSemantic::MagnetRail);
+    assert_rejected_all(
+        build_layered_case(&out_of_stock),
+        &["Blind pocket 'magnet-rail-lower:oob'", "outside body stock"],
+        "magnet rail extending above stock must fail containment",
+    );
+
+    let mut bad_coord = plate();
+    bad_coord.body.features = Some(vec![CaseFeature::PrismPocket {
+        id: "nan-pocket".into(),
+        ring: ExactRing {
+            start: Vec2 { x: f64::NAN, y: 0. },
+            segments: vec![
+                RingSegment::Line {
+                    end: Vec2 { x: 4., y: 0. },
+                },
+                RingSegment::Line {
+                    end: Vec2 { x: 4., y: 4. },
+                },
+                RingSegment::Line {
+                    end: Vec2 { x: 0., y: 0. },
+                },
+            ],
+        },
+        z: 1.0,
+        height: 2.0,
+    }]);
+    assert!(build_layered_case(&bad_coord).is_err());
+}

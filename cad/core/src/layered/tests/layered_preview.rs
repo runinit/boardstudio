@@ -394,3 +394,339 @@ fn corner_and_edge_only_touching_prisms_defer_to_exact_validation() {
     assert!(preview_layered_mesh(&edge_touch).unwrap().is_none());
     assert!(build_case(&edge_touch).is_err());
 }
+
+#[test]
+fn preview_magnetic_rails_and_discrete_magnets_match_exact_with_step_rabbet() {
+    // 1. Legacy PrismPocket (both square and rounded stadium) takes fast preview and matches exact.
+    for rounded in [false, true] {
+        let mut legacy = tray_input();
+        legacy.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+        legacy.regions[0].outer = rectangle(0., 0., 40., 24.);
+        legacy.regions[0].cavities = vec![rectangle(2., 2., 36., 20.)];
+        legacy.regions[0].mounts.clear();
+        legacy.body.features = Some(vec![
+            CaseFeature::SupportPrism {
+                id: "magnet-rail-land:0".into(),
+                points: rectangle(6., 2., 28., 8.),
+                z: 2.0,
+                height: 4.0,
+            },
+            CaseFeature::PrismPocket {
+                id: "magnet-rail-lower:0".into(),
+                ring: stadium_ring(20., 6., 20., 3.2, rounded),
+                z: 3.9,
+                height: 2.1,
+            },
+        ]);
+        legacy
+            .body
+            .feature_semantics
+            .insert("magnet-rail-lower:0".into(), FeatureSemantic::MagnetRail);
+        parity(&legacy);
+    }
+
+    // 2. Compiled BodyOp pairs (bottom + top-case with StepRabbet) for Bar (square + rounded),
+    //    DiscArray, and discrete MagnetPocket closures.
+    let outer = exact_rect(0., 0., 120., 60.);
+    let rabbet_outer = exact_rect(-0.2, -0.2, 120.2, 60.2);
+    let cavity = exact_rect(2., 2., 118., 58.);
+    let window = exact_rect(12., 12., 108., 48.);
+    let interior_outer = exact_rect(2., 2., 118., 58.);
+
+    let rail_land = exact_rect(28., 0.05, 92., 9.5);
+    let bottom_base = || {
+        vec![
+            extrude("bottom-stock:0", outer.clone(), -5.6, 4.7),
+            subtract_prism("cavity:0", cavity.clone(), -3.6, 4.7),
+            step_rabbet("alignment-lip:0", outer.clone(), 1.7, 4.7, 1.0),
+        ]
+    };
+    let top_base = || {
+        vec![
+            extrude_holed("top-stock:0", outer.clone(), vec![window.clone()], 1.7, 8.5),
+            step_rabbet("alignment-rabbet:0", rabbet_outer.clone(), 1.7, 4.85, -1.2),
+            extrude_holed(
+                "alignment-interior:0:0",
+                interior_outer.clone(),
+                vec![window.clone()],
+                1.7,
+                4.85,
+            ),
+        ]
+    };
+
+    let make_body = |id: &str, role: boardstudio_contracts::BodyRole, ops: Vec<BodyOp>| {
+        let mut body = ops_case(ops, false);
+        body.body.id = id.into();
+        body.body.role = Some(role);
+        body
+    };
+
+    // (a) Bar magnetic rail: square and arc-capped stadium.
+    for rounded in [false, true] {
+        let mut b_ops = bottom_base();
+        b_ops.push(BodyOp::UnionPrism {
+            id: "magnet-rail-land:0".into(),
+            ring: rail_land.clone(),
+            z_min: -3.6,
+            z_max: 1.7,
+            allow_exterior: false,
+            semantic: None,
+        });
+        b_ops.push(BodyOp::SubtractPrism {
+            id: "magnet-rail-lower:0".into(),
+            ring: stadium_ring(60., 6.1, 40., 3.2, rounded),
+            z_min: -0.4,
+            z_max: 1.7,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+        parity(&make_body(
+            "bottom",
+            boardstudio_contracts::BodyRole::BottomCase,
+            b_ops,
+        ));
+
+        let mut t_ops = top_base();
+        t_ops.push(BodyOp::SubtractPrism {
+            id: "magnet-rail-upper:0".into(),
+            ring: stadium_ring(60., 6.1, 40., 3.2, rounded),
+            z_min: 1.7,
+            z_max: 3.8,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+        parity(&make_body(
+            "top-case",
+            boardstudio_contracts::BodyRole::TopCase,
+            t_ops,
+        ));
+    }
+
+    // (b) DiscArray magnetic rail: union land + opposed circular SubtractCylinders.
+    let disc_xs = [40.0, 50.0, 60.0, 70.0, 80.0];
+    let mut disc_b_ops = bottom_base();
+    disc_b_ops.push(BodyOp::UnionPrism {
+        id: "magnet-rail-land:0".into(),
+        ring: rail_land,
+        z_min: -3.6,
+        z_max: 1.7,
+        allow_exterior: false,
+        semantic: None,
+    });
+    let mut disc_t_ops = top_base();
+    for (i, x) in disc_xs.into_iter().enumerate() {
+        disc_b_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-rail-disc-lower:0:{i}"),
+            at: Vec2 { x, y: 6.1 },
+            radius: 2.6,
+            z_min: -0.4,
+            z_max: 1.7,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+        disc_t_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-rail-disc-upper:0:{i}"),
+            at: Vec2 { x, y: 6.1 },
+            radius: 2.6,
+            z_min: 1.7,
+            z_max: 3.8,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+    }
+    parity(&make_body(
+        "bottom",
+        boardstudio_contracts::BodyRole::BottomCase,
+        disc_b_ops,
+    ));
+    parity(&make_body(
+        "top-case",
+        boardstudio_contracts::BodyRole::TopCase,
+        disc_t_ops,
+    ));
+
+    // (c) Discrete circular MagnetPocket closure + StepRabbet.
+    let mut mag_b_ops = bottom_base();
+    let mut mag_t_ops = top_base();
+    for (i, (x, y)) in [(25., 5.5), (95., 5.5), (25., 54.5), (95., 54.5)]
+        .into_iter()
+        .enumerate()
+    {
+        let land_y0 = if y < 30. { 0.05 } else { 51.0 };
+        let land_y1 = if y < 30. { 9.0 } else { 59.95 };
+        mag_b_ops.push(BodyOp::UnionPrism {
+            id: format!("magnet-land:{i}"),
+            ring: exact_rect(x - 3.5, land_y0, x + 3.5, land_y1),
+            z_min: -3.6,
+            z_max: 1.7,
+            allow_exterior: false,
+            semantic: None,
+        });
+        mag_b_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-pocket-lower:{i}"),
+            at: Vec2 { x, y },
+            radius: 1.55,
+            z_min: -0.4,
+            z_max: 1.7,
+            semantic: Some(FeatureSemantic::MagnetPocket),
+        });
+        mag_t_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-pocket-upper:{i}"),
+            at: Vec2 { x, y },
+            radius: 1.55,
+            z_min: 1.7,
+            z_max: 3.8,
+            semantic: Some(FeatureSemantic::MagnetPocket),
+        });
+    }
+    parity(&make_body(
+        "bottom",
+        boardstudio_contracts::BodyRole::BottomCase,
+        mag_b_ops,
+    ));
+    parity(&make_body(
+        "top-case",
+        boardstudio_contracts::BodyRole::TopCase,
+        mag_t_ops,
+    ));
+
+    // Blind roof breach in BodyOp defers in preview and fails in build_case.
+    let mut bad_top = make_body(
+        "top-case",
+        boardstudio_contracts::BodyRole::TopCase,
+        top_base(),
+    );
+    bad_top.body.ops.push(BodyOp::SubtractPrism {
+        id: "magnet-rail-upper:breach".into(),
+        ring: stadium_ring(60., 6.1, 40., 3.2, true),
+        z_min: 1.7,
+        z_max: 7.9, // leaves 0.6 mm < 1.0 mm roof
+        semantic: Some(FeatureSemantic::MagnetRail),
+    });
+    assert!(preview_layered_mesh(&bad_top).unwrap().is_none());
+    assert!(build_case(&bad_top).err().unwrap().contains("solid roof"));
+
+    // Rounded outer + StepRabbet + angled stadium + length==width 2-arc stadium.
+    let rounded_outer = exact_rounded_rect(0., 0., 120., 60., 3.);
+    let rounded_rabbet = exact_rounded_rect(-0.2, -0.2, 120.2, 60.2, 3.2);
+    let rounded_cavity = exact_rounded_rect(2., 2., 118., 58., 1.);
+    let (sin, cos) = 0.35_f64.sin_cos();
+    let angled_stadium = {
+        let cx = 60.0;
+        let cy = 6.1;
+        let half_straight = 12.0;
+        let r = 1.6;
+        let c_neg = Vec2 {
+            x: cx - half_straight * cos,
+            y: cy - half_straight * sin,
+        };
+        let c_pos = Vec2 {
+            x: cx + half_straight * cos,
+            y: cy + half_straight * sin,
+        };
+        let nx = -sin * r;
+        let ny = cos * r;
+        let p0 = Vec2 {
+            x: c_neg.x + nx,
+            y: c_neg.y + ny,
+        };
+        let p1 = Vec2 {
+            x: c_neg.x - nx,
+            y: c_neg.y - ny,
+        };
+        let p2 = Vec2 {
+            x: c_pos.x - nx,
+            y: c_pos.y - ny,
+        };
+        let p3 = Vec2 {
+            x: c_pos.x + nx,
+            y: c_pos.y + ny,
+        };
+        ExactRing {
+            start: p0,
+            segments: vec![
+                RingSegment::Arc {
+                    end: p1,
+                    center: c_neg,
+                    ccw: true,
+                },
+                RingSegment::Line { end: p2 },
+                RingSegment::Arc {
+                    end: p3,
+                    center: c_pos,
+                    ccw: true,
+                },
+                RingSegment::Line { end: p0 },
+            ],
+        }
+    };
+    let degenerate_stadium = stadium_ring(60., 53.9, 3.2, 3.2, true);
+    let angled_bottom = make_body(
+        "bottom",
+        boardstudio_contracts::BodyRole::BottomCase,
+        vec![
+            extrude("bottom-stock:0", rounded_outer.clone(), -5.6, 4.7),
+            subtract_prism("cavity:0", rounded_cavity.clone(), -3.6, 4.7),
+            step_rabbet("alignment-lip:0", rounded_outer.clone(), 1.7, 4.7, 1.0),
+            BodyOp::UnionPrism {
+                id: "magnet-rail-land:angled".into(),
+                ring: exact_rect(36., 0.1, 84., 14.),
+                z_min: -3.6,
+                z_max: 1.7,
+                allow_exterior: false,
+                semantic: None,
+            },
+            BodyOp::UnionPrism {
+                id: "magnet-rail-land:circle".into(),
+                ring: exact_rect(54., 48., 66., 59.9),
+                z_min: -3.6,
+                z_max: 1.7,
+                allow_exterior: false,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:angled".into(),
+                ring: angled_stadium.clone(),
+                z_min: -0.4,
+                z_max: 1.7,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:circle".into(),
+                ring: degenerate_stadium.clone(),
+                z_min: -0.4,
+                z_max: 1.7,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    parity(&angled_bottom);
+
+    let angled_top = make_body(
+        "top-case",
+        boardstudio_contracts::BodyRole::TopCase,
+        vec![
+            extrude_holed("top-stock:0", rounded_outer, vec![window.clone()], 1.7, 8.5),
+            step_rabbet("alignment-rabbet:0", rounded_rabbet, 1.7, 4.85, -1.2),
+            extrude_holed(
+                "alignment-interior:0:0",
+                rounded_cavity,
+                vec![window],
+                1.7,
+                4.85,
+            ),
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-upper:angled".into(),
+                ring: angled_stadium,
+                z_min: 1.7,
+                z_max: 3.8,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-upper:circle".into(),
+                ring: degenerate_stadium,
+                z_min: 1.7,
+                z_max: 3.8,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    parity(&angled_top);
+}
