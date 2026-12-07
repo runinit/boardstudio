@@ -1,4 +1,6 @@
-use super::lowering::{Lowered, LoweredShape, is_self_or_pair, lower, support_points, valid_band};
+use super::lowering::{
+    Lowered, LoweredShape, is_self_or_pair, lower, support_points, tadpole_pin_geometry, valid_band,
+};
 use super::types::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
     MarkerPose, SUPPORT_END_GAP_MM, mount_top,
@@ -495,8 +497,12 @@ fn check_siblings(
         {
             continue;
         }
-        let Some(points) = support_points(snapshot, sibling) else {
-            continue;
+        let (sibling_points, sibling_circle) = match tadpole_pin_geometry(snapshot, sibling) {
+            Some(pin) => (Vec::new(), Some((pin.pin_at, pin.bulb_radius))),
+            None => match support_points(snapshot, sibling) {
+                Some(points) => (points, None),
+                None => continue,
+            },
         };
         let Some(band) = valid_band((sibling.z, sibling.z + sibling.thickness)) else {
             continue;
@@ -504,7 +510,8 @@ fn check_siblings(
         if !z_overlaps(shape.z_band, band) {
             continue;
         }
-        let (mut gap, marker) = signed_gap(&shape.points, shape.circle, &points, None);
+        let (mut gap, marker) =
+            signed_gap(&shape.points, shape.circle, &sibling_points, sibling_circle);
         if let Some(support) = target_support
             && let Some(end_gap) = track_end_gap(snapshot, support, sibling)
         {

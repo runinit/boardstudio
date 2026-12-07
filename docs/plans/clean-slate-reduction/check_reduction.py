@@ -140,43 +140,45 @@ def _strip_rust_comments_and_strings(src: str) -> str:
     return "".join(out)
 
 
+def _split_top_level(expr: str) -> list[str]:
+    parts, cur, depth = [], [], 0
+    for ch in expr:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur).strip())
+            cur.clear()
+            continue
+        cur.append(ch)
+    if cur:
+        parts.append("".join(cur).strip())
+    return parts
+
+
+def _cfg_requires_test(expr: str) -> bool:
+    expr = expr.strip()
+    if expr == "test":
+        return True
+    if expr.startswith("all(") and expr.endswith(")"):
+        return any(_cfg_requires_test(part) for part in _split_top_level(expr[4:-1]))
+    return False
+
+
 def _is_cfg_test_attr(s: str) -> bool:
     if not s.startswith("#[cfg("):
         return False
     start = s.find("(") + 1
     depth = 1
-    end = -1
     for idx in range(start, len(s)):
         if s[idx] == "(":
             depth += 1
         elif s[idx] == ")":
             depth -= 1
             if depth == 0:
-                end = idx
-                break
-    if end == -1:
-        return False
-    inner = s[start:end].strip()
-    if inner == "test":
-        return True
-    if not (inner.startswith("all(") and inner.endswith(")")):
-        return False
-    clauses: list[str] = []
-    cur: list[str] = []
-    clause_depth = 0
-    for ch in inner[4:-1]:
-        if ch == "(":
-            clause_depth += 1
-        elif ch == ")":
-            clause_depth -= 1
-        elif ch == "," and clause_depth == 0:
-            clauses.append("".join(cur).strip())
-            cur.clear()
-            continue
-        cur.append(ch)
-    if cur:
-        clauses.append("".join(cur).strip())
-    return "test" in clauses
+                return _cfg_requires_test(s[start:idx])
+    return False
 
 
 @cache

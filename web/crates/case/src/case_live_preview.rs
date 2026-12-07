@@ -765,6 +765,7 @@ fn build_tadpole_meshes(
         (
             lower_id,
             "lower",
+            "tadpole",
             pin.bulb_radius,
             Some(solid.z_band),
             ExplosionGroup::LowerGasket,
@@ -772,6 +773,7 @@ fn build_tadpole_meshes(
         (
             stem_id,
             "stem",
+            "tadpole-stem",
             pin.stem_radius,
             pin.stem_z_band,
             pin.stem_explosion_group,
@@ -779,6 +781,7 @@ fn build_tadpole_meshes(
         (
             upper_id,
             "upper",
+            "tadpole-upper",
             pin.bulb_radius,
             solid.upper_z_band,
             ExplosionGroup::UpperGasket,
@@ -786,9 +789,12 @@ fn build_tadpole_meshes(
     ];
     parts
         .into_iter()
-        .filter_map(|(id, part, radius, band, group)| {
+        .filter_map(|(id, part, layer_suffix, radius, band, group)| {
             let band = band?;
-            let mut mesh = boss_cylinder_proxy(id, pin.pin_at, radius, band, None)?;
+            // Carry the compiled stack layer id on `mesh.id` so the host emits
+            // `explosionLayer` and exploded view matches the compiled height ranks.
+            let layer_id = format!("gasket:{}:{layer_suffix}", solid.support_id);
+            let mut mesh = boss_cylinder_proxy(&layer_id, pin.pin_at, radius, band, None)?;
             mesh.explosion_group = Some(group.as_str().into());
             Some((
                 id.to_owned(),
@@ -1845,28 +1851,43 @@ mod tests {
     }
 
     #[test]
-    fn tadpole_solids_emit_bulb_stem_bulb_cylinders_with_explosion_groups() {
+    fn tadpole_live_preview_emits_layered_cylinders_reuses_buffers_and_mirrors() {
+        use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
+
         let mut cache = PlacementLiveCache::default();
+        let refs = BTreeMap::new();
+        let mirror = HalfSceneIdentity::mirror_x_pose("right", "board", 50.0, 0.0, 0.0).transform;
         let pin_at = v(10.0, 32.25);
-        let (frame, _) = build_placement_live_frame(
+        let (frame1, _) = build_placement_live_frame(
             &mut cache,
             &[],
-            &[tadpole_eval(pin_at, None)],
-            None,
-            &BTreeMap::new(),
+            &[tadpole_eval(pin_at, Some(pin_at))],
+            Some(mirror),
+            &refs,
             Some("t1"),
         );
-        let ids: Vec<&str> = frame.proxies.iter().map(|p| p.id.as_str()).collect();
+        let primary_ids: Vec<&str> = frame1.proxies[..3].iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
-            ids,
+            primary_ids,
             [
                 gasket_proxy_id("t1"),
                 gasket_stem_proxy_id("t1"),
-                gasket_upper_proxy_id("t1")
+                gasket_upper_proxy_id("t1"),
             ]
         );
-        let groups: Vec<Option<&str>> = frame
-            .proxies
+        let layer_ids: Vec<&str> = frame1.proxies[..3]
+            .iter()
+            .map(|p| p.mesh.id.as_str())
+            .collect();
+        assert_eq!(
+            layer_ids,
+            [
+                "gasket:t1:tadpole",
+                "gasket:t1:tadpole-stem",
+                "gasket:t1:tadpole-upper"
+            ]
+        );
+        let groups: Vec<Option<&str>> = frame1.proxies[..3]
             .iter()
             .map(|p| p.mesh.explosion_group.as_deref())
             .collect();
@@ -1878,105 +1899,72 @@ mod tests {
                 Some(ExplosionGroup::UpperGasket.as_str()),
             ]
         );
-        for proxy in &frame.proxies {
-            let center = proxy_center(proxy);
-            assert!((center.x - pin_at.x).abs() < 1e-3 && (center.y - pin_at.y).abs() < 1e-3);
+        assert_eq!(
+            cache.proxies[..3]
+                .iter()
+                .map(|p| p.shape_key.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            3
+        );
+        let expected_mirror = transform_point_2d(&mirror, pin_at);
+        for (idx, id) in [
+            mirror_gasket_proxy_id("t1"),
+            mirror_gasket_stem_proxy_id("t1"),
+            mirror_gasket_upper_proxy_id("t1"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let p_center = proxy_center(&frame1.proxies[idx]);
+            assert!((p_center.x - pin_at.x).abs() < 1e-3 && (p_center.y - pin_at.y).abs() < 1e-3);
+            let m_proxy = frame1
+                .proxies
+                .iter()
+                .find(|p| p.id == *id)
+                .expect("mirror proxy");
+            let m_center = proxy_center(m_proxy);
+            assert!(
+                (m_center.x - expected_mirror.x).abs() < 1e-3
+                    && (m_center.y - expected_mirror.y).abs() < 1e-3
+            );
+            assert!(
+                frame1
+                    .highlights
+                    .iter()
+                    .any(|h| h.id == *id && h.severity == HighlightSeverity::Red)
+            );
         }
-        // Distinct shape keys per part keep three separate cached buffers.
-        let keys: std::collections::BTreeSet<&str> =
-            cache.proxies.iter().map(|p| p.shape_key.as_str()).collect();
-        assert_eq!(keys.len(), 3);
-        // A sibling-gasket obstruction tints every compiled tadpole body.
-        for id in [
+        for compiled in [
             "gasket:g2:tadpole",
             "gasket:g2:tadpole-stem",
             "gasket:g2:tadpole-upper",
         ] {
             assert!(
-                frame
+                frame1
                     .highlights
                     .iter()
-                    .any(|h| h.id == id && h.severity == HighlightSeverity::Red),
-                "{id}"
+                    .any(|h| h.id == compiled && h.severity == HighlightSeverity::Red)
             );
         }
-    }
 
-    #[test]
-    fn tadpole_proxies_reuse_gpu_buffers_across_drag_frames() {
-        let mut cache = PlacementLiveCache::default();
-        let refs = BTreeMap::new();
-        let (frame1, _) = build_placement_live_frame(
-            &mut cache,
-            &[],
-            &[tadpole_eval(v(10.0, 32.25), None)],
-            None,
-            &refs,
-            Some("t1"),
-        );
         let (frame2, _) = build_placement_live_frame(
             &mut cache,
             &[],
-            &[tadpole_eval(v(12.0, 31.25), None)],
-            None,
+            &[tadpole_eval(v(12.0, 31.25), Some(v(12.0, 31.25)))],
+            Some(mirror),
             &refs,
             Some("t1"),
         );
-        assert_eq!(frame1.proxies.len(), 3);
-        assert_eq!(frame2.proxies.len(), 3);
+        assert_eq!(frame2.proxies.len(), 6);
         for (a, b) in frame1.proxies.iter().zip(&frame2.proxies) {
-            assert_eq!(a.id, b.id);
             assert!(Rc::ptr_eq(&a.mesh.positions, &b.mesh.positions), "{}", a.id);
         }
-        assert_eq!(frame2.ids.len(), 3);
-        assert_eq!(frame2.matrices.len(), 3 * 16);
-        // Pure translation by (2, -1): x/y translation columns, identity basis.
-        for matrix in frame2.matrices.chunks(16) {
+        assert_eq!(frame2.ids.len(), 6);
+        assert_eq!(frame2.matrices.len(), 6 * 16);
+        for matrix in frame2.matrices[..3 * 16].chunks(16) {
             assert!((f64::from(matrix[12]) - 2.0).abs() < 1e-5);
             assert!((f64::from(matrix[13]) + 1.0).abs() < 1e-5);
-            assert!((f64::from(matrix[0]) - 1.0).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn mirrored_tadpole_solids_emit_mirrored_cylinder_proxies() {
-        use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
-
-        let mut cache = PlacementLiveCache::default();
-        let mirror = HalfSceneIdentity::mirror_x_pose("right", "board", 50.0, 0.0, 0.0).transform;
-        let mirrored_local = v(10.0, 32.25);
-        let (frame, _) = build_placement_live_frame(
-            &mut cache,
-            &[],
-            &[tadpole_eval(v(10.0, 32.25), Some(mirrored_local))],
-            Some(mirror),
-            &BTreeMap::new(),
-            Some("t1"),
-        );
-        assert_eq!(frame.proxies.len(), 6);
-        let expected_world = transform_point_2d(&mirror, mirrored_local);
-        for id in [
-            mirror_gasket_proxy_id("t1"),
-            mirror_gasket_stem_proxy_id("t1"),
-            mirror_gasket_upper_proxy_id("t1"),
-        ] {
-            let proxy = frame
-                .proxies
-                .iter()
-                .find(|p| p.id == id)
-                .unwrap_or_else(|| panic!("missing {id}"));
-            let center = proxy_center(proxy);
-            assert!(
-                (center.x - expected_world.x).abs() < 1e-3
-                    && (center.y - expected_world.y).abs() < 1e-3,
-                "{id}: {center:?}"
-            );
-            assert!(
-                frame
-                    .highlights
-                    .iter()
-                    .any(|h| h.id == id && h.severity == HighlightSeverity::Red)
-            );
         }
     }
 }

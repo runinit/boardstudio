@@ -647,8 +647,9 @@ fn CaseViewportStage(
                 .map(|candidate| match &candidate.item {
                     boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::GasketSupport { support } => {
                         vec![
-                            format!("live-proxy:gasket:{}", support.id),
-                            format!("live-proxy:gasket:{}:upper", support.id),
+                            crate::case_live_preview::gasket_proxy_id(&support.id),
+                            crate::case_live_preview::gasket_stem_proxy_id(&support.id),
+                            crate::case_live_preview::gasket_upper_proxy_id(&support.id),
                         ]
                     }
                     boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::Mount { mount, collection } => {

@@ -171,6 +171,22 @@ pub(crate) struct PlacementDraftSession {
     pub entry_edit_group: usize,
 }
 
+fn companion_live_snapshot(
+    accepted: &AcceptedSnapshot,
+    scope: &Scope,
+    companion: Option<&HalfSceneIdentity>,
+) -> Option<boardstudio_core_mechanical::mechanical::LiveClearanceSnapshot> {
+    let companion = companion?;
+    let companion_scope = Scope {
+        board_id: companion.board_id.clone(),
+        instance_id: Some(companion.half_id.clone()),
+        ..scope.clone()
+    };
+    live_clearance_snapshot_cached(accepted, &companion_scope)
+        .ok()
+        .map(|snap| (*snap).clone())
+}
+
 impl PlacementDraftSession {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn build(
@@ -192,8 +208,10 @@ impl PlacementDraftSession {
         let (target, owner_id) = target_for_scope(scope);
         let (half_label, mirror_half_label) =
             half_labels_for_scope(&accepted.document, scope, mirror.as_ref());
+        let mirror_snapshot = companion_live_snapshot(accepted, scope, companion_identity.as_ref());
         let mut evaluator = PlacementEvaluator::from_snapshot(snapshot, effective_doc, config)
-            .with_mirror(mirror.clone());
+            .with_mirror(mirror.clone())
+            .with_mirror_snapshot(mirror_snapshot);
         let base_draft = PlacementDraft::from_accepted(config, assembly);
         let draft = base_draft.clone();
         let evaluations = evaluator.evaluate_draft(&draft);
@@ -755,12 +773,14 @@ impl PlacementDraftController {
             .as_deref()
             .and_then(|id| MirrorPartner::for_instance(&accepted.document, id));
         let companion_identity = HalfSceneIdentity::from_mirror_pair(&accepted.document, scope);
+        let mirror_snapshot = companion_live_snapshot(accepted, scope, companion_identity.as_ref());
         let evaluator = PlacementEvaluator::from_snapshot(
             (*snapshot).clone(),
             &captured.0,
             &inputs.configuration,
         )
-        .with_mirror(mirror.clone());
+        .with_mirror(mirror.clone())
+        .with_mirror_snapshot(mirror_snapshot);
         let regenerated = session.draft.regenerate_unpinned(&evaluator, suggestions);
 
         session.scope = scope.clone();

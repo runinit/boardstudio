@@ -420,35 +420,12 @@ mod button_type_tests {
     use super::*;
 
     #[test]
-    fn button_type_defaults_to_button() {
+    fn button_type_defaults_maps_and_renders_native_type_attribute() {
         assert_eq!(ButtonType::default(), ButtonType::Button);
-    }
-
-    #[test]
-    fn button_type_as_str_matches_native_values() {
         assert_eq!(ButtonType::Button.as_str(), "button");
         assert_eq!(ButtonType::Submit.as_str(), "submit");
         assert_eq!(ButtonType::Reset.as_str(), "reset");
-    }
 
-    fn type_attr_count(edits: &[dioxus::core::Mutation], expected: &str) -> usize {
-        edits
-            .iter()
-            .filter(|edit| {
-                matches!(
-                    edit,
-                    dioxus::core::Mutation::SetAttribute {
-                        name,
-                        value: AttributeValue::Text(value),
-                        ..
-                    } if *name == "type" && value == expected
-                )
-            })
-            .count()
-    }
-
-    #[test]
-    fn button_renders_native_type_attribute() {
         fn fixture() -> Element {
             rsx! {
                 Button { "Default" }
@@ -456,10 +433,23 @@ mod button_type_tests {
                 Button { button_type: ButtonType::Reset, "Reset" }
             }
         }
-
         let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
-        assert_eq!(type_attr_count(&edits, "button"), 1);
-        assert_eq!(type_attr_count(&edits, "submit"), 1);
-        assert_eq!(type_attr_count(&edits, "reset"), 1);
+        for expected in ["button", "submit", "reset"] {
+            assert_eq!(
+                edits
+                    .iter()
+                    .filter(|edit| matches!(
+                        edit,
+                        dioxus::core::Mutation::SetAttribute {
+                            name: "type",
+                            value: AttributeValue::Text(v),
+                            ..
+                        } if v == expected
+                    ))
+                    .count(),
+                1,
+                "{expected}"
+            );
+        }
     }
 }

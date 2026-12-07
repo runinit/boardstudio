@@ -82,6 +82,45 @@ pub(super) fn support_points(
     is_finite_polygon(&points).then_some(points)
 }
 
+pub(super) fn tadpole_pin_geometry(
+    snapshot: &LiveClearanceSnapshot,
+    support: &MechanicalGasketSupport,
+) -> Option<super::placement_draft::TadpolePinGeometry> {
+    if snapshot.gasket_style != Some(GasketStyle::Tadpole)
+        || !support.at.is_finite()
+        || !support.normal.is_finite()
+        || !support.width.is_finite()
+        || support.width <= 0.0
+        || !snapshot.gasket_pad_inner.is_finite()
+        || snapshot.gasket_pad_inner < 0.0
+        || distance(support.normal, Vec2 { x: 0.0, y: 0.0 }) <= 1e-9
+    {
+        return None;
+    }
+    let pin_at = add(
+        support.at,
+        scale(
+            support.normal,
+            snapshot.gasket_pad_inner + support.width / 2.0,
+        ),
+    );
+    if !pin_at.is_finite() {
+        return None;
+    }
+    let (bulb_radius, stem_radius) = crate::mechanical::gasket::tadpole_pin_radii(support.width);
+    let (stem_z_band, stem_explosion_group) = match snapshot.gasket_tadpole_stem {
+        Some((band, group)) => (Some(band), group),
+        None => (None, ExplosionGroup::Plate),
+    };
+    Some(super::placement_draft::TadpolePinGeometry {
+        pin_at,
+        bulb_radius,
+        stem_radius,
+        stem_z_band,
+        stem_explosion_group,
+    })
+}
+
 pub(super) fn is_self_or_pair(
     target: &MechanicalGasketSupport,
     sibling: &MechanicalGasketSupport,
@@ -117,15 +156,37 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             {
                 ignore_owners.push(pair.id.clone());
             }
-            let points = support_points(snapshot, support)?;
-            let mut shapes = vec![shape(points.clone(), z, required)?];
-            // The upper pad (when the style seats one) drags with the support
-            // on the same footprint above the carrier.
-            if let Some(upper) = snapshot.gasket_upper_z
-                && let Some(upper_shape) = shape(points, widened(snapshot, upper), required)
-            {
-                shapes.push(upper_shape);
-            }
+            let shapes = if let Some(pin) = tadpole_pin_geometry(snapshot, support) {
+                let mut parts = vec![circle_shape(pin.pin_at, pin.bulb_radius, z, required)?];
+                if let Some(stem) = pin.stem_z_band
+                    && let Some(stem_shape) =
+                        circle_shape(pin.pin_at, pin.stem_radius, stem, required)
+                {
+                    parts.push(stem_shape);
+                }
+                if let Some(upper) = snapshot.gasket_upper_z
+                    && let Some(upper_shape) = circle_shape(
+                        pin.pin_at,
+                        pin.bulb_radius,
+                        widened(snapshot, upper),
+                        required,
+                    )
+                {
+                    parts.push(upper_shape);
+                }
+                parts
+            } else {
+                let points = support_points(snapshot, support)?;
+                let mut parts = vec![shape(points.clone(), z, required)?];
+                // The upper pad (when the style seats one) drags with the support
+                // on the same footprint above the carrier.
+                if let Some(upper) = snapshot.gasket_upper_z
+                    && let Some(upper_shape) = shape(points, widened(snapshot, upper), required)
+                {
+                    parts.push(upper_shape);
+                }
+                parts
+            };
             Some(Lowered {
                 target_id: support.id.clone(),
                 shapes,

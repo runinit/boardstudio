@@ -17,13 +17,12 @@
 use std::collections::BTreeMap;
 
 use super::geometry::{evaluate, signed_gap};
-use super::lowering::{support_points, valid_band};
+use super::lowering::{support_points, tadpole_pin_geometry, valid_band};
 use super::types::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MarkerPose, mount_top,
 };
-use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
+use crate::geometry2d::{inside_outline, point_ring_distance};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
-use crate::mechanical::gasket::tadpole_pin_radii;
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::mechanical::pair;
@@ -175,7 +174,10 @@ impl PlacementGeometry {
     fn footprint(&self) -> (&[Vec2], Option<(Vec2, f64)>) {
         match self {
             Self::ScrewBore(bore) => (&[], Some((bore.at, bore.outer_radius))),
-            Self::GasketSolid(solid) => (&solid.footprint, None),
+            Self::GasketSolid(solid) => match &solid.tadpole {
+                Some(pin) => (&[], Some((pin.pin_at, pin.bulb_radius))),
+                None => (&solid.footprint, None),
+            },
         }
     }
 
@@ -640,6 +642,7 @@ impl ObstacleLabels {
 #[derive(Clone, Debug)]
 pub struct PlacementEvaluator {
     snapshot: LiveClearanceSnapshot,
+    mirror_snapshot: Option<LiveClearanceSnapshot>,
     labels: ObstacleLabels,
     board_id: String,
     mirror: Option<MirrorPartner>,
@@ -663,6 +666,7 @@ impl PlacementEvaluator {
     ) -> Self {
         Self {
             snapshot,
+            mirror_snapshot: None,
             labels: ObstacleLabels::from_document(document, config),
             board_id: config.board_id.clone(),
             mirror: None,
@@ -675,16 +679,27 @@ impl PlacementEvaluator {
         self
     }
 
+    /// Uses the companion half's clearance snapshot for mirrored preview geometry.
+    pub fn with_mirror_snapshot(mut self, snapshot: Option<LiveClearanceSnapshot>) -> Self {
+        self.mirror_snapshot = snapshot;
+        self
+    }
+
     pub fn mirror(&self) -> Option<&MirrorPartner> {
         self.mirror.as_ref()
     }
 
     /// Full-size preview geometry for `item` in this evaluator's board scope.
     pub fn geometry(&self, item: &PlacementItem) -> Option<PlacementGeometry> {
-        self.geometry_for(item, &self.board_id)
+        self.geometry_for(&self.snapshot, item, &self.board_id)
     }
 
-    fn geometry_for(&self, item: &PlacementItem, board_id: &str) -> Option<PlacementGeometry> {
+    fn geometry_for(
+        &self,
+        snapshot: &LiveClearanceSnapshot,
+        item: &PlacementItem,
+        board_id: &str,
+    ) -> Option<PlacementGeometry> {
         match item {
             PlacementItem::Mount { mount, collection } => {
                 let outer_radius = mount_radius(mount)?;
@@ -694,8 +709,8 @@ impl PlacementEvaluator {
                 }
                 let z_band = valid_band(mount_z_band(
                     mount,
-                    mount_top(&self.snapshot, mount, *collection),
-                    self.snapshot.stack_range,
+                    mount_top(snapshot, mount, *collection),
+                    snapshot.stack_range,
                 ))?;
                 Some(PlacementGeometry::ScrewBore(ScrewBoreGeometry {
                     mount_id: mount.id.clone(),
@@ -709,30 +724,9 @@ impl PlacementEvaluator {
                 }))
             }
             PlacementItem::GasketSupport { support } => {
-                let footprint = support_points(&self.snapshot, support)?;
+                let footprint = support_points(snapshot, support)?;
                 let z_band = valid_band((support.z, support.z + support.thickness))?;
-                let tadpole =
-                    (self.snapshot.gasket_style == Some(GasketStyle::Tadpole)).then(|| {
-                        let (bulb_radius, stem_radius) = tadpole_pin_radii(support.width);
-                        let (stem_z_band, stem_explosion_group) =
-                            match self.snapshot.gasket_tadpole_stem {
-                                Some((band, group)) => (Some(band), group),
-                                None => (None, ExplosionGroup::Plate),
-                            };
-                        TadpolePinGeometry {
-                            pin_at: add(
-                                support.at,
-                                scale(
-                                    support.normal,
-                                    self.snapshot.gasket_pad_inner + support.width / 2.0,
-                                ),
-                            ),
-                            bulb_radius,
-                            stem_radius,
-                            stem_z_band,
-                            stem_explosion_group,
-                        }
-                    });
+                let tadpole = tadpole_pin_geometry(snapshot, support);
                 Some(PlacementGeometry::GasketSolid(GasketSolidGeometry {
                     support_id: support.id.clone(),
                     board_id: board_id.to_owned(),
@@ -743,7 +737,7 @@ impl PlacementEvaluator {
                     width: support.width,
                     footprint,
                     z_band,
-                    upper_z_band: self.snapshot.gasket_upper_z,
+                    upper_z_band: snapshot.gasket_upper_z,
                     tadpole,
                 }))
             }
@@ -826,10 +820,10 @@ impl PlacementEvaluator {
                 .total_cmp(&a.deficit_mm)
                 .then_with(|| a.blocker_id.cmp(&b.blocker_id))
         });
-        let mirrored = self
-            .mirror
-            .as_ref()
-            .and_then(|mirror| self.geometry_for(&mirror.project(item), &mirror.instance_id));
+        let mirrored = self.mirror.as_ref().and_then(|mirror| {
+            let snapshot = self.mirror_snapshot.as_ref().unwrap_or(&self.snapshot);
+            self.geometry_for(snapshot, &mirror.project(item), &mirror.instance_id)
+        });
         PlacementEvaluation {
             item_id: item.id().to_owned(),
             geometry,

@@ -10,10 +10,10 @@
 
 | Sub-Wave | Focus | Status | Commit(s) | Notes |
 | --- | --- | --- | --- | --- |
-| **Lock** | Lock plan on `dev` before branching worktrees | Done | `dev` lock commit | `docs/plans/structural-cleanup-wave/plan.md` |
-| **SC-1** | Split top 3D/Case monoliths (`wasm.rs`, `cad_presentation.rs`, `viewport_3d/host/scene.rs`) | Pending | — | 3 crate-disjoint worktrees; pure refactor (`<= 0` Prod Rust anti-bloat floor) |
-| **SC-2** | Retire deferred UI & mechanical items (`ButtonType` + `TableCell`, Parts `OptionTogglePills`/`make_owner`, Tadpole preview solids) | Pending | — | 3 file-disjoint worktrees branched from merged SC-1 |
-| **Closeout** | Mandatory Codex Sol read-only review + final gates | Pending | — | `codex` / `gpt-6.2-sol`, `reasoningEffort: "high"`, `isolation: "shared"` |
+| **Lock** | Lock plan on `dev` before branching worktrees | Done | `faecffe77` | `docs/plans/structural-cleanup-wave/plan.md` |
+| **SC-1** | Split top 3D/Case monoliths (`wasm.rs`, `cad_presentation.rs`, `viewport_3d/host/scene.rs`) | Done | `25345613f..c0bd1dbb0` | 3 monolith splits (`-2` Prod Rust, `+3` Test Rust, all caps & gates green) |
+| **SC-2** | Retire deferred UI & mechanical items (`ButtonType` + `TableCell`, Parts `OptionTogglePills`/`make_owner`, Tadpole preview solids) | Done | `805dd9d71`, `4ebae1917` | `ButtonType` + `TableCell`, Parts `OptionTogglePills`/`make_owner`, Tadpole bulb+stem preview solids (`-47` refactor Prod Rust) |
+| **Closeout** | Mandatory Codex Sol read-only review + final gates | Done | closeout commit on `dev` | Codex Sol read-only audit (`0` Blocker, `1` High, `3` Medium fixed), all gates green |
 
 ---
 
