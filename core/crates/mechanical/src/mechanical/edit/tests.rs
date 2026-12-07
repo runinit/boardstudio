@@ -1,6 +1,7 @@
 use super::*;
 use crate::mechanical::change::{
     MechanicalChange, MechanicalDimension, MechanicalFeatureCorrespondence,
+    MechanicalMountCollection,
 };
 use crate::mechanical::{effective_inputs, features};
 use crate::model::{
@@ -1563,6 +1564,7 @@ fn rail(id: &str, anchor: f64) -> crate::model::MagneticRailAnchor {
         length: Some(20.0),
         placement: None,
         unlinked: false,
+        suppressed: false,
     }
 }
 
@@ -1823,4 +1825,346 @@ fn moving_a_linked_rail_updates_the_pair_value_and_reset_removes_it_from_both_ha
     );
     assert!(visible_rail(&doc, "left").is_none());
     assert!(visible_rail(&doc, "right").is_none());
+}
+
+#[test]
+fn remove_magnetic_rail_placement_unpins_one_anchor_without_disturbing_siblings() {
+    let mut doc = document();
+    use_magnetic_rails(doc.mechanical.as_mut().unwrap());
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetMagneticRailPlacement {
+            rails: vec![rail("board:rail:0", 0.25), rail("board:rail:1", 0.65)],
+        },
+    )
+    .unwrap();
+    let changed = apply_change(
+        &mut doc,
+        MechanicalChange::RemoveMagneticRailPlacement {
+            rail_id: "board:rail:0".into(),
+        },
+    )
+    .unwrap();
+    assert!(changed.contains(&"board:rail:0".to_string()));
+    let rails = rails_of(stored(&doc));
+    assert_eq!(rails.len(), 1);
+    assert_eq!(rails[0].id, "board:rail:1");
+
+    apply_change(
+        &mut doc,
+        MechanicalChange::RemoveMagneticRailPlacement {
+            rail_id: "board:rail:1".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(stored(&doc).magnetic_rails, None);
+
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [MechanicalChange::RemoveMagneticRailPlacement {
+            rail_id: "missing".into(),
+        }],
+    );
+}
+
+#[test]
+fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
+    let mut doc = document();
+    if let Some(EnclosureArchitecture::Gasket { closure, .. }) =
+        &mut doc.mechanical.as_mut().unwrap().architecture
+    {
+        *closure = Some(CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.2,
+            min_per_half: 2,
+        });
+    }
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetMountCollection {
+            collection: MechanicalMountCollection::Closure,
+            mounts: vec![mount("m1", 2.0, 2.0), mount("m2", 10.0, 2.0)],
+        },
+    )
+    .unwrap();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetClosureMountPins {
+            pinned_ids: vec!["m1".into(), "m2".into(), "m1".into()],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        stored(&doc).pinned_closure_mount_ids,
+        Some(vec!["m1".into(), "m2".into()])
+    );
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [MechanicalChange::SetClosureMountPins {
+            pinned_ids: vec!["".into()],
+        }],
+    );
+
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetMountCollection {
+            collection: MechanicalMountCollection::Closure,
+            mounts: vec![mount("m1", 2.0, 2.0)],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        stored(&doc).pinned_closure_mount_ids,
+        Some(vec!["m1".into()])
+    );
+
+    apply_change(
+        &mut doc,
+        MechanicalChange::RemoveMount {
+            collection: MechanicalMountCollection::Closure,
+            mount_id: "m1".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(stored(&doc).pinned_closure_mount_ids, Some(Vec::new()));
+}
+
+#[test]
+fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors() {
+    let setup = || -> (ProjectDoc, Vec<BoardContours>, String) {
+        let (mut doc, left_contours) = crate::test_support::rectangle_gasket_fixture();
+        doc.boards[0].id = "board-left".into();
+        let mut right_board = doc.boards[0].clone();
+        right_board.id = "board-right".into();
+        right_board.part_ids.clear();
+        doc.boards.push(right_board);
+        // Right half has a distinct width/height contour so its region_id, outline_key, and
+        // perimeter anchor differ from a literal mirror copy of left's anchor.
+        let right_contours = vec![crate::test_support::rectangle(-130.0, 0.0, 0.0, 70.0)];
+        let board_contours = vec![
+            BoardContours {
+                board_id: "board-left".into(),
+                contours: left_contours.clone(),
+            },
+            BoardContours {
+                board_id: "board-right".into(),
+                contours: right_contours,
+            },
+        ];
+        let mut left_cfg = doc.mechanical.take().unwrap();
+        left_cfg.board_id = "board-left".into();
+        use_magnetic_rails(&mut left_cfg);
+        let left_resolved = crate::mechanical::resolve(&doc, &left_contours);
+        let _ = left_resolved;
+        let mut right_cfg = left_cfg.clone();
+        right_cfg.board_id = "board-right".into();
+        let mut left_inst = instance(
+            "left",
+            "board-left",
+            MechanicalConstructionOwnership::Local,
+            Some(left_cfg),
+        );
+        left_inst.half = "left".into();
+        let mut right_inst = instance(
+            "right",
+            "board-right",
+            MechanicalConstructionOwnership::Local,
+            Some(right_cfg),
+        );
+        right_inst.half = "right".into();
+        doc.hardware = Some(hardware(
+            vec![left_inst, right_inst],
+            None,
+            HardwareTransport::None,
+        ));
+        apply(
+            &mut doc,
+            &board_contours,
+            &MechanicalEdit {
+                target: board_target_for("board-left"),
+                change: MechanicalChange::LinkMirrorPair {
+                    pair_id: "pair-split".into(),
+                    members: ["left".into(), "right".into()],
+                    mapping: pose(0.0, 0.0, 0.0),
+                    construction_source: "left".into(),
+                    correspondences: Vec::new(),
+                },
+                mounting_hole: Some(Box::new(mounting_hole_template())),
+            },
+        )
+        .unwrap();
+
+        let (eff_left, left_c) = crate::mechanical::inputs::effective_document_with_contours(
+            &doc,
+            &MechanicalTarget::Instance {
+                instance_id: "left".into(),
+            },
+            &board_contours,
+        )
+        .unwrap();
+        let seed_left = crate::mechanical::resolve(&eff_left, &left_c)
+            .magnetic_rails
+            .into_iter()
+            .find(|r| r.normal.y < -0.5)
+            .expect("left bottom rail");
+        apply(
+            &mut doc,
+            &board_contours,
+            &MechanicalEdit {
+                target: MechanicalTarget::Instance {
+                    instance_id: "left".into(),
+                },
+                change: MechanicalChange::SetMagneticRailPlacement {
+                    rails: vec![MagneticRailAnchor {
+                        id: "rail:shared".into(),
+                        region_id: seed_left.region_id,
+                        outline_key: seed_left.outline_key.clone(),
+                        anchor: seed_left.anchor,
+                        length: Some(seed_left.length),
+                        placement: Some(GasketPlacement::User),
+                        unlinked: false,
+                        suppressed: false,
+                    }],
+                },
+                mounting_hole: Some(Box::new(mounting_hole_template())),
+            },
+        )
+        .unwrap();
+        (doc, board_contours, seed_left.outline_key)
+    };
+    fn board_target_for(board_id: &str) -> MechanicalTarget {
+        MechanicalTarget::Board {
+            board_id: board_id.into(),
+        }
+    }
+
+    // 1. MakeFeatureLocal on derived right half materializes right-contour anchor with fit_error == None.
+    let (mut doc_local, board_contours, left_outline_key) = setup();
+    apply(
+        &mut doc_local,
+        &board_contours,
+        &MechanicalEdit {
+            target: MechanicalTarget::Instance {
+                instance_id: "right".into(),
+            },
+            change: MechanicalChange::MakeFeatureLocal {
+                feature_id: "rail:shared".into(),
+                instance_id: "right".into(),
+            },
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+    let local_right = rails_of(stored_instance(&doc_local, "right"));
+    assert_eq!(local_right.len(), 1);
+    assert_ne!(
+        local_right[0].outline_key, left_outline_key,
+        "local anchor must rewrite outline_key for destination right half"
+    );
+    let (eff_right, right_c) = crate::mechanical::inputs::effective_document_with_contours(
+        &doc_local,
+        &MechanicalTarget::Instance {
+            instance_id: "right".into(),
+        },
+        &board_contours,
+    )
+    .unwrap();
+    let resolved_right = crate::mechanical::resolve(&eff_right, &right_c);
+    let resolved_rail = resolved_right
+        .magnetic_rails
+        .iter()
+        .find(|r| r.id == "rail:shared")
+        .expect("resolved local right rail");
+    assert_eq!(resolved_rail.fit_error, None);
+    assert_eq!(local_right[0].outline_key, resolved_rail.outline_key);
+
+    // 2. OmitFeatureMember on author left transfers authorship to right in right's contour frame.
+    let (mut doc_omit, board_contours, left_outline_key) = setup();
+    apply(
+        &mut doc_omit,
+        &board_contours,
+        &MechanicalEdit {
+            target: MechanicalTarget::Instance {
+                instance_id: "left".into(),
+            },
+            change: MechanicalChange::OmitFeatureMember {
+                feature_id: "rail:shared".into(),
+                instance_id: "left".into(),
+            },
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+    let feature = pairs(&doc_omit)[0]
+        .features
+        .iter()
+        .find(|f| f.id == "rail:shared")
+        .unwrap();
+    assert_eq!(feature.author, "right");
+    let MechanicalFeatureValue::MagneticRail { rail: transferred } = &feature.value else {
+        panic!("expected rail value");
+    };
+    assert_ne!(transferred.outline_key, left_outline_key);
+    let (eff_right, right_c) = crate::mechanical::inputs::effective_document_with_contours(
+        &doc_omit,
+        &MechanicalTarget::Instance {
+            instance_id: "right".into(),
+        },
+        &board_contours,
+    )
+    .unwrap();
+    let resolved_right = crate::mechanical::resolve(&eff_right, &right_c);
+    assert_eq!(
+        resolved_right
+            .magnetic_rails
+            .iter()
+            .find(|r| r.id == "rail:shared")
+            .unwrap()
+            .fit_error,
+        None
+    );
+
+    // 3. UnlinkMirrorPair materializes destination-local rail on right half with fit_error == None.
+    let (mut doc_unlink, board_contours, left_outline_key) = setup();
+    apply(
+        &mut doc_unlink,
+        &board_contours,
+        &MechanicalEdit {
+            target: MechanicalTarget::Instance {
+                instance_id: "left".into(),
+            },
+            change: MechanicalChange::UnlinkMirrorPair {
+                instance_id: "left".into(),
+            },
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+    let unlinked_right = rails_of(stored_instance(&doc_unlink, "right"));
+    assert_eq!(unlinked_right.len(), 1);
+    assert_ne!(unlinked_right[0].outline_key, left_outline_key);
+    let (eff_right, right_c) = crate::mechanical::inputs::effective_document_with_contours(
+        &doc_unlink,
+        &MechanicalTarget::Instance {
+            instance_id: "right".into(),
+        },
+        &board_contours,
+    )
+    .unwrap();
+    let resolved_right = crate::mechanical::resolve(&eff_right, &right_c);
+    assert_eq!(
+        resolved_right
+            .magnetic_rails
+            .iter()
+            .find(|r| r.id == "rail:shared")
+            .unwrap()
+            .fit_error,
+        None
+    );
 }

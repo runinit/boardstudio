@@ -607,7 +607,7 @@ fn preview_magnetic_rails_and_discrete_magnets_match_exact_with_step_rabbet() {
     let rounded_outer = exact_rounded_rect(0., 0., 120., 60., 3.);
     let rounded_rabbet = exact_rounded_rect(-0.2, -0.2, 120.2, 60.2, 3.2);
     let rounded_cavity = exact_rounded_rect(2., 2., 118., 58., 1.);
-    let (sin, cos) = 0.35_f64.sin_cos();
+    let (sin, cos) = 0.15_f64.sin_cos();
     let angled_stadium = {
         let cx = 60.0;
         let cy = 6.1;
@@ -729,4 +729,143 @@ fn preview_magnetic_rails_and_discrete_magnets_match_exact_with_step_rabbet() {
         ],
     );
     parity(&angled_top);
+
+    // Groove breach (steep angle intersecting open alignment rabbet) defers preview & fails exact.
+    let (bad_sin, bad_cos) = 0.35_f64.sin_cos();
+    let groove_breach_stadium = {
+        let cx = 60.0;
+        let cy = 6.1;
+        let half_straight = 12.0;
+        let r = 1.6;
+        let c_neg = Vec2 {
+            x: cx - half_straight * bad_cos,
+            y: cy - half_straight * bad_sin,
+        };
+        let c_pos = Vec2 {
+            x: cx + half_straight * bad_cos,
+            y: cy + half_straight * bad_sin,
+        };
+        let nx = -bad_sin * r;
+        let ny = bad_cos * r;
+        let p0 = Vec2 {
+            x: c_neg.x + nx,
+            y: c_neg.y + ny,
+        };
+        let p1 = Vec2 {
+            x: c_neg.x - nx,
+            y: c_neg.y - ny,
+        };
+        let p2 = Vec2 {
+            x: c_pos.x - nx,
+            y: c_pos.y - ny,
+        };
+        let p3 = Vec2 {
+            x: c_pos.x + nx,
+            y: c_pos.y + ny,
+        };
+        ExactRing {
+            start: p0,
+            segments: vec![
+                RingSegment::Arc {
+                    end: p1,
+                    center: c_neg,
+                    ccw: true,
+                },
+                RingSegment::Line { end: p2 },
+                RingSegment::Arc {
+                    end: p3,
+                    center: c_pos,
+                    ccw: true,
+                },
+                RingSegment::Line { end: p0 },
+            ],
+        }
+    };
+    let mut groove_breach_top = angled_top.clone();
+    groove_breach_top.body.ops[3] = BodyOp::SubtractPrism {
+        id: "magnet-rail-upper:angled".into(),
+        ring: groove_breach_stadium,
+        z_min: 1.7,
+        z_max: 3.8,
+        semantic: Some(FeatureSemantic::MagnetRail),
+    };
+    assert!(preview_layered_mesh(&groove_breach_top).unwrap().is_none());
+    assert!(
+        build_case(&groove_breach_top)
+            .err()
+            .unwrap()
+            .contains("solid roof")
+    );
+
+    // Disjoint multi-region stock + through-hole backing checks in both preview & exact.
+    let mut disjoint_oob = make_body(
+        "bottom",
+        boardstudio_contracts::BodyRole::BottomCase,
+        vec![
+            extrude("tall", exact_rect(0., 0., 40., 40.), 0., 10.),
+            extrude("short", exact_rect(60., 0., 100., 40.), 0., 4.),
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:short-oob".into(),
+                ring: stadium_ring(80., 20., 20., 3.2, false),
+                z_min: 2.0,
+                z_max: 5.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    disjoint_oob.body.allow_multi_shell = true;
+    assert!(preview_layered_mesh(&disjoint_oob).unwrap().is_none());
+    assert!(
+        build_case(&disjoint_oob)
+            .err()
+            .unwrap()
+            .contains("outside body stock")
+    );
+
+    let under_hole = make_body(
+        "bottom",
+        boardstudio_contracts::BodyRole::BottomCase,
+        vec![
+            extrude("stock", exact_rect(0., 0., 80., 40.), 0., 6.),
+            subtract_prism("thru-hole", exact_rect(35., 15., 45., 25.), 0., 3.5),
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:over-hole".into(),
+                ring: stadium_ring(40., 20., 20., 3.2, true),
+                z_min: 3.5,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    assert!(preview_layered_mesh(&under_hole).unwrap().is_none());
+    assert!(
+        build_case(&under_hole)
+            .err()
+            .unwrap()
+            .contains("solid roof")
+    );
+
+    let valid_land = make_body(
+        "bottom",
+        boardstudio_contracts::BodyRole::BottomCase,
+        vec![
+            extrude("stock", exact_rect(0., 0., 80., 40.), 0., 2.),
+            BodyOp::UnionPrism {
+                id: "magnet-rail-land:valid".into(),
+                ring: exact_rect(25., 14., 55., 26.),
+                z_min: 2.0,
+                z_max: 6.0,
+                allow_exterior: false,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:valid".into(),
+                ring: stadium_ring(40., 20., 20., 3.2, true),
+                z_min: 3.9,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    parity(&valid_land);
 }

@@ -412,9 +412,21 @@ impl MirrorPartner {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlacementDraft {
     pub candidates: Vec<PlacementCandidate>,
+    removed_rails: Vec<MagneticRailAnchor>,
+    track_closure_pins: bool,
 }
 
 impl PlacementDraft {
+    /// Seeds a standalone draft from explicit candidates (preserving defaults
+    /// for removed rails and closure pin tracking).
+    pub fn from_candidates(candidates: Vec<PlacementCandidate>) -> Self {
+        Self {
+            candidates,
+            removed_rails: Vec::new(),
+            track_closure_pins: false,
+        }
+    }
+
     pub fn from_accepted(config: &MechanicalConfiguration, assembly: &MechanicalAssembly) -> Self {
         Self::from_resolved(config, assembly)
     }
@@ -448,8 +460,12 @@ impl PlacementDraft {
                 },
                 pinned: magnets
                     && collection == MechanicalMountCollection::Closure
-                    && authored_closures
-                        .is_some_and(|authored| authored.iter().any(|site| site.id == mount.id)),
+                    && match config.pinned_closure_mount_ids.as_ref() {
+                        Some(pinned_ids) => pinned_ids.iter().any(|id| id == &mount.id),
+                        None => authored_closures.is_some_and(|authored| {
+                            authored.iter().any(|site| site.id == mount.id)
+                        }),
+                    },
             })
             .collect();
         candidates.extend(
@@ -476,7 +492,11 @@ impl PlacementDraft {
                 item: PlacementItem::MagneticRail { rail: rail.clone() },
             }
         }));
-        Self { candidates }
+        Self {
+            candidates,
+            removed_rails: Vec::new(),
+            track_closure_pins: magnets,
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&PlacementCandidate> {
@@ -487,6 +507,10 @@ impl PlacementDraft {
 
     /// Moves (or inserts) `item` and pins it at its new location.
     pub fn place(&mut self, item: PlacementItem) {
+        if matches!(item, PlacementItem::MagneticRail { .. }) {
+            let id = item.id().to_owned();
+            self.removed_rails.retain(|rail| rail.id != id);
+        }
         let candidate = PlacementCandidate { item, pinned: true };
         match self
             .candidates
@@ -496,6 +520,40 @@ impl PlacementDraft {
             Some(existing) => *existing = candidate,
             None => self.candidates.push(candidate),
         }
+    }
+
+    /// Removes `id` from the draft. Removed magnetic rails are recorded with
+    /// `suppressed: true` so committing suppresses auto-fill on that run.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let Some(index) = self
+            .candidates
+            .iter()
+            .position(|candidate| candidate.item.id() == id)
+        else {
+            return false;
+        };
+        let removed = self.candidates.remove(index);
+        if let PlacementItem::MagneticRail { rail } = removed.item {
+            let anchor = MagneticRailAnchor {
+                id: rail.id,
+                region_id: rail.region_id,
+                outline_key: rail.outline_key,
+                anchor: rail.anchor,
+                length: Some(rail.length),
+                placement: Some(GasketPlacement::User),
+                unlinked: rail.unlinked,
+                suppressed: true,
+            };
+            match self
+                .removed_rails
+                .iter_mut()
+                .find(|existing| existing.id == anchor.id)
+            {
+                Some(existing) => *existing = anchor,
+                None => self.removed_rails.push(anchor),
+            }
+        }
+        true
     }
 
     pub fn set_pinned(&mut self, id: &str, pinned: bool) -> bool {
@@ -555,6 +613,19 @@ impl PlacementDraft {
             })
     }
 
+    fn pinned_closure_ids(&self) -> Vec<String> {
+        self.candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.item {
+                PlacementItem::Mount {
+                    mount,
+                    collection: MechanicalMountCollection::Closure,
+                } if candidate.pinned => Some(mount.id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn pinned_rails(&self) -> BTreeMap<&str, MagneticRailAnchor> {
         self.rails()
             .filter(|(_, pinned)| *pinned)
@@ -569,6 +640,7 @@ impl PlacementDraft {
                         length: Some(rail.length),
                         placement: Some(GasketPlacement::User),
                         unlinked: rail.unlinked,
+                        suppressed: false,
                     },
                 )
             })
@@ -645,7 +717,11 @@ impl PlacementDraft {
                 });
             }
         }
-        Self { candidates }
+        Self {
+            candidates,
+            removed_rails: self.removed_rails.clone(),
+            track_closure_pins: self.track_closure_pins,
+        }
     }
 
     /// Lowers the difference from `base` (the draft the tool opened with) to an
@@ -679,6 +755,12 @@ impl PlacementDraft {
                     collection,
                     mounts,
                 }));
+            }
+        }
+        if self.track_closure_pins || base.track_closure_pins {
+            let pinned_ids = self.pinned_closure_ids();
+            if pinned_ids != base.pinned_closure_ids() {
+                edits.push(edit(MechanicalChange::SetClosureMountPins { pinned_ids }));
             }
         }
         let anchor = |support: &MechanicalGasketSupport| MechanicalGasketAnchor {
@@ -720,14 +802,30 @@ impl PlacementDraft {
                 anchors,
             }));
         }
-        let rails = self.pinned_rails();
-        if rails != base.pinned_rails() {
-            edits.push(edit(if rails.is_empty() {
-                MechanicalChange::ResetMagneticRailPlacement
-            } else {
-                MechanicalChange::SetMagneticRailPlacement {
-                    rails: rails.into_values().collect(),
-                }
+        let current_pinned = self.pinned_rails();
+        let base_pinned = base.pinned_rails();
+        for id in base_pinned.keys() {
+            if self.rails().any(|(rail, pinned)| rail.id == *id && !pinned) {
+                edits.push(edit(MechanicalChange::RemoveMagneticRailPlacement {
+                    rail_id: (*id).to_owned(),
+                }));
+            }
+        }
+        let mut upserts: Vec<MagneticRailAnchor> = current_pinned
+            .iter()
+            .filter(|(id, anchor)| base_pinned.get(*id) != Some(*anchor))
+            .map(|(_, anchor)| anchor.clone())
+            .collect();
+        for anchor in &self.removed_rails {
+            if !current_pinned.contains_key(anchor.id.as_str())
+                && !base.removed_rails.contains(anchor)
+            {
+                upserts.push(anchor.clone());
+            }
+        }
+        if !upserts.is_empty() {
+            edits.push(edit(MechanicalChange::SetMagneticRailPlacement {
+                rails: upserts,
             }));
         }
         edits
@@ -855,11 +953,10 @@ impl PlacementEvaluator {
 
     /// Full-size preview geometry for `item` in this evaluator's board scope.
     pub fn geometry(&self, item: &PlacementItem) -> Option<PlacementGeometry> {
-        self.geometry_for(&self.snapshot, item, &self.board_id)
+        Self::geometry_for_snapshot(&self.snapshot, item, &self.board_id)
     }
 
-    fn geometry_for(
-        &self,
+    fn geometry_for_snapshot(
         snapshot: &LiveClearanceSnapshot,
         item: &PlacementItem,
         board_id: &str,
@@ -964,55 +1061,88 @@ impl PlacementEvaluator {
         let saved_mounts = std::mem::replace(&mut self.snapshot.mounts, mounts);
         let saved_supports = (!draft_supports.is_empty())
             .then(|| std::mem::replace(&mut self.snapshot.supports, draft_supports));
-        let saved_rails = std::mem::replace(
-            &mut self.snapshot.magnetic_rails,
-            draft.rails().map(|(rail, _)| rail.clone()).collect(),
-        );
+        let draft_rails: Vec<ResolvedMagneticRail> =
+            draft.rails().map(|(rail, _)| rail.clone()).collect();
+        let saved_rails = std::mem::replace(&mut self.snapshot.magnetic_rails, draft_rails);
         let hits = evaluate(&self.snapshot, &item.drag_target(), &[]);
         let mut obstacles: Vec<PlacementObstacle> = hits
             .into_iter()
             .filter(|hit| {
                 !(hit.kind == LiveBlockerKind::Component && retired.contains(&hit.blocker_id))
             })
-            .map(|hit| self.attribute(item, hit))
+            .map(|hit| Self::attribute_on(&self.labels, &self.snapshot, &self.board_id, item, hit))
             .collect();
-        self.snapshot.mounts = saved_mounts;
-        self.snapshot.magnetic_rails = saved_rails;
-        if let Some(supports) = saved_supports {
-            self.snapshot.supports = supports;
-        }
-        let geometry = self.geometry(item);
+        let geometry = Self::geometry_for_snapshot(&self.snapshot, item, &self.board_id);
         if let (
             PlacementItem::Mount { mount, collection },
             Some(PlacementGeometry::ScrewBore(bore)),
         ) = (item, &geometry)
         {
             if *collection == MechanicalMountCollection::Closure
-                && let Some(hit) = self.pcb_hit(mount, bore)
+                && let Some(hit) = Self::pcb_hit_on(&self.snapshot, mount, bore)
             {
                 obstacles.push(hit);
             }
-            self.kernel_center_checks(mount, &mut obstacles);
+            Self::kernel_center_checks_on(&self.snapshot, mount, &mut obstacles);
         }
+        self.snapshot.mounts = saved_mounts;
+        self.snapshot.magnetic_rails = saved_rails;
+        if let Some(supports) = saved_supports {
+            self.snapshot.supports = supports;
+        }
+        let linked = !matches!(item, PlacementItem::MagneticRail { rail } if rail.unlinked)
+            && !matches!(item, PlacementItem::GasketSupport { support } if support.unlinked);
+        let mirrored = self.mirror.as_ref().and_then(|mirror| {
+            if !linked {
+                return None;
+            }
+            let mut mirrored_item = mirror.project(item);
+            if let Some(partner_snapshot) = self.mirror_snapshot.as_ref() {
+                align_mirrored_item_to_snapshot(partner_snapshot, &mut mirrored_item);
+                let partner_hits = evaluate(partner_snapshot, &mirrored_item.drag_target(), &[]);
+                for hit in partner_hits {
+                    let mut obstacle = Self::attribute_on(
+                        &self.labels,
+                        partner_snapshot,
+                        &mirror.instance_id,
+                        &mirrored_item,
+                        hit,
+                    );
+                    obstacle.label = format!("Partner half · {}", obstacle.label);
+                    obstacles.push(obstacle);
+                }
+                let partner_geometry = Self::geometry_for_snapshot(
+                    partner_snapshot,
+                    &mirrored_item,
+                    &mirror.instance_id,
+                );
+                if let (
+                    PlacementItem::Mount { mount, collection },
+                    Some(PlacementGeometry::ScrewBore(bore)),
+                ) = (&mirrored_item, &partner_geometry)
+                {
+                    let mut partner_extra = Vec::new();
+                    if *collection == MechanicalMountCollection::Closure
+                        && let Some(hit) = Self::pcb_hit_on(partner_snapshot, mount, bore)
+                    {
+                        partner_extra.push(hit);
+                    }
+                    Self::kernel_center_checks_on(partner_snapshot, mount, &mut partner_extra);
+                    for mut obstacle in partner_extra {
+                        obstacle.label = format!("Partner half · {}", obstacle.label);
+                        obstacles.push(obstacle);
+                    }
+                }
+                partner_geometry
+            } else {
+                align_mirrored_item_to_snapshot(&self.snapshot, &mut mirrored_item);
+                Self::geometry_for_snapshot(&self.snapshot, &mirrored_item, &mirror.instance_id)
+            }
+        });
         obstacles.sort_by(|a, b| {
             b.deficit_mm
                 .total_cmp(&a.deficit_mm)
                 .then_with(|| a.blocker_id.cmp(&b.blocker_id))
-        });
-        let mirrored = self.mirror.as_ref().and_then(|mirror| {
-            if matches!(item, PlacementItem::MagneticRail { rail } if rail.unlinked) {
-                return None;
-            }
-            let snapshot = self.mirror_snapshot.as_ref().unwrap_or(&self.snapshot);
-            let mut item = mirror.project(item);
-            if let PlacementItem::MagneticRail { rail } = &mut item
-                && let Some(shell) = &snapshot.magnetic_shell
-            {
-                let shift = shell.seam - rail.lower_z_band.1;
-                rail.lower_z_band = (rail.lower_z_band.0 + shift, shell.seam);
-                rail.upper_z_band = (rail.upper_z_band.0 + shift, rail.upper_z_band.1 + shift);
-            }
-            self.geometry_for(snapshot, &item, &mirror.instance_id)
         });
         PlacementEvaluation {
             item_id: item.id().to_owned(),
@@ -1022,15 +1152,23 @@ impl PlacementEvaluator {
         }
     }
 
-    fn attribute(&self, item: &PlacementItem, hit: LiveInterference) -> PlacementObstacle {
-        let owner = self.labels.owner(&hit.blocker_id);
+    fn attribute_on(
+        labels: &ObstacleLabels,
+        snapshot: &LiveClearanceSnapshot,
+        board_id: &str,
+        item: &PlacementItem,
+        hit: LiveInterference,
+    ) -> PlacementObstacle {
+        let owner = labels.owner(&hit.blocker_id);
         let named = |fallback: &str| {
             owner
                 .and_then(|owner| owner.name.clone())
                 .unwrap_or_else(|| fallback.to_owned())
         };
         let (kind, label) = match hit.kind {
-            LiveBlockerKind::Switch => self.switch_attribution(item, &hit.blocker_id),
+            LiveBlockerKind::Switch => {
+                Self::switch_attribution(snapshot, board_id, item, &hit.blocker_id)
+            }
             LiveBlockerKind::HotswapSocket => (
                 PlacementObstacleKind::HotswapSocket,
                 "hotswap socket".into(),
@@ -1073,8 +1211,8 @@ impl PlacementEvaluator {
                 .into(),
             ),
             LiveBlockerKind::SiblingMount => {
-                let magnet = self.snapshot.mounts.iter().any(|(mount, collection)| {
-                    mount.id == hit.blocker_id && is_magnet_mount(&self.snapshot, *collection)
+                let magnet = snapshot.mounts.iter().any(|(mount, collection)| {
+                    mount.id == hit.blocker_id && is_magnet_mount(snapshot, *collection)
                 });
                 (
                     PlacementObstacleKind::SiblingMount,
@@ -1116,18 +1254,18 @@ impl PlacementEvaluator {
     /// A switch hit is a plate cutout when the closest of the owner's switch
     /// keepouts reaching the item is its plate cutout.
     fn switch_attribution(
-        &self,
+        snapshot: &LiveClearanceSnapshot,
+        board_id: &str,
         item: &PlacementItem,
         owner: &str,
     ) -> (PlacementObstacleKind, String) {
         let switch = (PlacementObstacleKind::Switch, "switch".to_owned());
-        let Some(geometry) = self.geometry(item) else {
+        let Some(geometry) = Self::geometry_for_snapshot(snapshot, item, board_id) else {
             return switch;
         };
         let (points, circle) = geometry.footprint();
         let band = geometry.z_band();
-        let closest = self
-            .snapshot
+        let closest = snapshot
             .keepouts
             .iter()
             .filter(|entry| {
@@ -1159,9 +1297,12 @@ impl PlacementEvaluator {
     /// Closure screws must clear the PCB outline (`closures_with_cache`
     /// requires the bore outside the PCB with setback): overlap is red, a
     /// clearance shortfall amber.
-    fn pcb_hit(&self, mount: &Mount, bore: &ScrewBoreGeometry) -> Option<PlacementObstacle> {
-        let rings: Vec<&Contour> = self
-            .snapshot
+    fn pcb_hit_on(
+        snapshot: &LiveClearanceSnapshot,
+        mount: &Mount,
+        bore: &ScrewBoreGeometry,
+    ) -> Option<PlacementObstacle> {
+        let rings: Vec<&Contour> = snapshot
             .base_rings
             .iter()
             .filter(|ring| !ring.hole && ring.points.len() >= 3)
@@ -1181,7 +1322,7 @@ impl PlacementEvaluator {
         } else {
             edge - bore.outer_radius
         };
-        let required = self.snapshot.clearance;
+        let required = snapshot.clearance;
         let (deficit_mm, near) = if gap < 0.0 {
             (required - gap, false)
         } else if gap < required {
@@ -1205,9 +1346,12 @@ impl PlacementEvaluator {
     /// Mirrors `case::prepare`'s mount-centre checks: a centre inside an
     /// interior hole or outside the exterior is a red `CutoutHole` /
     /// `CaseExterior`, never amber.
-    fn kernel_center_checks(&self, mount: &Mount, obstacles: &mut Vec<PlacementObstacle>) {
-        if self
-            .snapshot
+    fn kernel_center_checks_on(
+        snapshot: &LiveClearanceSnapshot,
+        mount: &Mount,
+        obstacles: &mut Vec<PlacementObstacle>,
+    ) {
+        if snapshot
             .holes
             .iter()
             .any(|hole| polygon_contains(hole, mount.at))
@@ -1217,7 +1361,8 @@ impl PlacementEvaluator {
                 .find(|obstacle| obstacle.kind == PlacementObstacleKind::CutoutHole)
             {
                 Some(obstacle) => obstacle.near = false,
-                None => obstacles.push(self.center_obstacle(
+                None => obstacles.push(Self::center_obstacle_on(
+                    snapshot,
                     mount,
                     "case-hole",
                     PlacementObstacleKind::CutoutHole,
@@ -1225,8 +1370,7 @@ impl PlacementEvaluator {
                 )),
             }
         }
-        let solid: Vec<Contour> = self
-            .snapshot
+        let solid: Vec<Contour> = snapshot
             .outer
             .iter()
             .filter(|contour| !contour.hole)
@@ -1242,7 +1386,8 @@ impl PlacementEvaluator {
                     obstacle.label = "case exterior".into();
                     obstacle.near = false;
                 }
-                None => obstacles.push(self.center_obstacle(
+                None => obstacles.push(Self::center_obstacle_on(
+                    snapshot,
                     mount,
                     "case-wall",
                     PlacementObstacleKind::CaseExterior,
@@ -1252,8 +1397,8 @@ impl PlacementEvaluator {
         }
     }
 
-    fn center_obstacle(
-        &self,
+    fn center_obstacle_on(
+        snapshot: &LiveClearanceSnapshot,
         mount: &Mount,
         blocker_id: &str,
         kind: PlacementObstacleKind,
@@ -1267,8 +1412,34 @@ impl PlacementEvaluator {
             near: false,
             marker_pose: MarkerPose {
                 at: mount.at,
-                z: (self.snapshot.stack_range.0 + self.snapshot.stack_range.1) / 2.0,
+                z: (snapshot.stack_range.0 + snapshot.stack_range.1) / 2.0,
             },
+        }
+    }
+}
+
+fn align_mirrored_item_to_snapshot(
+    snapshot: &LiveClearanceSnapshot,
+    mirrored_item: &mut PlacementItem,
+) {
+    if let PlacementItem::MagneticRail { rail } = mirrored_item {
+        if let Some(shell) = &snapshot.magnetic_shell {
+            let shift = shell.seam - rail.lower_z_band.1;
+            rail.lower_z_band = (rail.lower_z_band.0 + shift, shell.seam);
+            rail.upper_z_band = (rail.upper_z_band.0 + shift, rail.upper_z_band.1 + shift);
+        }
+        if !snapshot.tracks.is_empty()
+            && !snapshot
+                .tracks
+                .iter()
+                .any(|track| track.region_id == rail.region_id)
+            && let Some(closest) = snapshot.tracks.iter().min_by(|a, b| {
+                let da = crate::geometry2d::point_segment_distance(rail.at, a.start, a.end);
+                let db = crate::geometry2d::point_segment_distance(rail.at, b.start, b.end);
+                da.total_cmp(&db)
+            })
+        {
+            rail.region_id = closest.region_id.clone();
         }
     }
 }

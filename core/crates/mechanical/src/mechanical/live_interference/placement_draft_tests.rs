@@ -1,6 +1,7 @@
 use super::super::types::SnapshotKeepout;
 use super::*;
 use crate::geometry2d::{add, points_bounds, scale};
+use crate::mechanical::build_live_snapshot;
 use crate::test_support::{
     assert_close, assert_point, edit_configuration, hardware, mirror_pair, mounting_hole_template,
     pair_construction, part_at, pose, rect_points as rect, rectangle, switch_document,
@@ -107,12 +108,12 @@ fn empty_document() -> ProjectDoc {
 }
 
 fn draft(items: impl IntoIterator<Item = (PlacementItem, bool)>) -> PlacementDraft {
-    PlacementDraft {
-        candidates: items
+    PlacementDraft::from_candidates(
+        items
             .into_iter()
             .map(|(item, pinned)| PlacementCandidate { item, pinned })
             .collect(),
-    }
+    )
 }
 
 // Deliverable 1: full-size geometry descriptors.
@@ -1307,9 +1308,9 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
         next.commit_edits(&before_unpin, &board_target(), None)
             .as_slice(),
         [MechanicalEdit {
-            change: MechanicalChange::ResetMagneticRailPlacement,
+            change: MechanicalChange::RemoveMagneticRailPlacement { rail_id },
             ..
-        }]
+        }] if rail_id == "pinned-rail"
     ));
 
     let snapshot = magnetic_snapshot(magnets_spec());
@@ -1327,4 +1328,311 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
     assert_eq!(generated.get("pinned-pocket"), draft.get("pinned-pocket"));
     assert_eq!(generated.candidates.len(), 3);
     assert!(generated.get("pocket-clear").is_some());
+}
+
+#[test]
+fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_removed() {
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let config = document.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(rail_spec(MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Square,
+        })),
+        two_piece: None,
+    });
+    let initial = crate::mechanical::resolve(&document, &contours);
+    assert!(!initial.generation_blocked);
+    let mut base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
+    let mut rail_ids: Vec<String> = base
+        .candidates
+        .iter()
+        .filter_map(|c| match &c.item {
+            PlacementItem::MagneticRail { rail } => Some(rail.id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(rail_ids.len() >= 2);
+    let removed_id = rail_ids.remove(0);
+    let pinned_id = rail_ids.remove(0);
+
+    let mut next = base.clone();
+    assert!(next.remove(&removed_id));
+    assert!(next.set_pinned(&pinned_id, true));
+    let target = MechanicalTarget::Board {
+        board_id: document.boards[0].id.clone(),
+    };
+    let board_contours = [BoardContours {
+        board_id: document.boards[0].id.clone(),
+        contours: contours.clone(),
+    }];
+    let edits = next.commit_edits(&base, &target, None);
+    apply_batch_with_ledger(
+        &mut document,
+        &board_contours,
+        &edits,
+        &MechanicalIdentityLedger::default(),
+    )
+    .unwrap();
+    let after_apply = crate::mechanical::resolve(&document, &contours);
+    assert!(
+        !after_apply
+            .magnetic_rails
+            .iter()
+            .any(|rail| rail.id == removed_id),
+        "suppressed removed rail must stay absent after resolve"
+    );
+    assert_eq!(
+        after_apply
+            .magnetic_rails
+            .iter()
+            .find(|rail| rail.id == pinned_id)
+            .unwrap()
+            .placement,
+        Some(GasketPlacement::User)
+    );
+
+    // Unpinning one pinned rail removes only that anchor while leaving suppressed removal intact.
+    base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &after_apply);
+    let mut unpinned = base.clone();
+    assert!(unpinned.set_pinned(&pinned_id, false));
+    let edits = unpinned.commit_edits(&base, &target, None);
+    assert!(matches!(
+        edits.as_slice(),
+        [MechanicalEdit {
+            change: MechanicalChange::RemoveMagneticRailPlacement { rail_id },
+            ..
+        }] if rail_id == &pinned_id
+    ));
+    apply_batch_with_ledger(
+        &mut document,
+        &board_contours,
+        &edits,
+        &MechanicalIdentityLedger::default(),
+    )
+    .unwrap();
+    let final_assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(
+        !final_assembly
+            .magnetic_rails
+            .iter()
+            .any(|rail| rail.id == removed_id),
+        "unpinning a sibling must not resurrect suppressed rail"
+    );
+}
+
+#[test]
+fn generation_blocked_assembly_still_populates_magnetic_shell_for_drag_recovery() {
+    for closure_spec in [
+        rail_spec(MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Square,
+        }),
+        magnets_spec(),
+    ] {
+        let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+        let mut config = document.mechanical.clone().unwrap();
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(match closure_spec.clone() {
+                CaseClosureSpec::MagneticRails {
+                    strip_width_mm,
+                    recess_clearance_mm,
+                    min_wall_mm,
+                    min_segment_length_mm,
+                    step_height_mm,
+                    radial_clearance_mm,
+                    profile,
+                    ..
+                } => CaseClosureSpec::MagneticRails {
+                    strip_width_mm,
+                    strip_depth_mm: 50.0,
+                    recess_clearance_mm,
+                    min_wall_mm,
+                    min_segment_length_mm,
+                    step_height_mm,
+                    radial_clearance_mm,
+                    profile,
+                },
+                CaseClosureSpec::Magnets {
+                    diameter_mm,
+                    step_height_mm,
+                    radial_clearance_mm,
+                    min_per_half,
+                    ..
+                } => CaseClosureSpec::Magnets {
+                    diameter_mm,
+                    depth_mm: 50.0,
+                    step_height_mm,
+                    radial_clearance_mm,
+                    min_per_half,
+                },
+                other => other,
+            }),
+            two_piece: None,
+        });
+        document.mechanical = Some(config.clone());
+        let blocked_assembly = crate::mechanical::resolve(&document, &contours);
+        assert!(blocked_assembly.generation_blocked);
+        let inputs = MechanicalInputs {
+            board_id: config.board_id.clone(),
+            configuration: config,
+            automatic: false,
+            parts: document.parts.clone(),
+            board_contours: contours,
+            findings: Vec::new(),
+            gasket_supports: Vec::new(),
+            magnetic_rails: Vec::new(),
+        };
+        let snap = build_live_snapshot(&document, &inputs, &blocked_assembly);
+        let shell = snap
+            .magnetic_shell
+            .as_ref()
+            .expect("magnetic shell synthesized despite blocked generation");
+        assert!(shell.floor < shell.seam && shell.seam < shell.roof);
+        assert!(!shell.step_interior.is_empty());
+        let mut empty_bodies_assembly = blocked_assembly.clone();
+        empty_bodies_assembly.case.bodies.clear();
+        let empty_snap = build_live_snapshot(&document, &inputs, &empty_bodies_assembly);
+        let empty_shell = empty_snap
+            .magnetic_shell
+            .as_ref()
+            .expect("magnetic shell synthesized with no bodies");
+        assert!(empty_shell.floor < empty_shell.seam && empty_shell.seam < empty_shell.roof);
+        assert!(!empty_shell.step_interior.is_empty());
+        if matches!(closure_spec, CaseClosureSpec::Magnets { .. }) {
+            assert!(shell.magnet_pocket_radius.is_some());
+            assert!(shell.lower_pocket.is_some() && shell.upper_pocket.is_some());
+        }
+        let mut ev = PlacementEvaluator::new(&document, &inputs, &blocked_assembly);
+        if matches!(closure_spec, CaseClosureSpec::MagneticRails { .. }) {
+            let item = test_rail(
+                "r-test",
+                v(50.0, 5.0),
+                MagneticRailProfile::Bar {
+                    end_cap: MagneticRailEndCap::Square,
+                },
+            );
+            assert!(matches!(
+                ev.geometry(&item),
+                Some(PlacementGeometry::MagneticRail(_))
+            ));
+        } else {
+            let eval =
+                ev.evaluate_item(&PlacementDraft::default(), &closure("m-test", v(50.0, 5.0)));
+            assert!(matches!(
+                eval.geometry,
+                Some(PlacementGeometry::MagnetPocket(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn partner_half_obstacles_surface_with_partner_attribution() {
+    let document = empty_document();
+    let spec = rail_spec(MagneticRailProfile::Bar {
+        end_cap: MagneticRailEndCap::Square,
+    });
+    let clean_snapshot = magnetic_snapshot(spec.clone());
+    let mut partner_snapshot = magnetic_snapshot(spec);
+    partner_snapshot.keepouts.push(keepout(
+        "partner-sw",
+        KeepoutKind::SwitchCutout,
+        rect(70.0, 4.0, 80.0, 12.0),
+        (-2.0, 12.0),
+    ));
+    let mut ev = evaluator(clean_snapshot, &document)
+        .with_mirror(Some(MirrorPartner {
+            instance_id: "right".into(),
+            mapping: pose(125.0, 0.0, 0.0),
+        }))
+        .with_mirror_snapshot(Some(partner_snapshot));
+    let item = test_rail(
+        "r-linked",
+        v(50.0, 4.0),
+        MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Square,
+        },
+    );
+    let eval = ev.evaluate_item(&draft([(item.clone(), false)]), &item);
+    assert!(
+        eval.obstacles
+            .iter()
+            .any(|o| o.label.starts_with("Partner half · ") && !o.near),
+        "expected partner obstacle in {:?}",
+        eval.obstacles
+    );
+}
+
+#[test]
+fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen() {
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let config = document.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.2,
+            min_per_half: 4,
+        }),
+        two_piece: None,
+    });
+    let initial = crate::mechanical::resolve(&document, &contours);
+    assert!(!initial.generation_blocked);
+    assert_eq!(initial.suggested_mounts.len(), 4);
+
+    let base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
+    assert!(base.candidates.iter().all(|c| !c.pinned));
+
+    let moved_id = initial.suggested_mounts[0].id.clone();
+    let mut moved_mount = initial.suggested_mounts[0].clone();
+    moved_mount.at.x += 2.0;
+    let mut next = base.clone();
+    next.place(PlacementItem::Mount {
+        mount: moved_mount,
+        collection: MechanicalMountCollection::Closure,
+    });
+
+    let target = MechanicalTarget::Board {
+        board_id: document.boards[0].id.clone(),
+    };
+    let board_contours = [BoardContours {
+        board_id: document.boards[0].id.clone(),
+        contours: contours.clone(),
+    }];
+    let edits = next.commit_edits(&base, &target, Some(&mounting_hole_template()));
+    assert!(edits.iter().any(|edit| matches!(
+        &edit.change,
+        MechanicalChange::SetClosureMountPins { pinned_ids } if pinned_ids == &vec![moved_id.clone()]
+    )));
+    apply_batch_with_ledger(
+        &mut document,
+        &board_contours,
+        &edits,
+        &MechanicalIdentityLedger::default(),
+    )
+    .unwrap();
+    let after = crate::mechanical::resolve(&document, &contours);
+    let reopened = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &after);
+    assert!(reopened.get(&moved_id).unwrap().pinned);
+    let other_pinned = reopened
+        .candidates
+        .iter()
+        .filter(|c| c.item.id() != moved_id && c.pinned)
+        .count();
+    assert_eq!(
+        other_pinned, 0,
+        "unpinned sites must remain unpinned after reopen"
+    );
 }

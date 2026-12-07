@@ -2,7 +2,9 @@
 
 use super::super::features;
 use super::super::inputs::{effective_document_with_contours, effective_inputs_inner};
-use super::feature_lifecycle::{find_feature_value, pair_mut_at, remove_feature};
+use super::feature_lifecycle::{
+    find_feature_value, install_feature, materialize_feature_value, pair_mut_at, remove_feature,
+};
 use super::identity::{identity_reservation_of, merge_identity_floor, reserved_identity_floor};
 use super::projection::{
     closure_proposals, initialize_target_closures, owner_id, paired_index, project_changed,
@@ -298,6 +300,7 @@ pub(super) fn enable(
 /// and must remove the stale generated clearance parts in the same edit.
 pub(super) fn disable(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     target: &MechanicalTarget,
     board_id: &str,
     edit: &MechanicalEdit,
@@ -329,7 +332,7 @@ pub(super) fn disable(
         MechanicalTarget::Board { .. } => None,
     };
     if let Some(pair_index) = member_pair {
-        let (pair_id, members) = dissolve_pair_ownership(doc, pair_index)?;
+        let (pair_id, members) = dissolve_pair_ownership(doc, board_contours, pair_index)?;
         changed.push(pair_id);
         changed.extend(members);
     }
@@ -360,7 +363,12 @@ pub(super) fn disable(
         }
     }
     changed.push(owner_id(target, board_id));
-    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(
+        doc,
+        board_contours,
+        edit.mounting_hole.as_deref(),
+        &mut changed,
+    )?;
     Ok(changed)
 }
 
@@ -647,7 +655,7 @@ pub(super) fn remove_physical_instance(
     let (pair_index, survivor_id) = pair_membership(doc, instance_id)?;
     // The survivor's visible model is read from the accepted state before the pair is
     // cleared, so materializing it cannot lose pair-derived geometry or construction.
-    let survivor = effective_inputs_inner(
+    let mut survivor = effective_inputs_inner(
         doc,
         board_contours,
         &MechanicalTarget::Instance {
@@ -655,7 +663,15 @@ pub(super) fn remove_physical_instance(
         },
         false,
     )?;
-    let pair_id = pair_at(doc, pair_index)?.id.clone();
+    let pair = pair_at(doc, pair_index)?.clone();
+    materialize_pair_rails(
+        doc,
+        board_contours,
+        &pair,
+        &survivor_id,
+        &mut survivor.configuration,
+    )?;
+    let pair_id = pair.id;
     {
         let hardware = physical_hardware_mut(doc)?;
         hardware.pairs.remove(pair_index);
@@ -753,7 +769,7 @@ pub fn reconcile_physical_topology(
             .find(|member| live.contains(member.as_str()))
             .cloned();
         if let Some(survivor_id) = survivor {
-            materialize_survivor(doc, before, &survivor_id)?;
+            materialize_survivor(doc, before, &[], &survivor_id)?;
             changed.push(survivor_id);
         }
     }
@@ -773,12 +789,44 @@ pub fn reconcile_physical_topology(
         .map(|instance| instance.id.clone())
         .collect();
     for instance_id in orphans {
-        materialize_survivor(doc, before, &instance_id)?;
+        materialize_survivor(doc, before, &[], &instance_id)?;
         changed.push(instance_id);
     }
     // A replacement must not introduce an inconsistent pair either.
     features::validate(doc)?;
     Ok(changed)
+}
+
+/// Materializes destination-local magnetic rail anchors for linked pair rails
+/// whose author is the other half before pair ownership ends.
+fn materialize_pair_rails(
+    doc: &ProjectDoc,
+    board_contours: &[BoardContours],
+    pair: &MechanicalMirrorPair,
+    instance_id: &str,
+    configuration: &mut MechanicalConfiguration,
+) -> Result<(), String> {
+    for feature in &pair.features {
+        if feature.kind != MechanicalFeatureKind::MagneticRail || feature.author == instance_id {
+            continue;
+        }
+        let Some(member) = feature
+            .members
+            .iter()
+            .find(|member| member.instance_id == instance_id)
+        else {
+            continue;
+        };
+        if member.state != MechanicalFeatureState::Linked {
+            continue;
+        }
+        if let Some(value) =
+            materialize_feature_value(doc, board_contours, pair, feature, instance_id)?
+        {
+            install_feature(configuration, feature.kind, &member.feature_id, &value)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes an instance's accepted effective model into its own configuration.
@@ -788,11 +836,12 @@ pub fn reconcile_physical_topology(
 pub(super) fn materialize_survivor(
     doc: &mut ProjectDoc,
     before: &ProjectDoc,
+    board_contours: &[BoardContours],
     instance_id: &str,
 ) -> Result<(), String> {
-    let materialized = effective_inputs_inner(
+    let mut materialized = effective_inputs_inner(
         before,
-        &[],
+        board_contours,
         &MechanicalTarget::Instance {
             instance_id: instance_id.to_string(),
         },
@@ -800,6 +849,18 @@ pub(super) fn materialize_survivor(
     )
     .ok()
     .map(|inputs| inputs.configuration);
+    if let (Some(configuration), Some(before_pair)) = (
+        materialized.as_mut(),
+        pair_index(before, instance_id).and_then(|index| pair_at(before, index).ok()),
+    ) {
+        materialize_pair_rails(
+            before,
+            board_contours,
+            before_pair,
+            instance_id,
+            configuration,
+        )?;
+    }
     let hardware = physical_hardware_mut(doc)?;
     let Some(instance) = hardware
         .instances
@@ -832,6 +893,7 @@ pub(super) fn materialize_survivor(
 /// is what keeps their shared subset authoritative after the pair is gone.
 pub(super) fn unlink_mirror_pair(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     _board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
@@ -841,10 +903,15 @@ pub(super) fn unlink_mirror_pair(
     let pair_index = pair_index(doc, instance_id).ok_or_else(|| {
         format!("Physical instance {instance_id:?} is not part of a mechanical pair.")
     })?;
-    let (pair_id, members) = dissolve_pair_ownership(doc, pair_index)?;
+    let (pair_id, members) = dissolve_pair_ownership(doc, board_contours, pair_index)?;
     let mut changed = vec![pair_id];
     changed.extend(members);
-    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(
+        doc,
+        board_contours,
+        edit.mounting_hole.as_deref(),
+        &mut changed,
+    )?;
     Ok(changed)
 }
 
@@ -856,6 +923,7 @@ pub(super) fn unlink_mirror_pair(
 /// the pair is gone. Returns the pair id and its members.
 pub(super) fn dissolve_pair_ownership(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     pair_index: usize,
 ) -> Result<(String, Vec<String>), String> {
     let pair = doc
@@ -866,6 +934,7 @@ pub(super) fn dissolve_pair_ownership(
         .get(pair_index)
         .cloned()
         .ok_or("The mechanical pair is unavailable.")?;
+    let mut materialized = Vec::with_capacity(pair.members.len());
     for member in &pair.members {
         let target = MechanicalTarget::Instance {
             instance_id: member.clone(),
@@ -873,14 +942,19 @@ pub(super) fn dissolve_pair_ownership(
         // The accepted effective configuration already carries this half's visible
         // linked geometry, shared construction and local hardware, so writing it
         // locally makes that model authoritative without moving anything.
-        let mut configuration = effective_inputs_inner(doc, &[], &target, false)?.configuration;
+        let mut configuration =
+            effective_inputs_inner(doc, board_contours, &target, false)?.configuration;
+        materialize_pair_rails(doc, board_contours, &pair, member, &mut configuration)?;
         merge_identity_floor(&mut configuration, reserved_identity_floor(doc, &target))?;
+        materialized.push((target, member.clone(), configuration));
+    }
+    for (target, member, configuration) in materialized {
         persist(doc, &target, configuration)?;
         let hardware = physical_hardware_mut(doc)?;
         let instance = hardware
             .instances
             .iter_mut()
-            .find(|entry| entry.id == *member)
+            .find(|entry| entry.id == member)
             .ok_or("Physical instance is unavailable")?;
         instance.construction_ownership = MechanicalConstructionOwnership::Local;
     }

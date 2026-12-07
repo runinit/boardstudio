@@ -155,7 +155,7 @@ impl InternalGasket<'_> {
         let mut occupied_lands: Vec<Vec<Vec2>> = Vec::new();
         let mut handled_ids: HashSet<String> = HashSet::new();
         for mut rail in projected_rails {
-            let Some((region_index, (region, _runs))) = regions
+            let Some((region_index, (region, runs))) = regions
                 .iter()
                 .enumerate()
                 .find(|(_, (region, _))| rail.id.starts_with(&format!("{}:", region.id)))
@@ -180,6 +180,9 @@ impl InternalGasket<'_> {
             else {
                 continue;
             };
+            if let Some(projected_anchor) = project_anchor_on_region(region, rail.at) {
+                rail.anchor = projected_anchor;
+            }
             let candidate = Candidate {
                 at: rail.at,
                 normal: rail.normal,
@@ -206,7 +209,13 @@ impl InternalGasket<'_> {
                     && rail.disc_centers.is_empty()
                 {
                     Some("Magnetic rail is too short to fit a circular disc pocket.".into())
-                } else if !self.rail_fits(
+                } else if !rail_on_straight_run(
+                    runs,
+                    rail.at,
+                    rail.tangent,
+                    rail.length,
+                    spec.min_wall_mm,
+                ) || !self.rail_fits(
                     region_index,
                     &candidate,
                     rail.length,
@@ -237,6 +246,22 @@ impl InternalGasket<'_> {
         for anchor in self.config.magnetic_rails.iter().flatten().filter(|rail| {
             rail.placement != Some(GasketPlacement::Generated) && !handled_ids.contains(&rail.id)
         }) {
+            if anchor.suppressed {
+                self.suppressed_rail_ids.push(anchor.id.clone());
+                if let Some((_, (region, _))) = regions
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (region, _))| region.id == anchor.region_id)
+                    && let Some(candidate) = on_track(region, anchor.anchor)
+                {
+                    let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
+                    if length.is_finite() && length > 0.0 {
+                        self.suppressed_rail_zones
+                            .push(self.rail_land_poly(&candidate, length, &spec, 0.0));
+                    }
+                }
+                continue;
+            }
             let Some((region_index, (region, runs))) = regions
                 .iter()
                 .enumerate()
@@ -361,7 +386,32 @@ impl InternalGasket<'_> {
             .magnetic_rails
             .iter()
             .map(|rail| rail.id.clone())
+            .chain(self.suppressed_rail_ids.iter().cloned())
             .collect();
+        if let (Some(hardware), Some(instance_id)) = (
+            self.document.hardware.as_ref(),
+            self.document.physical_instance_id.as_deref(),
+        ) {
+            for pair in &hardware.pairs {
+                if !pair.members.iter().any(|member| member == instance_id) {
+                    continue;
+                }
+                for feature in &pair.features {
+                    if feature.kind == MechanicalFeatureKind::MagneticRail
+                        && feature.members.iter().any(|member| {
+                            member.instance_id == instance_id
+                                && member.state == MechanicalFeatureState::Omitted
+                        })
+                    {
+                        for member in &feature.members {
+                            if member.instance_id == instance_id {
+                                used_ids.insert(member.feature_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut occupied_lands: Vec<Vec<Vec2>> = result
             .magnetic_rails
             .iter()
@@ -408,6 +458,9 @@ impl InternalGasket<'_> {
                     spec.min_wall_mm,
                 ));
             }
+        }
+        for zone in &self.suppressed_rail_zones {
+            static_obstacles.push((zone.clone(), land_lo, land_hi, spec.min_wall_mm));
         }
         for entry in self.keepouts.entries() {
             static_obstacles.push((entry.points.clone(), land_lo, land_hi, spec.min_wall_mm));
@@ -749,6 +802,17 @@ impl InternalGasket<'_> {
                         z: env.parting,
                         height: spec.pocket_depth,
                     });
+                    let any_rounded = rounded(bottom_cnc) || rounded(top_cnc);
+                    let bar_length = if any_rounded {
+                        (rail.length - rail.channel_width).max(1.0)
+                    } else {
+                        (rail.length - 2.0 * spec.recess_clearance_mm).max(1.0)
+                    };
+                    let notes = if any_rounded {
+                        "Opposed blind bar-magnet rail pair; square bar sized inside rounded CNC stadium channel ends."
+                    } else {
+                        "Opposed blind bar-magnet rail pair; bond into opposed channels with alternating polarity."
+                    };
                     result
                         .generated_materials
                         .push(MechanicalMaterialSpecification {
@@ -757,13 +821,13 @@ impl InternalGasket<'_> {
                             feature_id: rail.id.clone(),
                             quantity: 2,
                             size: Vec3 {
-                                x: (rail.length - 2.0 * spec.recess_clearance_mm).max(1.0),
+                                x: bar_length,
                                 y: spec.strip_width_mm,
                                 z: (spec.pocket_depth - spec.recess_clearance_mm).max(0.5),
                             },
                             preset_id: None,
                             material: Some("Sintered NdFeB bar magnet".into()),
-                            notes: "Opposed blind bar-magnet rail pair; bond into opposed channels with alternating polarity.".into(),
+                            notes: notes.into(),
                         });
                 }
                 MagneticRailProfile::DiscArray { .. } => {
@@ -842,6 +906,14 @@ pub(super) fn bar_channel_ring(
     width: f64,
     rounded: bool,
 ) -> ExactRing {
+    // Reflection across X/Y reverses `(tangent, normal)` handedness; keep a
+    // consistent left-handed basis (`tangent × normal < 0`) so semicircular
+    // end-cap arcs always sweep outward with positive CCW area.
+    let tangent = if tangent.x * normal.y - tangent.y * normal.x > 0.0 {
+        scale(tangent, -1.0)
+    } else {
+        tangent
+    };
     let radius = width / 2.0;
     if !rounded {
         let half = length / 2.0;
@@ -996,4 +1068,44 @@ fn subtract_intervals(mut base: Vec<(f64, f64)>, blocked: &[(f64, f64)]) -> Vec<
         base = next;
     }
     base
+}
+
+fn project_anchor_on_region(region: &Region, at: Vec2) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    for track in &region.tracks {
+        let Some(frac) = track_fraction(track, at) else {
+            continue;
+        };
+        let frac = frac.clamp(0.0, 1.0);
+        let dist = crate::geometry2d::point_segment_distance(at, track.start, track.end);
+        let anchor =
+            (track.start_anchor + frac * (track.end_anchor - track.start_anchor)).clamp(0.0, 1.0);
+        if best.is_none_or(|(best_dist, _)| dist < best_dist) {
+            best = Some((dist, anchor));
+        }
+    }
+    best.map(|(_, anchor)| anchor)
+}
+
+fn rail_on_straight_run(runs: &[Run], at: Vec2, tangent: Vec2, length: f64, min_wall: f64) -> bool {
+    let half = length / 2.0;
+    runs.iter().any(|run| {
+        let Some(&p_end) = run.points.last() else {
+            return false;
+        };
+        if run.span <= 1e-6 {
+            return false;
+        }
+        let p0 = run.points[0];
+        let t = scale(sub(p_end, p0), 1.0 / run.span);
+        if (t.x * tangent.x + t.y * tangent.y).abs() < 1.0 - 1e-4 {
+            return false;
+        }
+        let d = sub(at, p0);
+        if (d.x * t.y - d.y * t.x).abs() > 0.15 {
+            return false;
+        }
+        let s = d.x * t.x + d.y * t.y;
+        s - half >= min_wall - 1e-6 && s + half <= run.span - min_wall + 1e-6
+    })
 }

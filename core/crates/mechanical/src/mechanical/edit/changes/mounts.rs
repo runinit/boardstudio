@@ -382,6 +382,20 @@ fn try_apply_mounts(
             }
             validate_mounts(mounts)?;
         }
+        MechanicalChange::SetClosureMountPins { pinned_ids } => {
+            if pinned_ids.iter().any(|id| id.is_empty()) {
+                return Err("Pinned closure mount ids must be non-empty.".into());
+            }
+            let mut seen = std::collections::HashSet::with_capacity(pinned_ids.len());
+            let mut deduped = Vec::with_capacity(pinned_ids.len());
+            for id in pinned_ids {
+                if seen.insert(id.as_str()) {
+                    deduped.push(id.clone());
+                }
+            }
+            changed.extend(deduped.iter().cloned());
+            configuration.pinned_closure_mount_ids = Some(deduped);
+        }
         MechanicalChange::SetMountCollection { collection, mounts } => {
             validate_mounts(mounts)?;
             match collection {
@@ -389,7 +403,14 @@ fn try_apply_mounts(
                     configuration.mounts = mounts.clone();
                 }
                 MechanicalMountCollection::Closure => {
-                    if configuration.internal_gasket.is_some() {
+                    let discrete_magnets = matches!(
+                        configuration.architecture,
+                        Some(EnclosureArchitecture::Gasket {
+                            closure: Some(CaseClosureSpec::Magnets { .. }),
+                            ..
+                        })
+                    );
+                    if configuration.internal_gasket.is_some() && !discrete_magnets {
                         let existing = configuration
                             .closure_mounts
                             .iter()
@@ -407,6 +428,7 @@ fn try_apply_mounts(
                         }
                     }
                     configuration.closure_mounts = Some(mounts.clone());
+                    prune_closure_pins(configuration);
                 }
             }
         }
@@ -416,6 +438,7 @@ fn try_apply_mounts(
             }
             validate_mounts(mounts)?;
             configuration.closure_mounts = Some(mounts.clone());
+            prune_closure_pins(configuration);
         }
         MechanicalChange::SetMountDimension {
             collection,
@@ -476,9 +499,25 @@ fn try_apply_mounts(
                 |mount| mount.id == *mount_id,
                 MOUNT_UNAVAILABLE,
             )?;
+            if *collection == MechanicalMountCollection::Closure {
+                prune_closure_pins(configuration);
+            }
             changed.push(removed.id);
         }
         _ => return Ok(None),
     }
     Ok(Some(()))
+}
+
+fn prune_closure_pins(configuration: &mut MechanicalConfiguration) {
+    let Some(pinned) = configuration.pinned_closure_mount_ids.as_mut() else {
+        return;
+    };
+    let live: std::collections::HashSet<&str> = configuration
+        .closure_mounts
+        .iter()
+        .flatten()
+        .map(|mount| mount.id.as_str())
+        .collect();
+    pinned.retain(|id| live.contains(id.as_str()));
 }

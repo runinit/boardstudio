@@ -1269,6 +1269,7 @@ fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
                     length: Some(author_rail.length),
                     placement: Some(GasketPlacement::User),
                     unlinked: false,
+                    suppressed: false,
                 },
             },
             members: vec![

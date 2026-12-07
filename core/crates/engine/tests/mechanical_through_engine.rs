@@ -301,6 +301,7 @@ fn rail(id: &str, anchor: f64) -> MagneticRailAnchor {
         length: Some(20.0),
         placement: None,
         unlinked: false,
+        suppressed: false,
     }
 }
 
@@ -646,4 +647,42 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
         .is_err()
     );
     assert_eq!(undo(&mut engine).hardware, linked.hardware);
+}
+
+#[test]
+fn remove_magnetic_rail_placement_and_pin_updates_commit_and_undo_through_engine() {
+    let mut engine = linked_magnetic_pair(CaseClosureSpec::default_magnetic_rails(), vec![]);
+    let first = commit_batch(
+        &mut engine,
+        "place-two",
+        vec![place_rails(
+            instance_target("left"),
+            vec![rail("rail-a", 0.2), rail("rail-b", 0.7)],
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        effective(&first, &instance_target("right"))
+            .magnetic_rails
+            .unwrap()
+            .len(),
+        2
+    );
+    let removed_one = commit_batch(
+        &mut engine,
+        "remove-one",
+        vec![plain_edit(
+            instance_target("left"),
+            MechanicalChange::RemoveMagneticRailPlacement {
+                rail_id: "rail-a".into(),
+            },
+        )],
+    )
+    .unwrap();
+    let right_rails = effective(&removed_one, &instance_target("right"))
+        .magnetic_rails
+        .unwrap();
+    assert_eq!(right_rails.len(), 1);
+    assert_eq!(right_rails[0].id, "rail-b");
+    assert_eq!(undo(&mut engine).hardware, first.hardware);
 }

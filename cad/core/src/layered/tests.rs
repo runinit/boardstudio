@@ -2263,4 +2263,45 @@ fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind
         height: 2.0,
     }]);
     assert!(build_layered_case(&bad_coord).is_err());
+
+    // Disjoint multi-region BodyOp containment + reflected rounded stadium manifold build.
+    let mut disjoint_short_oob = ops_case(
+        vec![
+            extrude("tall", exact_rect(0., 0., 40., 40.), 0., 10.),
+            extrude("short", exact_rect(60., 0., 100., 40.), 0., 4.),
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:disjoint-oob".into(),
+                ring: stadium_ring(80., 20., 20., 3.2, false),
+                z_min: 2.0,
+                z_max: 5.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+        true,
+    );
+    disjoint_short_oob.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    assert!(
+        build_layered_case(&disjoint_short_oob)
+            .err()
+            .unwrap()
+            .contains("outside body stock")
+    );
+
+    let mut reflected_stadium_body = ops_case(
+        vec![
+            extrude("stock", exact_rect(-50., 0., -10., 24.), 0., 6.),
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:reflected".into(),
+                ring: stadium_ring(-30., 6., 20., 3.2, true),
+                z_min: 3.9,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+        false,
+    );
+    reflected_stadium_body.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    let model = build_layered_case(&reflected_stadium_body).unwrap();
+    let expected_area = 3.2 * 16.8 + 1.6 * 1.6 * std::f64::consts::PI;
+    check_ops_model_volume(&model, 40.0 * 24.0 * 6.0 - 2.1 * expected_area);
 }

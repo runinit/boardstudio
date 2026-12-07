@@ -57,6 +57,27 @@ pub(super) fn try_apply(
                 upsert_item(stored, rail, |entry| &entry.id);
             }
         }
+        MechanicalChange::RemoveMagneticRailPlacement { rail_id } => {
+            if !has_magnetic_rail_closure(configuration) {
+                return Err(RAILS_UNAVAILABLE.into());
+            }
+            if rail_id.is_empty() {
+                return Err("The selected magnetic rail placement is no longer available.".into());
+            }
+            let removed = super::types::remove_item(
+                configuration.magnetic_rails.as_mut(),
+                |entry| entry.id == *rail_id,
+                "The selected magnetic rail placement is no longer available.",
+            )?;
+            if configuration
+                .magnetic_rails
+                .as_ref()
+                .is_some_and(Vec::is_empty)
+            {
+                configuration.magnetic_rails = None;
+            }
+            changed.push(removed.id);
+        }
         MechanicalChange::ResetMagneticRailPlacement => {
             if !has_magnetic_rail_closure(configuration) {
                 return Err(RAILS_UNAVAILABLE.into());

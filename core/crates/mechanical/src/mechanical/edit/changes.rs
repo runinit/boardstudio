@@ -136,6 +136,7 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetGasketSupportPlacement { .. }
         | MechanicalChange::ResetGasketPlacement
         | MechanicalChange::SetMagneticRailPlacement { .. }
+        | MechanicalChange::RemoveMagneticRailPlacement { .. }
         | MechanicalChange::ResetMagneticRailPlacement => (false, true),
         // Pure settings that normalize without moving generated holes.
         MechanicalChange::SetMethod(_)
@@ -197,6 +198,7 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetClosureScrewLengths(_)
         | MechanicalChange::SetClosureHeadProfile(_)
         | MechanicalChange::SetClosureLengthDatum(_)
+        | MechanicalChange::SetClosureMountPins { .. }
         | MechanicalChange::AddCriticalFit { .. }
         | MechanicalChange::RemoveCriticalFit { .. }
         | MechanicalChange::SetCriticalFitText { .. }

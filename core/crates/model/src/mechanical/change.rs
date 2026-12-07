@@ -251,7 +251,13 @@ pub enum MechanicalChange {
     SetMagneticRailPlacement {
         rails: Vec<MagneticRailAnchor>,
     },
+    RemoveMagneticRailPlacement {
+        rail_id: String,
+    },
     ResetMagneticRailPlacement,
+    SetClosureMountPins {
+        pinned_ids: Vec<String>,
+    },
     AssignSwitchProfile {
         definition_id: String,
         family: MechanicalSwitchFamily,

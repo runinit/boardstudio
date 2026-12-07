@@ -85,7 +85,7 @@ impl InternalGasket<'_> {
     pub(super) fn magnet_center(&self, c: &Candidate) -> Vec2 {
         add(
             c.at,
-            scale(c.normal, self.env.front + self.magnet_land_half()),
+            scale(c.normal, self.env.rail_inner + self.magnet_land_half()),
         )
     }
 

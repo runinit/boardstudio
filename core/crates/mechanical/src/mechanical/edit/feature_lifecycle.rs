@@ -1,7 +1,7 @@
 //! Linked-feature lifecycle: local, omitted and rejoined pair feature members.
 
 use super::super::features;
-use super::super::inputs::effective_inputs;
+use super::super::inputs::{effective_document_with_contours, effective_inputs};
 use super::projection::project_changed;
 use super::types::{instance_configuration_mut, pair_at, pair_owner_ids, physical_hardware};
 use crate::model::*;
@@ -10,29 +10,41 @@ use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, Me
 /// Applies one per-feature lifecycle action and projects the result.
 pub(super) fn apply_feature_lifecycle(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
     let changed = match &edit.change {
         MechanicalChange::MakeFeatureLocal {
             feature_id,
             instance_id,
-        } => make_feature_local(doc, feature_id, instance_id)?,
+        } => make_feature_local(doc, board_contours, feature_id, instance_id)?,
         MechanicalChange::OmitFeatureMember {
             feature_id,
             instance_id,
-        } => omit_feature_member(doc, feature_id, instance_id)?,
+        } => omit_feature_member(doc, board_contours, feature_id, instance_id)?,
         MechanicalChange::RejoinFeatureMember {
             feature_id,
             instance_id,
             source_instance_id,
-        } => rejoin_feature_member(doc, feature_id, instance_id, source_instance_id)?,
+        } => rejoin_feature_member(
+            doc,
+            board_contours,
+            feature_id,
+            instance_id,
+            source_instance_id,
+        )?,
         _ => return Err("The feature lifecycle was dispatched with another change.".into()),
     };
     if changed.is_empty() {
         return Ok(changed);
     }
     let mut changed = changed;
-    project_changed(doc, &[], edit.mounting_hole.as_deref(), &mut changed)?;
+    project_changed(
+        doc,
+        board_contours,
+        edit.mounting_hole.as_deref(),
+        &mut changed,
+    )?;
     Ok(changed)
 }
 
@@ -104,6 +116,7 @@ pub(super) fn locate_pair_feature(
 /// one linked author and the other half still derives the same geometry.
 pub(super) fn make_feature_local(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     feature_id: &str,
     instance_id: &str,
 ) -> Result<Vec<String>, String> {
@@ -122,14 +135,14 @@ pub(super) fn make_feature_local(
         let feature = &pair.features[location.feature_index];
         (
             feature.kind,
-            feature_visible_value(&pair, feature, instance_id)?,
+            materialize_feature_value(doc, board_contours, &pair, feature, instance_id)?,
         )
     };
+    transfer_authorship(doc, board_contours, &location, instance_id)?;
     if let Some(value) = visible {
         let configuration = instance_configuration_mut(doc, instance_id)?;
         install_feature(configuration, kind, feature_id, &value)?;
     }
-    transfer_authorship(doc, &location, instance_id)?;
     features::make_local(
         pair_mut_at(doc, location.pair_index)?,
         instance_id,
@@ -148,6 +161,7 @@ pub(super) fn make_feature_local(
 /// geometry with no second authored value.
 pub(super) fn omit_feature_member(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     feature_id: &str,
     instance_id: &str,
 ) -> Result<Vec<String>, String> {
@@ -155,13 +169,13 @@ pub(super) fn omit_feature_member(
     if location.state == MechanicalFeatureState::Omitted {
         return Ok(Vec::new());
     }
+    transfer_authorship(doc, board_contours, &location, instance_id)?;
     let kind = pair_at(doc, location.pair_index)?.features[location.feature_index].kind;
     remove_feature(
         instance_configuration_mut(doc, instance_id)?,
         kind,
         feature_id,
     );
-    transfer_authorship(doc, &location, instance_id)?;
     features::omit_member(
         pair_mut_at(doc, location.pair_index)?,
         instance_id,
@@ -179,6 +193,7 @@ pub(super) fn omit_feature_member(
 /// authored value. A no-op when `instance_id` is not the author.
 pub(super) fn transfer_authorship(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     location: &PairFeatureLocation,
     instance_id: &str,
 ) -> Result<(), String> {
@@ -193,9 +208,10 @@ pub(super) fn transfer_authorship(
         .find(|member| member.as_str() != instance_id)
         .cloned()
         .ok_or("The mechanical pair has no other member.")?;
-    let other_visible = feature_visible_value(&pair, feature, &other)?.ok_or_else(|| {
-        format!("Physical instance {other:?} has no linked geometry to author the feature.")
-    })?;
+    let other_visible = materialize_feature_value(doc, board_contours, &pair, feature, &other)?
+        .ok_or_else(|| {
+            format!("Physical instance {other:?} has no linked geometry to author the feature.")
+        })?;
     let pair = pair_mut_at(doc, location.pair_index)?;
     let feature = &mut pair.features[location.feature_index];
     feature.value = other_visible;
@@ -211,6 +227,7 @@ pub(super) fn transfer_authorship(
 /// result immediately. The other half and every other feature keep their state.
 pub(super) fn rejoin_feature_member(
     doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
     feature_id: &str,
     instance_id: &str,
     source_instance_id: &str,
@@ -246,17 +263,23 @@ pub(super) fn rejoin_feature_member(
             ));
         }
         MechanicalFeatureState::Linked => {
-            feature_visible_value(&pair, &pair.features[location.feature_index], source_instance_id)?
-                .ok_or_else(|| {
-                    format!(
-                        "Physical instance {source_instance_id:?} has no visible geometry for feature {feature_id:?}."
-                    )
-                })?
+            materialize_feature_value(
+                doc,
+                board_contours,
+                &pair,
+                &pair.features[location.feature_index],
+                source_instance_id,
+            )?
+            .ok_or_else(|| {
+                format!(
+                    "Physical instance {source_instance_id:?} has no visible geometry for feature {feature_id:?}."
+                )
+            })?
         }
         MechanicalFeatureState::Local => find_feature_value(
             &effective_inputs(
                 doc,
-                &[],
+                board_contours,
                 &MechanicalTarget::Instance {
                     instance_id: source_instance_id.into(),
                 },
@@ -348,6 +371,64 @@ pub(super) fn feature_member_id<'a>(
         .iter()
         .find(|member| member.instance_id == instance_id)
         .map(|member| member.feature_id.as_str())
+}
+
+/// Materializes the destination-local anchor/value for a linked pair feature.
+///
+/// Magnetic rails authored on one half carry the author's `region_id`,
+/// `outline_key`, and perimeter `anchor`. When materialized on the derived half
+/// (make-local, authorship transfer, rejoin, unlink, or dissolve), resolve
+/// the destination assembly on its contours so the local `MagneticRailAnchor`
+/// targets the destination region and re-resolves cleanly without corner errors.
+pub(super) fn materialize_feature_value(
+    doc: &ProjectDoc,
+    board_contours: &[BoardContours],
+    pair: &MechanicalMirrorPair,
+    feature: &MechanicalFeature,
+    instance_id: &str,
+) -> Result<Option<MechanicalFeatureValue>, String> {
+    let Some(visible) = feature_visible_value(pair, feature, instance_id)? else {
+        return Ok(None);
+    };
+    if feature.kind == MechanicalFeatureKind::MagneticRail && feature.author != instance_id {
+        let (effective_doc, contours) = effective_document_with_contours(
+            doc,
+            &MechanicalTarget::Instance {
+                instance_id: instance_id.to_owned(),
+            },
+            board_contours,
+        )?;
+        if !contours.is_empty()
+            && let Some(member_feature_id) = feature_member_id(feature, instance_id)
+        {
+            let assembly = crate::mechanical::resolve(&effective_doc, &contours);
+            if let Some(resolved) = assembly
+                .magnetic_rails
+                .into_iter()
+                .find(|rail| rail.id == member_feature_id)
+            {
+                let (unlinked, suppressed) = match &feature.value {
+                    MechanicalFeatureValue::MagneticRail { rail } => {
+                        (rail.unlinked, rail.suppressed)
+                    }
+                    _ => (false, false),
+                };
+                return Ok(Some(MechanicalFeatureValue::MagneticRail {
+                    rail: MagneticRailAnchor {
+                        id: resolved.id,
+                        region_id: resolved.region_id,
+                        outline_key: resolved.outline_key,
+                        anchor: resolved.anchor,
+                        length: Some(resolved.length),
+                        placement: Some(GasketPlacement::User),
+                        unlinked,
+                        suppressed,
+                    },
+                }));
+            }
+        }
+    }
+    Ok(Some(visible))
 }
 
 /// One half's visible geometry for a linked feature, or `None` when that half

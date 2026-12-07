@@ -465,7 +465,7 @@ fn cherish_floating_pcb_gasket_seats_magnets_step_and_hard_stops() {
         assert_close(bottom_step.2, 1.0);
         assert_close(top_step.0, 1.7);
         assert_close(top_step.1, 4.85);
-        assert_close(top_step.2, -1.2);
+        assert_close(top_step.2, -1.15);
 
         // Floor hard stops bottom out at full downward travel.
         let stops: Vec<_> = bottom
@@ -1649,6 +1649,7 @@ fn magnetic_rails_planning_order_user_rails_and_openings() {
         length: Some(seed.length),
         placement: Some(GasketPlacement::User),
         unlinked: true,
+        suppressed: false,
     }]);
     // Add an opening splitting the right edge into short stubs (< 15 mm) that must be dropped.
     config.openings = Some(vec![MechanicalOpening {
@@ -1766,5 +1767,469 @@ fn magnetic_rail_coverage_error_when_sides_missing() {
         }),
         "expected magnetic-rail-coverage error: {:?}",
         assembly.diagnostics
+    );
+}
+
+#[test]
+fn magnetic_rail_bar_stadium_arcs_and_bom_corners_fit_clearance() {
+    for method in [PlateMethod::Cnc, PlateMethod::Printed] {
+        let (mut doc, contours) = cherish_document(PlateMode::Plated);
+        let config = doc.mechanical.as_mut().unwrap();
+        config.method = method.clone();
+        let recess = 0.15;
+        let strip_w = 3.0;
+        let channel_w = strip_w + 2.0 * recess;
+        if let Some(EnclosureArchitecture::Gasket { closure, .. }) = &mut config.architecture {
+            *closure = Some(CaseClosureSpec::MagneticRails {
+                strip_width_mm: strip_w,
+                strip_depth_mm: 2.0,
+                recess_clearance_mm: recess,
+                min_wall_mm: 1.0,
+                min_segment_length_mm: 15.0,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.2,
+                profile: MagneticRailProfile::Bar {
+                    end_cap: MagneticRailEndCap::Auto,
+                },
+            });
+        }
+        let assembly = crate::mechanical::resolve(&doc, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{method:?} blocked: {:?}",
+            assembly.diagnostics
+        );
+        let bottom = body(&assembly, "bottom");
+        for rail in &assembly.magnetic_rails {
+            let pocket_op = bottom
+                .body
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    BodyOp::SubtractPrism { id, ring, .. }
+                        if id.starts_with(&format!("magnet-rail-lower:{}:", rail.id)) =>
+                    {
+                        Some(ring)
+                    }
+                    _ => None,
+                })
+                .expect("lower bar pocket");
+            let tess = boardstudio_core_kernel::geometry::tessellate_exact_ring(pocket_op, 0.01);
+            let signed_area: f64 = tess
+                .iter()
+                .zip(tess.iter().cycle().skip(1))
+                .map(|(a, b)| a.x * b.y - b.x * a.y)
+                .sum::<f64>()
+                * 0.5;
+            assert!(
+                signed_area > 0.0,
+                "{method:?} bar pocket {} must be CCW positive area: {signed_area}",
+                rail.id
+            );
+            let arcs: Vec<_> = pocket_op
+                .segments
+                .iter()
+                .filter_map(|seg| match seg {
+                    RingSegment::Arc { center, ccw, .. } => Some((*center, *ccw)),
+                    _ => None,
+                })
+                .collect();
+            if method == PlateMethod::Cnc {
+                assert_eq!(arcs.len(), 2, "{method:?} expected 2 stadium end arcs");
+                assert!(arcs.iter().all(|(_, ccw)| *ccw), "arcs must sweep outward");
+            }
+            let bom = assembly
+                .generated_materials
+                .iter()
+                .find(|item| item.feature_id == rail.id)
+                .expect("rail BOM entry");
+            let half_len = bom.size.x * 0.5;
+            let half_w = bom.size.y * 0.5;
+            assert_close(bom.size.y, strip_w);
+            if method == PlateMethod::Cnc {
+                assert_close(bom.size.x, (rail.length - channel_w).max(1.0));
+            } else {
+                assert_close(bom.size.x, (rail.length - 2.0 * recess).max(1.0));
+            }
+            for sx in [-1.0, 1.0] {
+                for sy in [-1.0, 1.0] {
+                    let pt = Vec2 {
+                        x: rail.channel_center.x
+                            + sx * half_len * rail.tangent.x
+                            + sy * half_w * rail.normal.x,
+                        y: rail.channel_center.y
+                            + sx * half_len * rail.tangent.y
+                            + sy * half_w * rail.normal.y,
+                    };
+                    assert!(
+                        boardstudio_contracts::polygon_contains(&tess, pt),
+                        "{method:?} BOM corner {pt:?} outside pocket {}",
+                        rail.id
+                    );
+                    let dist = point_ring_distance(pt, &tess);
+                    assert!(
+                        dist + 0.01 >= recess,
+                        "{method:?} BOM corner clearance {dist} < {recess}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn discrete_magnets_with_o_ring_and_custom_radial_clearance_respect_both() {
+    let (mut doc, contours) = rectangle_gasket_fixture();
+    gasket_configured(
+        &mut doc,
+        GasketStyle::ORing,
+        GasketCarrier::Pcb,
+        PlateMode::Plateless,
+        None,
+        Some(CaseClosureSpec::Magnets {
+            diameter_mm: 4.0,
+            depth_mm: 2.0,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.35,
+            min_per_half: 2,
+        }),
+        None,
+    );
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        !assembly.generation_blocked,
+        "oring + discrete magnets blocked: {:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        assembly
+            .case
+            .bodies
+            .iter()
+            .any(|entry| entry.body.id == "gasket:o-ring")
+    );
+    let bottom = body(&assembly, "bottom");
+    let top = body(&assembly, "top-case");
+    assert_close(step_rabbet(top).2, -1.35);
+    let groove = bottom
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::SubtractPrism {
+                ring,
+                semantic: Some(FeatureSemantic::GasketSeat),
+                ..
+            } => Some(boardstudio_core_kernel::geometry::tessellate_exact_ring(
+                ring, 0.01,
+            )),
+            _ => None,
+        })
+        .expect("o-ring bottom groove");
+    let pocket_radii: Vec<_> = bottom
+        .body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractCylinder {
+                id,
+                at,
+                radius,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+                ..
+            } if id.starts_with("magnet-pocket-lower:") => Some((*at, *radius)),
+            _ => None,
+        })
+        .collect();
+    assert!(pocket_radii.len() >= 2);
+    for (at, radius) in pocket_radii {
+        assert_close(radius * 2.0, 4.1);
+        assert!(!boardstudio_contracts::polygon_contains(&groove, at));
+        assert!(point_ring_distance(at, &groove) > radius + 0.5);
+    }
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn magnetic_rail_suppressed_anchor_and_omitted_pair_id_skip_auto_fill() {
+    let (mut doc, contours) = cherish_document(PlateMode::Plated);
+    if let Some(EnclosureArchitecture::Gasket { closure, .. }) =
+        &mut doc.mechanical.as_mut().unwrap().architecture
+    {
+        *closure = Some(CaseClosureSpec::default_magnetic_rails());
+    }
+    let baseline = crate::mechanical::resolve(&doc, &contours);
+    let bottom_rail = baseline
+        .magnetic_rails
+        .iter()
+        .find(|rail| rail.normal.y < -0.5)
+        .expect("baseline bottom rail")
+        .clone();
+
+    // Suppressing one rail prevents auto-fill on that run while other sides stay active.
+    doc.mechanical.as_mut().unwrap().magnetic_rails = Some(vec![MagneticRailAnchor {
+        id: bottom_rail.id.clone(),
+        region_id: bottom_rail.region_id.clone(),
+        outline_key: bottom_rail.outline_key.clone(),
+        anchor: bottom_rail.anchor,
+        length: Some(bottom_rail.length),
+        placement: Some(GasketPlacement::User),
+        unlinked: false,
+        suppressed: true,
+    }]);
+    let suppressed_assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(!suppressed_assembly.generation_blocked);
+    assert!(
+        !suppressed_assembly
+            .magnetic_rails
+            .iter()
+            .any(|rail| rail.id == bottom_rail.id
+                || crate::geometry2d::distance(rail.at, bottom_rail.at) < 1.0),
+        "suppressed run must not be auto-filled: {:?}",
+        suppressed_assembly.magnetic_rails
+    );
+    assert!(suppressed_assembly.magnetic_rails.len() >= 2);
+
+    // An omitted pair rail member must not be reused or auto-filled under that id.
+    let mut pair_doc = doc.clone();
+    let base_config = pair_doc.mechanical.take().unwrap();
+    let mut clean_config = base_config.clone();
+    clean_config.magnetic_rails = None;
+    pair_doc.hardware = Some(HardwareConfiguration {
+        topology: HardwareTopology::Split,
+        transport: HardwareTransport::None,
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: "controller".into(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(clean_config.clone()),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_disabled: false,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "right".into(),
+                board_id: "board".into(),
+                half: "right".into(),
+                role: "peripheral".into(),
+                flipped: true,
+                controller_part_id: None,
+                mechanical: Some(clean_config.clone()),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_disabled: false,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        boards: Vec::new(),
+        shared_construction: None,
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            mapping: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction: SharedEnclosureSpec::from_configuration(&clean_config),
+            construction_source: Some("left".into()),
+            halves: None,
+            features: vec![MechanicalFeature {
+                id: bottom_rail.id.clone(),
+                kind: MechanicalFeatureKind::MagneticRail,
+                author: "left".into(),
+                value: MechanicalFeatureValue::MagneticRail {
+                    rail: MagneticRailAnchor {
+                        id: bottom_rail.id.clone(),
+                        region_id: bottom_rail.region_id.clone(),
+                        outline_key: bottom_rail.outline_key.clone(),
+                        anchor: bottom_rail.anchor,
+                        length: Some(bottom_rail.length),
+                        placement: Some(GasketPlacement::User),
+                        unlinked: false,
+                        suppressed: false,
+                    },
+                },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: bottom_rail.id.clone(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: bottom_rail.id.clone(),
+                        state: MechanicalFeatureState::Omitted,
+                    },
+                ],
+            }],
+        }],
+    });
+    pair_doc.physical_instance_id = Some("right".into());
+    let right_target = crate::mechanical::change::MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    let (eff_right, right_contours) = crate::mechanical::inputs::effective_document_with_contours(
+        &pair_doc,
+        &right_target,
+        &[BoardContours {
+            board_id: "board".into(),
+            contours: contours.clone(),
+        }],
+    )
+    .unwrap();
+    let right_resolved = crate::mechanical::resolve(&eff_right, &right_contours);
+    assert!(
+        !right_resolved
+            .magnetic_rails
+            .iter()
+            .any(|rail| rail.id == bottom_rail.id),
+        "omitted pair rail id {} must stay unused on right half",
+        bottom_rail.id
+    );
+}
+
+#[test]
+fn pair_projected_magnetic_rail_corner_bridge_sets_fit_error() {
+    let (mut doc, left_contours) = cherish_document(PlateMode::Plated);
+    if let Some(EnclosureArchitecture::Gasket { closure, .. }) =
+        &mut doc.mechanical.as_mut().unwrap().architecture
+    {
+        *closure = Some(CaseClosureSpec::default_magnetic_rails());
+    }
+    let left_baseline = crate::mechanical::resolve(&doc, &left_contours);
+    let left_bottom = left_baseline
+        .magnetic_rails
+        .iter()
+        .find(|rail| rail.normal.y < -0.5)
+        .expect("left bottom rail")
+        .clone();
+
+    // Right board mirrors left, except an interior notch at x = -60..-45 splits the straight bottom run.
+    let mut right_board = doc.boards[0].clone();
+    right_board.id = "board-right".into();
+    right_board.outline_ids = vec!["right-outline".into()];
+    right_board.part_ids.clear();
+    doc.boards.push(right_board);
+    let notched_right = Contour {
+        points: vec![
+            Vec2 { x: -120.0, y: 0.0 },
+            Vec2 { x: -65.0, y: 0.0 },
+            Vec2 { x: -65.0, y: 12.0 },
+            Vec2 { x: -55.0, y: 12.0 },
+            Vec2 { x: -55.0, y: 0.0 },
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 0.0, y: 60.0 },
+            Vec2 { x: -120.0, y: 60.0 },
+        ],
+        hole: false,
+    };
+    let clean_config = doc.mechanical.take().unwrap();
+    doc.hardware = Some(HardwareConfiguration {
+        topology: HardwareTopology::Split,
+        transport: HardwareTransport::None,
+        instances: vec![
+            PhysicalBoardInstance {
+                id: "left".into(),
+                name: "left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: "controller".into(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(clean_config.clone()),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_disabled: false,
+                mechanical_identity_reservation: None,
+            },
+            PhysicalBoardInstance {
+                id: "right".into(),
+                name: "right".into(),
+                board_id: "board-right".into(),
+                half: "right".into(),
+                role: "peripheral".into(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(clean_config.clone()),
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_disabled: false,
+                mechanical_identity_reservation: None,
+            },
+        ],
+        boards: Vec::new(),
+        shared_construction: None,
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            mapping: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction: SharedEnclosureSpec::from_configuration(&clean_config),
+            construction_source: Some("left".into()),
+            halves: None,
+            features: vec![MechanicalFeature {
+                id: left_bottom.id.clone(),
+                kind: MechanicalFeatureKind::MagneticRail,
+                author: "left".into(),
+                value: MechanicalFeatureValue::MagneticRail {
+                    rail: MagneticRailAnchor {
+                        id: left_bottom.id.clone(),
+                        region_id: left_bottom.region_id.clone(),
+                        outline_key: left_bottom.outline_key.clone(),
+                        anchor: left_bottom.anchor,
+                        length: Some(left_bottom.length),
+                        placement: Some(GasketPlacement::User),
+                        unlinked: false,
+                        suppressed: false,
+                    },
+                },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: left_bottom.id.clone(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: left_bottom.id.clone(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                ],
+            }],
+        }],
+    });
+    let board_contours = vec![
+        BoardContours {
+            board_id: "board".into(),
+            contours: left_contours,
+        },
+        BoardContours {
+            board_id: "board-right".into(),
+            contours: vec![notched_right],
+        },
+    ];
+    let right_target = crate::mechanical::change::MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    let (eff_right, right_contours) = crate::mechanical::inputs::effective_document_with_contours(
+        &doc,
+        &right_target,
+        &board_contours,
+    )
+    .unwrap();
+    let right_resolved = crate::mechanical::resolve(&eff_right, &right_contours);
+    let projected = right_resolved
+        .magnetic_rails
+        .iter()
+        .find(|rail| rail.id == left_bottom.id)
+        .expect("pair projected rail on right");
+    assert!(
+        projected.fit_error.is_some(),
+        "corner-bridging projected rail must report fit_error: {projected:?}"
     );
 }

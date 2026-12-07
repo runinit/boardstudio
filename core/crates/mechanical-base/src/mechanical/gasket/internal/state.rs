@@ -26,6 +26,8 @@ pub(super) struct InternalGasket<'a> {
     pub(super) keepouts: &'a KeepoutMap,
     pub(super) closures: Vec<(String, Candidate)>,
     pub(super) user_rail_exclusions: Vec<Vec<Vec2>>,
+    pub(super) suppressed_rail_ids: Vec<String>,
+    pub(super) suppressed_rail_zones: Vec<Vec<Vec2>>,
     pub(super) pcb_tabs: &'a [PcbTab],
     pub(super) shell_openings: &'a [CaseOpening],
     pub(super) env: &'a InternalEnvelope,

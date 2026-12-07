@@ -691,6 +691,7 @@ fn mechanical_projection_reflects_points_and_keeps_perimeter_anchors() {
         length: Some(24.0),
         placement: Some(GasketPlacement::User),
         unlinked: true,
+        suppressed: false,
     };
     source.magnetic_rails = Some(vec![rail.clone()]);
 

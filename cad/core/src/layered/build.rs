@@ -74,52 +74,99 @@ fn validate_blind_pocket_containment(
     Ok(())
 }
 
-pub(super) fn validate_blind_ops_containment(role: BodyRole, ops: &[BodyOp]) -> Result<(), String> {
-    let mut stock_lo = f64::INFINITY;
-    let mut stock_hi = f64::NEG_INFINITY;
-    for op in ops {
-        if let BodyOp::Extrude { z_min, z_max, .. } = op {
-            stock_lo = stock_lo.min(*z_min);
-            stock_hi = stock_hi.max(*z_max);
-        }
+pub(super) fn blind_magnet_op_roof(op: &BodyOp) -> Option<f64> {
+    let semantic = match op {
+        BodyOp::SubtractPrism { semantic, .. }
+        | BodyOp::SubtractCylinder { semantic, .. }
+        | BodyOp::SubtractCone { semantic, .. } => (*semantic)?,
+        _ => return None,
+    };
+    matches!(
+        semantic,
+        FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket
+    )
+    .then(|| min_blind_roof_for_semantic(semantic))
+}
+
+fn bands_cover_profile_span(
+    bands: &[topology::Band],
+    pocket: &Profile,
+    req_lo: f64,
+    req_hi: f64,
+) -> Result<bool, String> {
+    let required = req_hi - req_lo;
+    if !required.is_finite() || required <= 0.0 {
+        return Ok(false);
     }
-    if !stock_lo.is_finite() || !stock_hi.is_finite() {
+    let mut covered = 0.0;
+    for band in bands {
+        let o_lo = band.low.max(req_lo);
+        let o_hi = band.high.min(req_hi);
+        if o_hi - o_lo <= 1e-6 {
+            continue;
+        }
+        if !contours::subtract_profile(pocket, &band.lower)?.is_empty()
+            || !contours::subtract_profile(pocket, &band.upper)?.is_empty()
+        {
+            return Ok(false);
+        }
+        covered += o_hi - o_lo;
+    }
+    Ok(covered + 1e-6 >= required)
+}
+
+fn validate_blind_ops_stock(
+    role: BodyRole,
+    layered_ops: &[BodyOp],
+    features: &[Feature],
+    heights: &[f64],
+    bands: &[topology::Band],
+) -> Result<(), String> {
+    let blind_ops: Vec<(usize, f64)> = layered_ops
+        .iter()
+        .enumerate()
+        .filter_map(|(index, op)| blind_magnet_op_roof(op).map(|roof| (index, roof)))
+        .collect();
+    if blind_ops.is_empty() {
         return Ok(());
     }
-    for op in ops {
-        let (id, z_min, z_max, semantic) = match op {
-            BodyOp::SubtractPrism {
-                id,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            }
-            | BodyOp::SubtractCylinder {
-                id,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            }
-            | BodyOp::SubtractCone {
-                id,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => (id.as_str(), *z_min, *z_max, *semantic),
-            _ => continue,
+    let stock_features: Vec<Feature> = features
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| blind_magnet_op_roof(&layered_ops[*index]).is_none())
+        .map(|(_, feature)| feature.clone())
+        .collect();
+    let (stock_bands, _) = sweep_bands(&SweepConfig {
+        heights,
+        initial: None,
+        features: &stock_features,
+        before_openings: stock_features.len(),
+        check_before: false,
+        region_index: None,
+    })?;
+    for (index, min_roof) in blind_ops {
+        let feature = &features[index];
+        let pocket = from_rings(vec![(feature.ring.clone(), true)])?;
+        let lo = feature.low;
+        let hi = feature.high;
+        let has_floor = bands_cover_profile_span(bands, &pocket, lo - min_roof, lo)?;
+        let has_roof = bands_cover_profile_span(bands, &pocket, hi, hi + min_roof)?;
+        let backing_ok = match role {
+            BodyRole::BottomCase => has_floor,
+            BodyRole::TopCase => has_roof,
+            _ => has_floor || has_roof,
         };
-        if let Some(semantic) = semantic.filter(|s| {
-            matches!(
-                s,
-                FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket
-            )
-        }) {
-            validate_blind_pocket_containment(
-                id, semantic, role, stock_lo, stock_hi, z_min, z_max,
-            )?;
+        if !backing_ok {
+            return Err(format!(
+                "Blind seat '{}' leaves insufficient solid roof (< {min_roof:.2} mm) across its footprint.",
+                feature.id
+            ));
+        }
+        if !bands_cover_profile_span(&stock_bands, &pocket, lo, hi)? {
+            return Err(format!(
+                "Blind pocket '{}' ({lo:.2}..{hi:.2} mm) extends outside body stock without solid roof/floor containment.",
+                feature.id
+            ));
         }
     }
     Ok(())
@@ -1088,7 +1135,6 @@ fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>),
 
 fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
-    validate_blind_ops_containment(input.body.effective_role(), layered_ops)?;
     let (features, heights) = lower_layered_ops(layered_ops)?;
     let (bands, _) = sweep_bands(&SweepConfig {
         heights: &heights,
@@ -1098,6 +1144,13 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
         check_before: false,
         region_index: None,
     })?;
+    validate_blind_ops_stock(
+        input.body.effective_role(),
+        layered_ops,
+        &features,
+        &heights,
+        &bands,
+    )?;
 
     let mut built = topology::assemble(&bands, &features)?;
     check_shell_count(built.shells.len(), input.body.allow_multi_shell)?;

@@ -422,6 +422,7 @@ pub fn default_configuration(
         part_processes: Some(part_processes),
         gasket: None,
         closure_mounts: None,
+        pinned_closure_mount_ids: None,
         magnetic_rails: None,
         board_id: board_id.to_string(),
         next_opening_identity: 0,

@@ -258,6 +258,8 @@ pub(super) fn generate(
         keepouts,
         closures: vec![],
         user_rail_exclusions: vec![],
+        suppressed_rail_ids: vec![],
+        suppressed_rail_zones: vec![],
         pcb_tabs: &tabs,
         shell_openings: &openings,
         env: &env,

@@ -1,7 +1,7 @@
 //! Feature-to-band evaluation and region/op preview builders.
 use super::super::{
     bands::{PrefixCache, prefix_profile, snap_heights, snap_spans},
-    build::{region_features, region_inputs, validate_blind_ops_containment},
+    build::{blind_magnet_op_roof, region_features, region_inputs},
     contours,
     feature::Feature,
     region,
@@ -12,7 +12,7 @@ use super::ring::{
     disjoint, pair, same_profile,
 };
 use super::surface::{Components, surface_components};
-use boardstudio_contracts::{BodyOp, CaseKind, PreparedCaseIR};
+use boardstudio_contracts::{BodyOp, BodyRole, CaseKind, PreparedCaseIR};
 use cavalier_contours::polyline::{BooleanOp, BooleanResultInfo, PlineSource};
 use std::rc::Rc;
 
@@ -53,6 +53,7 @@ impl ActiveCone {
     }
 }
 
+#[derive(Clone)]
 enum Operation {
     Add(Profile),
     Cut(Profile),
@@ -60,6 +61,7 @@ enum Operation {
     Taper(Cone),
 }
 
+#[derive(Clone)]
 struct FeatureOp {
     span: [f64; 2],
     operation: Operation,
@@ -363,7 +365,6 @@ fn op_ring(exact: &boardstudio_contracts::ExactRing, id: &str, hole: bool) -> Op
 }
 
 pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> {
-    validate_blind_ops_containment(input.body.effective_role(), ops).ok()?;
     let mut features = Vec::with_capacity(ops.len());
     let mut extrudes = vec![];
     let mut constrained = vec![];
@@ -507,9 +508,102 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
     }
     let mut profiles = PrefixCache::new();
     let layers = bands(&heights, None, &features, features.len(), &mut profiles)?;
+    validate_blind_ops_preview(
+        input.body.effective_role(),
+        ops,
+        &features,
+        &heights,
+        &layers,
+    )?;
     let mut triangles = vec![];
     mesh_bands(&layers, &mut triangles)?;
     surface_components(&triangles, !input.body.allow_multi_shell).then_some(triangles)
+}
+
+fn preview_bands_cover_span(
+    layers: &[Band],
+    pocket: &[PreviewRegion],
+    req_lo: f64,
+    req_hi: f64,
+) -> Option<bool> {
+    let required = req_hi - req_lo;
+    if !required.is_finite() || required <= 0.0 {
+        return Some(false);
+    }
+    let mut covered = 0.0;
+    for band in layers {
+        let o_lo = band.low.max(req_lo);
+        let o_hi = band.high.min(req_hi);
+        if o_hi - o_lo <= 1e-6 {
+            continue;
+        }
+        if !region::subtract_profile(pocket, &band.lower)
+            .ok()?
+            .is_empty()
+            || !region::subtract_profile(pocket, &band.upper)
+                .ok()?
+                .is_empty()
+        {
+            return Some(false);
+        }
+        covered += o_hi - o_lo;
+    }
+    Some(covered + 1e-6 >= required)
+}
+
+fn validate_blind_ops_preview(
+    role: BodyRole,
+    ops: &[BodyOp],
+    features: &[FeatureOp],
+    heights: &[f64],
+    layers: &[Band],
+) -> Option<()> {
+    let blind_ops: Vec<(usize, f64)> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(index, op)| blind_magnet_op_roof(op).map(|roof| (index, roof)))
+        .collect();
+    if blind_ops.is_empty() {
+        return Some(());
+    }
+    let stock_features: Vec<FeatureOp> = features
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| blind_magnet_op_roof(&ops[*index]).is_none())
+        .map(|(_, feature)| feature.clone())
+        .collect();
+    let mut stock_profiles = PrefixCache::new();
+    let stock_layers = bands(
+        heights,
+        None,
+        &stock_features,
+        stock_features.len(),
+        &mut stock_profiles,
+    )?;
+    for (index, min_roof) in blind_ops {
+        let feature = &features[index];
+        let pocket = match &feature.operation {
+            Operation::Bore(ring) => vec![PreviewRegion::filled(ring.clone())],
+            Operation::Taper(cone) => vec![PreviewRegion::filled(PreviewRing::circle(
+                cone.center,
+                cone.radii[0].max(cone.radii[1]),
+                None,
+            )?)],
+            _ => return None,
+        };
+        let [lo, hi] = feature.span;
+        let has_floor = preview_bands_cover_span(layers, &pocket, lo - min_roof, lo)?;
+        let has_roof = preview_bands_cover_span(layers, &pocket, hi, hi + min_roof)?;
+        let backing_ok = match role {
+            BodyRole::BottomCase => has_floor,
+            BodyRole::TopCase => has_roof,
+            _ => has_floor || has_roof,
+        };
+        if !backing_ok || !preview_bands_cover_span(&stock_layers, &pocket, lo, hi)? {
+            return None;
+        }
+    }
+    Some(())
 }
 
 // A solid's bands join through an area of common material at their shared Z.

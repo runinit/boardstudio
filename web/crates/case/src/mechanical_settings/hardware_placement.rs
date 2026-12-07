@@ -488,7 +488,7 @@ mod tests {
     }
 
     fn draft(candidates: Vec<PlacementCandidate>) -> PlacementDraft {
-        PlacementDraft { candidates }
+        PlacementDraft::from_candidates(candidates)
     }
 
     fn evaluation(id: &str, label: &str, near: bool) -> PlacementEvaluation {

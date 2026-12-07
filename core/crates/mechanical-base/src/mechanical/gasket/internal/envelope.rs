@@ -303,7 +303,10 @@ pub(super) fn resolve_internal_envelope(
         .and_then(|spec| spec.lip.as_ref())
         .map(|lip| (lip.width, lip.radial_clearance))
         .or(match spec.closure {
-            Some(CaseClosureSpec::Magnets { .. }) => Some((1.0, 0.2)),
+            Some(CaseClosureSpec::Magnets {
+                radial_clearance_mm,
+                ..
+            }) => Some((1.0, *radial_clearance_mm)),
             Some(CaseClosureSpec::MagneticRails {
                 radial_clearance_mm,
                 ..
@@ -316,7 +319,7 @@ pub(super) fn resolve_internal_envelope(
     let closure_cavity_floor = match spec.closure {
         Some(CaseClosureSpec::Magnets { diameter_mm, .. }) => {
             let pocket_diameter = diameter_mm + MAGNET_POCKET_ALLOWANCE_MM;
-            let required_outer = front
+            let required_outer = rail_inner
                 + MAGNET_MIN_WALL_MM
                 + clearance
                 + pocket_diameter
@@ -487,7 +490,7 @@ pub(super) fn magnet_land(
     rectangle(
         c,
         2. * half + extra_width,
-        -env.front,
+        -env.rail_inner,
         env.outer_offset - outer_inset,
     )
 }

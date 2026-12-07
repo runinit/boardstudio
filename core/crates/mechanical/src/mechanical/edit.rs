@@ -441,18 +441,22 @@ fn apply_staged(
     let board_id = target_board_id(doc, &edit.target)?;
     match &edit.change {
         MechanicalChange::Enable => enable(doc, board_contours, &edit.target, &board_id, edit),
-        MechanicalChange::Disable => disable(doc, &edit.target, &board_id, edit),
+        MechanicalChange::Disable => disable(doc, board_contours, &edit.target, &board_id, edit),
         MechanicalChange::InitializeClosures => {
             initialize_closures(doc, board_contours, &edit.target, &board_id, edit)
         }
         MechanicalChange::LinkMirrorPair { .. } => link_mirror_pair(doc, &board_id, edit),
-        MechanicalChange::UnlinkMirrorPair { .. } => unlink_mirror_pair(doc, &board_id, edit),
+        MechanicalChange::UnlinkMirrorPair { .. } => {
+            unlink_mirror_pair(doc, board_contours, &board_id, edit)
+        }
         MechanicalChange::RemovePhysicalInstance => {
             remove_physical_instance(doc, board_contours, edit)
         }
         MechanicalChange::MakeFeatureLocal { .. }
         | MechanicalChange::OmitFeatureMember { .. }
-        | MechanicalChange::RejoinFeatureMember { .. } => apply_feature_lifecycle(doc, edit),
+        | MechanicalChange::RejoinFeatureMember { .. } => {
+            apply_feature_lifecycle(doc, board_contours, edit)
+        }
         change => apply_settings(doc, board_contours, edit, change, &board_id, identities),
     }
 }

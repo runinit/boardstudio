@@ -654,15 +654,13 @@ mod tests {
             boss_diameter: Some(4.0),
             height: None,
         };
-        let draft = PlacementDraft {
-            candidates: vec![PlacementCandidate {
-                item: PlacementItem::Mount {
-                    mount: mount.clone(),
-                    collection: Collection::Suspension,
-                },
-                pinned: true,
-            }],
-        };
+        let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
+            item: PlacementItem::Mount {
+                mount: mount.clone(),
+                collection: Collection::Suspension,
+            },
+            pinned: true,
+        }]);
         let evaluations = vec![PlacementEvaluation {
             item_id: "m1".into(),
             geometry: None,

@@ -184,10 +184,14 @@ fn exact_shell_ops_for_lip_step(
             vertical_clearance: lip.vertical_clearance,
         })
         .or(match &compiler.closure {
-            Some(CaseClosureSpec::Magnets { step_height_mm, .. }) => Some(Step {
+            Some(CaseClosureSpec::Magnets {
+                step_height_mm,
+                radial_clearance_mm,
+                ..
+            }) => Some(Step {
                 width: 1.0,
                 height: *step_height_mm,
-                radial_clearance: 0.2,
+                radial_clearance: *radial_clearance_mm,
                 vertical_clearance: 0.15,
             }),
             Some(CaseClosureSpec::MagneticRails {

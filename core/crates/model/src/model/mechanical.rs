@@ -114,6 +114,10 @@ pub struct MechanicalGasketSupport {
     pub unlinked: bool,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MagneticRailAnchor {
@@ -125,8 +129,10 @@ pub struct MagneticRailAnchor {
     pub length: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<GasketPlacement>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub unlinked: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub suppressed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,7 +161,7 @@ pub struct ResolvedMagneticRail {
     pub pair_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_axis: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub unlinked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit_error: Option<String>,
@@ -206,6 +212,8 @@ pub struct MechanicalConfiguration {
     pub gasket: Option<Gasket>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure_mounts: Option<Vec<Mount>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_closure_mount_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub magnetic_rails: Option<Vec<MagneticRailAnchor>>,
     pub board_id: String,
@@ -278,6 +286,7 @@ impl Clone for MechanicalConfiguration {
             part_processes: self.part_processes.clone(),
             gasket: self.gasket.clone(),
             closure_mounts: self.closure_mounts.clone(),
+            pinned_closure_mount_ids: self.pinned_closure_mount_ids.clone(),
             magnetic_rails: self.magnetic_rails.clone(),
             board_id: self.board_id.clone(),
             next_opening_identity: self.next_opening_identity,
@@ -864,12 +873,40 @@ mod tests {
             length: Some(30.0),
             placement: Some(GasketPlacement::User),
             unlinked: true,
+            suppressed: false,
         };
+        let default_anchor = MagneticRailAnchor {
+            id: "rail:bottom:0".into(),
+            region_id: "region:0".into(),
+            outline_key: "outer:0".into(),
+            anchor: 0.2,
+            length: None,
+            placement: None,
+            unlinked: false,
+            suppressed: false,
+        };
+        let default_anchor_json = serde_json::to_string(&default_anchor).unwrap();
+        assert!(!default_anchor_json.contains("unlinked"));
+        assert!(!default_anchor_json.contains("suppressed"));
+        let decoded_default_anchor: MagneticRailAnchor =
+            serde_json::from_str(&default_anchor_json).unwrap();
+        assert_eq!(decoded_default_anchor, default_anchor);
         config.magnetic_rails = Some(vec![anchor.clone()]);
         let json = serde_json::to_string(&config).unwrap();
         assert!(json.contains("magneticRails"));
+        assert!(!json.contains("pinnedClosureMountIds"));
         let decoded: MechanicalConfiguration = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.magnetic_rails, Some(vec![anchor.clone()]));
+        assert_eq!(decoded.pinned_closure_mount_ids, None);
+
+        config.pinned_closure_mount_ids = Some(vec!["closure:0".into()]);
+        let pinned_json = serde_json::to_string(&config).unwrap();
+        assert!(pinned_json.contains("pinnedClosureMountIds"));
+        let decoded_pinned: MechanicalConfiguration = serde_json::from_str(&pinned_json).unwrap();
+        assert_eq!(
+            decoded_pinned.pinned_closure_mount_ids,
+            Some(vec!["closure:0".into()])
+        );
 
         let resolved = ResolvedMagneticRail {
             id: "rail:top:0".into(),
