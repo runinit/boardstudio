@@ -62,15 +62,11 @@ impl Runtime {
         };
         let (assembly, configuration) =
             self.resolve_accepted_mechanical_settings(accepted.clone(), scope.clone())?;
-        let desired = desired_board_hole_map(accepted, &scope, &assembly)?;
+        let desired = desired_board_hole_map(accepted, &scope, &assembly);
         let existing = generated_board_hole_map(accepted, &scope.board_id);
         // The assembly resolved above already carries the accepted configuration
         // for this scope; reuse it instead of re-resolving effective inputs.
-        let closures_saved = configuration.closure_mounts.is_some();
-        if desired == existing
-            && !assembly.closure_holes_blocking_fabrication()
-            && (closures_saved || assembly.suggested_mounts.is_empty())
-        {
+        if !adoption_needed(&desired, &existing, &assembly, &configuration) {
             return Ok(PcbMountSyncOutcome::AlreadySynced);
         }
         let edit = MechanicalEdit {
@@ -98,6 +94,115 @@ impl Runtime {
     }
 }
 
+impl Runtime {
+    /// The mount review from an already-resolved mechanical assembly only;
+    /// never resolves on a miss, so it is safe in pre-paint render paths.
+    ///
+    /// The token and the review's revision are the reviewed identity that
+    /// Apply passes back to [`Self::sync_pcb_mount_requirements`] unchanged.
+    pub fn pcb_mount_preview_if_cached(
+        &self,
+        scope: &Scope,
+    ) -> Option<(SnapshotToken, clearance::PcbMountReview)> {
+        let accepted = self.model().accepted?;
+        if self.scope().as_ref() != Some(scope) {
+            return None;
+        }
+        let (assembly, configuration) =
+            crate::captured_case::try_resolved_mechanical_cached(&accepted, scope)?;
+        Some((
+            accepted.token,
+            mount_preview(&accepted, scope, &assembly, &configuration),
+        ))
+    }
+
+    /// Resolve the scope's mechanical assembly (shared cache) and preview the
+    /// mount adoption. For explicit user actions, not render paths.
+    pub fn pcb_mount_preview(
+        &self,
+        scope: &Scope,
+    ) -> Result<(SnapshotToken, clearance::PcbMountReview), String> {
+        let accepted = self.model().accepted.ok_or("No accepted keyboard.")?;
+        if self.scope().as_ref() != Some(scope) || scope.document_id != accepted.document.id {
+            return Err("The keyboard changed; review the Case mounting holes again.".into());
+        }
+        let (assembly, configuration) =
+            self.resolve_accepted_mechanical_settings(accepted.clone(), scope.clone())?;
+        Ok((
+            accepted.token,
+            mount_preview(&accepted, scope, &assembly, &configuration),
+        ))
+    }
+
+    /// Undo exactly the adoption committed as `adopted`: refuses once any
+    /// other edit, scope change or undo moved the accepted snapshot.
+    pub fn undo_pcb_mount_adoption(
+        self: &Rc<Self>,
+        scope: &Scope,
+        adopted: SnapshotToken,
+    ) -> Result<AcceptedSnapshot, String> {
+        let live = self.model().accepted.ok_or("No accepted keyboard.")?;
+        if live.token != adopted || self.scope().as_ref() != Some(scope) {
+            return Err(
+                "The keyboard changed after the mounting holes were applied; use Undo in the toolbar instead."
+                    .into(),
+            );
+        }
+        self.undo()
+    }
+}
+
+fn adoption_needed(
+    desired: &BTreeMap<HoleKey, i64>,
+    existing: &BTreeMap<HoleKey, i64>,
+    assembly: &MechanicalAssembly,
+    configuration: &MechanicalConfiguration,
+) -> bool {
+    desired != existing
+        || assembly.closure_holes_blocking_fabrication()
+        || (configuration.closure_mounts.is_none() && !assembly.suggested_mounts.is_empty())
+}
+
+fn mount_preview(
+    accepted: &AcceptedSnapshot,
+    scope: &Scope,
+    assembly: &MechanicalAssembly,
+    configuration: &MechanicalConfiguration,
+) -> clearance::PcbMountReview {
+    let desired = desired_board_hole_map(accepted, scope, assembly);
+    let existing = generated_board_hole_map(accepted, &scope.board_id);
+    let holes = desired
+        .iter()
+        .map(|(key, drill)| clearance::PcbMountPreviewHole {
+            at: key_at(*key),
+            drill_diameter: *drill as f64 / 1_000.0,
+            status: match existing.get(key) {
+                None => clearance::PcbMountHoleStatus::Missing,
+                Some(existing) if existing != drill => clearance::PcbMountHoleStatus::DrillMismatch,
+                Some(_) => clearance::PcbMountHoleStatus::Present,
+            },
+        })
+        .collect();
+    let stale = existing
+        .keys()
+        .filter(|key| !desired.contains_key(key))
+        .map(|key| key_at(*key))
+        .collect();
+    let closures = clearance::classify_closure_mounts(
+        &accepted.document,
+        &accepted.scene.board_contours,
+        configuration,
+        instance_is_flipped(accepted, scope),
+    );
+    clearance::PcbMountReview {
+        revision: accepted.document.revision,
+        holes,
+        stale,
+        closures,
+        needs_apply: adoption_needed(&desired, &existing, assembly, configuration),
+    }
+}
+
 /// Quantized hole position matching Core's fixed-5 hole keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct HoleKey(i64, i64);
@@ -107,6 +212,13 @@ fn hole_key(at: Vec2) -> HoleKey {
         (at.x * 100_000.0).round() as i64,
         (at.y * 100_000.0).round() as i64,
     )
+}
+
+fn key_at(key: HoleKey) -> Vec2 {
+    Vec2 {
+        x: key.0 as f64 / 100_000.0,
+        y: key.1 as f64 / 100_000.0,
+    }
 }
 
 fn diameter_key(diameter: f64) -> i64 {
@@ -130,7 +242,7 @@ fn desired_board_hole_map(
     accepted: &AcceptedSnapshot,
     scope: &Scope,
     assembly: &MechanicalAssembly,
-) -> Result<BTreeMap<HoleKey, i64>, String> {
+) -> BTreeMap<HoleKey, i64> {
     let mut holes = BTreeMap::<HoleKey, i64>::new();
     for requirement in clearance::desired_board_holes(
         &accepted.document,
@@ -161,7 +273,7 @@ fn desired_board_hole_map(
             .and_modify(|existing| *existing = (*existing).max(drill))
             .or_insert(drill);
     }
-    Ok(holes)
+    holes
 }
 
 /// Positions and drill diameters of the generated `case-closure/` mounting-hole
@@ -304,6 +416,63 @@ mod tests {
             matches!(again, PcbMountSyncOutcome::AlreadySynced),
             "a second sync finds every required hole already generated"
         );
+    }
+
+    #[test]
+    fn preview_reviews_the_same_scope_apply_adopts_and_undo_is_scoped() {
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(adoption_fixture()).unwrap();
+        let scope = runtime.scope().unwrap();
+        let (token, review) = runtime.pcb_mount_preview(&scope).unwrap();
+        let before = runtime.accepted_snapshot().unwrap();
+        assert_eq!(
+            (token, review.revision),
+            (before.token, before.document.revision)
+        );
+        assert!(review.needs_apply);
+        assert!(!review.holes.is_empty());
+        assert!(
+            review
+                .holes
+                .iter()
+                .all(|hole| hole.status == clearance::PcbMountHoleStatus::Missing)
+        );
+        // Resolving warmed the shared cache, so the render-path read now hits.
+        assert_eq!(
+            runtime.pcb_mount_preview_if_cached(&scope),
+            Some((token, review.clone()))
+        );
+
+        let PcbMountSyncOutcome::Adopted(adopted) = runtime
+            .sync_pcb_mount_requirements(
+                scope.clone(),
+                token,
+                review.revision,
+                mounting_hole_template(),
+            )
+            .unwrap()
+        else {
+            panic!("the reviewed preview needs an adoption");
+        };
+        let (_, after) = runtime.pcb_mount_preview(&scope).unwrap();
+        assert!(!after.needs_apply);
+        assert!(
+            after
+                .holes
+                .iter()
+                .all(|hole| hole.status == clearance::PcbMountHoleStatus::Present)
+        );
+
+        assert!(
+            runtime
+                .undo_pcb_mount_adoption(&scope, before.token)
+                .unwrap_err()
+                .contains("changed")
+        );
+        let undone = runtime
+            .undo_pcb_mount_adoption(&scope, adopted.token)
+            .unwrap();
+        assert_eq!(mount_hole_count(&undone.document), 0);
     }
 
     #[test]

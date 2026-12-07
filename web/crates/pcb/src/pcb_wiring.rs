@@ -14,7 +14,7 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, PanelAccordion, PanelSection, RelationCard, RelationLine, StatusBadgeTone,
+    ChoiceRow, ItemCard, PanelAccordion, PanelSection, RelationCard, RelationLine, StatusBadgeTone,
     SummaryCard, SummaryLine,
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
@@ -27,14 +27,18 @@ pub use boardstudio_web_ui_model::wiring::{
 };
 
 mod board_actions;
+mod budget;
 mod connections;
 mod mode;
+mod mount_holes;
 mod part_connections;
 mod part_input_projection;
 mod part_input_settings;
 mod pins;
 use crate::runtime::Runtime;
 pub(crate) use mode::{current_plan_for, ready_snapshot};
+pub(crate) use mount_holes::{MountPreviewSlot, use_mount_preview_slot};
+pub use mount_holes::{PCB_MOUNT_HOLES_FINDING, PcbMountHolesSection};
 use part_connections::PartNetIntent;
 pub use part_input_settings::{
     PartInputEditRequest, PartInputIntent, PartNetEditAction, PartNetEditRequest,
@@ -58,6 +62,12 @@ pub struct PcbWiringInspectorProps {
     pub resolution: PcbWiringResolution,
     pub on_choose_controller: EventHandler<()>,
     pub on_edit_board_wiring: EventHandler<()>,
+    /// Export row the user came from via a PCB blocker shortcut.
+    #[props(default)]
+    pub export_return: Option<boardstudio_web_ui_model::handoffs::ExportReturnRow>,
+    /// Returns to that exact Export row (by row id) after a mounting-hole Apply.
+    #[props(default)]
+    pub on_export_return: Option<EventHandler<String>>,
 }
 
 #[component]
@@ -202,6 +212,8 @@ fn BoardWiring(
 ) -> Element {
     let props = &inspector;
     let store = use_app_store();
+    // A mode switch held for protected-assignment review: (board, revision, mode).
+    let mut mode_review = use_signal(|| None::<(String, u64, ElectricalMode)>);
     let source = props.source.clone();
     let document = &props.source.document;
     let board_id = props.source.identity.scope.board_id.clone();
@@ -272,8 +284,8 @@ fn BoardWiring(
     let controller = selected_controller(configuration, plan, &controller_choices);
     let controller_label = controller.map_or("No controller placed", |(_, full, _)| full.as_str());
     let controller_short = controller.map_or("No controller", |(_, _, short)| short.as_str());
-    let used_pins = plan.map_or(0, used_pin_count);
-    let free_pins = plan.map(|plan| plan.free_pins.as_slice()).unwrap_or(&[]);
+    let budget = plan.map(budget::PinBudget::of).unwrap_or_default();
+    let proposed_mode = budget::other_mode(mode);
     let existing_connections =
         plan.and_then(|plan| connections::existing_connection_review(&props.source.document, plan));
     let existing_names = existing_connections
@@ -281,6 +293,24 @@ fn BoardWiring(
         .map(|review| review.names().join(", "))
         .unwrap_or_default();
     let handoff = configuration.and_then(|item| item.protected_handoff.as_ref());
+    // Review gate: switching modes re-derives every scan function, so any
+    // handed-off assignment the proposed plan moves or drops needs a review
+    // before the mode edit commits.
+    let protected_changes = handoff
+        .filter(|_| matching_plan.is_some())
+        .map(|handoff| {
+            let proposed = mode::proposed_plan(document, &board_id, proposed_mode);
+            budget::protected_changes(handoff, &proposed)
+        })
+        .unwrap_or_default();
+    let reviewing_mode = mode_review()
+        .filter(|(id, revision, next)| {
+            *id == board_id
+                && *revision == document.revision
+                && *next == proposed_mode
+                && !protected_changes.is_empty()
+        })
+        .map(|(_, _, next)| next);
     let apply_enabled = mode::apply_plan(&props.source, &props.resolution, false).is_some();
     let on_choose_controller = props.on_choose_controller;
     let board_failure_message = board_failure.error();
@@ -363,7 +393,7 @@ fn BoardWiring(
                 if plan.is_some() && controller.is_some() {
                     SummaryLine {
                         label: "Pin budget".to_owned(),
-                        value: format!("{} used · {} free", used_pins, free_pins.len()),
+                        value: pin_budget_label(budget),
                     }
                 }
                 Button {
@@ -388,8 +418,15 @@ fn BoardWiring(
                         let commit = commit.clone();
                         let board_id = board_id.clone();
                         let enabled = matching_plan.is_some();
+                        let needs_review = !protected_changes.is_empty();
+                        let revision = document.revision;
                         move |next_mode| {
-                            if enabled && next_mode != mode {
+                            if !enabled || next_mode == mode {
+                                return;
+                            }
+                            if needs_review {
+                                mode_review.set(Some((board_id.clone(), revision, next_mode)));
+                            } else {
                                 commit("pcb-wiring-mode", mode::mode_resolver(board_id.clone(), next_mode));
                             }
                         }
@@ -397,6 +434,49 @@ fn BoardWiring(
                 }
                 p { class: "od-hint",
                     "Matrix maps rows and columns automatically. Direct assigns one pin per key."
+                }
+                if let Some(next_mode) = reviewing_mode {
+                    ItemCard {
+                        title: format!("Review switch to {}", mode_display_label(next_mode)),
+                        badge: format!("{} protected", protected_changes.len()),
+                        badge_tone: StatusBadgeTone::Warn,
+                        p { class: "od-hint",
+                            "These pins were handed off for PCB fabrication. {mode_display_label(next_mode)} wiring does not keep them, so the PCB needs a new revision."
+                        }
+                        ul { class: "grid gap-0.5", aria_label: "Protected assignments",
+                            for change in protected_changes.iter() {
+                                li { key: "{change.function}", class: "od-hint",
+                                    match &change.proposed {
+                                        Some(pin) => rsx! { "{change.function}: {change.handed_off} → {pin}" },
+                                        None => rsx! { "{change.function}: {change.handed_off} → unassigned" },
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "flex flex-wrap gap-2",
+                            Button {
+                                variant: ButtonVariant::Destructive,
+                                button_type: "button",
+                                class: TOUCH_CLS,
+                                onclick: {
+                                    let commit = commit.clone();
+                                    let board_id = board_id.clone();
+                                    move |_| {
+                                        mode_review.set(None);
+                                        commit("pcb-wiring-mode", mode::mode_resolver(board_id.clone(), next_mode));
+                                    }
+                                },
+                                "Switch to {mode_display_label(next_mode)}"
+                            }
+                            Button {
+                                variant: ButtonVariant::Secondary,
+                                button_type: "button",
+                                class: TOUCH_CLS,
+                                onclick: move |_| mode_review.set(None),
+                                "Keep {mode_display_label(mode)}"
+                            }
+                        }
+                    }
                 }
             }
 
@@ -494,6 +574,13 @@ fn BoardWiring(
 
             if let Some(plan) = matching_plan.clone() {
                 BoardPinOverrides { source: board_source, plan: PtrRc(plan), on_pin }
+            }
+
+            PcbMountHolesSection {
+                scope: props.source.ui_scope.clone(),
+                revision: document.revision,
+                export_return: props.export_return.clone(),
+                on_export_return: props.on_export_return,
             }
 
             PanelSection { title: "Firmware hardware".to_owned(),
@@ -642,12 +729,14 @@ pub fn PcbNetsPanel(
         || ("No controller placed".to_owned(), "Unassigned".to_owned()),
         |(_, full, short)| (full.clone(), short.clone()),
     );
-    let used = plan.map_or(0, used_pin_count);
-    let free = plan.map_or(0, |p| p.free_pins.len());
-    let total_pins = used + free;
+    let budget = plan.map(budget::PinBudget::of).unwrap_or_default();
+    let total_pins = budget.allocated + budget.free;
     let has_controller = controller.is_some();
-    let progress_pct =
-        (has_controller && total_pins > 0).then(|| ((used * 100) / total_pins).min(100) as u8);
+    let progress_pct = (has_controller && total_pins > 0)
+        .then(|| ((budget.required * 100) / total_pins).min(100) as u8);
+    let proposed_mode = budget::other_mode(mode);
+    let proposed_budget = (has_controller && plan.is_some())
+        .then(|| budget::PinBudget::of(&mode::proposed_plan(document, board_id, proposed_mode)));
 
     rsx! {
         div { class: "od-panel-stack", aria_label: "PCB nets",
@@ -742,22 +831,52 @@ pub fn PcbNetsPanel(
                     class: "mb-0".to_owned(),
                     if has_controller {
                         SummaryLine {
-                            label: "Used".to_owned(),
-                            value: format!("{used} pins"),
+                            label: "Required".to_owned(),
+                            value: format!("{} signals", budget.required),
+                        }
+                        SummaryLine {
+                            label: "Allocated".to_owned(),
+                            value: format!("{} pins", budget.allocated),
+                        }
+                        if !budget.fits() {
+                            SummaryLine {
+                                label: "Unallocated".to_owned(),
+                                value: format!("{} signals", budget.unallocated()),
+                            }
                         }
                         SummaryLine {
                             label: "Free".to_owned(),
-                            value: format!("{free} pins"),
+                            value: format!("{} pins", budget.free),
                         }
-                    } else if used > 0 {
+                    } else if budget.required > 0 {
                         SummaryLine {
                             label: "Required".to_owned(),
-                            value: format!("{used} pins"),
+                            value: format!("{} signals", budget.required),
                         }
                     }
                     SummaryLine {
                         label: "Wiring mode".to_owned(),
                         value: mode_display_label(mode).to_owned(),
+                    }
+                }
+                if let Some(proposed) = proposed_budget {
+                    div { class: "grid gap-1", aria_label: "Proposed wiring mode pin budget",
+                        p { class: "od-group-label m-0", "Compare modes" }
+                        SummaryLine {
+                            label: format!("{} (current)", mode_display_label(mode)),
+                            value: pin_budget_label(budget),
+                        }
+                        SummaryLine {
+                            label: format!("{} (proposed)", mode_display_label(proposed_mode)),
+                            value: pin_budget_label(proposed),
+                        }
+                        p { class: "od-hint",
+                            if proposed.fits() {
+                                "{mode_display_label(proposed_mode)} wiring also fits this controller."
+                            } else {
+                                "{mode_display_label(proposed_mode)} wiring would leave {proposed.unallocated()} signals without a controller pin."
+                            }
+                        }
                     }
                 }
             }
@@ -772,12 +891,16 @@ fn mode_display_label(mode: ElectricalMode) -> &'static str {
     }
 }
 
-fn used_pin_count(plan: &ElectricalPlan) -> usize {
-    let scan_pins = match plan.mode {
-        ElectricalMode::Matrix => plan.row_pins.len() + plan.column_pins.len(),
-        ElectricalMode::Direct => plan.assignments.len(),
-    };
-    scan_pins + plan.peripheral_terminals.len()
+fn pin_budget_label(budget: budget::PinBudget) -> String {
+    if budget.fits() {
+        format!("{} required · {} free", budget.required, budget.free)
+    } else {
+        format!(
+            "{} required · {} unallocated",
+            budget.required,
+            budget.unallocated()
+        )
+    }
 }
 
 fn part_net_resolver(
