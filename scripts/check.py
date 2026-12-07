@@ -68,9 +68,16 @@ PAGE_SUITE = [PY, "scripts/run-wasm-tests.py", "--all", "--depth", "1",
               "--result-json", "web/target/test-results/browser.json"]
 PAGE_TEST_BUILD = [PY, "scripts/run-wasm-tests.py", "--build-only"]
 PAGE_PACKAGE = "boardstudio-web"
+# The renderer crate's own headless-Chrome suite (wasm_bindgen_test targets that
+# the page runner never compiles). Kept as an explicit step so job-count lane
+# expansion in _browser_lanes can never silently drop it.
+RENDERER_WASM = ["wasm-pack", "test", "--headless", "--chrome", "renderer"]
 BUILD_LOCK_SCRIPTS = (
     "scripts/build-web.py", "scripts/run-wasm-tests.py", CAD_TEST[1], KICAD_PARTS_TEST[1],
     "scripts/check.py",
+    # wasm-pack test compiles Rust under the shared build lock (FD 9), exactly
+    # like the other build-like invocations above.
+    "wasm-pack",
 )
 
 
@@ -83,7 +90,7 @@ def typecheck() -> list[Command]:
 
 
 def browser() -> list[Command]:
-    return [DRAG_SMOKE, CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS, PAGE_SUITE]
+    return [DRAG_SMOKE, CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS, PAGE_SUITE, RENDERER_WASM]
 
 
 def release_commands() -> list[Command]:
@@ -418,7 +425,10 @@ def _browser_lanes(commands, environment, cwd, state, keep_going):
             spare = check_jobs() - len(lanes)
             env = dict(env, BOARDSTUDIO_CHECK_JOBS=str(max(1, min(2, spare))))
         if command == DRAG_SMOKE and not keep_going and check_jobs() > 2:
-            lanes += [[([*command, "--suite", suite], directory, env)] for suite in ("drag", "collision")]
+            # Every drag suite gets an explicit lane: dropping case-live here
+            # silently skipped the case-live tour on wide machines.
+            lanes += [[([*command, "--suite", suite], directory, env)]
+                      for suite in ("drag", "collision", "case-live")]
         elif not keep_going and command in (CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS):
             if not support_checks:
                 lanes.append(support_checks)
@@ -808,6 +818,12 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
                     "web/src/page_suite_tests/cad_worker_generated_analysis_tests.rs",
                     "web/src/page_suite_tests/cad_worker_keycaps_tests.rs",
                     "web/src/page_suite_tests/cad_worker_qualification_tests.rs",
+                ]
+            if "boardstudio-renderer" in selection.packages:
+                # Renderer edits touch no web/src file, so without this the
+                # scoped quick run would schedule zero browser tests.
+                migrated += [
+                    "web/src/page_suite_tests/renderer_host_tests.rs",
                 ]
             if "boardstudio-web-layout" in selection.packages:
                 migrated += [

@@ -654,6 +654,93 @@ class Smoke:
             return null;
         })()""", prefix), f"pickable {prefix} handle", 60)
 
+    def exact_geometry_ready(self):
+        return self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))""")
+
+    def suggested_mount_points(self):
+        """Engine-rendered Position X/Y pairs, if the settings show any.
+
+        With an empty mount collection the Suspension mounts section displays
+        the clearance-tested suggested mounts resolved against the plate, so a
+        scraped point is valid by construction. Anything missing (section
+        closed, no suggestions, a fresh battery section) yields no candidates
+        and the caller falls back to geometry-derived points; every candidate
+        is validated against the resolved plate before it is kept.
+        """
+        try:
+            pairs = self.evaluate("""(() => {
+                const pairs = [];
+                const inputs = [...document.querySelectorAll('input')];
+                for (let i = 0; i < inputs.length && pairs.length < 4; i++) {
+                    if (inputs[i].getAttribute('aria-label') !== 'Position X') continue;
+                    const y = inputs.slice(i + 1).find(el =>
+                        el.getAttribute('aria-label') === 'Position Y');
+                    if (!y) break;
+                    const x = parseFloat(inputs[i].value), yy = parseFloat(y.value);
+                    if (Number.isFinite(x) && Number.isFinite(yy)) pairs.push([x, yy]);
+                }
+                return pairs;
+            })()""")
+        except Exception:
+            return []
+        points = []
+        for pair in pairs or []:
+            try:
+                points.append((float(pair[0]), float(pair[1])))
+            except (IndexError, TypeError, ValueError):
+                continue
+        return points
+
+    def set_dimension(self, label, value):
+        self.evaluate("""(() => {
+            const [label, val] = arguments;
+            const input = [...document.querySelectorAll('input')]
+                .find(el => el.getAttribute('aria-label') === label
+                    || el.closest('label')?.textContent?.includes(label));
+            if (!input) throw new Error('missing input ' + label);
+            input.scrollIntoView({block: 'center', inline: 'nearest'});
+            input.focus();
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(input, val);
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            input.dispatchEvent(new Event('change', {bubbles: true}));
+            input.blur();
+        })()""", label, value)
+
+    def place_mount_validated(self, added_doc, mount_id, candidates):
+        """Move a fresh mount through candidates until the plate accepts one.
+
+        Each candidate sets Position X/Y through the same inputs a user edits
+        and the kernel validates it when exact geometry rebuilds. The first
+        candidate that yields exact geometry with the mount persisted at the
+        tried coordinate wins, so the saved fixture is guaranteed a valid,
+        non-cutout mount point. Anything else fails loudly with the tried list
+        instead of timing out on a stale hardcoded coordinate.
+        """
+        require(candidates, "no mount-point candidates for the case-live fixture")
+        tried = []
+        for x, y in candidates:
+            doc = added_doc
+            for label, value in (("Position X", x), ("Position Y", y)):
+                prev_rev = doc["revision"]
+                self.set_dimension(label, value)
+                doc = wait_for(lambda: self.persisted_after(prev_rev),
+                               f"mount {label} save", 60)
+            at = mount_position(doc, mount_id)
+            tried.append(((x, y), at))
+            if at != (float(x), float(y)):
+                continue
+            try:
+                wait_for(lambda: self.exact_geometry_ready(),
+                         f"exact geometry for mount at ({x}, {y})", 120)
+            except RuntimeError:
+                continue
+            print(f"PASS Case live mount fixture placed at ({x}, {y})", flush=True)
+            return doc
+        require(False, f"no candidate survived the resolved plate: {tried}")
+
     def drag_legs(self, start, legs, steps=4):
         """Pointer-down at `start` and drag continuously through every leg
         endpoint in one WebDriver action sequence (splitting pointer moves
@@ -831,35 +918,26 @@ class Smoke:
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry for Rigid mount", 120)
         # Expand "Openings, battery & hardware", add a Rigid suspension mount, and place
-        # it in the open center between the 2x2 switches (9, 8.5) so exact
+        # it at a fixture coordinate derived from the resolved plate so exact
         # geometry builds cleanly and Edit mounts handles appear.
         self.click("summary", "Openings, battery & hardware")
+        # Engine-rendered suggestion points are clearance-tested against the
+        # resolved plate; rim midpoints between the fixture switch cutouts
+        # follow. The kernel validates each candidate below and the first
+        # accepted one is kept, so the saved coordinate is guaranteed valid.
+        candidates = self.suggested_mount_points()
+        candidates += [point for point in mount_candidates_from_matrices(self.project()["matrices"])
+                       if point not in candidates]
         self.button("Add suspension mount")
         added_doc = wait_for(lambda: self.persisted_after(rigid_doc["revision"]),
                              "add suspension mount save", 60)
-        for label, value in (
-            ("Position X", "9"),
-            ("Position Y", "8.5"),
-            ("Hole diameter", "1.0"),
-            ("Boss diameter", "3.6"),
-        ):
+        mount_id = new_suspension_mount_id(rigid_doc, added_doc)
+        for label, value in (("Hole diameter", "1.0"), ("Boss diameter", "3.6")):
             prev_rev = added_doc["revision"]
-            self.evaluate("""(() => {
-                const [label, val] = arguments;
-                const input = [...document.querySelectorAll('input')]
-                    .find(el => el.getAttribute('aria-label') === label
-                        || el.closest('label')?.textContent?.includes(label));
-                if (!input) throw new Error('missing input ' + label);
-                input.scrollIntoView({block: 'center', inline: 'nearest'});
-                input.focus();
-                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-                setter.call(input, val);
-                input.dispatchEvent(new Event('input', {bubbles: true}));
-                input.dispatchEvent(new Event('change', {bubbles: true}));
-                input.blur();
-            })()""", label, value)
+            self.set_dimension(label, value)
             added_doc = wait_for(lambda: self.persisted_after(prev_rev),
                                  f"mount {label} save", 60)
+        added_doc = self.place_mount_validated(added_doc, mount_id, candidates)
         wait_for(lambda: self.evaluate(
             """['exact', 'fast-2.5d'].includes(
                 document.querySelector('[data-cad-preview-mode]')?.dataset.cadPreviewMode
@@ -937,6 +1015,74 @@ def mechanical_mounts(project):
     configurations = [project.get("mechanical")]
     configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
     return [configuration["mount"] for configuration in configurations if configuration is not None]
+
+
+def suspension_mounts(project):
+    """Suspension-mount entries across the board and hardware instances."""
+    configurations = [project.get("mechanical")]
+    configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
+    mounts = []
+    for configuration in configurations:
+        mounts.extend((configuration or {}).get("mounts") or [])
+    return mounts
+
+
+def new_suspension_mount_id(before, after):
+    """The single suspension-mount id added between two persisted revisions."""
+    before_ids = {mount.get("id") for mount in suspension_mounts(before)}
+    added = [mount.get("id") for mount in suspension_mounts(after)
+             if mount.get("id") not in before_ids]
+    require(len(added) == 1, f"expected one added suspension mount, found {added}")
+    return added[0]
+
+
+def mount_position(project, mount_id):
+    """The persisted (x, y) of one suspension mount, or None when missing."""
+    for mount in suspension_mounts(project):
+        if mount.get("id") == mount_id:
+            at = mount.get("at") or {}
+            try:
+                return (float(at["x"]), float(at["y"]))
+            except (KeyError, TypeError, ValueError):
+                return None
+    return None
+
+
+def mount_candidates_from_matrices(matrices):
+    """Ordered suspension-mount candidates derived from the fixture matrices.
+
+    Key centers come from each matrix's own origin/pitch grid, so the points
+    track the resolved board instead of a hardcoded guess. Edge midpoints of
+    the key span sit between adjacent switch cutouts (never on a key center
+    or the inter-key center a cutout can cover); outward-pushed rims follow
+    for degenerate single-key spans. Every candidate is still validated
+    against the resolved plate by the exact-geometry gate before it is kept.
+    """
+    points = []
+    for matrix in matrices or []:
+        try:
+            rows, columns = int(matrix["rows"]), int(matrix["columns"])
+            pitch, origin = matrix["pitch"], matrix["origin"]
+            step_x, step_y = float(pitch["x"]), float(pitch["y"])
+            base_x, base_y = float(origin["x"]), float(origin["y"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if rows < 1 or columns < 1 or step_x <= 0 or step_y <= 0:
+            continue
+        keys = [(base_x + column * step_x, base_y + row * step_y)
+                for row in range(rows) for column in range(columns)]
+        xs = sorted(x for x, _ in keys)
+        ys = sorted(y for _, y in keys)
+        x0, x1, y0, y1 = xs[0], xs[-1], ys[0], ys[-1]
+        mid_x, mid_y = (x0 + x1) / 2, (y0 + y1) / 2
+        rims = [(mid_x, y0), (mid_x, y1), (x0, mid_y), (x1, mid_y),
+                (mid_x, y0 - step_y / 4), (mid_x, y1 + step_y / 4),
+                (x0 - step_x / 4, mid_y), (x1 + step_x / 4, mid_y)]
+        for point in rims:
+            key = (round(point[0], 1), round(point[1], 1))
+            if key not in points:
+                points.append(key)
+    return points
 
 
 def gasket_anchors(project):
