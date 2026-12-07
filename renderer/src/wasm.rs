@@ -2540,6 +2540,9 @@ fn build_scene_with_halves(
                 if let Some(raw) = &mut obj.raw_mesh {
                     flip_raw_mesh_winding(Rc::make_mut(raw));
                 }
+                // Detach shared template reference so batching and standalone upload
+                // use the flipped `obj.mesh` rather than the unmirrored template.
+                obj.template = None;
             }
             primary.objects.push(obj);
         }

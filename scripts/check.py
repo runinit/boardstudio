@@ -835,6 +835,8 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
                 commands.append([PY, "scripts/run-wasm-tests.py", "--files", *files,
                                  "--depth", "1",
                                  "--result-json", "web/target/test-results/browser-quick.json"])
+            if "boardstudio-renderer" in selection.packages:
+                commands.append(RENDERER_WASM)
         if commands:
             plan.append(("browser", commands))
     if selection.cad:

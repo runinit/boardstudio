@@ -521,10 +521,16 @@ impl PlacementDraft {
             anchor: support.anchor,
             unlinked: support.unlinked,
         };
+        let dropped_any_support = base
+            .supports()
+            .any(|known| !self.supports().any(|current| current.id == known.id));
+        if dropped_any_support {
+            edits.push(edit(MechanicalChange::ResetGasketPlacement));
+        }
         let mut emitted: Vec<&str> = Vec::new();
         for support in self.supports() {
             if emitted.contains(&support.id.as_str())
-                || base.supports().any(|known| known == support)
+                || (!dropped_any_support && base.supports().any(|known| known == support))
             {
                 continue;
             }

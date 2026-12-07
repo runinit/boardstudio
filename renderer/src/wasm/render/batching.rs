@@ -881,7 +881,12 @@ impl MeshBatch {
         live_highlights: &HashMap<String, Srgba>,
     ) -> bool {
         !state.is_translucent_assembly()
-            && state.companion_half_visible()
+            && (state.companion_half_visible()
+                || !self
+                    .render_object
+                    .groups
+                    .iter()
+                    .any(|g| g == "__companion_half__"))
             && state.hidden.is_empty()
             && focused_ids.is_empty()
             && state.colors.is_empty()

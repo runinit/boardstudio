@@ -637,22 +637,62 @@ class Smoke:
         })()"""), "Case renderer canvas", 60)
 
     def case_handle_point(self, prefix):
-        return wait_for(lambda: self.evaluate("""(() => {
+        def probe():
+            return self.evaluate("""(() => {
             const probe = window.caseLive, prefix = arguments[0];
             const canvas = document.querySelector('canvas[data-scene-submissions]');
             if (!probe?.renderer || !canvas) return null;
             const rect = canvas.getBoundingClientRect();
             for (let y = 5; y < rect.height; y += 8) {
                 for (let x = 5; x < rect.width; x += 8) {
+                    if (document.elementFromPoint(rect.left + x, rect.top + y) !== canvas) continue;
                     let id = null;
                     try { id = probe.renderer.pick(x, y); } catch { return null; }
                     if (id && id.startsWith(prefix)) {
+                        let sumX = 0, sumY = 0, count = 0;
+                        for (let dy = -12; dy <= 12; dy += 3) {
+                            for (let dx = -12; dx <= 12; dx += 3) {
+                                const px = x + dx, py = y + dy;
+                                if (px < 0 || py < 0 || px >= rect.width || py >= rect.height) continue;
+                                if (document.elementFromPoint(rect.left + px, rect.top + py) !== canvas) continue;
+                                try {
+                                    if (probe.renderer.pick(px, py) === id) {
+                                        sumX += px; sumY += py; count += 1;
+                                    }
+                                } catch {}
+                            }
+                        }
+                        const cx = count ? sumX / count : x;
+                        const cy = count ? sumY / count : y;
+                        const rx = Math.round(rect.left + cx);
+                        const ry = Math.round(rect.top + cy);
+                        const useCentroid = (() => {
+                            try { return probe.renderer.pick(rx - rect.left, ry - rect.top) === id; } catch { return false; }
+                        })();
+                        if (useCentroid) {
+                            return {id, x: rx, y: ry};
+                        }
                         return {id, x: Math.round(rect.left + x), y: Math.round(rect.top + y)};
                     }
                 }
             }
             return null;
-        })()""", prefix), f"pickable {prefix} handle", 60)
+        })()""", prefix)
+
+        prev = [None]
+
+        def settled():
+            hit = probe()
+            if hit is None:
+                prev[0] = None
+                return None
+            if prev[0] == hit:
+                return hit
+            prev[0] = hit
+            time.sleep(0.15)
+            return None
+
+        return wait_for(settled, f"pickable {prefix} handle", 60)
 
     def exact_geometry_ready(self):
         return self.evaluate(
@@ -721,13 +761,17 @@ class Smoke:
         """
         require(candidates, "no mount-point candidates for the case-live fixture")
         tried = []
+        doc = added_doc
         for x, y in candidates:
-            doc = added_doc
-            for label, value in (("Position X", x), ("Position Y", y)):
+            current = mount_position(doc, mount_id)
+            for axis, label, value in ((0, "Position X", x), (1, "Position Y", y)):
+                if current is not None and abs(current[axis] - float(value)) < 1e-6:
+                    continue
                 prev_rev = doc["revision"]
                 self.set_dimension(label, value)
                 doc = wait_for(lambda: self.persisted_after(prev_rev),
                                f"mount {label} save", 60)
+                current = mount_position(doc, mount_id)
             at = mount_position(doc, mount_id)
             tried.append(((x, y), at))
             if at != (float(x), float(y)):
@@ -945,9 +989,9 @@ class Smoke:
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after adding mount", 120)
         self.button("Edit mounts")
-        mount_handle = self.case_handle_point("case-mount:")
         before = self.project()
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        mount_handle = self.case_handle_point(f"case-mount:suspension/{mount_id}")
         self.arm_case_live()
         # End the mount tour slightly shifted inside the valid board region so
         # move_case_mount accepts the drop while the tour still proves live

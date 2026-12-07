@@ -2011,7 +2011,7 @@ mod tests {
             scope: left_scope.clone(),
             ..identity.clone()
         };
-        let left_payload = warm_projection(
+        let _left_payload = warm_projection(
             warm_scene_key(
                 &source,
                 (&left_scope, identity.snapshot_token, identity.revision),
@@ -2142,7 +2142,7 @@ mod tests {
                 .is_some_and(|h| h.len() == 1)
         );
         assert!(Rc::ptr_eq(
-            &left_payload.meshes.bodies[2].positions,
+            &single.meshes.bodies[2].positions,
             &two_half.meshes.bodies[2].positions
         ));
 

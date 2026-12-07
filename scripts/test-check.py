@@ -16,7 +16,7 @@ import check
 class CheckTests(unittest.TestCase):
     def test_browser_targets_and_wasm_lint_are_independent(self):
         self.assertEqual(check.browser(),
-                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE])
+                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
         self.assertEqual(check.BROWSER_PREBUILDS, [check.PAGE_TEST_BUILD])
         self.assertNotIn("browser-packaged", check.STEPS)
         self.assertNotIn("browser-wasm", check.STEPS)
@@ -93,7 +93,7 @@ class CheckTests(unittest.TestCase):
             _, passed = check.run_browser(check.browser(), {}, check.ROOT, {}, True)
         self.assertFalse(passed)
         self.assertEqual([call.args[0] for call in launched.call_args_list],
-                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE])
+                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
 
     def test_run_browser_lane_schedules(self):
         def run_lanes(commands, jobs):
@@ -111,13 +111,15 @@ class CheckTests(unittest.TestCase):
             return recorded[0]
 
         full6 = run_lanes(check.browser(), 6)
-        self.assertEqual(len(full6), 4)
+        self.assertEqual(len(full6), 6)
         self.assertEqual(full6[0][0][0], [*check.DRAG_SMOKE, "--suite", "drag"])
         self.assertEqual(full6[1][0][0], [*check.DRAG_SMOKE, "--suite", "collision"])
-        self.assertEqual(len(full6[2]), 2 + len(check.PROVIDER_CHECKS))
-        self.assertEqual(full6[2][0][0], check.CAD_BROWSER)
-        self.assertEqual(full6[3][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
-        self.assertEqual(full6[3][0][2]["BOARDSTUDIO_CHECK_JOBS"], "2")
+        self.assertEqual(full6[2][0][0], [*check.DRAG_SMOKE, "--suite", "case-live"])
+        self.assertEqual(len(full6[3]), 2 + len(check.PROVIDER_CHECKS))
+        self.assertEqual(full6[3][0][0], check.CAD_BROWSER)
+        self.assertEqual(full6[4][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
+        self.assertEqual(full6[4][0][2]["BOARDSTUDIO_CHECK_JOBS"], "2")
+        self.assertEqual(full6[5][0][0], check.RENDERER_WASM)
 
         page3 = run_lanes([check.PAGE_SUITE], 3)
         self.assertEqual(len(page3), 1)
@@ -125,9 +127,10 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(page3[0][0][2]["BOARDSTUDIO_CHECK_JOBS"], "2")
 
         full2 = run_lanes(check.browser(), 2)
-        self.assertEqual(len(full2), 3)
+        self.assertEqual(len(full2), 4)
         self.assertEqual(full2[0][0][0], check.DRAG_SMOKE)
         self.assertEqual(full2[2][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
+        self.assertEqual(full2[3][0][0], check.RENDERER_WASM)
 
     def test_native_baseline_sees_captured_workspace_output(self):
         plan = [("test", check.CARGO_TESTS)]

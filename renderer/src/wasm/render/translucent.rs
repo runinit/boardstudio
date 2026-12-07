@@ -298,16 +298,14 @@ pub(in crate::wasm) fn world_aabb(
     Some((min, max))
 }
 
-fn xy_bounds_overlap(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
-    a.0.x <= b.1.x && b.0.x <= a.1.x && a.0.y <= b.1.y && b.0.y <= a.1.y
-}
-
-/// Deterministic back-to-front draw order for translucent objects.
+/// Deterministic, transitive back-to-front draw order for translucent objects.
 ///
-/// Separates laterally distinct objects/halves by camera view-axis distance,
-/// while resolving concentric/vertically nested shell, plate, PCB, and switch
-/// layers along the active viewing hemisphere (`+Z` vs `-Z`) so enclosing top
-/// and bottom shells never invert against enclosed layers sharing AABB centers.
+/// Computes a pure per-object sort key (guaranteed strict weak ordering, zero
+/// cycles): `LiveProxy` draws last; when viewing from above or below
+/// (`|view_dir.z| >= 0.15`), concentric shell/plate/PCB/switch layers are
+/// ordered by oriented stack rank and tie-broken by view-axis depth; in pure
+/// side views (`|view_dir.z| < 0.15`), view-axis depth leads and stack rank
+/// tie-breaks.
 pub(in crate::wasm) fn cmp_translucent_order(
     camera_pos: Vec3,
     view_dir: Vec3,
@@ -317,49 +315,35 @@ pub(in crate::wasm) fn cmp_translucent_order(
     a: &RenderObject,
     b: &RenderObject,
 ) -> std::cmp::Ordering {
-    let half_a = object_half_id(&a.id);
-    let half_b = object_half_id(&b.id);
-    let box_a = world_aabb(a, view, explode_amount);
-    let box_b = world_aabb(b, view, explode_amount);
-    let ca = box_a.map_or(Vec3::new(0.0, 0.0, 0.0), |(lo, hi)| (lo + hi) * 0.5);
-    let cb = box_b.map_or(Vec3::new(0.0, 0.0, 0.0), |(lo, hi)| (lo + hi) * 0.5);
+    let key = |obj: &RenderObject| {
+        let center = world_aabb(obj, view, explode_amount)
+            .map_or(Vec3::new(0.0, 0.0, 0.0), |(lo, hi)| (lo + hi) * 0.5);
+        let class = classify_object(&obj.id, &obj.groups, roles);
+        let is_live_proxy = class == AssemblyClass::LiveProxy;
+        let rank = class.stack_rank();
+        // Camera looking down from +Z (`view_dir.z < 0`): bottom draws first, top draws last.
+        // Camera looking up from -Z (`view_dir.z > 0`): top draws first, bottom draws last.
+        let oriented_rank = if view_dir.z < 0.0 { rank } else { -rank };
+        let depth = (center - camera_pos).dot(view_dir);
+        let dist2 = camera_pos.distance2(center);
+        (is_live_proxy, oriented_rank, depth, dist2, obj.scene_order)
+    };
+    let (proxy_a, rank_a, depth_a, dist2_a, order_a) = key(a);
+    let (proxy_b, rank_b, depth_b, dist2_b, order_b) = key(b);
 
-    if half_a == half_b
-        && let (Some(ba), Some(bb)) = (box_a, box_b)
-        && xy_bounds_overlap(ba, bb)
-        && view_dir.z.abs() >= 0.15
-    {
-        let class_a = classify_object(&a.id, &a.groups, roles);
-        let class_b = classify_object(&b.id, &b.groups, roles);
-        let rank_a = class_a.stack_rank();
-        let rank_b = class_b.stack_rank();
-        if rank_a != rank_b {
-            // `LiveProxy` draws after enclosed structural layers (depth-tested against opaque).
-            if class_a == AssemblyClass::LiveProxy {
-                return std::cmp::Ordering::Greater;
-            }
-            if class_b == AssemblyClass::LiveProxy {
-                return std::cmp::Ordering::Less;
-            }
-            // Camera looking down from +Z (`view_dir.z < 0`): bottom draws first, top draws last.
-            // Camera looking up from -Z (`view_dir.z > 0`): top draws first, bottom draws last.
-            return if view_dir.z < 0.0 {
-                rank_a.cmp(&rank_b)
-            } else {
-                rank_b.cmp(&rank_a)
-            };
+    proxy_a.cmp(&proxy_b).then_with(|| {
+        if view_dir.z.abs() >= 0.15 {
+            rank_a
+                .cmp(&rank_b)
+                .then_with(|| depth_b.total_cmp(&depth_a))
+                .then_with(|| dist2_b.total_cmp(&dist2_a))
+                .then_with(|| order_a.cmp(&order_b))
+        } else {
+            depth_b
+                .total_cmp(&depth_a)
+                .then_with(|| rank_a.cmp(&rank_b))
+                .then_with(|| dist2_b.total_cmp(&dist2_a))
+                .then_with(|| order_a.cmp(&order_b))
         }
-    }
-
-    let depth_a = (ca - camera_pos).dot(view_dir);
-    let depth_b = (cb - camera_pos).dot(view_dir);
-    // Larger forward depth = farther from camera = draw earlier.
-    depth_b
-        .total_cmp(&depth_a)
-        .then_with(|| {
-            camera_pos
-                .distance2(cb)
-                .total_cmp(&camera_pos.distance2(ca))
-        })
-        .then_with(|| a.scene_order.cmp(&b.scene_order))
+    })
 }
