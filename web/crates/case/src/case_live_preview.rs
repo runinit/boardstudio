@@ -12,20 +12,22 @@
 //! sits on the Move path.
 
 use crate::case_gesture_math::mount_radius;
-use crate::draft_mesh::{boss_cylinder_proxy, oriented_box_proxy};
+use crate::draft_mesh::{boss_cylinder_proxy, extruded_polygon_mesh, oriented_box_proxy};
 use crate::runtime::CadScene;
 use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    GasketSolidGeometry, PlacementCandidate, PlacementEvaluation, PlacementGeometry,
-    PlacementObstacle, PlacementObstacleKind, ScrewBoreGeometry, TadpolePinGeometry,
+    GasketSolidGeometry, MagnetPocketGeometry, MagneticRailGeometry, PlacementCandidate,
+    PlacementEvaluation, PlacementGeometry, PlacementObstacle, PlacementObstacleKind,
+    ScrewBoreGeometry, TadpolePinGeometry,
 };
 use boardstudio_core_mechanical::mechanical::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
     evaluate_drag,
 };
 use boardstudio_model::model::{
-    BodyRole, CaseBody, ExplosionGroup, MechanicalGasketSupport, Mount, Pose2, Vec2,
+    BodyRole, CaseBody, ExplosionGroup, MagneticRailProfile, MechanicalGasketSupport, Mount, Pose2,
+    Vec2,
 };
 use boardstudio_web_host::renderer_host::{
     HighlightSeverity, LiveHighlight, LivePreviewBuffers, LiveProxy, SceneMeshEntry,
@@ -650,6 +652,46 @@ pub(crate) fn mirror_mount_proxy_id(collection: Collection, mount_id: &str) -> S
     format!("live-proxy:mirror:mount:{name}/{mount_id}")
 }
 
+pub(crate) fn mag_pocket_lower_proxy_id(mount_id: &str) -> String {
+    format!("live-proxy:mag-pocket:{mount_id}:lower")
+}
+
+pub(crate) fn mag_pocket_upper_proxy_id(mount_id: &str) -> String {
+    format!("live-proxy:mag-pocket:{mount_id}:upper")
+}
+
+pub(crate) fn mirror_mag_pocket_lower_proxy_id(mount_id: &str) -> String {
+    format!("live-proxy:mirror:mag-pocket:{mount_id}:lower")
+}
+
+pub(crate) fn mirror_mag_pocket_upper_proxy_id(mount_id: &str) -> String {
+    format!("live-proxy:mirror:mag-pocket:{mount_id}:upper")
+}
+
+pub(crate) fn mag_rail_lower_proxy_id(rail_id: &str) -> String {
+    format!("live-proxy:mag-rail:{rail_id}:lower")
+}
+
+pub(crate) fn mag_rail_upper_proxy_id(rail_id: &str) -> String {
+    format!("live-proxy:mag-rail:{rail_id}:upper")
+}
+
+pub(crate) fn mag_rail_land_proxy_id(rail_id: &str) -> String {
+    format!("live-proxy:mag-rail:{rail_id}:land")
+}
+
+pub(crate) fn mirror_mag_rail_lower_proxy_id(rail_id: &str) -> String {
+    format!("live-proxy:mirror:mag-rail:{rail_id}:lower")
+}
+
+pub(crate) fn mirror_mag_rail_upper_proxy_id(rail_id: &str) -> String {
+    format!("live-proxy:mirror:mag-rail:{rail_id}:upper")
+}
+
+pub(crate) fn mirror_mag_rail_land_proxy_id(rail_id: &str) -> String {
+    format!("live-proxy:mirror:mag-rail:{rail_id}:land")
+}
+
 #[derive(Clone)]
 enum CachedProxyPose {
     Translation(Vec2),
@@ -862,6 +904,220 @@ fn build_gasket_meshes(
     out
 }
 
+fn build_magnet_pocket_meshes(
+    ids: [String; 2],
+    pocket: &MagnetPocketGeometry,
+) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
+    let [lower_id, upper_id] = ids;
+    [
+        (
+            lower_id,
+            "lower",
+            pocket.lower_z_band,
+            ExplosionGroup::BottomShell,
+        ),
+        (
+            upper_id,
+            "upper",
+            pocket.upper_z_band,
+            ExplosionGroup::TopShell,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(id, side, band, group)| {
+        let mut mesh = boss_cylinder_proxy(&id, pocket.at, pocket.pocket_radius, band, None)?;
+        mesh.explosion_group = Some(group.as_str().into());
+        let shape_key = format!(
+            "mag-pocket:{}:{side}:{:.4}:{:.4}:{:.4}",
+            pocket.board_id, pocket.pocket_radius, band.0, band.1
+        );
+        Some((id, shape_key, CachedProxyPose::Translation(pocket.at), mesh))
+    })
+    .collect()
+}
+
+fn extruded_proxy_entry(
+    id: &str,
+    ring: &[Vec2],
+    z_band: (f64, f64),
+    group: ExplosionGroup,
+) -> Option<SceneMeshEntry> {
+    if !z_band.0.is_finite() || !z_band.1.is_finite() || z_band.1 <= z_band.0 {
+        return None;
+    }
+    let mesh = extruded_polygon_mesh(ring, z_band.0, z_band.1, None)?;
+    if mesh.positions.is_empty() || mesh.positions.len() != mesh.normals.len() {
+        return None;
+    }
+    Some(SceneMeshEntry {
+        id: id.to_owned(),
+        name: None,
+        color: None,
+        explosion_group: Some(group.as_str().into()),
+        positions: mesh.positions.into(),
+        normals: mesh.normals.into(),
+        colors: None,
+        lines: None,
+        edge_starts: None,
+        edge_ends: None,
+    })
+}
+
+fn disc_array_proxy_entry(
+    id: &str,
+    centers: &[Vec2],
+    radius: f64,
+    z_band: (f64, f64),
+    fallback_ring: &[Vec2],
+    group: ExplosionGroup,
+) -> Option<SceneMeshEntry> {
+    if centers.is_empty() {
+        return extruded_proxy_entry(id, fallback_ring, z_band, group);
+    }
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    for &center in centers {
+        let disc = boss_cylinder_proxy(id, center, radius, z_band, None)?;
+        positions.extend_from_slice(&disc.positions);
+        normals.extend_from_slice(&disc.normals);
+    }
+    (!positions.is_empty() && positions.len() == normals.len()).then_some(SceneMeshEntry {
+        id: id.to_owned(),
+        name: None,
+        color: None,
+        explosion_group: Some(group.as_str().into()),
+        positions: positions.into(),
+        normals: normals.into(),
+        colors: None,
+        lines: None,
+        edge_starts: None,
+        edge_ends: None,
+    })
+}
+
+fn build_magnetic_rail_meshes(
+    ids: [String; 3],
+    rail: &MagneticRailGeometry,
+) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
+    let tangent_len = rail.tangent.x.hypot(rail.tangent.y);
+    if !tangent_len.is_finite() || tangent_len <= f64::EPSILON {
+        return Vec::new();
+    }
+    let pose = CachedProxyPose::Rigid2d(Pose2 {
+        at: rail.channel_center,
+        rotation: rail.tangent.y.atan2(rail.tangent.x).to_degrees(),
+    });
+    let handed = if rail.tangent.x * rail.normal.y - rail.tangent.y * rail.normal.x >= 0.0 {
+        1
+    } else {
+        -1
+    };
+    let channel_offset = (rail.channel_center.x - rail.at.x) * rail.normal.x
+        + (rail.channel_center.y - rail.at.y) * rail.normal.y;
+    let [lower_id, upper_id, land_id] = ids;
+    let mut out = Vec::new();
+    match rail.profile {
+        MagneticRailProfile::Bar { .. } => {
+            let lower_pts = rail.channel_footprint.len();
+            let upper_ring = rail
+                .upper_channel_footprint
+                .as_deref()
+                .unwrap_or(&rail.channel_footprint);
+            let upper_pts = upper_ring.len();
+            if let Some(mesh) = extruded_proxy_entry(
+                &lower_id,
+                &rail.channel_footprint,
+                rail.lower_z_band,
+                ExplosionGroup::BottomShell,
+            ) {
+                let shape_key = format!(
+                    "mag-rail:{}:bar:lower:{handed}:{lower_pts}:{:.4}:{:.4}:{:.4}:{:.4}",
+                    rail.board_id,
+                    rail.length,
+                    rail.channel_width,
+                    rail.lower_z_band.0,
+                    rail.lower_z_band.1
+                );
+                out.push((lower_id, shape_key, pose.clone(), mesh));
+            }
+            if let Some(mesh) = extruded_proxy_entry(
+                &upper_id,
+                upper_ring,
+                rail.upper_z_band,
+                ExplosionGroup::TopShell,
+            ) {
+                let shape_key = format!(
+                    "mag-rail:{}:bar:upper:{handed}:{upper_pts}:{:.4}:{:.4}:{:.4}:{:.4}",
+                    rail.board_id,
+                    rail.length,
+                    rail.channel_width,
+                    rail.upper_z_band.0,
+                    rail.upper_z_band.1
+                );
+                out.push((upper_id, shape_key, pose, mesh));
+            }
+        }
+        MagneticRailProfile::DiscArray { spacing_mm } => {
+            let disc_radius = rail.channel_width / 2.0;
+            let disc_count = rail.disc_centers.len();
+            if let Some(mesh) = extruded_proxy_entry(
+                &land_id,
+                &rail.land_footprint,
+                rail.land_z_band,
+                ExplosionGroup::BottomShell,
+            ) {
+                let shape_key = format!(
+                    "mag-rail:{}:disc-land:{handed}:{:.4}:{:.4}:{:.4}:{:.4}:{:.4}",
+                    rail.board_id,
+                    rail.length,
+                    rail.land_width,
+                    channel_offset,
+                    rail.land_z_band.0,
+                    rail.land_z_band.1
+                );
+                out.push((land_id, shape_key, pose.clone(), mesh));
+            }
+            if let Some(mesh) = disc_array_proxy_entry(
+                &lower_id,
+                &rail.disc_centers,
+                disc_radius,
+                rail.lower_z_band,
+                &rail.channel_footprint,
+                ExplosionGroup::BottomShell,
+            ) {
+                let shape_key = format!(
+                    "mag-rail:{}:disc:lower:{handed}:{disc_count}:{spacing_mm:.4}:{:.4}:{:.4}:{:.4}:{:.4}",
+                    rail.board_id,
+                    rail.length,
+                    rail.channel_width,
+                    rail.lower_z_band.0,
+                    rail.lower_z_band.1
+                );
+                out.push((lower_id, shape_key, pose.clone(), mesh));
+            }
+            if let Some(mesh) = disc_array_proxy_entry(
+                &upper_id,
+                &rail.disc_centers,
+                disc_radius,
+                rail.upper_z_band,
+                &rail.channel_footprint,
+                ExplosionGroup::TopShell,
+            ) {
+                let shape_key = format!(
+                    "mag-rail:{}:disc:upper:{handed}:{disc_count}:{spacing_mm:.4}:{:.4}:{:.4}:{:.4}:{:.4}",
+                    rail.board_id,
+                    rail.length,
+                    rail.channel_width,
+                    rail.upper_z_band.0,
+                    rail.upper_z_band.1
+                );
+                out.push((upper_id, shape_key, pose, mesh));
+            }
+        }
+    }
+    out
+}
+
 fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> PlacementGeometry {
     match geometry {
         PlacementGeometry::ScrewBore(bore) => PlacementGeometry::ScrewBore(ScrewBoreGeometry {
@@ -885,7 +1141,41 @@ fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> Pl
                 ..solid.clone()
             })
         }
-        PlacementGeometry::MagnetPocket(_) | PlacementGeometry::MagneticRail(_) => geometry.clone(),
+        PlacementGeometry::MagnetPocket(pocket) => {
+            PlacementGeometry::MagnetPocket(MagnetPocketGeometry {
+                at: transform_point_2d(matrix, pocket.at),
+                ..pocket.clone()
+            })
+        }
+        PlacementGeometry::MagneticRail(rail) => {
+            PlacementGeometry::MagneticRail(MagneticRailGeometry {
+                at: transform_point_2d(matrix, rail.at),
+                channel_center: transform_point_2d(matrix, rail.channel_center),
+                tangent: transform_vector_2d(matrix, rail.tangent),
+                normal: transform_vector_2d(matrix, rail.normal),
+                channel_footprint: rail
+                    .channel_footprint
+                    .iter()
+                    .map(|pt| transform_point_2d(matrix, *pt))
+                    .collect(),
+                upper_channel_footprint: rail.upper_channel_footprint.as_ref().map(|pts| {
+                    pts.iter()
+                        .map(|pt| transform_point_2d(matrix, *pt))
+                        .collect()
+                }),
+                land_footprint: rail
+                    .land_footprint
+                    .iter()
+                    .map(|pt| transform_point_2d(matrix, *pt))
+                    .collect(),
+                disc_centers: rail
+                    .disc_centers
+                    .iter()
+                    .map(|pt| transform_point_2d(matrix, *pt))
+                    .collect(),
+                ..rail.clone()
+            })
+        }
     }
 }
 
@@ -928,7 +1218,36 @@ fn describe_geometry(
             };
             build_gasket_meshes([&lower_id, &stem_id, &upper_id], solid)
         }
-        PlacementGeometry::MagnetPocket(_) | PlacementGeometry::MagneticRail(_) => Vec::new(),
+        PlacementGeometry::MagnetPocket(pocket) => {
+            let ids = if mirrored {
+                [
+                    mirror_mag_pocket_lower_proxy_id(item_id),
+                    mirror_mag_pocket_upper_proxy_id(item_id),
+                ]
+            } else {
+                [
+                    mag_pocket_lower_proxy_id(item_id),
+                    mag_pocket_upper_proxy_id(item_id),
+                ]
+            };
+            build_magnet_pocket_meshes(ids, pocket)
+        }
+        PlacementGeometry::MagneticRail(rail) => {
+            let ids = if mirrored {
+                [
+                    mirror_mag_rail_lower_proxy_id(item_id),
+                    mirror_mag_rail_upper_proxy_id(item_id),
+                    mirror_mag_rail_land_proxy_id(item_id),
+                ]
+            } else {
+                [
+                    mag_rail_lower_proxy_id(item_id),
+                    mag_rail_upper_proxy_id(item_id),
+                    mag_rail_land_proxy_id(item_id),
+                ]
+            };
+            build_magnetic_rail_meshes(ids, rail)
+        }
     }
 }
 
@@ -998,7 +1317,7 @@ fn placement_blocker_scene_ids(
         | PlacementObstacleKind::SiblingMount
         | PlacementObstacleKind::SiblingMagneticRail => vec![raw.to_owned()],
         PlacementObstacleKind::StepLip | PlacementObstacleKind::MagneticFit => {
-            vec!["bottom".to_owned(), "top".to_owned()]
+            vec!["bottom".to_owned(), "top".to_owned(), "top-case".to_owned()]
         }
     };
     if let Some(reference) = part_references.get(raw)
@@ -1984,5 +2303,247 @@ mod tests {
             assert!((f64::from(matrix[12]) - 2.0).abs() < 1e-5);
             assert!((f64::from(matrix[13]) + 1.0).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn magnet_pocket_and_magnetic_rail_build_opposed_proxies_mirror_and_reuse_buffers() {
+        use boardstudio_model::model::MagneticRailEndCap;
+        use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
+
+        let mut cache = PlacementLiveCache::default();
+        let refs = BTreeMap::new();
+        let mirror = HalfSceneIdentity::mirror_x_pose("right", "board", 50.0, 0.0, 0.0).transform;
+
+        // 1. Discrete MagnetPocket: opposed lower/upper cylinders without screw bore.
+        let pocket = MagnetPocketGeometry {
+            mount_id: "mag-1".into(),
+            board_id: "board".into(),
+            at: v(12.0, 8.0),
+            pocket_radius: 1.6,
+            land_radius: 2.8,
+            lower_z_band: (-1.1, 1.0),
+            upper_z_band: (1.0, 3.1),
+            land_z_band: Some((-3.0, 1.0)),
+        };
+        let pocket_eval = PlacementEvaluation {
+            item_id: "mag-1".into(),
+            geometry: Some(PlacementGeometry::MagnetPocket(pocket.clone())),
+            obstacles: vec![PlacementObstacle {
+                blocker_id: "port-usb".into(),
+                kind: PlacementObstacleKind::PortOpening,
+                label: "USB-C opening".into(),
+                deficit_mm: 0.4,
+                near: false,
+                marker_pose: MarkerPose {
+                    at: pocket.at,
+                    z: 1.0,
+                },
+            }],
+            mirrored: Some(PlacementGeometry::MagnetPocket(pocket.clone())),
+        };
+        let (frame1, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            std::slice::from_ref(&pocket_eval),
+            Some(mirror),
+            &refs,
+            Some("mag-1"),
+        );
+        assert_eq!(frame1.proxies.len(), 4);
+        let lower_p = frame1
+            .proxies
+            .iter()
+            .find(|p| p.id == mag_pocket_lower_proxy_id("mag-1"))
+            .unwrap();
+        let upper_p = frame1
+            .proxies
+            .iter()
+            .find(|p| p.id == mag_pocket_upper_proxy_id("mag-1"))
+            .unwrap();
+        assert!(
+            lower_p.mesh.lines.is_none(),
+            "magnet pocket must not draw screw bore"
+        );
+        assert!(
+            upper_p.mesh.lines.is_none(),
+            "magnet pocket must not draw screw bore"
+        );
+        assert_eq!(
+            lower_p.mesh.explosion_group.as_deref(),
+            Some(ExplosionGroup::BottomShell.as_str())
+        );
+        assert_eq!(
+            upper_p.mesh.explosion_group.as_deref(),
+            Some(ExplosionGroup::TopShell.as_str())
+        );
+        let mirror_p = frame1
+            .proxies
+            .iter()
+            .find(|p| p.id == mirror_mag_pocket_lower_proxy_id("mag-1"))
+            .unwrap();
+        let expected_mirror_at = transform_point_2d(&mirror, pocket.at);
+        let mirror_center = proxy_center(mirror_p);
+        assert!((mirror_center.x - expected_mirror_at.x).abs() < 1e-3);
+        assert!((mirror_center.y - expected_mirror_at.y).abs() < 1e-3);
+        assert!(frame1.highlights.iter().any(|h| {
+            h.id == mirror_mag_pocket_upper_proxy_id("mag-1")
+                && h.severity == HighlightSeverity::Red
+        }));
+
+        // Translation drag reuses GPU buffers.
+        let mut pocket_moved = pocket_eval;
+        if let Some(PlacementGeometry::MagnetPocket(ref mut p)) = pocket_moved.geometry {
+            p.at.x += 2.5;
+        }
+        if let Some(PlacementGeometry::MagnetPocket(ref mut p)) = pocket_moved.mirrored {
+            p.at.x += 2.5;
+        }
+        let (frame2, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            &[pocket_moved],
+            Some(mirror),
+            &refs,
+            Some("mag-1"),
+        );
+        for (a, b) in frame1.proxies.iter().zip(&frame2.proxies) {
+            assert!(Rc::ptr_eq(&a.mesh.positions, &b.mesh.positions));
+        }
+        assert_eq!(frame2.ids.len(), 4);
+
+        // 2. MagneticRail (Bar with rounded stadium lower vs square upper, and DiscArray).
+        cache.clear();
+        let rounded_stadium: Vec<Vec2> = (0..16)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * (i as f64) / 16.0;
+                v(30.0 + 1.6 * angle.cos(), 63.6 + 1.6 * angle.sin())
+            })
+            .collect();
+        let square_rect = vec![v(20.0, 62.0), v(40.0, 62.0), v(40.0, 65.2), v(20.0, 65.2)];
+        let bar_rail = MagneticRailGeometry {
+            rail_id: "rail-bar".into(),
+            board_id: "board".into(),
+            profile: MagneticRailProfile::Bar {
+                end_cap: MagneticRailEndCap::Auto,
+            },
+            at: v(30.0, 60.0),
+            channel_center: v(30.0, 63.6),
+            tangent: v(1.0, 0.0),
+            normal: v(0.0, 1.0),
+            length: 20.0,
+            channel_width: 3.2,
+            pocket_depth: 2.1,
+            land_width: 5.2,
+            channel_footprint: rounded_stadium,
+            upper_channel_footprint: Some(square_rect.clone()),
+            land_footprint: vec![v(19.0, 60.0), v(41.0, 60.0), v(41.0, 66.2), v(19.0, 66.2)],
+            disc_centers: Vec::new(),
+            lower_z_band: (-1.1, 1.0),
+            upper_z_band: (1.0, 3.1),
+            land_z_band: (-3.0, 1.0),
+        };
+        let disc_rail = MagneticRailGeometry {
+            rail_id: "rail-disc".into(),
+            profile: MagneticRailProfile::DiscArray { spacing_mm: 6.0 },
+            channel_footprint: square_rect,
+            upper_channel_footprint: None,
+            disc_centers: vec![v(24.0, 63.6), v(30.0, 63.6), v(36.0, 63.6)],
+            ..bar_rail.clone()
+        };
+        let rail_evals = vec![
+            PlacementEvaluation {
+                item_id: "rail-bar".into(),
+                geometry: Some(PlacementGeometry::MagneticRail(bar_rail.clone())),
+                obstacles: vec![PlacementObstacle {
+                    blocker_id: "step-lip".into(),
+                    kind: PlacementObstacleKind::StepLip,
+                    label: "alignment step lip".into(),
+                    deficit_mm: -0.15,
+                    near: true,
+                    marker_pose: MarkerPose {
+                        at: bar_rail.channel_center,
+                        z: 1.0,
+                    },
+                }],
+                mirrored: Some(PlacementGeometry::MagneticRail(bar_rail)),
+            },
+            PlacementEvaluation {
+                item_id: "rail-disc".into(),
+                geometry: Some(PlacementGeometry::MagneticRail(disc_rail.clone())),
+                obstacles: vec![],
+                mirrored: Some(PlacementGeometry::MagneticRail(disc_rail)),
+            },
+        ];
+        let (rframe1, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            &rail_evals,
+            Some(mirror),
+            &refs,
+            Some("rail-bar"),
+        );
+        // Bar: 2 primary + 2 mirror = 4; DiscArray: 3 primary (land+lower+upper) + 3 mirror = 6 -> 10 proxies.
+        assert_eq!(rframe1.proxies.len(), 10);
+        let bar_lower = rframe1
+            .proxies
+            .iter()
+            .find(|p| p.id == mag_rail_lower_proxy_id("rail-bar"))
+            .unwrap();
+        let bar_upper = rframe1
+            .proxies
+            .iter()
+            .find(|p| p.id == mag_rail_upper_proxy_id("rail-bar"))
+            .unwrap();
+        assert_ne!(
+            bar_lower.mesh.positions.len(),
+            bar_upper.mesh.positions.len(),
+            "lower rounded stadium and upper square box keep distinct tessellations"
+        );
+        assert_eq!(
+            bar_lower.mesh.explosion_group.as_deref(),
+            Some(ExplosionGroup::BottomShell.as_str())
+        );
+        assert_eq!(
+            bar_upper.mesh.explosion_group.as_deref(),
+            Some(ExplosionGroup::TopShell.as_str())
+        );
+        let disc_land = rframe1
+            .proxies
+            .iter()
+            .find(|p| p.id == mag_rail_land_proxy_id("rail-disc"))
+            .unwrap();
+        assert_eq!(
+            disc_land.mesh.explosion_group.as_deref(),
+            Some(ExplosionGroup::BottomShell.as_str())
+        );
+        assert!(rframe1.highlights.iter().any(|h| {
+            h.id == mag_rail_lower_proxy_id("rail-bar") && h.severity == HighlightSeverity::Amber
+        }));
+
+        // Rigid2d move reuses GPU buffers while updating pose matrices.
+        let mut rail_moved = rail_evals;
+        if let Some(PlacementGeometry::MagneticRail(ref mut r)) = rail_moved[0].geometry {
+            r.channel_center.x += 5.0;
+        }
+        if let Some(PlacementGeometry::MagneticRail(ref mut r)) = rail_moved[0].mirrored {
+            r.channel_center.x += 5.0;
+        }
+        let (rframe2, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            &rail_moved,
+            Some(mirror),
+            &refs,
+            Some("rail-bar"),
+        );
+        for (a, b) in rframe1.proxies.iter().zip(&rframe2.proxies) {
+            assert!(Rc::ptr_eq(&a.mesh.positions, &b.mesh.positions), "{}", a.id);
+        }
+        assert!(rframe2.ids.contains(&mag_rail_lower_proxy_id("rail-bar")));
+        assert!(
+            rframe2
+                .ids
+                .contains(&mirror_mag_rail_upper_proxy_id("rail-bar"))
+        );
     }
 }

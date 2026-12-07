@@ -11,7 +11,10 @@
 
 #![allow(dead_code)]
 
-use crate::case_gesture_math::{move_gasket_support, supports_equal_positions};
+use crate::case_gesture_math::{
+    blocked_span_on_rail_run, fill_rail_run, move_gasket_support, move_magnetic_rail,
+    rail_length_bounds, resize_magnetic_rail, supports_equal_positions,
+};
 use crate::mechanical_settings::MechanicalMountCollection as Collection;
 use crate::runtime::Runtime;
 use crate::shared_viewer::{TransientView, TransientViewSnapshot, Viewport3dControlBridge};
@@ -24,11 +27,11 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 };
 use boardstudio_core_mechanical::mechanical::resolve;
 use boardstudio_model::model::{
-    BoardContours, Contour, EditOperation, EnclosureArchitecture, ExteriorProfileSpec,
-    InternalGasketConfiguration, MechanicalAssembly, MechanicalBottomStyle,
-    MechanicalConfiguration, MechanicalGasketLayout, MechanicalGasketSupport,
-    MechanicalGasketTrack, MechanicalMount, ModularAttachments, PartDefinition, PlateMethod,
-    ProjectDoc, TrayProfile, Vec2,
+    BoardContours, CaseClosureSpec, Contour, EditOperation, EnclosureArchitecture,
+    ExteriorProfileSpec, InternalGasketConfiguration, MagneticRailAnchor, MechanicalAssembly,
+    MechanicalBottomStyle, MechanicalConfiguration, MechanicalGasketLayout,
+    MechanicalGasketSupport, MechanicalGasketTrack, MechanicalMount, ModularAttachments,
+    PartDefinition, PlateMethod, ProjectDoc, TrayProfile, Vec2,
 };
 use boardstudio_web_runtime::captured_case::{
     captured_case_inputs_cached, effective_inputs_cached, live_clearance_snapshot_cached,
@@ -53,6 +56,9 @@ pub(crate) struct ConstructionFingerprint {
     mount: MechanicalMount,
     method: PlateMethod,
     architecture: Option<EnclosureArchitecture>,
+    closure: Option<CaseClosureSpec>,
+    magnetic_rails: Option<Vec<MagneticRailAnchor>>,
+    pinned_closure_mount_ids: Option<Vec<String>>,
     bottom_style: Option<MechanicalBottomStyle>,
     middle_frame: Option<bool>,
     tray_profile: Option<TrayProfile>,
@@ -73,11 +79,18 @@ pub(crate) struct ConstructionFingerprint {
 
 impl ConstructionFingerprint {
     pub(crate) fn from_configuration(config: &MechanicalConfiguration) -> Self {
+        let closure = match &config.architecture {
+            Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.clone(),
+            _ => None,
+        };
         Self {
             board_id: config.board_id.clone(),
             mount: config.mount.clone(),
             method: config.method.clone(),
             architecture: config.architecture.clone(),
+            closure,
+            magnetic_rails: config.magnetic_rails.clone(),
+            pinned_closure_mount_ids: config.pinned_closure_mount_ids.clone(),
             bottom_style: config.bottom_style.clone(),
             middle_frame: config.middle_frame,
             tray_profile: config.tray_profile,
@@ -555,21 +568,119 @@ impl PlacementDraftController {
         reason
     }
 
-    /// Locked Wave CMR-2 rail editing surface; CMR-2A replaces these compile stubs.
-    pub(crate) fn set_rail_length(self, _item_id: &str, _length_mm: f64) -> bool {
-        false
+    /// Adjust one magnetic rail's length (clamped to its straight run) and pin it.
+    pub(crate) fn set_rail_length(mut self, item_id: &str, length_mm: f64) -> bool {
+        if !length_mm.is_finite() || length_mm <= 0.0 {
+            return false;
+        }
+        let mut guard = self.session.write();
+        let Some(session) = guard.as_mut() else {
+            return false;
+        };
+        let Some(PlacementItem::MagneticRail { rail }) =
+            session.draft.get(item_id).map(|c| c.item.clone())
+        else {
+            return false;
+        };
+        let (min_len, min_wall) = magnetic_rail_limits(&session.config);
+        let Some(next) = resize_magnetic_rail(&rail, length_mm, &session.tracks, min_len, min_wall)
+        else {
+            return false;
+        };
+        session
+            .draft
+            .place(PlacementItem::MagneticRail { rail: next });
+        session.re_evaluate();
+        true
     }
 
-    pub(crate) fn fill_rail_run(self, _item_id: &str) -> bool {
-        false
+    /// Expand one magnetic rail to fill the clear span along its straight run.
+    pub(crate) fn fill_rail_run(mut self, item_id: &str) -> bool {
+        let mut guard = self.session.write();
+        let Some(session) = guard.as_mut() else {
+            return false;
+        };
+        let Some(PlacementItem::MagneticRail { rail }) =
+            session.draft.get(item_id).map(|c| c.item.clone())
+        else {
+            return false;
+        };
+        let (min_len, min_wall) = magnetic_rail_limits(&session.config);
+        let pad = min_wall + session.config.clearance.max(0.0);
+        let blocked_spans: Vec<(f64, f64)> = session
+            .draft
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.item.id() != item_id)
+            .filter_map(|candidate| match &candidate.item {
+                PlacementItem::MagneticRail { rail: other }
+                    if other.region_id == rail.region_id =>
+                {
+                    blocked_span_on_rail_run(
+                        &rail,
+                        &session.tracks,
+                        other.at,
+                        other.tangent,
+                        other.length / 2.0 + min_wall,
+                        pad,
+                    )
+                }
+                PlacementItem::GasketSupport { support } if support.region_id == rail.region_id => {
+                    blocked_span_on_rail_run(
+                        &rail,
+                        &session.tracks,
+                        support.at,
+                        support.tangent,
+                        support.length / 2.0 + 0.5,
+                        pad,
+                    )
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(next) = fill_rail_run(&rail, &session.tracks, min_len, min_wall, &blocked_spans)
+        else {
+            return false;
+        };
+        session
+            .draft
+            .place(PlacementItem::MagneticRail { rail: next });
+        session.re_evaluate();
+        true
     }
 
-    pub(crate) fn remove_rail(self, _item_id: &str) -> bool {
-        false
+    /// Remove a magnetic rail from the draft (recording a suppressed anchor so Apply keeps it removed).
+    pub(crate) fn remove_rail(mut self, item_id: &str) -> bool {
+        let mut guard = self.session.write();
+        let Some(session) = guard.as_mut() else {
+            return false;
+        };
+        if !session
+            .draft
+            .get(item_id)
+            .is_some_and(|c| matches!(c.item, PlacementItem::MagneticRail { .. }))
+        {
+            return false;
+        }
+        if !session.draft.remove(item_id) {
+            return false;
+        }
+        if session.selected_id.as_deref() == Some(item_id) {
+            session.selected_id = None;
+        }
+        session.re_evaluate();
+        true
     }
 
-    pub(crate) fn rail_length_bounds(&self, _item_id: &str) -> Option<(f64, f64, f64)> {
-        None
+    /// Valid `(min_mm, max_mm, current_mm)` rail length bounds on its straight run.
+    pub(crate) fn rail_length_bounds(&self, item_id: &str) -> Option<(f64, f64, f64)> {
+        let guard = self.session.read();
+        let session = guard.as_ref()?;
+        let PlacementItem::MagneticRail { rail } = &session.draft.get(item_id)?.item else {
+            return None;
+        };
+        let (min_len, min_wall) = magnetic_rail_limits(&session.config);
+        rail_length_bounds(rail, &session.tracks, min_len, min_wall)
     }
 
     pub(crate) fn toggle_pin(mut self, id: &str) -> bool {
@@ -684,7 +795,15 @@ impl PlacementDraftController {
                     }
                 }
             }
-            PlacementItem::MagneticRail { .. } => return false,
+            PlacementItem::MagneticRail { rail } => {
+                let (_, min_wall) = magnetic_rail_limits(&session.config);
+                let Some(next) = move_magnetic_rail(point, &rail, &session.tracks, min_wall) else {
+                    return false;
+                };
+                session
+                    .draft
+                    .place(PlacementItem::MagneticRail { rail: next });
+            }
         }
         session.re_evaluate();
         true
@@ -710,21 +829,36 @@ impl PlacementDraftController {
     }
 
     /// Nudge the currently selected placement item by `(dx_mm, dy_mm)` and re-evaluate.
+    /// Magnetic rails nudge along their perimeter track tangent.
     pub(crate) fn nudge_selected(self, dx_mm: f64, dy_mm: f64) -> bool {
-        let Some((id, current)) = self.session.read().as_ref().and_then(|session| {
+        let Some((id, target)) = self.session.read().as_ref().and_then(|session| {
             let id = session.selected_id.as_ref()?;
             let candidate = session.draft.get(id)?;
-            Some((id.clone(), candidate.item.at()))
+            let target = match &candidate.item {
+                PlacementItem::MagneticRail { rail } => {
+                    let proj = dx_mm * rail.tangent.x + dy_mm * rail.tangent.y;
+                    if proj.abs() <= 1e-9 {
+                        return None;
+                    }
+                    let step = dx_mm.hypot(dy_mm) * proj.signum();
+                    Vec2 {
+                        x: rail.at.x + rail.tangent.x * step,
+                        y: rail.at.y + rail.tangent.y * step,
+                    }
+                }
+                _ => {
+                    let current = candidate.item.at();
+                    Vec2 {
+                        x: current.x + dx_mm,
+                        y: current.y + dy_mm,
+                    }
+                }
+            };
+            Some((id.clone(), target))
         }) else {
             return false;
         };
-        self.set_item_position(
-            &id,
-            Vec2 {
-                x: current.x + dx_mm,
-                y: current.y + dy_mm,
-            },
-        )
+        self.set_item_position(&id, target)
     }
 
     /// Handle keyboard nudging (`0.1 mm` Arrow, `1.0 mm` Shift+Arrow) and `Escape`.
@@ -932,6 +1066,21 @@ impl PlacementDraftController {
     }
 }
 
+fn magnetic_rail_limits(config: &MechanicalConfiguration) -> (f64, f64) {
+    match &config.architecture {
+        Some(EnclosureArchitecture::Gasket {
+            closure:
+                Some(CaseClosureSpec::MagneticRails {
+                    min_segment_length_mm,
+                    min_wall_mm,
+                    ..
+                }),
+            ..
+        }) => (*min_segment_length_mm, *min_wall_mm),
+        _ => (15.0, 1.0),
+    }
+}
+
 fn format_and_store_error(slot: &mut Signal<Option<String>>, message: String) -> String {
     slot.set(Some(message.clone()));
     message
@@ -1078,6 +1227,8 @@ fn build_regeneration_suggestions(
     cleared_config.mounts.clear();
     cleared_config.closure_mounts = None;
     cleared_config.gasket_layout = None;
+    cleared_config.magnetic_rails = None;
+    cleared_config.pinned_closure_mount_ids = None;
     synthetic_doc.mechanical = Some(cleared_config);
     let fresh = resolve(&synthetic_doc, board_contours);
     let mut suggestions = Vec::new();
@@ -1116,6 +1267,14 @@ fn build_regeneration_suggestions(
     };
     for support in supports {
         suggestions.push(PlacementItem::GasketSupport { support });
+    }
+    let rails = if !fresh.magnetic_rails.is_empty() {
+        fresh.magnetic_rails
+    } else {
+        current_assembly.magnetic_rails.clone()
+    };
+    for rail in rails {
+        suggestions.push(PlacementItem::MagneticRail { rail });
     }
     suggestions
 }
@@ -1562,5 +1721,258 @@ mod tests {
         assert!(transient_sig.read().show_companion_half);
         let m1_eval = controller.evaluation_for("m1").expect("m1 evaluation");
         assert!(m1_eval.mirrored.is_some());
+    }
+
+    fn magnetic_rails_test_doc() -> ProjectDoc {
+        use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
+
+        let mut mech = default_mech_config("board");
+        mech.mount = MechanicalMount::Gasket;
+        mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        });
+        TestDoc::new("magnetic-rails-placement")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 180.0, y: 80.0 })
+            .with(|doc| {
+                doc.mechanical = Some(mech);
+            })
+            .build()
+    }
+
+    #[test]
+    fn rail_drag_nudge_resize_fill_remove_and_single_undo_apply() {
+        type Bag = (
+            PlacementDraftController,
+            Signal<TransientView>,
+            Viewport3dControlBridge,
+            u64,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            let (bridge, _cmds, reg) = mock_bridge_with_pose([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0]);
+            *slot.borrow_mut() = Some((controller, transient, bridge, reg));
+            rsx! {}
+        }
+
+        let runtime = new_native_runtime();
+        runtime.open_project(magnetic_rails_test_doc()).unwrap();
+        let scope = runtime.scope().unwrap();
+        let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
+
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+        let (controller, transient_sig, bridge, _reg) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        controller
+            .enter(
+                &runtime,
+                &scope,
+                1,
+                Some(transient_sig),
+                Some(&bridge),
+                None,
+            )
+            .expect("enter magnetic rail placement");
+
+        let mut rails: Vec<_> = controller
+            .candidates()
+            .into_iter()
+            .filter_map(|c| match c.item {
+                PlacementItem::MagneticRail { rail } => Some(rail),
+                _ => None,
+            })
+            .collect();
+        rails.sort_by(|a, b| b.length.total_cmp(&a.length));
+        assert!(rails.len() >= 2, "expected multiple resolved rails");
+        let active_id = rails[0].id.clone();
+        let removed_id = rails[1].id.clone();
+
+        // Bounds & resize down to min_len + 0.5 mm.
+        let (min_len, max_len, _curr_len) = controller
+            .rail_length_bounds(&active_id)
+            .expect("rail length bounds");
+        assert!(max_len > min_len + 2.0);
+        assert!(controller.set_rail_length(&active_id, min_len));
+        let resized = controller.candidate(&active_id).unwrap();
+        let PlacementItem::MagneticRail { rail: r_resized } = &resized.item else {
+            panic!("expected rail");
+        };
+        assert!(resized.pinned);
+        assert!((r_resized.length - min_len).abs() < 1e-6);
+
+        // Select and nudge along track direction (0.1 mm fine, 1.0 mm coarse).
+        controller.select_item(Some(active_id.clone()));
+        let before_nudge = controller.candidate(&active_id).unwrap().item.at();
+        let (tx, ty) = {
+            let PlacementItem::MagneticRail { rail } =
+                &controller.candidate(&active_id).unwrap().item
+            else {
+                panic!("expected rail");
+            };
+            (rail.tangent.x, rail.tangent.y)
+        };
+        let (key_along, key_perp) = if tx.abs() >= ty.abs() {
+            ("ArrowRight", "ArrowUp")
+        } else {
+            ("ArrowUp", "ArrowRight")
+        };
+        assert!(!controller.handle_keydown(
+            key_perp,
+            false,
+            Some(transient_sig),
+            Some(&bridge),
+            None
+        ));
+        assert!(controller.handle_keydown(
+            key_along,
+            false,
+            Some(transient_sig),
+            Some(&bridge),
+            None
+        ));
+        assert!(controller.handle_keydown(
+            key_along,
+            true,
+            Some(transient_sig),
+            Some(&bridge),
+            None
+        ));
+        let after_nudge = controller.candidate(&active_id).unwrap().item.at();
+        let moved_dist = (after_nudge.x - before_nudge.x).hypot(after_nudge.y - before_nudge.y);
+        assert!(
+            (moved_dist - 1.1).abs() < 1e-5,
+            "expected 1.1 mm track-aligned nudge, got {moved_dist}"
+        );
+
+        // Fill run expands length back to clear span.
+        assert!(controller.fill_rail_run(&active_id));
+        let PlacementItem::MagneticRail { rail: filled } =
+            &controller.candidate(&active_id).unwrap().item
+        else {
+            panic!("expected rail");
+        };
+        assert!(filled.length > min_len + 1.0);
+
+        // Remove rail suppresses it in draft & persists across single-Undo Apply.
+        assert!(controller.remove_rail(&removed_id));
+        assert!(controller.candidate(&removed_id).is_none());
+
+        // Regenerate unpinned keeps pinned active_id & keeps removed_id absent.
+        let accepted = runtime.model().accepted.clone().unwrap();
+        controller
+            .regenerate_unpinned(&accepted, &scope)
+            .expect("regenerate succeeds");
+        assert!(controller.candidate(&active_id).unwrap().pinned);
+
+        // Apply commits in one revision; suppressed rail stays absent; single Undo restores it.
+        let outcome = controller
+            .apply(&runtime, Some(transient_sig), Some(&bridge), None)
+            .expect("apply succeeds");
+        assert!(matches!(outcome, PlacementApplyOutcome::Applied(_)));
+        let after_apply = runtime.model().accepted.clone().unwrap();
+        assert_eq!(after_apply.document.revision, initial_rev + 1);
+        let (resolved_after, _) = resolved_mechanical_cached(&after_apply, &scope).unwrap();
+        assert!(
+            !resolved_after
+                .magnetic_rails
+                .iter()
+                .any(|r| r.id == removed_id),
+            "suppressed rail must remain removed after Apply"
+        );
+        assert_eq!(
+            resolved_after
+                .magnetic_rails
+                .iter()
+                .find(|r| r.id == active_id)
+                .unwrap()
+                .placement,
+            Some(boardstudio_model::model::GasketPlacement::User)
+        );
+
+        let undone = runtime.undo().expect("single undo succeeds");
+        let (resolved_undone, _) = resolved_mechanical_cached(&undone, &scope).unwrap();
+        assert!(
+            resolved_undone
+                .magnetic_rails
+                .iter()
+                .any(|r| r.id == removed_id),
+            "single Undo must restore suppressed rail"
+        );
+    }
+
+    #[test]
+    fn construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes() {
+        let mut config = default_mech_config("board");
+        config.mount = MechanicalMount::Gasket;
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: boardstudio_model::model::GasketStyle::PoronStrip,
+            carrier: boardstudio_model::model::GasketCarrier::Plate,
+            plate_mode: boardstudio_model::model::PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.2,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        });
+        let base = ConstructionFingerprint::from_configuration(&config);
+
+        let mut pinned_changed = config.clone();
+        pinned_changed.pinned_closure_mount_ids = Some(vec!["closure-0".into()]);
+        assert_ne!(
+            base,
+            ConstructionFingerprint::from_configuration(&pinned_changed)
+        );
+
+        let mut magnet_dim_changed = config.clone();
+        if let Some(EnclosureArchitecture::Gasket {
+            closure: Some(CaseClosureSpec::Magnets { diameter_mm, .. }),
+            ..
+        }) = &mut magnet_dim_changed.architecture
+        {
+            *diameter_mm = 4.0;
+        }
+        assert_ne!(
+            base,
+            ConstructionFingerprint::from_configuration(&magnet_dim_changed)
+        );
+
+        let mut rails_mode = config.clone();
+        if let Some(EnclosureArchitecture::Gasket { closure, .. }) = &mut rails_mode.architecture {
+            *closure = Some(CaseClosureSpec::default_magnetic_rails());
+        }
+        let fp_rails = ConstructionFingerprint::from_configuration(&rails_mode);
+        assert_ne!(base, fp_rails);
+
+        let mut rails_anchor_changed = rails_mode;
+        rails_anchor_changed.magnetic_rails = Some(vec![MagneticRailAnchor {
+            id: "plate:rail:0".into(),
+            region_id: "plate".into(),
+            outline_key: "outer".into(),
+            anchor: 0.25,
+            length: Some(20.0),
+            placement: Some(boardstudio_model::model::GasketPlacement::User),
+            unlinked: false,
+            suppressed: false,
+        }]);
+        assert_ne!(
+            fp_rails,
+            ConstructionFingerprint::from_configuration(&rails_anchor_changed)
+        );
     }
 }

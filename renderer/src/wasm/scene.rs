@@ -1726,9 +1726,14 @@ pub(super) fn push_transformed_lines(
 
 /// Default body color shared by the body-patch and case-body render paths.
 pub(super) fn body_base_color(theme: &str, id: &str) -> [f32; 4] {
-    if id.to_ascii_lowercase().contains("foam") || id.to_ascii_lowercase().contains("gasket") {
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("foam") || lower.contains("gasket") {
         [0.20, 0.18, 0.24, 1.0]
-    } else if id.to_ascii_lowercase().contains("plate") {
+    } else if lower.contains("mag-rail") || lower.contains("magnet-rail") {
+        [0.24, 0.56, 0.80, 1.0]
+    } else if lower.contains("mag-pocket") || lower.contains("magnet-pocket") {
+        [0.20, 0.62, 0.70, 1.0]
+    } else if lower.contains("plate") {
         [0.34, 0.57, 0.44, 1.0]
     } else if theme == "dark" {
         [0.62, 0.66, 0.72, 1.0]

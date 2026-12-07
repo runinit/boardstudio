@@ -325,6 +325,25 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
                     return;
                 }
             }
+            ViewerHandleTarget::MagneticRail { rail_id } => {
+                if let Some(before) = placement_drag_snapshot(placement, rail_id) {
+                    placement.select_item(Some(rail_id.clone()));
+                    {
+                        let mut gesture = ctx.gesture.borrow_mut();
+                        gesture.draft = Some(CaseGestureDraft::Placement {
+                            item_id: rail_id.clone(),
+                            mount_collection: None,
+                            before,
+                        });
+                        gesture.preview = None;
+                    }
+                    ctx.feedback_field.set(None);
+                    ctx.message.set(Some(
+                        "Drag the magnetic rail; release to update draft.".to_owned(),
+                    ));
+                    return;
+                }
+            }
         }
     }
     let Some(draft) = start_drag(ctx.scene, settings, ctx.selection, &handle.target) else {
@@ -545,6 +564,11 @@ fn handle_end(
             let moved = point.is_none_or(|pt| placement.set_item_position(&item_id, world_xy(pt)));
             let guidance = if moved {
                 placement_drag_end_guidance(placement, &item_id)
+            } else if matches!(
+                placement.candidate(&item_id).map(|c| c.item),
+                Some(PlacementItem::MagneticRail { .. })
+            ) {
+                "No valid straight perimeter run here.".to_owned()
             } else {
                 "No valid gasket perimeter position here.".to_owned()
             };
@@ -658,6 +682,7 @@ fn start_drag(
             let (body, mounts) = mechanical_mounts(settings?.configuration()?, *owner);
             (body, mount_id, mounts.to_vec(), *owner)
         }
+        ViewerHandleTarget::MagneticRail { .. } => return None,
         ViewerHandleTarget::Battery => {
             let battery = settings?.configuration()?.battery.clone()?;
             return Some(CaseGestureDraft::Battery {
@@ -721,7 +746,14 @@ fn placement_drag_guidance(
     moved: bool,
 ) -> String {
     if !moved {
-        return "No valid gasket perimeter position here.".to_owned();
+        return if matches!(
+            placement.candidate(item_id).map(|c| c.item),
+            Some(PlacementItem::MagneticRail { .. })
+        ) {
+            "No valid straight perimeter run here.".to_owned()
+        } else {
+            "No valid gasket perimeter position here.".to_owned()
+        };
     }
     match placement
         .evaluation_for(item_id)

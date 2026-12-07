@@ -653,13 +653,29 @@ fn CaseViewportStage(
                         ]
                     }
                     boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::Mount { mount, collection } => {
-                        let kind = match collection {
-                            crate::mechanical_settings::MechanicalMountCollection::Closure => "closure",
-                            crate::mechanical_settings::MechanicalMountCollection::Suspension => "suspension",
-                        };
-                        vec![format!("live-proxy:mount:{kind}/{}", mount.id)]
+                        if matches!(
+                            session.evaluation_for(&mount.id).and_then(|eval| eval.geometry.as_ref()),
+                            Some(boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementGeometry::MagnetPocket(_))
+                        ) {
+                            vec![
+                                crate::case_live_preview::mag_pocket_lower_proxy_id(&mount.id),
+                                crate::case_live_preview::mag_pocket_upper_proxy_id(&mount.id),
+                            ]
+                        } else {
+                            let kind = match collection {
+                                crate::mechanical_settings::MechanicalMountCollection::Closure => "closure",
+                                crate::mechanical_settings::MechanicalMountCollection::Suspension => "suspension",
+                            };
+                            vec![format!("live-proxy:mount:{kind}/{}", mount.id)]
+                        }
                     }
-                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::MagneticRail { .. } => Vec::new(),
+                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::MagneticRail { rail } => {
+                        vec![
+                            crate::case_live_preview::mag_rail_lower_proxy_id(&rail.id),
+                            crate::case_live_preview::mag_rail_upper_proxy_id(&rail.id),
+                            crate::case_live_preview::mag_rail_land_proxy_id(&rail.id),
+                        ]
+                    }
                 })
                 .unwrap_or_default();
         (Some(Rc::new(buffers)), callout, companion, selected)
@@ -1668,5 +1684,240 @@ mod tests {
         assert!(controller.is_active());
         assert!((controller.candidate("m1").unwrap().item.at().x - 35.0).abs() < 1e-6);
         assert!((controller.candidate("m1").unwrap().item.at().y - 22.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
+        use crate::case_handles::ViewerHandleTarget;
+        use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
+        use boardstudio_model::model::{
+            CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, MechanicalMount,
+            PlateMode,
+        };
+
+        let runtime = new_native_runtime();
+        let mut mech = default_mech_config("board");
+        mech.mount = MechanicalMount::Gasket;
+        mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        });
+        let document = TestDoc::new("case-rail-drag")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(mech))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let initial_rev = accepted.document.revision;
+        let (assembly, _) =
+            resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
+        let scene = Rc::new(CadScene {
+            scope: scope.clone(),
+            token: accepted.token,
+            snapshot: accepted.clone(),
+            result: Default::default(),
+            prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: accepted.document.revision,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(Rc::new((*assembly).clone())),
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from([]),
+        });
+
+        type Bag = (
+            PlacementDraftController,
+            Signal<TransientView>,
+            Signal<Option<String>>,
+            Signal<Option<Vec<ViewerHandle>>>,
+            Signal<Option<Rc<LivePreviewBuffers>>>,
+            Signal<Option<LiveCallout>>,
+            Signal<Option<String>>,
+            CaseSelection,
+            Viewport3dControlBridge,
+            u64,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            let gesture_msg = use_signal(|| None::<String>);
+            let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
+            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
+            let live_callout = use_signal(|| None::<LiveCallout>);
+            let feedback_field = use_signal(|| None::<String>);
+            let selection = CaseSelection {
+                layer: use_signal(|| None),
+                display: use_signal(std::collections::BTreeMap::new),
+            };
+            let bridge = Viewport3dControlBridge::default();
+            let reg = bridge.register_viewport(Viewport3dQueries {
+                dispatch: Rc::new(|_| {}),
+                project_points: Rc::new(|_| Vec::new()),
+                canvas_css_size: Rc::new(|| (800.0, 600.0)),
+                pick_at_client: Rc::new(|_, _| None),
+                point_on_plane_at_client: Rc::new(|_, _, _| None),
+                camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
+            });
+            *slot.borrow_mut() = Some((
+                controller,
+                transient,
+                gesture_msg,
+                handle_preview,
+                live_frame,
+                live_callout,
+                feedback_field,
+                selection,
+                bridge,
+                reg,
+            ));
+            rsx! {}
+        }
+
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+
+        let (
+            controller,
+            transient_sig,
+            gesture_msg,
+            handle_preview,
+            live_frame,
+            live_callout,
+            feedback_field,
+            selection,
+            bridge,
+            _reg,
+        ) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        controller
+            .enter(
+                &runtime,
+                &scope,
+                1,
+                Some(transient_sig),
+                Some(&bridge),
+                None,
+            )
+            .unwrap();
+
+        let rail = controller
+            .candidates()
+            .into_iter()
+            .find_map(|c| match c.item {
+                PlacementItem::MagneticRail { rail } => Some(rail),
+                _ => None,
+            })
+            .expect("resolved rail");
+        let rail_id = rail.id.clone();
+        assert!(controller.set_rail_length(&rail_id, 20.0));
+        let start_rail = match controller.candidate(&rail_id).unwrap().item {
+            PlacementItem::MagneticRail { rail } => rail,
+            _ => panic!("expected rail"),
+        };
+
+        let handle_id = format!("mag-rail-handle:{rail_id}");
+        let handles = vec![ViewerHandle {
+            id: handle_id.clone(),
+            x: start_rail.channel_center.x as f32,
+            y: start_rail.channel_center.y as f32,
+            z: 3.8,
+            tangent_x: start_rail.tangent.x as f32,
+            tangent_y: start_rail.tangent.y as f32,
+            normal_x: start_rail.normal.x as f32,
+            normal_y: start_rail.normal.y as f32,
+            length: start_rail.length as f32,
+            invalid: false,
+            target: ViewerHandleTarget::MagneticRail {
+                rail_id: rail_id.clone(),
+            },
+        }];
+        let gesture = Rc::new(RefCell::new(CaseDrag::default()));
+        let identity = ViewerIdentity {
+            scope: scope.clone(),
+            snapshot_token: accepted.token,
+            revision: accepted.document.revision,
+            renderer_sequence: 1,
+        };
+        let make_ctx = || CaseGestureContext {
+            scene: &scene,
+            identity: &identity,
+            settings: None,
+            handles: &handles,
+            gesture: &gesture,
+            preview: handle_preview,
+            live_frame,
+            callout: live_callout,
+            feedback_field,
+            message: gesture_msg,
+            selection,
+            runtime: &runtime,
+            live_preview: true,
+            placement: Some(controller),
+        };
+
+        let delta = [
+            (start_rail.channel_center.x + start_rail.tangent.x * 5.0) as f32,
+            (start_rail.channel_center.y + start_rail.tangent.y * 5.0) as f32,
+            3.8,
+        ];
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Start,
+            &handle_id,
+            Some([
+                start_rail.channel_center.x as f32,
+                start_rail.channel_center.y as f32,
+                3.8,
+            ]),
+        );
+        assert_eq!(controller.selected_id().as_deref(), Some(rail_id.as_str()));
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Move,
+            &handle_id,
+            Some(delta),
+        );
+        handle_case_gesture(make_ctx(), HandleGesturePhase::End, &handle_id, Some(delta));
+
+        let moved = controller.candidate(&rail_id).unwrap().item.at();
+        assert!(
+            (moved.x - start_rail.at.x).hypot(moved.y - start_rail.at.y) > 1.0,
+            "drag end must update rail along track"
+        );
+        assert_eq!(
+            runtime.model().accepted.as_ref().unwrap().document.revision,
+            initial_rev
+        );
+
+        // Start -> Move -> Cancel restores pre-drag rail pose inside the open session.
+        let cancel_pt = [
+            (start_rail.channel_center.x - start_rail.tangent.x * 4.0) as f32,
+            (start_rail.channel_center.y - start_rail.tangent.y * 4.0) as f32,
+            3.8,
+        ];
+        handle_case_gesture(make_ctx(), HandleGesturePhase::Start, &handle_id, None);
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Move,
+            &handle_id,
+            Some(cancel_pt),
+        );
+        handle_case_gesture(make_ctx(), HandleGesturePhase::Cancel, &handle_id, None);
+        let restored = controller.candidate(&rail_id).unwrap().item.at();
+        assert!((restored.x - moved.x).abs() < 1e-6);
+        assert!((restored.y - moved.y).abs() < 1e-6);
     }
 }
