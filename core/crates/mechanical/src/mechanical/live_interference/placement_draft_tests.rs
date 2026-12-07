@@ -873,3 +873,456 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
         EditOperation::ApplyMechanicalEdits { ref edits } if edits.len() == 2
     ));
 }
+
+fn rail_spec(profile: MagneticRailProfile) -> CaseClosureSpec {
+    CaseClosureSpec::MagneticRails {
+        strip_width_mm: 3.0,
+        strip_depth_mm: 2.1,
+        recess_clearance_mm: 0.1,
+        min_wall_mm: 1.0,
+        min_segment_length_mm: 15.0,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.2,
+        profile,
+    }
+}
+
+fn magnets_spec() -> CaseClosureSpec {
+    CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.2,
+        min_per_half: 2,
+    }
+}
+
+fn compiled_magnetic_draft(
+    spec: CaseClosureSpec,
+) -> (PlacementEvaluator, PlacementDraft, MechanicalAssembly) {
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let config = document.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(spec),
+        two_piece: None,
+    });
+    let configuration = config.clone();
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let draft = PlacementDraft::from_resolved(&configuration, &assembly);
+    let inputs = MechanicalInputs {
+        board_id: configuration.board_id.clone(),
+        configuration,
+        automatic: false,
+        parts: document.parts.clone(),
+        board_contours: contours,
+        findings: Vec::new(),
+        gasket_supports: Vec::new(),
+    };
+    (
+        PlacementEvaluator::new(&document, &inputs, &assembly),
+        draft,
+        assembly,
+    )
+}
+
+fn magnetic_ops<'a>(assembly: &'a MechanicalAssembly, part: &str) -> &'a [BodyOp] {
+    &assembly
+        .case
+        .bodies
+        .iter()
+        .find(|entry| entry.body.id == part)
+        .unwrap()
+        .body
+        .ops
+}
+
+#[test]
+fn compiled_bars_and_disc_arrays_lower_to_opposed_rail_geometry() {
+    for profile in [
+        MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Square,
+        },
+        MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Rounded,
+        },
+        MagneticRailProfile::DiscArray { spacing_mm: 5.0 },
+    ] {
+        let (mut evaluator, draft, assembly) = compiled_magnetic_draft(rail_spec(profile));
+        let rail = assembly.magnetic_rails.first().expect("compiled rail");
+        let candidate = draft.get(&rail.id).unwrap();
+        assert!(!candidate.pinned);
+        let evaluation = evaluator.evaluate_item(&draft, &candidate.item);
+        assert!(
+            evaluation.is_clear(),
+            "{}: {:?}",
+            rail.id,
+            evaluation.obstacles
+        );
+        let Some(PlacementGeometry::MagneticRail(geometry)) = evaluation.geometry else {
+            panic!("expected rail geometry");
+        };
+        assert_eq!(geometry.profile, profile);
+        assert_eq!(geometry.lower_z_band, rail.lower_z_band);
+        assert_eq!(geometry.upper_z_band, rail.upper_z_band);
+        assert_eq!(geometry.land_z_band.1, geometry.lower_z_band.1);
+        assert!(geometry.land_z_band.0 < geometry.lower_z_band.0);
+        assert_close(geometry.lower_z_band.1 - geometry.lower_z_band.0, 2.1);
+        assert_close(geometry.upper_z_band.1 - geometry.upper_z_band.0, 2.1);
+        assert_eq!(geometry.lower_z_band.1, geometry.upper_z_band.0);
+        let land = magnetic_ops(&assembly, "bottom")
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::UnionPrism { id, ring, .. }
+                    if id.starts_with(&format!("magnet-rail-land:{}:", rail.id)) =>
+                {
+                    Some(boardstudio_core_kernel::geometry::tessellate_exact_ring(
+                        ring, 0.01,
+                    ))
+                }
+                _ => None,
+            })
+            .expect("compiled land");
+        for preview in &geometry.land_footprint {
+            assert!(
+                land.iter()
+                    .any(|point| crate::geometry2d::distance(*preview, *point) < 1e-8),
+                "{preview:?} absent from {land:?}"
+            );
+        }
+        assert_eq!(geometry.land_footprint.len(), land.len());
+        match profile {
+            MagneticRailProfile::Bar { end_cap } => {
+                assert!(geometry.disc_centers.is_empty());
+                assert_eq!(
+                    geometry.channel_footprint.len() == 4,
+                    end_cap == MagneticRailEndCap::Square
+                );
+            }
+            MagneticRailProfile::DiscArray { .. } => {
+                let compiled_discs: Vec<_> = magnetic_ops(&assembly, "top-case")
+                    .iter()
+                    .filter_map(|op| match op {
+                        BodyOp::SubtractCylinder {
+                            id,
+                            at,
+                            z_min,
+                            z_max,
+                            ..
+                        } if id.starts_with(&format!("magnet-rail-disc-upper:{}:", rail.id)) => {
+                            assert_eq!((*z_min, *z_max), geometry.upper_z_band);
+                            Some(*at)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert!(compiled_discs.len() >= 2);
+                assert_eq!(geometry.disc_centers, compiled_discs);
+                assert_eq!(geometry.channel_footprint.len(), 4);
+            }
+        }
+    }
+}
+
+#[test]
+fn compiled_discrete_magnets_expose_two_blind_pockets_and_mirror() {
+    let (mut evaluator, draft, assembly) = compiled_magnetic_draft(magnets_spec());
+    let mount = assembly.suggested_mounts.first().expect("resolved magnet");
+    let item = &draft.get(&mount.id).unwrap().item;
+    let mirror = MirrorPartner {
+        instance_id: "right".into(),
+        mapping: pose(125.0, 5.0, 12.0),
+    };
+    evaluator = evaluator.with_mirror(Some(mirror.clone()));
+    let evaluation = evaluator.evaluate_item(&draft, item);
+    assert!(evaluation.is_clear(), "{:?}", evaluation.obstacles);
+    let Some(PlacementGeometry::MagnetPocket(primary)) = evaluation.geometry else {
+        panic!("expected magnet pocket");
+    };
+    let Some(PlacementGeometry::MagnetPocket(partner)) = evaluation.mirrored else {
+        panic!("expected mirrored magnet");
+    };
+    assert_point(partner.at, mirror.project_point(primary.at));
+    assert_eq!(partner.board_id, "right");
+    assert!(primary.land_radius > primary.pocket_radius);
+    assert_eq!(primary.lower_z_band.1, primary.upper_z_band.0);
+    for (part, side, band) in [
+        ("bottom", "lower", primary.lower_z_band),
+        ("top-case", "upper", primary.upper_z_band),
+    ] {
+        assert!(magnetic_ops(&assembly, part).iter().any(|op| matches!(op,
+            BodyOp::SubtractCylinder { id, at, radius, z_min, z_max, semantic: Some(FeatureSemantic::MagnetPocket), .. }
+            if id.starts_with(&format!("magnet-pocket-{side}:{}:", mount.id)) && *at == primary.at && *radius == primary.pocket_radius && (*z_min, *z_max) == band
+        )));
+    }
+    assert!(primary.land_z_band.unwrap().0 < primary.lower_z_band.0);
+    let pinned = draft.regenerate_unpinned(&evaluator, []);
+    assert!(
+        pinned.get(&mount.id).is_none(),
+        "generated magnet must be eligible for regeneration"
+    );
+}
+
+fn magnetic_snapshot(spec: CaseClosureSpec) -> LiveClearanceSnapshot {
+    let mut snapshot = labelled_snapshot();
+    snapshot.closure_spec = Some(spec);
+    snapshot.magnetic_shell = Some(super::super::types::MagneticShell {
+        floor: -5.0,
+        seam: 1.0,
+        roof: 6.0,
+        step_interior: vec![rectangle(1.0, 1.0, 99.0, 59.0)],
+        top_cutouts: vec![],
+        gasket_tower: None,
+        gasket_grooves: vec![],
+        magnet_pocket_radius: Some(1.55),
+        lower_pocket: None,
+        upper_pocket: None,
+        lower_bar_rounded: false,
+        upper_bar_rounded: false,
+    });
+    snapshot
+}
+
+fn test_rail(id: &str, at: Vec2, profile: MagneticRailProfile) -> PlacementItem {
+    let channel_center = add(at, v(0.0, 3.6));
+    PlacementItem::MagneticRail {
+        rail: ResolvedMagneticRail {
+            id: id.into(),
+            region_id: "r".into(),
+            outline_key: "k".into(),
+            anchor: 0.25,
+            at,
+            channel_center,
+            tangent: v(1.0, 0.0),
+            normal: v(0.0, 1.0),
+            length: 20.0,
+            channel_width: 3.2,
+            pocket_depth: 2.0,
+            land_width: 5.2,
+            lower_z_band: (-1.0, 1.0),
+            upper_z_band: (1.0, 3.0),
+            profile,
+            disc_centers: if matches!(profile, MagneticRailProfile::DiscArray { .. }) {
+                [-5.0, 0.0, 5.0]
+                    .map(|x| add(channel_center, v(x, 0.0)))
+                    .to_vec()
+            } else {
+                vec![]
+            },
+            placement: Some(GasketPlacement::Generated),
+            pair_id: None,
+            mirror_axis: None,
+            unlinked: false,
+            fit_error: None,
+        },
+    }
+}
+
+#[test]
+fn magnetic_rail_reports_obstacles_and_blind_stock_shortfalls() {
+    let profile = MagneticRailProfile::Bar {
+        end_cap: MagneticRailEndCap::Square,
+    };
+    let mut snapshot = magnetic_snapshot(rail_spec(profile));
+    snapshot.keepouts.push(keepout(
+        "cap-upper",
+        KeepoutKind::KeycapEnvelope,
+        rect(49.0, 55.0, 51.0, 57.0),
+        (2.0, 4.0),
+    ));
+    let mut evaluator = evaluator(snapshot, &labelled_document());
+    let rail = test_rail("active", v(50.0, 52.0), profile);
+    let peers = draft([
+        (test_rail("peer", v(60.0, 52.0), profile), true),
+        (
+            PlacementItem::GasketSupport {
+                support: support("gasket", v(50.0, 55.0), 0.5),
+            },
+            true,
+        ),
+    ]);
+    let evaluation = evaluator.evaluate_item(&peers, &rail);
+    for (id, kind, label) in [
+        ("usb", PlacementObstacleKind::PortOpening, "USB-C opening"),
+        (
+            "peer",
+            PlacementObstacleKind::SiblingMagneticRail,
+            "magnetic rail",
+        ),
+        (
+            "gasket",
+            PlacementObstacleKind::SiblingGasket,
+            "gasket support",
+        ),
+        ("cap-upper", PlacementObstacleKind::KeycapEnvelope, "keycap"),
+    ] {
+        assert!(
+            evaluation
+                .obstacles
+                .iter()
+                .any(|o| o.blocker_id == id && o.kind == kind && o.label == label && !o.near),
+            "missing {id}: {:?}",
+            evaluation.obstacles
+        );
+    }
+    for (at, kind, label) in [
+        (
+            v(30.0, 53.5),
+            PlacementObstacleKind::StepLip,
+            "alignment step lip",
+        ),
+        (v(30.0, 56.0), PlacementObstacleKind::CaseWall, "case wall"),
+        (
+            v(30.0, 59.0),
+            PlacementObstacleKind::CaseExterior,
+            "case exterior",
+        ),
+        (v(30.0, 25.0), PlacementObstacleKind::Pcb, "PCB"),
+    ] {
+        let evaluation =
+            evaluator.evaluate_item(&PlacementDraft::default(), &test_rail("probe", at, profile));
+        assert!(
+            evaluation
+                .obstacles
+                .iter()
+                .any(|o| o.kind == kind && o.label == label && !o.near),
+            "missing {label}: {:?}",
+            evaluation.obstacles
+        );
+    }
+    let mut too_short = test_rail("short", v(30.0, 2.0), profile);
+    if let PlacementItem::MagneticRail { rail } = &mut too_short {
+        rail.length = 14.0;
+        rail.lower_z_band.0 = -4.5;
+        rail.upper_z_band.1 = 5.5;
+    }
+    let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &too_short);
+    for (id, deficit) in [
+        ("rail-length", 1.0),
+        ("pocket-floor", 0.5),
+        ("pocket-roof", 0.5),
+    ] {
+        let hit = evaluation
+            .obstacles
+            .iter()
+            .find(|o| o.blocker_id == id)
+            .unwrap();
+        assert_eq!(hit.kind, PlacementObstacleKind::MagneticFit);
+        assert!(!hit.near);
+        assert_close(hit.deficit_mm, deficit);
+    }
+}
+
+#[test]
+fn projecting_a_disc_rail_reflects_the_basis_land_and_all_pockets() {
+    let profile = MagneticRailProfile::DiscArray { spacing_mm: 5.0 };
+    let mirror = MirrorPartner {
+        instance_id: "right".into(),
+        mapping: pose(125.0, 5.0, 12.0),
+    };
+    let source = test_rail("rail", v(30.0, 5.0), profile);
+    let evaluator = evaluator(magnetic_snapshot(rail_spec(profile)), &empty_document());
+    let projected = mirror.project(&source);
+    let geometry = |item| match evaluator.geometry(item) {
+        Some(PlacementGeometry::MagneticRail(rail)) => rail,
+        _ => panic!("rail geometry expected"),
+    };
+    let (from, to) = (geometry(&source), geometry(&projected));
+    assert_point(to.at, mirror.project_point(from.at));
+    assert_point(to.channel_center, mirror.project_point(from.channel_center));
+    assert_point(
+        to.tangent,
+        pair::forward_vector(mirror.mapping, from.tangent),
+    );
+    assert_point(to.normal, pair::forward_vector(mirror.mapping, from.normal));
+    for (from, to) in from
+        .disc_centers
+        .iter()
+        .zip(&to.disc_centers)
+        .chain(from.land_footprint.iter().zip(&to.land_footprint))
+    {
+        assert_point(*to, mirror.project_point(*from));
+    }
+}
+
+#[test]
+fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
+    let profile = MagneticRailProfile::Bar {
+        end_cap: MagneticRailEndCap::Square,
+    };
+    let document = empty_document();
+    let rails = evaluator(magnetic_snapshot(rail_spec(profile)), &document);
+    let pinned = test_rail("pinned-rail", v(30.0, 4.0), profile);
+    let gasket = PlacementItem::GasketSupport {
+        support: support("pinned-gasket", v(60.0, 7.0), 0.5),
+    };
+    let base = draft([(pinned.clone(), false), (gasket.clone(), true)]);
+    let mut current = base.clone();
+    current.place(pinned.clone());
+    let generated = current.regenerate_unpinned(
+        &rails,
+        [
+            test_rail("rail-overlap", v(33.0, 4.0), profile),
+            test_rail("gasket-overlap", v(62.0, 4.0), profile),
+            test_rail("clear", v(84.0, 4.0), profile),
+        ],
+    );
+    assert_eq!(generated.get("pinned-rail"), current.get("pinned-rail"));
+    assert_eq!(generated.get("pinned-gasket"), current.get("pinned-gasket"));
+    assert_eq!(generated.candidates.len(), 3);
+    assert!(!generated.get("clear").unwrap().pinned);
+
+    let mut next = generated;
+    next.place(suspension("mount", v(50.0, 30.0)));
+    next.place(PlacementItem::GasketSupport {
+        support: support("pinned-gasket", v(61.0, 7.0), 0.51),
+    });
+    let edits = next.commit_edits(&base, &board_target(), None);
+    assert_eq!(edits.len(), 3);
+    assert!(matches!(
+        edits[1].change,
+        MechanicalChange::SetGasketSupportPlacement { .. }
+    ));
+    assert!(matches!(
+        edits[0].change,
+        MechanicalChange::SetMountCollection { .. }
+    ));
+    let MechanicalChange::SetMagneticRailPlacement { rails } = &edits[2].change else {
+        panic!("missing rail edit");
+    };
+    assert_eq!(rails.len(), 1);
+    assert_eq!(rails[0].id, "pinned-rail");
+    assert_eq!(rails[0].length, Some(20.0));
+    assert_eq!(rails[0].anchor, 0.25);
+    assert_eq!(rails[0].placement, Some(GasketPlacement::User));
+    let before_unpin = next.clone();
+    assert!(next.set_pinned("pinned-rail", false));
+    assert!(matches!(
+        next.commit_edits(&before_unpin, &board_target(), None)
+            .as_slice(),
+        [MechanicalEdit {
+            change: MechanicalChange::ResetMagneticRailPlacement,
+            ..
+        }]
+    ));
+
+    let snapshot = magnetic_snapshot(magnets_spec());
+    let mut magnets = evaluator(snapshot, &document);
+    let pocket = closure("pinned-pocket", v(25.0, 5.0));
+    let draft = draft([(pocket.clone(), true), (gasket, true)]);
+    let overlap = closure("pocket-overlap", v(26.0, 5.0));
+    let hit = magnets.evaluate_item(&draft, &overlap);
+    assert!(hit.obstacles.iter().any(|o| o.blocker_id == "pinned-pocket"
+        && o.kind == PlacementObstacleKind::SiblingMount
+        && o.label == "magnet pocket"
+        && !o.near));
+    let generated =
+        draft.regenerate_unpinned(&magnets, [overlap, closure("pocket-clear", v(85.0, 4.0))]);
+    assert_eq!(generated.get("pinned-pocket"), draft.get("pinned-pocket"));
+    assert_eq!(generated.candidates.len(), 3);
+    assert!(generated.get("pocket-clear").is_some());
+}

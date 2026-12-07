@@ -75,8 +75,8 @@ pub fn build_live_snapshot(
 /// Evaluates one dragged target against `snapshot`. Sorted worst-first,
 /// capped at `MAX_LIVE_HITS`. Empty vec means clear.
 ///
-/// Non-finite or degenerate targets (NaN/inf pose, empty footprint,
-/// zero-length track geometry) return an empty vec without panicking.
+/// Degenerate magnetic closures report a fit blocker. Other non-finite or
+/// degenerate targets return an empty vec without panicking.
 pub fn evaluate_drag(
     snapshot: &LiveClearanceSnapshot,
     target: &DragTarget,

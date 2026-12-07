@@ -30,6 +30,9 @@ pub struct LiveClearanceSnapshot {
     pub(super) holes: Vec<Vec<Vec2>>,
     pub(super) supports: Vec<MechanicalGasketSupport>,
     pub(super) tracks: Vec<MechanicalGasketTrack>,
+    pub(super) magnetic_rails: Vec<ResolvedMagneticRail>,
+    pub(super) closure_spec: Option<CaseClosureSpec>,
+    pub(super) magnetic_shell: Option<MagneticShell>,
     pub(super) mounts: Vec<(Mount, MechanicalMountCollection)>,
     pub(super) battery: Option<MechanicalBattery>,
     pub(super) clearance: f64,
@@ -50,6 +53,49 @@ pub struct LiveClearanceSnapshot {
     pub(super) travel_up: f64,
     pub(super) travel_tolerance: f64,
     pub(super) tray_driver_radius: Option<f64>,
+}
+
+/// Magnetic closure datums recovered from the compiled case bodies.
+#[derive(Clone, Debug)]
+pub(super) struct MagneticShell {
+    pub(super) floor: f64,
+    pub(super) seam: f64,
+    pub(super) roof: f64,
+    pub(super) step_interior: Vec<Contour>,
+    pub(super) top_cutouts: Vec<Vec<Vec2>>,
+    pub(super) gasket_tower: Option<GasketTower>,
+    pub(super) gasket_grooves: Vec<CaseOpening>,
+    pub(super) magnet_pocket_radius: Option<f64>,
+    pub(super) lower_pocket: Option<(f64, f64)>,
+    pub(super) upper_pocket: Option<(f64, f64)>,
+    pub(super) lower_bar_rounded: bool,
+    pub(super) upper_bar_rounded: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct GasketTower {
+    pub(super) inner: f64,
+    pub(super) width: f64,
+    pub(super) extra_length: f64,
+    pub(super) z_band: (f64, f64),
+}
+
+/// Magnetic closure checks use the case compiler's minimum blind floor, roof,
+/// and radial septum. Discrete magnets have a fixed 1 mm minimum.
+pub(super) fn magnetic_min_wall(snapshot: &LiveClearanceSnapshot) -> f64 {
+    match &snapshot.closure_spec {
+        Some(CaseClosureSpec::Magnets { .. }) => 1.0,
+        Some(CaseClosureSpec::MagneticRails { min_wall_mm, .. }) => *min_wall_mm,
+        _ => 0.0,
+    }
+}
+
+pub(super) fn is_magnet_mount(
+    snapshot: &LiveClearanceSnapshot,
+    collection: MechanicalMountCollection,
+) -> bool {
+    collection == MechanicalMountCollection::Closure
+        && matches!(snapshot.closure_spec, Some(CaseClosureSpec::Magnets { .. }))
 }
 
 /// Classification of the obstacle blocking a dragged item.
@@ -73,6 +119,12 @@ pub enum LiveBlockerKind {
     SiblingMount,
     /// Sibling gasket support or PCB/plate tab.
     SiblingGasket,
+    SiblingMagneticRail,
+    StepLip,
+    Pcb,
+    CaseExterior,
+    /// A rail or pocket whose own dimensions cannot be built.
+    MagneticFit,
     /// Keycap envelope (for targets reaching the plate-top band).
     KeycapEnvelope,
 }
@@ -112,6 +164,9 @@ pub enum DragTarget {
     Mount {
         mount: Mount,
         collection: MechanicalMountCollection,
+    },
+    MagneticRail {
+        rail: ResolvedMagneticRail,
     },
     Port {
         opening_id: String,

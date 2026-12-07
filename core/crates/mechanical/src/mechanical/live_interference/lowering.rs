@@ -1,5 +1,9 @@
-use super::types::{DragTarget, LiveClearanceSnapshot, mount_top, sanitized};
+use super::placement_draft::{MagnetPocketGeometry, MagneticRailGeometry};
+use super::types::{
+    DragTarget, LiveClearanceSnapshot, is_magnet_mount, magnetic_min_wall, mount_top, sanitized,
+};
 use crate::geometry2d::*;
+use crate::mechanical::gasket::gasket_pad_footprint;
 use crate::mechanical::keepouts::{mount_radius, mount_z_band};
 use crate::model::*;
 use boardstudio_model::mechanical::change::MechanicalMountCollection;
@@ -26,7 +30,7 @@ pub(super) fn valid_band(z: (f64, f64)) -> Option<(f64, f64)> {
     (z.0.is_finite() && z.1.is_finite() && z.1 > z.0).then_some(z)
 }
 
-fn shape(points: Vec<Vec2>, z_band: (f64, f64), required: f64) -> Option<LoweredShape> {
+pub(super) fn shape(points: Vec<Vec2>, z_band: (f64, f64), required: f64) -> Option<LoweredShape> {
     if !is_finite_polygon(&points) {
         return None;
     }
@@ -40,7 +44,15 @@ fn shape(points: Vec<Vec2>, z_band: (f64, f64), required: f64) -> Option<Lowered
     })
 }
 
-fn circle_shape(at: Vec2, radius: f64, z_band: (f64, f64), required: f64) -> Option<LoweredShape> {
+pub(super) fn circle_shape(
+    at: Vec2,
+    radius: f64,
+    z_band: (f64, f64),
+    required: f64,
+) -> Option<LoweredShape> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
     let mut lowered = shape(
         regular_polygon(at, radius, radius, 32, true),
         z_band,
@@ -48,6 +60,209 @@ fn circle_shape(at: Vec2, radius: f64, z_band: (f64, f64), required: f64) -> Opt
     )?;
     lowered.circle = Some((at, radius));
     Some(lowered)
+}
+
+pub(super) fn magnet_pocket_geometry(
+    snapshot: &LiveClearanceSnapshot,
+    mount: &Mount,
+    board_id: &str,
+) -> Option<MagnetPocketGeometry> {
+    let Some(CaseClosureSpec::Magnets { depth_mm, .. }) = snapshot.closure_spec else {
+        return None;
+    };
+    let shell = snapshot.magnetic_shell.as_ref()?;
+    let pocket_radius = shell
+        .magnet_pocket_radius
+        .unwrap_or(mount.hole_diameter / 2.0);
+    let land_radius = mount.boss_diameter.map_or_else(
+        || pocket_radius + magnetic_min_wall(snapshot),
+        |diameter| (diameter / 2.0).max(pocket_radius),
+    );
+    if !mount.at.is_finite()
+        || !pocket_radius.is_finite()
+        || pocket_radius <= 0.0
+        || !land_radius.is_finite()
+    {
+        return None;
+    }
+    Some(MagnetPocketGeometry {
+        mount_id: mount.id.clone(),
+        board_id: board_id.to_owned(),
+        at: mount.at,
+        pocket_radius,
+        land_radius,
+        lower_z_band: valid_band(
+            shell
+                .lower_pocket
+                .unwrap_or((shell.seam - depth_mm, shell.seam)),
+        )?,
+        upper_z_band: valid_band(
+            shell
+                .upper_pocket
+                .unwrap_or((shell.seam, shell.seam + depth_mm)),
+        )?,
+        land_z_band: valid_band((shell.floor, shell.seam)),
+    })
+}
+
+pub(super) fn magnetic_rail_geometry(
+    snapshot: &LiveClearanceSnapshot,
+    rail: &ResolvedMagneticRail,
+    board_id: &str,
+) -> Option<MagneticRailGeometry> {
+    let shell = snapshot.magnetic_shell.as_ref()?;
+    if ![rail.at, rail.tangent, rail.normal, rail.channel_center]
+        .iter()
+        .all(|point| point.is_finite())
+        || ![
+            rail.length,
+            rail.channel_width,
+            rail.land_width,
+            rail.pocket_depth,
+        ]
+        .iter()
+        .all(|dim| dim.is_finite() && *dim > 0.0)
+        || (distance(rail.tangent, Vec2::default()) - 1.0).abs() > 1e-6
+        || (distance(rail.normal, Vec2::default()) - 1.0).abs() > 1e-6
+        || (rail.tangent.x * rail.normal.x + rail.tangent.y * rail.normal.y).abs() > 1e-6
+    {
+        return None;
+    }
+    let wall = magnetic_min_wall(snapshot);
+    let inner = (rail.channel_center.x - rail.at.x) * rail.normal.x
+        + (rail.channel_center.y - rail.at.y) * rail.normal.y
+        - wall
+        - rail.channel_width / 2.0;
+    let land_footprint = gasket_pad_footprint(
+        rail.at,
+        rail.tangent,
+        rail.normal,
+        rail.length + 2.0 * wall,
+        rail.land_width,
+        inner,
+    );
+    let channel_footprint = rail_channel_footprint(rail, shell.lower_bar_rounded);
+    if !is_finite_polygon(&channel_footprint) || !is_finite_polygon(&land_footprint) {
+        return None;
+    }
+    Some(MagneticRailGeometry {
+        rail_id: rail.id.clone(),
+        board_id: board_id.to_owned(),
+        profile: rail.profile,
+        at: rail.at,
+        channel_center: rail.channel_center,
+        tangent: rail.tangent,
+        normal: rail.normal,
+        length: rail.length,
+        channel_width: rail.channel_width,
+        pocket_depth: rail.pocket_depth,
+        land_width: rail.land_width,
+        channel_footprint,
+        upper_channel_footprint: (shell.lower_bar_rounded != shell.upper_bar_rounded)
+            .then(|| rail_channel_footprint(rail, shell.upper_bar_rounded)),
+        land_footprint,
+        disc_centers: match rail.profile {
+            MagneticRailProfile::DiscArray { .. } => rail.disc_centers.clone(),
+            MagneticRailProfile::Bar { .. } => Vec::new(),
+        },
+        lower_z_band: valid_band(rail.lower_z_band)?,
+        upper_z_band: valid_band(rail.upper_z_band)?,
+        land_z_band: valid_band((shell.floor, shell.seam))?,
+    })
+}
+
+pub(super) fn rail_channel_footprint(rail: &ResolvedMagneticRail, rounded: bool) -> Vec<Vec2> {
+    let radius = rail.channel_width / 2.0;
+    if rounded {
+        // The stadium is the convex hull of its two end discs. Sample in the
+        // rail frame so reflection preserves its cardinal extrema.
+        let half_span = ((rail.length - rail.channel_width) / 2.0).max(0.0);
+        let circle = regular_polygon(Vec2::default(), radius, radius, 32, true);
+        return convex_hull(
+            [-half_span, half_span]
+                .into_iter()
+                .flat_map(|end| {
+                    circle.iter().map(move |point| {
+                        add(
+                            rail.channel_center,
+                            add(
+                                scale(rail.tangent, end + point.x),
+                                scale(rail.normal, point.y),
+                            ),
+                        )
+                    })
+                })
+                .collect(),
+        );
+    }
+    gasket_pad_footprint(
+        rail.channel_center,
+        rail.tangent,
+        rail.normal,
+        rail.length,
+        rail.channel_width,
+        -radius,
+    )
+}
+
+fn lower_magnet_mount(snapshot: &LiveClearanceSnapshot, mount: &Mount) -> Option<Lowered> {
+    let pocket = magnet_pocket_geometry(snapshot, mount, "")?;
+    Some(Lowered {
+        target_id: mount.id.clone(),
+        shapes: vec![
+            circle_shape(
+                pocket.at,
+                pocket.land_radius,
+                pocket.land_z_band.unwrap_or(pocket.lower_z_band),
+                snapshot.clearance,
+            )?,
+            circle_shape(
+                pocket.at,
+                pocket.pocket_radius,
+                pocket.upper_z_band,
+                snapshot.clearance,
+            )?,
+        ],
+        ignore_owners: vec![mount.id.clone()],
+        wall_required: 0.0,
+    })
+}
+
+pub(super) fn lower_rail(
+    snapshot: &LiveClearanceSnapshot,
+    rail: &ResolvedMagneticRail,
+) -> Option<Lowered> {
+    let geometry = magnetic_rail_geometry(snapshot, rail, "")?;
+    let mut shapes = vec![shape(
+        geometry.land_footprint,
+        geometry.land_z_band,
+        snapshot.clearance,
+    )?];
+    match rail.profile {
+        MagneticRailProfile::Bar { .. } => shapes.push(shape(
+            geometry
+                .upper_channel_footprint
+                .unwrap_or(geometry.channel_footprint),
+            geometry.upper_z_band,
+            snapshot.clearance,
+        )?),
+        MagneticRailProfile::DiscArray { .. } => {
+            shapes.extend(geometry.disc_centers.into_iter().filter_map(|at| {
+                circle_shape(
+                    at,
+                    rail.channel_width / 2.0,
+                    geometry.upper_z_band,
+                    snapshot.clearance,
+                )
+            }))
+        }
+    }
+    Some(Lowered {
+        target_id: rail.id.clone(),
+        shapes,
+        ignore_owners: vec![rail.id.clone()],
+        wall_required: 0.0,
+    })
 }
 
 /// Compiled gasket pad footprint (plan §3.3): spans
@@ -71,7 +286,7 @@ pub(super) fn support_points(
     {
         return None;
     }
-    let points = crate::mechanical::gasket::gasket_pad_footprint(
+    let points = gasket_pad_footprint(
         support.at,
         support.tangent,
         support.normal,
@@ -129,6 +344,26 @@ pub(super) fn is_self_or_pair(
         || target.pair_id.as_deref() == Some(sibling.id.as_str())
         || sibling.pair_id.as_deref() == Some(target.id.as_str())
         || (target.pair_id.is_some() && target.pair_id == sibling.pair_id)
+}
+
+/// The support's compiled tower footprint follows the pad when it moves.
+pub(super) fn gasket_tower_shape(
+    snapshot: &LiveClearanceSnapshot,
+    support: &MechanicalGasketSupport,
+) -> Option<LoweredShape> {
+    let tower = snapshot.magnetic_shell.as_ref()?.gasket_tower.as_ref()?;
+    shape(
+        gasket_pad_footprint(
+            support.at,
+            support.tangent,
+            support.normal,
+            support.length + tower.extra_length,
+            tower.width,
+            tower.inner,
+        ),
+        tower.z_band,
+        snapshot.clearance,
+    )
 }
 
 fn widened(snapshot: &LiveClearanceSnapshot, z: (f64, f64)) -> (f64, f64) {
@@ -204,6 +439,10 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             ignore_owners: vec![tab_id.clone()],
             wall_required: snapshot.minimum_wall,
         }),
+        DragTarget::MagneticRail { rail } => lower_rail(snapshot, rail),
+        DragTarget::Mount { mount, collection } if is_magnet_mount(snapshot, *collection) => {
+            lower_magnet_mount(snapshot, mount)
+        }
         DragTarget::Mount { mount, collection } => {
             if !mount.at.is_finite() {
                 return None;

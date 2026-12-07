@@ -1,6 +1,9 @@
 use super::geometry::centroid;
 use super::lowering::valid_band;
-use super::types::{LiveClearanceSnapshot, SUPPORT_END_GAP_MM, SnapshotKeepout, sanitized};
+use super::types::{
+    GasketTower, LiveClearanceSnapshot, MagneticShell, SUPPORT_END_GAP_MM, SnapshotKeepout,
+    sanitized,
+};
 use crate::mechanical::gasket::shared as gasket;
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::KeepoutMap;
@@ -9,6 +12,7 @@ use crate::mechanical::profiles::{default_internal_gasket, empty_assembly};
 use crate::mechanical::stack;
 use crate::mechanical::types::{MechanicalResolver, expanded_outline};
 use crate::model::*;
+use boardstudio_core_kernel::geometry::tessellate_exact_ring;
 use boardstudio_model::mechanical::change::MechanicalMountCollection;
 
 /// Cached, immutable clearance context for one accepted `(scope, revision)`.
@@ -99,6 +103,13 @@ pub(super) fn build_live_snapshot_impl(
         None => (config.mount == MechanicalMount::Gasket).then_some(GasketStyle::PoronStrip),
     };
     let is_gasket = gasket_style.is_some();
+    let closure_spec = match &config.architecture {
+        Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.clone(),
+        _ => None,
+    };
+    let magnetic_shell = closure_spec
+        .as_ref()
+        .and_then(|spec| derive_magnetic_shell(&config, assembly, spec));
     let mut mounts: Vec<(Mount, MechanicalMountCollection)> = config
         .mounts
         .iter()
@@ -119,11 +130,13 @@ pub(super) fn build_live_snapshot_impl(
             }
         }
     }
-    mounts.extend(
-        closure_mounts
-            .into_iter()
-            .map(|mount| (mount, MechanicalMountCollection::Closure)),
-    );
+    if !matches!(closure_spec, Some(CaseClosureSpec::MagneticRails { .. })) {
+        mounts.extend(
+            closure_mounts
+                .into_iter()
+                .map(|mount| (mount, MechanicalMountCollection::Closure)),
+        );
+    }
     let (travel_down, travel_up, travel_tolerance) = if !is_gasket {
         (0.0, 0.0, 0.0)
     } else if let Some(EnclosureArchitecture::Gasket {
@@ -193,6 +206,9 @@ pub(super) fn build_live_snapshot_impl(
         holes,
         supports,
         tracks: assembly.gasket_tracks.clone(),
+        magnetic_rails: assembly.magnetic_rails.clone(),
+        closure_spec,
+        magnetic_shell,
         mounts,
         battery: config.battery.clone(),
         clearance: sanitized(config.clearance),
@@ -211,6 +227,163 @@ pub(super) fn build_live_snapshot_impl(
         travel_tolerance,
         tray_driver_radius,
     }
+}
+
+fn derive_magnetic_shell(
+    config: &MechanicalConfiguration,
+    assembly: &MechanicalAssembly,
+    closure: &CaseClosureSpec,
+) -> Option<MagneticShell> {
+    if !matches!(
+        closure,
+        CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }
+    ) {
+        return None;
+    }
+    let case = |id| {
+        assembly
+            .case
+            .bodies
+            .iter()
+            .find(|entry| entry.body.id == id)
+    };
+    let bottom = &case("bottom")?.body;
+    let top_case = case("top-case")?;
+    let top = &top_case.body;
+    let seam = top.z?;
+    let floor = bottom.z? + bottom.thickness;
+    let roof = seam + top.thickness;
+    // The gasket compiler restores stock inside the StepRabbet subtraction.
+    // The restored contour is the inboard groove boundary, including corners.
+    let step_interior = if top
+        .ops
+        .iter()
+        .any(|op| matches!(op, BodyOp::StepRabbet { .. }))
+    {
+        top.ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::Extrude { id, outer, .. } if id.starts_with("alignment-interior:") => {
+                    Some(Contour {
+                        points: tessellate_exact_ring(outer, 0.01),
+                        hole: false,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let find_pocket = |body: &CaseBody| {
+        body.ops.iter().find_map(|op| match op {
+            BodyOp::SubtractCylinder {
+                radius,
+                z_min,
+                z_max,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+                ..
+            } => Some((*radius, (*z_min, *z_max))),
+            _ => None,
+        })
+    };
+    let lower = find_pocket(bottom);
+    let upper = find_pocket(top);
+    let rounded = |body| match closure {
+        CaseClosureSpec::MagneticRails {
+            profile: MagneticRailProfile::Bar { end_cap },
+            ..
+        } => match end_cap {
+            MagneticRailEndCap::Rounded => true,
+            MagneticRailEndCap::Square => false,
+            MagneticRailEndCap::Auto => *gasket::part_method(config, body) == PlateMethod::Cnc,
+        },
+        _ => false,
+    };
+    Some(MagneticShell {
+        floor,
+        seam,
+        roof,
+        step_interior,
+        top_cutouts: top_case
+            .contours
+            .iter()
+            .filter(|ring| ring.hole)
+            .map(|ring| ring.points.clone())
+            .collect(),
+        gasket_tower: derive_gasket_tower(bottom, &assembly.gasket_supports),
+        gasket_grooves: if matches!(
+            config.architecture,
+            Some(EnclosureArchitecture::Gasket {
+                style: GasketStyle::ORing,
+                ..
+            })
+        ) {
+            [bottom, top]
+                .into_iter()
+                .flat_map(|body| &body.ops)
+                .filter_map(|op| match op {
+                    BodyOp::SubtractPrism {
+                        ring,
+                        z_min,
+                        z_max,
+                        semantic: Some(FeatureSemantic::GasketSeat),
+                        ..
+                    } => Some(CaseOpening {
+                        points: tessellate_exact_ring(ring, 0.01),
+                        z: *z_min,
+                        height: z_max - z_min,
+                    }),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        magnet_pocket_radius: lower.or(upper).map(|(radius, _)| radius),
+        lower_pocket: lower.map(|(_, band)| band),
+        upper_pocket: upper.map(|(_, band)| band),
+        lower_bar_rounded: rounded("bottom"),
+        upper_bar_rounded: rounded("top-case"),
+    })
+}
+
+fn derive_gasket_tower(
+    bottom: &CaseBody,
+    supports: &[MechanicalGasketSupport],
+) -> Option<GasketTower> {
+    bottom.ops.iter().find_map(|op| {
+        let BodyOp::UnionPrism {
+            id,
+            ring,
+            z_min,
+            z_max,
+            ..
+        } = op
+        else {
+            return None;
+        };
+        // Exact lowering appends the op index to the original feature id.
+        let (support_id, _) = id.strip_prefix("tower:")?.rsplit_once(':')?;
+        let support = supports.iter().find(|support| support.id == support_id)?;
+        let points = tessellate_exact_ring(ring, 0.01);
+        let extent = |axis: Vec2| {
+            points
+                .iter()
+                .map(|p| (p.x - support.at.x) * axis.x + (p.y - support.at.y) * axis.y)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), distance| {
+                    (lo.min(distance), hi.max(distance))
+                })
+        };
+        let (inner, outer) = extent(support.normal);
+        let (start, end) = extent(support.tangent);
+        Some(GasketTower {
+            inner,
+            width: outer - inner,
+            extra_length: end - start - support.length,
+            z_band: valid_band((*z_min, *z_max))?,
+        })
+    })
 }
 
 /// Final compiled shell silhouette: the resolved bottom body's contours
