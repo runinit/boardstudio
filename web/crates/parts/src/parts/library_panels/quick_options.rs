@@ -5,12 +5,10 @@
 //! preview shows is exactly the one placement uses.
 use super::*;
 use crate::parts::generator_settings::{
-    generator_apply_resolver, owner_is_current, prepare_generator_candidate,
+    generator_apply_resolver, make_owner, owner_is_current, prepare_generator_candidate,
 };
-use crate::parts_custom_definition::parts_document_owner;
 use crate::parts_generator_input::effective_value;
 use boardstudio_model::model::PartDefinition;
-use boardstudio_web_ui_model::parts_state::GeneratorEditOwner;
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceStyle, OptionTogglePills};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, use_scoped_commit};
 use serde_json::Value;
@@ -221,24 +219,13 @@ pub(super) fn GeneratorQuickOptions(
         generator_parameter_schema(source).await
     }));
     let schema = schema.read().clone();
-    let owner = definition
-        .generator
-        .as_ref()
-        .map(|generator| GeneratorEditOwner {
-            owner: parts_document_owner(&snapshot, scope.as_ref()),
-            captured_scope: scope.clone(),
-            captured_selection: selected(),
-            selection_generation: Some(selection_generation()),
-            definition_id: definition.id.clone(),
-            base_definition: (*definition).clone(),
-            source: generator.source.clone(),
-            generator_version: generator.version.clone(),
-            project_owned_at_start: snapshot
-                .document
-                .definitions
-                .iter()
-                .any(|accepted| accepted.id == definition.id),
-        });
+    let owner = make_owner(
+        &snapshot,
+        scope.clone(),
+        selected(),
+        &definition,
+        selection_generation(),
+    );
     let apply = use_callback({
         let (runtime, commit, owner) = (runtime.clone(), commit.clone(), owner.clone());
         let schema = schema.clone().and_then(Result::ok);

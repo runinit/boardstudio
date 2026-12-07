@@ -79,7 +79,7 @@ fn KeyboardCard(document: KeyboardCardSource, current: bool, rename_open: Signal
     rsx! {
         article { class: "project-card", "data-current": current.then_some("true"), "data-project-id": "{doc.id}",
             Button {
-                variant: ButtonVariant::Ghost, class: "project-card-main", button_type: "button",
+                variant: ButtonVariant::Ghost, class: "project-card-main",
                 aria_label: "{action_name}", aria_current: current.then_some("true".to_owned()),
                 onclick: move |_| open_saved_project(&store.runtime(), current, &open_id, browser),
                 LibraryPreview { preview: p, fallback: "Preview unavailable".to_owned() }
@@ -92,11 +92,11 @@ fn KeyboardCard(document: KeyboardCardSource, current: bool, rename_open: Signal
             div { class: "project-card-actions",
                 if current {
                     Tooltip {
-                        TooltipTrigger { r#as: move |attrs: Vec<Attribute>| rsx! { Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button", aria_label: "Rename project", onclick: move |_| open_rename_bar(rename_open), Pencil { class: "size-3.5" } } } }
+                        TooltipTrigger { r#as: move |attrs: Vec<Attribute>| rsx! { Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, aria_label: "Rename project", onclick: move |_| open_rename_bar(rename_open), Pencil { class: "size-3.5" } } } }
                         TooltipContent { "Rename project" }
                     }
                     Tooltip {
-                        TooltipTrigger { r#as: move |attrs: Vec<Attribute>| rsx! { Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button", aria_label: "Save project copy", onclick: move |_| store.runtime().export_project_copy(), Download { class: "size-3.5" } } } }
+                        TooltipTrigger { r#as: move |attrs: Vec<Attribute>| rsx! { Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, aria_label: "Save project copy", onclick: move |_| store.runtime().export_project_copy(), Download { class: "size-3.5" } } } }
                         TooltipContent { "Save project copy" }
                     }
                 }
@@ -105,7 +105,7 @@ fn KeyboardCard(document: KeyboardCardSource, current: bool, rename_open: Signal
                         let del_doc = del_doc.clone();
                         attrs.push(Attribute::new("data-project-id", del_id.clone(), None, false));
                         rsx! {
-                            Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon, button_type: "button",
+                            Button { attributes: attrs, variant: ButtonVariant::Ghost, size: ButtonSize::Icon,
                                 aria_label: format!("Delete {del_name}"), aria_haspopup: "dialog", aria_controls: "library-project-delete",
                                 aria_expanded: pending_delete().as_ref().is_some_and(|p| p.id == del_id),
                                 onclick: move |_| pending_delete.set(Some(del_doc.clone())),
@@ -152,7 +152,7 @@ pub(super) fn DemoTray(mut open: Signal<bool>) -> Element {
         div { id: "library-demo-tray", role: "region", class: "library-demo-tray", aria_label: "Demo keyboards",
             div { class: "library-demo-tray-head",
                 h2 { "Try a demo keyboard" }
-                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, button_type: "button", onclick: move |_| open.set(false), "Hide" }
+                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| open.set(false), "Hide" }
             }
             div { class: "library-demo-grid",
                 for demo in demos { DemoCard { key: "{demo.name}", demo } }
@@ -178,7 +178,7 @@ pub(super) fn saved_projects_section(
                     InputGroupAddon { Search {} }
                     InputGroupInput { r#type: InputType::Search, aria_label: "Search saved keyboards", placeholder: "Search projects", value: "{query}", oninput: move |e: FormEvent| search_query.set(e.value()) }
                 }
-                if !query.is_empty() { Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| search_query.set(String::new()), "Clear search" } }
+                if !query.is_empty() { Button { variant: ButtonVariant::Secondary, onclick: move |_| search_query.set(String::new()), "Clear search" } }
             }
         }
         if status == ListStatus::Loading { p { role: "status", class: "flex items-center gap-2 text-sm text-muted-foreground", Spinner {} "Loading saved keyboards…" } }
@@ -238,7 +238,7 @@ pub(super) fn RenameProjectBar(
                     }
                 }
             }
-            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, button_type: "button", onclick: move |_| on_close.call(()), "Done" }
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| on_close.call(()), "Done" }
             if let Some(msg) = name_failure() { div { id: "library-project-name-error", class: "w-full", FieldError { "{msg}" } } }
         }
     }
@@ -254,8 +254,8 @@ pub(super) fn unreadable_projects_list(
             Alert { variant: AlertVariant::Destructive, class: "mt-3 text-xs",
                 strong { "Unreadable saved keyboard: {rec.label}" }
                 p { "{rec.error}" }
-                Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: { let k = rec.key.clone(); move |_| store.runtime().download_raw_project(k.clone()) }, "Download raw saved data (JSON only)" }
-                Button { variant: ButtonVariant::Destructive, button_type: "button", onclick: { let rec = rec.clone(); move |_| pending_unreadable.set(Some(rec.clone())) }, "Delete unreadable keyboard…" }
+                Button { variant: ButtonVariant::Secondary, onclick: { let k = rec.key.clone(); move |_| store.runtime().download_raw_project(k.clone()) }, "Download raw saved data (JSON only)" }
+                Button { variant: ButtonVariant::Destructive, onclick: { let rec = rec.clone(); move |_| pending_unreadable.set(Some(rec.clone())) }, "Delete unreadable keyboard…" }
             }
         }
     }
@@ -314,7 +314,7 @@ pub(super) fn LibraryDeleteDialogs(
             if !delete_error().is_empty() { Alert { variant: AlertVariant::Destructive, "{delete_error()}" } }
             AlertDialogActions {
                 AlertDialogCancel { attributes: vec![Attribute::new("disabled", deleting(), None, false)], "Cancel" }
-                Button { variant: ButtonVariant::Destructive, button_type: "button", disabled: deleting(), onclick: move |_| {
+                Button { variant: ButtonVariant::Destructive, disabled: deleting(), onclick: move |_| {
                     if let Some(proj) = pending_delete() {
                         let (rt, list, id) = (store.runtime(), del_list.clone(), proj.id.clone());
                         run_delete(deleting, delete_error, list.clone(), async move {
@@ -335,7 +335,7 @@ pub(super) fn LibraryDeleteDialogs(
             if !unreadable_err().is_empty() { Alert { variant: AlertVariant::Destructive, "{unreadable_err()}" } }
             AlertDialogActions {
                 AlertDialogCancel { attributes: vec![Attribute::new("disabled", deleting_unreadable(), None, false)], "Cancel" }
-                Button { variant: ButtonVariant::Destructive, button_type: "button", disabled: deleting_unreadable(), onclick: move |_| {
+                Button { variant: ButtonVariant::Destructive, disabled: deleting_unreadable(), onclick: move |_| {
                     if let Some(rec) = pending_unreadable() {
                         let rt = store.runtime();
                         run_delete(deleting_unreadable, unreadable_err, unr_list.clone(), async move {

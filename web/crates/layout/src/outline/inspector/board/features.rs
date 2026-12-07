@@ -56,7 +56,6 @@ pub(super) fn manual_features(
                                 }
                                 if matches!(feature, OutlineFeature::Polygon { .. }) {
                                     Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled,
     onclick: {
                                     let feature_id = feature_id.clone();
@@ -74,7 +73,6 @@ pub(super) fn manual_features(
                                 }
                                 if let Some(version_id) = active_version.as_ref().filter(|_| index > 0) {
                                     Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled,
     aria_label: "Remove {feature_name} {index + 1}",
     onclick: {

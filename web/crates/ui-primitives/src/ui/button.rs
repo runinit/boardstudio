@@ -12,6 +12,8 @@
 //! - the `Outline` variant's border, including `dark:border-input`, is removed: cards style (theme
 //!   contract section 8); focus rings kept.
 //! - optional `aria-current` and `aria-pressed` forward caller-owned header/navigation state.
+//! - `button_type` is a typed `ButtonType` enum (`Button`/`Submit`/`Reset`, default `Button`)
+//!   instead of the upstream free-form string; renders as the native `type` attribute.
 
 use crate::ui::class_merge::merge_classes;
 use dioxus::{core::AttributeValue, prelude::*};
@@ -38,6 +40,25 @@ pub enum ButtonSize {
     Icon,
     IconSm,
     IconXs,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonType {
+    #[default]
+    Button,
+    Submit,
+    Reset,
+}
+
+impl ButtonType {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Button => "button",
+            Self::Submit => "submit",
+            Self::Reset => "reset",
+        }
+    }
 }
 
 impl ButtonVariant {
@@ -301,8 +322,7 @@ pub fn Button(
     #[props(default = ButtonSize::default())] size: ButtonSize,
     #[props(optional)] disabled: bool,
     #[props(into, optional)] href: Option<String>,
-    // TODO: replace button_type with a proper ButtonType enum (e.g. ButtonType::Submit/Reset/Button)
-    #[props(into, optional)] button_type: Option<String>,
+    #[props(default)] button_type: ButtonType,
     #[props(optional)] onclick: Option<EventHandler<MouseEvent>>,
     #[props(optional)] onkeydown: Option<EventHandler<KeyboardEvent>>,
     #[props(optional)] onfocus: Option<EventHandler<FocusEvent>>,
@@ -379,7 +399,7 @@ pub fn Button(
                 id: id.as_deref(),
                 "data-slot": "button",
                 class: "{merged_class}",
-                r#type: button_type.as_deref().unwrap_or("button"),
+                r#type: button_type.as_str(),
                 disabled,
                 "aria-label": aria_label.as_deref(),
                 "aria-current": aria_current.as_deref(),
@@ -392,5 +412,54 @@ pub fn Button(
                 {children}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod button_type_tests {
+    use super::*;
+
+    #[test]
+    fn button_type_defaults_to_button() {
+        assert_eq!(ButtonType::default(), ButtonType::Button);
+    }
+
+    #[test]
+    fn button_type_as_str_matches_native_values() {
+        assert_eq!(ButtonType::Button.as_str(), "button");
+        assert_eq!(ButtonType::Submit.as_str(), "submit");
+        assert_eq!(ButtonType::Reset.as_str(), "reset");
+    }
+
+    fn type_attr_count(edits: &[dioxus::core::Mutation], expected: &str) -> usize {
+        edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit,
+                    dioxus::core::Mutation::SetAttribute {
+                        name,
+                        value: AttributeValue::Text(value),
+                        ..
+                    } if *name == "type" && value == expected
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn button_renders_native_type_attribute() {
+        fn fixture() -> Element {
+            rsx! {
+                Button { "Default" }
+                Button { button_type: ButtonType::Submit, "Submit" }
+                Button { button_type: ButtonType::Reset, "Reset" }
+            }
+        }
+
+        let edits = VirtualDom::new(fixture).rebuild_to_vec().edits;
+        assert_eq!(type_attr_count(&edits, "button"), 1);
+        assert_eq!(type_attr_count(&edits, "submit"), 1);
+        assert_eq!(type_attr_count(&edits, "reset"), 1);
     }
 }

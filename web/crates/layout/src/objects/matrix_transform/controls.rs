@@ -84,7 +84,7 @@ pub(super) fn action(
     mut error: Signal<Option<String>>,
 ) -> Element {
     let controller = controller.clone();
-    rsx! { Button { button_type: "button", variant: ButtonVariant::Secondary, onclick: move |_| error.set(controller.edit(field, value.clone()).err()), "{label}" } }
+    rsx! { Button { variant: ButtonVariant::Secondary, onclick: move |_| error.set(controller.edit(field, value.clone()).err()), "{label}" } }
 }
 
 pub(super) fn toggle(

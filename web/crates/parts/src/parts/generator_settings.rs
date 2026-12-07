@@ -11,14 +11,16 @@ use boardstudio_model::model::PartDefinition;
 use boardstudio_web_catalogue::catalogue;
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{
-    FilePickerButton, TOUCH_CLS, TextareaField, ToggleField,
+    FilePickerButton, NumericField, SelectField, TOUCH_CLS, TextCommitField, TextareaField,
 };
-use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, TextCommitField};
+use boardstudio_web_ui_shared::inspector_primitives::{
+    OptionTogglePills, PanelAccordion, PanelSection, SubSection,
+};
 use boardstudio_web_ui_shared::scoped_commit::{LiveOwner, ScopedCommit, use_scoped_commit};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
-    field::FieldError,
+    field::{FieldError, FieldLabel},
     spinner::Spinner,
 };
 use boardstudio_web_ui_shared::use_owner_generation;
@@ -135,7 +137,7 @@ impl GeneratorFormContext {
     }
 }
 
-fn make_owner(
+pub(crate) fn make_owner(
     snapshot: &AcceptedSnapshot,
     scope: Option<Scope>,
     selection: Option<(Option<Scope>, String)>,
@@ -392,26 +394,25 @@ fn GeneratorForm(
         "3D model placement",
         "Advanced footprint options",
     ];
-    let has_any_group = groups
-        .iter()
-        .any(|group| entries.iter().any(|entry| entry.group == *group));
-    if !has_any_group {
+    if entries.is_empty() {
         return rsx! {};
     }
+    let current_edits = edits();
     rsx! {
-        boardstudio_web_ui_shared::inspector_primitives::PanelSection {
+        PanelSection {
             title: "Footprint options".to_owned(),
             aria_label: "Generator settings".to_owned(),
             for group in groups {
                 {
-                    let group_entries: Vec<_> = entries
+                    let (boolean_entries, field_entries): (Vec<_>, Vec<_>) = entries
                         .iter()
                         .filter(|entry| entry.group == group)
                         .cloned()
-                        .collect();
-                    if group_entries.is_empty() {
+                        .partition(|entry| entry.kind == "boolean");
+                    if boolean_entries.is_empty() && field_entries.is_empty() {
                         rsx! {}
                     } else {
+                        let group_count = boolean_entries.len() + field_entries.len();
                         let grid_class = if group == "Keycap dimensions" {
                             "grid min-w-0 grid-cols-2 gap-2"
                         } else {
@@ -426,11 +427,30 @@ fn GeneratorForm(
                                 role: "group",
                                 class: "{grid_class}",
                                 "aria-label": "{group}",
-                                for entry in group_entries.iter() {
+                                if !boolean_entries.is_empty() {
+                                    OptionTogglePills::<String> {
+                                        aria_label: format!("{group} toggles"),
+                                        options: boolean_entries
+                                            .iter()
+                                            .map(|entry| {
+                                                let pressed = current_edits
+                                                    .get(&entry.key)
+                                                    .unwrap_or(&entry.value)
+                                                    .as_bool()
+                                                    .unwrap_or(false);
+                                                (entry.key.clone(), entry.label.clone(), pressed)
+                                            })
+                                            .collect(),
+                                        on_toggle: move |(key, enabled): (String, bool)| {
+                                            change_parameter.call((key, Value::Bool(enabled)));
+                                        },
+                                    }
+                                }
+                                for entry in field_entries.iter() {
                                     GeneratorParameterField {
                                         key: "{entry.key}",
                                         entry: entry.clone(),
-                                        value: edits().get(&entry.key).cloned().unwrap_or_else(|| entry.value.clone()),
+                                        value: current_edits.get(&entry.key).cloned().unwrap_or_else(|| entry.value.clone()),
                                         on_change: EventHandler::new({ let key = entry.key.clone(); move |value| change_parameter.call((key.clone(), value)) }),
                                         on_import: import_model,
                                         busy: model_uploading(),
@@ -441,10 +461,10 @@ fn GeneratorForm(
                         };
                         if collapsible {
                             rsx! {
-                                boardstudio_web_ui_shared::inspector_primitives::PanelAccordion {
+                                PanelAccordion {
                                     key: "{group}",
                                     title: group.to_owned(),
-                                    badge: group_entries.len().to_string(),
+                                    badge: group_count.to_string(),
                                     default_open: false,
                                     {fields}
                                 }
@@ -453,7 +473,7 @@ fn GeneratorForm(
                             rsx! { Fragment { key: "{group}", {fields} } }
                         } else {
                             rsx! {
-                                boardstudio_web_ui_shared::inspector_primitives::SubSection {
+                                SubSection {
                                     key: "{group}",
                                     title: group.to_owned(),
                                     {fields}
@@ -505,7 +525,7 @@ fn GeneratorParameterField(
         });
         return rsx! {
             div { class: "grid min-w-0 gap-1.5",
-                boardstudio_web_ui_shared::ui::field::FieldLabel { "{label}" }
+                FieldLabel { "{label}" }
                 p { class: "m-0 min-w-0 break-all font-mono text-[11px] text-muted-foreground",
                     if current.is_empty() { "None attached" } else { "{current}" }
                 }
@@ -545,15 +565,6 @@ fn GeneratorParameterField(
         };
     }
     match entry.kind.as_str() {
-        "boolean" => rsx! {
-            ToggleField {
-                id: format!("generator-toggle-{key}-{}", dioxus::core::current_scope_id().0),
-                label: "{label}",
-                aria_label: key.clone(),
-                checked: value.as_bool().unwrap_or(false),
-                on_commit: move |checked| on_change.call(Value::Bool(checked)),
-            }
-        },
         "array" | "object" | "anchor" => {
             let lower_key = key.to_ascii_lowercase();
             if lower_key.ends_with("_xyz_offset")
@@ -586,7 +597,7 @@ fn GeneratorParameterField(
                 };
                 return rsx! {
                     div { class: "grid min-w-0 gap-1",
-                        boardstudio_web_ui_shared::ui::field::FieldLabel { "{label}" }
+                        FieldLabel { "{label}" }
                         div { class: "grid min-w-0 grid-cols-3 gap-1.5",
                             for (index, axis_name) in [(0, "X"), (1, "Y"), (2, "Z")] {
                                 NumericField {
@@ -653,5 +664,165 @@ fn GeneratorParameterField(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview_logic::test_fixtures::{collect_dom_attrs, definition as mx_definition};
+    use boardstudio_web_runtime::test_support::{TestDoc, new_native_runtime, settle_vdom};
+    use dioxus::core::{AttributeValue, ElementId, Mutation, VirtualDom};
+    use dioxus::html::{
+        HasMouseData, HtmlEventConverter, InteractionElementOffset, InteractionLocation,
+        ModifiersInteraction, MouseData, PlatformEventData, PointerInteraction, geometry::*,
+        input_data::*, set_event_converter,
+    };
+    use std::cell::RefCell;
+
+    struct TestMouse;
+    impl ModifiersInteraction for TestMouse {
+        fn modifiers(&self) -> Modifiers {
+            Modifiers::empty()
+        }
+    }
+    macro_rules! zero_coords {
+        ($($method:ident -> $ty:ty),+ $(,)?) => {$(fn $method(&self) -> $ty { <$ty>::default() })+};
+    }
+    impl InteractionLocation for TestMouse {
+        zero_coords!(client_coordinates -> ClientPoint, screen_coordinates -> ScreenPoint, page_coordinates -> PagePoint);
+    }
+    impl InteractionElementOffset for TestMouse {
+        zero_coords!(element_coordinates -> ElementPoint);
+    }
+    impl PointerInteraction for TestMouse {
+        fn trigger_button(&self) -> Option<MouseButton> {
+            Some(MouseButton::Primary)
+        }
+        fn held_buttons(&self) -> MouseButtonSet {
+            MouseButtonSet::empty()
+        }
+    }
+    impl HasMouseData for TestMouse {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct MouseEventConverter;
+    macro_rules! unused_events {
+        ($($method:ident -> $data:ident),+ $(,)?) => {$(
+            fn $method(&self, _: &PlatformEventData) -> dioxus::html::$data {
+                unreachable!("mouse-only test converter")
+            }
+        )+};
+    }
+    impl HtmlEventConverter for MouseEventConverter {
+        fn convert_mouse_data(&self, _: &PlatformEventData) -> MouseData {
+            MouseData::new(TestMouse)
+        }
+        unused_events! {
+            convert_animation_data -> AnimationData, convert_cancel_data -> CancelData, convert_clipboard_data -> ClipboardData, convert_composition_data -> CompositionData,
+            convert_drag_data -> DragData, convert_focus_data -> FocusData, convert_form_data -> FormData, convert_image_data -> ImageData,
+            convert_keyboard_data -> KeyboardData, convert_media_data -> MediaData, convert_mounted_data -> MountedData, convert_pointer_data -> PointerData,
+            convert_resize_data -> ResizeData, convert_scroll_data -> ScrollData, convert_selection_data -> SelectionData, convert_toggle_data -> ToggleData,
+            convert_touch_data -> TouchData, convert_transition_data -> TransitionData, convert_visible_data -> VisibleData, convert_wheel_data -> WheelData,
+        }
+    }
+
+    fn fixture_snapshot() -> (Rc<Runtime>, AcceptedSnapshot) {
+        let runtime = new_native_runtime();
+        let _ = runtime.open_project(TestDoc::new("doc").board("board", &[]).build());
+        let snapshot = runtime.model().accepted.expect("accepted snapshot");
+        (runtime, snapshot)
+    }
+
+    #[test]
+    fn make_owner_enforces_selection_id_matching() {
+        let definition = mx_definition();
+        let (_runtime, snapshot) = fixture_snapshot();
+        let mismatch = Some((None, "other-id".into()));
+        let matched = Some((None, definition.id.clone()));
+        assert!(make_owner(&snapshot, None, mismatch, &definition, 3).is_none());
+        let owner = make_owner(&snapshot, None, matched, &definition, 3).expect("owner");
+        assert_eq!(owner.definition_id, definition.id);
+        assert_eq!(owner.selection_generation, Some(3));
+    }
+
+    #[test]
+    fn boolean_generator_parameters_render_and_toggle_via_option_toggle_pills() {
+        set_event_converter(Box::new(MouseEventConverter));
+        type DraftOut = Rc<RefCell<Option<Signal<Option<GeneratorPreviewDraft>>>>>;
+        type RootInput = (AcceptedSnapshot, Option<Scope>, PartDefinition, DraftOut);
+        fn fixture() -> Element {
+            let (snapshot, scope, definition, draft_out) = use_context::<RootInput>();
+            let store = use_signal(|| None);
+            let sel_gen = use_signal(|| 1_u64);
+            let ws = use_signal(|| Workspace::Parts);
+            use_context_provider(|| GeneratorDraftStore(store));
+            use_context_provider(|| PartsSelectionGeneration(sel_gen));
+            use_context_provider(|| WorkspaceState(ws));
+            *draft_out.borrow_mut() = Some(store);
+            let selected = use_signal(|| Some((scope.clone(), definition.id.clone())));
+            rsx! { GeneratorSettingsEditor { snapshot, scope, selected, definition } }
+        }
+
+        let definition = mx_definition();
+        let (runtime, snapshot) = fixture_snapshot();
+        let draft_out: DraftOut = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(fixture);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context((snapshot, runtime.scope(), definition, draft_out.clone()));
+
+        let settle = |dom: &mut VirtualDom, out: &mut Vec<Mutation>| {
+            settle_vdom(|cx| {
+                out.extend(dom.render_immediate_to_vec().edits);
+                std::pin::pin!(dom.wait_for_work()).poll(cx)
+            });
+        };
+        let mut edits = dom.rebuild_to_vec().edits;
+        settle(&mut dom, &mut edits);
+
+        let root = dom.base_scope().root_node();
+        let attrs = |attr: &str| {
+            let mut vals = Vec::new();
+            collect_dom_attrs(&dom, root, root.template.roots, attr, &mut vals);
+            vals
+        };
+        assert!(!attrs("role").iter().any(|v| v == "checkbox"));
+        assert!(!attrs("type").iter().any(|v| v == "checkbox"));
+        assert!(
+            attrs("aria-label")
+                .iter()
+                .any(|v| v == "Footprint options toggles")
+        );
+
+        let find_pressed = |mutations: &[Mutation], target: Option<ElementId>| {
+            mutations.iter().rev().find_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name: "aria-pressed",
+                    value: AttributeValue::Bool(v),
+                    id,
+                    ..
+                } if target.is_none_or(|want| want == *id) => Some((*id, *v)),
+                _ => None,
+            })
+        };
+        let (pill_id, initial_pressed) = find_pressed(&edits, None).expect("aria-pressed pill");
+        let click = Event::new(Rc::new(PlatformEventData::new(Box::new(()))), true).into_any();
+        dom.runtime().handle_event("click", click, pill_id);
+        let mut click_edits = Vec::new();
+        settle(&mut dom, &mut click_edits);
+
+        assert_eq!(
+            find_pressed(&click_edits, Some(pill_id)),
+            Some((pill_id, !initial_pressed))
+        );
+        let signal = draft_out.borrow().expect("draft");
+        let draft = signal.peek();
+        let draft = draft.as_ref().expect("preview draft");
+        assert!(
+            !draft.changed_parameters.is_empty() && draft.status == GeneratorPreviewStatus::Ready
+        );
     }
 }

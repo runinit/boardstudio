@@ -106,7 +106,6 @@ pub fn ProjectSetupGuide(
                 Button {
                     variant: ButtonVariant::Secondary,
                     class: "min-h-control-touch shrink-0 whitespace-nowrap px-2.5",
-                    button_type: "button",
                     onclick: move |_| on_dismiss.call(()),
                     "Hide guide"
                 }

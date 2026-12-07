@@ -379,7 +379,6 @@ pub fn KeySizeControls(state: KeySizeState) -> Element {
             }
             Button {
                 variant: ButtonVariant::Secondary,
-                button_type: "button",
                 class: "justify-self-start",
                 disabled: !editable || mixed || (units.x - units.y).abs() < f64::EPSILON,
                 onclick: move |_| on_swap_wh.call(()),

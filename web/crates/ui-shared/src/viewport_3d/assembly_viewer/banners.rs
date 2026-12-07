@@ -74,7 +74,6 @@ pub(super) fn keycap_status(
             }
             Button {
                 variant: ButtonVariant::Secondary,
-                button_type: "button",
                 onkeydown: stop_space_pan,
                 onclick: move |_| on_retry.call(()),
                 "Retry keycaps"

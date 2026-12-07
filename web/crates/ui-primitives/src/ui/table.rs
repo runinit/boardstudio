@@ -5,6 +5,8 @@
 //! Edits to the upstream file:
 //! - built-in borders removed, cards style (theme contract section 8); focus rings kept (wrapper and footer outline; row dividers kept)
 //! - every root element carries a `data-slot` (theme contract section 9)
+//! - `TableCell` checkbox selectors fixed to `[&:has([role=checkbox])]:pl-3` (the leptos source
+//!   dropped the leading `[`, so Tailwind emitted nothing for the second selector).
 
 use crate::ui::class_merge::merge_classes;
 use dioxus::prelude::*;
@@ -74,13 +76,8 @@ pub fn TableHead(#[props(into, optional)] class: Option<String>, children: Eleme
 
 #[component]
 pub fn TableCell(#[props(into, optional)] class: Option<String>, children: Element) -> Element {
-    // TODO(css-parity): leptos source has a malformed second selector here,
-    // `&:has([role=checkbox])]:pl-3` is missing its leading `[`, so Tailwind emits
-    // nothing for it. Kept byte-for-byte identical to leptos so both sites render
-    // the same today. Looks like a bug in leptos: once leptos fixes it to
-    // `[&:has([role=checkbox])]:pl-3`, fix this string too.
     let merged = merge_classes!(
-        "p-4 align-middle [&:has([role=checkbox])]:pr-0  &:has([role=checkbox])]:pl-3",
+        "p-4 align-middle [&:has([role=checkbox])]:pr-0 [&:has([role=checkbox])]:pl-3",
         class.as_deref().unwrap_or("")
     );
     rsx! { td { "data-slot": "table-cell", class: "{merged}", {children} } }

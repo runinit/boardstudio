@@ -94,7 +94,7 @@ pub fn ZmkFirmwareExportRow(ready: bool, on_export: EventHandler<()>) -> Element
                     ItemDescription { class: "line-clamp-none", "ZMK v0.3.0 configuration and editable starter keymap" }
                     if !ready { Callout { variant: CalloutVariant::Warning, "Review the layout and resolve controller wiring in PCB." } }
                 }
-                Button { variant: ButtonVariant::Secondary, class: "min-w-[104px] min-h-9", button_type: "button",
+                Button { variant: ButtonVariant::Secondary, class: "min-w-[104px] min-h-9",
                     aria_label: "Export ZMK firmware", disabled: !ready, onclick: move |_| on_export.call(()), "Export firmware" }
             }
         }

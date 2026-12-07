@@ -440,7 +440,6 @@ fn BoardInspectorBody(
             if let Some(on_edit_outline) = on_edit_outline {
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     class: "justify-self-start",
                     aria_label: "Edit outline",
                     onclick: move |_| on_edit_outline.call(()),

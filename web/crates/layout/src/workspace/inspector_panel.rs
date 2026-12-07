@@ -475,7 +475,6 @@ pub fn LayoutInspector(
                             variant: ButtonVariant::Secondary,
                             class: "max-[760px]:min-h-control-touch",
                             id: "m1-layout-findings-back-to-selection",
-                            button_type: "button",
                             onclick: move |_| findings_nav.return_from_layout_finding(),
                             "Back to selection"
                         }

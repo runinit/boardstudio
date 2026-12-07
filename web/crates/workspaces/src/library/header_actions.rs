@@ -185,11 +185,11 @@ pub(super) fn LibraryHeader(
                 p { if saved_count == 1 { "1 saved keyboard · stored in this browser" } else { "{saved_count} saved keyboards · stored in this browser" } }
             }
             div { class: "library-actions", role: "group", "aria-label": "Start a keyboard project",
-                Button { variant: ButtonVariant::Default, button_type: "button", aria_label: "Create new keyboard", disabled: (actions.pending_new)().is_some(), onclick: move |_| actions.start_new(), Plus {} "New keyboard" }
-                Button { variant: ButtonVariant::Secondary, button_type: "button", aria_label: "Import project", disabled: import_disabled, onclick: move |_| { if let Some(input) = dom::get_element_by_id("library-import-file") { dom::click(&input); } }, "Import…" }
-                Button { variant: ButtonVariant::Secondary, button_type: "button", aria_expanded: show_demos, aria_controls: "library-demo-tray", onclick: move |_| demo_open.set(!demo_open()), "Try a demo" }
+                Button { variant: ButtonVariant::Default, aria_label: "Create new keyboard", disabled: (actions.pending_new)().is_some(), onclick: move |_| actions.start_new(), Plus {} "New keyboard" }
+                Button { variant: ButtonVariant::Secondary, aria_label: "Import project", disabled: import_disabled, onclick: move |_| { if let Some(input) = dom::get_element_by_id("library-import-file") { dom::click(&input); } }, "Import…" }
+                Button { variant: ButtonVariant::Secondary, aria_expanded: show_demos, aria_controls: "library-demo-tray", onclick: move |_| demo_open.set(!demo_open()), "Try a demo" }
                 if let Some(pid) = current_id {
-                    Button { variant: ButtonVariant::Ghost, button_type: "button", onclick: move |_| actions.open_setup_guide(pid.clone()), "Setup guide" }
+                    Button { variant: ButtonVariant::Ghost, onclick: move |_| actions.open_setup_guide(pid.clone()), "Setup guide" }
                 }
                 Input { id: "library-import-file", hidden: true, class: "hidden", r#type: InputType::File, accept: ".boardstudio", disabled: import_disabled, onchange: move |e: FormEvent| actions.import_file(e, dom::get_element_by_id("library-import-file")) }
             }

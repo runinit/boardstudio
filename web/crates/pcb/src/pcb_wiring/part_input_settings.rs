@@ -40,7 +40,7 @@ use boardstudio_web_ui_shared::inspector_primitives::{
     KeyValueRow, PanelSection, StatusBadgeTone, SubSection, SummaryCard,
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
-use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
+use boardstudio_web_ui_shared::ui::button::{Button, ButtonType, ButtonVariant};
 use boardstudio_web_ui_shared::ui::input::InputType;
 use boardstudio_web_ui_shared::ui::spinner::Spinner;
 use dioxus::prelude::*;
@@ -352,13 +352,12 @@ pub fn PartSection(props: PartSectionProps) -> Element {
                             placeholder: Some("New net name".into()), value: new_net_name(), disabled: !editable,
                             oninput: move |event: FormEvent| new_net_name.set(event.value()),
                         }
-                        Button { button_type: "submit", variant: ButtonVariant::Secondary, class: TOUCH_CLS,
+                        Button { button_type: ButtonType::Submit, variant: ButtonVariant::Secondary, class: TOUCH_CLS,
                             disabled: !editable || new_net_name().trim().is_empty() || create_pending(), "Add net" }
                     }
                     if let Some(on_clear) = on_clear {
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             class: "justify-self-start",
                             onclick: move |_| on_clear.call(()),
                             "Clear selection"
@@ -627,7 +626,6 @@ pub fn switch_section(source: &PcbWiringSource, on_edit_board_wiring: EventHandl
                 }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     class: "mt-2 justify-self-start",
                     onclick: move |_| on_edit_board_wiring.call(()),
                     "Clear selection"

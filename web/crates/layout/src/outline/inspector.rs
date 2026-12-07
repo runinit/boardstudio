@@ -152,7 +152,6 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                             }
                             Button {
                                 variant: ButtonVariant::Secondary,
-                                button_type: "button",
                                 class: "flex-none",
                                 disabled: !enabled,
                                 onclick: move |_| perimeter_open.set(false),
@@ -210,7 +209,6 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                             }
                             div { class: "flex flex-wrap gap-2",
                                 Button { variant: ButtonVariant::Secondary,
-                                    button_type: "button",
                                     disabled: !enabled,
                                     aria_label: "Insert after {point_index + 1}",
                                     onclick: {
@@ -230,7 +228,6 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                                     "Insert after"
                                 }
                                 Button { variant: ButtonVariant::Secondary,
-                                    button_type: "button",
                                     disabled: !enabled || point_count <= 3,
                                     aria_label: "Remove point {point_index + 1}",
                                     onclick: {

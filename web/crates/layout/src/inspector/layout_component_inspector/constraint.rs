@@ -459,7 +459,6 @@ pub(super) fn use_constraint_controls(
                     div { class: "flex flex-wrap gap-1.5",
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             onclick: save_constraint,
                             if active_constraint.is_some() {
                                 "Save constraint"
@@ -470,7 +469,6 @@ pub(super) fn use_constraint_controls(
                         if active_constraint.is_some() {
                             Button {
                                 variant: ButtonVariant::Secondary,
-                                button_type: "button",
                                 onclick: remove_constraint,
                                 "Remove"
                             }

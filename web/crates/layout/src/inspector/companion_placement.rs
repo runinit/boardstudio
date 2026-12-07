@@ -112,7 +112,7 @@ pub fn CompanionPlacementInspector(props: CompanionPlacementInspectorProps) -> E
             if let Some(msg) = error() { Alert { variant: AlertVariant::Destructive, AlertDescription { "{msg}" } } }
             if disabled_reason.is_none() {
                 Button {
-                    variant: ButtonVariant::Secondary, button_type: "button", disabled: !can_apply,
+                    variant: ButtonVariant::Secondary, disabled: !can_apply,
                     onclick: move |_| {
                         let Some(mode) = parse_mode(&mode()) else { return; };
                         let mut targets = proj.targets.clone();

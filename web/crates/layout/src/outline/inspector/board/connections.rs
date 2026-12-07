@@ -56,7 +56,6 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                 }
                         if let Some(before) = geometry.connection_feature.as_ref() {
                             Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled,
     aria_label: "Remove connection {index + 1}",
     onclick: {
@@ -184,7 +183,6 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                 }
                                 div { class: "my-3 flex flex-wrap gap-2",
                                     Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled || index + 1 == connection.points.len(),
     aria_label: "Insert after connection point {index + 1}",
     onclick: {
@@ -215,7 +213,6 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
 
                                      }
                                     Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled || connection.points.len() <= 2,
     aria_label: "Remove connection point {index + 1}",
     onclick: {

@@ -304,7 +304,6 @@ pub(super) fn use_anchor_controls(
                     }
                 }
                 Button {
-                    button_type: "button",
                     variant: ButtonVariant::Secondary,
                     disabled: anchor_locked,
                     onclick: {
@@ -382,7 +381,6 @@ pub(super) fn use_anchor_controls(
                     }
                 }
                 Button {
-                    button_type: "button",
                     variant: ButtonVariant::Secondary,
                     disabled: anchor_locked,
                     onclick: {
