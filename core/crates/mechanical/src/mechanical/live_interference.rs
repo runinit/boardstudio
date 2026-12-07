@@ -13,6 +13,7 @@ use crate::model::*;
 
 mod geometry;
 mod lowering;
+pub mod placement_draft;
 mod snapshot;
 #[cfg(test)]
 mod tests;

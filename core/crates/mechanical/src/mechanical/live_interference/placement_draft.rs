@@ -1,0 +1,1013 @@
+//! Interactive hardware placement draft evaluation (Wave UI-4b).
+//!
+//! A [`PlacementDraft`] is the uncommitted set of screw mounts and gasket
+//! supports the Case placement tool edits. [`PlacementEvaluator`] reuses the
+//! live clearance snapshot (the compiler's exact keepout sequence) to return,
+//! per pointer move, full-size 3D preview descriptors and obstacles attributed
+//! to the exact obstructing part ("USB-C opening", "PCB", "controller", "plate
+//! cutout", ...). Mount centres that the kernel's `case::prepare` would reject
+//! ("lies inside a cutout hole" / "lies outside the case exterior") are
+//! classified with the same wording via [`PlacementEvaluation::kernel_rejection`].
+//!
+//! Applying a draft lowers it to one ordered `MechanicalEdit` batch
+//! ([`PlacementDraft::commit_edits`]) committed atomically by
+//! [`commit_placement_draft`] or the engine's single
+//! `EditOperation::ApplyMechanicalEdits` operation: one revision, one Undo.
+
+use std::collections::BTreeMap;
+
+use super::geometry::{evaluate, signed_gap};
+use super::lowering::{support_points, valid_band};
+use super::types::{
+    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MarkerPose, mount_top,
+};
+use crate::geometry2d::{inside_outline, point_ring_distance};
+use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
+use crate::mechanical::inputs::MechanicalInputs;
+use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
+use crate::mechanical::pair;
+use crate::model::*;
+use boardstudio_contracts::polygon_contains;
+use boardstudio_model::mechanical::change::{
+    MechanicalChange, MechanicalEdit, MechanicalMountCollection, MechanicalTarget,
+};
+
+/// Minimum spacing between two same-kind draft items, matching the live
+/// evaluator's peer-mount gap (`move_case_mount`).
+const PEER_GAP_MM: f64 = 0.5;
+
+/// Metric screw size implied by a mount's clearance hole, using the same
+/// thresholds as the joint compiler's `screw_thread_diameter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrewThread {
+    M2,
+    M2_5,
+    M3,
+}
+
+impl ScrewThread {
+    pub fn for_hole(hole_diameter: f64) -> Self {
+        if hole_diameter <= 2.4 {
+            Self::M2
+        } else if hole_diameter <= 2.8 {
+            Self::M2_5
+        } else {
+            Self::M3
+        }
+    }
+
+    pub fn nominal_diameter(self) -> f64 {
+        match self {
+            Self::M2 => 2.0,
+            Self::M2_5 => 2.5,
+            Self::M3 => 3.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::M2 => "M2",
+            Self::M2_5 => "M2.5",
+            Self::M3 => "M3",
+        }
+    }
+}
+
+/// One placeable item in a draft.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlacementItem {
+    Mount {
+        mount: Mount,
+        collection: MechanicalMountCollection,
+    },
+    GasketSupport {
+        support: MechanicalGasketSupport,
+    },
+}
+
+impl PlacementItem {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Mount { mount, .. } => &mount.id,
+            Self::GasketSupport { support } => &support.id,
+        }
+    }
+
+    pub fn at(&self) -> Vec2 {
+        match self {
+            Self::Mount { mount, .. } => mount.at,
+            Self::GasketSupport { support } => support.at,
+        }
+    }
+
+    fn drag_target(&self) -> DragTarget {
+        match self {
+            Self::Mount { mount, collection } => DragTarget::Mount {
+                mount: mount.clone(),
+                collection: *collection,
+            },
+            Self::GasketSupport { support } => DragTarget::GasketSupport {
+                support: support.clone(),
+            },
+        }
+    }
+}
+
+/// A draft item and whether the user pinned its location.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacementCandidate {
+    pub item: PlacementItem,
+    pub pinned: bool,
+}
+
+/// Full-size screw bore for 3D preview: the clearance bore and the boss (or
+/// bore, for plain holes) outer radius, spanning `z_band`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrewBoreGeometry {
+    pub mount_id: String,
+    pub board_id: String,
+    pub collection: MechanicalMountCollection,
+    pub thread: ScrewThread,
+    pub at: Vec2,
+    pub bore_radius: f64,
+    pub outer_radius: f64,
+    pub z_band: (f64, f64),
+}
+
+/// Full-size gasket solid for 3D preview: the compiled pad footprint and its
+/// lower (and, for upper-pad styles, upper) Z band.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GasketSolidGeometry {
+    pub support_id: String,
+    pub board_id: String,
+    pub at: Vec2,
+    pub tangent: Vec2,
+    pub normal: Vec2,
+    pub length: f64,
+    pub width: f64,
+    pub footprint: Vec<Vec2>,
+    pub z_band: (f64, f64),
+    pub upper_z_band: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlacementGeometry {
+    ScrewBore(ScrewBoreGeometry),
+    GasketSolid(GasketSolidGeometry),
+}
+
+impl PlacementGeometry {
+    /// XY footprint as `signed_gap` operands: polygon points or a circle.
+    fn footprint(&self) -> (&[Vec2], Option<(Vec2, f64)>) {
+        match self {
+            Self::ScrewBore(bore) => (&[], Some((bore.at, bore.outer_radius))),
+            Self::GasketSolid(solid) => (&solid.footprint, None),
+        }
+    }
+
+    fn z_band(&self) -> (f64, f64) {
+        match self {
+            Self::ScrewBore(bore) => bore.z_band,
+            Self::GasketSolid(solid) => solid.z_band,
+        }
+    }
+}
+
+/// The exact kind of part obstructing a placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementObstacleKind {
+    Switch,
+    /// A switch cutout in the plate.
+    PlateCutout,
+    HotswapSocket,
+    /// A controller (MCU) part body.
+    Controller,
+    Component,
+    Stabilizer,
+    Battery,
+    /// A port access corridor or authored case opening (e.g. "USB-C opening").
+    PortOpening,
+    /// The PCB outline (closure screws must sit outside it).
+    Pcb,
+    /// An interior cutout hole (kernel: "lies inside a cutout hole").
+    CutoutHole,
+    /// Outside the case exterior (kernel: "lies outside the case exterior").
+    CaseExterior,
+    CaseWall,
+    SiblingMount,
+    SiblingGasket,
+    KeycapEnvelope,
+}
+
+/// One attributed obstruction of a placement candidate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacementObstacle {
+    /// Owning part, opening, mount, or support id (or a synthetic id such as
+    /// `"pcb"`, `"case-wall"`, `"case-hole"`).
+    pub blocker_id: String,
+    pub kind: PlacementObstacleKind,
+    /// Human name of the obstructing part, e.g. `"USB-C opening"`.
+    pub label: String,
+    /// Same sign convention as [`LiveInterference::deficit_mm`].
+    pub deficit_mm: f64,
+    /// Amber clearance shortfall rather than a red obstruction.
+    pub near: bool,
+    pub marker_pose: MarkerPose,
+}
+
+/// Evaluation of one draft item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacementEvaluation {
+    pub item_id: String,
+    pub geometry: Option<PlacementGeometry>,
+    /// Worst-first.
+    pub obstacles: Vec<PlacementObstacle>,
+    /// Preview geometry for the mirrored partner half, when one is configured.
+    pub mirrored: Option<PlacementGeometry>,
+}
+
+impl PlacementEvaluation {
+    /// No red obstruction (amber shortfalls are allowed).
+    pub fn is_clear(&self) -> bool {
+        self.obstacles.iter().all(|obstacle| obstacle.near)
+    }
+
+    /// The `case::prepare` error this placement's mount centre would raise on
+    /// body `body_id`, worded exactly like the kernel diagnostic.
+    pub fn kernel_rejection(&self, body_id: &str) -> Option<String> {
+        let Some(PlacementGeometry::ScrewBore(bore)) = &self.geometry else {
+            return None;
+        };
+        let reason = self
+            .obstacles
+            .iter()
+            .find_map(|obstacle| match obstacle.kind {
+                PlacementObstacleKind::CutoutHole if !obstacle.near => Some("inside a cutout hole"),
+                PlacementObstacleKind::CaseExterior => Some("outside the case exterior"),
+                _ => None,
+            })?;
+        Some(format!(
+            "Case body '{body_id}' mount '{}' lies {reason}",
+            bore.mount_id
+        ))
+    }
+}
+
+/// The partner half of a mechanical mirror pair and the map into its frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MirrorPartner {
+    pub instance_id: String,
+    pub mapping: Pose2,
+}
+
+impl MirrorPartner {
+    /// The partner of `instance_id` in the document's mirror pairs. For the
+    /// second member the inverse map is returned: the pair map's linear part is
+    /// an involution, so the inverse is `Pose2 { rotation, at: -L(at) }`.
+    pub fn for_instance(document: &ProjectDoc, instance_id: &str) -> Option<Self> {
+        let pair = document
+            .hardware
+            .as_ref()?
+            .pairs
+            .iter()
+            .find(|pair| pair.members.iter().any(|member| member == instance_id))?;
+        if pair.members[0] == instance_id {
+            Some(Self {
+                instance_id: pair.members[1].clone(),
+                mapping: pair.mapping,
+            })
+        } else {
+            let at = pair::forward_vector(pair.mapping, pair.mapping.at);
+            Some(Self {
+                instance_id: pair.members[0].clone(),
+                mapping: Pose2 {
+                    at: Vec2 { x: -at.x, y: -at.y },
+                    rotation: pair.mapping.rotation,
+                },
+            })
+        }
+    }
+
+    pub fn project_point(&self, point: Vec2) -> Vec2 {
+        pair::forward(self.mapping, point)
+    }
+
+    /// The mirrored partner of `item`, keeping its id (pair features keep
+    /// their ids across halves, as `mirrored_half::reflect::mechanical` does).
+    pub fn project(&self, item: &PlacementItem) -> PlacementItem {
+        match item {
+            PlacementItem::Mount { mount, collection } => PlacementItem::Mount {
+                mount: Mount {
+                    at: self.project_point(mount.at),
+                    ..mount.clone()
+                },
+                collection: *collection,
+            },
+            PlacementItem::GasketSupport { support } => PlacementItem::GasketSupport {
+                support: MechanicalGasketSupport {
+                    at: self.project_point(support.at),
+                    tangent: pair::forward_vector(self.mapping, support.tangent),
+                    normal: pair::forward_vector(self.mapping, support.normal),
+                    ..support.clone()
+                },
+            },
+        }
+    }
+}
+
+/// The uncommitted placement draft.
+///
+/// The draft is authoritative for every mount collection it contains and, when
+/// it contains any gasket support, for the gasket supports.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlacementDraft {
+    pub candidates: Vec<PlacementCandidate>,
+}
+
+impl PlacementDraft {
+    /// Seeds a draft from the accepted configuration's mounts (closure mounts
+    /// fall back to the resolved suggestions when none are authored) and the
+    /// resolved gasket supports. User-placed supports start pinned.
+    pub fn from_accepted(config: &MechanicalConfiguration, assembly: &MechanicalAssembly) -> Self {
+        let mut candidates: Vec<PlacementCandidate> = config
+            .mounts
+            .iter()
+            .map(|mount| (mount, MechanicalMountCollection::Suspension))
+            .chain(
+                config
+                    .closure_mounts
+                    .as_deref()
+                    .unwrap_or(&assembly.suggested_mounts)
+                    .iter()
+                    .map(|mount| (mount, MechanicalMountCollection::Closure)),
+            )
+            .map(|(mount, collection)| PlacementCandidate {
+                item: PlacementItem::Mount {
+                    mount: mount.clone(),
+                    collection,
+                },
+                pinned: false,
+            })
+            .collect();
+        candidates.extend(
+            assembly
+                .gasket_supports
+                .iter()
+                .map(|support| PlacementCandidate {
+                    pinned: support.placement == Some(GasketPlacement::User),
+                    item: PlacementItem::GasketSupport {
+                        support: support.clone(),
+                    },
+                }),
+        );
+        Self { candidates }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&PlacementCandidate> {
+        self.candidates
+            .iter()
+            .find(|candidate| candidate.item.id() == id)
+    }
+
+    /// Moves (or inserts) `item` and pins it at its new location.
+    pub fn place(&mut self, item: PlacementItem) {
+        let candidate = PlacementCandidate { item, pinned: true };
+        match self
+            .candidates
+            .iter_mut()
+            .find(|existing| existing.item.id() == candidate.item.id())
+        {
+            Some(existing) => *existing = candidate,
+            None => self.candidates.push(candidate),
+        }
+    }
+
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> bool {
+        match self
+            .candidates
+            .iter_mut()
+            .find(|candidate| candidate.item.id() == id)
+        {
+            Some(candidate) => {
+                candidate.pinned = pinned;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn mount_collections(&self) -> Vec<MechanicalMountCollection> {
+        let mut collections = Vec::new();
+        for candidate in &self.candidates {
+            if let PlacementItem::Mount { collection, .. } = &candidate.item
+                && !collections.contains(collection)
+            {
+                collections.push(*collection);
+            }
+        }
+        collections
+    }
+
+    fn mounts(&self, collection: MechanicalMountCollection) -> Vec<Mount> {
+        self.candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.item {
+                PlacementItem::Mount {
+                    mount,
+                    collection: owner,
+                } if *owner == collection => Some(mount.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn supports(&self) -> impl Iterator<Item = &MechanicalGasketSupport> {
+        self.candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.item {
+                PlacementItem::GasketSupport { support } => Some(support),
+                PlacementItem::Mount { .. } => None,
+            })
+    }
+
+    /// Replaces every unpinned item with `suggestions`, preserving pinned
+    /// items exactly (position, order, id). A suggestion is dropped when it
+    /// reuses a pinned id or its full-size geometry comes within the peer gap
+    /// of a pinned item of the same kind: the pinned item takes that slot.
+    pub fn regenerate_unpinned(
+        &self,
+        evaluator: &PlacementEvaluator,
+        suggestions: impl IntoIterator<Item = PlacementItem>,
+    ) -> Self {
+        let pinned: Vec<PlacementCandidate> = self
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.pinned)
+            .cloned()
+            .collect();
+        let pinned_geometry: Vec<(&PlacementItem, Option<PlacementGeometry>)> = pinned
+            .iter()
+            .map(|candidate| (&candidate.item, evaluator.geometry(&candidate.item)))
+            .collect();
+        let mut candidates = pinned.clone();
+        for suggestion in suggestions {
+            if candidates
+                .iter()
+                .any(|candidate| candidate.item.id() == suggestion.id())
+            {
+                continue;
+            }
+            let geometry = evaluator.geometry(&suggestion);
+            let conflicts = pinned_geometry.iter().any(|(item, pinned_geometry)| {
+                std::mem::discriminant(*item) == std::mem::discriminant(&suggestion)
+                    && match (&geometry, pinned_geometry) {
+                        (Some(a), Some(b)) => {
+                            let (a_points, a_circle) = a.footprint();
+                            let (b_points, b_circle) = b.footprint();
+                            signed_gap(a_points, a_circle, b_points, b_circle).0 < PEER_GAP_MM
+                        }
+                        _ => false,
+                    }
+            });
+            if !conflicts {
+                candidates.push(PlacementCandidate {
+                    item: suggestion,
+                    pinned: false,
+                });
+            }
+        }
+        Self { candidates }
+    }
+
+    /// Lowers the difference from `base` (the draft the tool opened with) to an
+    /// ordered edit batch: one `SetMountCollection` per changed collection,
+    /// then one `SetGasketSupportPlacement` per moved support (with its linked
+    /// partner's anchor when the partner is in the draft). Commit the result
+    /// as one batch so Apply is a single revision and a single Undo step.
+    pub fn commit_edits(
+        &self,
+        base: &PlacementDraft,
+        target: &MechanicalTarget,
+        mounting_hole: Option<&PartDefinition>,
+    ) -> Vec<MechanicalEdit> {
+        let edit = |change| MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: mounting_hole.map(|definition| Box::new(definition.clone())),
+        };
+        let mut edits = Vec::new();
+        let mut collections = base.mount_collections();
+        for collection in self.mount_collections() {
+            if !collections.contains(&collection) {
+                collections.push(collection);
+            }
+        }
+        for collection in collections {
+            let mounts = self.mounts(collection);
+            if mounts != base.mounts(collection) {
+                edits.push(edit(MechanicalChange::SetMountCollection {
+                    collection,
+                    mounts,
+                }));
+            }
+        }
+        let anchor = |support: &MechanicalGasketSupport| MechanicalGasketAnchor {
+            length: Some(support.length),
+            width: Some(support.width),
+            placement: Some(GasketPlacement::User),
+            id: support.id.clone(),
+            region_id: support.region_id.clone(),
+            outline_key: support.outline_key.clone(),
+            anchor: support.anchor,
+            unlinked: support.unlinked,
+        };
+        let mut emitted: Vec<&str> = Vec::new();
+        for support in self.supports() {
+            if emitted.contains(&support.id.as_str())
+                || base.supports().any(|known| known == support)
+            {
+                continue;
+            }
+            let mut anchors = vec![anchor(support)];
+            emitted.push(&support.id);
+            if !support.unlinked
+                && let Some(partner) = support
+                    .pair_id
+                    .as_deref()
+                    .and_then(|id| self.supports().find(|other| other.id == id))
+            {
+                anchors.push(anchor(partner));
+                emitted.push(&partner.id);
+            }
+            edits.push(edit(MechanicalChange::SetGasketSupportPlacement {
+                support_id: support.id.clone(),
+                anchors,
+            }));
+        }
+        edits
+    }
+}
+
+/// Commits an Apply batch atomically at `expected_revision`: every edit lands
+/// or none does. The engine's `EditOperation::ApplyMechanicalEdits` wraps the
+/// same call, so the session records it as one revision and one Undo step.
+pub fn commit_placement_draft(
+    document: &mut ProjectDoc,
+    board_contours: &[BoardContours],
+    expected_revision: u64,
+    edits: &[MechanicalEdit],
+    identities: &MechanicalIdentityLedger,
+) -> Result<Vec<String>, String> {
+    if document.revision != expected_revision {
+        return Err(format!(
+            "Document revision {} does not match expected revision {expected_revision}.",
+            document.revision
+        ));
+    }
+    apply_batch_with_ledger(document, board_contours, edits, identities)
+}
+
+/// Human labels for keepout owners in one board scope.
+#[derive(Clone, Debug, Default)]
+struct ObstacleLabels {
+    /// Part or opening id -> (controller?, component label, port label).
+    owners: BTreeMap<String, OwnerLabel>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct OwnerLabel {
+    controller: bool,
+    name: Option<String>,
+    port: Option<String>,
+}
+
+impl ObstacleLabels {
+    fn from_document(document: &ProjectDoc, config: &MechanicalConfiguration) -> Self {
+        let mut owners: BTreeMap<String, OwnerLabel> = BTreeMap::new();
+        if let Some(board) = document.boards.iter().find(|b| b.id == config.board_id) {
+            for part in document
+                .parts
+                .iter()
+                .filter(|part| board.part_ids.contains(&part.id))
+            {
+                let Some(definition) = document
+                    .definitions
+                    .iter()
+                    .find(|definition| definition.id == part.definition_id)
+                else {
+                    continue;
+                };
+                let entry = owners.entry(part.id.clone()).or_default();
+                entry.controller = crate::mechanical::ports::is_controller(definition);
+                entry.name = Some(definition.name.clone());
+            }
+            for (part, label) in crate::mechanical::auto_port_candidates(document, &board.id) {
+                owners.entry(part.id.clone()).or_default().port = Some(format!("{label} opening"));
+            }
+        }
+        for opening in config.openings.iter().flatten() {
+            owners.entry(opening.id.clone()).or_default().port = Some("case opening".into());
+        }
+        Self { owners }
+    }
+
+    fn owner(&self, id: &str) -> Option<&OwnerLabel> {
+        self.owners.get(id)
+    }
+}
+
+/// Real-time evaluator for one accepted `(scope, revision)`.
+#[derive(Clone, Debug)]
+pub struct PlacementEvaluator {
+    snapshot: LiveClearanceSnapshot,
+    labels: ObstacleLabels,
+    board_id: String,
+    mirror: Option<MirrorPartner>,
+}
+
+impl PlacementEvaluator {
+    /// Builds the evaluator from the same inputs as [`super::build_live_snapshot`].
+    pub fn new(
+        document: &ProjectDoc,
+        inputs: &MechanicalInputs,
+        assembly: &MechanicalAssembly,
+    ) -> Self {
+        let snapshot = super::build_live_snapshot(document, inputs, assembly);
+        Self::from_snapshot(snapshot, document, &inputs.configuration)
+    }
+
+    pub fn from_snapshot(
+        snapshot: LiveClearanceSnapshot,
+        document: &ProjectDoc,
+        config: &MechanicalConfiguration,
+    ) -> Self {
+        Self {
+            snapshot,
+            labels: ObstacleLabels::from_document(document, config),
+            board_id: config.board_id.clone(),
+            mirror: None,
+        }
+    }
+
+    /// Adds mirrored-partner preview geometry to every evaluation.
+    pub fn with_mirror(mut self, mirror: Option<MirrorPartner>) -> Self {
+        self.mirror = mirror;
+        self
+    }
+
+    pub fn mirror(&self) -> Option<&MirrorPartner> {
+        self.mirror.as_ref()
+    }
+
+    /// Full-size preview geometry for `item` in this evaluator's board scope.
+    pub fn geometry(&self, item: &PlacementItem) -> Option<PlacementGeometry> {
+        self.geometry_for(item, &self.board_id)
+    }
+
+    fn geometry_for(&self, item: &PlacementItem, board_id: &str) -> Option<PlacementGeometry> {
+        match item {
+            PlacementItem::Mount { mount, collection } => {
+                let outer_radius = mount_radius(mount)?;
+                let bore_radius = mount.hole_diameter / 2.0;
+                if !mount.at.is_finite() || !(bore_radius.is_finite() && bore_radius > 0.0) {
+                    return None;
+                }
+                let z_band = valid_band(mount_z_band(
+                    mount,
+                    mount_top(&self.snapshot, mount, *collection),
+                    self.snapshot.stack_range,
+                ))?;
+                Some(PlacementGeometry::ScrewBore(ScrewBoreGeometry {
+                    mount_id: mount.id.clone(),
+                    board_id: board_id.to_owned(),
+                    collection: *collection,
+                    thread: ScrewThread::for_hole(mount.hole_diameter),
+                    at: mount.at,
+                    bore_radius,
+                    outer_radius: outer_radius.max(bore_radius),
+                    z_band,
+                }))
+            }
+            PlacementItem::GasketSupport { support } => {
+                let footprint = support_points(&self.snapshot, support)?;
+                let z_band = valid_band((support.z, support.z + support.thickness))?;
+                Some(PlacementGeometry::GasketSolid(GasketSolidGeometry {
+                    support_id: support.id.clone(),
+                    board_id: board_id.to_owned(),
+                    at: support.at,
+                    tangent: support.tangent,
+                    normal: support.normal,
+                    length: support.length,
+                    width: support.width,
+                    footprint,
+                    z_band,
+                    upper_z_band: self.snapshot.gasket_upper_z,
+                }))
+            }
+        }
+    }
+
+    /// Evaluates every draft item against the snapshot and its draft siblings.
+    pub fn evaluate_draft(&mut self, draft: &PlacementDraft) -> Vec<PlacementEvaluation> {
+        draft
+            .candidates
+            .iter()
+            .map(|candidate| self.evaluate_item(draft, &candidate.item))
+            .collect()
+    }
+
+    /// Evaluates `item` (typically the one under the pointer) against the
+    /// snapshot keepouts and walls and the draft's other items. The draft is
+    /// swapped into the snapshot for the call: no keepout clone per move.
+    pub fn evaluate_item(
+        &mut self,
+        draft: &PlacementDraft,
+        item: &PlacementItem,
+    ) -> PlacementEvaluation {
+        let collections = draft.mount_collections();
+        let mut mounts: Vec<(Mount, MechanicalMountCollection)> = self
+            .snapshot
+            .mounts
+            .iter()
+            .filter(|(_, collection)| !collections.contains(collection))
+            .cloned()
+            .collect();
+        for collection in &collections {
+            mounts.extend(
+                draft
+                    .mounts(*collection)
+                    .into_iter()
+                    .map(|mount| (mount, *collection)),
+            );
+        }
+        let draft_supports: Vec<MechanicalGasketSupport> = draft.supports().cloned().collect();
+        // Mounts the draft removed or re-collected keep their old
+        // `ExistingHardware` keepouts; those are no longer obstacles.
+        let retired: Vec<String> = self
+            .snapshot
+            .mounts
+            .iter()
+            .map(|(mount, _)| mount.id.clone())
+            .filter(|id| !mounts.iter().any(|(mount, _)| mount.id == *id))
+            .collect();
+        let saved_mounts = std::mem::replace(&mut self.snapshot.mounts, mounts);
+        let saved_supports = (!draft_supports.is_empty())
+            .then(|| std::mem::replace(&mut self.snapshot.supports, draft_supports));
+        let hits = evaluate(&self.snapshot, &item.drag_target(), &[]);
+        let mut obstacles: Vec<PlacementObstacle> = hits
+            .into_iter()
+            .filter(|hit| {
+                !(hit.kind == LiveBlockerKind::Component && retired.contains(&hit.blocker_id))
+            })
+            .map(|hit| self.attribute(item, hit))
+            .collect();
+        self.snapshot.mounts = saved_mounts;
+        if let Some(supports) = saved_supports {
+            self.snapshot.supports = supports;
+        }
+        let geometry = self.geometry(item);
+        if let (
+            PlacementItem::Mount { mount, collection },
+            Some(PlacementGeometry::ScrewBore(bore)),
+        ) = (item, &geometry)
+        {
+            if *collection == MechanicalMountCollection::Closure
+                && let Some(hit) = self.pcb_hit(mount, bore)
+            {
+                obstacles.push(hit);
+            }
+            self.kernel_center_checks(mount, &mut obstacles);
+        }
+        obstacles.sort_by(|a, b| {
+            b.deficit_mm
+                .total_cmp(&a.deficit_mm)
+                .then_with(|| a.blocker_id.cmp(&b.blocker_id))
+        });
+        let mirrored = self
+            .mirror
+            .as_ref()
+            .and_then(|mirror| self.geometry_for(&mirror.project(item), &mirror.instance_id));
+        PlacementEvaluation {
+            item_id: item.id().to_owned(),
+            geometry,
+            obstacles,
+            mirrored,
+        }
+    }
+
+    fn attribute(&self, item: &PlacementItem, hit: LiveInterference) -> PlacementObstacle {
+        let owner = self.labels.owner(&hit.blocker_id);
+        let named = |fallback: &str| {
+            owner
+                .and_then(|owner| owner.name.clone())
+                .unwrap_or_else(|| fallback.to_owned())
+        };
+        let (kind, label) = match hit.kind {
+            LiveBlockerKind::Switch => self.switch_attribution(item, &hit.blocker_id),
+            LiveBlockerKind::HotswapSocket => (
+                PlacementObstacleKind::HotswapSocket,
+                "hotswap socket".into(),
+            ),
+            LiveBlockerKind::Component => {
+                if owner.is_some_and(|owner| owner.controller) {
+                    (PlacementObstacleKind::Controller, "controller".into())
+                } else {
+                    (PlacementObstacleKind::Component, named("component"))
+                }
+            }
+            LiveBlockerKind::Stabilizer => (PlacementObstacleKind::Stabilizer, "stabilizer".into()),
+            LiveBlockerKind::Battery => (PlacementObstacleKind::Battery, "battery".into()),
+            LiveBlockerKind::Port => (
+                PlacementObstacleKind::PortOpening,
+                owner
+                    .and_then(|owner| owner.port.clone())
+                    .unwrap_or_else(|| "port opening".into()),
+            ),
+            LiveBlockerKind::CaseWall if hit.blocker_id == "case-hole" => {
+                (PlacementObstacleKind::CutoutHole, "cutout".into())
+            }
+            LiveBlockerKind::CaseWall => (PlacementObstacleKind::CaseWall, "case wall".into()),
+            LiveBlockerKind::SiblingMount => {
+                (PlacementObstacleKind::SiblingMount, "screw mount".into())
+            }
+            LiveBlockerKind::SiblingGasket => (
+                PlacementObstacleKind::SiblingGasket,
+                "gasket support".into(),
+            ),
+            LiveBlockerKind::KeycapEnvelope => {
+                (PlacementObstacleKind::KeycapEnvelope, "keycap".into())
+            }
+        };
+        PlacementObstacle {
+            blocker_id: hit.blocker_id,
+            kind,
+            label,
+            deficit_mm: hit.deficit_mm,
+            near: hit.near,
+            marker_pose: hit.marker_pose,
+        }
+    }
+
+    /// A switch hit is a plate cutout when the closest of the owner's switch
+    /// keepouts reaching the item is its plate cutout.
+    fn switch_attribution(
+        &self,
+        item: &PlacementItem,
+        owner: &str,
+    ) -> (PlacementObstacleKind, String) {
+        let switch = (PlacementObstacleKind::Switch, "switch".to_owned());
+        let Some(geometry) = self.geometry(item) else {
+            return switch;
+        };
+        let (points, circle) = geometry.footprint();
+        let band = geometry.z_band();
+        let closest = self
+            .snapshot
+            .keepouts
+            .iter()
+            .filter(|entry| {
+                entry.owner == owner
+                    && matches!(
+                        entry.kind,
+                        KeepoutKind::SwitchCutout
+                            | KeepoutKind::SwitchHousing
+                            | KeepoutKind::SwitchPin
+                    )
+                    && entry.z_range.0 < band.1
+                    && entry.z_range.1 > band.0
+            })
+            .map(|entry| {
+                (
+                    signed_gap(points, circle, &entry.points, entry.circle).0,
+                    entry.kind,
+                )
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        match closest {
+            Some((_, KeepoutKind::SwitchCutout)) => {
+                (PlacementObstacleKind::PlateCutout, "plate cutout".into())
+            }
+            _ => switch,
+        }
+    }
+
+    /// Closure screws must clear the PCB outline (`closures_with_cache`
+    /// requires the bore outside the PCB with setback): overlap is red, a
+    /// clearance shortfall amber.
+    fn pcb_hit(&self, mount: &Mount, bore: &ScrewBoreGeometry) -> Option<PlacementObstacle> {
+        let rings: Vec<&Contour> = self
+            .snapshot
+            .base_rings
+            .iter()
+            .filter(|ring| !ring.hole && ring.points.len() >= 3)
+            .collect();
+        let inside = rings
+            .iter()
+            .any(|ring| polygon_contains(&ring.points, mount.at));
+        let edge = rings
+            .iter()
+            .map(|ring| point_ring_distance(mount.at, &ring.points))
+            .fold(f64::INFINITY, f64::min);
+        if !edge.is_finite() {
+            return None;
+        }
+        let gap = if inside {
+            -(edge + bore.outer_radius)
+        } else {
+            edge - bore.outer_radius
+        };
+        let required = self.snapshot.clearance;
+        let (deficit_mm, near) = if gap < 0.0 {
+            (required - gap, false)
+        } else if gap < required {
+            (-gap, true)
+        } else {
+            return None;
+        };
+        Some(PlacementObstacle {
+            blocker_id: "pcb".into(),
+            kind: PlacementObstacleKind::Pcb,
+            label: "PCB".into(),
+            deficit_mm,
+            near,
+            marker_pose: MarkerPose {
+                at: mount.at,
+                z: (bore.z_band.0 + bore.z_band.1) / 2.0,
+            },
+        })
+    }
+
+    /// Mirrors `case::prepare`'s mount-centre checks: a centre inside an
+    /// interior hole or outside the exterior is a red `CutoutHole` /
+    /// `CaseExterior`, never amber.
+    fn kernel_center_checks(&self, mount: &Mount, obstacles: &mut Vec<PlacementObstacle>) {
+        if self
+            .snapshot
+            .holes
+            .iter()
+            .any(|hole| polygon_contains(hole, mount.at))
+        {
+            match obstacles
+                .iter_mut()
+                .find(|obstacle| obstacle.kind == PlacementObstacleKind::CutoutHole)
+            {
+                Some(obstacle) => obstacle.near = false,
+                None => obstacles.push(self.center_obstacle(
+                    mount,
+                    "case-hole",
+                    PlacementObstacleKind::CutoutHole,
+                    "cutout",
+                )),
+            }
+        }
+        let solid: Vec<Contour> = self
+            .snapshot
+            .outer
+            .iter()
+            .filter(|contour| !contour.hole)
+            .cloned()
+            .collect();
+        if !solid.is_empty() && !inside_outline(mount.at, &solid) {
+            match obstacles
+                .iter_mut()
+                .find(|obstacle| obstacle.kind == PlacementObstacleKind::CaseWall)
+            {
+                Some(obstacle) => {
+                    obstacle.kind = PlacementObstacleKind::CaseExterior;
+                    obstacle.label = "case exterior".into();
+                    obstacle.near = false;
+                }
+                None => obstacles.push(self.center_obstacle(
+                    mount,
+                    "case-wall",
+                    PlacementObstacleKind::CaseExterior,
+                    "case exterior",
+                )),
+            }
+        }
+    }
+
+    fn center_obstacle(
+        &self,
+        mount: &Mount,
+        blocker_id: &str,
+        kind: PlacementObstacleKind,
+        label: &str,
+    ) -> PlacementObstacle {
+        PlacementObstacle {
+            blocker_id: blocker_id.into(),
+            kind,
+            label: label.into(),
+            deficit_mm: mount_radius(mount).unwrap_or(0.0),
+            near: false,
+            marker_pose: MarkerPose {
+                at: mount.at,
+                z: (self.snapshot.stack_range.0 + self.snapshot.stack_range.1) / 2.0,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "placement_draft_tests.rs"]
+mod tests;

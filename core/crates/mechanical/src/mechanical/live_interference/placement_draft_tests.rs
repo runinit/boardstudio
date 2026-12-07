@@ -1,0 +1,692 @@
+use super::super::types::SnapshotKeepout;
+use super::*;
+use crate::geometry2d::points_bounds;
+use crate::test_support::{
+    assert_close, assert_point, edit_configuration, hardware, mirror_pair, mounting_hole_template,
+    pair_construction, part_at, pose, rect_points as rect, rectangle, switch_document,
+};
+use boardstudio_model::mechanical::change::MechanicalTarget;
+use serde_json::json;
+
+fn v(x: f64, y: f64) -> Vec2 {
+    Vec2 { x, y }
+}
+
+fn keepout(owner: &str, kind: KeepoutKind, points: Vec<Vec2>, z: (f64, f64)) -> SnapshotKeepout {
+    SnapshotKeepout {
+        bounds: points_bounds(&points),
+        owner: owner.into(),
+        kind,
+        points,
+        circle: None,
+        z_range: z,
+        courtyard_only: false,
+    }
+}
+
+/// PCB 10..90 x 10..50 inside a 0..100 x 0..60 case.
+fn snapshot() -> LiveClearanceSnapshot {
+    LiveClearanceSnapshot {
+        base_rings: vec![rectangle(10.0, 10.0, 90.0, 50.0)],
+        outer: vec![rectangle(0.0, 0.0, 100.0, 60.0)],
+        clearance: 0.5,
+        minimum_wall: 2.05,
+        settings_tolerance: 0.05,
+        pcb_bottom: -1.6,
+        plate_bottom: 3.5,
+        suspension_top: 3.5,
+        stack_range: (-6.0, 6.5),
+        gasket_upper_z: Some((3.5, 5.0)),
+        ..LiveClearanceSnapshot::default()
+    }
+}
+
+fn mount(id: &str, at: Vec2, hole: f64, boss: f64, height: Option<f64>) -> Mount {
+    Mount {
+        id: id.into(),
+        at,
+        kind: MountKind::Boss,
+        hole_diameter: hole,
+        boss_diameter: Some(boss),
+        height,
+    }
+}
+
+fn closure(id: &str, at: Vec2) -> PlacementItem {
+    PlacementItem::Mount {
+        mount: mount(id, at, 2.2, 4.0, None),
+        collection: MechanicalMountCollection::Closure,
+    }
+}
+
+fn plain_hole(id: &str, at: Vec2) -> PlacementItem {
+    PlacementItem::Mount {
+        mount: Mount {
+            kind: MountKind::Hole,
+            boss_diameter: None,
+            ..mount(id, at, 2.2, 0.0, None)
+        },
+        collection: MechanicalMountCollection::Suspension,
+    }
+}
+
+fn suspension(id: &str, at: Vec2) -> PlacementItem {
+    PlacementItem::Mount {
+        mount: mount(id, at, 2.2, 4.0, None),
+        collection: MechanicalMountCollection::Suspension,
+    }
+}
+
+fn support(id: &str, at: Vec2, anchor: f64) -> MechanicalGasketSupport {
+    MechanicalGasketSupport {
+        fit_error: None,
+        placement: None,
+        id: id.into(),
+        region_id: "r".into(),
+        outline_key: "k".into(),
+        anchor,
+        at,
+        tangent: v(1.0, 0.0),
+        normal: v(0.0, 1.0),
+        length: 10.0,
+        width: 3.0,
+        z: 1.8,
+        thickness: 1.7,
+        pair_id: None,
+        mirror_axis: None,
+        unlinked: false,
+    }
+}
+
+fn evaluator(snapshot: LiveClearanceSnapshot, document: &ProjectDoc) -> PlacementEvaluator {
+    PlacementEvaluator::from_snapshot(snapshot, document, &edit_configuration())
+}
+
+fn empty_document() -> ProjectDoc {
+    switch_document(vec![], vec![])
+}
+
+fn draft(items: impl IntoIterator<Item = (PlacementItem, bool)>) -> PlacementDraft {
+    PlacementDraft {
+        candidates: items
+            .into_iter()
+            .map(|(item, pinned)| PlacementCandidate { item, pinned })
+            .collect(),
+    }
+}
+
+// Deliverable 1: full-size geometry descriptors.
+
+#[test]
+fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
+    let evaluator = evaluator(snapshot(), &empty_document());
+    let m2 = PlacementItem::Mount {
+        mount: mount("m2", v(5.0, 5.0), 2.2, 4.0, Some(3.0)),
+        collection: MechanicalMountCollection::Closure,
+    };
+    let Some(PlacementGeometry::ScrewBore(bore)) = evaluator.geometry(&m2) else {
+        panic!("closure mount must yield a screw bore");
+    };
+    assert_eq!(bore.thread, ScrewThread::M2);
+    assert_eq!(bore.thread.label(), "M2");
+    assert_eq!(bore.board_id, "board");
+    assert_eq!(bore.collection, MechanicalMountCollection::Closure);
+    assert_point(bore.at, v(5.0, 5.0));
+    assert_close(bore.bore_radius, 1.1);
+    assert_close(bore.outer_radius, 2.0);
+    // A boss with a height hangs below the closure top (plate bottom).
+    assert_eq!(bore.z_band, (0.5, 3.5));
+
+    let m3 = PlacementItem::Mount {
+        mount: Mount {
+            kind: MountKind::Hole,
+            boss_diameter: None,
+            ..mount("m3", v(50.0, 30.0), 3.2, 0.0, None)
+        },
+        collection: MechanicalMountCollection::Suspension,
+    };
+    let Some(PlacementGeometry::ScrewBore(bore)) = evaluator.geometry(&m3) else {
+        panic!("suspension hole must yield a screw bore");
+    };
+    assert_eq!(bore.thread, ScrewThread::M3);
+    assert_close(bore.thread.nominal_diameter(), 3.0);
+    assert_close(bore.bore_radius, 1.6);
+    assert_close(bore.outer_radius, 1.6);
+    assert_eq!(bore.z_band, (-6.0, 6.5), "plain holes span the stack");
+    assert_eq!(ScrewThread::for_hole(2.7), ScrewThread::M2_5);
+
+    let degenerate = PlacementItem::Mount {
+        mount: mount("bad", v(f64::NAN, 0.0), 2.2, 4.0, None),
+        collection: MechanicalMountCollection::Closure,
+    };
+    assert_eq!(evaluator.geometry(&degenerate), None);
+}
+
+#[test]
+fn gasket_solids_reuse_the_compiled_pad_footprint_and_bands() {
+    let mut snapshot = snapshot();
+    snapshot.gasket_pad_inner = 0.75;
+    let evaluator = evaluator(snapshot, &empty_document());
+    let item = PlacementItem::GasketSupport {
+        support: support("g1", v(50.0, 5.0), 0.25),
+    };
+    let Some(PlacementGeometry::GasketSolid(solid)) = evaluator.geometry(&item) else {
+        panic!("support must yield a gasket solid");
+    };
+    let expected = crate::mechanical::gasket::gasket_pad_footprint(
+        v(50.0, 5.0),
+        v(1.0, 0.0),
+        v(0.0, 1.0),
+        10.0,
+        3.0,
+        0.75,
+    );
+    assert_eq!(solid.footprint, expected);
+    assert_eq!(solid.support_id, "g1");
+    assert_eq!(solid.board_id, "board");
+    assert_close(solid.length, 10.0);
+    assert_close(solid.width, 3.0);
+    assert_close(solid.z_band.0, 1.8);
+    assert_close(solid.z_band.1, 3.5);
+    assert_eq!(solid.upper_z_band, Some((3.5, 5.0)));
+}
+
+// Deliverable 2: exact obstacle attribution.
+
+fn labelled_document() -> ProjectDoc {
+    let mut usb = crate::test_support::definition("usb-def", "connector", None);
+    usb.name = "USB receptacle".into();
+    usb.port_interfaces = vec![PortInterface {
+        id: "usb".into(),
+        label: "USB-C".into(),
+        at: v(0.0, 0.0),
+        out: v(0.0, 1.0),
+        width: 9.0,
+        z_bottom: 0.0,
+        height: 3.5,
+        corner_radius: 1.0,
+        max_reach: None,
+    }];
+    let mcu = crate::test_support::definition(
+        "mcu-def",
+        "controller",
+        Some(("ceoloide/mcu_nice_nano", json!({}))),
+    );
+    let mut cap = crate::test_support::definition("cap-def", "passive", None);
+    cap.name = "Capacitor".into();
+    switch_document(
+        vec![
+            part_at("usb", "usb-def", 50.0, 55.0),
+            part_at("mcu", "mcu-def", 30.0, 30.0),
+            part_at("cap", "cap-def", 70.0, 30.0),
+        ],
+        vec![usb, mcu, cap],
+    )
+}
+
+fn labelled_snapshot() -> LiveClearanceSnapshot {
+    let mut snapshot = snapshot();
+    snapshot.keepouts = vec![
+        keepout(
+            "usb",
+            KeepoutKind::PortAccessCorridor,
+            rect(45.0, 52.0, 55.0, 62.0),
+            (0.0, 3.5),
+        ),
+        keepout(
+            "mcu",
+            KeepoutKind::ComponentBody,
+            rect(25.0, 20.0, 35.0, 40.0),
+            (0.0, 3.0),
+        ),
+        keepout(
+            "cap",
+            KeepoutKind::ComponentBody,
+            rect(68.0, 28.0, 72.0, 32.0),
+            (0.0, 3.0),
+        ),
+        keepout(
+            "sw-cut",
+            KeepoutKind::SwitchCutout,
+            rect(60.0, 40.0, 74.0, 54.0),
+            (2.0, 3.5),
+        ),
+        keepout(
+            "sw-house",
+            KeepoutKind::SwitchHousing,
+            rect(15.0, 40.0, 22.0, 47.0),
+            (0.0, 3.5),
+        ),
+    ];
+    snapshot
+}
+
+fn worst(evaluator: &mut PlacementEvaluator, item: PlacementItem) -> PlacementObstacle {
+    let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
+    assert!(!evaluation.is_clear(), "{evaluation:?}");
+    evaluation.obstacles[0].clone()
+}
+
+#[test]
+fn obstacles_name_the_exact_obstructing_part() {
+    let document = labelled_document();
+    let mut evaluator = evaluator(labelled_snapshot(), &document);
+
+    let usb = worst(&mut evaluator, suspension("a", v(50.0, 54.0)));
+    assert_eq!(usb.kind, PlacementObstacleKind::PortOpening);
+    assert_eq!(usb.label, "USB-C opening");
+    assert_eq!(usb.blocker_id, "usb");
+
+    let mcu = worst(&mut evaluator, suspension("b", v(30.0, 30.0)));
+    assert_eq!(mcu.kind, PlacementObstacleKind::Controller);
+    assert_eq!(mcu.label, "controller");
+    assert_eq!(mcu.blocker_id, "mcu");
+
+    let cap = worst(&mut evaluator, suspension("c", v(70.0, 30.0)));
+    assert_eq!(cap.kind, PlacementObstacleKind::Component);
+    assert_eq!(cap.label, "Capacitor");
+
+    let cutout = worst(&mut evaluator, suspension("d", v(67.0, 47.0)));
+    assert_eq!(cutout.kind, PlacementObstacleKind::PlateCutout);
+    assert_eq!(cutout.label, "plate cutout");
+    assert_eq!(cutout.blocker_id, "sw-cut");
+
+    let housing = worst(&mut evaluator, suspension("e", v(18.0, 43.0)));
+    assert_eq!(housing.kind, PlacementObstacleKind::Switch);
+    assert_eq!(housing.label, "switch");
+
+    // Closure screws must clear the PCB outline; suspension screws need not.
+    let pcb = worst(&mut evaluator, closure("f", v(50.0, 25.0)));
+    assert_eq!(pcb.kind, PlacementObstacleKind::Pcb);
+    assert_eq!(pcb.label, "PCB");
+    assert!(!pcb.near && pcb.deficit_mm > 0.0);
+    let floating =
+        evaluator.evaluate_item(&PlacementDraft::default(), &suspension("g", v(50.0, 25.0)));
+    assert!(floating.is_clear(), "{floating:?}");
+    let rim = evaluator.evaluate_item(&PlacementDraft::default(), &closure("h", v(5.0, 30.0)));
+    assert!(
+        rim.obstacles
+            .iter()
+            .all(|obstacle| obstacle.kind != PlacementObstacleKind::Pcb),
+        "{rim:?}"
+    );
+    // Shortfall inside the clearance band is amber.
+    let near = evaluator.evaluate_item(&PlacementDraft::default(), &closure("i", v(7.7, 30.0)));
+    let pcb = near
+        .obstacles
+        .iter()
+        .find(|obstacle| obstacle.kind == PlacementObstacleKind::Pcb)
+        .expect("PCB shortfall");
+    assert!(pcb.near, "{pcb:?}");
+}
+
+#[test]
+fn kernel_rejections_match_case_prepare_diagnostics() {
+    let hole = rect(40.0, 20.0, 60.0, 40.0);
+    let mut snapshot = snapshot();
+    snapshot.holes = vec![hole.clone()];
+    let mut evaluator = evaluator(snapshot, &empty_document());
+    let prepare = |mount: &Mount| {
+        let body: CaseBody = serde_json::from_value(json!({
+            "id": "plate", "name": "plate", "boardId": "board", "kind": "plate",
+            "thickness": 1.5, "clearance": 0.0, "mounts": [mount],
+        }))
+        .unwrap();
+        crate::case::prepare(&CaseAssemblyIR {
+            revision: 0,
+            bodies: vec![CaseIR {
+                revision: 0,
+                body,
+                contours: vec![
+                    rectangle(0.0, 0.0, 100.0, 60.0),
+                    Contour {
+                        points: hole.clone(),
+                        hole: true,
+                    },
+                ],
+            }],
+        })
+    };
+    for (at, kind) in [
+        (v(50.0, 30.0), PlacementObstacleKind::CutoutHole),
+        (v(120.0, 30.0), PlacementObstacleKind::CaseExterior),
+    ] {
+        let item = plain_hole("m", at);
+        let PlacementItem::Mount { mount, .. } = &item else {
+            unreachable!()
+        };
+        let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
+        assert!(
+            evaluation
+                .obstacles
+                .iter()
+                .any(|obstacle| obstacle.kind == kind && !obstacle.near),
+            "{evaluation:?}"
+        );
+        let kernel = prepare(mount).expect_err("kernel must reject the mount");
+        assert_eq!(evaluation.kernel_rejection("plate"), Some(kernel));
+    }
+    let item = plain_hole("m", v(20.0, 30.0));
+    let PlacementItem::Mount { mount, .. } = &item else {
+        unreachable!()
+    };
+    let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
+    assert_eq!(evaluation.kernel_rejection("plate"), None);
+    assert!(prepare(mount).is_ok());
+}
+
+#[test]
+fn draft_siblings_replace_accepted_mounts_and_retired_hardware_is_ignored() {
+    let mut snapshot = snapshot();
+    snapshot.mounts = vec![
+        (
+            mount("old", v(30.0, 30.0), 2.2, 4.0, None),
+            MechanicalMountCollection::Suspension,
+        ),
+        (
+            mount("kept", v(70.0, 30.0), 2.2, 4.0, None),
+            MechanicalMountCollection::Closure,
+        ),
+    ];
+    // The accepted mount's own hardware keepout stays in the snapshot.
+    snapshot.keepouts = vec![keepout(
+        "old",
+        KeepoutKind::ExistingHardware,
+        rect(28.0, 28.0, 32.0, 32.0),
+        (-6.0, 6.5),
+    )];
+    let mut evaluator = evaluator(snapshot, &empty_document());
+    let draft = draft([
+        (suspension("moved", v(50.0, 30.0)), true),
+        (suspension("probe", v(30.0, 30.0)), false),
+    ]);
+    // "old" was dropped by the draft: neither it nor its hardware blocks.
+    let probe = evaluator.evaluate_item(&draft, &suspension("probe", v(30.0, 30.0)));
+    assert!(probe.is_clear(), "{probe:?}");
+    // Draft siblings block at their draft positions.
+    let onto = evaluator.evaluate_item(&draft, &suspension("probe", v(51.0, 30.0)));
+    assert_eq!(onto.obstacles[0].kind, PlacementObstacleKind::SiblingMount);
+    assert_eq!(onto.obstacles[0].blocker_id, "moved");
+    assert_eq!(onto.obstacles[0].label, "screw mount");
+    // Collections the draft does not own keep their accepted mounts.
+    let closure_hit = evaluator.evaluate_item(&draft, &suspension("probe", v(70.5, 30.0)));
+    assert_eq!(closure_hit.obstacles[0].blocker_id, "kept");
+    // The evaluator restores the accepted snapshot after each call.
+    assert_eq!(evaluator.snapshot.mounts.len(), 2);
+    assert_eq!(evaluator.evaluate_draft(&draft).len(), 2);
+}
+
+// Deliverable 3: pinned-location preservation.
+
+#[test]
+fn regeneration_preserves_pinned_items_and_drops_conflicting_suggestions() {
+    let evaluator = evaluator(snapshot(), &empty_document());
+    let current = draft([
+        (closure("pinned", v(20.0, 20.0)), true),
+        (closure("auto-1", v(70.0, 30.0)), false),
+        (
+            PlacementItem::GasketSupport {
+                support: support("g-pinned", v(50.0, 5.0), 0.5),
+            },
+            true,
+        ),
+    ]);
+    let regenerated = current.regenerate_unpinned(
+        &evaluator,
+        [
+            closure("auto-a", v(21.0, 20.0)), // overlaps the pinned bore
+            closure("pinned", v(80.0, 40.0)), // reuses the pinned id
+            closure("auto-b", v(60.0, 45.0)), // clear
+            closure("auto-c", v(20.0, 26.0)), // clear of the pinned bore
+            PlacementItem::GasketSupport {
+                support: support("g-auto", v(52.0, 5.0), 0.52),
+            },
+        ],
+    );
+    let ids: Vec<&str> = regenerated
+        .candidates
+        .iter()
+        .map(|candidate| candidate.item.id())
+        .collect();
+    assert_eq!(ids, ["pinned", "g-pinned", "auto-b", "auto-c"]);
+    assert_eq!(regenerated.get("pinned"), current.get("pinned"));
+    assert_eq!(regenerated.get("g-pinned"), current.get("g-pinned"));
+    assert!(!regenerated.get("auto-b").unwrap().pinned);
+
+    let mut placed = regenerated.clone();
+    placed.place(closure("auto-b", v(61.0, 45.0)));
+    assert!(placed.get("auto-b").unwrap().pinned);
+    assert!(placed.set_pinned("auto-c", true));
+    assert!(!placed.set_pinned("missing", true));
+    let again = placed.regenerate_unpinned(&evaluator, []);
+    assert_eq!(again.candidates.len(), 4);
+    assert_point(again.get("auto-b").unwrap().item.at(), v(61.0, 45.0));
+}
+
+// Deliverable 4: mirrored-partner preview coordinates.
+
+#[test]
+fn mirrored_partner_coordinates_follow_the_pair_map_from_either_member() {
+    let mut document = empty_document();
+    let mut hardware = hardware(vec![], None, HardwareTransport::None);
+    let mapping = pose(120.0, 4.0, 10.0);
+    hardware.pairs.push(mirror_pair(
+        "pair",
+        ["left", "right"],
+        mapping,
+        pair_construction(),
+        vec![],
+    ));
+    document.hardware = Some(hardware);
+
+    let right = MirrorPartner::for_instance(&document, "left").expect("left partner");
+    assert_eq!(right.instance_id, "right");
+    let left = MirrorPartner::for_instance(&document, "right").expect("right partner");
+    assert_eq!(left.instance_id, "left");
+    assert_eq!(MirrorPartner::for_instance(&document, "other"), None);
+
+    let point = v(12.5, -3.0);
+    let mapped = right.project_point(point);
+    assert_point(mapped, pair::forward(mapping, point));
+    let back = left.project_point(mapped);
+    assert!((back.x - point.x).abs() < 1e-9 && (back.y - point.y).abs() < 1e-9);
+
+    let mut mirrored_evaluator = evaluator(snapshot(), &document).with_mirror(Some(right.clone()));
+    assert_eq!(mirrored_evaluator.mirror(), Some(&right));
+    let item = closure("c1", v(5.0, 5.0));
+    let evaluation = mirrored_evaluator.evaluate_item(&PlacementDraft::default(), &item);
+    let Some(PlacementGeometry::ScrewBore(mirrored)) = evaluation.mirrored else {
+        panic!("mirrored preview expected");
+    };
+    assert_eq!(mirrored.board_id, "right");
+    assert_eq!(mirrored.mount_id, "c1");
+    assert_point(mirrored.at, pair::forward(mapping, v(5.0, 5.0)));
+
+    let PlacementItem::GasketSupport { support: projected } =
+        right.project(&PlacementItem::GasketSupport {
+            support: support("g", v(10.0, 2.0), 0.1),
+        })
+    else {
+        unreachable!()
+    };
+    assert_point(projected.at, pair::forward(mapping, v(10.0, 2.0)));
+    assert_point(projected.normal, pair::forward_vector(mapping, v(0.0, 1.0)));
+    assert_point(
+        projected.tangent,
+        pair::forward_vector(mapping, v(1.0, 0.0)),
+    );
+    assert!(
+        evaluator(snapshot(), &document)
+            .evaluate_item(&PlacementDraft::default(), &item)
+            .mirrored
+            .is_none()
+    );
+}
+
+// Deliverable 5: atomic single-Undo batch commit.
+
+fn board_target() -> MechanicalTarget {
+    MechanicalTarget::Board {
+        board_id: "board".into(),
+    }
+}
+
+#[test]
+fn commit_edits_batch_every_changed_collection_and_linked_support() {
+    let base = draft([
+        (suspension("s1", v(10.0, 10.0)), false),
+        (closure("c1", v(5.0, 5.0)), false),
+        (
+            PlacementItem::GasketSupport {
+                support: MechanicalGasketSupport {
+                    pair_id: Some("g2".into()),
+                    ..support("g1", v(20.0, 5.0), 0.2)
+                },
+            },
+            false,
+        ),
+        (
+            PlacementItem::GasketSupport {
+                support: MechanicalGasketSupport {
+                    pair_id: Some("g1".into()),
+                    ..support("g2", v(80.0, 5.0), 0.8)
+                },
+            },
+            false,
+        ),
+    ]);
+    assert!(base.commit_edits(&base, &board_target(), None).is_empty());
+
+    let mut next = base.clone();
+    next.place(closure("c2", v(95.0, 55.0)));
+    next.place(PlacementItem::GasketSupport {
+        support: MechanicalGasketSupport {
+            pair_id: Some("g2".into()),
+            ..support("g1", v(25.0, 5.0), 0.25)
+        },
+    });
+    let template = mounting_hole_template();
+    let edits = next.commit_edits(&base, &board_target(), Some(&template));
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    assert!(
+        edits.iter().all(|edit| edit.target == board_target()
+            && edit.mounting_hole.as_deref() == Some(&template))
+    );
+    let MechanicalChange::SetMountCollection { collection, mounts } = &edits[0].change else {
+        panic!("{:?}", edits[0].change);
+    };
+    assert_eq!(*collection, MechanicalMountCollection::Closure);
+    assert_eq!(
+        mounts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["c1", "c2"]
+    );
+    let MechanicalChange::SetGasketSupportPlacement {
+        support_id,
+        anchors,
+    } = &edits[1].change
+    else {
+        panic!("{:?}", edits[1].change);
+    };
+    assert_eq!(support_id, "g1");
+    assert_eq!(
+        anchors
+            .iter()
+            .map(|a| (a.id.as_str(), a.anchor))
+            .collect::<Vec<_>>(),
+        [("g1", 0.25), ("g2", 0.8)]
+    );
+    assert!(
+        anchors
+            .iter()
+            .all(|a| a.placement == Some(GasketPlacement::User))
+    );
+}
+
+#[test]
+fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
+    let mut document = empty_document();
+    let mut config = edit_configuration();
+    config.mounts = vec![mount("s1", v(10.0, 10.0), 2.2, 4.0, None)];
+    config.closure_mounts = Some(vec![]);
+    document.mechanical = Some(config);
+    let base = draft([(suspension("s1", v(10.0, 10.0)), false)]);
+    let mut next = base.clone();
+    next.place(suspension("s1", v(12.0, 11.0)));
+    next.place(suspension("s2", v(40.0, 20.0)));
+    next.place(closure("c1", v(3.0, 3.0)));
+    let template = mounting_hole_template();
+    let edits = next.commit_edits(&base, &board_target(), Some(&template));
+    assert_eq!(edits.len(), 2);
+    let revision = document.revision;
+
+    // A stale revision is refused without mutation.
+    let untouched = document.clone();
+    assert!(
+        commit_placement_draft(
+            &mut document,
+            &[],
+            revision + 1,
+            &edits,
+            &MechanicalIdentityLedger::default()
+        )
+        .is_err()
+    );
+    assert_eq!(document, untouched);
+
+    // One failing edit rolls back the whole batch.
+    let mut failing = edits.clone();
+    failing.push(MechanicalEdit {
+        target: board_target(),
+        change: MechanicalChange::SetMountPosition {
+            collection: MechanicalMountCollection::Suspension,
+            mount_id: "missing".into(),
+            at: v(1.0, 1.0),
+        },
+        mounting_hole: None,
+    });
+    assert!(
+        commit_placement_draft(
+            &mut document,
+            &[],
+            revision,
+            &failing,
+            &MechanicalIdentityLedger::default()
+        )
+        .is_err()
+    );
+    assert_eq!(document, untouched);
+
+    let changed = commit_placement_draft(
+        &mut document,
+        &[],
+        revision,
+        &edits,
+        &MechanicalIdentityLedger::default(),
+    )
+    .expect("draft applies");
+    assert!(!changed.is_empty());
+    let stored = document.mechanical.as_ref().unwrap();
+    assert_eq!(
+        stored
+            .mounts
+            .iter()
+            .map(|m| (m.id.as_str(), m.at))
+            .collect::<Vec<_>>(),
+        [("s1", v(12.0, 11.0)), ("s2", v(40.0, 20.0))]
+    );
+    assert_eq!(
+        stored
+            .closure_mounts
+            .iter()
+            .flatten()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["c1"]
+    );
+    // The same batch through one engine operation: a single Undo step.
+    let operation = EditOperation::ApplyMechanicalEdits { edits };
+    assert!(matches!(
+        operation,
+        EditOperation::ApplyMechanicalEdits { ref edits } if edits.len() == 2
+    ));
+}
