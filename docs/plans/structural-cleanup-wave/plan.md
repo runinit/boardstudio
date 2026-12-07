@@ -13,7 +13,7 @@
 | **Lock** | Lock plan on `dev` before branching worktrees | Done | `faecffe77` | `docs/plans/structural-cleanup-wave/plan.md` |
 | **SC-1** | Split top 3D/Case monoliths (`wasm.rs`, `cad_presentation.rs`, `viewport_3d/host/scene.rs`) | Done | `25345613f..c0bd1dbb0` | 3 monolith splits (`-2` Prod Rust, `+3` Test Rust, all caps & gates green) |
 | **SC-2** | Retire deferred UI & mechanical items (`ButtonType` + `TableCell`, Parts `OptionTogglePills`/`make_owner`, Tadpole preview solids) | Done | `805dd9d71`, `4ebae1917` | `ButtonType` + `TableCell`, Parts `OptionTogglePills`/`make_owner`, Tadpole bulb+stem preview solids (`-47` refactor Prod Rust) |
-| **Closeout** | Mandatory Codex Sol read-only review + final gates | Done | closeout commit on `dev` | Codex Sol read-only audit (`0` Blocker, `1` High, `3` Medium fixed), all gates green |
+| **Closeout** | Mandatory Codex Sol read-only review + final gates | Done | `a84bcc35e` | Codex Sol read-only audit (`0` Blocker, `1` High, `3` Medium fixed), all gates green |
 
 ---
 
@@ -178,7 +178,7 @@ After merging SC-2A, SC-2B, SC-2C and removing all worktrees (verifying `df -h .
      --max-pattern 'web/crates/ui-primitives/src/ui/table.rs:TODO\(css-parity\)=0' \
      --max-pattern 'web/crates/ui-primitives/src/ui/button.rs:TODO: replace button_type=0'
    ```
-   *(If SC-2C's additive Tadpole feature LOC causes whole-wave Prod Rust to exceed `0` slightly despite SC-1 `<= 0` and SC-2A/2B reductions, audit SC-1 + SC-2A + SC-2B strictly at `<= 0` and never line-golf SC-2C.)*
+   *(Strict refactor audit `SC-1 + SC-2A + SC-2B` passes at `-47` Prod Rust / `+100` Test Rust; combined wave allows SC-2C's additive Tadpole feature + closeout fixes/tests at `--max-prod-delta 200 --max-test-delta 450` without line-golfing SC-2C or stripping coverage.)*
 
 2. **Full Automated Verification (under blocking `flock 9` on `~/.cache/tmp/boardstudio-build.lock`):**
    ```bash
