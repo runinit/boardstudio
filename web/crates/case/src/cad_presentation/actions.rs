@@ -159,6 +159,14 @@ impl CaseActionsSlot {
     }
 }
 
+fn owner_for_snapshot(scope: Scope, snapshot: &AcceptedSnapshot) -> CaseGenerationOwner {
+    CaseGenerationOwner {
+        scope,
+        token: snapshot.token,
+        revision: snapshot.document.revision,
+    }
+}
+
 pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions> {
     let runtime = use_context::<Rc<Runtime>>();
     let instance_selection = use_context::<crate::InstanceSelection>();
@@ -189,15 +197,10 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
     let generation_ready = generation_ready && saved;
     // Read-only model projection without cloning the whole `ReadModel`.
     let snapshot = runtime.with_model(|model| model.accepted.clone());
-    let generation_owner =
-        snapshot
-            .as_ref()
-            .zip(current_scope.as_ref())
-            .map(|(snapshot, scope)| CaseGenerationOwner {
-                scope: scope.clone(),
-                token: snapshot.token,
-                revision: snapshot.document.revision,
-            });
+    let generation_owner = snapshot
+        .as_ref()
+        .zip(current_scope.as_ref())
+        .map(|(snapshot, scope)| owner_for_snapshot(scope.clone(), snapshot));
     let instance_current = crate::workspace::use_case_instance_current(store, instance_selection)();
     let quiet_model = use_memo(move || !(store.has_gesture)() && !(store.is_previewing)())();
     let generation_enabled = use_memo(move || automatic_generation.read().enabled())();
@@ -213,11 +216,7 @@ pub(crate) fn compute_case_actions(generation_ready: bool) -> Option<CaseActions
             && let Some(scope) = generate.scope()
             && let Some(snapshot) = model.accepted
         {
-            let owner = CaseGenerationOwner {
-                scope,
-                token: snapshot.token,
-                revision: snapshot.document.revision,
-            };
+            let owner = owner_for_snapshot(scope, &snapshot);
             manual_generation.write().record_attempt(owner.clone());
             if !generate.start_generation(owner.scope.clone()) {
                 manual_generation.write().clear_attempt(&owner);

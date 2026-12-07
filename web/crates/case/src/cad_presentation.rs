@@ -20,32 +20,28 @@ use crate::mechanical_settings::{MechanicalSettingsSlot, MechanicalSettingsState
 use crate::runtime::{CadScene, MechanicalPackageScope, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
-use boardstudio_application::{Durability, GenerationStatus, Lifecycle};
+use boardstudio_application::{AcceptedSnapshot, Durability, GenerationStatus, Lifecycle, Scope};
 use boardstudio_model::model::{Finding, MechanicalAssembly, Severity};
 use boardstudio_web_runtime::platform;
-use boardstudio_web_ui_model::{
-    ScopedOwner,
-    mechanical_export::{MechanicalExportOptions, mechanical_export_options_if_cached},
-    store::PtrRc,
-    use_app_store,
+use boardstudio_web_ui_model::mechanical_export::{
+    MechanicalExportOptions, mechanical_export_options_if_cached,
 };
-use boardstudio_web_ui_shared::{
-    inspector_primitives::{
-        PanelAccordion, PanelSection, StatusBadge, StatusBadgeTone, SummaryCard,
-    },
-    stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, StageToolbarParts, render_stage_toolbar,
-        stage_choice_shelf, stage_separator, use_stage_toolbar_state,
-    },
-    ui::{
-        alert::{Alert, AlertDescription, AlertVariant},
-        button::{Button, ButtonVariant},
-        checkbox::{Checkbox, CheckboxState},
-        field::FieldLabel,
-    },
-    viewport_3d::{
-        AssemblyView, CameraViewPreset, RenderMode, TransientView, Viewport3dControlBridge,
-    },
+use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
+use boardstudio_web_ui_shared::inspector_primitives::{
+    PanelAccordion, PanelSection, StatusBadge, StatusBadgeTone, SummaryCard,
+};
+use boardstudio_web_ui_shared::stage_toolbar::{
+    StageToolbarConfig, StageToolbarGroup, StageToolbarParts, render_stage_toolbar,
+    stage_choice_shelf, stage_separator, use_stage_toolbar_state,
+};
+use boardstudio_web_ui_shared::ui::{
+    alert::{Alert, AlertDescription, AlertVariant},
+    button::{Button, ButtonVariant},
+    checkbox::{Checkbox, CheckboxState},
+    field::FieldLabel,
+};
+use boardstudio_web_ui_shared::viewport_3d::{
+    AssemblyView, CameraViewPreset, RenderMode, TransientView, Viewport3dControlBridge,
 };
 use dioxus::prelude::*;
 use std::rc::Rc;

@@ -1,5 +1,19 @@
 use super::{actions::use_case_actions, *};
 
+fn use_transient_setter<T: Copy + PartialEq + 'static>(
+    case_transient: Option<Signal<TransientView>>,
+    get: fn(&TransientView) -> T,
+    set: fn(&mut TransientView, T),
+) -> Callback<T> {
+    use_callback(move |value: T| {
+        if let Some(mut transient) = case_transient
+            && get(&transient.peek()) != value
+        {
+            transient.with_mut(|state| set(state, value));
+        }
+    })
+}
+
 /// Dedicated leaf component for the Case toolbar's Display shelf.
 ///
 /// Isolates the `CaseTransientView` subscription from `CaseWorkspace` so
@@ -14,20 +28,8 @@ pub(super) fn CaseDisplayShelf(has_generated_bodies: bool) -> Element {
             (view.assembly, view.mode, view.show_hidden)
         })
     });
-    let on_assembly = use_callback(move |assembly: AssemblyView| {
-        if let Some(mut transient) = case_transient
-            && transient.peek().assembly != assembly
-        {
-            transient.with_mut(|state| state.assembly = assembly);
-        }
-    });
-    let on_mode = use_callback(move |mode: RenderMode| {
-        if let Some(mut transient) = case_transient
-            && transient.peek().mode != mode
-        {
-            transient.with_mut(|state| state.mode = mode);
-        }
-    });
+    let on_assembly = use_transient_setter(case_transient, |s| s.assembly, |s, v| s.assembly = v);
+    let on_mode = use_transient_setter(case_transient, |s| s.mode, |s, v| s.mode = v);
     let (Some(mut transient), Some((assembly, mode, show_hidden))) =
         (case_transient, display_state())
     else {

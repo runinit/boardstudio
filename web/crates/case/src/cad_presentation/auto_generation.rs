@@ -39,6 +39,13 @@ pub(super) async fn wait_for_pending_board_meshes(runtime: &Runtime) -> bool {
     true
 }
 
+pub(super) fn accepted_matches_owner(
+    accepted: Option<&AcceptedSnapshot>,
+    owner: &CaseGenerationOwner,
+) -> bool {
+    accepted.is_some_and(|a| a.token == owner.token && a.document.revision == owner.revision)
+}
+
 pub(super) fn start_automatic_generation(
     runtime: &Rc<Runtime>,
     mut generation: Signal<AutomaticCaseGeneration>,
@@ -53,9 +60,7 @@ pub(super) fn start_automatic_generation(
             == (Durability::Saved {
                 revision: owner.revision,
             })
-            && model.accepted.as_ref().is_some_and(|accepted| {
-                accepted.token == owner.token && accepted.document.revision == owner.revision
-            });
+            && accepted_matches_owner(model.accepted.as_ref(), &owner);
         let busy = matches!(
             model.generation,
             GenerationStatus::Preparing { .. } | GenerationStatus::Running { .. }

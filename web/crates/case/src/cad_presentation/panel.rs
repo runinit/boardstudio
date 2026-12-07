@@ -200,12 +200,7 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
                 let sequence = automatic_generation.peek().supersede_pending();
                 let Some(owner) = owner else { return };
                 let accepted_is_current = runtime.scope().as_ref() == Some(&owner.scope)
-                    && runtime.with_model(|model| {
-                        model.accepted.as_ref().is_some_and(|accepted| {
-                            accepted.token == owner.token
-                                && accepted.document.revision == owner.revision
-                        })
-                    });
+                    && runtime.with_model(|m| accepted_matches_owner(m.accepted.as_ref(), &owner));
                 // While the board preview is prepared, the canvas has nothing to
                 // upload, and a timer started now can land CAD mid canvas init as
                 // a second scene submission. This effect re-runs once the preview
