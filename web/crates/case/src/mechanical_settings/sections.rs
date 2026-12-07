@@ -253,7 +253,7 @@ pub(super) fn OpeningsHardwareSection(
                 Button { variant: ButtonVariant::Secondary, disabled: !editable || !hole_loaded,
                     onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
             }
-            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.closure_mounts.clone().unwrap_or_default(), allow_add: config.internal_gasket.is_none(), editable, send }
+            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.active_closure_mounts().cloned().collect(), allow_add: config.internal_gasket.is_none(), editable, send }
             SubSection {
                 title: "Suggested mount locations".to_owned(),
                 badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),

@@ -555,12 +555,41 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
     assert_eq!(screws_actual.at, screws_baseline.at);
     let (screws_assembly, _) = resolved(&screws_stale, &target);
     assert!(
+        !screws_assembly.generation_blocked,
+        "{:?}",
+        screws_assembly.diagnostics
+    );
+    assert!(
         !screws_assembly
             .diagnostics
             .iter()
-            .any(|f| f.id.contains("battery-mount:")),
-        "stale magnet mount must not trigger battery-mount conflict: {:?}",
+            .any(|f| f.id.contains("battery-mount:") || f.id.contains("mount-geometry")),
+        "stale magnet mount must not trigger battery-mount or geometry conflict: {:?}",
         screws_assembly.diagnostics
+    );
+
+    let invalid_stale_magnet = Mount {
+        id: "magnet:outline-0:0".into(),
+        at: screws_baseline.at,
+        kind: MountKind::Hole,
+        hole_diameter: 0.0,
+        boss_diameter: None,
+        height: None,
+    };
+    let mut screws_zero_diam = gasket_doc_with(
+        CaseClosureSpec::Screws { hardware_id: None },
+        Some(vec![invalid_stale_magnet]),
+    );
+    let screws_zero_actual = enable_battery(&mut screws_zero_diam, target.clone());
+    assert_eq!(screws_zero_actual.at, screws_baseline.at);
+    let (screws_zero_assembly, _) = resolved(&screws_zero_diam, &target);
+    assert!(
+        !screws_zero_assembly
+            .diagnostics
+            .iter()
+            .any(|f| f.id.contains("battery-mount:") || f.id.contains("mount-geometry")),
+        "inactive zero-diameter magnet must not fail mount-geometry or battery-mount: {:?}",
+        screws_zero_assembly.diagnostics
     );
 
     let mut magnets_clean = gasket_doc_with(magnets_spec.clone(), None);
@@ -573,17 +602,53 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         boss_diameter: Some(4.8),
         height: None,
     };
-    let mut magnets_stale = gasket_doc_with(magnets_spec, Some(vec![stale_screw.clone()]));
+    let stale_auto_closure = Mount {
+        id: "auto-closure/left-front".into(),
+        at: magnets_baseline.at,
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.8),
+        height: Some(8.0),
+    };
+    let stale_zero_closure = Mount {
+        id: "closure:outline-0:1".into(),
+        at: magnets_baseline.at,
+        kind: MountKind::Hole,
+        hole_diameter: 0.0,
+        boss_diameter: None,
+        height: None,
+    };
+    let mut magnets_stale = gasket_doc_with(
+        magnets_spec,
+        Some(vec![stale_auto_closure, stale_zero_closure]),
+    );
     let magnets_actual = enable_battery(&mut magnets_stale, target.clone());
     assert_eq!(magnets_actual.at, magnets_baseline.at);
     let (magnets_assembly, _) = resolved(&magnets_stale, &target);
     assert!(
-        !magnets_assembly
-            .diagnostics
-            .iter()
-            .any(|f| f.id.contains("battery-mount:")),
-        "stale closure screw mount must not trigger battery-mount conflict: {:?}",
+        !magnets_assembly.generation_blocked,
+        "{:?}",
         magnets_assembly.diagnostics
+    );
+    assert!(
+        !magnets_assembly.diagnostics.iter().any(|f| {
+            f.id.contains("battery-mount:")
+                || f.id.contains("mount-geometry")
+                || f.id.contains("gasket-layout")
+        }),
+        "stale auto-closure/zero-diam closure mounts must not affect Magnets battery or planning: {:?}",
+        magnets_assembly.diagnostics
+    );
+    assert!(
+        magnets_assembly.pcb_mount_requirements.is_empty(),
+        "Magnets must emit zero PCB mount requirements even with stale auto-closure screw: {:?}",
+        magnets_assembly.pcb_mount_requirements
+    );
+    let board_id = magnets_stale.boards[0].id.clone();
+    assert!(
+        crate::mechanical::clearance::desired_board_holes(&magnets_stale, &[], &board_id)
+            .is_empty(),
+        "desired_board_holes must ignore stale auto-closure and active magnets under Magnets"
     );
 
     let rails_spec = CaseClosureSpec::default_magnetic_rails();

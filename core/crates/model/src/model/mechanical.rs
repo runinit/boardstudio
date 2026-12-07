@@ -322,6 +322,30 @@ impl MechanicalConfiguration {
             closure_mount_matches_architecture(self.architecture.as_ref(), &mount.id)
         })
     }
+
+    /// Authored `closure_mounts` filtered for `architecture`.
+    /// Returns `None` when unauthored or when all saved entries belong to a different closure kind,
+    /// while preserving an explicitly authored empty list (`Some(vec![])`).
+    pub fn effective_closure_mounts_for(
+        &self,
+        architecture: Option<&EnclosureArchitecture>,
+    ) -> Option<Vec<Mount>> {
+        let mounts = self.closure_mounts.as_ref()?;
+        if mounts.is_empty() {
+            return Some(Vec::new());
+        }
+        let active: Vec<Mount> = mounts
+            .iter()
+            .filter(|mount| closure_mount_matches_architecture(architecture, &mount.id))
+            .cloned()
+            .collect();
+        (!active.is_empty()).then_some(active)
+    }
+
+    /// Authored `closure_mounts` filtered for this configuration's active architecture.
+    pub fn effective_closure_mounts(&self) -> Option<Vec<Mount>> {
+        self.effective_closure_mounts_for(self.architecture.as_ref())
+    }
 }
 
 /// Serde helper: omit an unset identity reservation so existing documents keep their shape.

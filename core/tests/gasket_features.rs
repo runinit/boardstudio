@@ -1938,3 +1938,155 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
         prepare(assembly.case).unwrap();
     }
 }
+
+#[test]
+fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_switches() {
+    let stale_magnet = Mount {
+        id: "magnet:outline-0:0".into(),
+        at: Vec2 { x: 50.0, y: 35.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 3.1,
+        boss_diameter: Some(5.5),
+        height: None,
+    };
+    let stale_auto_closure = Mount {
+        id: "auto-closure/left-front".into(),
+        at: Vec2 { x: 50.0, y: 35.0 },
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.8),
+        height: Some(8.0),
+    };
+
+    // 1. Gasket Magnets ignores stale `auto-closure/` mounts and emits zero PCB holes.
+    let mut mag_doc: ProjectDoc = serde_json::from_value(magnetic_document(
+        CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        },
+        PlateMethod::Printed,
+        GasketStyle::PoronStrip,
+        PlateMode::Plated,
+    ))
+    .unwrap();
+    mag_doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![stale_auto_closure]);
+    let mag_assembly = resolve_typed(serde_json::to_value(&mag_doc).unwrap());
+    assert!(
+        mag_assembly
+            .suggested_mounts
+            .iter()
+            .any(|m| m.id.starts_with("magnet:")),
+        "{:?}",
+        mag_assembly.suggested_mounts
+    );
+    assert!(
+        mag_assembly.pcb_mount_requirements.is_empty(),
+        "Magnets must emit zero PCB requirements when stale auto-closure mounts exist: {:?}",
+        mag_assembly.pcb_mount_requirements
+    );
+
+    let non_gasket_doc = |architecture: Option<EnclosureArchitecture>,
+                          closure_mounts: Option<Vec<Mount>>|
+     -> Value {
+        let mut typed: ProjectDoc = serde_json::from_value(internal_document()).unwrap();
+        let cfg = typed.mechanical.as_mut().unwrap();
+        cfg.mount = MechanicalMount::Rigid;
+        cfg.method = PlateMethod::Printed;
+        cfg.internal_gasket = None;
+        cfg.gasket_layout = None;
+        cfg.bottom_style = Some(MechanicalBottomStyle::Shell);
+        cfg.middle_frame = Some(false);
+        cfg.architecture = architecture;
+        cfg.closure_mounts = closure_mounts;
+        serde_json::to_value(typed).unwrap()
+    };
+
+    // 2. Sandwich ignores stale `magnet:` mounts (does not turn them into through-bolts or PCB holes).
+    let layers = vec![
+        StackLayerSpec {
+            id: "base".into(),
+            name: "Base".into(),
+            kind: StackLayerKind::ClosedPlate,
+            thickness: 3.0,
+            inset: None,
+        },
+        StackLayerSpec {
+            id: "mid".into(),
+            name: "Mid".into(),
+            kind: StackLayerKind::OpenMidFrame,
+            thickness: 8.1,
+            inset: None,
+        },
+        StackLayerSpec {
+            id: "plate".into(),
+            name: "Plate".into(),
+            kind: StackLayerKind::SwitchPlate,
+            thickness: 1.5,
+            inset: None,
+        },
+        StackLayerSpec {
+            id: "bezel".into(),
+            name: "Bezel".into(),
+            kind: StackLayerKind::OpenMidFrame,
+            thickness: 3.0,
+            inset: None,
+        },
+    ];
+    let sandwich_arch = Some(EnclosureArchitecture::Sandwich { layers });
+    let clean_sandwich = resolve_typed(non_gasket_doc(sandwich_arch.clone(), None));
+    let stale_sandwich = resolve_typed(non_gasket_doc(
+        sandwich_arch,
+        Some(vec![stale_magnet.clone()]),
+    ));
+    assert_eq!(
+        stale_sandwich.suggested_mounts,
+        clean_sandwich.suggested_mounts
+    );
+    assert_eq!(
+        stale_sandwich.pcb_mount_requirements,
+        clean_sandwich.pcb_mount_requirements
+    );
+    assert_eq!(stale_sandwich.case, clean_sandwich.case);
+    prepare(stale_sandwich.case).unwrap();
+
+    // 3. TopMount (TwoPiece) ignores stale `magnet:` mounts inside the PCB outline.
+    let top_mount_arch = Some(EnclosureArchitecture::TopMount {
+        two_piece: TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 4.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+        },
+    });
+    let clean_top = resolve_typed(non_gasket_doc(top_mount_arch.clone(), None));
+    let stale_top = resolve_typed(non_gasket_doc(
+        top_mount_arch,
+        Some(vec![stale_magnet.clone()]),
+    ));
+    assert_eq!(stale_top.suggested_mounts, clean_top.suggested_mounts);
+    assert_eq!(
+        stale_top.pcb_mount_requirements,
+        clean_top.pcb_mount_requirements
+    );
+    assert_eq!(stale_top.case, clean_top.case);
+    prepare(stale_top.case).unwrap();
+
+    // 4. Rigid (`architecture: None`) still auto-places closures when only stale `magnet:` mounts exist.
+    let clean_rigid = resolve_typed(non_gasket_doc(None, None));
+    let stale_rigid = resolve_typed(non_gasket_doc(None, Some(vec![stale_magnet])));
+    assert!(
+        !stale_rigid.suggested_mounts.is_empty(),
+        "foreign-only magnet list must not suppress Rigid automatic closures"
+    );
+    assert_eq!(stale_rigid.suggested_mounts, clean_rigid.suggested_mounts);
+    assert_eq!(
+        stale_rigid.pcb_mount_requirements,
+        clean_rigid.pcb_mount_requirements
+    );
+    assert_eq!(stale_rigid.case, clean_rigid.case);
+    prepare(stale_rigid.case).unwrap();
+}

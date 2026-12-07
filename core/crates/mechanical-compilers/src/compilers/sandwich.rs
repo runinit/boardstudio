@@ -70,7 +70,7 @@ impl ArchitectureCompiler for SandwichCompiler {
         }
         let outer = outer_rings(ctx.frame_contours);
         let config = ctx.config;
-        let bolts = config.closure_mounts.clone().unwrap_or_else(|| {
+        let bolts = config.effective_closure_mounts().unwrap_or_else(|| {
             placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low)
         });
         // Manual/profile openings do not vary per layer; clip the same set

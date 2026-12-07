@@ -64,7 +64,7 @@ pub(super) fn run_bezel_probe(
         && !sheet
         && !monolithic_tray
         && !precision_plate_mount
-        && resolver.config.closure_mounts.is_none()
+        && resolver.config.effective_closure_mounts().is_none()
     {
         let switches = placement
             .keepouts
@@ -191,7 +191,7 @@ pub(super) fn seed_closure_and_suspension_mounts(
             effective_config.plate_to_pcb - datums.floor_z,
             proposals,
         );
-        if effective_config.closure_mounts.is_none() && !sheet {
+        if effective_config.effective_closure_mounts().is_none() && !sheet {
             let switches = keepouts
                 .entries()
                 .iter()
@@ -208,7 +208,7 @@ pub(super) fn seed_closure_and_suspension_mounts(
             }
         }
     }
-    if effective_config.closure_mounts.is_none()
+    if effective_config.effective_closure_mounts().is_none()
         && !gasket
         && !sheet
         && !monolithic_tray

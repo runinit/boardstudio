@@ -57,7 +57,7 @@ impl<'a> MechanicalResolver<'a> {
         if config
             .mounts
             .iter()
-            .chain(config.closure_mounts.iter().flatten())
+            .chain(config.active_closure_mounts())
             .any(|m| {
                 !m.at.x.is_finite()
                     || !m.at.y.is_finite()

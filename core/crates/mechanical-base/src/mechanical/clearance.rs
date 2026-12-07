@@ -38,8 +38,16 @@ fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (
         .mounts
         .iter()
         .filter(|_| configuration.mount != MechanicalMount::Gasket);
+    let magnetic_closure = matches!(
+        configuration.architecture,
+        Some(EnclosureArchitecture::Gasket {
+            closure: Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }),
+            ..
+        })
+    );
     configuration
         .active_closure_mounts()
+        .filter(move |_| !magnetic_closure)
         .map(|mount| (mount, false))
         .chain(suspension.map(|mount| (mount, true)))
 }

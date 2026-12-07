@@ -508,21 +508,9 @@ impl PlacementDraft {
             Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.as_ref(),
             _ => None,
         };
-        let authored_closures: Option<Vec<Mount>> =
-            config.closure_mounts.as_deref().and_then(|mounts| {
-                let matching: Vec<Mount> = mounts
-                    .iter()
-                    .filter(|mount| {
-                        closure_mount_matches_architecture(config.architecture.as_ref(), &mount.id)
-                    })
-                    .cloned()
-                    .collect();
-                if matching.is_empty() && !assembly.suggested_mounts.is_empty() {
-                    None
-                } else {
-                    Some(matching)
-                }
-            });
+        let authored_closures: Option<Vec<Mount>> = config
+            .effective_closure_mounts()
+            .filter(|mounts| !mounts.is_empty() || assembly.suggested_mounts.is_empty());
         let magnets = matches!(closure, Some(CaseClosureSpec::Magnets { .. }));
         let closures: Vec<Mount> = match closure {
             Some(CaseClosureSpec::MagneticRails { .. }) => Vec::new(),

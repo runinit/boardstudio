@@ -367,7 +367,7 @@ fn MechanicalSettingsBody(
             .starts_with(MechanicalAssembly::UNSAVED_PCB_HOLES)
     });
     let closure_init_available = !unsaved_pcb_holes
-        && config.closure_mounts.is_none()
+        && config.effective_closure_mounts().is_none()
         && config.mount != MechanicalMount::Gasket
         && !scene.suggested_mounts.is_empty();
     let _ = (on_show_finding, unsaved_pcb_holes);

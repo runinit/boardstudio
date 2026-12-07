@@ -728,9 +728,9 @@ fn closures_and_joints(
     let precise = precise_mode(mode);
     let authored = ctx.document.mechanical.as_ref().unwrap_or(config);
     let closure_anchors = if precise {
-        &authored.closure_mounts
+        authored.effective_closure_mounts_for(config.architecture.as_ref())
     } else {
-        &config.closure_mounts
+        config.effective_closure_mounts()
     };
     let protected = if precise {
         profile_overlay(core, &outer_rings(ctx.contours), BooleanOverlayRule::Union)
@@ -739,7 +739,7 @@ fn closures_and_joints(
         Vec::new()
     };
     let closure_diameter = mounts::M2_CLEARANCE + 2.0 * placement::radial_wall(config);
-    let mut closures = match closure_anchors {
+    let mut closures = match &closure_anchors {
         Some(anchors) => anchors.clone(),
         None if precise => mounts::outboard_mounts(
             ctx,

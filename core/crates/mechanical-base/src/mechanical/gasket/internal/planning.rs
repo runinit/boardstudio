@@ -370,17 +370,10 @@ impl InternalGasket<'_> {
             let prefix = format!("{}:{id}:", policy.prefix_kind);
             self.resolve_closure_region(index, caps, &mut closures, &prefix, policy)?;
         }
-        if let Some(saved) = self
+        if self
             .config
-            .closure_mounts
-            .as_ref()
-            .filter(|m| !m.is_empty())
-            && saved
-                .iter()
-                .filter(|m| {
-                    closure_mount_matches_architecture(self.config.architecture.as_ref(), &m.id)
-                })
-                .any(|m| !closures.iter().any(|(id, _)| *id == m.id))
+            .active_closure_mounts()
+            .any(|m| !closures.iter().any(|(id, _)| *id == m.id))
         {
             return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
         }

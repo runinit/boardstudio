@@ -192,6 +192,7 @@ pub fn closure_mount_matches_architecture(
     architecture: Option<&EnclosureArchitecture>,
     mount_id: &str,
 ) -> bool {
+    let is_magnet_id = mount_id.starts_with("magnet:") || mount_id.starts_with("magnet-");
     match architecture {
         Some(EnclosureArchitecture::Gasket {
             closure: Some(CaseClosureSpec::MagneticRails { .. }),
@@ -200,8 +201,8 @@ pub fn closure_mount_matches_architecture(
         Some(EnclosureArchitecture::Gasket {
             closure: Some(CaseClosureSpec::Magnets { .. }),
             ..
-        }) => !mount_id.starts_with("closure:") && !mount_id.starts_with("screw:"),
-        _ => !mount_id.starts_with("magnet:") && !mount_id.starts_with("magnet-"),
+        }) => is_magnet_id,
+        _ => !is_magnet_id,
     }
 }
 
@@ -1163,6 +1164,87 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<CaseClosureSpec>(encoded_custom).unwrap(),
             custom_disc_array
+        );
+    }
+
+    #[test]
+    fn closure_mount_architecture_partition_and_effective_mounts() {
+        let magnets = EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.15,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        };
+        let screws = EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+            two_piece: None,
+        };
+        let rails = EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        };
+
+        for id in [
+            "auto-closure/left-front",
+            "mount-proposal-0",
+            "case-mechanical-mount-1",
+            "closure:outline-0:0",
+        ] {
+            assert!(!closure_mount_matches_architecture(Some(&magnets), id));
+            assert!(closure_mount_matches_architecture(Some(&screws), id));
+            assert!(closure_mount_matches_architecture(None, id));
+            assert!(!closure_mount_matches_architecture(Some(&rails), id));
+        }
+        for id in ["magnet:outline-0:0", "magnet-0"] {
+            assert!(closure_mount_matches_architecture(Some(&magnets), id));
+            assert!(!closure_mount_matches_architecture(Some(&screws), id));
+            assert!(!closure_mount_matches_architecture(None, id));
+            assert!(!closure_mount_matches_architecture(Some(&rails), id));
+        }
+
+        let make_mount = |id: &str| Mount {
+            id: id.into(),
+            at: Vec2 { x: 1.0, y: 2.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.2,
+            boss_diameter: None,
+            height: None,
+        };
+        let mut cfg = split_pair_configuration("board");
+        cfg.architecture = Some(screws.clone());
+        cfg.closure_mounts = None;
+        assert_eq!(cfg.effective_closure_mounts(), None);
+
+        cfg.closure_mounts = Some(Vec::new());
+        assert_eq!(cfg.effective_closure_mounts(), Some(Vec::new()));
+
+        cfg.closure_mounts = Some(vec![make_mount("magnet:outline-0:0")]);
+        assert_eq!(cfg.effective_closure_mounts(), None);
+
+        cfg.architecture = Some(magnets);
+        cfg.closure_mounts = Some(vec![
+            make_mount("auto-closure/left-front"),
+            make_mount("magnet:outline-0:0"),
+        ]);
+        assert_eq!(
+            cfg.effective_closure_mounts(),
+            Some(vec![make_mount("magnet:outline-0:0")])
         );
     }
 }

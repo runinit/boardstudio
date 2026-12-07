@@ -130,23 +130,13 @@ pub(super) fn build_live_snapshot_impl(
         .cloned()
         .map(|mount| (mount, MechanicalMountCollection::Suspension))
         .collect();
-    let mut closure_mounts: Vec<Mount> = config
-        .closure_mounts
-        .iter()
-        .flatten()
-        .filter(|mount| closure_mount_matches_architecture(config.architecture.as_ref(), &mount.id))
-        .cloned()
-        .collect();
-    let had_foreign_only = closure_mounts.is_empty()
-        && config
-            .closure_mounts
-            .as_ref()
-            .is_some_and(|mounts| !mounts.is_empty());
+    let effective_closures = config.effective_closure_mounts();
+    let mut closure_mounts: Vec<Mount> = effective_closures.clone().unwrap_or_default();
     // Mirror `resolve` (auto closures are adopted and added as keepouts when
     // none are authored) and the internal gasket compiler (its closures are
     // compiled shell bosses): adopt the resolved assembly's closure mounts
     // so dragging into one is never a false green.
-    if config.closure_mounts.is_none() || had_foreign_only || is_gasket {
+    if effective_closures.is_none() || is_gasket {
         for mount in &assembly.suggested_mounts {
             if let Some(existing) = closure_mounts.iter_mut().find(|m| m.id == mount.id) {
                 existing.clone_from(mount);
