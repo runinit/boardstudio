@@ -12,7 +12,7 @@
 | --- | --- | --- | --- | --- |
 | **Lock** | Lock design & multi-wave plan on `dev` before branching worktrees | Done | `HEAD` | `docs/plans/continuous-magnetic-rails/plan.md` |
 | **CMR-1a** | Foundational format-9 schema, gasket magnetic rail & circular magnet compiler, exact lowering & DFM | Done | `b47bf77ff` | `check.py repo tooling` + `quick` (2493 native + 431 CAD tests) green |
-| **CMR-1b** | Parallel Core subsystems: CAD B-Rep/preview, `mirrored-half`/edits, `live_interference::placement_draft` | Pending | — | 3 disjoint worktree lanes + `cad/wasm/pkg` refresh + Codex Sol Review #1 |
+| **CMR-1b** | Parallel Core subsystems: CAD B-Rep/preview, `mirrored-half`/edits, `live_interference::placement_draft` | Done | `66b3bd4a9`, `b1b68230b`, `e671bcab3` | 3 disjoint worktrees + Pass XD + Codex Sol Review #1 fixes; `quick` (2521 native + 434 CAD + 51 WASM) & `test-cad-browser.py` green |
 | **CMR-2** | Parallel 3D UX & QA: renderer/live-preview/handles, settings/placement dock, native & Chrome `case-live` tours | Pending | — | 3 disjoint worktree lanes + `renderer` WASM tests + `check.py --with-case-live` + Codex Sol Review #2 |
 | **Closeout** | Final Codex Sol fixes, full verification gate & Wave Tracker update | Pending | — | Ready for `dev` |
 
