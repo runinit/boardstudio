@@ -112,9 +112,11 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
 /// when present in context so [`FindingNavigator`] and Case stay in sync with zero effects.
 pub fn use_case_workspace_state() -> CaseWorkspaceState {
     let state = use_case_workspace_state_signals();
+    let placement_draft = crate::case_viewport::use_placement_draft_controller();
     use_context_provider(|| state);
     use_context_provider(|| state.selection);
     use_context_provider(|| state.target_selection());
+    use_context_provider(|| placement_draft);
     state
 }
 

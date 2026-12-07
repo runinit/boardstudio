@@ -301,12 +301,17 @@ fn MechanicalSettingsBody(
         selected_layer.clear();
     }
 
+    // While hardware placement mode is active, keep the Hardware Placement review panel
+    // mounted even when a 3D gasket or layer handle is selected.
+    let placement_active = try_use_context::<crate::case_viewport::PlacementDraftController>()
+        .is_some_and(|controller| controller.is_active());
     // A selected layer or gasket support narrows the inspector to its own measurements.
-    if let Some(layer) = scene
-        .layers
-        .iter()
-        .find(|layer| layer.id == selected_layer)
-        .filter(|layer| !layer.editable_fields.is_empty())
+    if !placement_active
+        && let Some(layer) = scene
+            .layers
+            .iter()
+            .find(|layer| layer.id == selected_layer)
+            .filter(|layer| !layer.editable_fields.is_empty())
     {
         return rsx! {
             ContextualLayerInspector {
@@ -321,7 +326,8 @@ fn MechanicalSettingsBody(
             }
         };
     }
-    if let Some(id) = gasket_support_id(&selected_layer)
+    if !placement_active
+        && let Some(id) = gasket_support_id(&selected_layer)
         && let Some(support) = scene
             .gasket_supports
             .iter()
@@ -368,6 +374,7 @@ fn MechanicalSettingsBody(
     let stack_count = resolved_stack_rows(&scene.layers).len();
     rsx! {
         div { class: "flex flex-col min-w-0 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
+            HardwarePlacementDockPanel {}
             ConstructionSection {
                 config: config.clone(),
                 source: source.clone(),
@@ -423,6 +430,112 @@ fn MechanicalSettingsBody(
                     send,
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn HardwarePlacementDockPanel() -> Element {
+    let Some(placement) = try_use_context::<crate::case_viewport::PlacementDraftController>()
+    else {
+        return rsx! {};
+    };
+    let view = placement.with_session(|session| {
+        let half = if session.half_label.to_ascii_lowercase().contains("right") {
+            sections::hardware_placement::PlacementHalf::Right
+        } else {
+            sections::hardware_placement::PlacementHalf::Left
+        };
+        let blockers = sections::hardware_placement::placement_blocker_rows(
+            &session.draft,
+            &session.evaluations,
+            |_| half,
+        );
+        let selected = session.selected_id.as_deref().and_then(|id| {
+            session.draft.get(id).map(|candidate| {
+                sections::hardware_placement::PlacementSelection {
+                    item_id: id.to_owned(),
+                    at: candidate.item.at(),
+                    pinned: candidate.pinned,
+                }
+            })
+        });
+        let diff = sections::hardware_placement::PlacementDiffSummary::between(
+            &session.base_draft,
+            &session.draft,
+        );
+        let stale = session.stale.as_ref().map(|reason| {
+            if reason.construction_changed {
+                sections::hardware_placement::PlacementStaleReason::ConstructionChanged
+            } else {
+                sections::hardware_placement::PlacementStaleReason::ExternalUndo
+            }
+        });
+        sections::hardware_placement::HardwarePlacementView {
+            blockers: Rc::from(blockers),
+            selected,
+            diff,
+            stale,
+        }
+    });
+    let Some(view) = view else {
+        return rsx! {};
+    };
+    let runtime = use_context::<Rc<Runtime>>();
+    let transient =
+        try_use_context::<crate::cad_presentation::CaseTransientView>().map(|slot| slot.0);
+    let bridge = try_use_context::<crate::shared_viewer::Viewport3dControlBridge>();
+    let edit_mode =
+        try_use_context::<crate::workspace::CaseWorkspaceState>().map(|state| state.edit_mode());
+    let live_scope = try_use_context::<MechanicalSettingsSlot>()
+        .and_then(|slot| slot.current().status)
+        .map(|status| status.identity.scope);
+    let rt_suggest = runtime.clone();
+    let rt_apply = runtime.clone();
+    let bridge_apply = bridge.clone();
+    let scope_suggest = live_scope.clone();
+    let scope_apply = live_scope;
+    rsx! {
+        sections::hardware_placement::HardwarePlacementPanel {
+            view,
+            on_select: move |id: String| {
+                placement.select_item(Some(id));
+            },
+            on_set_position: move |(id, point): (String, boardstudio_model::model::Vec2)| {
+                let _ = placement.set_item_position(&id, point);
+            },
+            on_nudge: move |nudge: sections::hardware_placement::PlacementNudge| {
+                let (dx, dy) = match nudge.direction {
+                    sections::hardware_placement::PlacementNudgeDirection::Left => (-nudge.step_mm, 0.0),
+                    sections::hardware_placement::PlacementNudgeDirection::Right => (nudge.step_mm, 0.0),
+                    sections::hardware_placement::PlacementNudgeDirection::Up => (0.0, nudge.step_mm),
+                    sections::hardware_placement::PlacementNudgeDirection::Down => (0.0, -nudge.step_mm),
+                };
+                let _ = placement.nudge_selected(dx, dy);
+            },
+            on_toggle_pin: move |id: String| {
+                let _ = placement.toggle_pin(&id);
+            },
+            on_suggest: move |()| {
+                if let (Some(scope), Some(accepted)) = (
+                    scope_suggest.as_ref(),
+                    rt_suggest.with_model(|model| model.accepted.clone()),
+                ) && placement.is_active_for(scope)
+                {
+                    let _ = placement.regenerate_unpinned(&accepted, scope);
+                }
+            },
+            on_apply: move |()| {
+                if let Some(scope) = scope_apply.as_ref()
+                    && !placement.is_active_for(scope)
+                {
+                    return;
+                }
+                let _ = placement.apply(&rt_apply, transient, bridge_apply.as_ref(), edit_mode);
+            },
+            on_cancel: move |()| {
+                placement.cancel(transient, bridge.as_ref(), edit_mode);
+            },
         }
     }
 }

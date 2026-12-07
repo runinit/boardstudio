@@ -556,6 +556,39 @@ impl PlacementDraftController {
         session.draft.set_pinned(id, pinned)
     }
 
+    /// Move a specific mount (disambiguated by collection + id) in the draft and re-evaluate.
+    pub(crate) fn set_mount_position(
+        mut self,
+        id: &str,
+        collection: Collection,
+        point: Vec2,
+    ) -> bool {
+        if !point.is_finite() {
+            return false;
+        }
+        let mut guard = self.session.write();
+        let Some(session) = guard.as_mut() else {
+            return false;
+        };
+        let Some(slot) = session.draft.candidates.iter_mut().find(|candidate| {
+            matches!(
+                &candidate.item,
+                PlacementItem::Mount {
+                    mount,
+                    collection: c,
+                } if mount.id == id && *c == collection
+            )
+        }) else {
+            return false;
+        };
+        if let PlacementItem::Mount { mount, .. } = &mut slot.item {
+            mount.at = point;
+            slot.pinned = true;
+        }
+        session.re_evaluate();
+        true
+    }
+
     /// Move an item in the draft (pinning it) and re-evaluate synchronously.
     /// Gasket supports project onto their resolved `gasket_tracks` and mirror linked pairs.
     pub(crate) fn set_item_position(mut self, id: &str, point: Vec2) -> bool {
@@ -778,7 +811,10 @@ impl PlacementDraftController {
                 self.last_error.set(Some(msg.clone()));
                 return Err(msg);
             };
-            if let Some(reason) = evaluate_freshness(session, &accepted, &session.scope) {
+            let live_scope = runtime
+                .with_model(|model| model.accepted.as_ref().map(|_| session.scope.clone()))
+                .unwrap_or_else(|| session.scope.clone());
+            if let Some(reason) = evaluate_freshness(session, &accepted, &live_scope) {
                 session.stale = Some(reason.clone());
                 self.last_error.set(Some(reason.message.clone()));
                 return Err(reason.message);

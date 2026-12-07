@@ -375,11 +375,17 @@ fn CaseViewportStage(
     let snapshot_meta = (store.snapshot_meta)();
     let current_edit_mode = edit_mode();
     let current_transient = *transient_signal.read();
-    let _camera_rev = bridge
+    let camera_rev = bridge
         .as_ref()
         .map(Viewport3dControlBridge::camera_revision);
     let placement_active_now = placement.is_active();
     let placement_scope_matches = placement.is_active_for(&scope);
+
+    // Clear any router-owned placement draft when Case unmounts so stale drafts
+    // never survive teardown into another workspace or scope.
+    use_drop(move || {
+        placement.clear_silent();
+    });
 
     use_effect(use_reactive(
         (
@@ -389,12 +395,21 @@ fn CaseViewportStage(
             &placement_scope_matches,
             &snapshot_meta,
             &current_transient,
+            &camera_rev,
         ),
         {
             let runtime = runtime.clone();
             let bridge = bridge.clone();
             let sync_state = sync_state.clone();
-            move |(scope, edit_val, placement_active, scope_matches, _meta, transient_val)| {
+            move |(
+                scope,
+                edit_val,
+                placement_active,
+                scope_matches,
+                _meta,
+                transient_val,
+                _camera_rev,
+            )| {
                 let mut state = sync_state.borrow_mut();
                 let scope_switched = state.last_scope.as_ref().is_some_and(|prev| *prev != scope);
                 if scope_switched {
@@ -594,45 +609,62 @@ fn CaseViewportStage(
             None::<(Scope, SnapshotToken, u64, Rc<CadScene>)>,
         ))
     });
-    let (placement_live_frame, placement_callout, companion_source, selected_ids) =
-        if let Some(session) = placement_session.as_ref() {
-            let (buffers, callout) = build_placement_live_frame(
-                &mut placement_live_cache.borrow_mut(),
-                &session.draft.candidates,
-                &session.evaluations,
-                session.mirror_transform,
-                &session.part_references,
-                session.selected_id.as_deref(),
-            );
-            let companion = session.companion_identity.as_ref().map(|identity| {
-                let comp_scope = Scope {
-                    session_epoch: session.scope.session_epoch,
-                    scope_epoch: session.scope.scope_epoch,
-                    document_id: session.scope.document_id.clone(),
-                    board_id: identity.board_id.clone(),
-                    instance_id: Some(identity.half_id.clone()),
-                };
-                let scene =
-                    build_cached_companion_scene(&runtime, &comp_scope, &companion_scene_cache);
-                CompanionHalfSource {
-                    identity: identity.clone(),
-                    scope: comp_scope,
-                    scene,
-                    preview: None,
-                    model_rows: None,
-                    keycaps_preview: None,
-                }
-            });
-            let selected = session
+    let (placement_live_frame, placement_callout, companion_source, selected_ids) = if let Some(
+        session,
+    ) =
+        placement_session.as_ref()
+    {
+        let (buffers, callout) = build_placement_live_frame(
+            &mut placement_live_cache.borrow_mut(),
+            &session.draft.candidates,
+            &session.evaluations,
+            session.mirror_transform,
+            &session.part_references,
+            session.selected_id.as_deref(),
+        );
+        let companion = session.companion_identity.as_ref().map(|identity| {
+            let comp_scope = Scope {
+                session_epoch: session.scope.session_epoch,
+                scope_epoch: session.scope.scope_epoch,
+                document_id: session.scope.document_id.clone(),
+                board_id: identity.board_id.clone(),
+                instance_id: Some(identity.half_id.clone()),
+            };
+            let scene = build_cached_companion_scene(&runtime, &comp_scope, &companion_scene_cache);
+            CompanionHalfSource {
+                identity: identity.clone(),
+                scope: comp_scope,
+                scene,
+                preview: None,
+                model_rows: None,
+                keycaps_preview: None,
+            }
+        });
+        let selected = session
                 .selected_id
-                .as_ref()
-                .map(|id| vec![id.clone()])
+                .as_deref()
+                .and_then(|id| session.draft.get(id))
+                .map(|candidate| match &candidate.item {
+                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::GasketSupport { support } => {
+                        vec![
+                            format!("live-proxy:gasket:{}", support.id),
+                            format!("live-proxy:gasket:{}:upper", support.id),
+                        ]
+                    }
+                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::Mount { mount, collection } => {
+                        let kind = match collection {
+                            crate::mechanical_settings::MechanicalMountCollection::Closure => "closure",
+                            crate::mechanical_settings::MechanicalMountCollection::Suspension => "suspension",
+                        };
+                        vec![format!("live-proxy:mount:{kind}/{}", mount.id)]
+                    }
+                })
                 .unwrap_or_default();
-            (Some(Rc::new(buffers)), callout, companion, selected)
-        } else {
-            placement_live_cache.borrow_mut().clear();
-            (None, None, None, Vec::new())
-        };
+        (Some(Rc::new(buffers)), callout, companion, selected)
+    } else {
+        placement_live_cache.borrow_mut().clear();
+        (None, None, None, Vec::new())
+    };
     let drag_key = exact_scene.as_ref().map(Rc::as_ptr);
     let last_drag_key = use_hook(|| Rc::new(RefCell::new(drag_key)));
     use_effect(use_reactive((&drag_key, &live_preview), {

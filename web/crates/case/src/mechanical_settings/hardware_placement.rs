@@ -176,7 +176,7 @@ impl PlacementStaleReason {
     pub fn message(self) -> &'static str {
         match self {
             Self::ExternalUndo => {
-                "Undo changed the saved hardware, so this draft no longer matches the case."
+                "The saved keyboard changed outside this draft, so these positions no longer match the case."
             }
             Self::ConstructionChanged => {
                 "The case construction changed, so this draft's positions may no longer fit."

@@ -1494,11 +1494,9 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
 // `EditOperation::ApplyMechanicalEdits` batch: one revision, one Undo step.
 mod placement_draft_case {
     use super::super::architecture::{
-        construction_axes, effective_architecture, with_mount_style, MountStyle,
+        MountStyle, construction_axes, effective_architecture, with_mount_style,
     };
-    use super::super::state::{
-        MechanicalSettingsEdit, MechanicalSettingsRequest, plan_patch,
-    };
+    use super::super::state::{MechanicalSettingsEdit, MechanicalSettingsRequest, plan_patch};
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
     use boardstudio_core_mechanical::mechanical::edit::MechanicalIdentityLedger;
@@ -1551,10 +1549,7 @@ mod placement_draft_case {
         std::rc::Rc<MechanicalAssembly>,
     ) {
         let mut config = default_mech_config("board");
-        config.mounts = vec![
-            boss_mount("s1", 20.0, 20.0),
-            boss_mount("s2", 60.0, 40.0),
-        ];
+        config.mounts = vec![boss_mount("s1", 20.0, 20.0), boss_mount("s2", 60.0, 40.0)];
         config.closure_mounts = Some(vec![boss_mount("c1", 60.0, 10.0)]);
         let document = TestDoc::new(id)
             .board("board", &[])
@@ -1572,10 +1567,7 @@ mod placement_draft_case {
         (runtime, configuration, assembly)
     }
 
-    fn evaluator_for(
-        runtime: &Rc<Runtime>,
-        assembly: &MechanicalAssembly,
-    ) -> PlacementEvaluator {
+    fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> PlacementEvaluator {
         let accepted = runtime.model().accepted.unwrap();
         let inputs = effective_inputs(
             &accepted.document,
@@ -1603,7 +1595,9 @@ mod placement_draft_case {
         // The draft seeds from the accepted mounts; nothing starts pinned.
         let mut base = PlacementDraft::from_accepted(&configuration, &assembly);
         for id in ["s1", "s2", "c1"] {
-            let candidate = base.get(id).unwrap_or_else(|| panic!("{id} seeds the draft"));
+            let candidate = base
+                .get(id)
+                .unwrap_or_else(|| panic!("{id} seeds the draft"));
             assert!(!candidate.pinned, "{id} starts unpinned");
         }
 
@@ -1678,10 +1672,7 @@ mod placement_draft_case {
         let renamed = runtime
             .commit(
                 "placement-stale-bump",
-                EditResolver::rename_project(
-                    "placement-stale-bump",
-                    "placement-moved".to_string(),
-                ),
+                EditResolver::rename_project("placement-stale-bump", "placement-moved".to_string()),
             )
             .expect("an unrelated edit moves the snapshot");
         assert_ne!(
@@ -1697,7 +1688,10 @@ mod placement_draft_case {
             ),
         };
         let error = plan_patch(&request, None, &renamed).expect_err("stale Apply is refused");
-        assert_eq!(error, "The keyboard changed; review the settings and try again.");
+        assert_eq!(
+            error,
+            "The keyboard changed; review the settings and try again."
+        );
     }
 
     #[test]
@@ -1733,12 +1727,11 @@ mod placement_draft_case {
         // Closure projection needs the normalized mounting-hole template,
         // loaded here through the same bundled catalogue path the Case
         // settings use when the hole definition arrives.
-        let template =
-            boardstudio_web_catalogue::catalogue::load_generator_definition(
-                "ceoloide/mounting_hole_npth",
-                false,
-            )
-            .expect("the bundled mounting-hole template loads");
+        let template = boardstudio_web_catalogue::catalogue::load_generator_definition(
+            "ceoloide/mounting_hole_npth",
+            false,
+        )
+        .expect("the bundled mounting-hole template loads");
         let edits = next.commit_edits(&base, &board_target(), Some(&template));
         assert_eq!(
             edits.len(),
@@ -1766,7 +1759,11 @@ mod placement_draft_case {
             revision + 1,
             "the whole batch lands as a single revision"
         );
-        let stored = applied.document.mechanical.as_ref().expect("mechanical survives");
+        let stored = applied
+            .document
+            .mechanical
+            .as_ref()
+            .expect("mechanical survives");
         let at = |mounts: &[Mount], id: &str| {
             mounts
                 .iter()
@@ -1778,7 +1775,10 @@ mod placement_draft_case {
         assert_eq!(at(&stored.mounts, "s3"), Vec2 { x: 40.0, y: 20.0 });
         assert_eq!(
             at(
-                stored.closure_mounts.as_deref().expect("closure mounts survive"),
+                stored
+                    .closure_mounts
+                    .as_deref()
+                    .expect("closure mounts survive"),
                 "c1"
             ),
             Vec2 { x: 62.0, y: 12.0 }
@@ -1787,7 +1787,11 @@ mod placement_draft_case {
         // One Undo reverts every placement edit together: both collections
         // return to the exact pre-Apply mounts in a single step.
         let undone = runtime.undo().expect("single Undo reverts the Apply");
-        let restored = undone.document.mechanical.as_ref().expect("mechanical survives");
+        let restored = undone
+            .document
+            .mechanical
+            .as_ref()
+            .expect("mechanical survives");
         assert_eq!(
             restored.mounts,
             accepted.document.mechanical.as_ref().unwrap().mounts,
@@ -1795,7 +1799,12 @@ mod placement_draft_case {
         );
         assert_eq!(
             restored.closure_mounts,
-            accepted.document.mechanical.as_ref().unwrap().closure_mounts,
+            accepted
+                .document
+                .mechanical
+                .as_ref()
+                .unwrap()
+                .closure_mounts,
             "closure mounts revert in the same Undo step"
         );
     }

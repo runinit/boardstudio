@@ -42,6 +42,7 @@ use std::{cell::RefCell, rc::Rc};
 pub(super) enum CaseGestureDraft {
     Placement {
         item_id: String,
+        mount_collection: Option<Collection>,
         before: Vec<PlacementCandidate>,
     },
     Gasket {
@@ -291,6 +292,7 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
                         let mut gesture = ctx.gesture.borrow_mut();
                         gesture.draft = Some(CaseGestureDraft::Placement {
                             item_id: support_id.clone(),
+                            mount_collection: None,
                             before,
                         });
                         gesture.preview = None;
@@ -302,13 +304,17 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
                     return;
                 }
             }
-            ViewerHandleTarget::Mount { mount_id, .. } => {
+            ViewerHandleTarget::Mount {
+                owner: collection,
+                mount_id,
+            } => {
                 if let Some(before) = placement_drag_snapshot(placement, mount_id) {
                     placement.select_item(Some(mount_id.clone()));
                     {
                         let mut gesture = ctx.gesture.borrow_mut();
                         gesture.draft = Some(CaseGestureDraft::Placement {
                             item_id: mount_id.clone(),
+                            mount_collection: Some(*collection),
                             before,
                         });
                         gesture.preview = None;
@@ -373,16 +379,23 @@ fn handle_move(
     let Some(point) = point.map(world_xy) else {
         return;
     };
-    let placement_drag_id = match &ctx.gesture.borrow().draft {
-        Some(CaseGestureDraft::Placement { item_id, .. }) => Some(item_id.clone()),
+    let placement_drag = match &ctx.gesture.borrow().draft {
+        Some(CaseGestureDraft::Placement {
+            item_id,
+            mount_collection,
+            ..
+        }) => Some((item_id.clone(), *mount_collection)),
         _ => None,
     };
-    if let Some(item_id) = placement_drag_id
+    if let Some((item_id, mount_collection)) = placement_drag
         && let Some(placement) = ctx
             .placement
             .filter(|controller| controller.is_active_for(&ctx.scene.scope))
     {
-        let moved = placement.set_item_position(&item_id, point);
+        let moved = match mount_collection {
+            Some(collection) => placement.set_mount_position(&item_id, collection, point),
+            None => placement.set_item_position(&item_id, point),
+        };
         let guidance = placement_drag_guidance(placement, &item_id, moved);
         ctx.message.set(Some(guidance));
         return;

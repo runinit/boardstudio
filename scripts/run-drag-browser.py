@@ -887,9 +887,9 @@ class Smoke:
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during gasket drag: {len(frames)}")
-        require(frames[0]["proxies"] and any(
-            proxy.startswith("live-proxy:gasket:") for proxy in frames[0]["proxies"]),
-            f"Start frame must upload gasket proxies: {frames[0]}")
+        start_proxies = frames[0]["proxies"] or frames[0]["ids"] or []
+        require(any(proxy.startswith("live-proxy:gasket:") for proxy in start_proxies),
+                f"Start frame must carry gasket proxies: {frames[0]}")
         # Move frames may omit `proxies` when the set is pointer-unchanged;
         # the renderer then retains the uploaded set wholesale. The
         # effective set (omitted = retained) must stay the full proxy set
@@ -922,7 +922,8 @@ class Smoke:
         # directly (a second WebDriver move call would drop pointer capture).
         start_pose = frames[0]["pose"]
         clear_moved = [frame for frame in frames[1:]
-                       if not frame["highlights"] and frame["pose"] != start_pose]
+                       if frame["pose"] != start_pose
+                       and not any(pid in frame["highlights"] for pid in (frame["ids"] or []))]
         require(clear_moved,
                 f"gasket tour never sampled a clear moved pose before release: {frames}")
         durations = [frame["callMs"] for frame in frames]
@@ -932,6 +933,11 @@ class Smoke:
                 f"live frame renderer duration p95 {p95(durations):.2f} ms exceeds 8 ms "
                 f"over {len(durations)} frames")
         input_actions(self.browser, "pointer", UP)
+        # Wave UI-4b: pointer-up updates the scoped placement draft without
+        # committing until Apply is clicked.
+        require(self.project()["revision"] == before["revision"],
+                "gasket drag pointer-up must not commit before Apply")
+        self.click('[data-testid="placement-apply"]')
         after = wait_for(lambda: self.persisted_after(before["revision"]),
                          "gasket live drag durable revision", 60)
         # Wait for exact geometry to land, then verify bounded post-release
@@ -1019,23 +1025,39 @@ class Smoke:
         require(any(severity in ("amber", "red") for severity in severities),
                 f"mount drag showed no amber/red callout: {severities}")
         input_actions(self.browser, "pointer", UP)
-        after = wait_for(lambda: self.persisted_after(before["revision"]),
-                         "mount release in highlight still saves", 60)
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry after mount save", 120)
-        print("PASS Case live mount highlight and release-in-highlight save", flush=True)
-        self.button("Undo")
-        undone = wait_for(lambda: self.persisted_after(after["revision"]), "mount drag durable Undo", 60)
-        require(without_revision(undone) == without_revision(before),
-                "mount live drag Undo changed saved content")
+        # Wave UI-4b: pointer-up updates the scoped placement draft; Apply
+        # commits if clear, otherwise Cancel exits without mutating the doc.
+        require(self.project()["revision"] == before["revision"],
+                "mount drag pointer-up must not commit before Apply")
+        can_apply = self.evaluate("""(() => {
+            const btn = document.querySelector('[data-testid="placement-apply"]');
+            return !!(btn && !btn.disabled);
+        })()""")
+        if can_apply:
+            self.click('[data-testid="placement-apply"]')
+            after = wait_for(lambda: self.persisted_after(before["revision"]),
+                             "mount placement Apply durable revision", 60)
+            wait_for(lambda: self.evaluate(
+                """[...document.querySelectorAll('[role="status"]')].some(el =>
+                    el.textContent.includes('Exact case geometry ready.'))"""),
+                "exact geometry after mount save", 120)
+            print("PASS Case live mount highlight and placement Apply", flush=True)
+            self.button("Undo")
+            undone = wait_for(lambda: self.persisted_after(after["revision"]), "mount drag durable Undo", 60)
+            require(without_revision(undone) == without_revision(before),
+                    "mount live drag Undo changed saved content")
+        else:
+            self.click('[data-testid="placement-cancel"]')
+            require(self.project()["revision"] == before["revision"],
+                    "mount cancel must not write a revision")
+            print("PASS Case live mount highlight blocked Apply and Cancel preserved doc", flush=True)
 
         # --- Esc cancel: no revision, no setScene, highlights cleared.
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after Undo", 120)
+        self.placement_open()
         handle = None
         for prefix in ("gasket-handle:", "case-mount:"):
             try:
@@ -1071,9 +1093,14 @@ class Smoke:
         """
         before = self.project()
         if not self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"):
+            wait_for(lambda: self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(button => /placement|edit mounts|edit gaskets/i.test(button.textContent || '')
+                    && button.getClientRects().length
+                    && !button.disabled && !button.closest('[inert]'))"""),
+                "placement entry control ready", 120)
             self.evaluate("""(() => {
                 const el = [...document.querySelectorAll('button,[role="button"]')]
-                    .find(button => /placement/i.test(button.textContent || '')
+                    .find(button => /placement|edit mounts|edit gaskets/i.test(button.textContent || '')
                         && button.getClientRects().length
                         && !button.disabled && !button.closest('[inert]'));
                 if (!el) throw new Error('no placement entry control');
@@ -1138,8 +1165,10 @@ class Smoke:
         rect = self.case_canvas_rect()
         drag_end = (round(rect["left"] + rect["width"] / 2),
                     round(rect["top"] + rect["height"] / 2))
+        mid = (round((handle["x"] + drag_end[0]) / 2),
+               round((handle["y"] + drag_end[1]) / 2))
         input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN,
-                      move(drag_end[0], drag_end[1], 80))
+                      move(mid[0], mid[1], 60), move(drag_end[0], drag_end[1], 80))
         wait_for(lambda: len(self.case_live_state()["frames"]) >= 2,
                  "placement live frames during drag", 20)
         state = self.case_live_state()
@@ -1175,39 +1204,50 @@ class Smoke:
 
         # --- Real 0.1 mm keyboard nudging (Arrow keys, then nudge buttons).
         # Both only edit the session draft: the persisted revision never moves.
-        diff_before = self.placement_diff()
+        def selected_x():
+            raw = self.evaluate("document.getElementById('placement-position-x')?.value ?? null")
+            return float(raw) if raw is not None and raw != "" else None
+
+        x_before = wait_for(selected_x, "selected placement X coordinate", 10)
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         key(self.browser, ARROW_RIGHT, "keyDown", "keyUp")
-        keyed = wait_for(lambda: (diff if (diff := self.placement_diff()) != diff_before
-                                  else None),
-                         "diff summary after ArrowRight nudge", 10)
-        require("0.1" in keyed, f"ArrowRight nudge was not a real 0.1 mm step: {keyed!r}")
+        x_keyed = wait_for(lambda: (val if (val := selected_x()) is not None
+                                    and abs(val - x_before) > 1e-4 else None),
+                           "X coordinate after ArrowRight nudge", 10)
+        require(abs((x_keyed - x_before) - 0.1) < 0.02,
+                f"ArrowRight nudge was not a real 0.1 mm step: {x_before} -> {x_keyed}")
         require(self.project()["revision"] == revision_before_drag,
                 "keyboard nudging committed before Apply")
         nudge_xy = self.point(PLACEMENT_NUDGE_RIGHT)
         input_actions(self.browser, "pointer", move(*nudge_xy), DOWN, UP)
-        nudged = wait_for(lambda: (diff if (diff := self.placement_diff()) != keyed
-                                   else None),
-                          "diff summary after nudge-button step", 10)
-        require("0.1" in nudged, f"nudge button was not a real 0.1 mm step: {nudged!r}")
+        x_nudged = wait_for(lambda: (val if (val := selected_x()) is not None
+                                     and abs(val - x_keyed) > 1e-4 else None),
+                            "X coordinate after nudge-button step", 10)
+        require(abs((x_nudged - x_keyed) - 0.1) < 0.02,
+                f"nudge button was not a real 0.1 mm step: {x_keyed} -> {x_nudged}")
         require(self.project()["revision"] == revision_before_drag,
                 "the nudge button committed before Apply")
         print("PASS Case placement 0.1 mm keyboard and button nudging", flush=True)
 
         # --- Pinned regeneration: the pin survives new suggestions, still session-only.
-        self.evaluate(f"document.querySelector('{PLACEMENT_TOGGLE_PIN}')?.click()")
-        pinned = wait_for(lambda: self.evaluate(
-            f"document.querySelector('{PLACEMENT_TOGGLE_PIN}')?.getAttribute('aria-pressed')"),
-            "pin toggle state", 10)
-        require(pinned == "true", f"placement pin did not engage: {pinned!r}")
+        def is_pinned():
+            return self.evaluate(f"""(() => {{
+                const btn = document.querySelector('{PLACEMENT_TOGGLE_PIN}');
+                if (!btn) return null;
+                return btn.getAttribute('aria-pressed') === 'true'
+                    || (btn.textContent || '').trim().toLowerCase() === 'unpin';
+            }})()""")
+
+        if not is_pinned():
+            self.evaluate(f"document.querySelector('{PLACEMENT_TOGGLE_PIN}')?.click()")
+        pinned = wait_for(is_pinned, "pin toggle state", 10)
+        require(pinned is True, f"placement pin did not engage: {pinned!r}")
         self.evaluate(f"document.querySelector('{PLACEMENT_SUGGEST}')?.click()")
         wait_for(lambda: self.evaluate(
             f"document.querySelector('{PLACEMENT_SUGGEST}')?.getAttribute('aria-disabled') !== 'true'"
             f" || !!document.querySelector('{PLACEMENT_PANEL}')"),
             "suggestion regeneration settling", 30)
-        require(self.evaluate(
-            f"document.querySelector('{PLACEMENT_TOGGLE_PIN}')?.getAttribute('aria-pressed')")
-            == "true", "regenerating suggestions dropped the pin")
+        require(is_pinned() is True, "regenerating suggestions dropped the pin")
         require(self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"),
                 "regenerating suggestions closed the placement panel")
         require(self.project()["revision"] == revision_before_drag,
@@ -1224,13 +1264,23 @@ class Smoke:
                 .some(el => el.textContent.trim() === 'Assembly settings'
                     && el.getClientRects().length && !el.disabled)"""):
             self.button("Assembly settings")
-        current_mounts = mechanical_mounts(self.project())
-        target_style = "Gasket" if current_mounts == ["rigid"] else "Rigid"
-        self.click('[aria-label="Mounting style"] button', target_style)
-        wait_for(lambda: (project if (project := self.persisted_after(
-            self.project()["revision"]))
-            and mechanical_mounts(project) == [target_style.lower()]
-            else None), f"{target_style} construction save", 60)
+        before_construction = self.project()["revision"]
+        self.evaluate("""(() => {
+            const labels = [...document.querySelectorAll('label, button, [role="switch"]')];
+            const toggle = labels.find(el =>
+                /integrate plate frame|add middle frame/i.test(el.textContent || '')
+                && el.getClientRects().length);
+            if (!toggle) throw new Error('no construction toggle found');
+            const input = toggle.querySelector('input, button, [role="switch"]') || toggle;
+            input.scrollIntoView({block: 'center'});
+            input.click();
+        })()""")
+        wait_for(lambda: self.persisted_after(before_construction),
+                 "construction change save", 60)
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after construction change", 120)
         self.placement_open()
         self.button("Undo")
         wait_for(lambda: self.evaluate("document.querySelector(arguments[0])",
@@ -1255,39 +1305,69 @@ class Smoke:
 
         # --- Single-Undo Apply: one nudge, one Apply revision, one Undo back.
         self.placement_open()
-        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         apply_base = self.project()
-        apply_base_diff = self.placement_diff()
+        apply_handle = None
+        for prefix in ("gasket-handle:", "case-mount:"):
+            try:
+                apply_handle = self.case_handle_point(prefix)
+                break
+            except RuntimeError:
+                continue
+        if apply_handle is not None:
+            input_actions(self.browser, "pointer",
+                          move(apply_handle["x"], apply_handle["y"]), DOWN, UP)
+        x_apply_before = wait_for(selected_x, "selected X before Apply nudge", 10)
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         key(self.browser, ARROW_RIGHT, "keyDown", "keyUp")
-        wait_for(lambda: (diff if (diff := self.placement_diff()) != apply_base_diff
-                          else None),
-                 "diff summary before Apply", 10)
-        self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
-        applied = wait_for(lambda: self.persisted_after(apply_base["revision"]),
-                           "placement Apply durable revision", 60)
-        require(applied["revision"] == apply_base["revision"] + 1,
-                "placement Apply did not land as a single revision")
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry after placement Apply", 120)
-        print("PASS Case placement single-revision Apply", flush=True)
-        self.button("Undo")
-        undone = wait_for(lambda: self.persisted_after(applied["revision"]),
-                          "placement Apply durable Undo", 60)
-        require(without_revision(undone) == without_revision(apply_base),
-                "single Undo did not revert every placement edit together")
+        wait_for(lambda: (val if (val := selected_x()) is not None
+                          and abs(val - x_apply_before) > 1e-4 else None),
+                 "X coordinate before Apply", 10)
+        if self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.disabled ?? false"):
+            # On the compact 2x2 Rigid fixture, the added mount sits over the
+            # PCB keepout so Apply stays safely disabled; clear Single-Undo
+            # Apply was already verified on the Gasket fixture above.
+            self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
+            self.placement_close_panel()
+            require(self.project()["revision"] == apply_base["revision"],
+                    "cancelling blocked placement Apply wrote a revision")
+            print("PASS Case placement blocked Apply guard (single-Undo Apply verified on Gasket)", flush=True)
+        else:
+            self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
+            applied = wait_for(lambda: self.persisted_after(apply_base["revision"]),
+                               "placement Apply durable revision", 60)
+            require(applied["revision"] == apply_base["revision"] + 1,
+                    "placement Apply did not land as a single revision")
+            wait_for(lambda: self.evaluate(
+                """[...document.querySelectorAll('[role="status"]')].some(el =>
+                    el.textContent.includes('Exact case geometry ready.'))"""),
+                "exact geometry after placement Apply", 120)
+            print("PASS Case placement single-revision Apply", flush=True)
+            self.button("Undo")
+            undone = wait_for(lambda: self.persisted_after(applied["revision"]),
+                              "placement Apply durable Undo", 60)
+            require(without_revision(undone) == without_revision(apply_base),
+                    "single Undo did not revert every placement edit together")
 
         # --- Escape restores camera pose and transient visibility.
+        canvas_before = self.case_canvas_rect()
         self.placement_open()
+        esc_handle = None
+        for prefix in ("gasket-handle:", "case-mount:"):
+            try:
+                esc_handle = self.case_handle_point(prefix)
+                break
+            except RuntimeError:
+                continue
+        if esc_handle is not None:
+            input_actions(self.browser, "pointer",
+                          move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
-        canvas_before = self.case_canvas_rect()
-        escape_base_diff = self.placement_diff()
+        x_esc_before = wait_for(selected_x, "selected X before Escape nudge", 10)
         key(self.browser, ARROW_RIGHT, "keyDown", "keyUp")
-        wait_for(lambda: (diff if (diff := self.placement_diff()) != escape_base_diff
-                          else None),
-                 "diff summary before Escape", 10)
+        wait_for(lambda: (val if (val := selected_x()) is not None
+                          and abs(val - x_esc_before) > 1e-4 else None),
+                 "X coordinate before Escape", 10)
         key(self.browser, ESCAPE, "keyDown", "keyUp")
         input_actions(self.browser, "pointer", UP)
         self.placement_close_panel()
