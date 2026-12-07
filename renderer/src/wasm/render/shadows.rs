@@ -96,7 +96,12 @@ fn shadow_casters<'a>(
     transient: Option<&'a [RenderObject]>,
 ) -> Vec<&'a RenderObject> {
     visible_scene_objects(objects, batches, transient)
-        .filter(|o| o.id != "pcb-selection" && !is_print_layer(&o.groups) && o.has_triangles())
+        .filter(|o| {
+            o.id != "pcb-selection"
+                && !o.object.material.physical.is_transparent
+                && !is_print_layer(&o.groups)
+                && o.has_triangles()
+        })
         .collect()
 }
 

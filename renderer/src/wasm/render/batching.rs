@@ -2,10 +2,12 @@ use super::super::scene::{object_explode_with_ranks, refresh_body_groups};
 use super::super::*;
 use super::materials::{
     BatchStateEnv, apply_batch_render_object_state, apply_object_state, displays_edges,
-    ensure_edges, make_world_lines, material_from_parts, member_visible, resolve_albedo,
+    ensure_edges, make_world_lines, material_from_parts, member_visible, resolve_effective_albedo,
 };
+use super::translucent::{AssemblyClass, classify_object, object_half_id, strip_half_prefix};
 use std::collections::HashMap;
 use std::ops::Range;
+use three_d::MetricSpace;
 
 pub(super) const MIN_BATCH_MEMBERS: usize = 4;
 pub(super) const MAX_BATCH_VERTICES: usize = 262_144;
@@ -27,6 +29,8 @@ pub(super) struct BatchKey {
     pub(super) has_lines: bool,
     pub(super) has_models_group: bool,
     pub(super) is_keycap: bool,
+    pub(super) assembly_class: AssemblyClass,
+    pub(super) half_id: Option<String>,
     explode_bits: u32,
     pcb_placed: bool,
     base_transform: [[u32; 4]; 4],
@@ -40,6 +44,7 @@ pub(in crate::wasm) struct BatchMember {
     pub(in crate::wasm) template: Option<TemplateInstance>,
     pub(in crate::wasm) fingerprint: MeshFingerprint,
     pub(in crate::wasm) local_aabb: Option<(Vec3, Vec3)>,
+    pub(in crate::wasm) centroid: Vec3,
     pub(in crate::wasm) vertex_range: Range<usize>,
     pub(in crate::wasm) index_range: Range<usize>,
     pub(in crate::wasm) tri_range: Range<usize>,
@@ -65,6 +70,7 @@ pub(in crate::wasm) struct MeshBatch {
     has_vertex_colors: bool,
     has_lines: bool,
     pub(in crate::wasm) is_keycap: bool,
+    pub(in crate::wasm) assembly_class: AssemblyClass,
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
     colors: Option<Vec<Srgba>>,
@@ -83,6 +89,10 @@ pub(in crate::wasm) struct MeshBatch {
     pub(super) mask_dirty: bool,
     /// True when all active members are visible, unposed, and share the batch material.
     all_default_visible: bool,
+    /// True after `sort_translucent_members_for_camera` reordered triangle indices.
+    indices_reordered: bool,
+    /// Camera coordinates used for the last translucent member sort.
+    last_sort_camera: Option<[u32; 3]>,
 }
 
 pub(super) struct BatchUploadEnv<'a> {
@@ -113,6 +123,7 @@ pub(super) struct BatchOverrideSource<'a> {
 pub(super) fn batch_key(
     item: &SceneObject,
     mechanical_stack: &[StackLayerInput],
+    roles: &HashMap<String, AssemblyClass>,
 ) -> Option<BatchKey> {
     if item.precomputed_edges.is_some()
         || is_print_layer(&item.groups)
@@ -125,11 +136,12 @@ pub(super) fn batch_key(
     {
         return None;
     }
-    let kind = if item.body.is_some() && super::super::scene::is_keycap_body_id(&item.id) {
+    let bare = strip_half_prefix(&item.id);
+    let kind = if item.body.is_some() && super::super::scene::is_keycap_body_id(bare) {
         BatchKind::KeycapBody
     } else if item.body.is_some()
-        && !item.id.starts_with("gasket:")
-        && !mechanical_stack.iter().any(|layer| layer.id == item.id)
+        && !bare.starts_with("gasket:")
+        && !mechanical_stack.iter().any(|layer| layer.id == bare)
     {
         BatchKind::ComponentBody
     } else if item.model.is_some() {
@@ -139,6 +151,7 @@ pub(super) fn batch_key(
     };
     let c = item.color;
     let cols: [[f32; 4]; 4] = item.base_transform.into();
+    let assembly_class = classify_object(&item.id, &item.groups, roles);
     Some(BatchKey {
         kind,
         color: [c.r, c.g, c.b, c.a],
@@ -147,8 +160,10 @@ pub(super) fn batch_key(
         has_vertex_colors: item.has_vertex_colors(),
         has_lines: item.line_count() > 0,
         has_models_group: item.groups.iter().any(|g| g == "Models"),
-        is_keycap: super::super::scene::is_keycap_body_id(&item.id)
+        is_keycap: super::super::scene::is_keycap_body_id(bare)
             || item.groups.iter().any(|g| g == "Keycaps"),
+        assembly_class,
+        half_id: object_half_id(&item.id).map(str::to_owned),
         explode_bits: item.explode.to_bits(),
         pcb_placed: item.pcb_placed,
         base_transform: cols.map(|col| col.map(f32::to_bits)),
@@ -255,6 +270,7 @@ impl BatchMeshData {
             }))
         };
         let local_aabb = m_low.x.is_finite().then_some((m_low, m_high));
+        let centroid = local_aabb.map_or(Vec3::new(0.0, 0.0, 0.0), |(lo, hi)| (lo + hi) * 0.5);
         BatchMember {
             id: item.id,
             groups: item.groups,
@@ -263,6 +279,7 @@ impl BatchMeshData {
             template: member_template,
             fingerprint: fp,
             local_aabb,
+            centroid,
             vertex_range: v_start..self.positions.len(),
             index_range: i_start..self.all_indices.len(),
             tri_range: t_start..self.all_triangles.len(),
@@ -486,9 +503,17 @@ impl MeshBatch {
         if is_keycap {
             groups.push("Keycaps".to_owned());
         }
+        if let Some(half_id) = &key.half_id {
+            groups.push(format!("half:{half_id}"));
+            groups.push("__companion_half__".to_owned());
+        }
+        let assembly_class = key.assembly_class;
         let edges_pending = !all_triangles.is_empty() && !has_lines;
         let render_object = RenderObject {
-            id: String::new(),
+            id: key
+                .half_id
+                .as_ref()
+                .map_or_else(String::new, |half_id| format!("half:{half_id}:")),
             groups,
             body: None,
             explode,
@@ -549,6 +574,7 @@ impl MeshBatch {
             has_vertex_colors,
             has_lines,
             is_keycap,
+            assembly_class,
             positions,
             normals,
             colors,
@@ -566,6 +592,8 @@ impl MeshBatch {
             triangles_dirty: false,
             mask_dirty: false,
             all_default_visible: true,
+            indices_reordered: false,
+            last_sort_camera: None,
         }
     }
 
@@ -717,6 +745,8 @@ impl MeshBatch {
             self.triangles_dirty = false;
         }
         self.all_default_visible = true;
+        self.indices_reordered = false;
+        self.last_sort_camera = None;
     }
 
     pub(super) fn extract_retained_scene_object(
@@ -753,9 +783,11 @@ impl MeshBatch {
         &mut self,
         state: &DisplayState,
         focused_ids: &[String],
+        roles: &HashMap<String, AssemblyClass>,
     ) {
         for m in &mut self.members {
-            m.visible = m.active && member_visible(&m.id, &m.groups, state, focused_ids);
+            let class = classify_object(&m.id, &m.groups, roles);
+            m.visible = m.active && member_visible(&m.id, &m.groups, state, focused_ids, class);
         }
     }
 
@@ -848,7 +880,9 @@ impl MeshBatch {
         focused_ids: &[String],
         live_highlights: &HashMap<String, Srgba>,
     ) -> bool {
-        state.hidden.is_empty()
+        !state.is_translucent_assembly()
+            && state.companion_half_visible()
+            && state.hidden.is_empty()
             && focused_ids.is_empty()
             && state.colors.is_empty()
             && state.selected_ids.is_empty()
@@ -863,13 +897,15 @@ impl MeshBatch {
     }
 
     fn resolve_batch_albedo(&self, state: &DisplayState) -> (Srgba, bool) {
-        let shared_groups: &[&str] = match (self.key.has_models_group, self.is_keycap) {
-            (true, true) => &["Models", "Keycaps"],
-            (true, false) => &["Models"],
-            (false, true) => &["Keycaps"],
-            (false, false) => &[],
-        };
-        resolve_albedo("", shared_groups, self.base_color, state, None)
+        let shared_groups = self.render_object.groups.as_slice();
+        resolve_effective_albedo(
+            &self.render_object.id,
+            shared_groups,
+            self.base_color,
+            state,
+            None,
+            self.assembly_class,
+        )
     }
 
     fn evaluate_members_for_state(
@@ -882,7 +918,9 @@ impl MeshBatch {
         let mut any_visible = false;
         let mut all_default = true;
         for (idx, m) in self.members.iter_mut().enumerate() {
-            m.visible = m.active && member_visible(&m.id, &m.groups, env.state, env.focused_ids);
+            let class = classify_object(&m.id, &m.groups, env.assembly_roles);
+            m.visible =
+                m.active && member_visible(&m.id, &m.groups, env.state, env.focused_ids, class);
             if !m.visible {
                 m.excluded = true;
                 m.needs_override = false;
@@ -892,8 +930,14 @@ impl MeshBatch {
             }
             any_visible = true;
             let highlight = env.live_highlights.get(&m.id).copied();
-            let (m_albedo, m_viewer_selected) =
-                resolve_albedo(&m.id, &m.groups, self.base_color, env.state, highlight);
+            let (m_albedo, m_viewer_selected) = resolve_effective_albedo(
+                &m.id,
+                &m.groups,
+                self.base_color,
+                env.state,
+                highlight,
+                class,
+            );
             let m_layer_selected =
                 !env.state.selected_layer.is_empty() && m.id == env.state.selected_layer;
             let m_selected =
@@ -967,8 +1011,71 @@ impl MeshBatch {
             ov.explode = *explode;
             ensure_edges(env.context, env.edge_template, ov, env.state, true);
             let highlight = env.live_highlights.get(&ov.id).copied();
-            apply_object_state(ov, env.state, env.focused_ids, env.clip, highlight);
+            apply_object_state(
+                ov,
+                env.state,
+                env.focused_ids,
+                env.assembly_roles,
+                env.clip,
+                highlight,
+            );
         }
+    }
+
+    /// Sort active member triangle index slices back-to-front relative to `camera_pos`
+    /// whenever the merged batch renders transparently, ensuring accurate instanced
+    /// depth ordering without splitting into per-instance draw calls.
+    pub(in crate::wasm) fn sort_translucent_members_for_camera(
+        &mut self,
+        camera_pos: Vec3,
+        view: &str,
+        explode_amount: Option<f32>,
+    ) {
+        if !self.render_object.visible
+            || !self.render_object.object.material.physical.is_transparent
+            || self.members.len() <= 1
+        {
+            return;
+        }
+        let cam_key = [
+            camera_pos.x.to_bits(),
+            camera_pos.y.to_bits(),
+            camera_pos.z.to_bits(),
+        ];
+        if self.last_sort_camera == Some(cam_key) {
+            return;
+        }
+        let transform = Mat4::from_translation(Vec3::new(
+            0.0,
+            0.0,
+            exploded_view_offset(view, self.render_object.explode, explode_amount),
+        )) * self.render_object.world_transform();
+        let mut active: Vec<(usize, f32, usize)> = self
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.active && !m.excluded)
+            .map(|(idx, m)| {
+                let world_center = (transform * m.centroid.extend(1.0)).truncate();
+                (idx, camera_pos.distance2(world_center), m.scene_order)
+            })
+            .collect();
+        if active.len() <= 1 {
+            self.last_sort_camera = Some(cam_key);
+            return;
+        }
+        active.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
+        let mut sorted_indices = Vec::with_capacity(self.all_indices.len());
+        for (idx, _, _) in active {
+            sorted_indices
+                .extend_from_slice(&self.all_indices[self.members[idx].index_range.clone()]);
+        }
+        self.render_object
+            .object
+            .geometry
+            .set_indices(&sorted_indices);
+        self.indices_reordered = true;
+        self.last_sort_camera = Some(cam_key);
     }
 
     pub(super) fn apply_state(&mut self, env: &BatchStateEnv<'_>, rebuild_triangles: bool) {
@@ -981,9 +1088,20 @@ impl MeshBatch {
                 &mut self.render_object,
                 env.state,
                 env.focused_ids,
+                env.assembly_roles,
                 env.clip,
                 None,
             );
+            if !self.render_object.object.material.physical.is_transparent && self.indices_reordered
+            {
+                if self.masked_members.is_empty() {
+                    self.restore_full_geometry_buffers();
+                } else {
+                    self.rebuild_partial_geometry_buffers();
+                }
+                self.indices_reordered = false;
+            }
+            self.last_sort_camera = None;
             self.overrides.clear();
             return;
         }
@@ -999,7 +1117,8 @@ impl MeshBatch {
             self.masked_members = next_masked;
         } else {
             self.render_object.visible = true;
-            if next_masked != self.masked_members {
+            let mask_rebuilt = next_masked != self.masked_members;
+            if mask_rebuilt {
                 self.rebuild_masked_buffers(&next_masked);
                 self.masked_members = next_masked;
             }
@@ -1016,6 +1135,20 @@ impl MeshBatch {
                 env.state,
                 env.clip,
             );
+            if !mask_rebuilt
+                && !self.render_object.object.material.physical.is_transparent
+                && self.indices_reordered
+            {
+                if self.masked_members.is_empty() {
+                    self.restore_full_geometry_buffers();
+                } else {
+                    self.rebuild_partial_geometry_buffers();
+                }
+                self.indices_reordered = false;
+            } else if mask_rebuilt {
+                self.indices_reordered = false;
+            }
+            self.last_sort_camera = None;
         }
 
         // Sync per-member overrides (only for visible moved/tinted/selected members).

@@ -135,6 +135,18 @@ impl RendererPageHost {
         None
     }
 
+    pub fn snapshot_camera_pose(&self) -> Option<[f32; 7]> {
+        None
+    }
+
+    pub fn set_camera_pose(&self, _pose: [f32; 7]) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
+    pub fn restore_camera_pose(&self, _pose: [f32; 7]) -> Result<(), String> {
+        Err("3D renderer is unavailable in this build".into())
+    }
+
     pub fn focus_objects(&self, _ids: &[String]) -> Result<bool, String> {
         Ok(false)
     }

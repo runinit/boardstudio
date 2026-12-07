@@ -35,7 +35,7 @@ impl CameraViewPreset {
 
 /// Camera commands dispatched from `CanvasBottomDock` or the 42px stage toolbar
 /// to the currently mounted 3D viewport.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Viewport3dCommand {
     Fit,
     ZoomIn,
@@ -43,6 +43,7 @@ pub enum Viewport3dCommand {
     OrbitLeft,
     OrbitRight,
     View(CameraViewPreset),
+    SetPose([f32; 7]),
 }
 
 pub type Viewport3dDispatch = Rc<dyn Fn(Viewport3dCommand)>;
@@ -50,6 +51,7 @@ pub type Viewport3dProjectPoints = Rc<dyn Fn(&[[f32; 3]]) -> Vec<ProjectedPoint>
 pub type Viewport3dCanvasCssSize = Rc<dyn Fn() -> (f64, f64)>;
 pub type Viewport3dPickAtClient = Rc<dyn Fn(f64, f64) -> Option<String>>;
 pub type Viewport3dPointOnPlaneAtClient = Rc<dyn Fn(f64, f64, f32) -> Option<[f32; 3]>>;
+pub type Viewport3dCameraPose = Rc<dyn Fn() -> Option<[f32; 7]>>;
 
 /// Pure-Rust command and projection/pick query hooks registered by a mounted `<Viewport3D />`.
 #[derive(Clone)]
@@ -59,6 +61,7 @@ pub struct Viewport3dQueries {
     pub canvas_css_size: Viewport3dCanvasCssSize,
     pub pick_at_client: Viewport3dPickAtClient,
     pub point_on_plane_at_client: Viewport3dPointOnPlaneAtClient,
+    pub camera_pose: Viewport3dCameraPose,
 }
 
 #[derive(Default)]
@@ -109,6 +112,7 @@ impl Viewport3dControlBridge {
             canvas_css_size: Rc::new(|| (0.0, 0.0)),
             pick_at_client: Rc::new(|_, _| None),
             point_on_plane_at_client: Rc::new(|_, _, _| None),
+            camera_pose: Rc::new(|| None),
         })
     }
 
@@ -262,6 +266,23 @@ impl Viewport3dControlBridge {
 
     pub fn view(&self, preset: CameraViewPreset) -> bool {
         self.dispatch(Viewport3dCommand::View(preset))
+    }
+
+    /// Snapshot the active 3D viewport's live camera pose `[tx, ty, tz, yaw, pitch, distance, fov]`,
+    /// or `None` when unmounted or inactive.
+    #[must_use]
+    pub fn snapshot_camera_pose(&self) -> Option<[f32; 7]> {
+        self.top_queries()
+            .and_then(|queries| (queries.camera_pose)())
+    }
+
+    /// Restore a snapshotted camera pose on the active 3D viewport without mutating
+    /// persisted `CaseDisplay` settings. Returns `false` if unmounted or invalid.
+    pub fn restore_camera_pose(&self, pose: [f32; 7]) -> bool {
+        if boardstudio_web_host::renderer_host::format_camera_pose_command(&pose).is_err() {
+            return false;
+        }
+        self.dispatch(Viewport3dCommand::SetPose(pose))
     }
 }
 

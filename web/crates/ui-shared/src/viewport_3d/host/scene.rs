@@ -4,9 +4,9 @@ use crate::viewport_3d::geometry::{
     layout_module_bodies, legacy_key_bindings, procedural_layout_geometry, reference_packet,
     transformed_module_mesh, transformed_module_points,
 };
-use boardstudio_model::model::{Board, Contour, ProjectDoc, Transform};
+use boardstudio_model::model::{Board, BodyRole, Contour, PartKind, ProjectDoc, Transform};
 use boardstudio_web_host::renderer_host::{
-    CaseSceneBase, LegendDecal, SceneMeshBuffers, SceneMeshEntry,
+    CaseSceneBase, HalfSceneMeshBuffers, LegendDecal, SceneMeshBuffers, SceneMeshEntry,
 };
 use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
 use boardstudio_web_runtime::case_preview::{CapturedCaseInputs, preview_model_part_ids};
@@ -72,6 +72,7 @@ pub(super) struct SceneProjectionInput<'a> {
     pub(super) model_rows: Option<&'a ModelDeliveryRows>,
     pub(super) keycaps_preview: Option<&'a KeycapsCadPreview>,
     pub(super) warm_scene_key: Option<String>,
+    pub(super) companion: Option<&'a CompanionHalfSource>,
 }
 
 /// Project `source` into a renderer payload. The payload is independent of the
@@ -89,6 +90,7 @@ pub(super) fn project_source(
         model_rows,
         keycaps_preview,
         ref warm_scene_key,
+        companion: _,
     } = input;
     let mut bodies: Vec<SceneMeshEntry> = Vec::new();
     let mut legends = Vec::new();
@@ -217,11 +219,13 @@ struct WarmBaseScene {
     legends: Rc<[LegendDecal]>,
 }
 
-type BaseSceneSlot = RefCell<Option<Rc<WarmBaseScene>>>;
+const WARM_BASE_CACHE_CAPACITY: usize = 4;
+
+type BaseSceneSlot = RefCell<Vec<Rc<WarmBaseScene>>>;
 
 thread_local! {
     // Warm Case keys own the slot. Clearing the warm projection cache drops
-    // those keys and releases the base without affecting mounted payloads.
+    // those keys and releases all cached bases without affecting mounted payloads.
     static WARM_BASE_SCENE: RefCell<Weak<BaseSceneSlot>> = const { RefCell::new(Weak::new()) };
 }
 
@@ -239,7 +243,7 @@ impl WarmBaseOwner {
         Self(WARM_BASE_SCENE.with(|entry| {
             let mut entry = entry.borrow_mut();
             entry.upgrade().unwrap_or_else(|| {
-                let slot = Rc::new(RefCell::new(None));
+                let slot = Rc::new(RefCell::new(Vec::new()));
                 *entry = Rc::downgrade(&slot);
                 slot
             })
@@ -247,24 +251,144 @@ impl WarmBaseOwner {
     }
 }
 
-fn project_case(
-    case: &CaseViewerSource,
-    identity: &ViewerIdentity,
-    input: SceneProjectionInput<'_>,
-) -> Result<ProjectedScenePayload, String> {
-    let SceneProjectionInput {
-        theme,
-        board_style,
-        preview,
-        model_rows,
-        keycaps_preview,
-        warm_scene_key,
-    } = input;
-    if keycaps_preview.is_some_and(|keycaps| !keycaps.scope.same_location(&identity.scope)) {
+struct ProjectedCaseHalf {
+    bodies: Vec<SceneMeshEntry>,
+    body_hashes: Vec<Option<u64>>,
+    models: Vec<SceneMeshEntry>,
+    layers: Vec<(String, String)>,
+    legends: Rc<[LegendDecal]>,
+    stack: Value,
+    battery: Value,
+    assembly_roles: Value,
+    base_scene: Option<Rc<CaseSceneBase>>,
+}
+
+fn body_role_key(role: BodyRole) -> &'static str {
+    match role {
+        BodyRole::TopCase | BodyRole::Weight | BodyRole::Badge | BodyRole::SidePanel => "top-shell",
+        BodyRole::BottomCase => "bottom-shell",
+        BodyRole::Plate => "plate",
+        BodyRole::PortInsert => "port",
+        BodyRole::Foam | BodyRole::GasketElement | BodyRole::Spacer | BodyRole::MidLayer => "inner",
+    }
+}
+
+fn part_kind_role_key(kind: PartKind) -> &'static str {
+    match kind {
+        PartKind::Switch => "switch",
+        PartKind::Controller => "controller",
+        PartKind::Connector => "connector",
+        PartKind::Encoder => "encoder",
+        PartKind::Passive | PartKind::Custom | PartKind::Utility => "passive",
+    }
+}
+
+fn build_case_assembly_roles(
+    document: &ProjectDoc,
+    board_id: &str,
+    transforms: &[Transform],
+    cad_scene: Option<&CadScene>,
+    preview: Option<&NativePreviewSnapshot>,
+) -> Value {
+    let mut roles = serde_json::Map::new();
+    roles.insert("pcb".into(), json!("pcb"));
+    roles.insert("pcb-selection".into(), json!("pcb"));
+    roles.insert("battery".into(), json!("battery"));
+
+    if let Some(scene) = cad_scene {
+        let descriptors = scene
+            .mechanical
+            .as_ref()
+            .map(|assembly| assembly.part_descriptors.as_slice())
+            .unwrap_or_default();
+        for body in &scene.result.bodies {
+            let descriptor = descriptors.iter().find(|d| d.id == body.id);
+            let source_body = if scene.prepared.bodies.is_empty() {
+                scene.mechanical.as_ref().and_then(|assembly| {
+                    assembly
+                        .case
+                        .bodies
+                        .iter()
+                        .map(|ir| &ir.body)
+                        .find(|b| b.id == body.id)
+                })
+            } else {
+                scene
+                    .prepared
+                    .bodies
+                    .iter()
+                    .map(|ir| &ir.body)
+                    .find(|b| b.id == body.id)
+            };
+            let role = descriptor
+                .map(|d| d.role)
+                .or_else(|| source_body.map(|b| b.effective_role()));
+            if let Some(role) = role {
+                roles.insert(body.id.clone(), json!(body_role_key(role)));
+            }
+        }
+    }
+
+    let definitions: HashMap<&str, PartKind> = document
+        .definitions
+        .iter()
+        .map(|def| (def.id.as_str(), def.kind))
+        .collect();
+    let visible_parts = boardstudio_web_ui_model::tree::board_visible_parts(document, board_id);
+    let mut part_roles: HashMap<&str, &'static str> = HashMap::new();
+    for part in visible_parts {
+        let Some(&kind) = definitions.get(part.definition_id.as_str()) else {
+            continue;
+        };
+        let role = part_kind_role_key(kind);
+        part_roles.insert(part.id.as_str(), role);
+        roles.insert(part.id.clone(), json!(role));
+        if !part.reference.is_empty() {
+            roles.insert(part.reference.clone(), json!(role));
+        }
+        if kind == PartKind::Switch {
+            roles.insert(format!("keycap:{}", part.id), json!("switch"));
+        }
+    }
+
+    if let Some(preview) = preview {
+        let model_parts =
+            preview_model_part_ids(document, transforms, board_id, preview.pcb.preview());
+        for (model_id, part_id) in model_parts {
+            if let Some(&role) = part_roles.get(part_id.as_str()) {
+                roles.insert(model_id, json!(role));
+            }
+        }
+    }
+
+    Value::Object(roles)
+}
+
+fn transform_point_f32(m: &[f64; 16], p: [f32; 3]) -> [f32; 3] {
+    let x = f64::from(p[0]);
+    let y = f64::from(p[1]);
+    let z = f64::from(p[2]);
+    [
+        (m[0] * x + m[4] * y + m[8] * z + m[12]) as f32,
+        (m[1] * x + m[5] * y + m[9] * z + m[13]) as f32,
+        (m[2] * x + m[6] * y + m[10] * z + m[14]) as f32,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_case_half(
+    scope: &Scope,
+    cad_scene: Option<&CadScene>,
+    preview: Option<&NativePreviewSnapshot>,
+    model_rows: Option<&ModelDeliveryRows>,
+    keycaps_preview: Option<&KeycapsCadPreview>,
+    theme: &str,
+    board_style: &'static str,
+) -> Result<ProjectedCaseHalf, String> {
+    if keycaps_preview.is_some_and(|keycaps| !keycaps.scope.same_location(scope)) {
         return Err("Keycap preview does not match the current viewer source".into());
     }
-    let scene = case.scene.as_deref();
-    let captured = match (scene, preview) {
+    let captured = match (cad_scene, preview) {
         // A live PCB lease can survive a later revision with identical PCB
         // inputs. The newer Case capture can then supply updated legends.
         (Some(scene), preview)
@@ -280,27 +404,25 @@ fn project_case(
         (_, Some(preview)) => preview.inputs.clone(),
         _ => return Err("3D preview source is unavailable.".into()),
     };
-    let (document, _) = captured.as_ref();
+    let (document, projected_scene) = captured.as_ref();
     let board = document
         .boards
         .iter()
-        .find(|board| board.id == identity.scope.board_id)
+        .find(|board| board.id == scope.board_id)
         .ok_or("Case board is unavailable in the selected scene")?;
     let (thickness, contours) = if let Some(preview) = preview {
         (preview.pcb.preview().thickness, preview.pcb.contours())
     } else {
-        let scene = scene.ok_or("Case scene is unavailable")?;
+        let scene = cad_scene.ok_or("Case scene is unavailable")?;
         (board.thickness, scene.contours.as_ref())
     };
-    let stack = case
-        .scene
-        .as_ref()
+    let stack = cad_scene
         .and_then(|scene| scene.mechanical.as_ref())
         .map_or(&[][..], |assembly| assembly.stack.as_slice());
     let base = CaseBaseInputs {
         theme,
         board_style,
-        identity,
+        scope,
         preview,
         model_rows,
         keycaps_preview,
@@ -315,12 +437,10 @@ fn project_case(
     let mut bodies = Vec::new();
     let mut body_hashes = Vec::new();
     let mut layers = vec![("pcb".into(), "PCB".into())];
-    if let Some(scene) = &case.scene {
+    if let Some(scene) = cad_scene {
         append_case_bodies(scene, &mut bodies, &mut body_hashes, &mut layers);
     }
-    let battery = case
-        .scene
-        .as_ref()
+    let battery = cad_scene
         .and_then(|scene| scene.mechanical.as_ref())
         .and_then(|assembly| assembly.battery.as_ref())
         .or_else(|| {
@@ -343,23 +463,114 @@ fn project_case(
             "cableExit": battery.cable_exit,
         })
     });
-    let mut input = scene_header(theme, board_style);
-    input.insert("mechanicalStack".into(), json!(stack));
-    input.insert("battery".into(), json!(battery_input));
+    let assembly_roles = build_case_assembly_roles(
+        document,
+        &board.id,
+        &projected_scene.transforms,
+        cad_scene,
+        preview,
+    );
+    Ok(ProjectedCaseHalf {
+        bodies,
+        body_hashes,
+        models: base.models.clone(),
+        layers,
+        legends: base.legends.clone(),
+        stack: json!(stack),
+        battery: json!(battery_input),
+        assembly_roles,
+        base_scene: Some(preview.map_or_else(
+            || Rc::new(CaseSceneBase::outline(thickness, contours.to_vec())),
+            |preview| preview.pcb.clone(),
+        )),
+    })
+}
+
+fn project_case(
+    case: &CaseViewerSource,
+    identity: &ViewerIdentity,
+    input: SceneProjectionInput<'_>,
+) -> Result<ProjectedScenePayload, String> {
+    let SceneProjectionInput {
+        theme,
+        board_style,
+        preview,
+        model_rows,
+        keycaps_preview,
+        warm_scene_key,
+        companion,
+    } = input;
+    let primary = project_case_half(
+        &identity.scope,
+        case.scene.as_deref(),
+        preview,
+        model_rows,
+        keycaps_preview,
+        theme,
+        board_style,
+    )?;
+    let mut header = scene_header(theme, board_style);
+    header.insert("mechanicalStack".into(), primary.stack);
+    header.insert("battery".into(), primary.battery);
+    header.insert("assemblyRoles".into(), primary.assembly_roles);
+
+    let mut legends = primary.legends.to_vec();
+    let mut halves = Vec::new();
+    let mut half_inputs = Vec::new();
+    if let Some(comp) = companion {
+        if comp.identity.half_id.trim().is_empty() {
+            return Err("Companion half requires a non-empty half id".into());
+        }
+        let comp_half = project_case_half(
+            &comp.scope,
+            comp.scene.as_deref(),
+            comp.preview.as_deref(),
+            comp.model_rows.as_ref(),
+            comp.keycaps_preview.as_ref(),
+            theme,
+            board_style,
+        )?;
+        for mut decal in comp_half.legends.iter().cloned() {
+            decal.owner_id = half_object_id(&comp.identity.half_id, &decal.owner_id);
+            for pos in &mut decal.positions {
+                *pos = transform_point_f32(&comp.identity.transform, *pos);
+            }
+            legends.push(decal);
+        }
+        let mut comp_header = scene_header(theme, board_style);
+        comp_header.insert("mechanicalStack".into(), comp_half.stack);
+        comp_header.insert("battery".into(), comp_half.battery);
+        comp_header.insert("assemblyRoles".into(), comp_half.assembly_roles);
+        half_inputs.push(Value::Object(comp_header));
+        halves.push(HalfSceneMeshBuffers {
+            half_id: comp.identity.half_id.clone(),
+            transform: comp.identity.transform_f32(),
+            mirrored: comp.identity.mirrored,
+            meshes: SceneMeshBuffers {
+                bodies: comp_half.bodies,
+                models: comp_half.models,
+                base_scene: comp_half.base_scene,
+                body_hashes: comp_half.body_hashes,
+                legends: Rc::from([]),
+                halves: Vec::new(),
+            },
+        });
+    }
+    if !half_inputs.is_empty() {
+        header.insert("halves".into(), Value::Array(half_inputs));
+    }
     Ok(ProjectedScenePayload {
         warm_scene_key,
-        input: Value::Object(input),
+        input: Value::Object(header),
         meshes: SceneMeshBuffers {
-            bodies,
-            models: base.models.clone(),
-            base_scene: Some(preview.map_or_else(
-                || Rc::new(CaseSceneBase::outline(thickness, contours.to_vec())),
-                |preview| preview.pcb.clone(),
-            )),
-            body_hashes,
-            legends: base.legends.clone(),
+            bodies: primary.bodies,
+            models: primary.models,
+            base_scene: primary.base_scene,
+            body_hashes: primary.body_hashes,
+            legends: legends.into(),
+            halves,
         },
-        layers,
+        layers: primary.layers,
         transient: false,
     })
 }
@@ -369,7 +580,7 @@ fn project_case(
 struct CaseBaseInputs<'a> {
     theme: &'a str,
     board_style: &'static str,
-    identity: &'a ViewerIdentity,
+    scope: &'a Scope,
     preview: Option<&'a NativePreviewSnapshot>,
     model_rows: Option<&'a ModelDeliveryRows>,
     keycaps_preview: Option<&'a KeycapsCadPreview>,
@@ -381,8 +592,8 @@ struct CaseBaseInputs<'a> {
 }
 
 impl CaseBaseInputs<'_> {
-    /// The shared base for these inputs: the warm slot's base when its key
-    /// matches, otherwise a fresh build stored in the slot.
+    /// The shared base for these inputs: the warm slot's matching entry (preserving
+    /// concurrent intra-project bases across scope switches) or a fresh build.
     fn warm_base(&self) -> Result<Rc<WarmBaseScene>, String> {
         let (document, projected_scene) = self.captured.as_ref();
         let transforms = &projected_scene.transforms;
@@ -408,14 +619,13 @@ impl CaseBaseInputs<'_> {
         let keycap_parts = cad_keycap_parts(self.keycaps_preview);
         let key = self.key(proc_top, &delivered_parts, &keycap_parts)?;
         let slot = WARM_BASE_SCENE.with(|entry| entry.borrow().upgrade());
-        let cached = slot.as_ref().and_then(|slot| {
-            slot.borrow()
-                .as_ref()
-                .filter(|base| base.key == key)
-                .cloned()
-        });
-        if let Some(base) = cached {
-            return Ok(base);
+        if let Some(slot) = &slot {
+            let mut entries = slot.borrow_mut();
+            if let Some(pos) = entries.iter().position(|base| base.key == key) {
+                let hit = entries.remove(pos);
+                entries.push(hit.clone());
+                return Ok(hit);
+            }
         }
         let (mut bodies, mut legends) = procedural_layout_geometry(
             document,
@@ -432,12 +642,12 @@ impl CaseBaseInputs<'_> {
         let mut layers = Vec::new();
         let models = model_entries(&mut bodies, &mut layers, self.model_rows, None);
         let keycap_base = bodies.len();
-        append_keycap_bodies(
+        append_keycap_bodies_for_scope(
             &mut bodies,
             &mut layers,
             &mut legends,
             self.keycaps_preview,
-            self.identity,
+            self.scope,
         )?;
         let mut body_hashes = vec![None; bodies.len()];
         for (entry, slot) in bodies
@@ -456,7 +666,11 @@ impl CaseBaseInputs<'_> {
             legends: legends.into(),
         });
         if let Some(slot) = slot {
-            *slot.borrow_mut() = Some(base.clone());
+            let mut entries = slot.borrow_mut();
+            entries.push(base.clone());
+            if entries.len() > WARM_BASE_CACHE_CAPACITY {
+                entries.remove(0);
+            }
         }
         Ok(base)
     }
@@ -476,7 +690,7 @@ impl CaseBaseInputs<'_> {
             proc_top.to_bits(),
         )
             .hash(&mut hash);
-        hash_scope(&self.identity.scope, &mut hash);
+        hash_scope(self.scope, &mut hash);
         self.keycaps_preview
             .map(|preview| preview.generation)
             .hash(&mut hash);
@@ -494,7 +708,7 @@ impl CaseBaseInputs<'_> {
         // procedural inputs; the memoized serializer skips repeat `to_vec` work.
         hash_procedural(
             self.captured,
-            &self.identity.scope,
+            self.scope,
             document,
             &projected_scene.transforms,
             self.board,
@@ -887,6 +1101,72 @@ pub(super) fn warm_models(model_rows: Option<&ModelDeliveryRows>) -> Vec<WarmMod
 }
 
 #[derive(Clone, PartialEq)]
+struct WarmCompanionCase {
+    identity: HalfSceneIdentity,
+    scope: ScopeLocation,
+    fidelity: Option<CaseSceneFidelity>,
+    prepared: Option<SameRc<boardstudio_model::model::PreparedCaseAssemblyIR>>,
+    mechanical: Option<SameRc<boardstudio_model::model::MechanicalAssembly>>,
+    token: Option<SnapshotToken>,
+    bodies: Vec<WarmBodyMesh>,
+    preview: Option<SameRc<NativePreviewSnapshot>>,
+    models: Vec<WarmModel>,
+    keycaps: Option<(u64, ScopeLocation)>,
+}
+
+#[allow(clippy::type_complexity)]
+fn warm_case_half_parts(
+    scope: &Scope,
+    cad_scene: Option<&CadScene>,
+    preview: Option<&Rc<NativePreviewSnapshot>>,
+    model_rows: Option<&ModelDeliveryRows>,
+) -> Option<(
+    Option<CaseSceneFidelity>,
+    Option<SameRc<boardstudio_model::model::PreparedCaseAssemblyIR>>,
+    Option<SameRc<boardstudio_model::model::MechanicalAssembly>>,
+    Option<SnapshotToken>,
+    Vec<WarmBodyMesh>,
+    Option<SameRc<NativePreviewSnapshot>>,
+    Vec<WarmModel>,
+)> {
+    let prepared = cad_scene.map(|scene| SameRc(Rc::downgrade(&scene.prepared)));
+    let mechanical = cad_scene
+        .and_then(|scene| scene.mechanical.as_ref())
+        .map(|assembly| SameRc(Rc::downgrade(assembly)));
+    let bodies = cad_scene.map_or_else(Vec::new, |scene| {
+        scene
+            .result
+            .bodies
+            .iter()
+            .map(|body| {
+                (
+                    body.id.clone(),
+                    SameRc(Rc::downgrade(&body.positions)),
+                    SameRc(Rc::downgrade(&body.normals)),
+                )
+            })
+            .collect()
+    });
+    let preview = preview
+        .filter(|preview| {
+            preview.owner.scope.same_location(scope) && preview.lease.matches(&preview.owner)
+        })
+        .map(|preview| SameRc(Rc::downgrade(preview)));
+    if prepared.is_none() && preview.is_none() {
+        return None;
+    }
+    Some((
+        cad_scene.map(|scene| scene.fidelity),
+        prepared,
+        mechanical,
+        cad_scene.map(|scene| scene.token),
+        bodies,
+        preview,
+        warm_models(model_rows),
+    ))
+}
+
+#[derive(Clone, PartialEq)]
 enum WarmSource {
     Case {
         /// `Exact` scenes stay warm so an unedited return skips reprojection;
@@ -911,6 +1191,7 @@ enum WarmSource {
         preview: Option<SameRc<NativePreviewSnapshot>>,
         base_owner: WarmBaseOwner,
         models: Vec<WarmModel>,
+        companion: Option<Box<WarmCompanionCase>>,
     },
     Layout {
         preview: SameRc<LayoutPreviewSnapshot>,
@@ -937,6 +1218,7 @@ pub(super) fn warm_scene_key(
     board_style: &'static str,
     model_rows: Option<&ModelDeliveryRows>,
     keycaps_preview: Option<&KeycapsCadPreview>,
+    companion: Option<&CompanionHalfSource>,
 ) -> Option<WarmSceneKey> {
     let (scope, _, _) = identity;
     let source = match source {
@@ -960,49 +1242,54 @@ pub(super) fn warm_scene_key(
             if case.scene.as_ref().is_some_and(|scene| scene.is_draft()) {
                 return None;
             }
-            let prepared = case
-                .scene
-                .as_ref()
-                .map(|scene| SameRc(Rc::downgrade(&scene.prepared)));
-            let mechanical = case
-                .scene
-                .as_ref()
-                .and_then(|scene| scene.mechanical.as_ref())
-                .map(|assembly| SameRc(Rc::downgrade(assembly)));
-            let bodies = case.scene.as_ref().map_or_else(Vec::new, |scene| {
-                scene
-                    .result
-                    .bodies
-                    .iter()
-                    .map(|body| {
-                        (
-                            body.id.clone(),
-                            SameRc(Rc::downgrade(&body.positions)),
-                            SameRc(Rc::downgrade(&body.normals)),
-                        )
-                    })
-                    .collect()
-            });
-            let preview = case
-                .preview
-                .as_ref()
-                .filter(|preview| {
-                    preview.owner.scope.same_location(scope)
-                        && preview.lease.matches(&preview.owner)
-                })
-                .map(|preview| SameRc(Rc::downgrade(preview)));
-            if prepared.is_none() && preview.is_none() {
-                return None;
-            }
+            let (fidelity, prepared, mechanical, token, bodies, preview, models) =
+                warm_case_half_parts(
+                    scope,
+                    case.scene.as_deref(),
+                    case.preview.as_ref(),
+                    model_rows,
+                )?;
+            let companion_key = if let Some(comp) = companion {
+                if comp.scene.as_ref().is_some_and(|scene| scene.is_draft()) {
+                    return None;
+                }
+                let (c_fid, c_prep, c_mech, c_tok, c_bodies, c_prev, c_models) =
+                    warm_case_half_parts(
+                        &comp.scope,
+                        comp.scene.as_deref(),
+                        comp.preview.as_ref(),
+                        comp.model_rows.as_ref(),
+                    )?;
+                let c_keycaps = match &comp.keycaps_preview {
+                    Some(k) if !k.scope.same_location(&comp.scope) => return None,
+                    Some(k) => Some((k.generation, scope_location(&k.scope))),
+                    None => None,
+                };
+                Some(Box::new(WarmCompanionCase {
+                    identity: comp.identity.clone(),
+                    scope: scope_location(&comp.scope),
+                    fidelity: c_fid,
+                    prepared: c_prep,
+                    mechanical: c_mech,
+                    token: c_tok,
+                    bodies: c_bodies,
+                    preview: c_prev,
+                    models: c_models,
+                    keycaps: c_keycaps,
+                }))
+            } else {
+                None
+            };
             WarmSource::Case {
-                fidelity: case.scene.as_ref().map(|scene| scene.fidelity),
+                fidelity,
                 prepared,
                 mechanical,
-                token: case.scene.as_ref().map(|scene| scene.token),
+                token,
                 bodies,
                 preview,
                 base_owner: WarmBaseOwner::acquire(),
-                models: warm_models(model_rows),
+                models,
+                companion: companion_key,
             }
         }
         ViewportSource::Parts(_, _) => return None,
@@ -1071,8 +1358,18 @@ fn append_keycap_bodies(
     keycaps_preview: Option<&KeycapsCadPreview>,
     identity: &ViewerIdentity,
 ) -> Result<(), String> {
+    append_keycap_bodies_for_scope(bodies, layers, legends, keycaps_preview, &identity.scope)
+}
+
+fn append_keycap_bodies_for_scope(
+    bodies: &mut Vec<SceneMeshEntry>,
+    layers: &mut Vec<(String, String)>,
+    legends: &mut Vec<LegendDecal>,
+    keycaps_preview: Option<&KeycapsCadPreview>,
+    scope: &Scope,
+) -> Result<(), String> {
     if let Some(keycaps) = keycaps_preview {
-        if !keycaps.scope.same_location(&identity.scope) {
+        if !keycaps.scope.same_location(scope) {
             return Err("Keycap preview does not match the current viewer source".into());
         }
         let specs: HashMap<_, _> = keycaps
@@ -1261,6 +1558,7 @@ mod tests {
                 model_rows: None,
                 keycaps_preview: None,
                 warm_scene_key: None,
+                companion: None,
             },
         )
         .unwrap();
@@ -1296,6 +1594,7 @@ mod tests {
                 model_rows: None,
                 keycaps_preview: None,
                 warm_scene_key: None,
+                companion: None,
             },
         )
         .unwrap();
@@ -1340,6 +1639,7 @@ mod tests {
                 model_rows: None,
                 keycaps_preview: None,
                 warm_scene_key: None,
+                companion: None,
             },
         )
         .unwrap();
@@ -1353,7 +1653,7 @@ mod tests {
         assert_eq!(payload.input["keepCamera"], true);
 
         let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
-        assert!(warm_scene_key(&source, viewer, "dark", "pcb", None, None).is_none());
+        assert!(warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).is_none());
 
         let exact = Rc::new(CadScene {
             fidelity: CaseSceneFidelity::Exact,
@@ -1366,7 +1666,7 @@ mod tests {
         };
         case.scene = Some(exact);
         let source = ViewportSource::Case(case);
-        let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None);
+        let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None);
         assert!(key.is_some());
         let first = warm_projection(key.clone(), |key| {
             project_source(
@@ -1379,6 +1679,7 @@ mod tests {
                     model_rows: None,
                     keycaps_preview: None,
                     warm_scene_key: key,
+                    companion: None,
                 },
             )
         })
@@ -1401,7 +1702,7 @@ mod tests {
         });
         let source = case_source(exact.clone(), None);
         let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
-        let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None).unwrap();
+        let key = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).unwrap();
         let first = warm_projection(Some(key.clone()), |key| {
             project_source(
                 &source,
@@ -1413,6 +1714,7 @@ mod tests {
                     model_rows: None,
                     keycaps_preview: None,
                     warm_scene_key: key,
+                    companion: None,
                 },
             )
         })
@@ -1427,7 +1729,7 @@ mod tests {
         assert!(Rc::ptr_eq(&rebound.prepared, &exact.prepared));
         let source = case_source(rebound, None);
         let viewer = (&returned_scope, identity.snapshot_token, identity.revision);
-        let key_after = warm_scene_key(&source, viewer, "dark", "pcb", None, None).unwrap();
+        let key_after = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).unwrap();
         assert!(key == key_after, "warm key changed across scope_epoch bump");
         let warm = warm_projection(Some(key_after), |_| panic!("round trip reprojected")).unwrap();
         assert!(Rc::ptr_eq(&first, &warm));
@@ -1506,7 +1808,7 @@ mod tests {
                        preview: &NativePreviewSnapshot,
                        rows: &ModelDeliveryRows| {
             let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
-            let key = warm_scene_key(source, viewer, theme, "pcb", Some(rows), None);
+            let key = warm_scene_key(source, viewer, theme, "pcb", Some(rows), None, None);
             warm_projection(key, |key| {
                 project_source(
                     source,
@@ -1518,6 +1820,7 @@ mod tests {
                         model_rows: Some(rows),
                         keycaps_preview: None,
                         warm_scene_key: key,
+                        companion: None,
                     },
                 )
             })
@@ -1628,8 +1931,9 @@ mod tests {
         let source_without = case_source(without_battery, None);
         let source_with = case_source(with_battery, None);
         let key_without =
-            warm_scene_key(&source_without, viewer, "dark", "pcb", None, None).unwrap();
-        let key_with = warm_scene_key(&source_with, viewer, "dark", "pcb", None, None).unwrap();
+            warm_scene_key(&source_without, viewer, "dark", "pcb", None, None, None).unwrap();
+        let key_with =
+            warm_scene_key(&source_with, viewer, "dark", "pcb", None, None, None).unwrap();
         assert!(
             key_without != key_with,
             "adding a battery must invalidate the warm scene key"
@@ -1645,6 +1949,7 @@ mod tests {
                 model_rows: None,
                 keycaps_preview: None,
                 warm_scene_key: None,
+                companion: None,
             },
         )
         .unwrap();
@@ -1660,5 +1965,189 @@ mod tests {
             payload.layers
         );
         crate::viewport_3d::clear_warm_projection_cache();
+    }
+
+    #[test]
+    fn two_half_case_projects_stable_companion_identity_and_retains_warm_base_across_scope_switches()
+     {
+        let (_runtime, identity, draft) = draft_case();
+        let exact = Rc::new(CadScene {
+            fidelity: CaseSceneFidelity::Exact,
+            ..(*draft).clone()
+        });
+        let source = case_source(exact.clone(), None);
+        let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
+
+        // Single-board projection stays unchanged when no companion is attached.
+        let single_key = warm_scene_key(&source, viewer, "dark", "pcb", None, None, None).unwrap();
+        let single = warm_projection(Some(single_key.clone()), |warm_scene_key| {
+            project_source(
+                &source,
+                &identity,
+                SceneProjectionInput {
+                    theme: "dark",
+                    board_style: "pcb",
+                    preview: None,
+                    model_rows: None,
+                    keycaps_preview: None,
+                    warm_scene_key,
+                    companion: None,
+                },
+            )
+        })
+        .unwrap();
+        assert!(single.meshes.halves.is_empty());
+        assert!(single.input["halves"].is_null());
+        assert_eq!(single.input["assemblyRoles"]["pcb"], "pcb");
+
+        // Scope switch: instance_id None -> Some("left") -> Some("right") -> None
+        // must keep base entries warm inside WARM_BASE_SCENE LRU without evicting.
+        let mut left_scope = identity.scope.clone();
+        left_scope.instance_id = Some("left".to_owned());
+        let mut right_scope = identity.scope.clone();
+        right_scope.instance_id = Some("right".to_owned());
+
+        let left_identity = ViewerIdentity {
+            scope: left_scope.clone(),
+            ..identity.clone()
+        };
+        let left_payload = warm_projection(
+            warm_scene_key(
+                &source,
+                (&left_scope, identity.snapshot_token, identity.revision),
+                "dark",
+                "pcb",
+                None,
+                None,
+                None,
+            ),
+            |warm_scene_key| {
+                project_source(
+                    &source,
+                    &left_identity,
+                    SceneProjectionInput {
+                        theme: "dark",
+                        board_style: "pcb",
+                        preview: None,
+                        model_rows: None,
+                        keycaps_preview: None,
+                        warm_scene_key,
+                        companion: None,
+                    },
+                )
+            },
+        )
+        .unwrap();
+
+        let right_identity = ViewerIdentity {
+            scope: right_scope.clone(),
+            ..identity.clone()
+        };
+        let _right_payload = warm_projection(
+            warm_scene_key(
+                &source,
+                (&right_scope, identity.snapshot_token, identity.revision),
+                "dark",
+                "pcb",
+                None,
+                None,
+                None,
+            ),
+            |warm_scene_key| {
+                project_source(
+                    &source,
+                    &right_identity,
+                    SceneProjectionInput {
+                        theme: "dark",
+                        board_style: "pcb",
+                        preview: None,
+                        model_rows: None,
+                        keycaps_preview: None,
+                        warm_scene_key,
+                        companion: None,
+                    },
+                )
+            },
+        )
+        .unwrap();
+
+        // Projecting again directly (bypassing WARM_PROJECTION_CACHE) for `None` scope
+        // still hits WARM_BASE_SCENE LRU and shares the exact same base mesh Rc buffers!
+        let direct_recheck = project_source(
+            &source,
+            &identity,
+            SceneProjectionInput {
+                theme: "dark",
+                board_style: "pcb",
+                preview: None,
+                model_rows: None,
+                keycaps_preview: None,
+                warm_scene_key: None,
+                companion: None,
+            },
+        )
+        .unwrap();
+        assert!(Rc::ptr_eq(
+            &single.meshes.bodies[2].positions,
+            &direct_recheck.meshes.bodies[2].positions
+        ));
+
+        // Now project a two-half assembly (left primary + mirrored/translated right companion).
+        let comp_identity = HalfSceneIdentity::rigid_pose(
+            "right",
+            right_scope.board_id.clone(),
+            140.0,
+            10.0,
+            0.0,
+            15.0,
+        );
+        let companion = CompanionHalfSource {
+            identity: comp_identity.clone(),
+            scope: right_scope.clone(),
+            scene: Some(exact.clone()),
+            preview: None,
+            model_rows: None,
+            keycaps_preview: None,
+        };
+        let two_half_key =
+            warm_scene_key(&source, viewer, "dark", "pcb", None, None, Some(&companion)).unwrap();
+        assert!(two_half_key != single_key);
+
+        let two_half = warm_projection(Some(two_half_key), |warm_scene_key| {
+            project_source(
+                &source,
+                &identity,
+                SceneProjectionInput {
+                    theme: "dark",
+                    board_style: "pcb",
+                    preview: None,
+                    model_rows: None,
+                    keycaps_preview: None,
+                    warm_scene_key,
+                    companion: Some(&companion),
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!(two_half.meshes.halves.len(), 1);
+        let half = &two_half.meshes.halves[0];
+        assert_eq!(half.half_id, "right");
+        assert!(!half.mirrored);
+        assert_eq!(half.transform, comp_identity.transform_f32());
+        assert_eq!(half.meshes.bodies.len(), single.meshes.bodies.len());
+        assert_eq!(half_object_id("right", "top-shell"), "half:right:top-shell");
+        assert!(
+            two_half.input["halves"]
+                .as_array()
+                .is_some_and(|h| h.len() == 1)
+        );
+        assert!(Rc::ptr_eq(
+            &left_payload.meshes.bodies[2].positions,
+            &two_half.meshes.bodies[2].positions
+        ));
+
+        drop(single_key);
+        crate::viewport_3d::clear_warm_projection_cache();
+        assert!(WARM_BASE_SCENE.with(|slot| slot.borrow().upgrade().is_none()));
     }
 }

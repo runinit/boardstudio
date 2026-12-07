@@ -23,6 +23,9 @@ impl<'a> BodyPatch<'a> {
         input: &Value,
         next: &'a SceneMeshBuffers,
     ) -> Option<Self> {
+        if !old.halves.is_empty() || !next.halves.is_empty() {
+            return None;
+        }
         let old_base = old.base_scene.as_ref()?;
         let base = next.base_scene.as_ref()?;
         if !authored_scene_matches(old_input, input)
@@ -110,6 +113,7 @@ pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
         "selectedLayer",
         "hidden",
         "battery",
+        "assemblyRoles",
     ];
     let old_stack_empty = old["mechanicalStack"].as_array().is_some_and(Vec::is_empty);
     let next_stack_empty = next["mechanicalStack"]

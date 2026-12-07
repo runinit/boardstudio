@@ -1,4 +1,8 @@
 use super::super::*;
+use super::translucent::{
+    AssemblyClass, apply_assembly_translucency, classify_object, is_companion_half_object,
+    set_line_material_state, set_material_albedo, strip_half_prefix,
+};
 use std::collections::HashMap;
 
 pub(super) struct BatchStateEnv<'a> {
@@ -8,6 +12,7 @@ pub(super) struct BatchStateEnv<'a> {
     pub(super) focused_ids: &'a [String],
     pub(super) clip: Option<Vec4>,
     pub(super) live_highlights: &'a HashMap<String, Srgba>,
+    pub(super) assembly_roles: &'a HashMap<String, AssemblyClass>,
 }
 
 impl<'a> BatchStateEnv<'a> {
@@ -16,6 +21,7 @@ impl<'a> BatchStateEnv<'a> {
         state: &'a DisplayState,
         focused_ids: &'a [String],
         live_highlights: &'a HashMap<String, Srgba>,
+        assembly_roles: &'a HashMap<String, AssemblyClass>,
         clip: Option<Vec4>,
     ) -> Self {
         Self {
@@ -25,6 +31,7 @@ impl<'a> BatchStateEnv<'a> {
             focused_ids,
             clip,
             live_highlights,
+            assembly_roles,
         }
     }
 }
@@ -52,6 +59,7 @@ impl Renderer {
             &self.scene.state,
             &self.scene.focused_ids,
             &self.live_preview.live_highlights,
+            &self.scene.assembly_roles,
             self.scene.section_clip,
         );
         for item in &mut self.scene.handles {
@@ -100,10 +108,19 @@ impl Renderer {
             .chain(self.live_preview.transient_board.iter_mut().flatten())
             .chain(&mut self.live_preview.proxies)
         {
-            item.visible = object_visible(item, &self.scene.state, &self.scene.focused_ids);
+            item.visible = object_visible(
+                item,
+                &self.scene.state,
+                &self.scene.focused_ids,
+                &self.scene.assembly_roles,
+            );
         }
         for batch in &mut self.scene.batches {
-            batch.update_member_visibility(&self.scene.state, &self.scene.focused_ids);
+            batch.update_member_visibility(
+                &self.scene.state,
+                &self.scene.focused_ids,
+                &self.scene.assembly_roles,
+            );
         }
     }
 
@@ -146,6 +163,7 @@ impl Renderer {
                 item,
                 &self.scene.state,
                 &self.scene.focused_ids,
+                &self.scene.assembly_roles,
                 clip,
                 highlight,
             );
@@ -156,6 +174,7 @@ impl Renderer {
                 &self.scene.state,
                 &self.scene.focused_ids,
                 &self.live_preview.live_highlights,
+                &self.scene.assembly_roles,
                 clip,
             );
             for batch in &mut self.scene.batches {
@@ -180,6 +199,7 @@ impl Renderer {
                 item,
                 &self.scene.state,
                 &self.scene.focused_ids,
+                &self.scene.assembly_roles,
                 clip,
                 highlight,
             );
@@ -221,7 +241,7 @@ pub(super) fn sync_item_visibility_edges_and_state(
     env: &BatchStateEnv<'_>,
     is_scene_object: bool,
 ) {
-    item.visible = object_visible(item, env.state, env.focused_ids);
+    item.visible = object_visible(item, env.state, env.focused_ids, env.assembly_roles);
     ensure_edges(
         env.context,
         env.edge_template,
@@ -230,7 +250,14 @@ pub(super) fn sync_item_visibility_edges_and_state(
         is_scene_object,
     );
     let highlight = env.live_highlights.get(&item.id).copied();
-    apply_object_state(item, env.state, env.focused_ids, env.clip, highlight);
+    apply_object_state(
+        item,
+        env.state,
+        env.focused_ids,
+        env.assembly_roles,
+        env.clip,
+        highlight,
+    );
 }
 
 pub(super) fn solid_material(
@@ -351,8 +378,10 @@ pub(super) fn object_visible(
     item: &RenderObject,
     state: &DisplayState,
     focused_ids: &[String],
+    roles: &HashMap<String, AssemblyClass>,
 ) -> bool {
-    member_visible(&item.id, &item.groups, state, focused_ids)
+    let class = classify_object(&item.id, &item.groups, roles);
+    member_visible(&item.id, &item.groups, state, focused_ids, class)
 }
 
 pub(super) fn member_visible(
@@ -360,23 +389,54 @@ pub(super) fn member_visible(
     groups: &[String],
     state: &DisplayState,
     focused_ids: &[String],
+    class: AssemblyClass,
 ) -> bool {
-    if id == "pcb-selection"
-        && state.selected_layer != "pcb"
+    let bare = strip_half_prefix(id);
+    if bare == "pcb-selection"
+        && strip_half_prefix(&state.selected_layer) != "pcb"
         && !focused_ids.iter().any(|f| f == id)
     {
         return false;
     }
-    focused_ids.iter().any(|f| f == id)
-        || !state.hidden.iter().any(|g| {
-            g == "Assembly"
-                || g == id
-                || groups.contains(g)
-                || (g == "Gaskets"
-                    && (id.starts_with("gasket:") || id.starts_with("gasket-handle:")))
-                || (id.starts_with("gasket-handle:")
-                    && g == &format!("{}:lower", id.replacen("gasket-handle:", "gasket:", 1)))
-        })
+    if is_companion_half_object(groups, id)
+        && !state.companion_half_visible()
+        && !focused_ids.iter().any(|f| f == id)
+    {
+        return false;
+    }
+    if focused_ids.iter().any(|f| f == id) {
+        return true;
+    }
+    if state.force_show_hardware && class == AssemblyClass::OpaqueHardware {
+        return !state.hidden.iter().any(|g| g == "Assembly");
+    }
+    !state.hidden.iter().any(|g| {
+        g == "Assembly"
+            || g == id
+            || g == bare
+            || groups.contains(g)
+            || (g == "Gaskets"
+                && (bare.starts_with("gasket:") || bare.starts_with("gasket-handle:")))
+            || (bare.starts_with("gasket-handle:")
+                && g == &format!("{}:lower", bare.replacen("gasket-handle:", "gasket:", 1)))
+    })
+}
+
+pub(super) fn resolve_effective_albedo<S: AsRef<str>>(
+    id: &str,
+    groups: &[S],
+    base_color: Srgba,
+    state: &DisplayState,
+    highlight: Option<Srgba>,
+    class: AssemblyClass,
+) -> (Srgba, bool) {
+    let (albedo, viewer_selected) = resolve_albedo(id, groups, base_color, state, highlight);
+    let final_albedo = if highlight.is_some() {
+        albedo
+    } else {
+        apply_assembly_translucency(albedo, class, state.is_translucent_assembly())
+    };
+    (final_albedo, viewer_selected)
 }
 
 pub(super) fn resolve_albedo<S: AsRef<str>>(
@@ -389,16 +449,18 @@ pub(super) fn resolve_albedo<S: AsRef<str>>(
     let color = if state.colors.is_empty() {
         None
     } else {
+        let bare = strip_half_prefix(id);
         state
             .colors
             .get(id)
+            .or_else(|| (bare != id).then(|| state.colors.get(bare)).flatten())
             .or_else(|| {
                 groups
                     .iter()
                     .find_map(|group| state.colors.get(group.as_ref()))
             })
             .or_else(|| {
-                id.starts_with("gasket:")
+                bare.starts_with("gasket:")
                     .then(|| state.colors.get("Gaskets"))
                     .flatten()
             })
@@ -483,7 +545,7 @@ pub(super) fn apply_batch_render_object_state(
     state: &DisplayState,
     clip: Option<Vec4>,
 ) {
-    item.object.material.physical.albedo = albedo;
+    set_material_albedo(&mut item.object.material, albedo);
     let edge_depth_test = if state.show_hidden {
         three_d::DepthTest::Always
     } else {
@@ -496,19 +558,32 @@ pub(super) fn apply_batch_render_object_state(
         return;
     }
     let line_emissive = line_emissive_color(selected, state);
+    let edge_alpha = if state.is_translucent_assembly()
+        && albedo.a < 255
+        && !selected
+        && state.mode != "wireframe"
+    {
+        145
+    } else {
+        255
+    };
     if let Some(edges) = &mut item.edges {
-        edges.material.physical.render_states.depth_test = edge_depth_test;
-        edges.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
-        edges.material.section = clip;
-        edges.material.physical.albedo = Srgba::BLACK;
-        edges.material.physical.emissive = line_emissive;
+        set_line_material_state(
+            &mut edges.material,
+            line_emissive,
+            edge_alpha,
+            edge_depth_test,
+            clip,
+        );
     }
     if let Some(lines) = &mut item.lines {
-        lines.material.section = clip;
-        lines.material.physical.render_states.depth_test = edge_depth_test;
-        lines.material.physical.render_states.write_mask = three_d::WriteMask::COLOR;
-        lines.material.physical.albedo = Srgba::BLACK;
-        lines.material.physical.emissive = line_emissive;
+        set_line_material_state(
+            &mut lines.material,
+            line_emissive,
+            edge_alpha,
+            edge_depth_test,
+            clip,
+        );
     }
 }
 
@@ -539,11 +614,19 @@ pub(super) fn apply_object_state(
     item: &mut RenderObject,
     state: &DisplayState,
     focused_ids: &[String],
+    roles: &HashMap<String, AssemblyClass>,
     clip: Option<Vec4>,
     highlight: Option<Srgba>,
 ) {
-    let (final_albedo, viewer_selected) =
-        resolve_albedo(&item.id, &item.groups, item.base_color, state, highlight);
+    let class = classify_object(&item.id, &item.groups, roles);
+    let (final_albedo, viewer_selected) = resolve_effective_albedo(
+        &item.id,
+        &item.groups,
+        item.base_color,
+        state,
+        highlight,
+        class,
+    );
     let selected = viewer_selected
         || (!state.selected_layer.is_empty() && item.id == state.selected_layer)
         || focused_ids.contains(&item.id);

@@ -728,12 +728,12 @@ pub(super) fn body_patch_packet(
     Ok(packet.into())
 }
 
-pub(super) fn scene_packet(
+fn build_single_scene_packet(
     input: &Value,
     meshes: Option<&SceneMeshBuffers>,
     revision: u64,
     retained_models: &[bool],
-) -> Result<JsValue, String> {
+) -> Result<Object, String> {
     let js = json_to_js(input)?;
     let packet = if let Some(base) = meshes.and_then(|meshes| meshes.base_scene.as_ref()) {
         let base = base.object()?;
@@ -750,6 +750,52 @@ pub(super) fn scene_packet(
     };
     if let Some(meshes) = meshes {
         attach_mesh_buffers(&packet, meshes, retained_models).map_err(js_error)?;
+    }
+    Ok(packet)
+}
+
+pub(super) fn scene_packet(
+    input: &Value,
+    meshes: Option<&SceneMeshBuffers>,
+    revision: u64,
+    retained_models: &[bool],
+) -> Result<JsValue, String> {
+    let packet = build_single_scene_packet(input, meshes, revision, retained_models)?;
+    if let Some(meshes) = meshes
+        && !meshes.halves.is_empty()
+    {
+        let input_halves = input
+            .get("halves")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let halves_js = Array::new();
+        for (idx, half) in meshes.halves.iter().enumerate() {
+            let empty_obj = Value::Object(serde_json::Map::new());
+            let half_input = input_halves.get(idx).unwrap_or(&empty_obj);
+            let half_packet =
+                build_single_scene_packet(half_input, Some(&half.meshes), revision, &[])?;
+            Reflect::set(
+                &half_packet,
+                &"halfId".into(),
+                &JsValue::from_str(&half.half_id),
+            )
+            .map_err(js_error)?;
+            Reflect::set(
+                &half_packet,
+                &"transform".into(),
+                &Float32Array::from(half.transform.as_slice()),
+            )
+            .map_err(js_error)?;
+            Reflect::set(
+                &half_packet,
+                &"mirrored".into(),
+                &JsValue::from_bool(half.mirrored),
+            )
+            .map_err(js_error)?;
+            halves_js.push(&half_packet);
+        }
+        Reflect::set(&packet, &"halves".into(), &halves_js).map_err(js_error)?;
     }
     Ok(packet.into())
 }

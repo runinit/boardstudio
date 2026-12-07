@@ -8,7 +8,9 @@ mod scene;
 use canvas::*;
 pub(crate) use controls::ViewerCanvasContext;
 use controls::ViewerOverlayConfig;
-pub use controls::{AssemblyView, RenderMode, TransientView, ViewportHandle};
+pub use controls::{
+    AssemblyView, RenderMode, TransientView, TransientViewSnapshot, ViewportHandle,
+};
 pub(super) use scene::layout_delivered_parts;
 use scene::*;
 
@@ -157,6 +159,7 @@ struct ProjectionCache {
     _source: ViewportSource,
     _preview: Option<Rc<NativePreviewSnapshot>>,
     _models: Option<ModelDeliveryRows>,
+    _companion: Option<CompanionHalfSource>,
     inputs: ProjectionInputs,
     projection: Rc<RendererSceneProjection>,
 }
@@ -165,9 +168,11 @@ impl ProjectionCache {
     fn current_projection(
         &self,
         inputs: &ProjectionInputs,
+        companion: Option<&CompanionHalfSource>,
         owner: &ViewerOwner,
     ) -> Option<Rc<RendererSceneProjection>> {
         (self.inputs == *inputs
+            && self._companion.as_ref() == companion
             && owner.identity.borrow().as_ref() == Some(&self.projection.identity))
         .then(|| self.projection.clone())
     }
@@ -308,6 +313,10 @@ pub fn Viewport3D(
     /// frames carry empty highlights/proxies, byte-compatible with before).
     #[props(default)]
     live_preview: Option<Rc<LivePreviewBuffers>>,
+    /// Optional companion half projected alongside the primary Case half when
+    /// rendering a two-half split assembly.
+    #[props(default)]
+    companion: Option<CompanionHalfSource>,
 ) -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     // Targeted store subscriptions (downward ui-shared -> ui-model only). When
@@ -363,6 +372,7 @@ pub fn Viewport3D(
         &view,
         inputs,
         keycaps_preview.as_deref(),
+        companion.as_ref(),
     ) {
         Ok(projection) => projection,
         Err(error) => return rsx! { p { role: "alert", "3D preview unavailable: {error}" } },
@@ -451,11 +461,12 @@ fn resolve_projection(
     view: &SourceView<'_>,
     inputs: ProjectionInputs,
     keycaps_preview: Option<&KeycapsCadPreview>,
+    companion: Option<&CompanionHalfSource>,
 ) -> Result<Rc<RendererSceneProjection>, String> {
     let cached = projection_cache
         .borrow()
         .as_ref()
-        .and_then(|cache| cache.current_projection(&inputs, owner));
+        .and_then(|cache| cache.current_projection(&inputs, companion, owner));
     if let Some(cached) = cached {
         return Ok(cached);
     }
@@ -466,6 +477,7 @@ fn resolve_projection(
         inputs.board_style,
         view.model_rows,
         keycaps_preview,
+        companion,
     );
     let case_pcb_ready =
         matches!(source, ViewportSource::Case(_)).then_some(view.preview.is_some());
@@ -482,6 +494,7 @@ fn resolve_projection(
                     model_rows: view.model_rows,
                     keycaps_preview,
                     warm_scene_key,
+                    companion,
                 },
             )
         })?;
@@ -502,6 +515,7 @@ fn resolve_projection(
         _source: source.clone(),
         _preview: view.preview.cloned(),
         _models: view.model_rows.cloned(),
+        _companion: companion.cloned(),
         inputs,
         projection: projection.clone(),
     });
@@ -609,6 +623,190 @@ impl PartialEq for ProceduralLayoutSnapshot {
             && std::sync::Arc::ptr_eq(&self.document, &other.document)
             && std::sync::Arc::ptr_eq(&self.scene, &other.scene)
     }
+}
+
+/// Canonical companion object id prefix matching the renderer's `half:<half_id>:<id>` scheme.
+#[must_use]
+pub fn half_object_id(half_id: &str, object_id: &str) -> String {
+    if object_id.starts_with("half:") {
+        object_id.to_owned()
+    } else {
+        format!("half:{half_id}:{object_id}")
+    }
+}
+
+/// Explicit scene identity and column-major 4x4 transform (mm, Z-up) for one half of
+/// a two-half split assembly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HalfSceneIdentity {
+    pub half_id: String,
+    pub board_id: String,
+    pub transform: [f64; 16],
+    pub mirrored: bool,
+}
+
+impl HalfSceneIdentity {
+    #[must_use]
+    pub const fn identity_matrix() -> [f64; 16] {
+        [
+            1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0,
+        ]
+    }
+
+    #[must_use]
+    pub fn identity(half_id: impl Into<String>, board_id: impl Into<String>) -> Self {
+        Self {
+            half_id: half_id.into(),
+            board_id: board_id.into(),
+            transform: Self::identity_matrix(),
+            mirrored: false,
+        }
+    }
+
+    /// Rigid Z-rotation (degrees) + XYZ translation transform.
+    #[must_use]
+    pub fn rigid_pose(
+        half_id: impl Into<String>,
+        board_id: impl Into<String>,
+        x: f64,
+        y: f64,
+        z: f64,
+        rotation_deg: f64,
+    ) -> Self {
+        let (s, c) = rotation_deg.to_radians().sin_cos();
+        Self {
+            half_id: half_id.into(),
+            board_id: board_id.into(),
+            transform: [
+                c, s, 0.0, 0.0, //
+                -s, c, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                x, y, z, 1.0,
+            ],
+            mirrored: false,
+        }
+    }
+
+    /// Mirror-X composed with Z-rotation and XY translation: `q = R(rotation) * (-p.x, p.y) + at`.
+    #[must_use]
+    pub fn mirror_x_pose(
+        half_id: impl Into<String>,
+        board_id: impl Into<String>,
+        at_x: f64,
+        at_y: f64,
+        rotation_deg: f64,
+    ) -> Self {
+        let (s, c) = rotation_deg.to_radians().sin_cos();
+        Self {
+            half_id: half_id.into(),
+            board_id: board_id.into(),
+            transform: [
+                -c, -s, 0.0, 0.0, //
+                -s, c, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                at_x, at_y, 0.0, 1.0,
+            ],
+            mirrored: true,
+        }
+    }
+
+    /// Exact inverse of [`Self::mirror_x_pose`], mapping `members[1]` coordinates
+    /// back into `members[0]`'s Case frame.
+    #[must_use]
+    pub fn inverse_mirror_x_pose(
+        half_id: impl Into<String>,
+        board_id: impl Into<String>,
+        at_x: f64,
+        at_y: f64,
+        rotation_deg: f64,
+    ) -> Self {
+        let (s, c) = rotation_deg.to_radians().sin_cos();
+        Self {
+            half_id: half_id.into(),
+            board_id: board_id.into(),
+            transform: [
+                -c,
+                -s,
+                0.0,
+                0.0, //
+                -s,
+                c,
+                0.0,
+                0.0, //
+                0.0,
+                0.0,
+                1.0,
+                0.0, //
+                c * at_x + s * at_y,
+                s * at_x - c * at_y,
+                0.0,
+                1.0,
+            ],
+            mirrored: true,
+        }
+    }
+
+    /// Resolve companion half identity and transform from a document's hardware mirror pairs
+    /// when `primary_scope.instance_id` belongs to a pair.
+    #[must_use]
+    pub fn from_mirror_pair(
+        document: &boardstudio_model::model::ProjectDoc,
+        primary_scope: &Scope,
+    ) -> Option<Self> {
+        let primary_id = primary_scope.instance_id.as_deref()?;
+        let hardware = document.hardware.as_ref()?;
+        let pair = hardware
+            .pairs
+            .iter()
+            .find(|pair| pair.members.iter().any(|id| id == primary_id))?;
+        let is_first = pair.members[0] == primary_id;
+        let counterpart_id = if is_first {
+            &pair.members[1]
+        } else {
+            &pair.members[0]
+        };
+        let counterpart = hardware
+            .instances
+            .iter()
+            .find(|inst| inst.id == *counterpart_id)?;
+        Some(if is_first {
+            Self::inverse_mirror_x_pose(
+                counterpart.id.clone(),
+                counterpart.board_id.clone(),
+                pair.mapping.at.x,
+                pair.mapping.at.y,
+                pair.mapping.rotation,
+            )
+        } else {
+            Self::mirror_x_pose(
+                counterpart.id.clone(),
+                counterpart.board_id.clone(),
+                pair.mapping.at.x,
+                pair.mapping.at.y,
+                pair.mapping.rotation,
+            )
+        })
+    }
+
+    #[must_use]
+    pub fn transform_f32(&self) -> [f32; 16] {
+        self.transform.map(|v| v as f32)
+    }
+}
+
+/// Companion half payload projected beside the active Case half when rendering a
+/// two-half assembly.
+#[derive(Clone, PartialEq)]
+pub struct CompanionHalfSource {
+    pub identity: HalfSceneIdentity,
+    pub scope: Scope,
+    pub scene: Option<Rc<CadScene>>,
+    pub preview: Option<Rc<NativePreviewSnapshot>>,
+    pub model_rows: Option<ModelDeliveryRows>,
+    pub keycaps_preview: Option<KeycapsCadPreview>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -904,6 +1102,9 @@ fn display_state(
         "sectionPosition": transient.section_position,
         "showSectionPlane": transient.show_section_plane,
         "showHidden": transient.show_hidden,
+        "translucentAssembly": transient.translucent_assembly,
+        "showCompanionHalf": transient.show_companion_half,
+        "forceShowHardware": transient.force_show_hardware,
         "colors": &display.colors,
     }))
 }
@@ -1039,6 +1240,7 @@ mod host_tests {
             canvas_css_size: Rc::new(|| (800.0, 600.0)),
             pick_at_client: Rc::new(|x, y| (x > 100.0 && y > 100.0).then(|| "part-1".to_owned())),
             point_on_plane_at_client: Rc::new(|x, y, z| Some([x as f32, y as f32, z])),
+            camera_pose: Rc::new(|| None),
         });
 
         assert_eq!(bridge.canvas_css_size(), (800.0, 600.0));
@@ -1188,6 +1390,7 @@ mod host_tests {
             "layout",
             Some(&rows),
             Some(&keycaps),
+            None,
         );
         assert!(warm_key.is_some());
         let payload = warm_projection(warm_key.clone(), |key| {
@@ -1201,6 +1404,7 @@ mod host_tests {
                     model_rows: Some(&rows),
                     keycaps_preview: Some(&keycaps),
                     warm_scene_key: key,
+                    companion: None,
                 },
             )
         })
@@ -1215,6 +1419,7 @@ mod host_tests {
             _source: source.clone(),
             _preview: None,
             _models: Some(rows.clone()),
+            _companion: None,
             inputs: view.projection_inputs(Some(&keycaps), "light", "layout"),
             projection: projection.clone(),
         };
@@ -1225,7 +1430,7 @@ mod host_tests {
             ViewportSource::Layout(preview, Some((scope, SnapshotToken(5), revision + 1)));
         let view = retained.view(Some(&rows), Workspace::Layout).unwrap();
         let inputs = view.projection_inputs(Some(&keycaps), "light", "layout");
-        let cached = cache.current_projection(&inputs, &owner).unwrap();
+        let cached = cache.current_projection(&inputs, None, &owner).unwrap();
         assert!(Rc::ptr_eq(&cached, &projection));
         assert!(
             warm_scene_key(
@@ -1234,7 +1439,8 @@ mod host_tests {
                 "light",
                 "layout",
                 Some(&rows),
-                Some(&keycaps)
+                Some(&keycaps),
+                None,
             ) == warm_key
         );
         assert_eq!(owner.sequence.get(), 1);
@@ -1286,7 +1492,7 @@ mod host_tests {
         };
         let base = procedural(&scope, document.clone(), scene.clone());
         let key = |source: &ViewportSource, theme, keycaps: Option<&KeycapsCadPreview>| {
-            warm_scene_key(source, identity, theme, "layout", None, keycaps)
+            warm_scene_key(source, identity, theme, "layout", None, keycaps, None)
         };
         let projected = std::cell::Cell::new(0);
         let fetch = |key| {

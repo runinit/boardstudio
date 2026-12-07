@@ -336,6 +336,17 @@ impl CaseSceneBase {
     }
 }
 
+/// Companion half mesh payload carried alongside the primary board in a
+/// two-half assembly (e.g. left/right split halves) with an explicit half id
+/// and 4x4 column-major transform.
+#[derive(Clone, Default)]
+pub struct HalfSceneMeshBuffers {
+    pub half_id: String,
+    pub transform: [f32; 16],
+    pub mirrored: bool,
+    pub meshes: SceneMeshBuffers,
+}
+
 /// Typed mesh payload transferred to the 3D renderer as `Float32Array` buffers instead of
 /// JSON number arrays, avoiding per-coordinate JS/WASM boundary calls.
 #[derive(Clone, Default)]
@@ -346,6 +357,19 @@ pub struct SceneMeshBuffers {
     /// Optional geometry hashes parallel to `bodies`. Missing hashes use Rc identity.
     pub body_hashes: Vec<Option<u64>>,
     pub legends: Rc<[LegendDecal]>,
+    pub halves: Vec<HalfSceneMeshBuffers>,
+}
+
+/// Format a `[tx, ty, tz, yaw, pitch, distance, fov_y_degrees]` camera pose into
+/// the `"pose:..."` command string accepted by `Renderer::view`.
+pub fn format_camera_pose_command(pose: &[f32; 7]) -> Result<String, String> {
+    if !pose.iter().all(|value| value.is_finite()) || pose[5] <= 0.0 || pose[6] <= 0.0 {
+        return Err("Camera pose values must be finite with positive distance and FOV".into());
+    }
+    Ok(format!(
+        "pose:{},{},{},{},{},{},{}",
+        pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]
+    ))
 }
 
 /// An indexed roof patch in the same coordinate frame as its owner mesh.
@@ -846,5 +870,18 @@ mod tests {
         assert_eq!(frame, frame.clone(), "cloned frames share Rc buffers");
         assert_ne!(frame, proxy(&[0.0, 0.0, 0.0]), "rebuilt buffers resend");
         assert_ne!(frame, proxy(&[1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn camera_pose_command_formats_valid_poses_and_rejects_invalid_ones() {
+        let cmd = format_camera_pose_command(&[1.5, -2.0, 3.25, 0.78, 0.62, 180.0, 34.0])
+            .unwrap_or_else(|err| panic!("expected valid pose: {err}"));
+        assert_eq!(cmd, "pose:1.5,-2,3.25,0.78,0.62,180,34");
+        assert!(format_camera_pose_command(&[f32::NAN, 0.0, 0.0, 0.0, 0.0, 100.0, 34.0]).is_err());
+        assert!(
+            format_camera_pose_command(&[0.0, 0.0, 0.0, 0.0, f32::INFINITY, 100.0, 34.0]).is_err()
+        );
+        assert!(format_camera_pose_command(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 34.0]).is_err());
+        assert!(format_camera_pose_command(&[0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0]).is_err());
     }
 }

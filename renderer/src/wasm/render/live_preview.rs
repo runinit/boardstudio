@@ -27,6 +27,7 @@ impl Renderer {
                 &self.scene.state,
                 &self.scene.focused_ids,
                 &self.live_preview.live_highlights,
+                &self.scene.assembly_roles,
                 self.scene.section_clip,
             );
             for batch in &mut self.scene.batches {
@@ -96,6 +97,7 @@ impl Renderer {
             &self.scene.state,
             &self.scene.focused_ids,
             &self.live_preview.live_highlights,
+            &self.scene.assembly_roles,
             self.scene.section_clip,
         );
         for item in &mut self.live_preview.proxies {
@@ -118,6 +120,7 @@ impl Renderer {
                 item,
                 &self.scene.state,
                 &self.scene.focused_ids,
+                &self.scene.assembly_roles,
                 self.scene.section_clip,
                 highlight,
             );
@@ -127,6 +130,7 @@ impl Renderer {
             &self.scene.state,
             &self.scene.focused_ids,
             &self.live_preview.live_highlights,
+            &self.scene.assembly_roles,
             self.scene.section_clip,
         );
         for batch in &mut self.scene.batches {
@@ -205,6 +209,7 @@ impl Renderer {
             &self.scene.state,
             &self.scene.focused_ids,
             &self.live_preview.live_highlights,
+            &self.scene.assembly_roles,
             self.scene.section_clip,
         );
         for item in &mut objects {

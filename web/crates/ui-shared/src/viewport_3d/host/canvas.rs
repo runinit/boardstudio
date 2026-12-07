@@ -218,9 +218,11 @@ fn run_camera_command(
     morph_token: &Cell<u64>,
     bridge: Option<&Viewport3dControlBridge>,
 ) -> Result<(), String> {
-    let action = viewport_command_action(command);
     if let Some(host) = host.borrow().as_ref() {
-        action(host)?;
+        match command {
+            Viewport3dCommand::SetPose(pose) => host.restore_camera_pose(pose)?,
+            other => viewport_command_action(other)(host)?,
+        }
         morph_token.set(morph_token.get().wrapping_add(1));
         if let Some(bridge) = bridge {
             bridge.bump_camera_revision();
@@ -315,12 +317,21 @@ fn viewport_queries(
             })
         })
     };
+    let camera_pose = {
+        let host = host.clone();
+        Rc::new(move || {
+            host.borrow()
+                .as_ref()
+                .and_then(|host| host.snapshot_camera_pose())
+        })
+    };
     Viewport3dQueries {
         dispatch,
         project_points,
         canvas_css_size,
         pick_at_client,
         point_on_plane_at_client,
+        camera_pose,
     }
 }
 

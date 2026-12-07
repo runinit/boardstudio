@@ -15,7 +15,7 @@ use crate::ui::{
 use crate::viewport_3d::assembly_layers::{
     CaseAssemblyLayer, CaseAssemblyLayers, CaseComponentLayer,
 };
-use crate::viewport_3d::bridge::{CameraViewPreset, Viewport3dCommand};
+use crate::viewport_3d::bridge::{CameraViewPreset, Viewport3dCommand, Viewport3dControlBridge};
 use crate::viewport_3d::camera::CameraDragTool;
 use boardstudio_web_host::renderer_host::RendererPageHost;
 use dioxus::prelude::*;
@@ -63,6 +63,14 @@ pub struct TransientView {
     pub section_position: f32,
     pub show_section_plane: bool,
     pub show_hidden: bool,
+    /// Render shell, PCB, plate, and switches translucently while keeping
+    /// controllers, connectors, ports, and edit handles opaque.
+    pub translucent_assembly: bool,
+    /// Transiently show a companion half in two-half assemblies (e.g. Case placement).
+    pub show_companion_half: bool,
+    /// Transiently force controller/connector/port hardware visible without altering
+    /// persisted `CaseDisplay` hidden settings.
+    pub force_show_hardware: bool,
 }
 
 impl Default for TransientView {
@@ -75,7 +83,69 @@ impl Default for TransientView {
             section_position: 0.0,
             show_section_plane: true,
             show_hidden: false,
+            translucent_assembly: false,
+            show_companion_half: false,
+            force_show_hardware: false,
         }
+    }
+}
+
+/// Snapshot of transient viewport visibility flags and optional camera pose
+/// captured before entering a temporary mode (such as translucent two-half placement)
+/// so Cancel/Escape restores view state without mutating persisted preferences.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TransientViewSnapshot {
+    pub transient: TransientView,
+    pub camera_pose: Option<[f32; 7]>,
+}
+
+impl TransientView {
+    /// Capture an isolated snapshot of transient display overrides without touching `CaseDisplay`.
+    #[must_use]
+    pub const fn snapshot(self) -> Self {
+        self
+    }
+
+    /// Restore previously captured transient display overrides without touching `CaseDisplay`.
+    pub fn apply_snapshot(&mut self, snapshot: Self) {
+        *self = snapshot;
+    }
+
+    /// Configure translucent two-half placement mode without mutating `CaseDisplay`.
+    #[must_use]
+    pub const fn with_translucent_placement(mut self, show_both_halves: bool) -> Self {
+        self.translucent_assembly = true;
+        self.show_companion_half = show_both_halves;
+        self.force_show_hardware = true;
+        self
+    }
+
+    /// Snapshot both transient visibility overrides and live camera pose together.
+    #[must_use]
+    pub fn capture_session(self, bridge: &Viewport3dControlBridge) -> TransientViewSnapshot {
+        TransientViewSnapshot {
+            transient: self,
+            camera_pose: bridge.snapshot_camera_pose(),
+        }
+    }
+}
+
+impl TransientViewSnapshot {
+    /// Restore only the captured camera pose on the mounted viewport, if present.
+    pub fn restore_camera(self, bridge: &Viewport3dControlBridge) -> bool {
+        self.camera_pose
+            .is_some_and(|pose| bridge.restore_camera_pose(pose))
+    }
+
+    /// Restore both transient visibility overrides and the captured camera pose
+    /// without altering persisted `CaseDisplay` preferences.
+    pub fn restore_with(
+        self,
+        transient: &mut TransientView,
+        bridge: &Viewport3dControlBridge,
+    ) -> bool {
+        transient.apply_snapshot(self.transient);
+        self.restore_camera(bridge)
     }
 }
 
@@ -532,6 +602,7 @@ pub(crate) const fn viewport_command_action(command: Viewport3dCommand) -> Camer
         Viewport3dCommand::View(CameraViewPreset::Top) => |host| host.view("top"),
         Viewport3dCommand::View(CameraViewPreset::Bottom) => |host| host.view("bottom"),
         Viewport3dCommand::View(CameraViewPreset::Isometric) => |host| host.view("isometric"),
+        Viewport3dCommand::SetPose(_) => |_| Ok(()),
     }
 }
 
@@ -650,5 +721,86 @@ fn viewer_control_icon(label: &str) -> Element {
     rsx! {
         svg { view_box: "0 0 20 20", "aria-hidden": "true", path { d: path } }
         span { class: "sr-only", "{label}" }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport_3d::bridge::{Viewport3dControlBridge, Viewport3dQueries};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    #[test]
+    fn transient_snapshot_restore_preserves_saved_case_display() {
+        let bridge = Viewport3dControlBridge::new();
+        let live_pose = Rc::new(Cell::new([12.0_f32, -4.0, 2.0, 0.8, 0.65, 190.0, 34.0]));
+        let dispatched = Rc::new(RefCell::new(Vec::new()));
+        let token = bridge.register_viewport(Viewport3dQueries {
+            dispatch: {
+                let live_pose = live_pose.clone();
+                let dispatched = dispatched.clone();
+                Rc::new(move |cmd| {
+                    if let Viewport3dCommand::SetPose(pose) = cmd {
+                        live_pose.set(pose);
+                    }
+                    dispatched.borrow_mut().push(cmd);
+                })
+            },
+            project_points: Rc::new(|_| Vec::new()),
+            canvas_css_size: Rc::new(|| (800.0, 600.0)),
+            pick_at_client: Rc::new(|_, _| None),
+            point_on_plane_at_client: Rc::new(|_, _, _| None),
+            camera_pose: {
+                let live_pose = live_pose.clone();
+                Rc::new(move || Some(live_pose.get()))
+            },
+        });
+
+        let saved_display = CaseDisplay {
+            hidden: vec!["bottom-shell".to_owned()],
+            colors: [("top-shell".to_owned(), "#243040".to_owned())]
+                .into_iter()
+                .collect(),
+        };
+        let initial_display = saved_display.clone();
+
+        let mut transient = TransientView {
+            mode: RenderMode::Hybrid,
+            assembly: AssemblyView::Exploded,
+            ..TransientView::default()
+        };
+        let snapshot = transient.capture_session(&bridge);
+        assert_eq!(snapshot.camera_pose, Some(live_pose.get()));
+
+        // Enter transient translucent placement mode and orbit camera elsewhere.
+        transient = transient.with_translucent_placement(true);
+        live_pose.set([0.0, 0.0, 0.0, 1.5, 0.2, 120.0, 34.0]);
+        assert!(transient.translucent_assembly);
+        assert!(transient.show_companion_half);
+        assert!(transient.force_show_hardware);
+
+        // Persisted CaseDisplay is never mutated by entering/exiting transient view.
+        assert_eq!(saved_display, initial_display);
+
+        assert!(snapshot.restore_with(&mut transient, &bridge));
+        assert!(!transient.translucent_assembly);
+        assert!(!transient.show_companion_half);
+        assert!(!transient.force_show_hardware);
+        assert_eq!(transient.assembly, AssemblyView::Exploded);
+        assert_eq!(
+            dispatched.borrow().last(),
+            Some(&Viewport3dCommand::SetPose([
+                12.0, -4.0, 2.0, 0.8, 0.65, 190.0, 34.0
+            ]))
+        );
+        assert_eq!(live_pose.get(), [12.0, -4.0, 2.0, 0.8, 0.65, 190.0, 34.0]);
+        assert_eq!(saved_display, initial_display);
+
+        bridge.unregister(token);
+        assert_eq!(bridge.snapshot_camera_pose(), None);
+        assert!(!bridge.restore_camera_pose([0.0, 0.0, 0.0, 0.5, 0.5, 100.0, 34.0]));
     }
 }

@@ -14,7 +14,11 @@ pub(super) fn retained_models(
     input: &Value,
     next: &SceneMeshBuffers,
 ) -> Option<Vec<bool>> {
-    if old.models.is_empty() || next.models.is_empty() || !authored_scene_matches(old_input, input)
+    if old.models.is_empty()
+        || next.models.is_empty()
+        || !old.halves.is_empty()
+        || !next.halves.is_empty()
+        || !authored_scene_matches(old_input, input)
     {
         return None;
     }

@@ -355,6 +355,24 @@ impl RendererPageHost {
         self.active().then(|| self.canvas.camera_pose()).flatten()
     }
 
+    /// Snapshot the renderer's live camera pose when active and finite.
+    pub fn snapshot_camera_pose(&self) -> Option<[f32; 7]> {
+        self.camera_pose()
+            .filter(|pose| super::super::format_camera_pose_command(pose).is_ok())
+    }
+
+    /// Apply a camera pose `[tx, ty, tz, yaw, pitch, distance, fov_y_degrees]` on
+    /// the active renderer without disturbing saved display preferences.
+    pub fn set_camera_pose(&self, pose: [f32; 7]) -> Result<(), String> {
+        let command = super::super::format_camera_pose_command(&pose)?;
+        self.view(&command)
+    }
+
+    /// Restore a previously snapshotted camera pose on the active renderer.
+    pub fn restore_camera_pose(&self, pose: [f32; 7]) -> Result<(), String> {
+        self.set_camera_pose(pose)
+    }
+
     pub fn focus_objects(&self, ids: &[String]) -> Result<bool, String> {
         let ids: Array = ids.iter().map(|id| JsValue::from_str(id)).collect();
         self.update("focusObjects", &[ids.into()])?

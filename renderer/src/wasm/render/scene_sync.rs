@@ -160,6 +160,7 @@ impl Renderer {
         let (unbatched_items, next_batches) = self.partition_and_build_batches(
             items.objects,
             &items.mechanical_stack,
+            &self.scene.assembly_roles,
             &prev.retained,
             &mut prev.batches,
         );
@@ -192,6 +193,7 @@ impl Renderer {
         &self,
         objects: Vec<SceneObject>,
         mechanical_stack: &[StackLayerInput],
+        roles: &HashMap<String, super::translucent::AssemblyClass>,
         retained: &HashMap<usize, RenderObject>,
         previous_batches: &mut Vec<MeshBatch>,
     ) -> (Vec<(usize, SceneObject)>, Vec<MeshBatch>) {
@@ -206,7 +208,7 @@ impl Renderer {
                 unbatched_items.push((slot, item));
                 continue;
             }
-            if let Some(key) = batch_key(&item, mechanical_stack) {
+            if let Some(key) = batch_key(&item, mechanical_stack, roles) {
                 if !buckets.contains_key(&key) {
                     bucket_order.push(key.clone());
                 }
@@ -532,7 +534,8 @@ impl Renderer {
                 let can_keep_in_batch = {
                     let batch = &self.scene.batches[b_idx];
                     let member = &batch.members[m_idx];
-                    batch_key(&item, mechanical_stack).as_ref() == Some(&batch.key)
+                    batch_key(&item, mechanical_stack, &self.scene.assembly_roles).as_ref()
+                        == Some(&batch.key)
                         && member.groups == item.groups
                         && member.fingerprint.same_upload(fingerprint)
                 };
@@ -667,8 +670,12 @@ impl Renderer {
                         explode_changed = true;
                     }
                     touched_ids.insert(promoted.id.clone());
-                    promoted.visible =
-                        object_visible(&promoted, &self.scene.state, &self.scene.focused_ids);
+                    promoted.visible = object_visible(
+                        &promoted,
+                        &self.scene.state,
+                        &self.scene.focused_ids,
+                        &self.scene.assembly_roles,
+                    );
                     promoted_from_batches.push(promoted);
                 }
                 for (m_idx, _) in split_indices {
@@ -701,6 +708,7 @@ impl Renderer {
                 &self.scene.state,
                 &self.scene.focused_ids,
                 &self.live_preview.live_highlights,
+                &self.scene.assembly_roles,
                 self.scene.section_clip,
             );
             for item in &mut self.scene.objects {

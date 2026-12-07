@@ -46,9 +46,10 @@ use std::sync::Arc;
 use three_d::{
     AmbientLight, AxisAlignedBoundingBox, Blend, BlendEquationType, BlendMultiplierType, Camera,
     ClearState, ColorTexture, CpuMaterial, CpuMesh, Cull, DepthTexture, DirectionalLight, Effect,
-    EffectMaterialId, Geometry, GeometryId, Gm, Indices, InnerSpace, Light, Mat4, Material,
-    MaterialType, Matrix, Mesh, PhysicalMaterial, Positions, Program, RenderStates, RenderTarget,
-    SquareMatrix, Srgba, Vec2, Vec3, Vec4, VertexBuffer, Viewer, Viewport,
+    EffectMaterialId, Frustum, Geometry, GeometryId, Gm, Indices, InnerSpace, Light, Mat4,
+    Material, MaterialType, Matrix, Mesh, Object as ThreeDObject, PhysicalMaterial, Positions,
+    Program, RenderStates, RenderTarget, SquareMatrix, Srgba, Vec2, Vec3, Vec4, VertexBuffer,
+    Viewer, Viewport,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
@@ -153,6 +154,79 @@ struct SceneInput {
     reference: Option<ReferenceInput>,
     legend_atlas: Option<LegendAtlasInput>,
     legend_decals: Option<LegendDecalsInput>,
+    assembly_roles: std::collections::HashMap<String, String>,
+    halves: Vec<SceneHalfInput>,
+}
+
+/// Companion half payload inside a multi-half `SceneInput` with an explicit
+/// `half_id`, 4x4 column-major transform, and per-half scene objects.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct SceneHalfInput {
+    half_id: String,
+    #[serde(deserialize_with = "optional_float_buffer")]
+    transform: Option<Vec<f32>>,
+    mirrored: bool,
+    theme: String,
+    board_style: String,
+    view: String,
+    selected_layer: String,
+    keep_camera: bool,
+    hidden: Vec<String>,
+    board: Option<BoardInput>,
+    mesh_templates: Vec<MeshTemplateInput>,
+    models: Vec<LoadedModelInput>,
+    packed_template_models: Option<PackedTemplateItemsInput>,
+    bodies: Vec<BodyInput>,
+    packed_template_bodies: Option<PackedTemplateItemsInput>,
+    module_bodies: Vec<ModuleBodyInput>,
+    mechanical_stack: Vec<StackLayerInput>,
+    battery: Option<BatteryInput>,
+    reference: Option<ReferenceInput>,
+    legend_atlas: Option<LegendAtlasInput>,
+    legend_decals: Option<LegendDecalsInput>,
+    assembly_roles: std::collections::HashMap<String, String>,
+}
+
+impl SceneHalfInput {
+    fn into_scene_input(
+        self,
+        fallback_revision: u64,
+        fallback_theme: &str,
+        fallback_style: &str,
+    ) -> SceneInput {
+        SceneInput {
+            revision: fallback_revision,
+            theme: if self.theme.is_empty() {
+                fallback_theme.to_owned()
+            } else {
+                self.theme
+            },
+            board_style: if self.board_style.is_empty() {
+                fallback_style.to_owned()
+            } else {
+                self.board_style
+            },
+            view: self.view,
+            selected_layer: self.selected_layer,
+            keep_camera: self.keep_camera,
+            hidden: self.hidden,
+            board: self.board,
+            mesh_templates: self.mesh_templates,
+            models: self.models,
+            packed_template_models: self.packed_template_models,
+            bodies: self.bodies,
+            packed_template_bodies: self.packed_template_bodies,
+            module_bodies: self.module_bodies,
+            mechanical_stack: self.mechanical_stack,
+            battery: self.battery,
+            reference: self.reference,
+            legend_atlas: self.legend_atlas,
+            legend_decals: self.legend_decals,
+            assembly_roles: self.assembly_roles,
+            halves: Vec::new(),
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -1362,6 +1436,8 @@ struct SceneStore {
     /// Monotonic accepted-scene pick order assigned to standalone objects,
     /// batch members, and incrementally upserted bodies.
     next_scene_order: usize,
+    /// Optional explicit assembly role overrides keyed by render-object id.
+    assembly_roles: std::collections::HashMap<String, render::AssemblyClass>,
 }
 
 #[derive(Default)]
@@ -1459,9 +1535,9 @@ impl Renderer {
         if !retain_models && requested != 0 {
             return Ok(false);
         }
-        let scene = {
+        let (scene, assembly_roles) = {
             let _span = PerfSpan::new("bs:build_scene");
-            build_scene(input)?
+            build_scene_with_halves(input)?
         };
         if requested != 0
             && scene
@@ -1473,6 +1549,7 @@ impl Renderer {
         {
             return Ok(false);
         }
+        self.scene.assembly_roles = assembly_roles;
         let _span = PerfSpan::new("bs:accept_scene");
         self.accept_scene(scene)
     }
@@ -1914,6 +1991,7 @@ impl Renderer {
         }
         {
             let _span = PerfSpan::new("bs:draw_pass");
+            self.prepare_translucent_batches(self.camera_rig.camera.position());
             if let Some(ss) = self
                 .gpu
                 .supersample
@@ -1936,6 +2014,14 @@ impl Renderer {
         Ok(())
     }
 
+    fn prepare_translucent_batches(&mut self, camera_pos: Vec3) {
+        let view = &self.scene.state.view;
+        let explode_amount = self.scene.state.explode_amount;
+        for batch in &mut self.scene.batches {
+            batch.sort_translucent_members_for_camera(camera_pos, view, explode_amount);
+        }
+    }
+
     fn render_into(&self, target: &RenderTarget<'_>, camera: &Camera) {
         let scissor = camera.viewport().into();
         target.clear_partially(scissor, ClearState::color_and_depth(0., 0., 0., 0., 1.));
@@ -1946,14 +2032,47 @@ impl Renderer {
         // Live proxies draw with the scene (they are excluded from picks,
         // bounds and focus by living outside `visible_objects`).
         let proxies = self.live_preview.proxies.iter().filter(|o| o.visible);
-        target.render_partially(
-            scissor,
-            camera,
-            self.visible_objects()
-                .chain(proxies.clone())
-                .map(|o| &o.object),
-            &lights,
-        );
+        let (opaque, mut translucent): (Vec<&RenderObject>, Vec<&RenderObject>) = self
+            .visible_objects()
+            .chain(proxies.clone())
+            .partition(|o| !o.object.material.physical.is_transparent);
+        if !opaque.is_empty() {
+            target.render_partially(
+                scissor,
+                camera,
+                opaque.into_iter().map(|o| &o.object),
+                &lights,
+            );
+        }
+        if !translucent.is_empty() {
+            let camera_pos = camera.position();
+            let raw_dir = camera.target() - camera_pos;
+            let view_dir = if raw_dir.magnitude2() > 1e-8 {
+                raw_dir.normalize()
+            } else {
+                Vec3::new(0.0, 0.0, -1.0)
+            };
+            translucent.sort_by(|a, b| {
+                render::cmp_translucent_order(
+                    camera_pos,
+                    view_dir,
+                    &self.scene.state.view,
+                    self.scene.state.explode_amount,
+                    &self.scene.assembly_roles,
+                    a,
+                    b,
+                )
+            });
+            let frustum = Frustum::new(camera.projection() * camera.view());
+            let _ = target.write_partially::<std::convert::Infallible>(scissor, || {
+                for item in &translucent {
+                    if frustum.contains(item.object.aabb()) {
+                        item.object.render(camera, &lights);
+                    }
+                }
+                Ok(())
+            });
+        }
         if shows_all_edges(&self.scene.state) {
             target.render_partially(
                 scissor,
@@ -2263,9 +2382,24 @@ struct DisplayState {
     view: String,
     mode: String,
     theme: String,
+    /// Render shell, PCB, plate, and switches translucently while keeping
+    /// controllers, connectors, ports, and handles opaque and legible.
+    translucent_assembly: bool,
+    /// When `Some(false)`, hide companion half objects in a two-half scene.
+    show_companion_half: Option<bool>,
+    /// Transiently force controllers/connectors/ports visible without altering `hidden`.
+    force_show_hardware: bool,
 }
 
 impl DisplayState {
+    fn is_translucent_assembly(&self) -> bool {
+        self.translucent_assembly || self.mode == "translucent"
+    }
+
+    fn companion_half_visible(&self) -> bool {
+        self.show_companion_half.unwrap_or(true)
+    }
+
     /// True when `next` differs only in tint/selection/theme fields that cannot
     /// move, hide or re-pose shadow casters, so shadow rasterization keeps its
     /// cached uploads while colours and edges still refresh.
@@ -2279,7 +2413,144 @@ impl DisplayState {
             && self.section_position == next.section_position
             && self.show_section_plane == next.show_section_plane
             && self.selected_layer == next.selected_layer
+            && self.translucent_assembly == next.translucent_assembly
+            && self.show_companion_half == next.show_companion_half
+            && self.force_show_hardware == next.force_show_hardware
     }
+}
+
+fn parse_assembly_roles(
+    raw: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, render::AssemblyClass> {
+    raw.iter()
+        .filter_map(|(id, role)| {
+            render::AssemblyClass::parse(role).map(|class| (id.clone(), class))
+        })
+        .collect()
+}
+
+fn parse_half_transform(matrix: Option<&[f32]>) -> Result<Mat4, JsValue> {
+    let Some(values) = matrix.filter(|values| !values.is_empty()) else {
+        return Ok(Mat4::identity());
+    };
+    if values.len() != 16 || values.iter().any(|v| !v.is_finite()) {
+        return Err(JsValue::from_str(
+            "Half transform must be 16 finite floats in column-major order",
+        ));
+    }
+    let mat = Mat4::from_cols(
+        Vec4::new(values[0], values[1], values[2], values[3]),
+        Vec4::new(values[4], values[5], values[6], values[7]),
+        Vec4::new(values[8], values[9], values[10], values[11]),
+        Vec4::new(values[12], values[13], values[14], values[15]),
+    );
+    if mat.determinant().abs() < 1e-6 {
+        return Err(JsValue::from_str(
+            "Half transform matrix must be invertible",
+        ));
+    }
+    Ok(mat)
+}
+
+fn flip_tri_slice<T>(slice: &mut [T]) {
+    for tri in slice.as_chunks_mut::<3>().0 {
+        tri.swap(1, 2);
+    }
+}
+
+fn flip_cpu_mesh_winding(mesh: &mut CpuMesh) {
+    match &mut mesh.indices {
+        Indices::U8(indices) => flip_tri_slice(indices),
+        Indices::U16(indices) => flip_tri_slice(indices),
+        Indices::U32(indices) => flip_tri_slice(indices),
+        Indices::None => {
+            if let Positions::F32(positions) = &mut mesh.positions {
+                flip_tri_slice(positions);
+            }
+            if let Some(normals) = &mut mesh.normals {
+                flip_tri_slice(normals);
+            }
+            if let Some(colors) = &mut mesh.colors {
+                flip_tri_slice(colors);
+            }
+        }
+    }
+}
+
+fn flip_raw_mesh_winding(raw: &mut scene::RawBoardMesh) {
+    if let Some(indices) = &mut raw.indices {
+        flip_tri_slice(indices);
+    } else {
+        flip_tri_slice(&mut raw.positions);
+        flip_tri_slice(&mut raw.normals);
+        if let Some(colors) = &mut raw.colors {
+            flip_tri_slice(colors);
+        }
+    }
+}
+
+fn build_scene_with_halves(
+    mut input: SceneInput,
+) -> Result<
+    (
+        BuiltScene,
+        std::collections::HashMap<String, render::AssemblyClass>,
+    ),
+    JsValue,
+> {
+    let mut roles = parse_assembly_roles(&input.assembly_roles);
+    let halves = std::mem::take(&mut input.halves);
+    let revision = input.revision;
+    let theme = input.theme.clone();
+    let board_style = input.board_style.clone();
+    let mut primary = build_scene(input)?;
+    for half in halves {
+        if half.half_id.trim().is_empty() {
+            return Err(JsValue::from_str(
+                "Companion half requires a non-empty halfId",
+            ));
+        }
+        let half_id = half.half_id.clone();
+        let half_transform = parse_half_transform(half.transform.as_deref())?;
+        let flip_winding = half_transform.determinant() < 0.0;
+        let half_roles = parse_assembly_roles(&half.assembly_roles);
+        for (raw_id, class) in half_roles {
+            roles.insert(render::half_object_id(&half_id, &raw_id), class);
+        }
+        let mut companion = build_scene(half.into_scene_input(revision, &theme, &board_style))?;
+        let half_group = format!("half:{half_id}");
+        for mut obj in companion.objects {
+            let raw_id = obj.id.clone();
+            let scoped_id = render::half_object_id(&half_id, &raw_id);
+            for group in &mut obj.groups {
+                if *group == raw_id {
+                    *group = scoped_id.clone();
+                }
+            }
+            if !obj.groups.iter().any(|g| g == &half_group) {
+                obj.groups.push(half_group.clone());
+            }
+            if !obj.groups.iter().any(|g| g == "__companion_half__") {
+                obj.groups.push("__companion_half__".to_owned());
+            }
+            obj.id = scoped_id;
+            obj.base_transform = half_transform * obj.base_transform;
+            if flip_winding {
+                flip_cpu_mesh_winding(Rc::make_mut(&mut obj.mesh));
+                if let Some(raw) = &mut obj.raw_mesh {
+                    flip_raw_mesh_winding(Rc::make_mut(raw));
+                }
+            }
+            primary.objects.push(obj);
+        }
+        if primary.legend_decals.is_none() {
+            primary.legend_decals = companion.legend_decals.take();
+        }
+        if primary.legend_atlas.is_none() {
+            primary.legend_atlas = companion.legend_atlas.take();
+        }
+    }
+    Ok((primary, roles))
 }
 
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
@@ -2507,5 +2778,514 @@ fn fit_refreshes_display_only_when_clearing_focus() {
             renderer.lighting.ambient.intensity,
             if focused { 0.36 } else { 0.99 }
         );
+    }
+}
+
+#[cfg(test)]
+mod lane_d1a_tests {
+    use super::*;
+    use js_sys::{Array, Float32Array, Object, Reflect};
+    use wasm_bindgen_test::*;
+
+    fn test_renderer() -> Renderer {
+        let canvas = web_sys::window()
+            .unwrap()
+            .document()
+            .unwrap()
+            .create_element("canvas")
+            .unwrap()
+            .dyn_into::<HtmlCanvasElement>()
+            .unwrap();
+        let mut renderer = Renderer::new(canvas).unwrap();
+        renderer.resize(320, 240);
+        renderer
+    }
+
+    fn obj<const N: usize>(entries: [(&str, JsValue); N]) -> Object {
+        let map = Object::new();
+        for (k, v) in entries {
+            Reflect::set(&map, &k.into(), &v).unwrap();
+        }
+        map
+    }
+
+    fn arr(items: impl IntoIterator<Item = JsValue>) -> Array {
+        items.into_iter().collect()
+    }
+
+    fn rect_board(thickness: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> JsValue {
+        let pts = arr([(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .into_iter()
+            .map(|(x, y)| obj([("x", x.into()), ("y", y.into())]).into()));
+        obj([
+            ("thickness", thickness.into()),
+            (
+                "contours",
+                arr([obj([("points", pts.into())]).into()]).into(),
+            ),
+        ])
+        .into()
+    }
+
+    fn box_body(id: &str, color: &str, min: [f32; 3], max: [f32; 3]) -> JsValue {
+        let ([x0, y0, z0], [x1, y1, z1]) = (min, max);
+        // Two horizontal quads (bottom -Z, top +Z) plus front/back quads enough for solid bounds/picks.
+        #[rustfmt::skip]
+        let pos: [f32; 36] = [
+            // Top face (+Z)
+            x0, y0, z1,  x1, y0, z1,  x1, y1, z1,
+            x0, y0, z1,  x1, y1, z1,  x0, y1, z1,
+            // Bottom face (+Z normal kept simple for ray/pick coverage)
+            x0, y0, z0,  x1, y1, z0,  x1, y0, z0,
+            x0, y0, z0,  x0, y1, z0,  x1, y1, z0,
+        ];
+        #[rustfmt::skip]
+        let norm: [f32; 36] = [
+            0., 0., 1.,  0., 0., 1.,  0., 0., 1.,
+            0., 0., 1.,  0., 0., 1.,  0., 0., 1.,
+            0., 0., -1., 0., 0., -1., 0., 0., -1.,
+            0., 0., -1., 0., 0., -1., 0., 0., -1.,
+        ];
+        let mesh = obj([
+            ("positions", Float32Array::from(pos.as_slice()).into()),
+            ("normals", Float32Array::from(norm.as_slice()).into()),
+        ]);
+        obj([
+            ("id", id.into()),
+            ("name", id.into()),
+            ("color", color.into()),
+            ("mesh", mesh.into()),
+        ])
+        .into()
+    }
+
+    #[wasm_bindgen_test]
+    fn two_half_scene_applies_transforms_and_toggles_companion_visibility() {
+        let mut renderer = test_renderer();
+        let half_transform: [f32; 16] = [
+            1., 0., 0., 0., //
+            0., 1., 0., 0., //
+            0., 0., 1., 0., //
+            120., 15., 0., 1.,
+        ];
+        let mirrored_transform: [f32; 16] = [
+            -1., 0., 0., 0., //
+            0., 1., 0., 0., //
+            0., 0., 1., 0., //
+            -80., 0., 0., 1.,
+        ];
+
+        let primary_body = box_body("top-shell", "#4a6572", [-20., -15., 0.], [20., 15., 6.]);
+        let right_body = box_body("top-shell", "#4a6572", [-20., -15., 0.], [20., 15., 6.]);
+        let flipped_body = box_body("top-shell", "#4a6572", [-10., -10., 0.], [10., 10., 4.]);
+
+        let right_half = obj([
+            ("halfId", "right".into()),
+            (
+                "transform",
+                Float32Array::from(half_transform.as_slice()).into(),
+            ),
+            ("board", rect_board(1.6, -20., -15., 20., 15.)),
+            ("bodies", arr([right_body]).into()),
+        ]);
+        let mirrored_half = obj([
+            ("halfId", "mirror".into()),
+            ("mirrored", JsValue::TRUE),
+            (
+                "transform",
+                Float32Array::from(mirrored_transform.as_slice()).into(),
+            ),
+            ("board", rect_board(1.6, -10., -10., 10., 10.)),
+            ("bodies", arr([flipped_body]).into()),
+        ]);
+        let scene = obj([
+            ("revision", 1.into()),
+            ("theme", "dark".into()),
+            ("view", "assembled".into()),
+            ("board", rect_board(1.6, -20., -15., 20., 15.)),
+            ("bodies", arr([primary_body]).into()),
+            (
+                "halves",
+                arr([right_half.into(), mirrored_half.into()]).into(),
+            ),
+        ]);
+        assert!(renderer.set_scene(scene.into()).unwrap());
+
+        let right_shell = renderer
+            .scene
+            .objects
+            .iter()
+            .find(|o| o.id == "half:right:top-shell")
+            .expect("companion shell must use half-scoped identity");
+        let transformed_pt =
+            (right_shell.world_transform() * Vec3::new(0., 0., 0.).extend(1.)).truncate();
+        assert!((transformed_pt.x - 120.0).abs() < 1e-4);
+        assert!((transformed_pt.y - 15.0).abs() < 1e-4);
+
+        // Mirrored half with negative-det transform flips winding so outward Z+ normal stays positive.
+        let mirrored_shell = renderer
+            .scene
+            .objects
+            .iter()
+            .find(|o| o.id == "half:mirror:top-shell")
+            .expect("mirrored half shell present");
+        let tri = mirrored_shell.triangles()[0];
+        let edge1 = (mirrored_shell.world_transform() * (tri[1] - tri[0]).extend(0.)).truncate();
+        let edge2 = (mirrored_shell.world_transform() * (tri[2] - tri[0]).extend(0.)).truncate();
+        assert!(
+            edge1.cross(edge2).z > 0.0,
+            "reflected winding must remain outward-CCW in world space"
+        );
+
+        // Toggling showCompanionHalf hides companion halves while preserving primary board/shell.
+        renderer
+            .set_state(
+                obj([
+                    ("view", "assembled".into()),
+                    ("mode", "hybrid".into()),
+                    ("showCompanionHalf", JsValue::FALSE),
+                ])
+                .into(),
+            )
+            .unwrap();
+        assert!(
+            renderer
+                .scene
+                .objects
+                .iter()
+                .find(|o| o.id == "top-shell")
+                .unwrap()
+                .visible
+        );
+        assert!(
+            !renderer
+                .scene
+                .objects
+                .iter()
+                .find(|o| o.id == "half:right:top-shell")
+                .unwrap()
+                .visible
+        );
+        renderer
+            .set_state(
+                obj([
+                    ("view", "assembled".into()),
+                    ("mode", "hybrid".into()),
+                    ("showCompanionHalf", JsValue::TRUE),
+                ])
+                .into(),
+            )
+            .unwrap();
+        assert!(
+            renderer
+                .scene
+                .objects
+                .iter()
+                .find(|o| o.id == "half:right:top-shell")
+                .unwrap()
+                .visible
+        );
+        renderer.render().unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    fn translucent_assembly_keeps_hardware_opaque_cleans_shadows_and_orders_batches() {
+        let mut renderer = test_renderer();
+        let mut bodies = vec![
+            box_body("bottom-shell", "#556677", [-40., -20., -4.], [40., 20., 0.]),
+            box_body("plate", "#778899", [-38., -18., 3.], [38., 18., 4.5]),
+            // Enclosing skirt makes AABB center Z=4.0 coincide near plate center Z=3.75!
+            box_body("top-shell", "#99aabb", [-42., -22., -2.], [42., 22., 10.]),
+            // Opaque hardware parts: controller, connector, port insert.
+            box_body("U1", "#22aa55", [-10., -5., -2.], [10., 5., 1.]),
+            box_body("J1", "#ddaa22", [20., -4., -2.], [30., 4., 1.]),
+            box_body("port-insert:usb", "#cc6633", [36., -4., 0.], [42., 4., 4.]),
+        ];
+        // Four switches share material/stack so batching merges them into ONE MeshBatch!
+        for (i, (x, y)) in [(-25., 0.), (-10., 5.), (5., -5.), (22., 0.)]
+            .into_iter()
+            .enumerate()
+        {
+            bodies.push(box_body(
+                &format!("SW{}", i + 1),
+                "#334455",
+                [x - 3., y - 3., 4.5],
+                [x + 3., y + 3., 9.5],
+            ));
+        }
+
+        let roles = obj([
+            ("bottom-shell", "bottom-shell".into()),
+            ("plate", "plate".into()),
+            ("top-shell", "top-shell".into()),
+            ("U1", "controller".into()),
+            ("J1", "connector".into()),
+            ("port-insert:usb", "port".into()),
+            ("SW1", "switch".into()),
+            ("SW2", "switch".into()),
+            ("SW3", "switch".into()),
+            ("SW4", "switch".into()),
+        ]);
+        let scene = obj([
+            ("revision", 1.into()),
+            ("theme", "dark".into()),
+            ("view", "assembled".into()),
+            ("board", rect_board(1.6, -38., -18., 38., 18.)),
+            ("bodies", arr(bodies).into()),
+            ("assemblyRoles", roles.into()),
+        ]);
+        assert!(renderer.set_scene(scene.into()).unwrap());
+        assert_eq!(
+            renderer.scene.batches.len(),
+            1,
+            "four matching switches must batch into one MeshBatch"
+        );
+
+        renderer
+            .set_state(
+                obj([
+                    ("view", "assembled".into()),
+                    ("mode", "hybrid".into()),
+                    ("translucentAssembly", JsValue::TRUE),
+                ])
+                .into(),
+            )
+            .unwrap();
+
+        fn obj_by_id<'a>(r: &'a Renderer, id: &str) -> &'a RenderObject {
+            r.scene
+                .objects
+                .iter()
+                .find(|o| o.id == id)
+                .unwrap_or_else(|| panic!("missing object {id}"))
+        }
+        for id in ["bottom-shell", "pcb", "plate", "top-shell"] {
+            let item = obj_by_id(&renderer, id);
+            assert!(
+                item.object.material.physical.is_transparent,
+                "{id} must be translucent"
+            );
+            assert!(
+                item.object.material.physical.albedo.a < 255,
+                "{id} alpha < 255"
+            );
+            assert_eq!(
+                item.object.material.physical.render_states.write_mask,
+                three_d::WriteMask::COLOR
+            );
+        }
+        assert!(
+            renderer.scene.batches[0]
+                .render_object
+                .object
+                .material
+                .physical
+                .is_transparent,
+            "batched switches must render translucently"
+        );
+        for id in ["U1", "J1", "port-insert:usb"] {
+            let item = obj_by_id(&renderer, id);
+            assert!(
+                !item.object.material.physical.is_transparent,
+                "{id} must stay opaque"
+            );
+            assert_eq!(
+                item.object.material.physical.albedo.a, 255,
+                "{id} alpha == 255"
+            );
+            assert_eq!(
+                item.object.material.physical.render_states.write_mask,
+                three_d::WriteMask::COLOR_AND_DEPTH
+            );
+        }
+
+        // Verify translucent depth ordering from top-down vs bottom-up camera views.
+        let top_cam = Vec3::new(0., -40., 120.);
+        let top_dir = (Vec3::new(0., 0., 0.) - top_cam).normalize();
+        assert_eq!(
+            render::cmp_translucent_order(
+                top_cam,
+                top_dir,
+                "assembled",
+                None,
+                &renderer.scene.assembly_roles,
+                obj_by_id(&renderer, "bottom-shell"),
+                obj_by_id(&renderer, "top-shell"),
+            ),
+            std::cmp::Ordering::Less,
+            "bottom-shell must draw before enclosing top-shell when viewed from above"
+        );
+        assert_eq!(
+            render::cmp_translucent_order(
+                top_cam,
+                top_dir,
+                "assembled",
+                None,
+                &renderer.scene.assembly_roles,
+                obj_by_id(&renderer, "plate"),
+                obj_by_id(&renderer, "top-shell"),
+            ),
+            std::cmp::Ordering::Less,
+            "enclosed plate must draw before enclosing top-shell when viewed from above"
+        );
+        let bot_cam = Vec3::new(0., -40., -120.);
+        let bot_dir = (Vec3::new(0., 0., 0.) - bot_cam).normalize();
+        assert_eq!(
+            render::cmp_translucent_order(
+                bot_cam,
+                bot_dir,
+                "assembled",
+                None,
+                &renderer.scene.assembly_roles,
+                obj_by_id(&renderer, "top-shell"),
+                obj_by_id(&renderer, "bottom-shell"),
+            ),
+            std::cmp::Ordering::Less,
+            "top-shell must draw before bottom-shell when viewed from below"
+        );
+
+        // Render updates batched translucent member order cleanly, and round-trips to opaque.
+        renderer.render().unwrap();
+        assert!(renderer.scene.batches[0].render_object.visible);
+
+        renderer
+            .set_state(
+                obj([
+                    ("view", "assembled".into()),
+                    ("mode", "hybrid".into()),
+                    ("translucentAssembly", JsValue::FALSE),
+                ])
+                .into(),
+            )
+            .unwrap();
+        assert!(
+            !obj_by_id(&renderer, "top-shell")
+                .object
+                .material
+                .physical
+                .is_transparent
+        );
+        assert!(
+            !renderer.scene.batches[0]
+                .render_object
+                .object
+                .material
+                .physical
+                .is_transparent
+        );
+        assert_eq!(
+            obj_by_id(&renderer, "top-shell")
+                .object
+                .material
+                .physical
+                .render_states
+                .write_mask,
+            three_d::WriteMask::COLOR_AND_DEPTH
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn edit_handles_win_picking_over_translucent_and_proxy_geometry() {
+        let mut renderer = test_renderer();
+        // Translucent top shell sits ABOVE handle (`z = +8` vs handle `z = +1`).
+        let shell = box_body("top-shell", "#667788", [-30., -20., 7.], [30., 20., 9.]);
+        let scene = obj([
+            ("revision", 1.into()),
+            ("theme", "dark".into()),
+            ("view", "assembled".into()),
+            ("board", rect_board(1.6, -30., -20., 30., 20.)),
+            ("bodies", arr([shell]).into()),
+        ]);
+        assert!(renderer.set_scene(scene.into()).unwrap());
+        renderer
+            .set_state(
+                obj([
+                    ("view", "assembled".into()),
+                    ("mode", "hybrid".into()),
+                    ("translucentAssembly", JsValue::TRUE),
+                ])
+                .into(),
+            )
+            .unwrap();
+        renderer.view("top");
+
+        // Closer proxy sitting directly in front of the handle (`z = +11..+13`).
+        let proxy = box_body(
+            "live-proxy:mount:m1",
+            "#ffaa00",
+            [-8., -8., 11.],
+            [8., 8., 13.],
+        );
+        let live_frame = obj([
+            ("ids", arr([]).into()),
+            ("matrices", Float32Array::new_with_length(0).into()),
+            ("proxies", arr([proxy]).into()),
+        ]);
+        renderer.set_live_preview(live_frame.into()).unwrap();
+
+        let handle = obj([
+            ("id", "mount:m1".into()),
+            ("at", obj([("x", 0.0.into()), ("y", 0.0.into())]).into()),
+            (
+                "tangent",
+                obj([("x", 1.0.into()), ("y", 0.0.into())]).into(),
+            ),
+            ("normal", obj([("x", 0.0.into()), ("y", 1.0.into())]).into()),
+            ("length", 6.0.into()),
+            ("z", 1.0.into()),
+        ]);
+        renderer.set_handles(arr([handle.into()]).into()).unwrap();
+        renderer.render().unwrap();
+
+        let projected = renderer.project_points(&[0.0, 0.0, 1.0]).to_vec();
+        assert_eq!(projected[2], 1.0);
+        assert_eq!(
+            renderer.pick(projected[0], projected[1]).as_deref(),
+            Some("mount:m1"),
+            "edit handle must win picking over nearer translucent shell and proxy geometry"
+        );
+
+        // Removing the handle leaves the proxy non-pickable (hits shell instead of proxy).
+        renderer.set_handles(arr([]).into()).unwrap();
+        assert_eq!(
+            renderer.pick(projected[0], projected[1]).as_deref(),
+            Some("top-shell"),
+            "proxies must never intercept picks when no handle is under the cursor"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn renderer_camera_pose_snapshot_and_restore_round_trips() {
+        let mut renderer = test_renderer();
+        let scene = obj([
+            ("revision", 1.into()),
+            ("theme", "dark".into()),
+            ("view", "assembled".into()),
+            ("board", rect_board(1.6, -30., -20., 30., 20.)),
+        ]);
+        assert!(renderer.set_scene(scene.into()).unwrap());
+
+        renderer.view("pose:14.5,-6.25,1.75,0.42,0.68,175.0,34.0");
+        let snapshot = renderer.camera_pose();
+        assert_eq!(snapshot.len(), 7);
+
+        renderer.view("top");
+        renderer.zoom(0.65);
+        assert_ne!(renderer.camera_pose(), snapshot);
+
+        renderer.view(&format!(
+            "pose:{},{},{},{},{},{},{}",
+            snapshot[0],
+            snapshot[1],
+            snapshot[2],
+            snapshot[3],
+            snapshot[4],
+            snapshot[5],
+            snapshot[6]
+        ));
+        let restored = renderer.camera_pose();
+        for (idx, (&a, &b)) in snapshot.iter().zip(&restored).enumerate() {
+            assert!((a - b).abs() < 1e-4, "pose component {idx}: {a} != {b}");
+        }
     }
 }
