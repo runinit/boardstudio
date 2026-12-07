@@ -1666,3 +1666,246 @@ fn magnetic_rail_coverage_rejects_adjacent_only_sides() {
     assert!(!all_assembly.gasket_supports.is_empty());
     prepare(all_assembly.case).unwrap();
 }
+
+#[test]
+fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
+    let magnets = CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.15,
+        min_per_half: 4,
+    };
+    let mag_doc = magnetic_document(
+        magnets.clone(),
+        PlateMethod::Printed,
+        GasketStyle::PoronStrip,
+        PlateMode::Plated,
+    );
+    let mag_assembly = resolve_typed(mag_doc.clone());
+    assert!(
+        mag_assembly
+            .suggested_mounts
+            .iter()
+            .any(|m| m.id.starts_with("magnet:")),
+        "{:?}",
+        mag_assembly.suggested_mounts
+    );
+
+    // Save discrete magnet mounts, then switch to Screws while stale magnet ids stay on config.
+    let mut to_screws: ProjectDoc = serde_json::from_value(mag_doc).unwrap();
+    let screw_arch = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        two_piece: None,
+    };
+    {
+        let mech = to_screws.mechanical.as_mut().unwrap();
+        mech.closure_mounts = Some(mag_assembly.suggested_mounts.clone());
+        mech.architecture = Some(screw_arch);
+    }
+    let screws_assembly = resolve_typed(serde_json::to_value(&to_screws).unwrap());
+    assert!(
+        screws_assembly
+            .suggested_mounts
+            .iter()
+            .any(|m| m.id.starts_with("closure:")),
+        "expected fresh screw mounts: {:?}",
+        screws_assembly.suggested_mounts
+    );
+    prepare(screws_assembly.case.clone()).unwrap();
+
+    // Save screw closure mounts, then switch back to Magnets while stale closure: ids remain.
+    let mut to_magnets = to_screws;
+    {
+        let mech = to_magnets.mechanical.as_mut().unwrap();
+        mech.closure_mounts = Some(screws_assembly.suggested_mounts.clone());
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(magnets),
+            two_piece: None,
+        });
+    }
+    let magnets_back = resolve_typed(serde_json::to_value(&to_magnets).unwrap());
+    assert!(
+        !magnet_pocket_ops(&magnets_back, "bottom", "magnet-pocket-lower:").is_empty(),
+        "expected discrete magnet pockets after Screws -> Magnets switch"
+    );
+    assert!(
+        magnets_back
+            .suggested_mounts
+            .iter()
+            .any(|m| m.id.starts_with("magnet:")),
+        "{:?}",
+        magnets_back.suggested_mounts
+    );
+    prepare(magnets_back.case).unwrap();
+}
+
+#[test]
+fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves() {
+    let rect_pts = |w: f64, h: f64| {
+        vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: w, y: 0.0 },
+            Vec2 { x: w, y: h },
+            Vec2 { x: 0.0, y: h },
+        ]
+    };
+    let base_typed: ProjectDoc = serde_json::from_value(magnetic_document(
+        CaseClosureSpec::default_magnetic_rails(),
+        PlateMethod::Printed,
+        GasketStyle::ORing,
+        PlateMode::Plated,
+    ))
+    .unwrap();
+    let mut doc = ProjectDoc::empty("asym-pair-doc", "Asymmetric Pair");
+    let mut board_left = base_typed.boards[0].clone();
+    board_left.id = "board-left".into();
+    let mut board_right = board_left.clone();
+    board_right.id = "board-right".into();
+    doc.boards = vec![board_left, board_right];
+    doc.definitions = base_typed.definitions.clone();
+    doc.parts = base_typed.parts.clone();
+
+    let mut left_cfg = base_typed.mechanical.clone().unwrap();
+    left_cfg.board_id = "board-left".into();
+    let mut right_cfg = left_cfg.clone();
+    right_cfg.board_id = "board-right".into();
+    // Asymmetric hardware opening on the right half's bottom edge to force distinct rail planning.
+    right_cfg.openings = Some(vec![MechanicalOpening {
+        id: "right-only-port".into(),
+        vertices: vec![
+            MechanicalOpeningVertex {
+                id: "v0".into(),
+                point: Vec2 { x: 40.0, y: -6.0 },
+            },
+            MechanicalOpeningVertex {
+                id: "v1".into(),
+                point: Vec2 { x: 60.0, y: -6.0 },
+            },
+            MechanicalOpeningVertex {
+                id: "v2".into(),
+                point: Vec2 { x: 60.0, y: 2.0 },
+            },
+            MechanicalOpeningVertex {
+                id: "v3".into(),
+                point: Vec2 { x: 40.0, y: 2.0 },
+            },
+        ],
+        z: -5.0,
+        height: 12.0,
+        next_vertex_identity: 0,
+    }]);
+
+    let make_inst =
+        |id: &str, board_id: &str, cfg: MechanicalConfiguration| PhysicalBoardInstance {
+            id: id.into(),
+            name: id.into(),
+            board_id: board_id.into(),
+            half: id.into(),
+            role: "controller".into(),
+            flipped: false,
+            controller_part_id: None,
+            mechanical: Some(cfg),
+            construction_ownership: MechanicalConstructionOwnership::Pair,
+            mechanical_disabled: false,
+            mechanical_identity_reservation: None,
+        };
+    let shared_construction =
+        boardstudio_core::mechanical::features::shared_construction(&left_cfg);
+    doc.hardware = Some(HardwareConfiguration {
+        topology: HardwareTopology::Split,
+        transport: HardwareTransport::None,
+        instances: vec![
+            make_inst("left", "board-left", left_cfg.clone()),
+            make_inst("right", "board-right", right_cfg),
+        ],
+        boards: Vec::new(),
+        shared_construction: None,
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair-asym".into(),
+            members: ["left".into(), "right".into()],
+            mapping: Pose2 {
+                at: Vec2 { x: 250.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: Some("left".into()),
+            construction: shared_construction,
+            halves: None,
+            features: Vec::new(),
+        }],
+    });
+    let board_contours = vec![
+        BoardContours {
+            board_id: "board-left".into(),
+            contours: vec![Contour {
+                hole: false,
+                points: rect_pts(100.0, 70.0),
+            }],
+        },
+        BoardContours {
+            board_id: "board-right".into(),
+            contours: vec![Contour {
+                hole: false,
+                points: rect_pts(100.0, 90.0),
+            }],
+        },
+    ];
+    for (half, expected_height) in [("left", 70.0), ("right", 90.0)] {
+        let (eff_doc, eff_contours) =
+            boardstudio_core::mechanical::inputs::effective_document_with_contours(
+                &doc,
+                &boardstudio_core::mechanical::change::MechanicalTarget::Instance {
+                    instance_id: half.into(),
+                },
+                &board_contours,
+            )
+            .unwrap();
+        let req = serde_json::json!({
+            "kind": "resolve-mechanical",
+            "id": format!("resolve-{half}"),
+            "document": eff_doc,
+            "contours": eff_contours,
+        });
+        let resolved = resolve_request(req);
+        assert_eq!(resolved["generationBlocked"], false, "{half}: {resolved}");
+        let assembly: MechanicalAssembly = serde_json::from_value(resolved).unwrap();
+        assert!(!assembly.magnetic_rails.is_empty(), "{half}");
+        assert!(
+            assembly
+                .magnetic_rails
+                .iter()
+                .all(|rail| rail.fit_error.is_none()),
+            "{half}: {:?}",
+            assembly.magnetic_rails
+        );
+        if half == "right" {
+            // Confirm asymmetric 90mm contour and right-only port affected resolved placement.
+            assert!(
+                assembly
+                    .magnetic_rails
+                    .iter()
+                    .any(|rail| (rail.at.y - expected_height).abs() < 1e-3),
+                "expected rail along right half's 90mm top edge: {:?}",
+                assembly.magnetic_rails
+            );
+            assert!(
+                !assembly.magnetic_rails.iter().any(|rail| {
+                    rail.at.y.abs() < 1e-3
+                        && rail.at.x - rail.length / 2.0 < 60.0
+                        && rail.at.x + rail.length / 2.0 > 40.0
+                }),
+                "right-only port should block overlapping bottom rail: {:?}",
+                assembly.magnetic_rails
+            );
+        }
+        prepare(assembly.case).unwrap();
+    }
+}

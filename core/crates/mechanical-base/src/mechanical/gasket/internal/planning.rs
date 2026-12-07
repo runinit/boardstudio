@@ -1,17 +1,144 @@
 use super::super::shared::*;
 use super::constants::*;
-use super::envelope::{closure_land, magnet_land};
+use super::envelope::{closure_land, magnet_land, magnet_land_dims};
 use super::placement;
 use super::state::InternalGasket;
 use super::tabs::{candidates, reflect};
 use super::validation::remaining_wall;
 use crate::geometry2d::{
     add, distance, overlaps, point_segment_distance, points_bounds,
-    polygon_within_contours as contained, scale, sub,
+    polygon_within_contours as contained, regular_polygon, scale, sub,
 };
 use crate::mechanical::inputs;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
+
+pub(super) fn magnet_pocket_dims(closure: Option<&CaseClosureSpec>) -> Option<(f64, f64, u32)> {
+    match closure {
+        Some(CaseClosureSpec::Magnets {
+            diameter_mm,
+            depth_mm,
+            min_per_half,
+            ..
+        }) => Some((
+            diameter_mm + MAGNET_POCKET_ALLOWANCE_MM,
+            *depth_mm,
+            *min_per_half,
+        )),
+        _ => None,
+    }
+}
+
+pub(super) fn magnet_land_half_mm(pocket_diameter: f64, clearance: f64) -> f64 {
+    pocket_diameter / 2. + MAGNET_MIN_WALL_MM + clearance
+}
+
+pub(super) fn magnet_center_at(c: &Candidate, rail_inner: f64, land_half: f64) -> Vec2 {
+    add(c.at, scale(c.normal, rail_inner + land_half))
+}
+
+pub(super) fn magnet_pocket_disc_at(
+    c: &Candidate,
+    rail_inner: f64,
+    land_half: f64,
+    pocket_diameter: f64,
+) -> Vec<Vec2> {
+    regular_polygon(
+        magnet_center_at(c, rail_inner, land_half),
+        pocket_diameter / 2.,
+        pocket_diameter / 2.,
+        16,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn valid_closure_candidates(
+    ring: &Contour,
+    outer_half: &[Contour],
+    base_rings: &[Contour],
+    carrier: GasketCarrier,
+    clearance: f64,
+    tolerance: f64,
+    caps: &[Vec<Vec2>],
+    land_half: f64,
+    land_poly: &dyn Fn(&Candidate, f64, f64) -> Vec<Vec2>,
+    wall_ok: &dyn Fn(&Candidate) -> bool,
+) -> Vec<Candidate> {
+    let closure_ring = placement::closure_ring(ring);
+    let cap_bounds: Vec<(Vec2, Vec2)> = caps.iter().map(|cap| points_bounds(cap)).collect();
+    candidates(&closure_ring, land_half + 1.)
+        .into_iter()
+        .filter(|c| {
+            let land = land_poly(c, 0., tolerance);
+            if !contained(&land, outer_half)
+                || overlaps(&land, &ring.points)
+                || (carrier == GasketCarrier::Plate
+                    && base_rings
+                        .iter()
+                        .any(|r| overlaps(&land_poly(c, clearance, 0.), &r.points)))
+            {
+                return false;
+            }
+            let (land_min, land_max) = points_bounds(&land);
+            let hits_cap = caps
+                .iter()
+                .zip(cap_bounds.iter())
+                .any(|(cap, (cap_min, cap_max))| {
+                    land_min.x < cap_max.x
+                        && land_max.x > cap_min.x
+                        && land_min.y < cap_max.y
+                        && land_max.y > cap_min.y
+                        && overlaps(&land, cap)
+                });
+            !hits_cap && wall_ok(c)
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn magnet_closure_sites_for_regions(
+    rings: &[Contour],
+    outer: &[Contour],
+    base_rings: &[Contour],
+    carrier: GasketCarrier,
+    rail_inner: f64,
+    outer_offset: f64,
+    groove_inner_offset: f64,
+    clearance: f64,
+    tolerance: f64,
+    caps: &[Vec<Vec2>],
+    pocket_diameter: f64,
+) -> Vec<MagnetClosureSite> {
+    let land_half = magnet_land_half_mm(pocket_diameter, clearance);
+    let mut sites = Vec::new();
+    for (index, ring) in rings.iter().enumerate() {
+        let Some(outer_half) = outer.get(index).map(std::slice::from_ref) else {
+            continue;
+        };
+        let available = valid_closure_candidates(
+            ring,
+            outer_half,
+            base_rings,
+            carrier,
+            clearance,
+            tolerance,
+            caps,
+            land_half,
+            &|c, extra, tol| magnet_land_dims(c, rail_inner, outer_offset, land_half, extra, tol),
+            &|c| {
+                let disc = magnet_pocket_disc_at(c, rail_inner, land_half, pocket_diameter);
+                remaining_wall(&disc, outer) + 1e-9 >= groove_inner_offset + MAGNET_MIN_WALL_MM
+            },
+        );
+        sites.extend(available.into_iter().map(|c| MagnetClosureSite {
+            center: magnet_center_at(&c, rail_inner, land_half),
+            tangent: c.tangent,
+            normal: c.normal,
+        }));
+    }
+    sites
+}
 
 /// Per-closure-architecture parameters for the shared region-resolution
 /// engine below..
@@ -59,19 +186,7 @@ impl InternalGasket<'_> {
     /// Magnet pocket diameter (magnet + glue/fit allowance), pocket depth,
     /// and per-half minimum site count.
     pub(super) fn magnet_pocket(&self) -> Option<(f64, f64, u32)> {
-        match self.closure {
-            Some(CaseClosureSpec::Magnets {
-                diameter_mm,
-                depth_mm,
-                min_per_half,
-                ..
-            }) => Some((
-                diameter_mm + MAGNET_POCKET_ALLOWANCE_MM,
-                *depth_mm,
-                *min_per_half,
-            )),
-            _ => None,
-        }
+        magnet_pocket_dims(self.closure)
     }
 
     fn magnet_land_half(&self) -> f64 {
@@ -79,14 +194,11 @@ impl InternalGasket<'_> {
             .magnet_pocket()
             .map(|(diameter, _, _)| diameter)
             .unwrap_or(0.);
-        pocket_diameter / 2. + MAGNET_MIN_WALL_MM + self.env.clearance
+        magnet_land_half_mm(pocket_diameter, self.env.clearance)
     }
 
     pub(super) fn magnet_center(&self, c: &Candidate) -> Vec2 {
-        add(
-            c.at,
-            scale(c.normal, self.env.rail_inner + self.magnet_land_half()),
-        )
+        magnet_center_at(c, self.env.rail_inner, self.magnet_land_half())
     }
 
     /// Closure-rail footprint for either closure architecture (screw lands or
@@ -120,42 +232,23 @@ impl InternalGasket<'_> {
     ) -> Result<(), String> {
         let ring = &self.rings[index];
         let id = region_id(self.document, &self.config.board_id, ring, index);
-        let closure_ring = placement::closure_ring(ring);
         let land_half = policy.land_half;
         // Test containment against this region's own outer half only: the
         // candidate ring already traces `rings[index]`, so other halves can
-        // never contain its lands. Cap AABBs are hoisted out of the
-        // ~300-candidate loop; the `overlaps` overlay runs only when the
-        // land AABB actually intersects a cap AABB.
+        // never contain its lands.
         let outer_half = std::slice::from_ref(&self.outer[index]);
-        let cap_bounds: Vec<(Vec2, Vec2)> = caps.iter().map(|cap| points_bounds(cap)).collect();
-        let available: Vec<_> = candidates(&closure_ring, land_half + 1.)
-            .into_iter()
-            .filter(|c| {
-                let land = (policy.land_poly)(c, 0., self.settings.tolerance);
-                if !contained(&land, outer_half)
-                    || overlaps(&land, &ring.points)
-                    || (self.carrier == GasketCarrier::Plate
-                        && self.base_rings.iter().any(|r| {
-                            overlaps(&(policy.land_poly)(c, self.env.clearance, 0.), &r.points)
-                        }))
-                {
-                    return false;
-                }
-                let (land_min, land_max) = points_bounds(&land);
-                let hits_cap =
-                    caps.iter()
-                        .zip(cap_bounds.iter())
-                        .any(|(cap, (cap_min, cap_max))| {
-                            land_min.x < cap_max.x
-                                && land_max.x > cap_min.x
-                                && land_min.y < cap_max.y
-                                && land_max.y > cap_min.y
-                                && overlaps(&land, cap)
-                        });
-                !hits_cap && (policy.wall_ok)(c)
-            })
-            .collect();
+        let available = valid_closure_candidates(
+            ring,
+            outer_half,
+            self.base_rings,
+            self.carrier,
+            self.env.clearance,
+            self.settings.tolerance,
+            caps,
+            land_half,
+            policy.land_poly,
+            policy.wall_ok,
+        );
         if let Some(saved) = self
             .config
             .closure_mounts
@@ -236,6 +329,7 @@ impl InternalGasket<'_> {
         for (id, candidate) in closures.iter() {
             clear_land(&mut available, id, candidate);
         }
+        let closure_ring = placement::closure_ring(ring);
         let placement = placement::ClosurePlacement::new(&closure_ring);
         for slot in 0..closure_count {
             let candidate = placement.select(
@@ -279,6 +373,9 @@ impl InternalGasket<'_> {
             .filter(|m| !m.is_empty())
             && saved
                 .iter()
+                .filter(|m| {
+                    closure_mount_matches_architecture(self.config.architecture.as_ref(), &m.id)
+                })
                 .any(|m| !closures.iter().any(|(id, _)| *id == m.id))
         {
             return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
@@ -330,18 +427,10 @@ impl InternalGasket<'_> {
             let Some((pocket_diameter, _, min_per_half)) = self.magnet_pocket() else {
                 return Err("Magnetic closure needs magnet dimensions.".into());
             };
-            let pocket_disc = |c: &Candidate| {
-                crate::geometry2d::regular_polygon(
-                    self.magnet_center(c),
-                    pocket_diameter / 2.,
-                    pocket_diameter / 2.,
-                    16,
-                    true,
-                )
-            };
+            let land_half = self.magnet_land_half();
             let policy = ClosureSitePolicy {
                 prefix_kind: "magnet",
-                land_half: self.magnet_land_half(),
+                land_half,
                 hole_diameter: pocket_diameter,
                 min_count: min_per_half as f64,
                 too_many_label: "magnet sites",
@@ -349,7 +438,9 @@ impl InternalGasket<'_> {
                 land_poly: &|c, extra, tol| self.closure_land_poly(c, extra, tol),
                 center: &|c| self.magnet_center(c),
                 wall_ok: &|c| {
-                    remaining_wall(&pocket_disc(c), self.outer) + 1e-9
+                    let disc =
+                        magnet_pocket_disc_at(c, self.env.rail_inner, land_half, pocket_diameter);
+                    remaining_wall(&disc, self.outer) + 1e-9
                         >= self.env.groove_inner_offset + MAGNET_MIN_WALL_MM
                 },
             };

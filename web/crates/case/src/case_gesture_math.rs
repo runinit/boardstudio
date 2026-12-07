@@ -4,6 +4,10 @@
 //! single production implementation of the pure placement math used on both targets
 //! and in native tests. No runtime, signals, or DOM here.
 use boardstudio_core_mechanical::mechanical::battery_keepout;
+use boardstudio_core_mechanical::mechanical::gasket::{
+    StraightRailRun, apply_rail_pose, current_straight_rail_run, magnetic_rail_disc_centers,
+    rail_channel_offset, straight_rail_runs,
+};
 use boardstudio_model::model::{
     MagneticRailProfile, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack, Mount,
     MountKind, ResolvedMagneticRail, Vec2, polygon_contains,
@@ -240,209 +244,6 @@ pub fn edge_distance(point: Vec2, polygon: &[Vec2]) -> f64 {
     nearest
 }
 
-const STRAIGHT_RUN_TOLERANCE_MM: f64 = 0.1;
-
-#[derive(Clone, Debug)]
-struct RailRun {
-    points: Vec<Vec2>,
-    start_anchor: f64,
-    end_anchor: f64,
-    span: f64,
-}
-
-impl RailRun {
-    fn basis(&self) -> Option<(Vec2, Vec2, Vec2, f64)> {
-        let start = *self.points.first()?;
-        let end = *self.points.last()?;
-        let length = (end.x - start.x).hypot(end.y - start.y);
-        if !length.is_finite() || length <= 1e-6 || !self.span.is_finite() || self.span <= 1e-6 {
-            return None;
-        }
-        let tangent = Vec2 {
-            x: (end.x - start.x) / length,
-            y: (end.y - start.y) / length,
-        };
-        let normal = Vec2 {
-            x: tangent.y,
-            y: -tangent.x,
-        };
-        Some((start, tangent, normal, length))
-    }
-}
-
-fn merge_rail_runs(a: &RailRun, b: &RailRun) -> Option<RailRun> {
-    let start = *a.points.first()?;
-    let end = *b.points.last()?;
-    let length = (end.x - start.x).hypot(end.y - start.y);
-    if !length.is_finite() || length < 1e-6 {
-        return None;
-    }
-    let tangent = Vec2 {
-        x: (end.x - start.x) / length,
-        y: (end.y - start.y) / length,
-    };
-    let points: Vec<_> = a
-        .points
-        .iter()
-        .chain(b.points.iter().skip(1))
-        .copied()
-        .collect();
-    if points.iter().any(|p| {
-        let x = p.x - start.x;
-        let y = p.y - start.y;
-        (x * tangent.y - y * tangent.x).abs() > STRAIGHT_RUN_TOLERANCE_MM
-            || x * tangent.x + y * tangent.y < -1e-6
-            || x * tangent.x + y * tangent.y > length + 1e-6
-    }) {
-        return None;
-    }
-    Some(RailRun {
-        points,
-        start_anchor: a.start_anchor,
-        end_anchor: b.end_anchor,
-        span: a.span + b.span,
-    })
-}
-
-fn rail_runs(region_id: &str, tracks: &[MechanicalGasketTrack]) -> Vec<RailRun> {
-    let mut runs: Vec<RailRun> = Vec::new();
-    for track in tracks.iter().filter(|track| track.region_id == region_id) {
-        let span = (track.end.x - track.start.x).hypot(track.end.y - track.start.y);
-        if !span.is_finite() || span <= 1e-6 {
-            continue;
-        }
-        let run = RailRun {
-            points: vec![track.start, track.end],
-            start_anchor: track.start_anchor,
-            end_anchor: track.end_anchor,
-            span,
-        };
-        match runs.last().and_then(|last| merge_rail_runs(last, &run)) {
-            Some(joined) => {
-                runs.pop();
-                runs.push(joined);
-            }
-            None => runs.push(run),
-        }
-    }
-    if runs.len() > 1 {
-        let first = &runs[0];
-        let wrapped = RailRun {
-            points: first.points.clone(),
-            start_anchor: first.start_anchor + 1.0,
-            end_anchor: first.end_anchor + 1.0,
-            span: first.span,
-        };
-        if let Some(joined) = runs.last().and_then(|last| merge_rail_runs(last, &wrapped)) {
-            runs.remove(0);
-            runs.pop();
-            runs.push(joined);
-        }
-    }
-    runs
-}
-
-/// Disc pocket centers along a magnetic rail matching `gasket::internal::magnetic_rails`.
-pub fn disc_centers_for(
-    channel_center: Vec2,
-    tangent: Vec2,
-    length: f64,
-    channel_width: f64,
-    profile: MagneticRailProfile,
-) -> Vec<Vec2> {
-    match profile {
-        MagneticRailProfile::Bar { .. } => Vec::new(),
-        MagneticRailProfile::DiscArray { spacing_mm } => {
-            if !length.is_finite()
-                || !channel_width.is_finite()
-                || !spacing_mm.is_finite()
-                || length + 1e-9 < channel_width
-                || spacing_mm <= 1e-9
-            {
-                return Vec::new();
-            }
-            let count = (((length - channel_width + 1e-9) / spacing_mm).floor() as usize) + 1;
-            (0..count)
-                .map(|index| {
-                    let offset = (index as f64 - (count as f64 - 1.0) / 2.0) * spacing_mm;
-                    Vec2 {
-                        x: channel_center.x + tangent.x * offset,
-                        y: channel_center.y + tangent.y * offset,
-                    }
-                })
-                .collect()
-        }
-    }
-}
-
-fn rail_channel_offset(rail: &ResolvedMagneticRail) -> f64 {
-    (rail.channel_center.x - rail.at.x) * rail.normal.x
-        + (rail.channel_center.y - rail.at.y) * rail.normal.y
-}
-
-fn apply_rail_pose(
-    rail: &ResolvedMagneticRail,
-    run: &RailRun,
-    s: f64,
-    length: f64,
-    channel_offset: f64,
-) -> Option<ResolvedMagneticRail> {
-    let (start, tangent, normal, line_len) = run.basis()?;
-    let frac = (s / run.span).clamp(0.0, 1.0);
-    let line_s = frac * line_len;
-    let at = Vec2 {
-        x: start.x + tangent.x * line_s,
-        y: start.y + tangent.y * line_s,
-    };
-    let channel_center = Vec2 {
-        x: at.x + normal.x * channel_offset,
-        y: at.y + normal.y * channel_offset,
-    };
-    let anchor = (run.start_anchor + (run.end_anchor - run.start_anchor) * frac).rem_euclid(1.0);
-    let mut next = rail.clone();
-    next.anchor = anchor;
-    next.at = at;
-    next.channel_center = channel_center;
-    next.tangent = tangent;
-    next.normal = normal;
-    next.length = length;
-    next.disc_centers = disc_centers_for(
-        channel_center,
-        tangent,
-        length,
-        next.channel_width,
-        next.profile,
-    );
-    Some(next)
-}
-
-fn current_rail_run<'a>(
-    rail: &ResolvedMagneticRail,
-    runs: &'a [RailRun],
-) -> Option<(&'a RailRun, f64)> {
-    let mut best: Option<(f64, &'a RailRun, f64)> = None;
-    for run in runs {
-        let Some((start, tangent, _, line_len)) = run.basis() else {
-            continue;
-        };
-        let aligned = (tangent.x * rail.tangent.x + tangent.y * rail.tangent.y).abs() > 1.0 - 1e-3;
-        let dx = rail.at.x - start.x;
-        let dy = rail.at.y - start.y;
-        let s_line = (dx * tangent.x + dy * tangent.y).clamp(0.0, line_len);
-        let proj = Vec2 {
-            x: start.x + tangent.x * s_line,
-            y: start.y + tangent.y * s_line,
-        };
-        let dist =
-            (rail.at.x - proj.x).hypot(rail.at.y - proj.y) + if aligned { 0.0 } else { 1000.0 };
-        let s = s_line / line_len * run.span;
-        if best.is_none_or(|(best_dist, ..)| dist < best_dist) {
-            best = Some((dist, run, s));
-        }
-    }
-    best.map(|(_, run, s)| (run, s))
-}
-
 /// Move one magnetic rail along straight perimeter runs, clamping ends away from
 /// corners and updating `anchor`, `at`, `channel_center`, `tangent`, `normal`,
 /// and `disc_centers`.
@@ -455,15 +256,15 @@ pub fn move_magnetic_rail(
     if !point.is_finite() || !rail.length.is_finite() || rail.length <= 0.0 {
         return None;
     }
-    let runs = rail_runs(&rail.region_id, tracks);
+    let runs = straight_rail_runs(&rail.region_id, tracks);
     if runs.is_empty() {
         return None;
     }
     let min_wall = min_wall_mm.max(0.0);
     let channel_offset = rail_channel_offset(rail);
-    let fits_length = |run: &RailRun| run.span + 1e-6 >= rail.length + 2.0 * min_wall;
+    let fits_length = |run: &StraightRailRun| run.span + 1e-6 >= rail.length + 2.0 * min_wall;
     let has_fitting_run = runs.iter().any(fits_length);
-    let mut best: Option<(f64, &RailRun, f64)> = None;
+    let mut best: Option<(f64, &StraightRailRun, f64)> = None;
     for run in runs
         .iter()
         .filter(|run| !has_fitting_run || fits_length(run))
@@ -502,8 +303,8 @@ pub fn rail_length_bounds(
     min_segment_length_mm: f64,
     min_wall_mm: f64,
 ) -> Option<(f64, f64, f64)> {
-    let runs = rail_runs(&rail.region_id, tracks);
-    let (run, _) = current_rail_run(rail, &runs)?;
+    let runs = straight_rail_runs(&rail.region_id, tracks);
+    let (run, _) = current_straight_rail_run(rail, &runs)?;
     let min_len = min_segment_length_mm.max(rail.channel_width).max(0.1);
     let max_len = (run.span - 2.0 * min_wall_mm.max(0.0)).max(min_len);
     Some((min_len, max_len, rail.length))
@@ -521,8 +322,8 @@ pub fn resize_magnetic_rail(
     if !length_mm.is_finite() || length_mm <= 0.0 {
         return None;
     }
-    let runs = rail_runs(&rail.region_id, tracks);
-    let (run, s) = current_rail_run(rail, &runs)?;
+    let runs = straight_rail_runs(&rail.region_id, tracks);
+    let (run, s) = current_straight_rail_run(rail, &runs)?;
     let min_wall = min_wall_mm.max(0.0);
     let min_len = min_segment_length_mm.max(rail.channel_width).max(0.1);
     let max_len = (run.span - 2.0 * min_wall).max(min_len);
@@ -530,120 +331,6 @@ pub fn resize_magnetic_rail(
     let half = (clamped_len / 2.0 + min_wall).min(run.span / 2.0);
     let clamped_s = s.clamp(half, run.span - half);
     apply_rail_pose(rail, run, clamped_s, clamped_len, rail_channel_offset(rail))
-}
-
-fn subtract_intervals(mut base: Vec<(f64, f64)>, blocked: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if blocked.is_empty() {
-        return base;
-    }
-    let mut sorted = blocked.to_vec();
-    sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(sorted.len());
-    for (s, e) in sorted {
-        if !s.is_finite() || !e.is_finite() || e <= s {
-            continue;
-        }
-        if let Some(last) = merged.last_mut()
-            && s <= last.1 + 1e-9
-        {
-            last.1 = last.1.max(e);
-        } else {
-            merged.push((s, e));
-        }
-    }
-    for (bs, be) in merged {
-        let mut next = Vec::with_capacity(base.len() + 1);
-        for (a, b) in base {
-            if be <= a + 1e-9 || bs >= b - 1e-9 {
-                next.push((a, b));
-            } else {
-                if bs > a + 1e-9 {
-                    next.push((a, bs));
-                }
-                if be < b - 1e-9 {
-                    next.push((be, b));
-                }
-            }
-        }
-        base = next;
-    }
-    base
-}
-
-/// Project an obstacle interval `(center, half_along)` on the same region onto
-/// `rail`'s current straight run when it lies on the same side.
-pub fn blocked_span_on_rail_run(
-    rail: &ResolvedMagneticRail,
-    tracks: &[MechanicalGasketTrack],
-    obstacle_at: Vec2,
-    obstacle_tangent: Vec2,
-    half_along: f64,
-    pad: f64,
-) -> Option<(f64, f64)> {
-    let runs = rail_runs(&rail.region_id, tracks);
-    let (run, _) = current_rail_run(rail, &runs)?;
-    let (start, tangent, normal, line_len) = run.basis()?;
-    if (obstacle_tangent.x * tangent.x + obstacle_tangent.y * tangent.y).abs() < 1.0 - 1e-3 {
-        return None;
-    }
-    let dx = obstacle_at.x - start.x;
-    let dy = obstacle_at.y - start.y;
-    let perp = (dx * normal.x + dy * normal.y).abs();
-    if perp > rail.land_width + 2.0 {
-        return None;
-    }
-    let s_mid = (dx * tangent.x + dy * tangent.y) / line_len * run.span;
-    let s0 = s_mid - half_along - pad;
-    let s1 = s_mid + half_along + pad;
-    (s1 > 0.0 && s0 < run.span).then_some((s0, s1))
-}
-
-/// Expand a magnetic rail to fill the clear span along its current straight run.
-pub fn fill_rail_run(
-    rail: &ResolvedMagneticRail,
-    tracks: &[MechanicalGasketTrack],
-    min_segment_length_mm: f64,
-    min_wall_mm: f64,
-    blocked_spans: &[(f64, f64)],
-) -> Option<ResolvedMagneticRail> {
-    let runs = rail_runs(&rail.region_id, tracks);
-    let (run, s) = current_rail_run(rail, &runs)?;
-    let min_wall = min_wall_mm.max(0.0);
-    let min_len = min_segment_length_mm.max(rail.channel_width).max(0.1);
-    let max_run_len = (run.span - 2.0 * min_wall).max(min_len);
-    let clear = subtract_intervals(vec![(min_wall, run.span - min_wall)], blocked_spans);
-    let (a, b) = clear
-        .iter()
-        .copied()
-        .filter(|(a, b)| b - a + 1e-6 >= min_len && s >= *a - 1e-6 && s <= *b + 1e-6)
-        .max_by(|(a0, b0), (a1, b1)| (b0 - a0).total_cmp(&(b1 - a1)))
-        .or_else(|| {
-            clear
-                .iter()
-                .copied()
-                .filter(|(a, b)| b - a + 1e-6 >= min_len)
-                .min_by(|(a0, b0), (a1, b1)| {
-                    let d0 = if s < *a0 {
-                        *a0 - s
-                    } else if s > *b0 {
-                        s - *b0
-                    } else {
-                        0.0
-                    };
-                    let d1 = if s < *a1 {
-                        *a1 - s
-                    } else if s > *b1 {
-                        s - *b1
-                    } else {
-                        0.0
-                    };
-                    d0.total_cmp(&d1)
-                })
-        })?;
-    let filled_len = (b - a).clamp(min_len, max_run_len);
-    let half = (filled_len / 2.0 + min_wall).min(run.span / 2.0);
-    let center_s = ((a + b) / 2.0).clamp(half, run.span - half);
-    apply_rail_pose(rail, run, center_s, filled_len, rail_channel_offset(rail))
 }
 
 #[cfg(test)]
@@ -836,7 +523,7 @@ mod tests {
             lower_z_band: (-1.1, 1.0),
             upper_z_band: (1.0, 3.1),
             profile,
-            disc_centers: disc_centers_for(
+            disc_centers: magnetic_rail_disc_centers(
                 Vec2 { x: 60.0, y: 63.6 },
                 Vec2 { x: -1.0, y: 0.0 },
                 20.0,
@@ -929,16 +616,5 @@ mod tests {
         assert!((resized.length - 40.0).abs() < 1e-6);
         assert!((resized.at.x - 21.0).abs() < 1e-6);
         assert_eq!(resized.disc_centers.len(), 7);
-
-        // Fill run without obstacles expands to 98.0 centered at x = 50.0.
-        let filled = fill_rail_run(&moved, &tracks, 15.0, 1.0, &[]).expect("fill full run");
-        assert!((filled.length - 98.0).abs() < 1e-6);
-        assert!((filled.at.x - 50.0).abs() < 1e-6);
-
-        // Fill run with a blocked span [0, 30] fills clear [30, 99] -> length 69 centered at x = 35.5.
-        let filled_clear =
-            fill_rail_run(&moved, &tracks, 15.0, 1.0, &[(0.0, 30.0)]).expect("fill clear span");
-        assert!((filled_clear.length - 69.0).abs() < 1e-6);
-        assert!((filled_clear.at.x - 35.5).abs() < 1e-6);
     }
 }

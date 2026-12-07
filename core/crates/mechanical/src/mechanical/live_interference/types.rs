@@ -33,6 +33,7 @@ pub struct LiveClearanceSnapshot {
     pub(super) magnetic_rails: Vec<ResolvedMagneticRail>,
     pub(super) closure_spec: Option<CaseClosureSpec>,
     pub(super) magnetic_shell: Option<MagneticShell>,
+    pub(super) magnet_closure_sites: Vec<crate::mechanical::gasket::MagnetClosureSite>,
     pub(super) mounts: Vec<(Mount, MechanicalMountCollection)>,
     pub(super) battery: Option<MechanicalBattery>,
     pub(super) clearance: f64,

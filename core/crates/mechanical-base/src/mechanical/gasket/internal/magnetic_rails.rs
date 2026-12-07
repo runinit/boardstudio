@@ -317,7 +317,7 @@ impl InternalGasket<'_> {
             let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
             let channel_center = self.rail_channel_center(&candidate, &spec);
             let disc_centers = if length.is_finite() && length > 0.0 {
-                disc_centers_for(
+                magnetic_rail_disc_centers(
                     channel_center,
                     candidate.tangent,
                     length,
@@ -596,7 +596,7 @@ impl InternalGasket<'_> {
                         continue;
                     }
                     let channel_center = self.rail_channel_center(&candidate, &spec);
-                    let disc_centers = disc_centers_for(
+                    let disc_centers = magnetic_rail_disc_centers(
                         channel_center,
                         t,
                         rail_len,
@@ -914,30 +914,6 @@ impl InternalGasket<'_> {
     }
 }
 
-pub(super) fn disc_centers_for(
-    channel_center: Vec2,
-    tangent: Vec2,
-    length: f64,
-    channel_width: f64,
-    profile: MagneticRailProfile,
-) -> Vec<Vec2> {
-    match profile {
-        MagneticRailProfile::Bar { .. } => Vec::new(),
-        MagneticRailProfile::DiscArray { spacing_mm } => {
-            if length + 1e-9 < channel_width || spacing_mm <= 1e-9 {
-                return Vec::new();
-            }
-            let count = (((length - channel_width + 1e-9) / spacing_mm).floor() as usize) + 1;
-            (0..count)
-                .map(|index| {
-                    let offset = (index as f64 - (count as f64 - 1.0) / 2.0) * spacing_mm;
-                    add(channel_center, scale(tangent, offset))
-                })
-                .collect()
-        }
-    }
-}
-
 pub(super) fn bar_channel_ring(
     center: Vec2,
     tangent: Vec2,
@@ -1009,105 +985,6 @@ pub(super) fn bar_channel_ring(
             RingSegment::Line { end: p0 },
         ],
     }
-}
-
-fn clip_polygon_to_band(
-    poly: &[Vec2],
-    p0: Vec2,
-    t: Vec2,
-    n: Vec2,
-    n_lo: f64,
-    n_hi: f64,
-) -> Option<(f64, f64)> {
-    if poly.len() < 3 {
-        return None;
-    }
-    let mut pts: Vec<(f64, f64)> = poly
-        .iter()
-        .map(|p| {
-            let d = sub(*p, p0);
-            (d.x * t.x + d.y * t.y, d.x * n.x + d.y * n.y)
-        })
-        .collect();
-    pts = clip_half_plane(pts, n_lo, true);
-    if pts.is_empty() {
-        return None;
-    }
-    pts = clip_half_plane(pts, n_hi, false);
-    if pts.is_empty() {
-        return None;
-    }
-    let s_min = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-    let s_max = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-    Some((s_min, s_max))
-}
-
-fn clip_half_plane(pts: Vec<(f64, f64)>, bound: f64, keep_ge: bool) -> Vec<(f64, f64)> {
-    let inside = |y: f64| if keep_ge { y >= bound } else { y <= bound };
-    let mut out = Vec::with_capacity(pts.len() + 2);
-    for i in 0..pts.len() {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
-        let a_in = inside(a.1);
-        let b_in = inside(b.1);
-        let interp = || {
-            let denom = b.1 - a.1;
-            let frac = if denom.abs() > 1e-12 {
-                (bound - a.1) / denom
-            } else {
-                0.0
-            };
-            (a.0 + frac * (b.0 - a.0), bound)
-        };
-        match (a_in, b_in) {
-            (true, true) => out.push(b),
-            (true, false) => out.push(interp()),
-            (false, true) => {
-                out.push(interp());
-                out.push(b);
-            }
-            (false, false) => {}
-        }
-    }
-    out
-}
-
-fn subtract_intervals(mut base: Vec<(f64, f64)>, blocked: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if blocked.is_empty() {
-        return base;
-    }
-    let mut sorted = blocked.to_vec();
-    sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(sorted.len());
-    for (s, e) in sorted {
-        if e <= s {
-            continue;
-        }
-        if let Some(last) = merged.last_mut()
-            && s <= last.1 + 1e-9
-        {
-            last.1 = last.1.max(e);
-        } else {
-            merged.push((s, e));
-        }
-    }
-    for (bs, be) in merged {
-        let mut next = Vec::with_capacity(base.len() + 1);
-        for (a, b) in base {
-            if be <= a + 1e-9 || bs >= b - 1e-9 {
-                next.push((a, b));
-            } else {
-                if bs > a + 1e-9 {
-                    next.push((a, bs));
-                }
-                if be < b - 1e-9 {
-                    next.push((be, b));
-                }
-            }
-        }
-        base = next;
-    }
-    base
 }
 
 fn project_anchor_on_region(region: &Region, at: Vec2) -> Option<f64> {

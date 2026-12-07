@@ -26,6 +26,7 @@ pub mod stack;
 pub mod types;
 
 pub use crate::geometry2d::inside_outline;
+pub use gasket::magnetic_rail_disc_centers;
 pub use inputs::MechanicalInputs;
 pub use part_geometry::{battery_keepout, resized_battery_exit};
 pub use placement::ClosureProposalCache;

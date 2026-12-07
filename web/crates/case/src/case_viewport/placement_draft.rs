@@ -12,8 +12,8 @@
 #![allow(dead_code)]
 
 use crate::case_gesture_math::{
-    blocked_span_on_rail_run, fill_rail_run, move_gasket_support, move_magnetic_rail,
-    rail_length_bounds, resize_magnetic_rail, supports_equal_positions,
+    move_gasket_support, move_magnetic_rail, rail_length_bounds, resize_magnetic_rail,
+    supports_equal_positions,
 };
 use crate::mechanical_settings::MechanicalMountCollection as Collection;
 use crate::runtime::Runtime;
@@ -605,50 +605,7 @@ impl PlacementDraftController {
         else {
             return false;
         };
-        let (min_len, min_wall) = magnetic_rail_limits(&session.config);
-        let is_o_ring = matches!(
-            session.config.architecture,
-            Some(EnclosureArchitecture::Gasket {
-                style: GasketStyle::ORing,
-                ..
-            })
-        );
-        let pad = min_wall + session.config.clearance.max(0.0);
-        let blocked_spans: Vec<(f64, f64)> = session
-            .draft
-            .candidates
-            .iter()
-            .filter(|candidate| candidate.item.id() != item_id)
-            .filter_map(|candidate| match &candidate.item {
-                PlacementItem::MagneticRail { rail: other }
-                    if other.region_id == rail.region_id =>
-                {
-                    blocked_span_on_rail_run(
-                        &rail,
-                        &session.tracks,
-                        other.at,
-                        other.tangent,
-                        other.length / 2.0 + min_wall,
-                        pad,
-                    )
-                }
-                PlacementItem::GasketSupport { support }
-                    if !is_o_ring && support.region_id == rail.region_id =>
-                {
-                    blocked_span_on_rail_run(
-                        &rail,
-                        &session.tracks,
-                        support.at,
-                        support.tangent,
-                        support.length / 2.0 + 0.5,
-                        pad,
-                    )
-                }
-                _ => None,
-            })
-            .collect();
-        let Some(next) = fill_rail_run(&rail, &session.tracks, min_len, min_wall, &blocked_spans)
-        else {
+        let Some(next) = session.evaluator.fill_rail_run(&session.draft, &rail) else {
             return false;
         };
         session
@@ -725,6 +682,18 @@ impl PlacementDraftController {
         let Some(session) = guard.as_mut() else {
             return false;
         };
+        let point = if collection == Collection::Closure
+            && matches!(
+                session.config.architecture,
+                Some(EnclosureArchitecture::Gasket {
+                    closure: Some(CaseClosureSpec::Magnets { .. }),
+                    ..
+                })
+            ) {
+            session.evaluator.snap_magnet_site(point).unwrap_or(point)
+        } else {
+            point
+        };
         let Some(slot) = session.draft.candidates.iter_mut().find(|candidate| {
             matches!(
                 &candidate.item,
@@ -762,6 +731,18 @@ impl PlacementDraftController {
                 mut mount,
                 collection,
             } => {
+                let point = if collection == Collection::Closure
+                    && matches!(
+                        session.config.architecture,
+                        Some(EnclosureArchitecture::Gasket {
+                            closure: Some(CaseClosureSpec::Magnets { .. }),
+                            ..
+                        })
+                    ) {
+                    session.evaluator.snap_magnet_site(point).unwrap_or(point)
+                } else {
+                    point
+                };
                 mount.at = point;
                 session
                     .draft
@@ -917,12 +898,19 @@ impl PlacementDraftController {
         let snapshot = live_clearance_snapshot_cached(accepted, scope)
             .map_err(|err| format_and_store_error(&mut self.last_error, err.to_string()))?;
 
+        let suppressed_rails: Vec<MagneticRailAnchor> = self
+            .session
+            .read()
+            .as_ref()
+            .map(|session| session.draft.removed_rails().to_vec())
+            .unwrap_or_default();
         let board_contours = board_contours_for_scope(&captured.1.board_contours, scope);
         let suggestions = build_regeneration_suggestions(
             &captured.0,
             board_contours,
             &inputs.configuration,
             &assembly,
+            &suppressed_rails,
         );
 
         let mut guard = self.session.write();
@@ -1229,6 +1217,7 @@ fn build_regeneration_suggestions(
     board_contours: &[Contour],
     current_config: &MechanicalConfiguration,
     current_assembly: &MechanicalAssembly,
+    suppressed_rails: &[MagneticRailAnchor],
 ) -> Vec<PlacementItem> {
     let mut synthetic_doc = effective_doc.clone();
     synthetic_doc.mechanical_auto = true;
@@ -1236,7 +1225,8 @@ fn build_regeneration_suggestions(
     cleared_config.mounts.clear();
     cleared_config.closure_mounts = None;
     cleared_config.gasket_layout = None;
-    cleared_config.magnetic_rails = None;
+    cleared_config.magnetic_rails =
+        (!suppressed_rails.is_empty()).then(|| suppressed_rails.to_vec());
     cleared_config.pinned_closure_mount_ids = None;
     synthetic_doc.mechanical = Some(cleared_config);
     let fresh = resolve(&synthetic_doc, board_contours);
@@ -1254,14 +1244,31 @@ fn build_regeneration_suggestions(
             collection: Collection::Suspension,
         });
     }
-    let closures = if !fresh.suggested_mounts.is_empty() {
+    let is_rail_closure = matches!(
+        current_config.architecture,
+        Some(EnclosureArchitecture::Gasket {
+            closure: Some(CaseClosureSpec::MagneticRails { .. }),
+            ..
+        })
+    );
+    let closures = if is_rail_closure {
+        Vec::new()
+    } else if !fresh.suggested_mounts.is_empty() || !fresh.generation_blocked {
         fresh.suggested_mounts
     } else {
         current_config
             .closure_mounts
             .as_deref()
             .unwrap_or(&current_assembly.suggested_mounts)
-            .to_vec()
+            .iter()
+            .filter(|mount| {
+                boardstudio_model::model::closure_mount_matches_architecture(
+                    current_config.architecture.as_ref(),
+                    &mount.id,
+                )
+            })
+            .cloned()
+            .collect()
     };
     for mount in closures {
         suggestions.push(PlacementItem::Mount {
@@ -1277,7 +1284,9 @@ fn build_regeneration_suggestions(
     for support in supports {
         suggestions.push(PlacementItem::GasketSupport { support });
     }
-    let rails = if !fresh.magnetic_rails.is_empty() {
+    let rails = if !fresh.magnetic_rails.is_empty()
+        || (!fresh.generation_blocked && (is_rail_closure || !suppressed_rails.is_empty()))
+    {
         fresh.magnetic_rails
     } else {
         current_assembly.magnetic_rails.clone()
@@ -1884,6 +1893,10 @@ mod tests {
             .regenerate_unpinned(&accepted, &scope)
             .expect("regenerate succeeds");
         assert!(controller.candidate(&active_id).unwrap().pinned);
+        assert!(
+            controller.candidate(&removed_id).is_none(),
+            "regenerate_unpinned must keep suppressed rail absent"
+        );
 
         // Apply commits in one revision; suppressed rail stays absent; single Undo restores it.
         let outcome = controller

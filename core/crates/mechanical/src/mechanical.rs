@@ -4,8 +4,8 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     MechanicalInputs, MechanicalTarget, auto_port_candidates, battery_keepout, builtin_profile,
     change, clearance, default_gasket_layout, default_internal_gasket, default_layer_process,
     default_material, default_plate_foam_thickness, default_plate_thickness, expanded_outline,
-    features, halves, inside_outline, mounting_datum, pair, part_mounting_candidates,
-    resized_battery_exit, rules,
+    features, halves, inside_outline, magnetic_rail_disc_centers, mounting_datum, pair,
+    part_mounting_candidates, resized_battery_exit, rules,
 };
 pub use boardstudio_core_mechanical_base::mechanical::{
     datums, dfm, exact_lowering, foam, gasket, joints, keepouts, outline_prep, part_geometry,

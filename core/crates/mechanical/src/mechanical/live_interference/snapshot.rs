@@ -50,7 +50,7 @@ pub(super) fn build_live_snapshot_impl(
         Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.clone(),
         _ => None,
     };
-    let (keepout_map, frame) = match board {
+    let (keepout_map, frame, component_volumes) = match board {
         Some(board) => {
             let mut resolver = MechanicalResolver {
                 document,
@@ -59,7 +59,7 @@ pub(super) fn build_live_snapshot_impl(
             };
             let frame = resolver.resolve_frame_contours(contours);
             let built = outline_prep::build_keepouts(&mut resolver, board, contours, &frame);
-            (built.keepouts, frame)
+            (built.keepouts, frame, built.part_geometry.component_volumes)
         }
         None => {
             let frame = expanded_outline(
@@ -68,7 +68,7 @@ pub(super) fn build_live_snapshot_impl(
                 document.revision,
             )
             .unwrap_or_else(|_| contours.to_vec());
-            (KeepoutMap::from_configuration(&config), frame)
+            (KeepoutMap::from_configuration(&config), frame, Vec::new())
         }
     };
     // Walls come from the final compiled shell silhouette (gasket envelope
@@ -130,12 +130,23 @@ pub(super) fn build_live_snapshot_impl(
         .cloned()
         .map(|mount| (mount, MechanicalMountCollection::Suspension))
         .collect();
-    let mut closure_mounts: Vec<Mount> = config.closure_mounts.iter().flatten().cloned().collect();
+    let mut closure_mounts: Vec<Mount> = config
+        .closure_mounts
+        .iter()
+        .flatten()
+        .filter(|mount| closure_mount_matches_architecture(config.architecture.as_ref(), &mount.id))
+        .cloned()
+        .collect();
+    let had_foreign_only = closure_mounts.is_empty()
+        && config
+            .closure_mounts
+            .as_ref()
+            .is_some_and(|mounts| !mounts.is_empty());
     // Mirror `resolve` (auto closures are adopted and added as keepouts when
     // none are authored) and the internal gasket compiler (its closures are
     // compiled shell bosses): adopt the resolved assembly's closure mounts
     // so dragging into one is never a false green.
-    if config.closure_mounts.is_none() || is_gasket {
+    if config.closure_mounts.is_none() || had_foreign_only || is_gasket {
         for mount in &assembly.suggested_mounts {
             if let Some(existing) = closure_mounts.iter_mut().find(|m| m.id == mount.id) {
                 existing.clone_from(mount);
@@ -213,6 +224,27 @@ pub(super) fn build_live_snapshot_impl(
             0.0
         }
     });
+    let magnet_closure_sites = if matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. })) {
+        let openings = assembly
+            .case
+            .bodies
+            .iter()
+            .find(|entry| entry.body.id == "bottom")
+            .and_then(|entry| entry.body.openings.as_deref())
+            .unwrap_or(&[]);
+        crate::mechanical::gasket::magnet_closure_sites(
+            document,
+            &config,
+            contours,
+            &assembly.plate_contours,
+            openings,
+            &keepout_map,
+            &component_volumes,
+            &outer,
+        )
+    } else {
+        Vec::new()
+    };
     LiveClearanceSnapshot {
         keepouts,
         base_rings: contours.to_vec(),
@@ -223,6 +255,7 @@ pub(super) fn build_live_snapshot_impl(
         magnetic_rails,
         closure_spec,
         magnetic_shell,
+        magnet_closure_sites,
         mounts,
         battery: config.battery.clone(),
         clearance: sanitized(config.clearance),

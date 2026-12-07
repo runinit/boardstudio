@@ -178,6 +178,33 @@ impl CaseClosureSpec {
     }
 }
 
+/// Minimum center-to-center pitch between disc magnets in a disc-array rail (`channel_width + min_wall`).
+pub fn min_magnetic_rail_disc_pitch_mm(
+    strip_width_mm: f64,
+    recess_clearance_mm: f64,
+    min_wall_mm: f64,
+) -> f64 {
+    strip_width_mm + 2.0 * recess_clearance_mm + min_wall_mm
+}
+
+/// Whether a saved `closure_mounts` entry belongs to the active closure kind.
+pub fn closure_mount_matches_architecture(
+    architecture: Option<&EnclosureArchitecture>,
+    mount_id: &str,
+) -> bool {
+    match architecture {
+        Some(EnclosureArchitecture::Gasket {
+            closure: Some(CaseClosureSpec::MagneticRails { .. }),
+            ..
+        }) => false,
+        Some(EnclosureArchitecture::Gasket {
+            closure: Some(CaseClosureSpec::Magnets { .. }),
+            ..
+        }) => !mount_id.starts_with("closure:") && !mount_id.starts_with("screw:"),
+        _ => !mount_id.starts_with("magnet:") && !mount_id.starts_with("magnet-"),
+    }
+}
+
 /// Assembled gasket pad stack: free thickness, preload, travel, and clearances.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

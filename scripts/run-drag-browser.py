@@ -370,6 +370,14 @@ class Smoke:
                         }
                         return accepted;
                     };
+                    const setState = Renderer.prototype.setState;
+                    if (typeof setState === 'function') {
+                        Renderer.prototype.setState = function(state) {
+                            probe.renderer = this;
+                            probe.lastState = state ? {...state} : null;
+                            return setState.call(this, state);
+                        };
+                    }
                     const setLivePreview = Renderer.prototype.setLivePreview;
                     Renderer.prototype.setLivePreview = function(packet) {
                         const result = setLivePreview.call(this, packet);
@@ -572,7 +580,7 @@ class Smoke:
                 .then(({Renderer}) => {
                     if (window.caseLive) { done(null); return; }
                     const probe = window.caseLive = {frames: [], scenes: 0, armed: false,
-                        renderer: null, lastMoveAt: 0, lastPointer: null};
+                        renderer: null, lastMoveAt: 0, lastPointer: null, lastState: null};
                     const submissions = () => Number(document
                         .querySelector('canvas[data-scene-submissions]')?.dataset.sceneSubmissions || 0);
                     document.addEventListener('pointermove', event => {
@@ -604,6 +612,14 @@ class Smoke:
                             probe.renderer = this;
                             if (accepted && probe.armed) probe.scenes += 1;
                             return accepted;
+                        };
+                    }
+                    const setState = Renderer.prototype.setState;
+                    if (typeof setState === 'function') {
+                        Renderer.prototype.setState = function(state) {
+                            probe.renderer = this;
+                            probe.lastState = state ? {...state} : null;
+                            return setState.call(this, state);
                         };
                     }
                     const setLivePreview = Renderer.prototype.setLivePreview;
@@ -645,10 +661,14 @@ class Smoke:
             const probe = window.caseLive;
             const callout = document.querySelector('[data-case-live-callout]');
             const guidance = document.querySelector('[aria-label="Case edit guidance"]');
+            const cameraPose = typeof probe.renderer?.cameraPose === 'function'
+                ? [...probe.renderer.cameraPose()] : null;
             return {
                 frames: probe.frames, scenes: probe.scenes,
                 submissions: Number(document.querySelector('canvas[data-scene-submissions]')
                     ?.dataset.sceneSubmissions || 0),
+                state: probe.lastState,
+                cameraPose,
                 callout: callout && {text: callout.textContent.trim(),
                     severity: callout.dataset.severity},
                 guidance: guidance?.textContent.trim() ?? null,
@@ -1242,6 +1262,14 @@ class Smoke:
             return visible(panel) && visible(canvas);
         }})()""")
         require(both, "magnetic placement did not overlay the translucent 3D canvas")
+        translucent_state = wait_for(lambda: (
+            state if isinstance((state := self.case_live_state().get("state")), dict)
+            and state.get("translucentAssembly") is True
+            and state.get("forceShowHardware") is True else None
+        ), "magnetic translucent placement display state", 15)
+        require(translucent_state["translucentAssembly"] is True
+                and translucent_state["forceShowHardware"] is True,
+                f"expected translucentAssembly && forceShowHardware: {translucent_state}")
         print("PASS Case magnetic translucent dual-half preview", flush=True)
         handle = self.case_handle_point(("mag-rail-handle:",))
         require(handle is not None, "no magnetic rail handle available for the drag check")
@@ -1322,6 +1350,7 @@ class Smoke:
         self.placement_open(target="Edit mounts")
         fill_handle = self.case_handle_point(("mag-rail-handle:",))
         require(fill_handle is not None, "no magnetic rail handle after reopen")
+        selected_rail_id = fill_handle["id"].removeprefix("mag-rail-handle:")
         input_actions(self.browser, "pointer", move(fill_handle["x"], fill_handle["y"]), DOWN, UP)
         length_state2 = wait_for(lambda: self.evaluate(f"""(() => {{
             const root = document.querySelector('{RAIL_LENGTH}');
@@ -1385,6 +1414,12 @@ class Smoke:
                            "magnetic placement Apply durable revision", 60)
         require(applied["revision"] == apply_base["revision"] + 1,
                 "magnetic Apply did not land as a single revision")
+        applied_anchors = magnetic_rail_anchors(applied)
+        persisted_rail = next((anchor for anchor in applied_anchors
+                               if anchor.get("id") == selected_rail_id), None)
+        require(persisted_rail is not None and persisted_rail.get("length") is not None
+                and abs(persisted_rail["length"] - clean_delta) < 0.25,
+                f"expected persisted rail {selected_rail_id} length ~ {clean_delta}, got {applied_anchors}")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry after magnetic Apply", 120)
         print("PASS Case magnetic single-revision Apply", flush=True)
         self.button("Undo")
@@ -1392,21 +1427,44 @@ class Smoke:
                           "magnetic Apply durable Undo", 60)
         require(without_revision(undone) == without_revision(apply_base),
                 "single Undo did not revert the magnetic Apply")
+        require(magnetic_rail_anchors(undone) == magnetic_rail_anchors(apply_base),
+                f"single Undo did not revert magnetic rail {selected_rail_id}")
         print("PASS Case magnetic single-Undo revert", flush=True)
 
         # Escape restores the fixture exactly (camera, visibility, content).
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry before Escape restore", 120)
         canvas_before = self.case_canvas_rect()
+        pose_before = self.case_live_state().get("cameraPose")
+        require(isinstance(pose_before, list) and len(pose_before) >= 6,
+                f"missing renderer cameraPose before Escape test: {pose_before}")
         self.placement_open(target="Edit mounts")
+        wait_for(lambda: (
+            state if isinstance((state := self.case_live_state().get("state")), dict)
+            and state.get("translucentAssembly") is True else None
+        ), "magnetic Escape translucent entry state", 15)
         esc_handle = self.case_handle_point(("mag-rail-handle:",))
         if esc_handle is not None:
             input_actions(self.browser, "pointer", move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
+        self.evaluate("window.caseLive.renderer?.orbit?.(0.25, 0.15); true")
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
         key(self.browser, ESCAPE, "keyDown", "keyUp")
         input_actions(self.browser, "pointer", UP)
         self.placement_close_panel()
         require(self.case_canvas_rect() == canvas_before, "Escape moved the magnetic 3D viewport")
+        restored_state = wait_for(lambda: (
+            state if isinstance((state := self.case_live_state().get("state")), dict)
+            and state.get("translucentAssembly") is False else None
+        ), "Escape restored opaque assembly display state", 15)
+        require(restored_state["translucentAssembly"] is False,
+                f"Escape left translucentAssembly active: {restored_state}")
+        pose_after = wait_for(lambda: (
+            pose if isinstance((pose := self.case_live_state().get("cameraPose")), list)
+            and len(pose) == len(pose_before)
+            and all(abs(a - b) <= 1e-3 for a, b in zip(pose, pose_before)) else None
+        ), "Escape restored cameraPose", 15)
+        require(all(abs(a - b) <= 1e-3 for a, b in zip(pose_after, pose_before)),
+                f"Escape did not restore cameraPose within 1e-3: before={pose_before}, after={pose_after}")
         self.saved()
         require(without_revision(self.project()) == without_revision(placement_before),
                 "magnetic tour Escape changed saved project content")

@@ -18,9 +18,10 @@ mod tabs;
 mod validation;
 
 use constants::effective_carrier;
-use envelope::{EnvelopeContext, resolve_internal_envelope};
+use envelope::{EnvelopeContext, resolve_horizontal_envelope, resolve_internal_envelope};
+use planning::{magnet_closure_sites_for_regions, magnet_pocket_dims};
 use state::InternalGasket;
-use tabs::{placed_pcb_tabs, synthesize_pcb_tabs};
+use tabs::{PcbTab, placed_pcb_tabs, synthesize_pcb_tabs};
 use validation::{retainer_installation, validate};
 
 pub struct GasketInputs<'a> {
@@ -37,6 +38,207 @@ pub fn reconcile_installation(config: &mut MechanicalConfiguration) {
     {
         settings.hardware.installation = installation;
     }
+}
+
+struct PreparedInputs {
+    foam: MechanicalGasketLayout,
+    settings: InternalGasketConfiguration,
+    travel: f64,
+}
+
+fn prepare_gasket_inputs(
+    config: &MechanicalConfiguration,
+    settings: &InternalGasketConfiguration,
+    spec: GasketSpec<'_>,
+) -> PreparedInputs {
+    let defaults = fallback_gasket_layout();
+    let base_foam = config.gasket_layout.as_ref().unwrap_or(&defaults);
+    // An explicit compression spec overrides pad thickness, preload, bottom-out
+    // limit, and tolerance; user-authored supports and materials carry over.
+    let foam = match spec.compression {
+        Some(compression) => MechanicalGasketLayout {
+            thickness: compression.free_thickness_mm,
+            compression: compression.preload_ratio,
+            adhesive_thickness: None,
+            minimum_foam_thickness: Some(
+                compression.free_thickness_mm * (1. - compression.max_compression_ratio),
+            ),
+            ..base_foam.clone()
+        },
+        None => base_foam.clone(),
+    };
+    let mut default = crate::mechanical::profiles::default_internal_gasket().hardware;
+    default.installation = settings.hardware.installation.clone();
+    let mut reconciled = settings.clone();
+    if settings.hardware == default
+        && let Some(installation) = retainer_installation(config)
+    {
+        reconciled.hardware.installation = installation;
+    }
+    if let Some(compression) = spec.compression {
+        reconciled.tolerance = compression.tolerance_mm;
+    }
+    let travel = spec
+        .compression
+        .map(|compression| compression.downward_travel_mm)
+        .unwrap_or(config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL));
+    PreparedInputs {
+        foam,
+        settings: reconciled,
+        travel,
+    }
+}
+
+fn build_planning_rings_and_tabs(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    carrier: GasketCarrier,
+    rings: &[Contour],
+    keepouts: &KeepoutMap,
+    openings: &[CaseOpening],
+    missing_tab_diag: Option<&mut MechanicalAssembly>,
+) -> Result<(Vec<PcbTab>, Vec<Contour>), String> {
+    if carrier != GasketCarrier::Pcb {
+        return Ok((Vec::new(), rings.to_vec()));
+    }
+    let discovered = placed_pcb_tabs(document, config, rings)?;
+    let tabs = if discovered.is_empty() {
+        if let Some(result) = missing_tab_diag {
+            result.diagnostics.push(case_finding(
+                "mechanical:pcb-gasket-tabs-missing",
+                Severity::Warning,
+                "Floating-PCB gasket synthesized preview tabs because no BoardStudio:GasketTab footprints are placed on the PCB; generate or place gasket tabs before manufacturing so PCB and case stay synchronized.",
+                vec![config.board_id.clone()],
+            ));
+        }
+        synthesize_pcb_tabs(rings, keepouts, openings)
+    } else {
+        discovered
+    };
+    // Union each ring with its own tabs separately so ring count and order
+    // (and every tab's region index) survive planning.
+    let mut planned = Vec::with_capacity(rings.len());
+    for (index, ring) in rings.iter().enumerate() {
+        let solids: Vec<Vec<Vec2>> = tabs
+            .iter()
+            .filter(|tab| tab.region == index)
+            .map(|tab| tab.tab_outline.clone())
+            .collect();
+        planned.extend(
+            union(std::slice::from_ref(ring), &solids)
+                .into_iter()
+                .filter(|contour| !contour.hole),
+        );
+    }
+    Ok((tabs, planned))
+}
+
+/// Canonical perimeter sites eligible for discrete magnet closures, computed with
+/// the same carrier, tab, envelope, cap, and minimum-wall rules as the compiler.
+#[allow(clippy::too_many_arguments)]
+pub fn magnet_closure_sites(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    accepted_contours: &[Contour],
+    nominal_plate: &[Contour],
+    openings: &[CaseOpening],
+    keepouts: &KeepoutMap,
+    component_volumes: &[(String, CaseOpening)],
+    assembly_outer: &[Contour],
+) -> Vec<MagnetClosureSite> {
+    let Some(EnclosureArchitecture::Gasket {
+        style,
+        carrier,
+        plate_mode,
+        compression,
+        closure: closure @ Some(CaseClosureSpec::Magnets { .. }),
+        two_piece,
+    }) = config.architecture.as_ref()
+    else {
+        return Vec::new();
+    };
+    let Some((pocket_diameter, _, _)) = magnet_pocket_dims(closure.as_ref()) else {
+        return Vec::new();
+    };
+    let spec = GasketSpec {
+        style: *style,
+        carrier: *carrier,
+        plate_mode: *plate_mode,
+        compression: compression.as_ref(),
+        closure: closure.as_ref(),
+        two_piece: two_piece.as_ref(),
+    };
+    let default_settings = super::super::profiles::default_internal_gasket();
+    let raw_settings = config.internal_gasket.as_ref().unwrap_or(&default_settings);
+    let prepared = prepare_gasket_inputs(config, raw_settings, spec);
+    let nominal = if !nominal_plate.is_empty() {
+        nominal_plate
+    } else {
+        accepted_contours
+    };
+    let rings = outer_rings(nominal);
+    if rings.is_empty() {
+        return Vec::new();
+    }
+    let effective_carrier = effective_carrier(spec);
+    let Ok((tabs, planning_rings)) = build_planning_rings_and_tabs(
+        document,
+        config,
+        effective_carrier,
+        &rings,
+        keepouts,
+        openings,
+        None,
+    ) else {
+        return Vec::new();
+    };
+    let Ok((h_env, caps)) = resolve_horizontal_envelope(
+        &EnvelopeContext {
+            document,
+            config,
+            settings: &prepared.settings,
+            spec,
+            foam: &prepared.foam,
+        },
+        component_volumes,
+        &planning_rings,
+        &tabs,
+    ) else {
+        return Vec::new();
+    };
+    let outer_fallback;
+    let outer = if assembly_outer.len() == planning_rings.len() {
+        assembly_outer
+    } else {
+        let Ok(built) = expanded_outline(&planning_rings, h_env.outer_offset, document.revision)
+        else {
+            return Vec::new();
+        };
+        if built.len() != planning_rings.len() {
+            return Vec::new();
+        }
+        outer_fallback = built;
+        &outer_fallback
+    };
+    let pcb_rings = outer_rings(accepted_contours);
+    let base_rings: &[Contour] = match effective_carrier {
+        GasketCarrier::Pcb => &rings,
+        GasketCarrier::Plate if !pcb_rings.is_empty() => &pcb_rings,
+        GasketCarrier::Plate => &rings,
+    };
+    magnet_closure_sites_for_regions(
+        &planning_rings,
+        outer,
+        base_rings,
+        effective_carrier,
+        h_env.rail_inner,
+        h_env.outer_offset,
+        h_env.groove_inner_offset,
+        h_env.clearance,
+        prepared.settings.tolerance,
+        &caps,
+        pocket_diameter,
+    )
 }
 
 pub(super) fn generate(
@@ -56,53 +258,10 @@ pub(super) fn generate(
     } = inputs;
     let style = spec.style;
     let carrier = effective_carrier(spec);
-    let defaults = fallback_gasket_layout();
-    let base_foam = config.gasket_layout.as_ref().unwrap_or(&defaults);
-    // An explicit compression spec overrides pad thickness, preload, bottom-out
-    // limit, and tolerance; user-authored supports and materials carry over.
-    let foam_owned;
-    let foam = match spec.compression {
-        Some(compression) => {
-            foam_owned = MechanicalGasketLayout {
-                thickness: compression.free_thickness_mm,
-                compression: compression.preload_ratio,
-                adhesive_thickness: None,
-                minimum_foam_thickness: Some(
-                    compression.free_thickness_mm * (1. - compression.max_compression_ratio),
-                ),
-                ..base_foam.clone()
-            };
-            &foam_owned
-        }
-        None => base_foam,
-    };
-    let mut reconciled;
-    let mut default = crate::mechanical::profiles::default_internal_gasket().hardware;
-    default.installation = settings.hardware.installation.clone();
-    let settings = if settings.hardware == default {
-        reconciled = settings.clone();
-        if let Some(installation) = retainer_installation(config) {
-            reconciled.hardware.installation = installation;
-        }
-        &reconciled
-    } else {
-        settings
-    };
-    let tolerance_owned;
-    let settings = match spec.compression {
-        Some(compression) => {
-            tolerance_owned = InternalGasketConfiguration {
-                tolerance: compression.tolerance_mm,
-                ..settings.clone()
-            };
-            &tolerance_owned
-        }
-        None => settings,
-    };
-    let travel = spec
-        .compression
-        .map(|compression| compression.downward_travel_mm)
-        .unwrap_or(config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL));
+    let prepared = prepare_gasket_inputs(config, settings, spec);
+    let foam = &prepared.foam;
+    let settings = &prepared.settings;
+    let travel = prepared.travel;
     validate(config, settings, foam, spec, travel)?;
     if dfm::process_profile(config, "top-case") == Some(ManufacturingProcessProfile::Jlc3dpSla) {
         result.diagnostics.push(case_finding(
@@ -130,47 +289,15 @@ pub(super) fn generate(
         .find(|b| b.body.id == "bottom")
         .and_then(|b| b.body.openings.clone())
         .unwrap_or_default();
-    // PCB-carried gaskets suspend from resolved tab parts, or from canonical
-    // synthesized tabs when the board carries none yet (with an actionable
-    // synchronization warning). The planning rings union every tab solid so
-    // rails, cavity, and pockets clear them even when the accepted outline
-    // predates the tabs.
-    let no_tabs = Vec::new();
-    let tabs;
-    let planning_rings;
-    if carrier == GasketCarrier::Pcb {
-        let discovered = placed_pcb_tabs(document, config, &rings)?;
-        tabs = if discovered.is_empty() {
-            result.diagnostics.push(case_finding(
-                "mechanical:pcb-gasket-tabs-missing",
-                Severity::Warning,
-                "Floating-PCB gasket synthesized preview tabs because no BoardStudio:GasketTab footprints are placed on the PCB; generate or place gasket tabs before manufacturing so PCB and case stay synchronized.",
-                vec![config.board_id.clone()],
-            ));
-            synthesize_pcb_tabs(&rings, keepouts, &openings)
-        } else {
-            discovered
-        };
-        // Union each ring with its own tabs separately so ring count and order
-        // (and every tab's region index) survive planning.
-        let mut planned = Vec::with_capacity(rings.len());
-        for (index, ring) in rings.iter().enumerate() {
-            let solids: Vec<Vec<Vec2>> = tabs
-                .iter()
-                .filter(|tab| tab.region == index)
-                .map(|tab| tab.tab_outline.clone())
-                .collect();
-            planned.extend(
-                union(std::slice::from_ref(ring), &solids)
-                    .into_iter()
-                    .filter(|contour| !contour.hole),
-            );
-        }
-        planning_rings = planned;
-    } else {
-        tabs = no_tabs;
-        planning_rings = rings.clone();
-    }
+    let (tabs, planning_rings) = build_planning_rings_and_tabs(
+        document,
+        config,
+        carrier,
+        &rings,
+        keepouts,
+        &openings,
+        Some(result),
+    )?;
     let (env, caps) = resolve_internal_envelope(
         &EnvelopeContext {
             document,

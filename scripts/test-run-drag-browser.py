@@ -245,6 +245,26 @@ class DragBrowserTests(unittest.TestCase):
         self.assertIn("Math.abs(parsed - Number(expected)) < 0.05", wait_js)
         self.assertEqual((wait_sel, wait_val), (drag.RAIL_LENGTH, "32.0"))
 
+    def test_observe_case_live_tracks_state_and_camera_pose(self):
+        smoke = drag.Smoke(Mock())
+        smoke.browser.execute_async = Mock(return_value=None)
+        smoke.observe_case_live()
+        probe_js = smoke.browser.execute_async.call_args.args[0]
+        self.assertIn("Renderer.prototype.setState", probe_js)
+        self.assertIn("probe.lastState", probe_js)
+
+        smoke.evaluate = Mock(return_value={"frames": [], "scenes": 0, "submissions": 1,
+                                            "state": {"translucentAssembly": True,
+                                                      "forceShowHardware": True},
+                                            "cameraPose": [0.0, 0.0, 0.0, 1.0, 0.5, 200.0, 45.0]})
+        live = smoke.case_live_state()
+        self.assertTrue(live["state"]["translucentAssembly"])
+        self.assertTrue(live["state"]["forceShowHardware"])
+        self.assertEqual(len(live["cameraPose"]), 7)
+        state_js = smoke.evaluate.call_args.args[0]
+        self.assertIn("cameraPose", state_js)
+        self.assertIn("probe.lastState", state_js)
+
 
 if __name__ == "__main__":
     unittest.main()

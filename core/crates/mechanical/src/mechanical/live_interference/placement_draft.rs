@@ -25,8 +25,13 @@ use super::types::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MarkerPose,
     is_magnet_mount, magnetic_min_wall, mount_top,
 };
-use crate::geometry2d::{inside_outline, point_ring_distance};
+use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
+use crate::mechanical::features;
+use crate::mechanical::gasket::{
+    apply_rail_pose, clip_polygon_to_band, current_straight_rail_run, rail_channel_offset,
+    straight_rail_runs, subtract_intervals,
+};
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::mechanical::pair;
@@ -329,11 +334,19 @@ impl PlacementEvaluation {
     }
 }
 
+/// Pair membership metadata for one feature on the active half.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorFeatureLink {
+    pub linked: bool,
+    pub partner_feature_id: String,
+}
+
 /// The partner half of a mechanical mirror pair and the map into its frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MirrorPartner {
     pub instance_id: String,
     pub mapping: Pose2,
+    pub feature_links: BTreeMap<(MechanicalFeatureKind, String), MirrorFeatureLink>,
 }
 
 impl MirrorPartner {
@@ -347,29 +360,47 @@ impl MirrorPartner {
             .pairs
             .iter()
             .find(|pair| pair.members.iter().any(|member| member == instance_id))?;
-        if pair.members[0] == instance_id {
-            Some(Self {
-                instance_id: pair.members[1].clone(),
-                mapping: pair.mapping,
-            })
+        let (other_id, mapping) = if pair.members[0] == instance_id {
+            (pair.members[1].clone(), pair.mapping)
         } else {
             let at = pair::forward_vector(pair.mapping, pair.mapping.at);
-            Some(Self {
-                instance_id: pair.members[0].clone(),
-                mapping: Pose2 {
+            (
+                pair.members[0].clone(),
+                Pose2 {
                     at: Vec2 { x: -at.x, y: -at.y },
                     rotation: pair.mapping.rotation,
                 },
-            })
+            )
+        };
+        let mut feature_links = BTreeMap::new();
+        for feature in &pair.features {
+            let (Some(from_member), Some(other_member)) = (
+                features::feature_member(feature, instance_id),
+                features::feature_member(feature, &other_id),
+            ) else {
+                continue;
+            };
+            feature_links.insert(
+                (feature.kind, from_member.feature_id.clone()),
+                MirrorFeatureLink {
+                    linked: from_member.state == MechanicalFeatureState::Linked
+                        && other_member.state == MechanicalFeatureState::Linked,
+                    partner_feature_id: other_member.feature_id.clone(),
+                },
+            );
         }
+        Some(Self {
+            instance_id: other_id,
+            mapping,
+            feature_links,
+        })
     }
 
     pub fn project_point(&self, point: Vec2) -> Vec2 {
         pair::forward(self.mapping, point)
     }
 
-    /// The mirrored partner of `item`, keeping its id (pair features keep
-    /// their ids across halves, as `mirrored_half::reflect::mechanical` does).
+    /// Geometric projection of `item` into the partner frame.
     pub fn project(&self, item: &PlacementItem) -> PlacementItem {
         match item {
             PlacementItem::Mount { mount, collection } => PlacementItem::Mount {
@@ -402,6 +433,46 @@ impl MirrorPartner {
                 },
             },
         }
+    }
+
+    /// Partner projection respecting `PairFeature` link state (`Linked` vs `Local`/`Omitted`)
+    /// and rewriting the partner item id when the correspondence uses a distinct feature id.
+    pub fn project_for_partner(&self, item: &PlacementItem) -> Option<PlacementItem> {
+        let key = match item {
+            PlacementItem::Mount { mount, collection } => (
+                match collection {
+                    MechanicalMountCollection::Suspension => MechanicalFeatureKind::Mount,
+                    MechanicalMountCollection::Closure => MechanicalFeatureKind::ClosureMount,
+                },
+                mount.id.clone(),
+            ),
+            PlacementItem::GasketSupport { support } => {
+                if support.unlinked {
+                    return None;
+                }
+                (MechanicalFeatureKind::GasketSupport, support.id.clone())
+            }
+            PlacementItem::MagneticRail { rail } => {
+                if rail.unlinked {
+                    return None;
+                }
+                (MechanicalFeatureKind::MagneticRail, rail.id.clone())
+            }
+        };
+        let partner_id = match self.feature_links.get(&key) {
+            Some(link) if !link.linked => return None,
+            Some(link) => Some(link.partner_feature_id.as_str()),
+            None => None,
+        };
+        let mut projected = self.project(item);
+        if let Some(id) = partner_id {
+            match &mut projected {
+                PlacementItem::Mount { mount, .. } => id.clone_into(&mut mount.id),
+                PlacementItem::GasketSupport { support } => id.clone_into(&mut support.id),
+                PlacementItem::MagneticRail { rail } => id.clone_into(&mut rail.id),
+            }
+        }
+        Some(projected)
     }
 }
 
@@ -437,12 +508,30 @@ impl PlacementDraft {
             Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.as_ref(),
             _ => None,
         };
-        let authored_closures = config.closure_mounts.as_deref();
+        let authored_closures: Option<Vec<Mount>> =
+            config.closure_mounts.as_deref().and_then(|mounts| {
+                let matching: Vec<Mount> = mounts
+                    .iter()
+                    .filter(|mount| {
+                        closure_mount_matches_architecture(config.architecture.as_ref(), &mount.id)
+                    })
+                    .cloned()
+                    .collect();
+                if matching.is_empty() && !assembly.suggested_mounts.is_empty() {
+                    None
+                } else {
+                    Some(matching)
+                }
+            });
         let magnets = matches!(closure, Some(CaseClosureSpec::Magnets { .. }));
-        let closures: &[Mount] = match closure {
-            Some(CaseClosureSpec::MagneticRails { .. }) => &[],
-            _ if magnets && !assembly.suggested_mounts.is_empty() => &assembly.suggested_mounts,
-            _ => authored_closures.unwrap_or(&assembly.suggested_mounts),
+        let closures: Vec<Mount> = match closure {
+            Some(CaseClosureSpec::MagneticRails { .. }) => Vec::new(),
+            _ if magnets && !assembly.suggested_mounts.is_empty() => {
+                assembly.suggested_mounts.clone()
+            }
+            _ => authored_closures
+                .clone()
+                .unwrap_or_else(|| assembly.suggested_mounts.clone()),
         };
         let mut candidates: Vec<PlacementCandidate> = config
             .mounts
@@ -462,7 +551,7 @@ impl PlacementDraft {
                     && collection == MechanicalMountCollection::Closure
                     && match config.pinned_closure_mount_ids.as_ref() {
                         Some(pinned_ids) => pinned_ids.iter().any(|id| id == &mount.id),
-                        None => authored_closures.is_some_and(|authored| {
+                        None => authored_closures.as_ref().is_some_and(|authored| {
                             authored.iter().any(|site| site.id == mount.id)
                         }),
                     },
@@ -494,9 +583,19 @@ impl PlacementDraft {
         }));
         Self {
             candidates,
-            removed_rails: Vec::new(),
+            removed_rails: config
+                .magnetic_rails
+                .iter()
+                .flatten()
+                .filter(|anchor| anchor.suppressed)
+                .cloned()
+                .collect(),
             track_closure_pins: magnets,
         }
+    }
+
+    pub fn removed_rails(&self) -> &[MagneticRailAnchor] {
+        &self.removed_rails
     }
 
     pub fn get(&self, id: &str) -> Option<&PlacementCandidate> {
@@ -682,6 +781,11 @@ impl PlacementDraft {
             {
                 continue;
             }
+            if let PlacementItem::MagneticRail { rail } = &suggestion
+                && self.rail_is_suppressed(snapshot, rail)
+            {
+                continue;
+            }
             let target = suggestion.drag_target();
             let is_magnetic = magnetic_target(snapshot, &target).is_some();
             let geometry = evaluator.geometry(&suggestion);
@@ -830,6 +934,43 @@ impl PlacementDraft {
         }
         edits
     }
+
+    fn rail_is_suppressed(
+        &self,
+        snapshot: &LiveClearanceSnapshot,
+        rail: &ResolvedMagneticRail,
+    ) -> bool {
+        if self.removed_rails.iter().any(|sup| sup.id == rail.id) {
+            return true;
+        }
+        let runs = straight_rail_runs(&rail.region_id, &snapshot.tracks);
+        let run = current_straight_rail_run(rail, &runs);
+        let wall = magnetic_min_wall(snapshot).max(0.0);
+        self.removed_rails
+            .iter()
+            .filter(|sup| sup.suppressed && sup.region_id == rail.region_id)
+            .any(|sup| {
+                if let Some((run, s_rail)) = run {
+                    let a = if sup.anchor < run.start_anchor - 1e-9 {
+                        sup.anchor + 1.0
+                    } else {
+                        sup.anchor
+                    };
+                    if a < run.start_anchor - 1e-6 || a > run.end_anchor + 1e-6 {
+                        return false;
+                    }
+                    let frac = (a - run.start_anchor) / (run.end_anchor - run.start_anchor);
+                    let s_sup = frac * run.span;
+                    let sup_half = sup.length.unwrap_or(rail.length) / 2.0 + wall;
+                    let rail_half = rail.length / 2.0;
+                    (s_rail - rail_half) < s_sup + sup_half - 1e-6
+                        && (s_rail + rail_half) > s_sup - sup_half + 1e-6
+                } else {
+                    let delta = (rail.anchor - sup.anchor).rem_euclid(1.0);
+                    delta.min(1.0 - delta) < 1e-3
+                }
+            })
+    }
 }
 
 /// Commits an Apply batch atomically at `expected_revision`: every edit lands
@@ -949,6 +1090,267 @@ impl PlacementEvaluator {
 
     pub fn mirror(&self) -> Option<&MirrorPartner> {
         self.mirror.as_ref()
+    }
+
+    /// Snaps a dragged or nudged discrete magnet point to the closest valid
+    /// perimeter closure site (`<= 1e-2` normal / `<= 0.5` tangential).
+    pub fn snap_magnet_site(&self, point: Vec2) -> Option<Vec2> {
+        if self.snapshot.magnet_closure_sites.is_empty() {
+            return None;
+        }
+        let mut best: Option<(f64, Vec2)> = None;
+        for site in &self.snapshot.magnet_closure_sites {
+            let dx = point.x - site.center.x;
+            let dy = point.y - site.center.y;
+            let along = (dx * site.tangent.x + dy * site.tangent.y).clamp(-0.5, 0.5);
+            let snapped = add(site.center, scale(site.tangent, along));
+            let dist = (point.x - snapped.x).hypot(point.y - snapped.y);
+            if best.is_none_or(|(best_dist, _)| dist < best_dist) {
+                best = Some((dist, snapped));
+            }
+        }
+        best.map(|(_, snapped)| snapped)
+    }
+
+    /// Expands `rail` to fill the longest unobstructed span along its current
+    /// straight perimeter run, stopping short of ports, keepouts, cutout holes,
+    /// O-ring grooves, PCB contours, and partner obstacles.
+    pub fn fill_rail_run(
+        &mut self,
+        draft: &PlacementDraft,
+        rail: &ResolvedMagneticRail,
+    ) -> Option<ResolvedMagneticRail> {
+        let runs = straight_rail_runs(&rail.region_id, &self.snapshot.tracks);
+        let (run, s_current) = current_straight_rail_run(rail, &runs)?;
+        let (p0, t, n, line_len) = run.basis()?;
+        let to_s = run.span / line_len;
+        let wall = magnetic_min_wall(&self.snapshot).max(0.0);
+        let clearance = self.snapshot.clearance.max(0.0);
+        let min_len = match self.snapshot.closure_spec {
+            Some(CaseClosureSpec::MagneticRails {
+                min_segment_length_mm,
+                ..
+            }) => min_segment_length_mm,
+            _ => 0.1,
+        }
+        .max(rail.channel_width)
+        .max(0.1);
+        if run.span + 1e-6 < min_len + 2.0 * wall {
+            return None;
+        }
+        const INNER_ALLOWANCE: f64 = 0.002;
+        let channel_offset = rail_channel_offset(rail);
+        let signed_offset =
+            (rail.channel_center.x - rail.at.x) * n.x + (rail.channel_center.y - rail.at.y) * n.y;
+        let land_inner = signed_offset - wall - rail.channel_width / 2.0;
+        let land_outer = land_inner + rail.land_width;
+        let n_lo = land_inner + INNER_ALLOWANCE;
+        let n_hi = land_outer - INNER_ALLOWANCE;
+        let rail_floor = self
+            .snapshot
+            .magnetic_shell
+            .as_ref()
+            .map_or(rail.lower_z_band.0, |shell| {
+                shell.floor.min(rail.lower_z_band.0)
+            });
+        let rail_z = (rail_floor, rail.upper_z_band.1);
+        let mut blocked: Vec<(f64, f64)> = Vec::new();
+        let add_poly = |blocked: &mut Vec<(f64, f64)>, poly: &[Vec2], pad_s: f64| {
+            if let Some((s0, s1)) = clip_polygon_to_band(poly, p0, t, n, n_lo, n_hi) {
+                blocked.push((s0 * to_s - pad_s, s1 * to_s + pad_s));
+            }
+        };
+        let add_circle = |blocked: &mut Vec<(f64, f64)>, at: Vec2, r: f64, pad_s: f64| {
+            let dx = at.x - p0.x;
+            let dy = at.y - p0.y;
+            let n_m = dx * n.x + dy * n.y;
+            if n_m + r >= n_lo && n_m - r <= n_hi {
+                let s_m = (dx * t.x + dy * t.y) * to_s;
+                blocked.push((s_m - r - pad_s, s_m + r + pad_s));
+            }
+        };
+
+        for (sibling, _) in draft.rails() {
+            if sibling.id != rail.id
+                && let Some(PlacementGeometry::MagneticRail(geom)) = Self::geometry_for_snapshot(
+                    &self.snapshot,
+                    &PlacementItem::MagneticRail {
+                        rail: sibling.clone(),
+                    },
+                    "",
+                )
+            {
+                add_poly(&mut blocked, &geom.land_footprint, wall);
+            }
+        }
+        if self.snapshot.gasket_style != Some(GasketStyle::ORing) {
+            for support in draft.supports() {
+                if let Some(peer) = lower_peer(
+                    &self.snapshot,
+                    &DragTarget::GasketSupport {
+                        support: support.clone(),
+                    },
+                ) {
+                    for shape in &peer.shapes {
+                        add_poly(&mut blocked, &shape.points, clearance);
+                    }
+                }
+            }
+        }
+        let collections = draft.mount_collections();
+        let draft_mounts = collections.iter().flat_map(|collection| {
+            draft
+                .mounts(*collection)
+                .into_iter()
+                .map(move |mount| (mount, *collection))
+        });
+        let kept_snapshot_mounts = self
+            .snapshot
+            .mounts
+            .iter()
+            .filter(|(_, collection)| !collections.contains(collection))
+            .cloned();
+        for (mount, collection) in draft_mounts.chain(kept_snapshot_mounts) {
+            let magnet = is_magnet_mount(&self.snapshot, collection);
+            let r = if magnet {
+                magnet_pocket_geometry(&self.snapshot, &mount, "")
+                    .map(|p| p.land_radius)
+                    .unwrap_or(0.0)
+            } else {
+                mount_radius(&mount).unwrap_or(0.0)
+            };
+            if r > 0.0 {
+                add_circle(
+                    &mut blocked,
+                    mount.at,
+                    r,
+                    if magnet { wall } else { clearance },
+                );
+            }
+        }
+        for keepout in &self.snapshot.keepouts {
+            if !keepout.courtyard_only
+                && keepout.owner != rail.id
+                && keepout.z_range.0 < rail_z.1 - 1e-6
+                && keepout.z_range.1 > rail_z.0 + 1e-6
+            {
+                if let Some((at, r)) = keepout.circle {
+                    add_circle(&mut blocked, at, r, wall);
+                } else {
+                    add_poly(&mut blocked, &keepout.points, wall);
+                }
+            }
+        }
+        for hole in &self.snapshot.holes {
+            add_poly(&mut blocked, hole, wall);
+        }
+        for ring in self
+            .snapshot
+            .base_rings
+            .iter()
+            .filter(|ring| !ring.hole && ring.points.len() >= 3)
+        {
+            add_poly(&mut blocked, &ring.points, wall);
+        }
+        if let Some(shell) = &self.snapshot.magnetic_shell {
+            for hole in &shell.top_cutouts {
+                add_poly(&mut blocked, hole, wall);
+            }
+            for groove in &shell.gasket_grooves {
+                if groove.z < rail_z.1 - 1e-6 && groove.z + groove.height > rail_z.0 + 1e-6 {
+                    add_poly(&mut blocked, &groove.points, wall);
+                }
+            }
+        }
+
+        let mut clear: Vec<(f64, f64)> =
+            subtract_intervals(vec![(wall, run.span - wall)], &blocked)
+                .into_iter()
+                .filter(|(a, b)| b - a + 1e-6 >= min_len)
+                .collect();
+        let interval_dist = |a: f64, b: f64| {
+            if s_current < a {
+                a - s_current
+            } else if s_current > b {
+                s_current - b
+            } else {
+                0.0
+            }
+        };
+        clear.sort_by(|&(a0, b0), &(a1, b1)| {
+            let c0 = s_current >= a0 - 1e-6 && s_current <= b0 + 1e-6;
+            let c1 = s_current >= a1 - 1e-6 && s_current <= b1 + 1e-6;
+            c1.cmp(&c0)
+                .then_with(|| interval_dist(a0, b0).total_cmp(&interval_dist(a1, b1)))
+                .then_with(|| (b1 - a1).total_cmp(&(b0 - a0)))
+        });
+
+        let eval_span = |evaluator: &mut Self, lo: f64, hi: f64| -> Option<ResolvedMagneticRail> {
+            let len = hi - lo;
+            if len + 1e-6 < min_len {
+                return None;
+            }
+            let cand = apply_rail_pose(rail, run, (lo + hi) / 2.0, len, channel_offset)?;
+            evaluator
+                .evaluate_item(draft, &PlacementItem::MagneticRail { rail: cand.clone() })
+                .is_clear()
+                .then_some(cand)
+        };
+
+        for (a, b) in clear {
+            if let Some(full) = eval_span(self, a, b) {
+                return Some(full);
+            }
+            let lo_center = a + min_len / 2.0;
+            let hi_center = b - min_len / 2.0;
+            if hi_center + 1e-6 < lo_center {
+                continue;
+            }
+            let preferred = s_current.clamp(lo_center, hi_center);
+            let mut seed = eval_span(self, preferred - min_len / 2.0, preferred + min_len / 2.0)
+                .map(|_| (preferred - min_len / 2.0, preferred + min_len / 2.0));
+            if seed.is_none() {
+                let steps = ((hi_center - lo_center) / 1.0).ceil().clamp(1.0, 256.0) as usize;
+                let step = (hi_center - lo_center) / steps as f64;
+                let mut candidates: Vec<f64> = (0..=steps)
+                    .map(|idx| lo_center + step * idx as f64)
+                    .collect();
+                candidates.sort_by(|x, y| (x - s_current).abs().total_cmp(&(y - s_current).abs()));
+                for center in candidates {
+                    let lo = (center - min_len / 2.0).max(a);
+                    let hi = (lo + min_len).min(b);
+                    if eval_span(self, lo, hi).is_some() {
+                        seed = Some((lo, hi));
+                        break;
+                    }
+                }
+            }
+            let Some((mut best_lo, mut best_hi)) = seed else {
+                continue;
+            };
+            let mut fail_lo = a;
+            for _ in 0..12 {
+                let mid = 0.5 * (best_lo + fail_lo);
+                if eval_span(self, mid, best_hi).is_some() {
+                    best_lo = mid;
+                } else {
+                    fail_lo = mid;
+                }
+            }
+            let mut fail_hi = b;
+            for _ in 0..12 {
+                let mid = 0.5 * (best_hi + fail_hi);
+                if eval_span(self, best_lo, mid).is_some() {
+                    best_hi = mid;
+                } else {
+                    fail_hi = mid;
+                }
+            }
+            if let Some(best) = eval_span(self, best_lo, best_hi) {
+                return Some(best);
+            }
+        }
+        None
     }
 
     /// Full-size preview geometry for `item` in this evaluator's board scope.
@@ -1090,13 +1492,8 @@ impl PlacementEvaluator {
         if let Some(supports) = saved_supports {
             self.snapshot.supports = supports;
         }
-        let linked = !matches!(item, PlacementItem::MagneticRail { rail } if rail.unlinked)
-            && !matches!(item, PlacementItem::GasketSupport { support } if support.unlinked);
         let mirrored = self.mirror.as_ref().and_then(|mirror| {
-            if !linked {
-                return None;
-            }
-            let mut mirrored_item = mirror.project(item);
+            let mut mirrored_item = mirror.project_for_partner(item)?;
             if let Some(partner_snapshot) = self.mirror_snapshot.as_ref() {
                 align_mirrored_item_to_snapshot(partner_snapshot, &mut mirrored_item);
                 let partner_hits = evaluate(partner_snapshot, &mirrored_item.drag_target(), &[]);
@@ -1191,6 +1588,10 @@ impl PlacementEvaluator {
             LiveBlockerKind::CaseWall if hit.blocker_id == "case-hole" => {
                 (PlacementObstacleKind::CutoutHole, "cutout".into())
             }
+            LiveBlockerKind::CaseWall if hit.blocker_id == "magnet-site" => (
+                PlacementObstacleKind::CaseWall,
+                "magnet perimeter site".into(),
+            ),
             LiveBlockerKind::CaseWall => (PlacementObstacleKind::CaseWall, "case wall".into()),
             LiveBlockerKind::CaseExterior => {
                 (PlacementObstacleKind::CaseExterior, "case exterior".into())

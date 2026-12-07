@@ -584,7 +584,7 @@ pub struct MechanicalFeatureMember {
     pub state: MechanicalFeatureState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MechanicalFeatureKind {
     Mount,

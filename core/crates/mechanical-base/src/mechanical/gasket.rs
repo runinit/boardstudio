@@ -2,7 +2,7 @@
 use crate::model::*;
 pub mod internal;
 pub mod shared;
-pub use internal::{GasketInputs, reconcile_installation};
+pub use internal::{GasketInputs, magnet_closure_sites, reconcile_installation};
 pub use shared::*;
 
 pub fn generate(

@@ -144,7 +144,11 @@ fn validate_gasket_spec(spec: GasketSpec<'_>) -> Result<(), String> {
                 );
             }
             if let MagneticRailProfile::DiscArray { spacing_mm } = profile {
-                let min_pitch = channel_width + *min_wall_mm;
+                let min_pitch = min_magnetic_rail_disc_pitch_mm(
+                    *strip_width_mm,
+                    *recess_clearance_mm,
+                    *min_wall_mm,
+                );
                 if !spacing_mm.is_finite() || *spacing_mm + 1e-9 < min_pitch {
                     return Err(format!(
                         "Disc-array magnetic rail pitch ({spacing_mm:.2} mm) must be at least {min_pitch:.2} mm (channel width + minimum wall)."

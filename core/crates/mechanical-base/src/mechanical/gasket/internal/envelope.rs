@@ -6,6 +6,25 @@ use crate::mechanical::dfm;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 
+pub(super) struct HorizontalEnvelope {
+    pub(super) compressed: f64,
+    pub(super) travel: f64,
+    pub(super) front: f64,
+    pub(super) o_ring_channel_offset: f64,
+    pub(super) rail_inner: f64,
+    pub(super) groove_inner_offset: f64,
+    pub(super) seam: f64,
+    pub(super) pad_inner: f64,
+    pub(super) pocket_outer: f64,
+    pub(super) outer_offset: f64,
+    pub(super) cavity_offset: f64,
+    pub(super) clearance: f64,
+    pub(super) carrier_bottom: f64,
+    pub(super) carrier_top: f64,
+    pub(super) wall: f64,
+    pub(super) contact: f64,
+}
+
 pub(super) struct InternalEnvelope {
     pub(super) compressed: f64,
     pub(super) front: f64,
@@ -129,13 +148,12 @@ pub(super) struct EnvelopeContext<'a> {
     pub(super) foam: &'a MechanicalGasketLayout,
 }
 
-pub(super) fn resolve_internal_envelope(
+pub(super) fn resolve_horizontal_envelope(
     ctx: &EnvelopeContext<'_>,
-    result: &MechanicalAssembly,
     component_volumes: &[(String, CaseOpening)],
     rings: &[Contour],
     tabs: &[PcbTab],
-) -> Result<(InternalEnvelope, Vec<Vec<Vec2>>), String> {
+) -> Result<(HorizontalEnvelope, Vec<Vec<Vec2>>), String> {
     let &EnvelopeContext {
         document,
         config,
@@ -146,7 +164,6 @@ pub(super) fn resolve_internal_envelope(
     let style = spec.style;
     let carrier = effective_carrier(spec);
     let two_piece = spec.two_piece;
-    let hardware = &settings.hardware;
     let clearance = config.clearance.max(settings.tolerance);
     let compressed = spec
         .compression
@@ -213,6 +230,150 @@ pub(super) fn resolve_internal_envelope(
             .max(front + foam.width.clamp(1.5, 4.0) + clearance + 1.0),
         _ => pad_inner + maximum_width + TAB_MARGIN + clearance,
     };
+    let wall = two_piece
+        .map(|spec| config.wall_thickness.max(spec.bezel_margin))
+        .unwrap_or(config.wall_thickness);
+    let o_ring_cs = if style == GasketStyle::ORing {
+        match spec.compression {
+            Some(compression) => compression.free_thickness_mm.clamp(1.5, 4.0),
+            None if config.gasket_layout.is_some() => foam.width.clamp(1.5, 4.0),
+            None => 2.0,
+        }
+    } else {
+        0.0
+    };
+    let o_ring_channel_offset = if style == GasketStyle::ORing {
+        front + o_ring_cs + clearance
+    } else {
+        0.0
+    };
+    let rail_inner = o_ring_channel_offset.max(front).max(cap_offset);
+    let step_dims = two_piece
+        .and_then(|spec| spec.lip.as_ref())
+        .map(|lip| (lip.width, lip.radial_clearance))
+        .or(match spec.closure {
+            Some(CaseClosureSpec::Magnets {
+                radial_clearance_mm,
+                ..
+            }) => Some((1.0, *radial_clearance_mm)),
+            Some(CaseClosureSpec::MagneticRails {
+                radial_clearance_mm,
+                ..
+            }) => Some((1.0, *radial_clearance_mm)),
+            _ => None,
+        });
+    let groove_inner_offset = step_dims
+        .map(|(step_width, step_rc)| (wall + step_rc).max(step_width + step_rc + 0.4))
+        .unwrap_or(0.0);
+    let closure_cavity_floor = match spec.closure {
+        Some(CaseClosureSpec::Magnets { diameter_mm, .. }) => {
+            let pocket_diameter = diameter_mm + MAGNET_POCKET_ALLOWANCE_MM;
+            let required_outer = rail_inner
+                + MAGNET_MIN_WALL_MM
+                + clearance
+                + pocket_diameter
+                + MAGNET_MIN_WALL_MM
+                + groove_inner_offset
+                + OFFSET_GRID_ALLOWANCE;
+            required_outer - wall
+        }
+        Some(CaseClosureSpec::MagneticRails {
+            strip_width_mm,
+            recess_clearance_mm,
+            min_wall_mm,
+            ..
+        }) => {
+            let channel_width = strip_width_mm + 2.0 * recess_clearance_mm;
+            let required_outer = rail_inner
+                + min_wall_mm
+                + channel_width
+                + min_wall_mm
+                + groove_inner_offset
+                + OFFSET_GRID_ALLOWANCE;
+            required_outer - wall
+        }
+        _ => 0.0,
+    };
+    let cavity_radius = dfm::cavity_corner_radius(config, "bottom", travel + compressed);
+    let cavity_offset = dfm::cavity_clearance(config.clearance, cavity_radius)
+        .max(component_offset)
+        .max(
+            pocket_outer + settings.tolerance + OFFSET_GRID_ALLOWANCE
+                - (wall - settings.minimum_wall),
+        )
+        .max(closure_cavity_floor);
+    let outer_offset = cavity_offset + wall;
+    Ok((
+        HorizontalEnvelope {
+            compressed,
+            travel,
+            front,
+            o_ring_channel_offset,
+            rail_inner,
+            groove_inner_offset,
+            seam,
+            pad_inner,
+            pocket_outer,
+            outer_offset,
+            cavity_offset,
+            clearance,
+            carrier_bottom,
+            carrier_top,
+            wall,
+            contact,
+        },
+        caps,
+    ))
+}
+
+pub(super) fn resolve_internal_envelope(
+    ctx: &EnvelopeContext<'_>,
+    result: &MechanicalAssembly,
+    component_volumes: &[(String, CaseOpening)],
+    rings: &[Contour],
+    tabs: &[PcbTab],
+) -> Result<(InternalEnvelope, Vec<Vec<Vec2>>), String> {
+    let &EnvelopeContext {
+        config,
+        settings,
+        spec,
+        ..
+    } = ctx;
+    let hardware = &settings.hardware;
+    let carrier = effective_carrier(spec);
+    let two_piece = spec.two_piece;
+    let (h, caps) = resolve_horizontal_envelope(ctx, component_volumes, rings, tabs)?;
+    let (
+        compressed,
+        travel,
+        front,
+        o_ring_channel_offset,
+        rail_inner,
+        groove_inner_offset,
+        seam,
+        pad_inner,
+        pocket_outer,
+        clearance,
+        carrier_bottom,
+        carrier_top,
+        wall,
+        contact,
+    ) = (
+        h.compressed,
+        h.travel,
+        h.front,
+        h.o_ring_channel_offset,
+        h.rail_inner,
+        h.groove_inner_offset,
+        h.seam,
+        h.pad_inner,
+        h.pocket_outer,
+        h.clearance,
+        h.carrier_bottom,
+        h.carrier_top,
+        h.wall,
+        h.contact,
+    );
     let old_bottom = result
         .case
         .bodies
@@ -283,73 +444,17 @@ pub(super) fn resolve_internal_envelope(
         } else {
             0.
         });
-    let wall = two_piece
-        .map(|spec| config.wall_thickness.max(spec.bezel_margin))
-        .unwrap_or(config.wall_thickness);
-    let o_ring_cs = if style == GasketStyle::ORing {
-        match spec.compression {
-            Some(compression) => compression.free_thickness_mm.clamp(1.5, 4.0),
-            None if config.gasket_layout.is_some() => foam.width.clamp(1.5, 4.0),
-            None => 2.0,
-        }
+    let closure_cavity_floor = if matches!(
+        spec.closure,
+        Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. })
+    ) {
+        h.cavity_offset
     } else {
-        0.0
-    };
-    let o_ring_channel_offset = if style == GasketStyle::ORing {
-        front + o_ring_cs + clearance
-    } else {
-        0.0
-    };
-    let rail_inner = o_ring_channel_offset.max(front).max(cap_offset);
-    let step_dims = two_piece
-        .and_then(|spec| spec.lip.as_ref())
-        .map(|lip| (lip.width, lip.radial_clearance))
-        .or(match spec.closure {
-            Some(CaseClosureSpec::Magnets {
-                radial_clearance_mm,
-                ..
-            }) => Some((1.0, *radial_clearance_mm)),
-            Some(CaseClosureSpec::MagneticRails {
-                radial_clearance_mm,
-                ..
-            }) => Some((1.0, *radial_clearance_mm)),
-            _ => None,
-        });
-    let groove_inner_offset = step_dims
-        .map(|(step_width, step_rc)| (wall + step_rc).max(step_width + step_rc + 0.4))
-        .unwrap_or(0.0);
-    let closure_cavity_floor = match spec.closure {
-        Some(CaseClosureSpec::Magnets { diameter_mm, .. }) => {
-            let pocket_diameter = diameter_mm + MAGNET_POCKET_ALLOWANCE_MM;
-            let required_outer = rail_inner
-                + MAGNET_MIN_WALL_MM
-                + clearance
-                + pocket_diameter
-                + MAGNET_MIN_WALL_MM
-                + groove_inner_offset
-                + OFFSET_GRID_ALLOWANCE;
-            required_outer - wall
-        }
-        Some(CaseClosureSpec::MagneticRails {
-            strip_width_mm,
-            recess_clearance_mm,
-            min_wall_mm,
-            ..
-        }) => {
-            let channel_width = strip_width_mm + 2.0 * recess_clearance_mm;
-            let required_outer = rail_inner
-                + min_wall_mm
-                + channel_width
-                + min_wall_mm
-                + groove_inner_offset
-                + OFFSET_GRID_ALLOWANCE;
-            required_outer - wall
-        }
-        _ => front + 2. * closure_radius + settings.tolerance - wall,
+        front + 2. * closure_radius + settings.tolerance - wall
     };
     let cavity_radius = dfm::cavity_corner_radius(config, "bottom", parting - floor_z);
     let cavity_offset = dfm::cavity_clearance(config.clearance, cavity_radius)
-        .max(component_offset)
+        .max(h.cavity_offset)
         .max(
             pocket_outer + settings.tolerance + OFFSET_GRID_ALLOWANCE
                 - (wall - settings.minimum_wall),
@@ -483,9 +588,10 @@ fn compute_inset_plate_contours(plate: &[Contour], inset: f64) -> InsetPlateCach
 
 /// Outboard closure-rail block around one magnet site: spans the full rail
 /// like a screw land so the pocket walls stay connected to the shell.
-pub(super) fn magnet_land(
+pub(super) fn magnet_land_dims(
     c: &Candidate,
-    env: &InternalEnvelope,
+    rail_inner: f64,
+    outer_offset: f64,
     half: f64,
     extra_width: f64,
     outer_inset: f64,
@@ -493,7 +599,24 @@ pub(super) fn magnet_land(
     rectangle(
         c,
         2. * half + extra_width,
-        -env.rail_inner,
-        env.outer_offset - outer_inset,
+        -rail_inner,
+        outer_offset - outer_inset,
+    )
+}
+
+pub(super) fn magnet_land(
+    c: &Candidate,
+    env: &InternalEnvelope,
+    half: f64,
+    extra_width: f64,
+    outer_inset: f64,
+) -> Vec<Vec2> {
+    magnet_land_dims(
+        c,
+        env.rail_inner,
+        env.outer_offset,
+        half,
+        extra_width,
+        outer_inset,
     )
 }

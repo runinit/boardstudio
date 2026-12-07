@@ -727,3 +727,319 @@ pub fn record_support_fit_errors(result: &mut MechanicalAssembly) {
         }
     }
 }
+
+/// One valid discrete magnet closure perimeter candidate in board XY coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MagnetClosureSite {
+    pub center: Vec2,
+    pub tangent: Vec2,
+    pub normal: Vec2,
+}
+
+/// Merged straight perimeter run along resolved gasket tracks for a region.
+#[derive(Clone, Debug)]
+pub struct StraightRailRun {
+    pub points: Vec<Vec2>,
+    pub start_anchor: f64,
+    pub end_anchor: f64,
+    pub span: f64,
+}
+
+impl StraightRailRun {
+    pub fn basis(&self) -> Option<(Vec2, Vec2, Vec2, f64)> {
+        let start = *self.points.first()?;
+        let end = *self.points.last()?;
+        let length = (end.x - start.x).hypot(end.y - start.y);
+        if !length.is_finite() || length <= 1e-6 || !self.span.is_finite() || self.span <= 1e-6 {
+            return None;
+        }
+        let tangent = Vec2 {
+            x: (end.x - start.x) / length,
+            y: (end.y - start.y) / length,
+        };
+        let normal = Vec2 {
+            x: tangent.y,
+            y: -tangent.x,
+        };
+        Some((start, tangent, normal, length))
+    }
+}
+
+fn merge_straight_rail_runs(a: &StraightRailRun, b: &StraightRailRun) -> Option<StraightRailRun> {
+    const STRAIGHT_RUN_TOLERANCE_MM: f64 = 0.1;
+    let start = *a.points.first()?;
+    let end = *b.points.last()?;
+    let length = (end.x - start.x).hypot(end.y - start.y);
+    if !length.is_finite() || length < 1e-6 {
+        return None;
+    }
+    let tangent = Vec2 {
+        x: (end.x - start.x) / length,
+        y: (end.y - start.y) / length,
+    };
+    let points: Vec<_> = a
+        .points
+        .iter()
+        .chain(b.points.iter().skip(1))
+        .copied()
+        .collect();
+    if points.iter().any(|p| {
+        let x = p.x - start.x;
+        let y = p.y - start.y;
+        (x * tangent.y - y * tangent.x).abs() > STRAIGHT_RUN_TOLERANCE_MM
+            || x * tangent.x + y * tangent.y < -1e-6
+            || x * tangent.x + y * tangent.y > length + 1e-6
+    }) {
+        return None;
+    }
+    Some(StraightRailRun {
+        points,
+        start_anchor: a.start_anchor,
+        end_anchor: b.end_anchor,
+        span: a.span + b.span,
+    })
+}
+
+pub fn straight_rail_runs(
+    region_id: &str,
+    tracks: &[MechanicalGasketTrack],
+) -> Vec<StraightRailRun> {
+    let mut runs: Vec<StraightRailRun> = Vec::new();
+    for track in tracks.iter().filter(|track| track.region_id == region_id) {
+        let span = (track.end.x - track.start.x).hypot(track.end.y - track.start.y);
+        if !span.is_finite() || span <= 1e-6 {
+            continue;
+        }
+        let run = StraightRailRun {
+            points: vec![track.start, track.end],
+            start_anchor: track.start_anchor,
+            end_anchor: track.end_anchor,
+            span,
+        };
+        match runs
+            .last()
+            .and_then(|last| merge_straight_rail_runs(last, &run))
+        {
+            Some(joined) => {
+                runs.pop();
+                runs.push(joined);
+            }
+            None => runs.push(run),
+        }
+    }
+    if runs.len() > 1 {
+        let first = &runs[0];
+        let wrapped = StraightRailRun {
+            points: first.points.clone(),
+            start_anchor: first.start_anchor + 1.0,
+            end_anchor: first.end_anchor + 1.0,
+            span: first.span,
+        };
+        if let Some(joined) = runs
+            .last()
+            .and_then(|last| merge_straight_rail_runs(last, &wrapped))
+        {
+            runs.remove(0);
+            runs.pop();
+            runs.push(joined);
+        }
+    }
+    runs
+}
+
+pub fn current_straight_rail_run<'a>(
+    rail: &ResolvedMagneticRail,
+    runs: &'a [StraightRailRun],
+) -> Option<(&'a StraightRailRun, f64)> {
+    let mut best: Option<(f64, &'a StraightRailRun, f64)> = None;
+    for run in runs {
+        let Some((start, tangent, _, line_len)) = run.basis() else {
+            continue;
+        };
+        let aligned = (tangent.x * rail.tangent.x + tangent.y * rail.tangent.y).abs() > 1.0 - 1e-3;
+        let dx = rail.at.x - start.x;
+        let dy = rail.at.y - start.y;
+        let s_line = (dx * tangent.x + dy * tangent.y).clamp(0.0, line_len);
+        let proj = Vec2 {
+            x: start.x + tangent.x * s_line,
+            y: start.y + tangent.y * s_line,
+        };
+        let dist =
+            (rail.at.x - proj.x).hypot(rail.at.y - proj.y) + if aligned { 0.0 } else { 1000.0 };
+        let s = s_line / line_len * run.span;
+        if best.is_none_or(|(best_dist, ..)| dist < best_dist) {
+            best = Some((dist, run, s));
+        }
+    }
+    best.map(|(_, run, s)| (run, s))
+}
+
+pub fn rail_channel_offset(rail: &ResolvedMagneticRail) -> f64 {
+    (rail.channel_center.x - rail.at.x) * rail.normal.x
+        + (rail.channel_center.y - rail.at.y) * rail.normal.y
+}
+
+pub fn apply_rail_pose(
+    rail: &ResolvedMagneticRail,
+    run: &StraightRailRun,
+    s: f64,
+    length: f64,
+    channel_offset: f64,
+) -> Option<ResolvedMagneticRail> {
+    let (start, tangent, normal, line_len) = run.basis()?;
+    let frac = (s / run.span).clamp(0.0, 1.0);
+    let line_s = frac * line_len;
+    let at = Vec2 {
+        x: start.x + tangent.x * line_s,
+        y: start.y + tangent.y * line_s,
+    };
+    let channel_center = Vec2 {
+        x: at.x + normal.x * channel_offset,
+        y: at.y + normal.y * channel_offset,
+    };
+    let anchor = (run.start_anchor + (run.end_anchor - run.start_anchor) * frac).rem_euclid(1.0);
+    let mut next = rail.clone();
+    next.anchor = anchor;
+    next.at = at;
+    next.channel_center = channel_center;
+    next.tangent = tangent;
+    next.normal = normal;
+    next.length = length;
+    next.disc_centers = magnetic_rail_disc_centers(
+        channel_center,
+        tangent,
+        length,
+        next.channel_width,
+        next.profile,
+    );
+    Some(next)
+}
+
+/// Disc pocket centers along a magnetic rail channel; shared between the compiler and viewport.
+pub fn magnetic_rail_disc_centers(
+    channel_center: Vec2,
+    tangent: Vec2,
+    length: f64,
+    channel_width: f64,
+    profile: MagneticRailProfile,
+) -> Vec<Vec2> {
+    match profile {
+        MagneticRailProfile::Bar { .. } => Vec::new(),
+        MagneticRailProfile::DiscArray { spacing_mm } => {
+            if !length.is_finite()
+                || !channel_width.is_finite()
+                || !spacing_mm.is_finite()
+                || length + 1e-9 < channel_width
+                || spacing_mm <= 1e-9
+            {
+                return Vec::new();
+            }
+            let count = (((length - channel_width + 1e-9) / spacing_mm).floor() as usize) + 1;
+            (0..count)
+                .map(|index| {
+                    let offset = (index as f64 - (count as f64 - 1.0) / 2.0) * spacing_mm;
+                    add(channel_center, scale(tangent, offset))
+                })
+                .collect()
+        }
+    }
+}
+
+fn clip_half_plane(pts: Vec<(f64, f64)>, bound: f64, keep_ge: bool) -> Vec<(f64, f64)> {
+    let inside = |y: f64| if keep_ge { y >= bound } else { y <= bound };
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        let a_in = inside(a.1);
+        let b_in = inside(b.1);
+        let interp = || {
+            let denom = b.1 - a.1;
+            let frac = if denom.abs() > 1e-12 {
+                (bound - a.1) / denom
+            } else {
+                0.0
+            };
+            (a.0 + frac * (b.0 - a.0), bound)
+        };
+        match (a_in, b_in) {
+            (true, true) => out.push(b),
+            (true, false) => out.push(interp()),
+            (false, true) => {
+                out.push(interp());
+                out.push(b);
+            }
+            (false, false) => {}
+        }
+    }
+    out
+}
+
+pub fn clip_polygon_to_band(
+    poly: &[Vec2],
+    p0: Vec2,
+    t: Vec2,
+    n: Vec2,
+    n_lo: f64,
+    n_hi: f64,
+) -> Option<(f64, f64)> {
+    if poly.len() < 3 {
+        return None;
+    }
+    let mut pts: Vec<(f64, f64)> = poly
+        .iter()
+        .map(|p| {
+            let d = sub(*p, p0);
+            (d.x * t.x + d.y * t.y, d.x * n.x + d.y * n.y)
+        })
+        .collect();
+    pts = clip_half_plane(pts, n_lo, true);
+    if pts.is_empty() {
+        return None;
+    }
+    pts = clip_half_plane(pts, n_hi, false);
+    if pts.is_empty() {
+        return None;
+    }
+    let s_min = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let s_max = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    Some((s_min, s_max))
+}
+
+pub fn subtract_intervals(mut base: Vec<(f64, f64)>, blocked: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if blocked.is_empty() {
+        return base;
+    }
+    let mut sorted = blocked.to_vec();
+    sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(sorted.len());
+    for (s, e) in sorted {
+        if !s.is_finite() || !e.is_finite() || e <= s {
+            continue;
+        }
+        if let Some(last) = merged.last_mut()
+            && s <= last.1 + 1e-9
+        {
+            last.1 = last.1.max(e);
+        } else {
+            merged.push((s, e));
+        }
+    }
+    for (bs, be) in merged {
+        let mut next = Vec::with_capacity(base.len() + 1);
+        for (a, b) in base {
+            if be <= a + 1e-9 || bs >= b - 1e-9 {
+                next.push((a, b));
+            } else {
+                if bs > a + 1e-9 {
+                    next.push((a, bs));
+                }
+                if be < b - 1e-9 {
+                    next.push((be, b));
+                }
+            }
+        }
+        base = next;
+    }
+    base
+}

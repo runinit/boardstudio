@@ -1039,6 +1039,7 @@ fn compiled_discrete_magnets_expose_two_blind_pockets_and_mirror() {
     let mirror = MirrorPartner {
         instance_id: "right".into(),
         mapping: pose(125.0, 5.0, 12.0),
+        feature_links: BTreeMap::new(),
     };
     evaluator = evaluator.with_mirror(Some(mirror.clone()));
     let evaluation = evaluator.evaluate_item(&draft, item);
@@ -1226,6 +1227,7 @@ fn projecting_a_disc_rail_reflects_the_basis_land_and_all_pockets() {
     let mirror = MirrorPartner {
         instance_id: "right".into(),
         mapping: pose(125.0, 5.0, 12.0),
+        feature_links: BTreeMap::new(),
     };
     let source = test_rail("rail", v(30.0, 5.0), profile);
     let evaluator = evaluator(magnetic_snapshot(rail_spec(profile)), &empty_document());
@@ -1551,6 +1553,7 @@ fn partner_half_obstacles_surface_with_partner_attribution() {
         .with_mirror(Some(MirrorPartner {
             instance_id: "right".into(),
             mapping: pose(125.0, 0.0, 0.0),
+            feature_links: BTreeMap::new(),
         }))
         .with_mirror_snapshot(Some(partner_snapshot));
     let item = test_rail(
@@ -1699,4 +1702,323 @@ fn o_ring_magnetic_rail_ignores_nominal_gasket_support_footprints() {
             item_eval.obstacles
         );
     }
+}
+
+#[test]
+fn mirror_partner_respects_pair_feature_membership_and_partner_feature_ids() {
+    let profile = MagneticRailProfile::Bar {
+        end_cap: MagneticRailEndCap::Square,
+    };
+    let anchor = |id: &str| MagneticRailAnchor {
+        id: id.into(),
+        region_id: "region-1".into(),
+        outline_key: "outer".into(),
+        anchor: 0.5,
+        length: Some(20.0),
+        placement: Some(GasketPlacement::User),
+        unlinked: false,
+        suppressed: false,
+    };
+    let mut document = empty_document();
+    document.hardware = Some(HardwareConfiguration {
+        topology: HardwareTopology::Split,
+        transport: HardwareTransport::None,
+        instances: vec![],
+        boards: vec![],
+        shared_construction: None,
+        pairs: vec![MechanicalMirrorPair {
+            id: "pair-1".into(),
+            members: ["left".into(), "right".into()],
+            mapping: pose(125.0, 0.0, 0.0),
+            construction_source: Some("left".into()),
+            construction: pair_construction(),
+            halves: None,
+            features: vec![
+                MechanicalFeature {
+                    id: "feat-linked".into(),
+                    kind: MechanicalFeatureKind::MagneticRail,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::MagneticRail {
+                        rail: anchor("left-rail"),
+                    },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "left-rail".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "right-rail".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                    ],
+                },
+                MechanicalFeature {
+                    id: "feat-local".into(),
+                    kind: MechanicalFeatureKind::MagneticRail,
+                    author: "left".into(),
+                    value: MechanicalFeatureValue::MagneticRail {
+                        rail: anchor("local-rail"),
+                    },
+                    members: vec![
+                        MechanicalFeatureMember {
+                            instance_id: "left".into(),
+                            feature_id: "local-rail".into(),
+                            state: MechanicalFeatureState::Linked,
+                        },
+                        MechanicalFeatureMember {
+                            instance_id: "right".into(),
+                            feature_id: "right-local".into(),
+                            state: MechanicalFeatureState::Local,
+                        },
+                    ],
+                },
+            ],
+        }],
+    });
+    let mirror = MirrorPartner::for_instance(&document, "left").expect("mirror partner");
+    let left_item = test_rail("left-rail", v(50.0, 4.0), profile);
+    let projected = mirror
+        .project_for_partner(&left_item)
+        .expect("linked partner projection");
+    assert_eq!(projected.id(), "right-rail");
+
+    // Partner half snapshot already carries `"right-rail"` in its own resolved set; evaluating
+    // `"left-rail"` must ignore `"right-rail"` instead of flagging a false sibling hit.
+    let primary_snapshot = magnetic_snapshot(rail_spec(profile));
+    let mut partner_snapshot = magnetic_snapshot(rail_spec(profile));
+    if let PlacementItem::MagneticRail { rail } = &projected {
+        partner_snapshot.magnetic_rails = vec![rail.clone()];
+    }
+    let mut ev = evaluator(primary_snapshot, &document)
+        .with_mirror(Some(mirror))
+        .with_mirror_snapshot(Some(partner_snapshot));
+    let eval = ev.evaluate_item(&draft([(left_item.clone(), true)]), &left_item);
+    assert!(
+        eval.mirrored.is_some(),
+        "linked item must return partner geometry"
+    );
+    assert!(
+        eval.obstacles.iter().all(|o| o.blocker_id != "right-rail"),
+        "asymmetric partner id must not self-collide on partner half: {:?}",
+        eval.obstacles
+    );
+
+    // Local/Omitted pair membership suppresses mirror evaluation even with `rail.unlinked == false`.
+    let local_item = test_rail("local-rail", v(50.0, 4.0), profile);
+    let local_eval = ev.evaluate_item(&draft([(local_item.clone(), true)]), &local_item);
+    assert!(
+        local_eval.mirrored.is_none(),
+        "pair member marked Local must suppress mirrored preview even when rail.unlinked == false"
+    );
+}
+
+#[test]
+fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() {
+    let spec = rail_spec(MagneticRailProfile::Bar {
+        end_cap: MagneticRailEndCap::Square,
+    });
+    let (mut evaluator, draft, _) = compiled_magnetic_draft(spec);
+    let rail = draft
+        .candidates
+        .iter()
+        .find_map(|c| match &c.item {
+            PlacementItem::MagneticRail { rail } => Some(rail.clone()),
+            _ => None,
+        })
+        .expect("compiled rail");
+    let run =
+        crate::mechanical::gasket::straight_rail_runs(&rail.region_id, &evaluator.snapshot.tracks);
+    let (straight, _) =
+        crate::mechanical::gasket::current_straight_rail_run(&rail, &run).expect("straight run");
+    let baseline = evaluator
+        .fill_rail_run(&draft, &rail)
+        .expect("clean run fills");
+    assert!(baseline.length <= straight.span - 2.0 + 1e-6);
+
+    // Block the outer portion of the filled rail's own clear span with a keepout; Fill run
+    // must stop short rather than expanding through it.
+    let (p0, t, n, line_len) = straight.basis().unwrap();
+    let oriented_box = |center: Vec2, half_along: f64, lo_n: f64, hi_n: f64| {
+        vec![
+            add(center, add(scale(t, -half_along), scale(n, lo_n))),
+            add(center, add(scale(t, half_along), scale(n, lo_n))),
+            add(center, add(scale(t, half_along), scale(n, hi_n))),
+            add(center, add(scale(t, -half_along), scale(n, hi_n))),
+        ]
+    };
+    let blocker_poly = oriented_box(
+        add(baseline.channel_center, scale(t, baseline.length * 0.35)),
+        5.0,
+        -4.0,
+        4.0,
+    );
+    evaluator.snapshot.keepouts.push(keepout(
+        "usb-port",
+        KeepoutKind::PortAccessCorridor,
+        blocker_poly,
+        (-10.0, 10.0),
+    ));
+    let partial = evaluator
+        .fill_rail_run(&draft, &rail)
+        .expect("partially blocked run fills clear span");
+    assert!(
+        partial.length + 0.5 < baseline.length,
+        "keepout should shorten filled span: partial={} vs baseline={}",
+        partial.length,
+        baseline.length
+    );
+    assert!(
+        evaluator
+            .evaluate_item(&draft, &PlacementItem::MagneticRail { rail: partial })
+            .is_clear(),
+        "filled rail must never install blocked"
+    );
+
+    // Block the entire run: `fill_rail_run` must return None rather than installing a blocked rail.
+    let full_blocker = oriented_box(
+        add(p0, scale(t, line_len * 0.5)),
+        line_len / 2.0 + 5.0,
+        -15.0,
+        15.0,
+    );
+    evaluator.snapshot.keepouts.push(keepout(
+        "full-cutout",
+        KeepoutKind::PortAccessCorridor,
+        full_blocker,
+        (-10.0, 10.0),
+    ));
+    assert!(
+        evaluator.fill_rail_run(&draft, &rail).is_none(),
+        "completely blocked run must return None"
+    );
+}
+
+#[test]
+fn removing_rail_keeps_it_suppressed_across_regenerate_unpinned() {
+    let spec = rail_spec(MagneticRailProfile::Bar {
+        end_cap: MagneticRailEndCap::Square,
+    });
+    let (evaluator, base, _) = compiled_magnetic_draft(spec);
+    let suggestions: Vec<PlacementItem> = base.candidates.iter().map(|c| c.item.clone()).collect();
+    let removed_id = suggestions
+        .iter()
+        .find_map(|item| match item {
+            PlacementItem::MagneticRail { rail } => Some(rail.id.clone()),
+            _ => None,
+        })
+        .expect("rail id");
+    let mut draft = base.clone();
+    assert!(draft.remove(&removed_id));
+    assert!(
+        draft
+            .removed_rails()
+            .iter()
+            .any(|anchor| anchor.id == removed_id && anchor.suppressed)
+    );
+    let regenerated = draft.regenerate_unpinned(&evaluator, suggestions);
+    assert!(
+        regenerated.get(&removed_id).is_none(),
+        "regenerate_unpinned must not resurrect removed rail {removed_id}"
+    );
+    let edits = regenerated.commit_edits(
+        &base,
+        &MechanicalTarget::Board {
+            board_id: "board".into(),
+        },
+        None,
+    );
+    assert!(edits.iter().any(|edit| matches!(
+        &edit.change,
+        MechanicalChange::SetMagneticRailPlacement { rails }
+            if rails.iter().any(|anchor| anchor.id == removed_id && anchor.suppressed)
+    )));
+}
+
+#[test]
+fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_magnet_site_recovers_compilable_position()
+{
+    let (mut evaluator, mut draft, assembly) = compiled_magnetic_draft(magnets_spec());
+    assert!(
+        !evaluator.snapshot.magnet_closure_sites.is_empty(),
+        "compiled Magnets snapshot must capture magnet_closure_sites"
+    );
+    let mount = assembly
+        .suggested_mounts
+        .first()
+        .expect("resolved magnet")
+        .clone();
+    let off_perimeter = v(mount.at.x + 0.35, mount.at.y + 0.35);
+    let off_item = PlacementItem::Mount {
+        mount: Mount {
+            at: off_perimeter,
+            ..mount.clone()
+        },
+        collection: MechanicalMountCollection::Closure,
+    };
+    draft.place(off_item.clone());
+    let off_eval = evaluator.evaluate_item(&draft, &off_item);
+    assert!(
+        off_eval.obstacles.iter().any(|o| !o.near
+            && o.blocker_id == "magnet-site"
+            && o.kind == PlacementObstacleKind::CaseWall),
+        "off-perimeter discrete magnet must report magnet-site obstacle: {:?}",
+        off_eval.obstacles
+    );
+
+    let snapped = evaluator
+        .snap_magnet_site(off_perimeter)
+        .expect("magnet perimeter snap target");
+    let snapped_item = PlacementItem::Mount {
+        mount: Mount {
+            at: snapped,
+            ..mount.clone()
+        },
+        collection: MechanicalMountCollection::Closure,
+    };
+    draft.place(snapped_item.clone());
+    let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
+    assert!(
+        snapped_eval
+            .obstacles
+            .iter()
+            .all(|o| o.blocker_id != "magnet-site"),
+        "snapped discrete magnet must satisfy magnet-site tolerance: {:?}",
+        snapped_eval.obstacles
+    );
+
+    // Confirm the snapped closure position compiles without rejection.
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let config = document.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(magnets_spec()),
+        two_piece: None,
+    });
+    config.closure_mounts = Some(
+        assembly
+            .suggested_mounts
+            .iter()
+            .map(|m| {
+                if m.id == mount.id {
+                    Mount {
+                        at: snapped,
+                        ..m.clone()
+                    }
+                } else {
+                    m.clone()
+                }
+            })
+            .collect(),
+    );
+    let recompiled = crate::mechanical::resolve(&document, &contours);
+    assert!(
+        !recompiled.generation_blocked,
+        "{:?}",
+        recompiled.diagnostics
+    );
 }

@@ -7,6 +7,7 @@ use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
     CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
     MagneticRailEndCap, MagneticRailProfile, PlateMode, ResolvedMagneticRail,
+    min_magnetic_rail_disc_pitch_mm,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, KeyValueRow, SubSection};
@@ -140,7 +141,13 @@ pub(crate) fn with_rail_profile(
     kind: RailProfileKind,
 ) -> CaseClosureSpec {
     let mut next = closure.clone();
-    if let CaseClosureSpec::MagneticRails { profile, .. } = &mut next
+    if let CaseClosureSpec::MagneticRails {
+        strip_width_mm,
+        recess_clearance_mm,
+        min_wall_mm,
+        profile,
+        ..
+    } = &mut next
         && rail_profile_kind(profile) != kind
     {
         *profile = match kind {
@@ -148,11 +155,30 @@ pub(crate) fn with_rail_profile(
                 end_cap: MagneticRailEndCap::Auto,
             },
             RailProfileKind::DiscArray => MagneticRailProfile::DiscArray {
-                spacing_mm: DEFAULT_DISC_SPACING_MM,
+                spacing_mm: DEFAULT_DISC_SPACING_MM.max(min_magnetic_rail_disc_pitch_mm(
+                    *strip_width_mm,
+                    *recess_clearance_mm,
+                    *min_wall_mm,
+                )),
             },
         };
     }
     next
+}
+
+fn clamp_disc_spacing(closure: &mut CaseClosureSpec) {
+    if let CaseClosureSpec::MagneticRails {
+        strip_width_mm,
+        recess_clearance_mm,
+        min_wall_mm,
+        profile: MagneticRailProfile::DiscArray { spacing_mm },
+        ..
+    } = closure
+    {
+        let min_pitch =
+            min_magnetic_rail_disc_pitch_mm(*strip_width_mm, *recess_clearance_mm, *min_wall_mm);
+        *spacing_mm = (*spacing_mm).max(min_pitch);
+    }
 }
 
 /// Resolved rail summary, e.g. `2 rails · 84.0 mm · 0 discs`.
@@ -732,6 +758,8 @@ fn MagneticRailFields(
         return rsx! {};
     };
     let profile_kind = rail_profile_kind(&profile);
+    let min_disc_pitch =
+        min_magnetic_rail_disc_pitch_mm(strip_width_mm, recess_clearance_mm, min_wall_mm);
     let width_label = match profile_kind {
         RailProfileKind::Bar => "Strip width",
         RailProfileKind::DiscArray => "Disc diameter",
@@ -776,11 +804,14 @@ fn MagneticRailFields(
                         label: "Disc spacing",
                         unit: "mm",
                         value: spacing_mm,
-                        min: 1.0,
-                        max: 50.0,
+                        min: min_disc_pitch,
+                        max: 50.0_f64.max(min_disc_pitch),
                         step: 0.1,
-                        on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { profile, .. } = c {
-                            *profile = MagneticRailProfile::DiscArray { spacing_mm: v };
+                        on_commit: closure_commit(send, &architecture, |c, v| {
+                            if let CaseClosureSpec::MagneticRails { profile, .. } = c {
+                                *profile = MagneticRailProfile::DiscArray { spacing_mm: v };
+                                clamp_disc_spacing(c);
+                            }
                         }),
                     }
                 },
@@ -793,7 +824,12 @@ fn MagneticRailFields(
                     min: 1.0,
                     max: 20.0,
                     step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { strip_width_mm, .. } = c { *strip_width_mm = v }),
+                    on_commit: closure_commit(send, &architecture, |c, v| {
+                        if let CaseClosureSpec::MagneticRails { strip_width_mm, .. } = c {
+                            *strip_width_mm = v;
+                            clamp_disc_spacing(c);
+                        }
+                    }),
                 }
                 NumericField {
                     label: "Recess depth",
@@ -812,7 +848,12 @@ fn MagneticRailFields(
                     max: 1.0,
                     step: 0.05,
                     precision: 2,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { recess_clearance_mm, .. } = c { *recess_clearance_mm = v }),
+                    on_commit: closure_commit(send, &architecture, |c, v| {
+                        if let CaseClosureSpec::MagneticRails { recess_clearance_mm, .. } = c {
+                            *recess_clearance_mm = v;
+                            clamp_disc_spacing(c);
+                        }
+                    }),
                 }
                 NumericField {
                     label: "Step height",
@@ -840,7 +881,12 @@ fn MagneticRailFields(
                     min: 0.4,
                     max: 5.0,
                     step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { min_wall_mm, .. } = c { *min_wall_mm = v }),
+                    on_commit: closure_commit(send, &architecture, |c, v| {
+                        if let CaseClosureSpec::MagneticRails { min_wall_mm, .. } = c {
+                            *min_wall_mm = v;
+                            clamp_disc_spacing(c);
+                        }
+                    }),
                 }
                 NumericField {
                     label: "Min segment length",
@@ -929,5 +975,53 @@ mod closure_tests {
     #[test]
     fn rail_summary_counts_rails_length_and_discs() {
         assert_eq!(magnetic_rail_summary(&[]), "0 rails · 0.0 mm · 0 discs");
+    }
+
+    #[test]
+    fn disc_array_enforces_minimum_pitch_on_profile_switch_and_dimension_increase() {
+        let wide_bar = CaseClosureSpec::MagneticRails {
+            strip_width_mm: 6.0,
+            strip_depth_mm: 2.1,
+            recess_clearance_mm: 0.1,
+            min_wall_mm: 1.0,
+            min_segment_length_mm: 15.0,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.2,
+            profile: MagneticRailProfile::Bar {
+                end_cap: MagneticRailEndCap::Auto,
+            },
+        };
+        let min_pitch = min_magnetic_rail_disc_pitch_mm(6.0, 0.1, 1.0);
+        assert!((min_pitch - 7.2).abs() < 1e-6);
+        let switched = with_rail_profile(&wide_bar, RailProfileKind::DiscArray);
+        let CaseClosureSpec::MagneticRails {
+            profile: MagneticRailProfile::DiscArray { spacing_mm },
+            ..
+        } = switched
+        else {
+            panic!("expected DiscArray");
+        };
+        assert!(
+            spacing_mm >= min_pitch - 1e-6,
+            "switched DiscArray spacing {spacing_mm} below min_pitch {min_pitch}"
+        );
+
+        let mut widened = switched;
+        if let CaseClosureSpec::MagneticRails { strip_width_mm, .. } = &mut widened {
+            *strip_width_mm = 8.0;
+        }
+        clamp_disc_spacing(&mut widened);
+        let CaseClosureSpec::MagneticRails {
+            profile: MagneticRailProfile::DiscArray { spacing_mm },
+            ..
+        } = widened
+        else {
+            panic!("expected DiscArray");
+        };
+        let widened_min = min_magnetic_rail_disc_pitch_mm(8.0, 0.1, 1.0);
+        assert!(
+            spacing_mm >= widened_min - 1e-6,
+            "clamped DiscArray spacing {spacing_mm} below widened min_pitch {widened_min}"
+        );
     }
 }
