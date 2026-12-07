@@ -19,7 +19,7 @@ use dioxus::prelude::*;
 use std::rc::Rc;
 
 /// Finding key an Export blocker shortcut focuses for this section.
-pub const PCB_MOUNT_HOLES_FINDING: &str = "pcb:case-mounting-holes";
+pub const PCB_MOUNT_HOLES_FINDING: &str = "pcb:mounting-holes";
 
 /// One reviewed mount preview: the scope and accepted identity Apply reuses.
 #[derive(Clone, Debug, PartialEq)]
@@ -97,14 +97,19 @@ pub fn PcbMountHolesSection(
             .as_ref()
             .is_some_and(|preview| preview.scope.same_location(&scope));
     let undo_target = adoption().filter(|item| item.scope == scope && Some(item.token) == token);
-    // Return only for a PCB-owned blocker on this board location; Export
+    // Return only for a PCB mounting-hole blocker on this board location; Export
     // revalidates that the row still exists when it takes focus.
-    let return_row = export_return.as_ref().and_then(|row| {
-        row.return_after_apply(Workspace::Pcb, &scope, [row.row_id.as_str()])
-            .map(str::to_owned)
-    });
+    let return_row = export_return
+        .as_ref()
+        .filter(|row| row.blocker_key == PCB_MOUNT_HOLES_FINDING)
+        .and_then(|row| {
+            row.return_after_apply(Workspace::Pcb, &scope, [row.row_id.as_str()])
+                .map(str::to_owned)
+        });
     let from_export = export_return.as_ref().is_some_and(|row| {
-        row.target_workspace() == Workspace::Pcb && row.scope.same_location(&scope)
+        row.blocker_key == PCB_MOUNT_HOLES_FINDING
+            && row.target_workspace() == Workspace::Pcb
+            && row.scope.same_location(&scope)
     });
 
     let on_preview = {

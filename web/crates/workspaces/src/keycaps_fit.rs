@@ -266,7 +266,11 @@ pub fn KeycapsFitInspector(
                                         };
                                         let src = &accepted.source;
                                         let board_id = &src.scope.board_id;
-                                        let matrices = fit_matrix_names(&document, board_id, &finding);
+                                        let matrices = if current {
+                                            fit_matrix_names(&document, board_id, &finding)
+                                        } else {
+                                            Vec::new()
+                                        };
                                         let matrix_label = match matrices.len() {
                                             0 => None,
                                             1 => Some(format!("Matrix · {}", matrices.join(", "))),

@@ -34,8 +34,10 @@ impl PinBudget {
         let peripheral_required = plan
             .peripherals
             .iter()
-            .map(|peripheral| peripheral.gpio_terminals.len())
-            .sum::<usize>()
+            .flat_map(|peripheral| peripheral.gpio_terminals.iter())
+            .map(|(_, function)| function.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
             .max(peripheral_allocated);
         Self {
             required: scan_required + peripheral_required,
