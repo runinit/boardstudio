@@ -13,6 +13,7 @@ pub(crate) mod inspector;
 pub(crate) mod overlays;
 pub(crate) mod state;
 
+pub(crate) use inspector::OutlineContourPreview;
 pub use inspector::OutlineVersionInspector;
 pub use overlays::{OutlineDraftCanvasOverlay, OutlinePointCanvasOverlay};
 pub use state::{

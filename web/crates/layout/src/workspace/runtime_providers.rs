@@ -152,4 +152,220 @@ mod bundle_slot_tests {
             "consumer must not re-render when the rebuilt bundle is unchanged"
         );
     }
+
+    #[test]
+    fn parts_to_layout_handoff_publishes_target_and_restores_matrix_selection_on_return() {
+        use boardstudio_application::SelectionMode;
+        use boardstudio_model::model::{Board, Layout, Matrix, Part, ProjectDoc};
+        use boardstudio_web_layout_core::layout_selection_kind::LayoutSelectionKind;
+        use boardstudio_web_ui_model::Workspace;
+        use boardstudio_web_ui_model::handoffs::PartsPlacementHandoff;
+        use boardstudio_web_ui_model::store::AppStore;
+
+        let mut doc = ProjectDoc::empty("handoff-doc", "Split handoff");
+        doc.boards.push(Board {
+            id: "board".into(),
+            name: "Board".into(),
+            outline_ids: Vec::new(),
+            part_ids: vec![
+                "matrix/left-matrix/r0c0".into(),
+                "matrix/right-matrix/r0c0".into(),
+            ],
+            net_ids: Vec::new(),
+            thickness: 1.6,
+            traces: Vec::new(),
+            vias: Vec::new(),
+        });
+        doc.definitions.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "switch", "name": "Switch", "kind": "switch",
+                "courtyard": [], "pads": []
+            }))
+            .expect("switch def"),
+        );
+        for (id, ref_name) in [
+            ("matrix/left-matrix/r0c0", "SW1"),
+            ("matrix/right-matrix/r0c0", "SW2"),
+        ] {
+            let part: Part = serde_json::from_value(serde_json::json!({
+                "id": id, "definitionId": "switch", "reference": ref_name,
+                "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0}, "side": "front"
+            }))
+            .expect("part");
+            doc.parts.push(part);
+        }
+        for (id, part_id) in [
+            ("left-matrix", "matrix/left-matrix/r0c0"),
+            ("right-matrix", "matrix/right-matrix/r0c0"),
+        ] {
+            let matrix: Matrix = serde_json::from_value(serde_json::json!({
+                "id": id, "rows": 1, "columns": 1,
+                "pitch": {"x": 19.05, "y": 19.05}, "origin": {"x": 0.0, "y": 0.0},
+                "definitionId": "switch",
+                "partIds": [part_id],
+                "boardId": "board",
+                "cells": []
+            }))
+            .expect("matrix");
+            doc.matrices.push(matrix);
+        }
+        doc.layouts.push(Layout {
+            id: "left".into(),
+            board_id: "board".into(),
+            name: "Left".into(),
+            matrix_ids: vec!["left-matrix".into()],
+            part_ids: Vec::new(),
+            mirror_link: None,
+        });
+        doc.layouts.push(Layout {
+            id: "right".into(),
+            board_id: "board".into(),
+            name: "Right".into(),
+            matrix_ids: vec!["right-matrix".into()],
+            part_ids: Vec::new(),
+            mirror_link: None,
+        });
+        let runtime = open_runtime(doc);
+
+        #[derive(Clone, Default)]
+        struct HandoffHandles(
+            Rc<RefCell<Option<(AppStore, SelectionAdapter, LayoutRuntimeBundle)>>>,
+        );
+
+        fn handoff_host() -> Element {
+            use boardstudio_web_ui_shared::ui::toast::ToastProvider;
+            rsx! { ToastProvider { HandoffFixture {} } }
+        }
+
+        #[component]
+        fn HandoffFixture() -> Element {
+            let runtime = use_context::<Rc<crate::runtime::Runtime>>();
+            let handles = use_context::<HandoffHandles>();
+            let store = use_app_store_test_provider(runtime.clone());
+            use_context_provider(|| store.panels);
+            use_context_provider(|| store.layers);
+            use_context_provider(|| {
+                boardstudio_web_ui_model::state::WorkspaceState(store.workspace)
+            });
+            boardstudio_web_ui_shared::layer_dock::use_layer_dock_provider();
+            boardstudio_web_ui_model::parts_state::use_assembly_action_provider();
+            use_layout_input();
+            let context = use_signal(|| None::<ScopedTreeContext>);
+            let anchor = use_signal(|| None::<Scope>);
+            let adapter = SelectionAdapter::new(context, anchor);
+            use_context_provider(|| adapter.clone());
+            let bundle = use_layout_runtime_providers();
+            *handles.0.borrow_mut() = Some((store, adapter, bundle));
+            rsx! {}
+        }
+
+        let handles = HandoffHandles::default();
+        let mut dom = VirtualDom::new(handoff_host);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context(handles.clone());
+        dom.rebuild_in_place();
+        crate::ported_suite::flush(&mut dom);
+
+        let (mut store, mut adapter, bundle) = handles.0.borrow().clone().expect("handoff handles");
+        let scope = runtime.scope().expect("scope");
+
+        // 1. Select a key in right-matrix while in Layout -> layout_target publishes "right".
+        let right_key = ScopedTreeContext {
+            scope: scope.clone(),
+            context: TreeContext::Key {
+                matrix_id: "right-matrix".into(),
+                row: 0,
+                column: 0,
+            },
+        };
+        dom.in_runtime(|| {
+            adapter.selected_context.set(Some(right_key.clone()));
+        });
+        crate::ported_suite::flush(&mut dom);
+        assert_eq!((bundle.layout_target)().as_deref(), Some("right"));
+
+        // 2. Fold into PartsPlacementHandoff and enter Parts, simulating browsing + override + part selection loss.
+        let handoff = PartsPlacementHandoff::observe(
+            None,
+            &scope,
+            Some(&right_key),
+            (bundle.layout_target)().as_deref(),
+        );
+        dom.in_runtime(|| {
+            store.workspace.set(Workspace::Parts);
+            adapter.selected_context.set(None);
+            let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
+            bundle
+                .layout_state
+                .selection_kind()
+                .set(LayoutSelectionKind::Part);
+            let mut target = bundle.layout_target;
+            target.set(Some("left".into()));
+        });
+        crate::ported_suite::flush(&mut dom);
+
+        // 3. Return via PartsPlacementHandoff::return_target() -> Layout restores parts, scope kind, and target.
+        let returned = handoff.return_target().cloned().expect("return target");
+        dom.in_runtime(|| {
+            adapter.selected_context.set(Some(returned));
+            store.workspace.set(Workspace::Layout);
+        });
+        crate::ported_suite::flush(&mut dom);
+
+        assert_eq!(
+            runtime.model().selected_part_ids,
+            vec!["matrix/right-matrix/r0c0".to_owned()]
+        );
+        assert_eq!(
+            (bundle.layout_state.selection_kind())(),
+            LayoutSelectionKind::Key
+        );
+        assert_eq!((bundle.layout_target)().as_deref(), Some("right"));
+
+        // 4. Repeat for TreeContext::Matrix returning to "left-matrix".
+        let left_matrix = ScopedTreeContext {
+            scope: scope.clone(),
+            context: TreeContext::Matrix {
+                matrix_id: "left-matrix".into(),
+            },
+        };
+        dom.in_runtime(|| {
+            adapter.selected_context.set(Some(left_matrix.clone()));
+        });
+        crate::ported_suite::flush(&mut dom);
+        assert_eq!((bundle.layout_target)().as_deref(), Some("left"));
+
+        let matrix_handoff = PartsPlacementHandoff::observe(
+            None,
+            &scope,
+            Some(&left_matrix),
+            (bundle.layout_target)().as_deref(),
+        );
+        dom.in_runtime(|| {
+            store.workspace.set(Workspace::Parts);
+            let _ = runtime.select_parts(Vec::new(), Vec::new(), SelectionMode::Replace);
+            bundle
+                .layout_state
+                .selection_kind()
+                .set(LayoutSelectionKind::Part);
+        });
+        crate::ported_suite::flush(&mut dom);
+        dom.in_runtime(|| {
+            adapter
+                .selected_context
+                .set(matrix_handoff.return_target().cloned());
+            store.workspace.set(Workspace::Layout);
+        });
+        crate::ported_suite::flush(&mut dom);
+
+        assert_eq!(
+            runtime.model().selected_part_ids,
+            vec!["matrix/left-matrix/r0c0".to_owned()]
+        );
+        assert_eq!(
+            (bundle.layout_state.selection_kind())(),
+            LayoutSelectionKind::Matrix
+        );
+        assert_eq!((bundle.layout_target)().as_deref(), Some("left"));
+    }
 }

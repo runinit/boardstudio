@@ -23,6 +23,7 @@ pub(super) fn outline_primary_settings(
                 ChoiceRow::<CornerStyle> {
                     aria_label: "Outline corners".to_owned(),
                     value: settings.settings.corners,
+                    choice_style: ChoiceStyle::Mode,
                     disabled: !enabled,
                     options: vec![
                         (CornerStyle::Sharp, "Sharp".to_owned()),
@@ -191,6 +192,7 @@ pub(super) fn outline_cleanup_settings(
                     ChoiceRow::<OutlineCleanupStyle> {
                         aria_label: "Cleanup style".to_owned(),
                         value: settings.repair.style,
+                        choice_style: ChoiceStyle::Mode,
                         disabled: !enabled,
                         options: vec![
                             (OutlineCleanupStyle::Cohesive, "Cohesive".to_owned()),
@@ -203,6 +205,7 @@ pub(super) fn outline_cleanup_settings(
                     ChoiceRow::<OutlineGapJoin> {
                         aria_label: "Gap fill corners".to_owned(),
                         value: settings.repair.gap_join,
+                        choice_style: ChoiceStyle::Mode,
                         disabled: !enabled,
                         options: vec![
                             (OutlineGapJoin::Round, "Round".to_owned()),

@@ -11,7 +11,7 @@ use boardstudio_web_layout_core::matrix_preset_logic::resize;
 use boardstudio_web_layout_core::rail_drag::nudge_session_is_ready;
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, TextCommitField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, CompactStepper, PanelAccordion, PanelSection, SubSection,
+    ChoiceRow, ChoiceStyle, CompactStepper, PanelAccordion, PanelSection, SubSection,
 };
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -302,6 +302,7 @@ pub fn MatrixInspector(
                     ChoiceRow::<SwitchOrientation> {
                         aria_label: "Orientation".to_owned(),
                         value: orientation_draft(),
+                        choice_style: ChoiceStyle::Mode,
                         disabled: busy(),
                         options: vec![
                             (SwitchOrientation::South, "South-facing".to_owned()),
@@ -348,6 +349,7 @@ pub fn MatrixInspector(
                         ChoiceRow::<DiodeDirection> {
                             aria_label: "Diode direction".to_owned(),
                             value: diode_direction,
+                            choice_style: ChoiceStyle::Mode,
                             options: vec![
                                 (DiodeDirection::Row2col, "Row → Col".to_owned()),
                                 (DiodeDirection::Col2row, "Col → Row".to_owned()),

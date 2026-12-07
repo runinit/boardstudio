@@ -59,6 +59,7 @@ pub(crate) struct CanvasSurface {
     pub tree_cell_anchor: AnchorRef,
     pub layout_state: LayoutWorkspaceState,
     pub transform_inspector: Option<MatrixTransformController>,
+    pub layout_target: Option<Signal<Option<String>>>,
     pub range_ids: Rc<Vec<String>>,
 }
 
@@ -149,15 +150,28 @@ fn use_cancel_callback(
     })
 }
 
-pub(crate) fn make_canvas_gesture_host(
-    store: AppStore,
-    adapter: SelectionAdapter,
-    interaction: LayoutInteraction,
-    input: LayoutInput,
-    navigation: CanvasNavigationState,
-    tree_cell_anchor: AnchorRef,
-    layout_state: LayoutWorkspaceState,
-) -> CanvasGestureHost {
+pub(crate) struct CanvasGestureHostInput {
+    pub store: AppStore,
+    pub adapter: SelectionAdapter,
+    pub interaction: LayoutInteraction,
+    pub input: LayoutInput,
+    pub navigation: CanvasNavigationState,
+    pub tree_cell_anchor: AnchorRef,
+    pub layout_state: LayoutWorkspaceState,
+    pub layout_target: Option<Signal<Option<String>>>,
+}
+
+pub(crate) fn make_canvas_gesture_host(host: CanvasGestureHostInput) -> CanvasGestureHost {
+    let CanvasGestureHostInput {
+        store,
+        adapter,
+        interaction,
+        input,
+        navigation,
+        tree_cell_anchor,
+        layout_state,
+        layout_target,
+    } = host;
     let runtime = store.runtime();
     CanvasGestureHost {
         pan_armed: Rc::new(move || interaction.pan_armed()),
@@ -227,6 +241,7 @@ pub(crate) fn make_canvas_gesture_host(
                         tree_cell_anchor: tree_cell_anchor.clone(),
                         layout_state,
                         transform_inspector: None,
+                        layout_target,
                         range_ids: Rc::default(),
                     },
                     navigation: navigation.clone(),
@@ -247,15 +262,28 @@ pub(crate) fn make_canvas_gesture_host(
     }
 }
 
-pub(crate) fn build_canvas_pointer(
-    scope: Scope,
-    owner: LayoutOwnerIdentity,
-    visible_ids: Vec<String>,
-    svg: SvgRef,
-    bounds: CanvasBounds,
-    tree_cell_anchor: AnchorRef,
-    transform_inspector: MatrixTransformController,
-) -> LayoutPointer {
+pub(crate) struct CanvasPointerInput {
+    pub scope: Scope,
+    pub owner: LayoutOwnerIdentity,
+    pub visible_ids: Vec<String>,
+    pub svg: SvgRef,
+    pub bounds: CanvasBounds,
+    pub tree_cell_anchor: AnchorRef,
+    pub transform_inspector: MatrixTransformController,
+    pub layout_target: Option<Signal<Option<String>>>,
+}
+
+pub(crate) fn build_canvas_pointer(input: CanvasPointerInput) -> LayoutPointer {
+    let CanvasPointerInput {
+        scope,
+        owner,
+        visible_ids,
+        svg,
+        bounds,
+        tree_cell_anchor,
+        transform_inspector,
+        layout_target,
+    } = input;
     let store = boardstudio_web_ui_model::use_app_store();
     let s = Rc::new(CanvasSurface {
         runtime: store.runtime(),
@@ -269,6 +297,7 @@ pub(crate) fn build_canvas_pointer(
         tree_cell_anchor,
         layout_state: use_context(),
         transform_inspector: Some(transform_inspector),
+        layout_target,
         range_ids: Rc::new(visible_ids),
     });
     let m = s.clone();
@@ -429,6 +458,19 @@ impl CanvasSurface {
         None
     }
 
+    fn sync_layout_target(&self) {
+        if let Some(selected) = self.adapter.selected_context.peek().as_ref()
+            && selected.scope == self.scope
+        {
+            objects::publish_layout_target(
+                &self.runtime,
+                self.layout_target,
+                &self.scope,
+                &selected.context,
+            );
+        }
+    }
+
     fn select_hit(
         &self,
         cur: &ReadModel,
@@ -494,6 +536,7 @@ impl CanvasSurface {
                     mode,
                 },
             );
+            self.sync_layout_target();
             return Some(mode);
         }
         let mut eff = mode;
@@ -515,6 +558,7 @@ impl CanvasSurface {
                         scope: sc.clone(),
                         context,
                     }));
+                    self.sync_layout_target();
                     return Some(mode);
                 }
                 eff = SelectionMode::Add;
@@ -526,6 +570,7 @@ impl CanvasSurface {
             Vec::new()
         };
         submit_sel(rt, ad, sc, context, eff, rng);
+        self.sync_layout_target();
         Some(mode)
     }
 

@@ -37,21 +37,22 @@ pub(super) fn manual_features(
                             OutlineFeature::PartEnvelope { .. } => "Generated perimeter",
                         };
                         rsx! {
-                            div { class: "flex items-center gap-1.5 [&>button:first-child]:flex-1 [&>button:first-child]:text-left", key: "outline-feature-{feature_id}",
-                                ToggleGroup {
-                                    aria_label: "Geometry selection",
-                                    pressed: Some(
-                                        if selected {
-                                            std::collections::HashSet::from([0usize])
-                                        } else {
-                                            std::collections::HashSet::new()
-                                        },
-                                    ),
-                                    on_pressed_change: {
+                            div { class: "flex items-center gap-1.5 min-w-0", key: "outline-feature-{feature_id}",
+                                button {
+                                    r#type: "button",
+                                    class: if selected {
+                                        "objects-tree-item is-selected flex-1 min-w-0"
+                                    } else {
+                                        "objects-tree-item flex-1 min-w-0"
+                                    },
+                                    "aria-current": selected.then_some("true"),
+                                    aria_pressed: selected,
+                                    disabled: !enabled,
+                                    onclick: {
                                         let feature_id = feature_id.clone();
                                         move |_| canvas_ui.write().selected_feature_id = Some(feature_id.clone())
                                     },
-                                    ToggleItem { index: 0usize, disabled: !enabled, "{feature_name} {index + 1}" }
+                                    span { class: "objects-tree-label", "{feature_name} {index + 1}" }
                                 }
                                 if matches!(feature, OutlineFeature::Polygon { .. }) {
                                     Button { variant: ButtonVariant::Secondary,

@@ -4,7 +4,7 @@ use crate::canvas_interaction::CanvasMode;
 use crate::objects::MatrixPlacementSource;
 use crate::outline::{self, OutlineInspectorData, OutlineUiState};
 use crate::part_placement::{self, PartPlacementHost, PartPlacementSession, canvas_world_center};
-use crate::workspace::canvas_adapter::make_canvas_gesture_host;
+use crate::workspace::canvas_adapter::{CanvasGestureHostInput, make_canvas_gesture_host};
 use crate::workspace::input::focus_workbench_if_body;
 use boardstudio_application::SelectionMode;
 use boardstudio_web_catalogue::bundled as catalogue_bundled;
@@ -128,16 +128,84 @@ pub(super) fn use_placement_and_bridge(
         panels,
     });
 
-    let gesture_host = make_canvas_gesture_host(
+    let gesture_host = make_canvas_gesture_host(CanvasGestureHostInput {
         store,
-        adapter.clone(),
+        adapter: adapter.clone(),
         interaction,
-        host.input,
-        host.canvas_navigation.clone(),
-        host.tree_cell_anchor.clone(),
+        input: host.input,
+        navigation: host.canvas_navigation.clone(),
+        tree_cell_anchor: host.tree_cell_anchor.clone(),
         layout_state,
-    );
+        layout_target: Some(layout_target),
+    });
     use_context_provider(|| gesture_host.clone());
+
+    let prev_workspace = use_hook(|| Rc::new(std::cell::Cell::new(host.active_workspace)));
+    use_effect({
+        let runtime = runtime.clone();
+        let adapter = adapter.clone();
+        let tree_cell_anchor = host.tree_cell_anchor.clone();
+        let prev_workspace = prev_workspace.clone();
+        move || {
+            let ws = workspace();
+            let selected = (adapter.selected_context)();
+            let _ = (store.snapshot_meta)();
+            let prev = prev_workspace.replace(ws);
+            if ws != Workspace::Layout {
+                return;
+            }
+            if prev == Workspace::Parts
+                && interaction.current().is_none()
+                && let Some(selected_ctx) = selected.as_ref()
+                && runtime.scope().as_ref() == Some(&selected_ctx.scope)
+            {
+                let model = runtime.model();
+                if boardstudio_web_ui_model::selection::context_is_current(
+                    &model,
+                    &selected_ctx.scope,
+                    &selected_ctx.context,
+                ) {
+                    layout_state.set_selection_kind_from_context(&selected_ctx.context);
+                    let owner = boardstudio_web_ui_model::selection::layout_owner_for_workspace(
+                        &runtime,
+                        Workspace::Layout,
+                    );
+                    boardstudio_web_ui_model::tree::update_tree_cell_anchor(
+                        &tree_cell_anchor,
+                        &owner,
+                        &model,
+                        Some(&selected_ctx.context),
+                    );
+                    let expected_ids = boardstudio_web_ui_model::selection::resolve_context(
+                        &model,
+                        &selected_ctx.context,
+                    );
+                    if expected_ids.as_ref() != Some(&model.selected_part_ids) {
+                        boardstudio_web_ui_model::selection::submit_context(
+                            &runtime,
+                            &adapter,
+                            boardstudio_web_ui_model::selection::ContextRequest {
+                                scope: selected_ctx.scope.clone(),
+                                context: selected_ctx.context.clone(),
+                                mode: SelectionMode::Replace,
+                            },
+                        );
+                    }
+                }
+            }
+            let mut target = layout_target;
+            if let Some(selected_ctx) = selected.as_ref() {
+                crate::objects::publish_layout_target(
+                    &runtime,
+                    Some(target),
+                    &selected_ctx.scope,
+                    &selected_ctx.context,
+                );
+            } else if target.peek().is_some() {
+                target.set(None);
+            }
+        }
+    });
 
     use_layout_transient_highlights(
         adapter,

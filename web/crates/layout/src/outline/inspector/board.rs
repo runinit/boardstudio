@@ -1,6 +1,7 @@
 //! The board-outline (non-perimeter) section of the outline Inspector.
 use super::super::overlays::OutlineDimension;
 use super::super::state::{OutlineInspectorData, OutlineSession};
+use super::return_to_board;
 use super::vec2_fields::vec2_fields;
 use crate::outline_settings::OutlineEdit;
 use boardstudio_model::model::{
@@ -13,14 +14,13 @@ use boardstudio_web_layout_core::outline::{
 };
 use boardstudio_web_ui_shared::inspector_fields::CheckboxField;
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, ItemCard, PanelAccordion, PanelSection, StatusBadgeTone, SubSection,
+    ChoiceRow, ChoiceStyle, ItemCard, PanelAccordion, PanelSection, StatusBadgeTone, SubSection,
 };
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
 use boardstudio_web_ui_shared::ui::checkbox::CheckboxState;
 use boardstudio_web_ui_shared::ui::field::FieldError;
-use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 use dioxus::prelude::*;
 
 mod connections;
@@ -69,7 +69,6 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
     let session = &outline.session;
     let versions = &outline.versions;
     let geometry = &outline.geometry;
-    let contour_view = contour_preview(&geometry.contours);
     let mut perimeter_open = session.ui.editing_points;
     let mut canvas_ui = session.ui.canvas_ui;
     let enabled = session.enabled;
@@ -92,32 +91,29 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
     rsx! {
         div {
             class: "grid min-w-0",
-            onkeydown: crate::objects::stop_space_pan,
             PanelSection {
                 title: "Board outline".to_owned(),
                 aria_label: "Board outline".to_owned(),
                 badge: session.board_name.clone(),
                 badge_tone: StatusBadgeTone::Neutral,
-                p { class: "od-hint m-0",
-                    "{ownership_summary(active_ownership)} · {geometry.contours.len()} accepted contours"
-                }
-                if let Some((view_box, paths)) = contour_view {
-                    svg {
-                        class: "block h-[150px] w-full rounded-md border border-border bg-canvas",
-                        role: "img",
-                        "aria-label": "Accepted active board outline",
-                        view_box: "{view_box}",
-                        g { transform: "scale(1,-1)",
-                            for (index, (points, hole)) in paths.iter().enumerate() {
-                                polygon {
-                                    key: "outline-preview-{index}",
-                                    class: if *hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
-                                    points: "{points}",
-                                }
-                            }
-                        }
+                div { class: "flex items-center justify-between gap-2",
+                    p { class: "od-hint m-0",
+                        "{ownership_summary(active_ownership)} · {geometry.contours.len()} accepted contours"
+                    }
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        button_type: "button",
+                        class: "flex-none",
+                        onclick: {
+                            let selected_context = session.selected_context;
+                            let scope = session.scope.clone();
+                            let board_id = session.board_id.clone();
+                            move |_| return_to_board(selected_context, &scope, &board_id)
+                        },
+                        "Done"
                     }
                 }
+                OutlineContourPreview { contours: geometry.contours.clone() }
                 div { class: "grid min-w-0 gap-2.5",
                     {versions::version_controls(&view, active_choice, active_ownership)}
                     {settings::outline_primary_settings(&view, active_ownership)}
@@ -207,6 +203,31 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     aria_label: "Advanced cleanup and clearance".to_owned(),
                     default_open: false,
                     {settings::outline_cleanup_settings(&view, active_ownership)}
+                }
+            }
+        }
+    }
+}
+
+/// Shared compact SVG preview of accepted board outline contours.
+#[component]
+pub(crate) fn OutlineContourPreview(contours: Vec<Contour>) -> Element {
+    let Some((view_box, paths)) = contour_preview(&contours) else {
+        return rsx! {};
+    };
+    rsx! {
+        svg {
+            class: "block h-[150px] w-full rounded-md border border-border bg-canvas",
+            role: "img",
+            "aria-label": "Accepted active board outline",
+            view_box: "{view_box}",
+            g { transform: "scale(1,-1)",
+                for (index, (points, hole)) in paths.iter().enumerate() {
+                    polygon {
+                        key: "outline-preview-{index}",
+                        class: if *hole { "fill-canvas stroke-destructive stroke-[0.3] [stroke-dasharray:0.8_0.55]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                        points: "{points}",
+                    }
                 }
             }
         }

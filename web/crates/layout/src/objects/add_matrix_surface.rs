@@ -81,6 +81,11 @@ pub fn AddMatrixSurface(props: AddMatrixSurfaceProps) -> Element {
                 Button {
                     variant: ButtonVariant::Secondary,
                     button_type: "button",
+                    class: if mode == AddMatrixMode::Single {
+                        "bg-(--choice-fill)! text-(--choice-ink)! border-transparent! opacity-100!"
+                    } else {
+                        ""
+                    },
                     aria_pressed: mode == AddMatrixMode::Single,
                     disabled: single_disabled,
                     onclick: to_single,
@@ -89,6 +94,11 @@ pub fn AddMatrixSurface(props: AddMatrixSurfaceProps) -> Element {
                 Button {
                     variant: ButtonVariant::Secondary,
                     button_type: "button",
+                    class: if mode == AddMatrixMode::Pair {
+                        "bg-(--choice-fill)! text-(--choice-ink)! border-transparent! opacity-100!"
+                    } else {
+                        ""
+                    },
                     aria_pressed: mode == AddMatrixMode::Pair,
                     disabled: pair_disabled,
                     onclick: to_pair,

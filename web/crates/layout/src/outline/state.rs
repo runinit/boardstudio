@@ -203,32 +203,42 @@ pub fn use_outline_state(
     );
     let owner_board = draft_owner
         .as_ref()
-        .and_then(|o| board_id_for_context(&o.context));
-    let (draft_active, draft_name) = runtime.model().accepted.as_ref().zip(owner_board).map_or(
-        (None, String::new()),
-        |(snap, bid)| {
+        .and_then(|o| board_id_for_context(&o.context))
+        .map(str::to_owned);
+    let (draft_active, draft_name) = runtime
+        .model()
+        .accepted
+        .as_ref()
+        .zip(owner_board.as_deref())
+        .map_or((None, String::new()), |(snap, bid)| {
             let (s, a) = active_outline(snap, bid);
             (
                 s.and_then(|s| s.active_version_id.clone()),
                 a.map(|v| v.name.clone()).unwrap_or_default(),
             )
-        },
-    );
+        });
     let drawing = crate::use_owner_generation(&(meta, draft_owner.clone(), draft_ws));
     let selection =
-        crate::use_owner_generation(&(draft_owner, draft_ws, draft_active, draft_scope));
+        crate::use_owner_generation(&(draft_owner, draft_ws, draft_active, draft_scope.clone()));
+    let outline_owner = crate::use_owner_generation(&(owner_board, draft_ws, draft_scope));
     let mut previous = use_hook(|| CopyValue::new(None));
     use_effect(use_reactive(
-        (&drawing, &selection),
-        move |(drawing, selection)| {
+        (&drawing, &selection, &outline_owner),
+        move |(drawing, selection, outline_owner)| {
             let last = *previous.read();
-            if last.is_none_or(|(old, _)| old != drawing) {
+            if last.is_none_or(|(old, _, _)| old != drawing) {
                 let mut drawing_op = drawing_operation;
                 drawing_op.set(None);
                 let mut canvas = canvas_ui;
                 canvas.write().drawing_points.clear();
             }
-            if last.is_none_or(|(_, old)| old != selection) {
+            if last.is_none_or(|(_, _, old)| old != outline_owner) {
+                let mut editing = editing_points;
+                if *editing.peek() {
+                    editing.set(false);
+                }
+            }
+            if last.is_none_or(|(_, old, _)| old != selection) {
                 let mut canvas = canvas_ui;
                 let mut c = canvas.write();
                 c.selected_feature_id = None;
@@ -238,7 +248,7 @@ pub fn use_outline_state(
                 v.version_name_draft = draft_name.clone();
                 v.version_name_failure = None;
             }
-            previous.set(Some((drawing, selection)));
+            previous.set(Some((drawing, selection, outline_owner)));
         },
     ));
     OutlineUiState {

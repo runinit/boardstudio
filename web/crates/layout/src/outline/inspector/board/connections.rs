@@ -31,26 +31,29 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                     role: "group",
                     aria_label: "Outline connections",
                     for (index, connection) in geometry.connections.iter().enumerate() {
-                    div {
-                        class: "flex items-center gap-1.5 [&>button:first-child]:flex-1 [&>button:first-child]:text-left",
-                        key: "outline-connection-{connection.id}",
-                        ToggleGroup {
-                            aria_label: "Geometry selection",
-                            pressed: Some(
-                                if selected_conn.as_deref() == Some(connection.id.as_str()) {
-                                    std::collections::HashSet::from([0usize])
-                                } else {
-                                    std::collections::HashSet::new()
-                                },
-                            ),
-                            on_pressed_change: {
-                                let id = connection.id.clone();
-                                move |_| canvas_ui.write().selected_connection_id = Some(id.clone())
-                            },
-                            ToggleItem { index: 0usize,
-                                "Connection {index + 1} · {connection.points.len()} points · {connection.width:.2} mm"
-                            }
-                        }
+                    {
+                        let selected = selected_conn.as_deref() == Some(connection.id.as_str());
+                        rsx! {
+                            div {
+                                class: "flex items-center gap-1.5 min-w-0",
+                                key: "outline-connection-{connection.id}",
+                                button {
+                                    r#type: "button",
+                                    class: if selected {
+                                        "objects-tree-item is-selected flex-1 min-w-0"
+                                    } else {
+                                        "objects-tree-item flex-1 min-w-0"
+                                    },
+                                    "aria-current": selected.then_some("true"),
+                                    aria_pressed: selected,
+                                    onclick: {
+                                        let id = connection.id.clone();
+                                        move |_| canvas_ui.write().selected_connection_id = Some(id.clone())
+                                    },
+                                    span { class: "objects-tree-label",
+                                        "Connection {index + 1} · {connection.points.len()} points · {connection.width:.2} mm"
+                                    }
+                                }
                         if let Some(before) = geometry.connection_feature.as_ref() {
                             Button { variant: ButtonVariant::Secondary,
     button_type: "button",
@@ -74,6 +77,8 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                 "Remove"
 
                              }
+                        }
+                    }
                         }
                     }
                 }
@@ -242,25 +247,23 @@ pub(super) fn connection_controls(view: &BoardInspectorView) -> Element {
                                     for (index, control) in connection.points.iter().enumerate() {
                                         {
                                             let point = connection_point_world(control, &geometry.outline_parts);
+                                            let selected = index == selected_pt;
                                             rsx! {
-                                                ToggleGroup {
+                                                button {
+                                                    key: "connection-point-{index}",
+                                                    r#type: "button",
+                                                    class: if selected {
+                                                        "od-net-row is-selected grid! w-full! grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] gap-2 rounded-none! px-2 py-1.5 text-left text-xs! font-normal! tabular-nums max-[760px]:min-h-control-touch"
+                                                    } else {
+                                                        "od-net-row grid! w-full! grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] gap-2 rounded-none! px-2 py-1.5 text-left text-xs! font-normal! tabular-nums max-[760px]:min-h-control-touch"
+                                                    },
                                                     aria_label: "Select connection point {index + 1}",
-                                                    pressed: Some(
-                                                        if index == selected_pt {
-                                                            std::collections::HashSet::from([0usize])
-                                                        } else {
-                                                            std::collections::HashSet::new()
-                                                        },
-                                                    ),
-                                                    on_pressed_change: move |_| canvas_ui.write().selected_point = index,
-                                                    ToggleItem {
-                                                        index: 0usize,
-                                                        key: "connection-point-{index}",
-                                                        aria_label: "Select connection point {index + 1}",
-                                                        span { "{index + 1}" }
-                                                        span { "{point.x:.3}" }
-                                                        span { "{point.y:.3}" }
-                                                    }
+                                                    "aria-current": selected.then_some("true"),
+                                                    aria_pressed: selected,
+                                                    onclick: move |_| canvas_ui.write().selected_point = index,
+                                                    span { "{index + 1}" }
+                                                    span { "{point.x:.3}" }
+                                                    span { "{point.y:.3}" }
                                                 }
                                             }
                                         }

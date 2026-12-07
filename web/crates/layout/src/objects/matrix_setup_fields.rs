@@ -96,7 +96,7 @@ pub fn MatrixAssemblyPicker(props: MatrixAssemblyPickerProps) -> Element {
                     if !pressed.is_empty() { family.set(Some(pressed)); }
                 },
                 for (index, label) in ["MX", "Choc"].iter().enumerate() {
-                    ToggleItem { index, class: "grid min-h-[58px] grid-cols-[28px_max-content] items-center justify-center gap-2 rounded-md p-1.5 text-left data-[state=on]:bg-selected data-[state=on]:text-selected-foreground [&_span]:grid [&_span]:min-w-0 [&_span]:gap-0.5 [&_small]:text-xs [&_small]:text-muted-foreground [&_strong]:font-semibold [&_svg]:size-[26px] [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.6]",
+                    ToggleItem { index, class: "grid min-h-[58px] grid-cols-[28px_max-content] items-center justify-center gap-2 rounded-md p-1.5 text-left data-[state=on]:bg-(--choice-fill) data-[state=on]:text-(--choice-ink) [&_span]:grid [&_span]:min-w-0 [&_span]:gap-0.5 [&_small]:text-xs [&_small]:text-muted-foreground data-[state=on]:[&_small]:text-(--choice-ink)/80 [&_strong]:font-semibold [&_svg]:size-[26px] [&_svg]:fill-none [&_svg]:stroke-current [&_svg]:stroke-[1.6]",
                         svg { view_box: "0 0 32 32", "aria-hidden": "true",
                             rect { x: "4", y: if index == 0 { "5" } else { "12" }, width: "24", height: if index == 0 { "16" } else { "9" }, rx: "3" }
                             path { d: "M8 25h16M12 21v4m8-4v4" }

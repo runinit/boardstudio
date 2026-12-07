@@ -246,7 +246,11 @@ pub(crate) fn scope_choices(
                 ToggleItem {
                     index,
                     id: format!("m1-layout-scope-{}", kind.label()),
-                    class: "layout-toolbar-control layout-scope-trigger",
+                    class: if selected == kind {
+                        "layout-toolbar-control layout-scope-trigger is-selected"
+                    } else {
+                        "layout-toolbar-control layout-scope-trigger"
+                    },
                     aria_label: format!("Select {}", kind.label()),
                     {selection_icon(kind)}
                     "{kind.label()}"

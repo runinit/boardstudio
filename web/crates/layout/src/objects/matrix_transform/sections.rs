@@ -8,7 +8,7 @@ use crate::objects::{TreeContext, stop_space_pan};
 use boardstudio_model::model::{MatrixSplayAffect, Mirror, Vec2};
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    ChoiceRow, PanelAccordion, PanelSection, SubSection,
+    ChoiceRow, ChoiceStyle, PanelAccordion, PanelSection, SubSection,
 };
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -182,6 +182,7 @@ fn render_column_section(
                 ChoiceRow::<MatrixSplayAffect> {
                     aria_label: "Splay affects".to_owned(),
                     value: affect(),
+                    choice_style: ChoiceStyle::Mode,
                     options: vec![
                         (MatrixSplayAffect::Column, "This column".to_owned()),
                         (MatrixSplayAffect::Following, "Following".to_owned()),

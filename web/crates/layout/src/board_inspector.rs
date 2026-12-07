@@ -3,10 +3,12 @@ use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
-use boardstudio_model::model::{CornerStyle, EditOperation, Operation, OutlineFeature};
+use boardstudio_model::model::{Contour, CornerStyle, EditOperation, Operation, OutlineFeature};
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::TextCommitField;
-use boardstudio_web_ui_shared::inspector_primitives::{KeyValueRow, PanelSection, StatusBadgeTone};
+use boardstudio_web_ui_shared::inspector_primitives::{
+    KeyValueRow, PanelSection, StatusBadgeTone, SubSection,
+};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
 use dioxus::prelude::*;
@@ -47,6 +49,7 @@ pub struct BoardInspectorProjection {
     pub outline_mode: String,
     pub outline_padding: String,
     pub outline_corners: String,
+    pub contours: Vec<Contour>,
     pub cutouts: Vec<(String, String)>,
     pub placed_parts: usize,
     pub editable: bool,
@@ -298,6 +301,12 @@ fn project_current(
             OutlineFeature::PartEnvelope { .. } => None,
         })
         .collect();
+    let contours = snapshot
+        .scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == board.id)
+        .map_or_else(Vec::new, |entry| entry.contours.clone());
     Some(BoardInspectorProjection {
         owner: BoardInspectorOwner {
             scope,
@@ -314,6 +323,7 @@ fn project_current(
         outline_mode,
         outline_padding,
         outline_corners,
+        contours,
         cutouts,
         placed_parts,
         editable: model.lifecycle == Lifecycle::Ready,
@@ -380,10 +390,10 @@ fn BoardInspectorBody(
     let accepted_name = projection.owner.accepted_name.clone();
     rsx! {
         PanelSection {
-            title: "Board outline".to_owned(),
+            title: "Board".to_owned(),
             aria_label: "Board Inspector",
-            badge: projection.outline_status,
-            badge_tone: if projection.outline_ready { StatusBadgeTone::Ready } else { StatusBadgeTone::Warn },
+            badge: format!("{} parts", projection.placed_parts),
+            badge_tone: StatusBadgeTone::Neutral,
             TextCommitField {
                 label: "Board name".to_owned(),
                 value: accepted_name.clone(),
@@ -403,32 +413,39 @@ fn BoardInspectorBody(
             if let Some(message) = failure() {
                 FieldError { "{message}" }
             }
+            p { class: "od-hint",
+                "Select a key, component, or matrix on the canvas or in Board to edit its properties."
+            }
+        }
+        PanelSection {
+            title: "Board outline".to_owned(),
+            aria_label: "Board outline",
+            badge: projection.outline_status,
+            badge_tone: if projection.outline_ready { StatusBadgeTone::Ready } else { StatusBadgeTone::Warn },
+            crate::outline::OutlineContourPreview { contours: projection.contours.clone() }
             div { class: "grid",
                 KeyValueRow { label: "Outline".to_owned(), value: projection.outline_mode.clone() }
                 KeyValueRow { label: "Padding".to_owned(), value: projection.outline_padding.clone() }
                 KeyValueRow { label: "Corners".to_owned(), value: projection.outline_corners.clone() }
-                KeyValueRow { label: "Placed parts".to_owned(), value: projection.placed_parts.to_string() }
+            }
+            if !projection.cutouts.is_empty() {
+                SubSection { title: format!("Cutouts ({})", projection.cutouts.len()),
+                    div { class: "grid",
+                        for (index, (label, meta)) in projection.cutouts.iter().enumerate() {
+                            KeyValueRow { key: "cutout-{index}", label: label.clone(), value: meta.clone() }
+                        }
+                    }
+                }
             }
             if let Some(on_edit_outline) = on_edit_outline {
                 Button {
                     variant: ButtonVariant::Secondary,
                     button_type: "button",
                     class: "justify-self-start",
+                    aria_label: "Edit outline",
                     onclick: move |_| on_edit_outline.call(()),
                     boardstudio_web_ui_shared::ui::icons::SlidersHorizontal { class: "size-[13px]" }
                     "Edit outline"
-                }
-            }
-            p { class: "od-hint",
-                "Select a key, component, or matrix on the canvas or in Board to edit its properties."
-            }
-        }
-        if !projection.cutouts.is_empty() {
-            PanelSection { title: "Cutouts".to_owned(), badge: projection.cutouts.len().to_string(),
-                div { class: "grid",
-                    for (index, (label, meta)) in projection.cutouts.iter().enumerate() {
-                        KeyValueRow { key: "cutout-{index}", label: label.clone(), value: meta.clone() }
-                    }
                 }
             }
         }
@@ -468,6 +485,7 @@ mod tests {
             outline_mode: "Auto-fit".into(),
             outline_padding: "2.0 mm".into(),
             outline_corners: "Fillet · 2.0 mm".into(),
+            contours: Vec::new(),
             cutouts: Vec::new(),
             placed_parts: 3,
             editable: true,
@@ -502,5 +520,49 @@ mod tests {
         projection.set(None);
         dom.render_immediate_to_vec();
         assert!(!*mounted.read(), "unmounted after projection clears");
+    }
+
+    #[test]
+    fn board_inspector_unifies_board_section_and_outline_launch_card_with_preview() {
+        fn fixture() -> Element {
+            let mut projection = sample_projection();
+            projection.contours = vec![Contour {
+                points: vec![
+                    boardstudio_model::model::Vec2 { x: 0.0, y: 0.0 },
+                    boardstudio_model::model::Vec2 { x: 20.0, y: 0.0 },
+                    boardstudio_model::model::Vec2 { x: 20.0, y: 10.0 },
+                    boardstudio_model::model::Vec2 { x: 0.0, y: 10.0 },
+                ],
+                hole: false,
+            }];
+            projection.cutouts = vec![("Cutout 1".into(), "4.0 × 4.0 mm".into())];
+            let state = BoardInspectorState {
+                projection: Some(projection),
+                on_rename: EventHandler::new(|_| {}),
+                mounted: use_hook(|| CopyValue::new(false)),
+                failure: use_signal(|| None::<String>),
+            };
+            rsx! {
+                BoardInspector {
+                    state,
+                    on_edit_outline: Some(EventHandler::new(|()| {})),
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(fixture);
+        let rendered = format!("{:?}", dom.rebuild_to_vec());
+        for expected in [
+            "Board Inspector",
+            "Board outline",
+            "viewBox",
+            "0,0 20,0 20,10 0,10",
+            "Cutouts (1)",
+            "Cutout 1",
+            "Edit outline",
+            "3 parts",
+        ] {
+            assert!(rendered.contains(expected), "missing {expected}");
+        }
     }
 }

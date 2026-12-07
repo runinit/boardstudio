@@ -3,9 +3,9 @@ use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant
 
 use super::overlays::OutlineCoordinate;
 use super::state::{OutlineInspectorData, OutlineSession};
+use boardstudio_application::Scope;
 use boardstudio_model::model::{EditPhase, Vec2};
 use boardstudio_web_layout_core::outline::OutlineActionKind;
-use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 
 use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_shared::dom;
@@ -15,12 +15,58 @@ use dioxus::prelude::*;
 
 mod board;
 mod vec2_fields;
+pub(crate) use board::OutlineContourPreview;
 use board::{BoardInspectorView, board_outline_inspector};
+
+/// Return from the Board outline editor to the Board Inspector and focus Board name.
+pub(super) fn return_to_board(
+    mut selected_context: Signal<Option<crate::objects::ScopedTreeContext>>,
+    scope: &Scope,
+    board_id: &str,
+) {
+    let Some(selected) = selected_context.read().clone() else {
+        return;
+    };
+    if selected.scope != *scope
+        || !matches!(
+            &selected.context,
+            crate::objects::TreeContext::Outline { board_id: selected_board }
+                | crate::objects::TreeContext::OutlineVersion { board_id: selected_board, .. }
+            if selected_board == board_id
+        )
+    {
+        return;
+    }
+    selected_context.set(Some(crate::objects::ScopedTreeContext {
+        scope: scope.clone(),
+        context: crate::objects::TreeContext::Board {
+            board_id: board_id.to_owned(),
+        },
+    }));
+    let focus_scope = scope.clone();
+    let focus_board_id = board_id.to_owned();
+    spawn(async move {
+        platform::sleep(0).await;
+        if !selected_context.read().as_ref().is_some_and(|selected| {
+            selected.scope == focus_scope
+                && matches!(
+                    &selected.context,
+                    crate::objects::TreeContext::Board { board_id } if board_id == &focus_board_id
+                )
+        }) {
+            return;
+        }
+        if let Some(input) = dom::query("input[aria-label='Board name']") {
+            dom::focus(&input);
+        }
+    });
+}
 
 #[component]
 pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
     let session = &outline.session;
     let mut perimeter_open = session.ui.editing_points;
+    let mut drawing_operation = session.ui.drawing_operation;
     let mut canvas_ui = session.ui.canvas_ui;
     let enabled = session.enabled;
     let draft_serial = use_signal(|| 0u64);
@@ -67,69 +113,31 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
         .map(|perimeter| perimeter.points.len())
         .unwrap_or_default();
     rsx! {
-        if perimeter_open() {
-            if let Some(perimeter) = perimeter.as_ref() {
-                div {
-                    class: "grid min-w-0",
-                    onkeydown: {
-                        let mut selected_context = session.selected_context;
-                        let scope = session.scope.clone();
-                        let board_id = session.board_id.clone();
-                        move |event: KeyboardEvent| {
-                            crate::objects::stop_space_pan(event.clone());
-                            if event.data().key().to_string() != "Escape" {
-                                return;
-                            }
-                            event.prevent_default();
-                            event.stop_propagation();
-                            let Some(selected) = selected_context.read().clone() else {
-                                return;
-                            };
-                            if selected.scope != scope
-                                || !matches!(
-                                    selected.context,
-                                    crate::objects::TreeContext::Outline { board_id: selected_board }
-                                    if selected_board == board_id
-                                )
-                            {
-                                return;
-                            }
-                            selected_context
-                                .set(
-                                    Some(crate::objects::ScopedTreeContext {
-                                        scope: scope.clone(),
-                                        context: crate::objects::TreeContext::Board {
-                                            board_id: board_id.clone(),
-                                        },
-                                    }),
-                                );
-                            let focus_context = selected_context;
-                            let focus_scope = scope.clone();
-                            let focus_board_id = board_id.clone();
-                            spawn(async move {
-                                platform::sleep(0).await;
-                                if !focus_context
-                                    .read()
-                                    .as_ref()
-                                    .is_some_and(|selected| {
-                                        selected.scope == focus_scope
-                                            && matches!(
-                                                &selected.context,
-                                                crate::objects::TreeContext::Board { board_id }
-                                                if board_id == &focus_board_id
-                                            )
-                                    })
-                                {
-                                    return;
-                                }
-                                if let Some(input) =
-                                    dom::query("input[aria-label='Board name']")
-                                {
-                                    dom::focus(&input);
-                                }
-                            });
-                        }
-                    },
+        div {
+            class: "grid min-w-0",
+            onkeydown: {
+                let selected_context = session.selected_context;
+                let scope = session.scope.clone();
+                let board_id = session.board_id.clone();
+                move |event: KeyboardEvent| {
+                    crate::objects::stop_space_pan(event.clone());
+                    if event.data().key().to_string() != "Escape" {
+                        return;
+                    }
+                    event.prevent_default();
+                    event.stop_propagation();
+                    if drawing_operation().is_some() {
+                        canvas_ui.write().drawing_points.clear();
+                        drawing_operation.set(None);
+                    } else if perimeter_open() {
+                        perimeter_open.set(false);
+                    } else {
+                        return_to_board(selected_context, &scope, &board_id);
+                    }
+                }
+            },
+            if perimeter_open() {
+                if let Some(perimeter) = perimeter.as_ref() {
                     PanelSection {
                         title: "Perimeter".to_owned(),
                         aria_label: "Perimeter",
@@ -252,25 +260,25 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                                 span { "Y · mm" }
                             }
                             for (index, point) in perimeter.canvas_points.iter().enumerate() {
-                                ToggleGroup {
-                                    class: "w-full! rounded-none! p-0!",
-                                    aria_label: "Select outline point {index + 1}",
-                                    pressed: Some(
-                                        if index == point_index {
-                                            std::collections::HashSet::from([0usize])
-                                        } else {
-                                            std::collections::HashSet::new()
-                                        },
-                                    ),
-                                    on_pressed_change: move |_| canvas_ui.write().selected_point = index,
-                                    ToggleItem {
-                                        class: "grid! w-full! grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] gap-2 rounded-none! px-2 py-1.5 text-left text-xs! font-normal! tabular-nums max-[760px]:min-h-control-touch",
-                                        index: 0usize,
-                                        key: "outline-point-{index}",
-                                        aria_label: "Select outline point {index + 1}",
-                                        span { "{index + 1}" }
-                                        span { "{point.x:.3}" }
-                                        span { "{point.y:.3}" }
+                                {
+                                    let selected = index == point_index;
+                                    rsx! {
+                                        button {
+                                            key: "outline-point-{index}",
+                                            r#type: "button",
+                                            class: if selected {
+                                                "od-net-row is-selected grid! w-full! grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] gap-2 rounded-none! px-2 py-1.5 text-left text-xs! font-normal! tabular-nums max-[760px]:min-h-control-touch"
+                                            } else {
+                                                "od-net-row grid! w-full! grid-cols-[54px_minmax(0,1fr)_minmax(0,1fr)] gap-2 rounded-none! px-2 py-1.5 text-left text-xs! font-normal! tabular-nums max-[760px]:min-h-control-touch"
+                                            },
+                                            aria_label: "Select outline point {index + 1}",
+                                            "aria-current": selected.then_some("true"),
+                                            aria_pressed: selected,
+                                            onclick: move |_| canvas_ui.write().selected_point = index,
+                                            span { "{index + 1}" }
+                                            span { "{point.x:.3}" }
+                                            span { "{point.y:.3}" }
+                                        }
                                     }
                                 }
                             }
@@ -284,9 +292,9 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                         }
                     }
                 }
+            } else {
+                {board_outline_inspector(BoardInspectorView { outline: outline.clone(), draft_serial, active_selection, point_attachment })}
             }
-        } else {
-            {board_outline_inspector(BoardInspectorView { outline: outline.clone(), draft_serial, active_selection, point_attachment })}
         }
     }
 }

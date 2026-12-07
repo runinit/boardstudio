@@ -16,7 +16,8 @@ use crate::objects::{
 };
 use crate::part_placement::PartPlacementSession;
 use crate::workspace::canvas_adapter::{
-    CanvasAdapter, CanvasSurface, PlacementSessions, build_canvas_pointer, use_canvas_surface,
+    CanvasAdapter, CanvasPointerInput, CanvasSurface, PlacementSessions, build_canvas_pointer,
+    use_canvas_surface,
 };
 use crate::workspace::input::LayoutInput;
 use crate::workspace::runtime_providers::{
@@ -149,15 +150,16 @@ fn LayoutWorkspaceBody(
     let visible = board_visible_parts(&document, &model.active_board_id);
     let visible_ids: Vec<String> = visible.iter().map(|part| part.id.clone()).collect();
     let interaction_version = use_signal(|| 0_u64);
-    let pointer = build_canvas_pointer(
-        render_scope.clone(),
-        owner.clone(),
-        visible_ids.clone(),
-        canvas_out.svg.clone(),
-        canvas_out.scene_bounds.canvas_bounds(),
-        bundle.tree_cell_anchor.clone(),
-        bundle.matrix_transform_inspector.clone(),
-    );
+    let pointer = build_canvas_pointer(CanvasPointerInput {
+        scope: render_scope.clone(),
+        owner: owner.clone(),
+        visible_ids: visible_ids.clone(),
+        svg: canvas_out.svg.clone(),
+        bounds: canvas_out.scene_bounds.canvas_bounds(),
+        tree_cell_anchor: bundle.tree_cell_anchor.clone(),
+        transform_inspector: bundle.matrix_transform_inspector.clone(),
+        layout_target: Some(bundle.layout_target),
+    });
 
     let outline_editing = bundle.outline_inspector.as_ref().is_some_and(|d| {
         (d.session.ui.editing_points)() || (d.session.ui.drawing_operation)().is_some()
@@ -186,6 +188,7 @@ fn LayoutWorkspaceBody(
                 tree_cell_anchor: bundle.tree_cell_anchor.clone(),
                 layout_state,
                 transform_inspector: Some(bundle.matrix_transform_inspector.clone()),
+                layout_target: Some(bundle.layout_target),
                 range_ids: Rc::new(visible_ids),
             },
             navigation: canvas_navigation,
@@ -1607,5 +1610,101 @@ mod stage_chrome_tests {
                 "expected {expected} directly inside unified Placement & relations list"
             );
         }
+    }
+
+    #[test]
+    fn outline_editor_flow_uses_solid_selection_and_compact_scope_markers() {
+        use dioxus::core::{AttributeValue, Mutation};
+        let mut doc = switch_document("outline-ui", "Outline UI", &["part"]);
+        doc.boards[0].outline_ids.push("env".into());
+        doc.outline
+            .push(boardstudio_model::model::OutlineFeature::PartEnvelope {
+                id: "env".into(),
+                margin: 2.0,
+                settings: Default::default(),
+                connections: vec![],
+                part_ids: vec!["part".into()],
+                operation: boardstudio_model::model::Operation::Add,
+            });
+        let runtime = open_runtime(doc);
+        let handles = FixtureHandles::default();
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((false, false));
+        dom.provide_root_context(InspectorSelection(Some(TreeContext::Outline {
+            board_id: "board".into(),
+        })));
+        dom.provide_root_context(handles.clone());
+        let mutations = dom.rebuild_to_vec();
+        let rendered = format!("{mutations:?}");
+        assert!(
+            rendered.contains("Active outline") && rendered.contains("Outline corners"),
+            "outline editor renders Active outline and Outline corners"
+        );
+        assert!(
+            mutations.edits.iter().any(|edit| matches!(
+                edit,
+                Mutation::SetAttribute {
+                    name: "data-choice-style",
+                    value: AttributeValue::Text(v),
+                    ..
+                } if v == "mode"
+            )),
+            "outline corners ChoiceRow must opt into ChoiceStyle::Mode"
+        );
+        let state = handles.0.borrow().expect("fixture handles captured");
+        let mut panels = state.store.panels.active;
+        dom.in_runtime(|| panels.set(Some(boardstudio_web_ui_model::state::PanelSide::Objects)));
+        let obj_mutations = dom.render_immediate_to_vec();
+        assert!(
+            obj_mutations.edits.iter().any(|edit| matches!(
+                edit,
+                Mutation::SetAttribute {
+                    name: "class",
+                    value: AttributeValue::Text(c),
+                    ..
+                } if c == "objects-tree-item is-selected"
+            )) && obj_mutations.edits.iter().any(|edit| matches!(
+                edit,
+                Mutation::SetAttribute {
+                    name: "aria-current",
+                    value: AttributeValue::Text(v),
+                    ..
+                } if v == "true"
+            )),
+            "Board edge tree item must carry is-selected and aria-current=\"true\""
+        );
+    }
+
+    #[test]
+    fn matrix_inspector_and_key_size_opt_into_solid_choice_style() {
+        use crate::ported_suite::key_selection_actions_tests::open_cross_matrix_selection;
+        use dioxus::core::{AttributeValue, Mutation};
+        let runtime = open_cross_matrix_selection();
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((false, false));
+        dom.provide_root_context(InspectorSelection(Some(TreeContext::Matrix {
+            matrix_id: "matrix".into(),
+        })));
+        let mutations = dom.rebuild_to_vec();
+        let mode_count = mutations
+            .edits
+            .iter()
+            .filter(|edit| {
+                matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name: "data-choice-style",
+                        value: AttributeValue::Text(v),
+                        ..
+                    } if v == "mode"
+                )
+            })
+            .count();
+        assert!(
+            mode_count >= 3,
+            "expected Orientation, Diode direction, and Key size ChoiceRows to set data-choice-style=\"mode\", got {mode_count}"
+        );
     }
 }

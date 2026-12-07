@@ -230,6 +230,7 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
                     button {
                         r#type: "button",
                         class: if outline_selected { "objects-tree-item is-selected" } else { "objects-tree-item" },
+                        "aria-current": outline_selected.then_some("true"),
                         onclick: move |_| on_edit_outline.call(()),
                         span { class: "objects-tree-glyph",
                             icons::Maximize { class: "size-3.5" }

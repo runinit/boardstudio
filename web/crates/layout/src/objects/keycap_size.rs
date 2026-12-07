@@ -9,7 +9,7 @@ use boardstudio_web_layout_core::keycap_size_logic::{
 };
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
-use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, SectionHeading};
+use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, ChoiceStyle, SectionHeading};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
 use boardstudio_web_ui_shared::ui::field::FieldError;
@@ -349,6 +349,7 @@ pub fn KeySizeControls(state: KeySizeState) -> Element {
                 value: active_preset,
                 options: preset_options,
                 wrap: true,
+                choice_style: ChoiceStyle::Mode,
                 disabled: !editable,
                 on_select: on_preset_select,
             }
