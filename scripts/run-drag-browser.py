@@ -1445,7 +1445,7 @@ class Smoke:
         esc_handle = self.case_handle_point(("mag-rail-handle:",))
         if esc_handle is not None:
             input_actions(self.browser, "pointer", move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
-        self.evaluate("window.caseLive.renderer?.orbit?.(0.25, 0.15); true")
+        self.evaluate("(() => { window.caseLive.renderer?.orbit?.(0.25, 0.15); return true; })()")
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
         key(self.browser, ESCAPE, "keyDown", "keyUp")
