@@ -1,26 +1,4 @@
-use super::CaseActions;
-use super::actions::use_case_actions;
-use super::auto_generation::{
-    after_first_paint_exact_first, blocked_settings_owner, should_allow_draft_over_stale,
-    should_skip_paint_settle, start_automatic_generation, wait_for_pending_board_meshes,
-};
-use super::toolbar::CaseToolbar;
-use crate::case_generation_lifecycle::{AutomaticCaseGeneration, CaseSceneFidelity};
-use crate::case_viewport::use_case_scenes;
-use crate::mechanical_settings::MechanicalSettingsSlot;
-use crate::runtime::Runtime;
-use crate::shared_viewer::{CaseViewport, CaseViewportSource};
-use boardstudio_application::{GenerationStatus, Lifecycle};
-use boardstudio_model::model::{Finding, MechanicalAssembly, Severity};
-use boardstudio_web_runtime::platform;
-use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
-use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
-use boardstudio_web_ui_shared::ui::{
-    alert::{Alert, AlertDescription, AlertVariant},
-    button::{Button, ButtonVariant},
-};
-use dioxus::prelude::*;
-use std::rc::Rc;
+use super::{actions::use_case_actions, auto_generation::*, *};
 
 #[component]
 pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {

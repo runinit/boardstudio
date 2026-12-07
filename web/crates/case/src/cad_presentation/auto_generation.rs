@@ -1,12 +1,4 @@
-use crate::case_generation_lifecycle::{AutomaticCaseGeneration, CaseGenerationOwner};
-use crate::mechanical_settings::MechanicalSettingsState;
-use crate::runtime::{CadScene, Runtime};
-use crate::viewport_camera::current_exact_case;
-use boardstudio_application::{Durability, GenerationStatus};
-use boardstudio_web_runtime::platform;
-use boardstudio_web_ui_model::ScopedOwner;
-use dioxus::prelude::*;
-use std::rc::Rc;
+use super::*;
 
 /// Whether the automatic-generation task may skip its 120 ms post-paint
 /// settle delay: only on fresh Case entry — no debounce (no prior exact

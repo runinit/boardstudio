@@ -140,6 +140,45 @@ def _strip_rust_comments_and_strings(src: str) -> str:
     return "".join(out)
 
 
+def _is_cfg_test_attr(s: str) -> bool:
+    if not s.startswith("#[cfg("):
+        return False
+    start = s.find("(") + 1
+    depth = 1
+    end = -1
+    for idx in range(start, len(s)):
+        if s[idx] == "(":
+            depth += 1
+        elif s[idx] == ")":
+            depth -= 1
+            if depth == 0:
+                end = idx
+                break
+    if end == -1:
+        return False
+    inner = s[start:end].strip()
+    if inner == "test":
+        return True
+    if not (inner.startswith("all(") and inner.endswith(")")):
+        return False
+    clauses: list[str] = []
+    cur: list[str] = []
+    clause_depth = 0
+    for ch in inner[4:-1]:
+        if ch == "(":
+            clause_depth += 1
+        elif ch == ")":
+            clause_depth -= 1
+        elif ch == "," and clause_depth == 0:
+            clauses.append("".join(cur).strip())
+            cur.clear()
+            continue
+        cur.append(ch)
+    if cur:
+        clauses.append("".join(cur).strip())
+    return "test" in clauses
+
+
 @cache
 def _test_lines_in_file(ref: str, path: str) -> frozenset[int]:
     if not path.endswith(".rs"):
@@ -149,9 +188,7 @@ def _test_lines_in_file(ref: str, path: str) -> frozenset[int]:
     result: set[int] = set()
     for i, line in enumerate(lines):
         s = line.strip()
-        is_cfg_test = s.startswith("#[cfg(") and bool(re.search(r"\btest\b", s)) and not bool(
-            re.search(r"\b(?:not|any)\(", s)
-        )
+        is_cfg_test = _is_cfg_test_attr(s)
         is_test_attr = s.startswith(("#[test]", "#[wasm_bindgen_test", "#[rstest]"))
         if not (is_cfg_test or is_test_attr):
             continue

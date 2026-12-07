@@ -1,18 +1,4 @@
-use super::CaseActions;
-use super::CaseTransientView;
-use super::actions::use_case_actions;
-use crate::runtime::MechanicalPackageScope;
-use boardstudio_web_ui_model::mechanical_export::MechanicalExportOptions;
-use boardstudio_web_ui_shared::inspector_primitives::StatusBadge;
-use boardstudio_web_ui_shared::ui::{
-    button::{Button, ButtonVariant},
-    checkbox::{Checkbox, CheckboxState},
-    field::FieldLabel,
-};
-use boardstudio_web_ui_shared::viewport_3d::{
-    AssemblyView, CameraViewPreset, RenderMode, Viewport3dControlBridge,
-};
-use dioxus::prelude::*;
+use super::{actions::use_case_actions, *};
 
 /// Dedicated leaf component for the Case toolbar's Display shelf.
 ///
@@ -21,7 +7,6 @@ use dioxus::prelude::*;
 /// re-renders `CaseWorkspace` or `MechanicalSettings`.
 #[component]
 pub(super) fn CaseDisplayShelf(has_generated_bodies: bool) -> Element {
-    use boardstudio_web_ui_shared::stage_toolbar::{stage_choice_shelf, stage_separator};
     let case_transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
     let display_state = use_memo(move || {
         case_transient.map(|transient| {
@@ -93,10 +78,6 @@ pub(crate) fn use_case_toolbar_parts(
     actions: Option<&CaseActions>,
     edit_groups: &[usize],
 ) -> boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts {
-    use boardstudio_web_ui_shared::stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_separator,
-        use_stage_toolbar_state,
-    };
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let edit_mode =
         try_use_context::<crate::workspace::CaseWorkspaceState>().map(|s| s.edit_mode());
@@ -279,11 +260,10 @@ fn CaseBuildControls(actions: CaseActions, #[props(default)] shelf: bool) -> Ele
     } else {
         CheckboxState::Unchecked
     };
-    let label_class = if shelf {
-        "flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11"
-    } else {
-        "mx-1.5 flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11"
-    };
+    let label_class = format!(
+        "{}flex flex-none items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground [@media(pointer:coarse)]:min-h-11",
+        if shelf { "" } else { "mx-1.5 " }
+    );
     let toggle = rsx! {
         FieldLabel { class: label_class, html_for: live_preview_id.clone(),
             Checkbox {

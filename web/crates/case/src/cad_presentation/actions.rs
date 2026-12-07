@@ -1,20 +1,4 @@
-use super::auto_generation::exact_scene;
-use crate::case_generation_lifecycle::{
-    AutomaticCaseGeneration, CaseGenerationOwner, CaseGeometryStatus, case_generation_title,
-};
-use crate::runtime::{CadScene, MechanicalPackageScope, Runtime};
-use boardstudio_application::{Durability, GenerationStatus};
-use boardstudio_web_ui_model::mechanical_export::{
-    MechanicalExportOptions, mechanical_export_options_if_cached,
-};
-use boardstudio_web_ui_model::use_app_store;
-use boardstudio_web_ui_shared::inspector_primitives::{PanelSection, StatusBadgeTone, SummaryCard};
-use boardstudio_web_ui_shared::ui::{
-    button::{Button, ButtonVariant},
-    checkbox::CheckboxState,
-};
-use dioxus::prelude::*;
-use std::rc::Rc;
+use super::{auto_generation::exact_scene, *};
 
 fn case_build_card(
     section_title: &str,
