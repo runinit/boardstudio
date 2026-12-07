@@ -1180,3 +1180,353 @@ fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
     assert_eq!(cut["zMin"], -20.0);
     assert_eq!(cut["zMax"], 20.0);
 }
+
+// Wave CMR-2C: end-to-end Core + prepared CaseIR coverage for continuous
+// magnetic rails (Bar and DiscArray) and discrete circular magnets. These
+// exercise the same `resolve-mechanical` wire path as the fixture tests
+// above, then lower the resolved assembly through `CoreEngine::prepare_case`.
+
+fn magnetic_document(
+    closure: CaseClosureSpec,
+    method: PlateMethod,
+    style: GasketStyle,
+    plate_mode: PlateMode,
+) -> Value {
+    let mut typed: ProjectDoc = serde_json::from_value(internal_document()).unwrap();
+    let config = typed.mechanical.as_mut().unwrap();
+    if method == PlateMethod::Cnc {
+        // CNC top cases tap their inserts; the fixture's heat-set spec is printed-only.
+        if let Some(settings) = config.internal_gasket.as_mut() {
+            settings.hardware.installation = InsertInstallation::Tapped;
+        }
+    }
+    config.method = method;
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style,
+        carrier: GasketCarrier::Pcb,
+        plate_mode,
+        compression: None,
+        closure: Some(closure),
+        two_piece: None,
+    });
+    serde_json::to_value(typed).unwrap()
+}
+
+fn resolve_typed(doc: Value) -> MechanicalAssembly {
+    let resolved = resolve_internal(doc);
+    assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+    serde_json::from_value(resolved).unwrap()
+}
+
+fn case_body<'a>(assembly: &'a MechanicalAssembly, id: &str) -> &'a CaseIR {
+    assembly
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == id)
+        .unwrap_or_else(|| panic!("case body {id}"))
+}
+
+fn rail_ops(assembly: &MechanicalAssembly, body_id: &str, prefix: &str) -> Vec<String> {
+    case_body(assembly, body_id)
+        .body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractPrism {
+                id,
+                semantic: Some(FeatureSemantic::MagnetRail),
+                ..
+            }
+            | BodyOp::SubtractCylinder {
+                id,
+                semantic: Some(FeatureSemantic::MagnetRail),
+                ..
+            } if id.starts_with(prefix) => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn magnet_pocket_ops(assembly: &MechanicalAssembly, body_id: &str, prefix: &str) -> Vec<String> {
+    case_body(assembly, body_id)
+        .body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractCylinder {
+                id,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+                ..
+            } if id.starts_with(prefix) => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_step_rabbet(assembly: &MechanicalAssembly, body_id: &str) -> bool {
+    case_body(assembly, body_id)
+        .body
+        .ops
+        .iter()
+        .any(|op| matches!(op, BodyOp::StepRabbet { .. }))
+}
+
+#[test]
+fn magnetic_rails_bar_builds_opposed_channels_bom_and_prepares() {
+    for (method, expect_arcs) in [(PlateMethod::Printed, false), (PlateMethod::Cnc, true)] {
+        let assembly = resolve_typed(magnetic_document(
+            CaseClosureSpec::default_magnetic_rails(),
+            method.clone(),
+            GasketStyle::PoronStrip,
+            PlateMode::Plated,
+        ));
+        assert!(
+            assembly.magnetic_rails.len() >= 3,
+            "{method:?} expected >= 3 rails, got {}",
+            assembly.magnetic_rails.len()
+        );
+        for rail in &assembly.magnetic_rails {
+            assert!(rail.length >= 15.0 - 1e-9, "rail {} too short", rail.id);
+            assert!(rail.disc_centers.is_empty(), "Bar rail carries no discs");
+            assert!(matches!(
+                rail.profile,
+                MagneticRailProfile::Bar {
+                    end_cap: MagneticRailEndCap::Auto
+                }
+            ));
+            assert!(rail.fit_error.is_none(), "rail {} fit error", rail.id);
+        }
+        assert_eq!(
+            rail_ops(&assembly, "bottom", "magnet-rail-lower:").len(),
+            assembly.magnetic_rails.len(),
+            "{method:?} lower channels"
+        );
+        assert_eq!(
+            rail_ops(&assembly, "top-case", "magnet-rail-upper:").len(),
+            assembly.magnetic_rails.len(),
+            "{method:?} upper channels"
+        );
+        // Rounded CNC stadium ends keep exact arcs; printed ends stay square.
+        let lower = case_body(&assembly, "bottom");
+        let arcs = lower.body.ops.iter().any(|op| match op {
+            BodyOp::SubtractPrism { ring, .. } => ring
+                .segments
+                .iter()
+                .any(|segment| matches!(segment, RingSegment::Arc { .. })),
+            _ => false,
+        });
+        assert_eq!(arcs, expect_arcs, "{method:?} end-cap arcs");
+        assert!(has_step_rabbet(&assembly, "bottom"), "{method:?} step lip");
+        assert!(
+            has_step_rabbet(&assembly, "top-case"),
+            "{method:?} step lip"
+        );
+        assert!(
+            assembly.pcb_mount_requirements.is_empty(),
+            "magnetic closure must not project PCB drills"
+        );
+        let bom: u32 = assembly
+            .generated_materials
+            .iter()
+            .filter(|item| item.id.starts_with("magnet-rail:"))
+            .map(|item| item.quantity)
+            .sum();
+        assert_eq!(bom, (assembly.magnetic_rails.len() * 2) as u32);
+        prepare(assembly.case.clone()).unwrap();
+    }
+}
+
+#[test]
+fn magnetic_rails_disc_array_builds_opposed_discs_bom_and_prepares() {
+    let assembly = resolve_typed(magnetic_document(
+        CaseClosureSpec::MagneticRails {
+            strip_width_mm: 5.0,
+            strip_depth_mm: 2.0,
+            recess_clearance_mm: 0.10,
+            min_wall_mm: 1.0,
+            min_segment_length_mm: 15.0,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.20,
+            profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
+        },
+        PlateMethod::Printed,
+        GasketStyle::PoronStrip,
+        PlateMode::Plated,
+    ));
+    assert!(!assembly.magnetic_rails.is_empty());
+    let mut total_discs = 0usize;
+    for rail in &assembly.magnetic_rails {
+        assert!(
+            !rail.disc_centers.is_empty(),
+            "rail {} has no discs",
+            rail.id
+        );
+        for pair in rail.disc_centers.windows(2) {
+            let pitch = (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
+            assert!(
+                (pitch - 8.0).abs() < 1e-6,
+                "rail {} disc pitch {pitch} != spacing 8.0",
+                rail.id
+            );
+        }
+        total_discs += rail.disc_centers.len();
+    }
+    assert_eq!(
+        rail_ops(&assembly, "bottom", "magnet-rail-disc-lower:").len(),
+        total_discs
+    );
+    assert_eq!(
+        rail_ops(&assembly, "top-case", "magnet-rail-disc-upper:").len(),
+        total_discs
+    );
+    let bom: u32 = assembly
+        .generated_materials
+        .iter()
+        .filter(|item| item.id.starts_with("magnet-rail:"))
+        .map(|item| item.quantity)
+        .sum();
+    assert_eq!(bom, (total_discs * 2) as u32);
+    prepare(assembly.case.clone()).unwrap();
+}
+
+#[test]
+fn discrete_magnets_build_opposed_pockets_bom_and_prepare() {
+    let assembly = resolve_typed(magnetic_document(
+        CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        },
+        PlateMethod::Printed,
+        GasketStyle::PoronStrip,
+        PlateMode::Plated,
+    ));
+    assert!(assembly.magnetic_rails.is_empty());
+    let lower = magnet_pocket_ops(&assembly, "bottom", "magnet-pocket-lower:");
+    let upper = magnet_pocket_ops(&assembly, "top-case", "magnet-pocket-upper:");
+    assert!(
+        lower.len() >= 4,
+        "expected >= 4 lower pockets, got {lower:?}"
+    );
+    assert_eq!(lower.len(), upper.len(), "opposed pocket pairs");
+    assert!(has_step_rabbet(&assembly, "bottom"));
+    assert!(has_step_rabbet(&assembly, "top-case"));
+    assert!(assembly.pcb_mount_requirements.is_empty());
+    let bom: u32 = assembly
+        .generated_materials
+        .iter()
+        .filter(|item| item.id.starts_with("magnet:"))
+        .map(|item| item.quantity)
+        .sum();
+    assert_eq!(bom, (lower.len() * 2) as u32);
+    prepare(assembly.case.clone()).unwrap();
+}
+
+#[test]
+fn magnetic_closures_coexist_with_o_ring_and_step_lip() {
+    let assembly = resolve_typed(magnetic_document(
+        CaseClosureSpec::default_magnetic_rails(),
+        PlateMethod::Printed,
+        GasketStyle::ORing,
+        PlateMode::Plateless,
+    ));
+    assert!(!assembly.magnetic_rails.is_empty());
+    assert!(
+        assembly
+            .case
+            .bodies
+            .iter()
+            .any(|body| body.body.id == "gasket:o-ring"),
+        "O-ring body survives magnetic rails"
+    );
+    assert!(has_step_rabbet(&assembly, "bottom"));
+    prepare(assembly.case.clone()).unwrap();
+}
+
+#[test]
+fn magnetic_closures_fill_both_regions_of_a_split_case() {
+    for closure in [
+        CaseClosureSpec::default_magnetic_rails(),
+        CaseClosureSpec::MagneticRails {
+            strip_width_mm: 5.0,
+            strip_depth_mm: 2.0,
+            recess_clearance_mm: 0.10,
+            min_wall_mm: 1.0,
+            min_segment_length_mm: 15.0,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.20,
+            profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
+        },
+        CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        },
+    ] {
+        let mut input = internal_input();
+        input["document"] = magnetic_document(
+            closure.clone(),
+            PlateMethod::Printed,
+            GasketStyle::PoronStrip,
+            PlateMode::Plated,
+        );
+        let mut second = input["contours"][0].clone();
+        for point in second["points"].as_array_mut().unwrap() {
+            point["x"] = json!(point["x"].as_f64().unwrap() + 200.);
+        }
+        input["contours"].as_array_mut().unwrap().push(second);
+        let resolved = resolve_request(input);
+        assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+        let assembly: MechanicalAssembly = serde_json::from_value(resolved).unwrap();
+        match &closure {
+            CaseClosureSpec::MagneticRails { .. } => {
+                assert!(
+                    assembly.magnetic_rails.iter().any(|rail| rail.at.x < 150.),
+                    "left region rails: {:?}",
+                    assembly.magnetic_rails
+                );
+                assert!(
+                    assembly.magnetic_rails.iter().any(|rail| rail.at.x > 150.),
+                    "right region rails: {:?}",
+                    assembly.magnetic_rails
+                );
+            }
+            CaseClosureSpec::Magnets { .. } => {
+                let lower = magnet_pocket_ops(&assembly, "bottom", "magnet-pocket-lower:");
+                assert!(lower.len() >= 8, "split pockets: {lower:?}");
+            }
+            _ => unreachable!(),
+        }
+        prepare(assembly.case.clone()).unwrap();
+    }
+}
+
+#[test]
+fn magnetic_rail_format9_minimal_json_uses_curated_defaults() {
+    assert_eq!(boardstudio_core::document_format::CURRENT_VERSION, 9);
+    let parsed: CaseClosureSpec = serde_json::from_value(json!({
+        "kind": "magnetic-rails", "stripWidthMm": 3.0, "stripDepthMm": 2.1,
+        "recessClearanceMm": 0.1, "stepHeightMm": 3.0, "radialClearanceMm": 0.2
+    }))
+    .unwrap();
+    assert_eq!(parsed, CaseClosureSpec::default_magnetic_rails());
+    let disc: CaseClosureSpec = serde_json::from_value(json!({
+        "kind": "magnetic-rails", "stripWidthMm": 5.0, "stripDepthMm": 2.0,
+        "recessClearanceMm": 0.1, "stepHeightMm": 3.0, "radialClearanceMm": 0.2,
+        "profile": {"kind": "disc-array", "spacingMm": 7.5}
+    }))
+    .unwrap();
+    let CaseClosureSpec::MagneticRails {
+        profile: MagneticRailProfile::DiscArray { spacing_mm },
+        ..
+    } = disc
+    else {
+        panic!("disc profile parses");
+    };
+    assert_eq!(spacing_mm, 7.5);
+}

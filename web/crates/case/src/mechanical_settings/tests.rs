@@ -423,6 +423,79 @@ fn gasket_closure_kinds_keep_tuned_dimensions() {
     );
 }
 
+#[test]
+fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
+    use super::gasket::*;
+    use boardstudio_model::model::{CaseClosureSpec, MagneticRailEndCap, MagneticRailProfile};
+    let rails = CaseClosureSpec::default_magnetic_rails();
+    assert_eq!(closure_kind(Some(&rails)), ClosureKind::MagneticRails);
+    // Re-selecting Magnetic rails keeps every tuned field, including profile.
+    let tuned = CaseClosureSpec::MagneticRails {
+        strip_width_mm: 5.0,
+        strip_depth_mm: 2.0,
+        recess_clearance_mm: 0.12,
+        min_wall_mm: 1.2,
+        min_segment_length_mm: 20.0,
+        step_height_mm: 3.5,
+        radial_clearance_mm: 0.25,
+        profile: MagneticRailProfile::DiscArray { spacing_mm: 7.5 },
+    };
+    assert_eq!(
+        closure_for_kind(Some(&tuned), ClosureKind::MagneticRails),
+        tuned
+    );
+    let bar = CaseClosureSpec::MagneticRails {
+        strip_width_mm: 3.0,
+        strip_depth_mm: 2.1,
+        recess_clearance_mm: 0.10,
+        min_wall_mm: 1.0,
+        min_segment_length_mm: 15.0,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.20,
+        profile: MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Square,
+        },
+    };
+    assert_eq!(
+        closure_for_kind(Some(&bar), ClosureKind::MagneticRails),
+        bar
+    );
+    // Switching kinds applies the curated defaults; nothing is carried across.
+    assert_eq!(
+        closure_for_kind(Some(&tuned), ClosureKind::Magnets),
+        default_magnets()
+    );
+    assert_eq!(
+        closure_for_kind(Some(&tuned), ClosureKind::Screws),
+        CaseClosureSpec::Screws { hardware_id: None }
+    );
+    assert_eq!(
+        closure_for_kind(None, ClosureKind::MagneticRails),
+        CaseClosureSpec::default_magnetic_rails()
+    );
+    assert_eq!(
+        closure_for_kind(Some(&default_magnets()), ClosureKind::MagneticRails),
+        CaseClosureSpec::default_magnetic_rails()
+    );
+    // The curated rail default is a Bar strip with Auto end caps.
+    let CaseClosureSpec::MagneticRails {
+        strip_width_mm,
+        strip_depth_mm,
+        profile,
+        ..
+    } = CaseClosureSpec::default_magnetic_rails()
+    else {
+        panic!("rail default is MagneticRails");
+    };
+    assert_eq!((strip_width_mm, strip_depth_mm), (3.0, 2.1));
+    assert_eq!(
+        profile,
+        MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Auto
+        }
+    );
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod render_tests {
     use super::*;
@@ -1807,5 +1880,429 @@ mod placement_draft_case {
                 .closure_mounts,
             "closure mounts revert in the same Undo step"
         );
+    }
+}
+
+// Wave CMR-2C: magnetic rail and discrete-magnet placement contracts.
+// `PlacementDraftController::{set_rail_length, fill_rail_run, remove_rail,
+// rail_length_bounds}` are locked compile stubs on this HEAD (CMR-2A fills
+// them in); the Core `PlacementDraft` contracts they delegate to are live,
+// so slide/length/pin/regenerate/remove/Apply are asserted here directly.
+// Post-merge (Coordinator Pass XD): add in-session controller assertions
+// that `set_rail_length` clamps to `rail_length_bounds`, `fill_rail_run`
+// extends to the run end, and the panel widgets
+// (`placement-rail-length` / `placement-rail-fill-run` /
+// `placement-rail-remove`) drive them. On HEAD only the no-session stub
+// contract (`false` / `None`, draft untouched) is asserted.
+mod magnetic_rail_placement_case {
+    use super::sections::hardware_placement::{
+        PlacementDiffSummary, PlacementHalf, placement_blocker_rows,
+    };
+    use super::*;
+    use boardstudio_application::{EditResolver, Resolution};
+    use boardstudio_core_mechanical::mechanical::change::MechanicalChange;
+    use boardstudio_core_mechanical::mechanical::effective_inputs;
+    use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+        PlacementDraft, PlacementEvaluation, PlacementEvaluator, PlacementItem, PlacementObstacle,
+        PlacementObstacleKind, commit_placement_draft,
+    };
+    use boardstudio_model::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketPlacement, GasketStyle,
+        MagneticRailProfile, Mount, PlateMode, ResolvedMagneticRail, Vec2,
+    };
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+    fn rail_case_fixture(
+        id: &str,
+        closure: CaseClosureSpec,
+    ) -> (
+        Rc<Runtime>,
+        MechanicalConfiguration,
+        std::rc::Rc<MechanicalAssembly>,
+    ) {
+        let mut config = default_mech_config("board");
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(closure),
+            two_piece: None,
+        });
+        let document = TestDoc::new(id)
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|doc| doc.mechanical = Some(config))
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+        let (assembly, configuration) = runtime
+            .resolve_accepted_mechanical_settings(
+                runtime.model().accepted.unwrap(),
+                runtime.scope().unwrap(),
+            )
+            .expect("the magnetic fixture resolves");
+        (runtime, configuration, assembly)
+    }
+
+    fn evaluator_for(runtime: &Rc<Runtime>, assembly: &MechanicalAssembly) -> PlacementEvaluator {
+        let accepted = runtime.model().accepted.unwrap();
+        let inputs = effective_inputs(
+            &accepted.document,
+            &accepted.scene.board_contours,
+            &MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+        )
+        .expect("the magnetic fixture has mechanical inputs");
+        PlacementEvaluator::new(&accepted.document, &inputs, assembly)
+    }
+
+    fn board_target() -> MechanicalTarget {
+        MechanicalTarget::Board {
+            board_id: "board".into(),
+        }
+    }
+
+    fn rail_item(rail: &ResolvedMagneticRail) -> PlacementItem {
+        PlacementItem::MagneticRail { rail: rail.clone() }
+    }
+
+    fn slid(rail: &ResolvedMagneticRail, along_mm: f64) -> PlacementItem {
+        let mut moved = rail.clone();
+        let shift = Vec2 {
+            x: rail.tangent.x * along_mm,
+            y: rail.tangent.y * along_mm,
+        };
+        moved.at = Vec2 {
+            x: rail.at.x + shift.x,
+            y: rail.at.y + shift.y,
+        };
+        moved.channel_center = Vec2 {
+            x: rail.channel_center.x + shift.x,
+            y: rail.channel_center.y + shift.y,
+        };
+        moved.disc_centers = rail
+            .disc_centers
+            .iter()
+            .map(|at| Vec2 {
+                x: at.x + shift.x,
+                y: at.y + shift.y,
+            })
+            .collect();
+        rail_item(&moved)
+    }
+
+    #[test]
+    fn rail_draft_seeds_resolved_rails_and_slide_pins_session_only() {
+        let (runtime, configuration, assembly) =
+            rail_case_fixture("rail-seed", CaseClosureSpec::default_magnetic_rails());
+        assert!(
+            !assembly.magnetic_rails.is_empty(),
+            "fixture resolves rails: {:?}",
+            assembly.diagnostics
+        );
+        let revision = runtime.model().accepted.unwrap().document.revision;
+        let base = PlacementDraft::from_accepted(&configuration, &assembly);
+        for rail in &assembly.magnetic_rails {
+            assert!(base.get(&rail.id).is_some(), "rail {} seeds", rail.id);
+        }
+        let seed = assembly.magnetic_rails[0].clone();
+        let mut draft = base.clone();
+        draft.place(slid(&seed, 2.0));
+        let placed = draft.get(&seed.id).expect("slid rail");
+        assert!(placed.pinned, "sliding pins the rail");
+        let PlacementItem::MagneticRail { rail } = &placed.item else {
+            panic!("rail item kind");
+        };
+        assert_eq!(rail.at.x, seed.at.x + seed.tangent.x * 2.0);
+        let diff = PlacementDiffSummary::between(&base, &draft);
+        assert_eq!(diff.moved, 1, "the slide counts as one move: {diff:?}");
+        assert_eq!(
+            runtime.model().accepted.unwrap().document.revision,
+            revision,
+            "sliding never writes the document"
+        );
+    }
+
+    #[test]
+    fn rail_length_edit_and_remove_lower_to_single_anchor_batch() {
+        let (_runtime, configuration, assembly) =
+            rail_case_fixture("rail-length", CaseClosureSpec::default_magnetic_rails());
+        let base = PlacementDraft::from_accepted(&configuration, &assembly);
+        let seed = assembly.magnetic_rails[0].clone();
+
+        // Length edit: same centre, longer channel, still one pinned anchor.
+        let mut longer = seed.clone();
+        longer.length = seed.length + 5.0;
+        let mut draft = base.clone();
+        draft.place(rail_item(&longer));
+        let edits = draft.commit_edits(&base, &board_target(), None);
+        assert_eq!(edits.len(), 1, "one rail batch: {edits:?}");
+        let MechanicalChange::SetMagneticRailPlacement { rails } = &edits[0].change else {
+            panic!("length edit lowers to SetMagneticRailPlacement: {edits:?}");
+        };
+        assert_eq!(rails.len(), 1);
+        assert_eq!(rails[0].id, seed.id);
+        assert_eq!(rails[0].length, Some(seed.length + 5.0));
+        assert_eq!(rails[0].placement, Some(GasketPlacement::User));
+
+        // Remove: the draft drops the rail and the batch suppresses auto-fill.
+        let mut removed = base.clone();
+        assert!(removed.remove(&seed.id));
+        assert!(removed.get(&seed.id).is_none());
+        assert!(!removed.remove("missing-rail"));
+        let edits = removed.commit_edits(&base, &board_target(), None);
+        assert!(
+            edits.iter().any(|edit| matches!(
+                &edit.change,
+                MechanicalChange::SetMagneticRailPlacement { rails }
+                    if rails.iter().any(|rail| rail.id == seed.id && rail.suppressed)
+            )),
+            "remove suppresses the run: {edits:?}"
+        );
+    }
+
+    #[test]
+    fn rail_pin_survives_regeneration_and_unpin_lowers_removal() {
+        let (runtime, configuration, assembly) =
+            rail_case_fixture("rail-regen", CaseClosureSpec::default_magnetic_rails());
+        let evaluator = evaluator_for(&runtime, &assembly);
+        let revision = runtime.model().accepted.unwrap().document.revision;
+        let mut base = PlacementDraft::from_accepted(&configuration, &assembly);
+        let seed = assembly.magnetic_rails[0].clone();
+        base.place(slid(&seed, 1.0));
+        let pinned = base.get(&seed.id).cloned().expect("pinned rail");
+        let other = assembly.magnetic_rails[1].clone();
+        let regenerated =
+            base.regenerate_unpinned(&evaluator, [rail_item(&seed), slid(&other, 30.0)]);
+        assert_eq!(regenerated.get(&seed.id), Some(&pinned));
+        assert_eq!(
+            runtime.model().accepted.unwrap().document.revision,
+            revision,
+            "regeneration stays session-only"
+        );
+
+        // Unpinning a previously pinned rail lowers a removal edit.
+        let mut unpinned = base.clone();
+        assert!(unpinned.set_pinned(&seed.id, false));
+        let edits = unpinned.commit_edits(&base, &board_target(), None);
+        assert!(
+            edits.iter().any(|edit| matches!(
+                &edit.change,
+                MechanicalChange::RemoveMagneticRailPlacement { rail_id } if rail_id == &seed.id
+            )),
+            "unpin lowers removal: {edits:?}"
+        );
+    }
+
+    #[test]
+    fn rail_apply_is_single_revision_single_undo_and_stale_is_blocked() {
+        let (runtime, configuration, assembly) =
+            rail_case_fixture("rail-apply", CaseClosureSpec::default_magnetic_rails());
+        let accepted = runtime.model().accepted.unwrap();
+        let base = PlacementDraft::from_accepted(&configuration, &assembly);
+        let seed = assembly.magnetic_rails[0].clone();
+        let mut draft = base.clone();
+        draft.place(slid(&seed, 2.0));
+        let edits = draft.commit_edits(&base, &board_target(), None);
+        assert!(!edits.is_empty());
+
+        // Stale expected revision refuses without mutating the document.
+        let mut document = accepted.document.as_ref().clone();
+        let before = document.clone();
+        let error = commit_placement_draft(
+            &mut document,
+            &accepted.scene.board_contours,
+            accepted.document.revision + 1,
+            &edits,
+            &boardstudio_core_mechanical::mechanical::edit::MechanicalIdentityLedger::default(),
+        )
+        .expect_err("stale Apply is blocked");
+        assert!(
+            error.contains("does not match expected revision"),
+            "{error}"
+        );
+        assert_eq!(document, before);
+
+        let revision = accepted.document.revision;
+        let board_id = "board".to_string();
+        let applied = runtime
+            .commit(
+                "rail-apply",
+                EditResolver::new("rail-apply", move |_| {
+                    Resolution::submit(
+                        vec![board_id.clone()],
+                        EditOperation::ApplyMechanicalEdits {
+                            edits: edits.clone(),
+                        },
+                    )
+                }),
+            )
+            .expect("rail batch applies");
+        assert_eq!(applied.document.revision, revision + 1, "single revision");
+        let stored = applied
+            .document
+            .mechanical
+            .as_ref()
+            .and_then(|config| config.magnetic_rails.as_ref())
+            .expect("rail anchors stored");
+        assert!(
+            stored.iter().any(|rail| rail.id == seed.id),
+            "applied rail anchor stored: {stored:?}"
+        );
+        let undone = runtime.undo().expect("single Undo");
+        assert_eq!(
+            undone
+                .document
+                .mechanical
+                .as_ref()
+                .and_then(|config| config.magnetic_rails.as_ref()),
+            accepted
+                .document
+                .mechanical
+                .as_ref()
+                .and_then(|config| config.magnetic_rails.as_ref()),
+            "one Undo restores the pre-Apply anchors"
+        );
+    }
+
+    #[test]
+    fn disc_array_rail_slide_keeps_disc_pitch() {
+        let (_runtime, configuration, assembly) = rail_case_fixture(
+            "rail-disc",
+            CaseClosureSpec::MagneticRails {
+                strip_width_mm: 5.0,
+                strip_depth_mm: 2.0,
+                recess_clearance_mm: 0.10,
+                min_wall_mm: 1.0,
+                min_segment_length_mm: 15.0,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.20,
+                profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
+            },
+        );
+        let base = PlacementDraft::from_accepted(&configuration, &assembly);
+        let seed = assembly.magnetic_rails[0].clone();
+        assert!(!seed.disc_centers.is_empty());
+        let mut draft = base.clone();
+        draft.place(slid(&seed, 2.0));
+        let PlacementItem::MagneticRail { rail } = &draft.get(&seed.id).unwrap().item else {
+            panic!("rail item kind");
+        };
+        for pair in rail.disc_centers.windows(2) {
+            let pitch = (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y);
+            assert!((pitch - 8.0).abs() < 1e-6, "pitch survives slide");
+        }
+    }
+
+    #[test]
+    fn discrete_magnet_placement_pins_and_lowers_closure_batch() {
+        let (runtime, configuration, assembly) = rail_case_fixture(
+            "magnet-place",
+            CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.15,
+                min_per_half: 4,
+            },
+        );
+        assert!(assembly.magnetic_rails.is_empty());
+        let revision = runtime.model().accepted.unwrap().document.revision;
+        let base = PlacementDraft::from_accepted(&configuration, &assembly);
+        let closure_ids: Vec<String> = base
+            .candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.item {
+                PlacementItem::Mount {
+                    mount,
+                    collection: MechanicalMountCollection::Closure,
+                } => Some(mount.id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            closure_ids.len() >= 4,
+            "discrete magnets seed closure sites: {closure_ids:?}"
+        );
+        let target = closure_ids[0].clone();
+        let PlacementItem::Mount { mount, .. } =
+            base.get(&target).expect("seeded magnet").item.clone()
+        else {
+            panic!("magnet item kind");
+        };
+        let mut draft = base.clone();
+        draft.place(PlacementItem::Mount {
+            mount: Mount {
+                at: Vec2 {
+                    x: mount.at.x + 1.0,
+                    y: mount.at.y,
+                },
+                ..mount.clone()
+            },
+            collection: MechanicalMountCollection::Closure,
+        });
+        assert!(draft.get(&target).unwrap().pinned);
+        let edits = draft.commit_edits(&base, &board_target(), None);
+        assert!(
+            edits.iter().any(|edit| matches!(
+                &edit.change,
+                MechanicalChange::SetMountCollection {
+                    collection: MechanicalMountCollection::Closure,
+                    ..
+                }
+            )),
+            "magnet move lowers closure collection: {edits:?}"
+        );
+        assert!(
+            edits.iter().any(|edit| matches!(
+                &edit.change,
+                MechanicalChange::SetClosureMountPins { pinned_ids }
+                    if pinned_ids.contains(&target)
+            )),
+            "magnet pin is tracked: {edits:?}"
+        );
+        assert_eq!(
+            runtime.model().accepted.unwrap().document.revision,
+            revision,
+            "magnet placement stays session-only until Apply"
+        );
+    }
+
+    #[test]
+    fn rail_and_magnet_blocker_rows_use_locked_wording() {
+        let (_runtime, configuration, assembly) =
+            rail_case_fixture("rail-blocker", CaseClosureSpec::default_magnetic_rails());
+        let draft = PlacementDraft::from_accepted(&configuration, &assembly);
+        let rail = assembly.magnetic_rails[0].clone();
+        let evaluations = vec![PlacementEvaluation {
+            item_id: rail.id.clone(),
+            geometry: None,
+            obstacles: vec![PlacementObstacle {
+                blocker_id: "usb".into(),
+                kind: PlacementObstacleKind::PortOpening,
+                label: "USB-C opening".into(),
+                deficit_mm: 0.42,
+                near: false,
+                marker_pose: MarkerPose {
+                    at: rail.at,
+                    z: 0.0,
+                },
+            }],
+            mirrored: None,
+        }];
+        let rows = placement_blocker_rows(&draft, &evaluations, |_| PlacementHalf::Left);
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0]
+                .summary()
+                .starts_with("Left half · Magnetic rail at "),
+            "locked rail wording: {}",
+            rows[0].summary()
+        );
+        assert!(rows[0].summary().ends_with("· USB-C opening"));
+        assert!(rows[0].blocked);
     }
 }
