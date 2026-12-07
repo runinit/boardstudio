@@ -422,21 +422,12 @@ pub(super) fn materialize_feature_value(
                     },
                 }));
             }
-            // When author contours were supplied externally via `board_contours`
-            // (distinct two-board pairs without stored `doc.outlines`), resolve the
-            // reflected rail through `effective_inputs` and project it onto this
-            // half's resolved perimeter tracks.
-            if let Ok(inputs) = effective_inputs(doc, board_contours, &target)
-                && let Some(reflected) = inputs
-                    .magnetic_rails
-                    .into_iter()
-                    .find(|rail| rail.id == member_feature_id)
-                && let Some((dest_region_id, dest_anchor)) =
+            let project_onto_destination = |at: Vec2, fallback_key: String| {
+                let (dest_region_id, dest_anchor) =
                     crate::mechanical::gasket::shared::project_anchor_on_tracks(
                         &assembly.gasket_tracks,
-                        reflected.at,
-                    )
-            {
+                        at,
+                    )?;
                 let nominal = if !assembly.nominal_plate_contours.is_empty() {
                     assembly.nominal_plate_contours.as_slice()
                 } else {
@@ -460,7 +451,49 @@ pub(super) fn materialize_feature_value(
                         ) == dest_region_id
                     })
                     .map(|(_, ring)| crate::mechanical::gasket::shared::outline_key(ring))
-                    .unwrap_or(reflected.outline_key);
+                    .unwrap_or(fallback_key);
+                Some((dest_region_id, dest_outline_key, dest_anchor))
+            };
+            if suppressed
+                && let Some(config) = effective_doc.mechanical.as_ref()
+                && let Ok(pair_features) = crate::mechanical::inputs::resolved_pair_gasket_features(
+                    doc,
+                    board_contours,
+                    &target,
+                    config,
+                )
+                && let Some(reflected_sup) = pair_features
+                    .suppressed_magnetic_rails
+                    .into_iter()
+                    .find(|sup| sup.id == member_feature_id)
+                && let Some((dest_region_id, dest_outline_key, dest_anchor)) =
+                    project_onto_destination(reflected_sup.at, String::new())
+            {
+                return Ok(Some(MechanicalFeatureValue::MagneticRail {
+                    rail: MagneticRailAnchor {
+                        id: reflected_sup.id,
+                        region_id: dest_region_id,
+                        outline_key: dest_outline_key,
+                        anchor: dest_anchor,
+                        length: reflected_sup.length,
+                        placement: Some(GasketPlacement::User),
+                        unlinked,
+                        suppressed: true,
+                    },
+                }));
+            }
+            // When author contours were supplied externally via `board_contours`
+            // (distinct two-board pairs without stored `doc.outlines`), resolve the
+            // reflected rail through `effective_inputs` and project it onto this
+            // half's resolved perimeter tracks.
+            if let Ok(inputs) = effective_inputs(doc, board_contours, &target)
+                && let Some(reflected) = inputs
+                    .magnetic_rails
+                    .into_iter()
+                    .find(|rail| rail.id == member_feature_id)
+                && let Some((dest_region_id, dest_outline_key, dest_anchor)) =
+                    project_onto_destination(reflected.at, reflected.outline_key)
+            {
                 return Ok(Some(MechanicalFeatureValue::MagneticRail {
                     rail: MagneticRailAnchor {
                         id: reflected.id,

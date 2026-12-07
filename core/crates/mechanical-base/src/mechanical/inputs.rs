@@ -325,30 +325,6 @@ fn prepare_author_context(
     Ok(Some((author_document, contours)))
 }
 
-fn suppressed_rail_pose_on_tracks(
-    tracks: &[MechanicalGasketTrack],
-    region_id: &str,
-    anchor: f64,
-) -> Option<(Vec2, Vec2, Vec2)> {
-    let track = tracks.iter().find(|track| {
-        track.region_id == region_id
-            && anchor >= track.start_anchor
-            && anchor <= track.end_anchor
-            && track.end_anchor > track.start_anchor
-            && track.start != track.end
-    })?;
-    let t = (anchor - track.start_anchor) / (track.end_anchor - track.start_anchor);
-    let delta = crate::geometry2d::sub(track.end, track.start);
-    let length = crate::geometry2d::distance(track.start, track.end);
-    let tangent = crate::geometry2d::scale(delta, 1.0 / length);
-    let at = crate::geometry2d::add(track.start, crate::geometry2d::scale(delta, t));
-    let normal = Vec2 {
-        x: tangent.y,
-        y: -tangent.x,
-    };
-    Some((at, tangent, normal))
-}
-
 /// Pair-linked gasket supports and magnetic rails resolved once per distinct author
 /// half and reflected into this target's frame.
 pub fn resolved_pair_gasket_features_with(
@@ -407,9 +383,9 @@ pub fn resolved_pair_gasket_features_with(
                 }
             };
             if let Some(assembly) = author_assembly.as_ref()
-                && let Some((at, tangent, normal)) = suppressed_rail_pose_on_tracks(
+                && let Some(candidate) = super::gasket::shared::on_tracks(
                     &assembly.gasket_tracks,
-                    &anchor.region_id,
+                    Some(&anchor.region_id),
                     anchor.anchor,
                 )
             {
@@ -418,12 +394,14 @@ pub fn resolved_pair_gasket_features_with(
                     .suppressed_magnetic_rails
                     .push(SuppressedPairMagneticRail {
                         id: member.feature_id.clone(),
-                        at: boardstudio_model::mechanical::pair::forward(mapping, at),
+                        at: boardstudio_model::mechanical::pair::forward(mapping, candidate.at),
                         tangent: boardstudio_model::mechanical::pair::forward_vector(
-                            mapping, tangent,
+                            mapping,
+                            candidate.tangent,
                         ),
                         normal: boardstudio_model::mechanical::pair::forward_vector(
-                            mapping, normal,
+                            mapping,
+                            candidate.normal,
                         ),
                         length: anchor.length,
                     });

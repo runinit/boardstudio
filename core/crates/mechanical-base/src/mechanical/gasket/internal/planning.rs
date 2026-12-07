@@ -347,7 +347,11 @@ impl InternalGasket<'_> {
         if remaining == 0 {
             return Ok(());
         }
-        let clear_extra = self.env.clearance.max(1.);
+        let clear_extra = if self.is_magnets() {
+            self.env.clearance.max(1.)
+        } else {
+            1.
+        };
         let mut available: Vec<_> = available
             .into_iter()
             .filter_map(|candidate| {

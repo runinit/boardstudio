@@ -232,6 +232,7 @@ impl InternalGasket<'_> {
             rail.lower_z_band = (self.env.parting - spec.pocket_depth, self.env.parting);
             rail.upper_z_band = (self.env.parting, self.env.parting + spec.pocket_depth);
             rail.profile = spec.profile;
+            let inherited_error = rail.fit_error.is_some();
             if rail.fit_error.is_none() {
                 rail.fit_error = if !rail.length.is_finite() || rail.length <= 0.0 {
                     Some("Magnetic rail length must be finite and positive.".into())
@@ -267,7 +268,7 @@ impl InternalGasket<'_> {
                     None
                 };
             }
-            if rail.length.is_finite() && rail.length > 0.0 {
+            if !inherited_error && rail.length.is_finite() && rail.length > 0.0 {
                 occupied_lands.push(self.rail_land_poly(&candidate, rail.length, &spec, 0.0));
                 if self.style != GasketStyle::ORing {
                     self.user_rail_exclusions.push(self.rail_land_poly(

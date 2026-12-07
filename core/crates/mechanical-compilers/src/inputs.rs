@@ -49,6 +49,22 @@ pub fn effective_inputs_inner(
     )
 }
 
+/// Pair-linked gasket supports and magnetic rails resolved once per author half and reflected here.
+pub fn resolved_pair_gasket_features(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+    configuration: &MechanicalConfiguration,
+) -> Result<ResolvedPairGasketFeatures, String> {
+    resolved_pair_gasket_features_with(
+        document,
+        board_contours,
+        target,
+        configuration,
+        &crate::resolve::resolve,
+    )
+}
+
 /// Pair-linked gasket supports resolved on their author's contours and reflected here.
 pub fn resolved_pair_gasket_supports(
     document: &ProjectDoc,

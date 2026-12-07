@@ -172,9 +172,14 @@ pub fn outline_key(ring: &Contour) -> String {
         .join(";")
 }
 
-pub fn on_track(region: &Region, anchor: f64) -> Option<Candidate> {
-    let track = region.tracks.iter().find(|track| {
-        anchor >= track.start_anchor
+pub fn on_tracks(
+    tracks: &[MechanicalGasketTrack],
+    region_id: Option<&str>,
+    anchor: f64,
+) -> Option<Candidate> {
+    let track = tracks.iter().find(|track| {
+        region_id.is_none_or(|id| track.region_id == id)
+            && anchor >= track.start_anchor
             && anchor <= track.end_anchor
             && track.end_anchor > track.start_anchor
             && track.start != track.end
@@ -192,6 +197,10 @@ pub fn on_track(region: &Region, anchor: f64) -> Option<Candidate> {
         },
         anchor,
     })
+}
+
+pub fn on_track(region: &Region, anchor: f64) -> Option<Candidate> {
+    on_tracks(&region.tracks, None, anchor)
 }
 pub fn reflect_x(at: Vec2, axis_x: f64) -> Vec2 {
     Vec2 {

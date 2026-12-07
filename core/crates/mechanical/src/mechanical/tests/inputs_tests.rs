@@ -1501,6 +1501,46 @@ fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_r
         "mirrored run on right half must stay suppressed, got: {:?}",
         right_after.magnetic_rails
     );
+
+    // Making the suppressed rail local on the derived right half must materialize its
+    // reflected destination anchor so the mirrored run stays suppressed afterwards.
+    let make_local_edit = MechanicalEdit {
+        target: right_target.clone(),
+        change: MechanicalChange::MakeFeatureLocal {
+            feature_id: target_rail.id.clone(),
+            instance_id: "right".into(),
+        },
+        mounting_hole: None,
+    };
+    apply_batch_with_ledger(
+        &mut document,
+        &contours,
+        &[make_local_edit],
+        &MechanicalIdentityLedger::default(),
+    )
+    .unwrap();
+    let (right_local_doc, right_local_contours) =
+        crate::mechanical::inputs::effective_document_with_contours(
+            &document,
+            &right_target,
+            &contours,
+        )
+        .unwrap();
+    let right_local_after = crate::mechanical::resolve(&right_local_doc, &right_local_contours);
+    assert!(
+        !right_local_after.generation_blocked,
+        "{:?}",
+        right_local_after.diagnostics
+    );
+    let refilled_after_make_local = right_local_after.magnetic_rails.iter().any(|rail| {
+        let dot = rail.normal.x * mirrored_normal.x + rail.normal.y * mirrored_normal.y;
+        dot > 0.9 && crate::geometry2d::distance(rail.at, mirrored_at) < target_rail.length * 0.75
+    });
+    assert!(
+        !refilled_after_make_local,
+        "mirrored run on right half must stay suppressed after MakeFeatureLocal, got: {:?}",
+        right_local_after.magnetic_rails
+    );
 }
 
 #[test]

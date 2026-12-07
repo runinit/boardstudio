@@ -1682,7 +1682,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         .iter()
         .find(|site| {
             let d = crate::geometry2d::distance(site.center, moved_mount.at);
-            d > 3.0 && d < 12.0 && (site.normal.x * 1.0 + site.normal.y * 0.0).abs() >= 0.0
+            d > 3.0 && d < 12.0
         })
         .expect("alternate magnet site");
     moved_mount.at = new_site.center;
@@ -1805,6 +1805,27 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         after_legacy.diagnostics
     );
     assert_eq!(after_legacy.suggested_mounts.len(), 4);
+
+    // A pinned magnet moved off-board (inside the PCB cavity) is still rejected.
+    let mut invalid_doc = document.clone();
+    invalid_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .closure_mounts
+        .as_mut()
+        .unwrap()[0]
+        .at = Vec2 { x: 40.0, y: 25.0 };
+    let after_invalid = crate::mechanical::resolve(&invalid_doc, &contours);
+    assert!(after_invalid.generation_blocked);
+    assert!(
+        after_invalid
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("no longer fits its fixed position")),
+        "off-rail pinned magnet must still be rejected: {:?}",
+        after_invalid.diagnostics
+    );
 }
 
 #[test]
