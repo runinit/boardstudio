@@ -80,7 +80,6 @@ pub fn AddMatrixSurface(props: AddMatrixSurfaceProps) -> Element {
                 onkeydown: super::shared_types::stop_space_pan,
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     class: if mode == AddMatrixMode::Single {
                         "bg-(--choice-fill)! text-(--choice-ink)! border-transparent! opacity-100!"
                     } else {
@@ -93,7 +92,6 @@ pub fn AddMatrixSurface(props: AddMatrixSurfaceProps) -> Element {
                 }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     class: if mode == AddMatrixMode::Pair {
                         "bg-(--choice-fill)! text-(--choice-ink)! border-transparent! opacity-100!"
                     } else {

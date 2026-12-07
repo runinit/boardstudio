@@ -153,7 +153,7 @@ fn use_case_keycaps(
         if let Some(error) = error {
             Alert { variant: AlertVariant::Destructive,
                 AlertDescription { "Keycap preview failed: {error}" }
-                Button { variant: ButtonVariant::Secondary, button_type: "button",
+                Button { variant: ButtonVariant::Secondary,
                     class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11",
                     onclick: move |_| { retry += 1; keycaps_retry.call(()); }, "Retry keycaps" }
             }
@@ -1237,7 +1237,7 @@ fn case_edit_extra(
                 }
             };
             rsx! {
-                Button { variant: ButtonVariant::Secondary, button_type: "button",
+                Button { variant: ButtonVariant::Secondary,
                     class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11",
                     disabled, onclick: on_click, "Unlink selected support"
                 }

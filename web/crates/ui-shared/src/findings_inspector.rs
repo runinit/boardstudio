@@ -686,7 +686,6 @@ fn LayoutFindingRow(
                     Button {
                         variant: ButtonVariant::Secondary,
                         class: "wb-finding-action",
-                        button_type: "button",
                         onclick: move |_| on_navigate.call(request.clone()),
                         "{label}"
                     }

@@ -398,7 +398,6 @@ fn BoardWiring(
                 }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     class: "mt-2 justify-self-start",
                     onclick: move |_| on_choose_controller.call(()),
                     if controller.is_some() { "Change controller" } else { "Add controller" }
@@ -456,7 +455,6 @@ fn BoardWiring(
                         div { class: "flex flex-wrap gap-2",
                             Button {
                                 variant: ButtonVariant::Destructive,
-                                button_type: "button",
                                 class: TOUCH_CLS,
                                 onclick: {
                                     let commit = commit.clone();
@@ -470,7 +468,6 @@ fn BoardWiring(
                             }
                             Button {
                                 variant: ButtonVariant::Secondary,
-                                button_type: "button",
                                 class: TOUCH_CLS,
                                 onclick: move |_| mode_review.set(None),
                                 "Keep {mode_display_label(mode)}"
@@ -488,7 +485,6 @@ fn BoardWiring(
                     if apply_enabled {
                         Button {
                             variant: ButtonVariant::Default,
-                            button_type: "button",
                             class: TOUCH_CLS,
                             onclick: {
                                 let commit = commit.clone();
@@ -503,7 +499,6 @@ fn BoardWiring(
                     }
                     Button {
                         variant: if apply_enabled { ButtonVariant::Secondary } else { ButtonVariant::Default },
-                        button_type: "button",
                         class: TOUCH_CLS,
                         disabled: pending || controller_choices.is_empty(),
                         onclick: move |_| on_resolve.call(()),
@@ -542,7 +537,6 @@ fn BoardWiring(
                         }
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             class: "justify-self-start {TOUCH_CLS}",
                             disabled: matching_plan.is_none(),
                             onclick: {
@@ -596,7 +590,6 @@ fn BoardWiring(
                     class: "mb-0".to_owned(),
                     Button {
                         variant: ButtonVariant::Secondary,
-                        button_type: "button",
                         class: "mt-2 justify-self-start",
                         onclick: move |_| workspace_signal.set(Workspace::Keymap),
                         "Open Keymap"

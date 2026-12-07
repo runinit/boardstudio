@@ -8,7 +8,7 @@ use boardstudio_model::model::{EditOperation, PartKind, ProjectDoc, Vec2};
 use boardstudio_web_ui_model::{ScopedOwner, Workspace};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertDescription, AlertVariant};
-use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
+use boardstudio_web_ui_shared::ui::button::{Button, ButtonType, ButtonVariant};
 use boardstudio_web_ui_shared::ui::callout::{Callout, CalloutVariant};
 use boardstudio_web_ui_shared::ui::card::Card;
 use dioxus::prelude::*;
@@ -521,7 +521,6 @@ pub fn ExistingHalfSetup(props: ExistingHalfProps) -> Element {
                             Button {
                                 variant: ButtonVariant::Secondary,
                                 class: "max-[760px]:min-h-control-touch",
-                                button_type: "button",
                                 disabled: !props.projection.can_cancel,
                                 onclick: move |_| cancel.call(owner.clone()),
                                 "Cancel"
@@ -529,7 +528,7 @@ pub fn ExistingHalfSetup(props: ExistingHalfProps) -> Element {
                             Button {
                                 variant: ButtonVariant::Default,
                                 class: "max-[760px]:min-h-control-touch",
-                                button_type: "submit",
+                                button_type: ButtonType::Submit,
                                 disabled: !can_create,
                                 "Create linked half"
                             }

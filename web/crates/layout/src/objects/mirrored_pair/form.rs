@@ -157,8 +157,8 @@ pub fn MirroredPairForm(props: MirroredPairFormProps) -> Element {
                 if let Some(error) = props.projection.error.clone() { Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } } }
                 if let Some(status) = props.projection.status.clone() { div { role: "status", Callout { variant: CalloutVariant::Info, "{status}" } } }
                 footer { class: "flex justify-end gap-2",
-                    Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| on_cancel.call(owner.clone()), "Cancel" }
-                    Button { variant: ButtonVariant::Secondary, button_type: "submit", disabled: !can_preview, "Preview placement" }
+                    Button { variant: ButtonVariant::Secondary, onclick: move |_| on_cancel.call(owner.clone()), "Cancel" }
+                    Button { variant: ButtonVariant::Secondary, button_type: ButtonType::Submit, disabled: !can_preview, "Preview placement" }
                 }
             }
         }

@@ -111,7 +111,7 @@ pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
                 if let Some(m) = props.projection.status.clone() { div { role: "status", Callout { variant: CalloutVariant::Info, "{m}" } } }
                 footer {
                     if props.projection.can_cancel {
-                        Button { variant: ButtonVariant::Secondary, button_type: "button", onclick: move |_| {
+                        Button { variant: ButtonVariant::Secondary, onclick: move |_| {
                             cancel_cb.call(owner.clone());
                             let prev = ret_focus();
                             spawn(async move {
@@ -120,7 +120,7 @@ pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
                             });
                         }, "Cancel" }
                     }
-                    Button { variant: ButtonVariant::Secondary, button_type: "submit", disabled: !props.projection.editable, "Create matrix" }
+                    Button { variant: ButtonVariant::Secondary, button_type: ButtonType::Submit, disabled: !props.projection.editable, "Create matrix" }
                 }
             }
         }

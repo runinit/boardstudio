@@ -256,7 +256,6 @@ impl CatalogFooter<'_> {
                 options: Some(asm_options),
                 Button {
                     variant: ButtonVariant::Default,
-                    button_type: "button",
                     class: TOUCH_CLS,
                     disabled: placement_busy,
                     onclick: move |_| {
@@ -371,7 +370,6 @@ impl CatalogFooter<'_> {
                 if place_controller {
                     Button {
                         variant: ButtonVariant::Default,
-                        button_type: "button",
                         class: TOUCH_CLS,
                         disabled: placement_busy || quick_options_pending(),
                         onclick: move |_| {
@@ -383,7 +381,6 @@ impl CatalogFooter<'_> {
                 } else {
                     Button {
                         variant: ButtonVariant::Default,
-                        button_type: "button",
                         class: TOUCH_CLS,
                         disabled: placement_busy || quick_options_pending() || apply_unavailable,
                         onclick: move |_| {

@@ -338,21 +338,18 @@ pub fn SelectedKeysActions() -> Element {
             div {
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     aria_label: "Enable selected keys",
                     onclick: move |_| on_action.call(Action::Enable),
                     "Enable"
                 }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     aria_label: "Disable selected keys",
                     onclick: move |_| on_action.call(Action::Disable),
                     "Disable"
                 }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     aria_label: "Delete selected keys",
                     onclick: move |_| on_action.call(Action::Delete),
                     "Delete keys"

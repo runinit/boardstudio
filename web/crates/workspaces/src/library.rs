@@ -165,7 +165,7 @@ pub fn LibrarySidePanel() -> Element {
                     div { class: "library-recent-list",
                         for (doc, is_cur) in items.into_iter().take(5) {
                             Button {
-                                key: "{doc.0.id}", class: "library-recent-row", variant: ButtonVariant::Ghost, button_type: "button",
+                                key: "{doc.0.id}", class: "library-recent-row", variant: ButtonVariant::Ghost,
                                 aria_current: is_cur.then_some("true".to_owned()),
                                 onclick: {
                                     let id = doc.0.id.clone();

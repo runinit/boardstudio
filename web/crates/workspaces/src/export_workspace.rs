@@ -297,7 +297,6 @@ pub fn ExportWorkspace(
                     Button {
                         variant: ButtonVariant::Secondary,
                         class: "min-h-12 w-full",
-                        button_type: "button",
                         disabled: !has_accepted,
                         onclick: move |_| store.runtime().export_project_copy(),
                         "Download .boardstudio project"
@@ -446,7 +445,6 @@ fn ExportRowView(
                     Button {
                         variant: ButtonVariant::Secondary,
                         class: "min-h-9 min-w-[104px]",
-                        button_type: "button",
                         aria_label: format!("Export {}", row.label),
                         disabled: !row.ready,
                         onclick: move |_| if let Some(cb) = row.on_export { cb.call(()); },

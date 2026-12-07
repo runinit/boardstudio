@@ -213,7 +213,6 @@ pub fn PcbMountHolesSection(
                 if preview.as_ref().is_some_and(|preview| preview.review.needs_apply) {
                     Button {
                         variant: ButtonVariant::Default,
-                        button_type: "button",
                         class: TOUCH_CLS,
                         disabled: busy() || token.is_none(),
                         onclick: on_apply,
@@ -222,7 +221,6 @@ pub fn PcbMountHolesSection(
                 }
                 Button {
                     variant: ButtonVariant::Secondary,
-                    button_type: "button",
                     class: TOUCH_CLS,
                     disabled: busy() || token.is_none(),
                     onclick: on_preview,
@@ -231,7 +229,6 @@ pub fn PcbMountHolesSection(
                 if undo_target.is_some() {
                     Button {
                         variant: ButtonVariant::Secondary,
-                        button_type: "button",
                         class: TOUCH_CLS,
                         disabled: busy(),
                         onclick: on_undo,
@@ -247,7 +244,6 @@ pub fn PcbMountHolesSection(
             if let (Some(row_id), Some(on_return), true) = (return_row, on_export_return, adoption().is_some()) {
                 Button {
                     variant: ButtonVariant::Outline,
-                    button_type: "button",
                     class: "justify-self-start {TOUCH_CLS}",
                     onclick: move |_| on_return.call(row_id.clone()),
                     "Back to Export"

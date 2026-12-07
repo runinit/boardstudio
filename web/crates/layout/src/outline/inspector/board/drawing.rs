@@ -17,7 +17,6 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
             p { "{canvas_ui.read().drawing_points.len()} points" }
             div { class: "mt-3 flex flex-wrap gap-2 [&_button]:min-h-9",
                 Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: canvas_ui.read().drawing_points.is_empty(),
     onclick: move |_| { canvas_ui.write().drawing_points.pop(); },
 
@@ -25,12 +24,10 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
 
                  }
                 Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     onclick: move |_| { drawing_operation.set(None); canvas_ui.write().drawing_points.clear(); },
                     "Cancel drawing"
                  }
                 Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled
                         || canvas_ui.read().drawing_points.len()
                             < if tool == OutlineDrawTool::Connect { 2 } else { 3 }
@@ -76,7 +73,6 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
         } else {
             div { class: "mt-3 flex flex-wrap gap-2 [&_button]:min-h-9",
                 Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled,
     onclick: move |_| { perimeter_open.set(false); canvas_ui.write().drawing_points.clear(); drawing_operation.set(Some(OutlineDrawTool::Polygon(Operation::Add))); },
 
@@ -84,7 +80,6 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
 
                  }
                 Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled,
     onclick: move |_| { perimeter_open.set(false); canvas_ui.write().drawing_points.clear(); drawing_operation.set(Some(OutlineDrawTool::Polygon(Operation::Subtract))); },
 
@@ -92,7 +87,6 @@ pub(super) fn drawing_controls(view: &BoardInspectorView) -> Element {
 
                  }
                 Button { variant: ButtonVariant::Secondary,
-    button_type: "button",
     disabled: !enabled || versions.active_version_id.is_some()
                         || !versions.has_generated,
     onclick: move |_| { perimeter_open.set(false); canvas_ui.write().drawing_points.clear(); drawing_operation.set(Some(OutlineDrawTool::Connect)); },

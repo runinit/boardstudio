@@ -69,7 +69,6 @@ pub(super) fn mirror_controls(
                     Button {
                         variant: ButtonVariant::Secondary,
                         id: "component-inspector-mirrored-half-local",
-                        button_type: "button",
                         disabled: mirrored_half.state == HalfExceptionState::Local,
                         onclick: mirrored_half_action(HalfExceptionState::Local),
                         "Make local"
@@ -77,7 +76,6 @@ pub(super) fn mirror_controls(
                     Button {
                         variant: ButtonVariant::Secondary,
                         id: "component-inspector-mirrored-half-omit",
-                        button_type: "button",
                         disabled: mirrored_half.state == HalfExceptionState::Omitted,
                         onclick: mirrored_half_action(HalfExceptionState::Omitted),
                         "Omit"
@@ -85,7 +83,6 @@ pub(super) fn mirror_controls(
                     Button {
                         variant: ButtonVariant::Secondary,
                         id: "component-inspector-mirrored-half-rejoin",
-                        button_type: "button",
                         disabled: mirrored_half.state == HalfExceptionState::Linked,
                         onclick: mirrored_half_action(HalfExceptionState::Linked),
                         "Rejoin"

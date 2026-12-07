@@ -102,7 +102,6 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     }
                     Button {
                         variant: ButtonVariant::Secondary,
-                        button_type: "button",
                         class: "flex-none",
                         onclick: {
                             let selected_context = session.selected_context;
@@ -122,7 +121,6 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     if geometry.perimeter.as_ref().is_some_and(|perimeter| perimeter.points.len() >= 3) {
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             disabled: !enabled,
                             onclick: move |_| {
                                 canvas_ui.write().selected_point = 0;
@@ -133,7 +131,6 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     }
                     Button {
                         variant: ButtonVariant::Secondary,
-                        button_type: "button",
                         disabled: !session.enabled,
                         onclick: move |_| copy_session.dispatch(OutlineActionKind::Copy),
                         "Copy outline"
@@ -141,7 +138,6 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     if can_freeze {
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             disabled: !session.enabled,
                             onclick: {
                                 let version_id = versions.active_version_id.clone().unwrap_or_default();
@@ -153,7 +149,6 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     if can_refine {
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             disabled: !session.enabled,
                             onclick: move |_| refine_session.dispatch(OutlineActionKind::Refine),
                             "Refine outline"
@@ -162,7 +157,6 @@ pub(super) fn board_outline_inspector(view: BoardInspectorView) -> Element {
                     if let Some(version_id) = delete_version_id {
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             disabled: !session.enabled,
                             onclick: move |_| delete_session.dispatch(OutlineActionKind::Delete { version_id: version_id.clone() }),
                             "Delete outline"

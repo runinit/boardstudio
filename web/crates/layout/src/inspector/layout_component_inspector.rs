@@ -424,7 +424,6 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                     if let Some(on_browse_parts) = props.on_browse_parts {
                         Button {
                             variant: ButtonVariant::Secondary,
-                            button_type: "button",
                             onclick: move |_| on_browse_parts.call(()),
                             icons::Layers {}
                             "Open in Parts"
@@ -432,7 +431,6 @@ pub fn LayoutComponentInspector(props: LayoutComponentInspectorProps) -> Element
                     }
                     Button {
                         variant: ButtonVariant::Secondary,
-                        button_type: "button",
                         onclick: {
                             let action = props.on_action;
                             let owner = owner.clone();

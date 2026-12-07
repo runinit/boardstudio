@@ -100,7 +100,6 @@ pub(super) fn outline_gap_repair(view: &BoardInspectorView) -> Option<Element> {
                     Button {
                         variant: ButtonVariant::Secondary,
                         class: "flex-1 justify-start text-left",
-                        button_type: "button",
                         aria_label: "Show gap {index + 1}",
                         disabled: !enabled,
                         onclick: {

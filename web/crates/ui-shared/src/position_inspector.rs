@@ -188,7 +188,7 @@ pub fn PositionInspector() -> Element {
                 div { class: "flex flex-col gap-2 px-4", onkeydown: on_axis_key,
                     TextField { id: "m1-position-x".to_owned(), label: "X (mm)".to_owned(), r#type: InputType::Number, value: x_text(), oninput: move |e: FormEvent| x_edit.set(Some((generation, e.value()))) }
                     TextField { id: "m1-position-y".to_owned(), label: "Y (mm)".to_owned(), r#type: InputType::Number, value: y_text(), oninput: move |e: FormEvent| y_edit.set(Some((generation, e.value()))) }
-                    Button { variant: ButtonVariant::Secondary, button_type: "button", class: "mt-1", onclick: move |_| submit_click(), "Apply position" }
+                    Button { variant: ButtonVariant::Secondary, class: "mt-1", onclick: move |_| submit_click(), "Apply position" }
                 }
                 if let Some(msg) = commit.error_for(&generation.to_string()) { FieldError { "{msg}" } }
             } else {

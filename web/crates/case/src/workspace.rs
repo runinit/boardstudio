@@ -354,7 +354,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
                         title: "Part appearance".to_owned(),
                         TextField { id: format!("case-part-colour-{}", dioxus::core::current_scope_id().0), label: "Colour".to_owned(), r#type: InputType::Color, aria_label: "Part colour", value: color,
                             oninput: move |e: FormEvent| if let Some((s, id)) = &adl_c { on_display.call(DisplayRequest { target_scope: s.clone(), id: id.clone(), action: DisplayAction::SetColor(e.value()) }); } }
-                        Button { variant: ButtonVariant::Secondary, button_type: "button", class: "justify-self-start",
+                        Button { variant: ButtonVariant::Secondary, class: "justify-self-start",
                             onclick: move |_| if let Some((s, id)) = &adl_r { on_display.call(DisplayRequest { target_scope: s.clone(), id: id.clone(), action: DisplayAction::ResetColor }); }, "Reset colour" }
                         ToggleField { label: "Visible".to_owned(), checked: visible,
                             on_commit: move |_| if let Some((s, id)) = &adl_v { on_display.call(DisplayRequest { target_scope: s.clone(), id: id.clone(), action: DisplayAction::ToggleVisibility }); } }
