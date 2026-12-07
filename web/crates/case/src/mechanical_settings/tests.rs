@@ -1487,3 +1487,316 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
     assert_eq!(updated.tray_profile, Some(TrayProfile::Recessed));
     assert_eq!(updated.tray_rim_height, None);
 }
+
+// Wave UI-4b lane D3b: hardware placement drafts in the Case settings context.
+// The Case placement tool edits a session-only [`PlacementDraft`] seeded from
+// the accepted configuration and applies it as one atomic
+// `EditOperation::ApplyMechanicalEdits` batch: one revision, one Undo step.
+mod placement_draft_case {
+    use super::super::architecture::{
+        construction_axes, effective_architecture, with_mount_style, MountStyle,
+    };
+    use super::super::state::{
+        MechanicalSettingsEdit, MechanicalSettingsRequest, plan_patch,
+    };
+    use super::*;
+    use boardstudio_application::{EditResolver, Resolution};
+    use boardstudio_core_mechanical::mechanical::edit::MechanicalIdentityLedger;
+    use boardstudio_core_mechanical::mechanical::effective_inputs;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+        PlacementDraft, PlacementEvaluator, PlacementItem, commit_placement_draft,
+    };
+    use boardstudio_model::model::{Mount, MountKind, Vec2};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+    fn boss_mount(id: &str, x: f64, y: f64) -> Mount {
+        Mount {
+            id: id.into(),
+            at: Vec2 { x, y },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.0),
+            height: None,
+        }
+    }
+
+    fn suspension_item(id: &str, x: f64, y: f64) -> PlacementItem {
+        PlacementItem::Mount {
+            mount: boss_mount(id, x, y),
+            collection: MechanicalMountCollection::Suspension,
+        }
+    }
+
+    fn closure_item(id: &str, x: f64, y: f64) -> PlacementItem {
+        PlacementItem::Mount {
+            mount: boss_mount(id, x, y),
+            collection: MechanicalMountCollection::Closure,
+        }
+    }
+
+    fn board_target() -> MechanicalTarget {
+        MechanicalTarget::Board {
+            board_id: "board".into(),
+        }
+    }
+
+    /// Case fixture with authored suspension and closure mounts on an empty
+    /// 80x60 board, plus the accepted snapshot's resolved configuration and
+    /// assembly the placement tool seeds its draft from.
+    fn placement_case_fixture(
+        id: &str,
+    ) -> (
+        Rc<Runtime>,
+        MechanicalConfiguration,
+        std::rc::Rc<MechanicalAssembly>,
+    ) {
+        let mut config = default_mech_config("board");
+        config.mounts = vec![
+            boss_mount("s1", 20.0, 20.0),
+            boss_mount("s2", 60.0, 40.0),
+        ];
+        config.closure_mounts = Some(vec![boss_mount("c1", 60.0, 10.0)]);
+        let document = TestDoc::new(id)
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|doc| doc.mechanical = Some(config))
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+        let (assembly, configuration) = runtime
+            .resolve_accepted_mechanical_settings(
+                runtime.model().accepted.unwrap(),
+                runtime.scope().unwrap(),
+            )
+            .expect("the placement fixture resolves");
+        (runtime, configuration, assembly)
+    }
+
+    fn evaluator_for(
+        runtime: &Rc<Runtime>,
+        assembly: &MechanicalAssembly,
+    ) -> PlacementEvaluator {
+        let accepted = runtime.model().accepted.unwrap();
+        let inputs = effective_inputs(
+            &accepted.document,
+            &accepted.scene.board_contours,
+            &board_target(),
+        )
+        .expect("the placement fixture has mechanical inputs");
+        PlacementEvaluator::new(&accepted.document, &inputs, assembly)
+    }
+
+    /// The placement tool's construction fingerprint: the architecture axes
+    /// the accepted configuration resolves to. A construction change (mount
+    /// style, case style, plate design) moves the fingerprint even when the
+    /// mounts themselves are untouched, so a recorded draft goes stale.
+    fn construction_fingerprint(config: &MechanicalConfiguration) -> String {
+        format!("{:?}", construction_axes(&effective_architecture(config)))
+    }
+
+    #[test]
+    fn regeneration_preserves_pinned_locations_and_stays_session_only() {
+        let (runtime, configuration, assembly) = placement_case_fixture("placement-pins");
+        let revision = runtime.model().accepted.unwrap().document.revision;
+        let evaluator = evaluator_for(&runtime, &assembly);
+
+        // The draft seeds from the accepted mounts; nothing starts pinned.
+        let mut base = PlacementDraft::from_accepted(&configuration, &assembly);
+        for id in ["s1", "s2", "c1"] {
+            let candidate = base.get(id).unwrap_or_else(|| panic!("{id} seeds the draft"));
+            assert!(!candidate.pinned, "{id} starts unpinned");
+        }
+
+        // Session-only pinning: moving an item pins it without touching the doc.
+        base.place(suspension_item("s1", 21.0, 20.0));
+        assert!(base.get("s1").unwrap().pinned);
+        base.set_pinned("s2", true);
+        assert!(base.set_pinned("s2", true));
+        assert!(!base.set_pinned("missing", true));
+        let pinned_s1 = base.get("s1").cloned().expect("pinned s1");
+        let pinned_s2 = base.get("s2").cloned().expect("pinned s2");
+
+        // Regenerating drops the suggestion that reuses a pinned id and the
+        // one whose full-size bore overlaps the pinned bore, and keeps the
+        // clear suggestion as a fresh unpinned candidate.
+        let regenerated = base.regenerate_unpinned(
+            &evaluator,
+            [
+                suspension_item("s2", 70.0, 50.0),
+                suspension_item("s-near", 22.0, 20.0),
+                suspension_item("s-far", 70.0, 50.0),
+            ],
+        );
+        assert_eq!(regenerated.get("s1"), Some(&pinned_s1));
+        assert_eq!(regenerated.get("s2"), Some(&pinned_s2));
+        assert!(
+            regenerated.get("s-near").is_none(),
+            "the overlapping suggestion loses to the pinned bore"
+        );
+        let far = regenerated.get("s-far").expect("clear suggestion is kept");
+        assert!(!far.pinned);
+        assert_eq!(
+            runtime.model().accepted.unwrap().document.revision,
+            revision,
+            "pinning and regenerating never write the document"
+        );
+    }
+
+    #[test]
+    fn apply_is_blocked_once_the_accepted_snapshot_moves() {
+        let (runtime, configuration, assembly) = placement_case_fixture("placement-stale");
+        let accepted = runtime.model().accepted.unwrap();
+        let base = PlacementDraft::from_accepted(&configuration, &assembly);
+        let mut next = base.clone();
+        next.place(suspension_item("s1", 24.0, 22.0));
+        let edits = next.commit_edits(&base, &board_target(), None);
+        assert!(!edits.is_empty());
+
+        // A stale expected revision refuses without mutating the document.
+        let mut document = accepted.document.as_ref().clone();
+        let snapshot_before = document.clone();
+        let error = commit_placement_draft(
+            &mut document,
+            &accepted.scene.board_contours,
+            accepted.document.revision + 1,
+            &edits,
+            &MechanicalIdentityLedger::default(),
+        )
+        .expect_err("a moved revision must block the Apply");
+        assert!(
+            error.contains("does not match expected revision"),
+            "{error}"
+        );
+        assert_eq!(document, snapshot_before);
+
+        // The settings Sequence guard (the same ApplyMechanicalEdits path the
+        // placement tool submits through `plan_patch`) refuses a
+        // snapshot-moved identity instead of silently applying.
+        let scope = runtime.scope().unwrap();
+        let stale_identity =
+            ScopedOwner::new(scope.clone(), accepted.token, accepted.document.revision);
+        let renamed = runtime
+            .commit(
+                "placement-stale-bump",
+                EditResolver::rename_project(
+                    "placement-stale-bump",
+                    "placement-moved".to_string(),
+                ),
+            )
+            .expect("an unrelated edit moves the snapshot");
+        assert_ne!(
+            renamed.document.revision, accepted.document.revision,
+            "the bump really moved the snapshot"
+        );
+        let request = MechanicalSettingsRequest {
+            identity: stale_identity,
+            request_id: 1,
+            field_id: "placement-apply".into(),
+            edit: MechanicalSettingsEdit::Sequence(
+                edits.iter().map(|edit| edit.change.clone()).collect(),
+            ),
+        };
+        let error = plan_patch(&request, None, &renamed).expect_err("stale Apply is refused");
+        assert_eq!(error, "The keyboard changed; review the settings and try again.");
+    }
+
+    #[test]
+    fn construction_changes_move_the_draft_fingerprint() {
+        let (_runtime, configuration, _assembly) = placement_case_fixture("placement-print");
+        let before = construction_fingerprint(&configuration);
+        // The recorded fingerprint round-trips with no false staleness.
+        assert_eq!(before, construction_fingerprint(&configuration));
+
+        let current = effective_architecture(&configuration);
+        let switched = if construction_axes(&current).1 == MountStyle::Gasket {
+            with_mount_style(&current, MountStyle::Tray)
+        } else {
+            with_mount_style(&current, MountStyle::Gasket)
+        };
+        let after = format!("{:?}", construction_axes(&switched));
+        assert_ne!(
+            before, after,
+            "switching the mount style moves the recorded construction fingerprint, \
+             so a draft opened before the switch must be treated as stale"
+        );
+    }
+
+    #[test]
+    fn apply_commits_atomically_and_reverts_with_a_single_undo() {
+        let (runtime, configuration, assembly) = placement_case_fixture("placement-apply");
+        let accepted = runtime.model().accepted.unwrap();
+        let base = PlacementDraft::from_accepted(&configuration, &assembly);
+        let mut next = base.clone();
+        next.place(suspension_item("s1", 24.0, 22.0));
+        next.place(suspension_item("s3", 40.0, 20.0));
+        next.place(closure_item("c1", 62.0, 12.0));
+        // Closure projection needs the normalized mounting-hole template,
+        // loaded here through the same bundled catalogue path the Case
+        // settings use when the hole definition arrives.
+        let template =
+            boardstudio_web_catalogue::catalogue::load_generator_definition(
+                "ceoloide/mounting_hole_npth",
+                false,
+            )
+            .expect("the bundled mounting-hole template loads");
+        let edits = next.commit_edits(&base, &board_target(), Some(&template));
+        assert_eq!(
+            edits.len(),
+            2,
+            "one SetMountCollection per changed collection: {edits:?}"
+        );
+
+        let revision = accepted.document.revision;
+        let board_id = "board".to_string();
+        let applied = runtime
+            .commit(
+                "placement-apply",
+                EditResolver::new("placement-apply", move |_| {
+                    Resolution::submit(
+                        vec![board_id.clone()],
+                        EditOperation::ApplyMechanicalEdits {
+                            edits: edits.clone(),
+                        },
+                    )
+                }),
+            )
+            .expect("the placement batch applies");
+        assert_eq!(
+            applied.document.revision,
+            revision + 1,
+            "the whole batch lands as a single revision"
+        );
+        let stored = applied.document.mechanical.as_ref().expect("mechanical survives");
+        let at = |mounts: &[Mount], id: &str| {
+            mounts
+                .iter()
+                .find(|mount| mount.id == id)
+                .unwrap_or_else(|| panic!("{id} survives the Apply"))
+                .at
+        };
+        assert_eq!(at(&stored.mounts, "s1"), Vec2 { x: 24.0, y: 22.0 });
+        assert_eq!(at(&stored.mounts, "s3"), Vec2 { x: 40.0, y: 20.0 });
+        assert_eq!(
+            at(
+                stored.closure_mounts.as_deref().expect("closure mounts survive"),
+                "c1"
+            ),
+            Vec2 { x: 62.0, y: 12.0 }
+        );
+
+        // One Undo reverts every placement edit together: both collections
+        // return to the exact pre-Apply mounts in a single step.
+        let undone = runtime.undo().expect("single Undo reverts the Apply");
+        let restored = undone.document.mechanical.as_ref().expect("mechanical survives");
+        assert_eq!(
+            restored.mounts,
+            accepted.document.mechanical.as_ref().unwrap().mounts,
+            "suspension mounts revert together"
+        );
+        assert_eq!(
+            restored.closure_mounts,
+            accepted.document.mechanical.as_ref().unwrap().closure_mounts,
+            "closure mounts revert in the same Undo step"
+        );
+    }
+}
