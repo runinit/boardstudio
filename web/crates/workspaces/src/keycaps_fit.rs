@@ -1,10 +1,11 @@
 //! Accepted-snapshot keycap-fit request lifecycle and contextual findings presentation.
 use crate::runtime::Runtime;
 use boardstudio_application::{Scope, SnapshotToken};
-use boardstudio_model::model::{KeycapResolution, ProjectDoc, Severity};
+use boardstudio_model::model::{Finding, KeycapResolution, ProjectDoc, Severity};
 use boardstudio_web_ui_model::finding_navigation::{
     FindingNavigationRequest, FindingNavigationTarget, KeycapsFitSource, KeycapsFitState,
-    finding_navigation_target_with_layers, grouped_findings, target_board_id,
+    finding_navigation_target, finding_navigation_target_with_layers, grouped_findings,
+    target_board_id,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
     FindingCard, PanelSection, StatusBadgeTone, SummaryCard, SummaryLine,
@@ -16,7 +17,7 @@ use boardstudio_web_ui_shared::ui::{
     spinner::Spinner,
 };
 use dioxus::prelude::*;
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
 pub struct KeycapsFitActions {
@@ -159,6 +160,33 @@ fn fit_badge(
     }
 }
 
+fn fit_matrix_names<'a>(
+    document: &'a ProjectDoc,
+    board_id: &str,
+    finding: &Finding,
+) -> Vec<&'a str> {
+    let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
+        return Vec::new();
+    };
+    let affected_parts: HashSet<_> = finding
+        .target_ids
+        .iter()
+        .filter(|id| board.part_ids.contains(id))
+        .collect();
+    document
+        .matrices
+        .iter()
+        .filter(|matrix| {
+            matrix.board_id.as_deref().is_none_or(|id| id == board_id)
+                && (matrix.part_ids.iter().any(|id| affected_parts.contains(id))
+                    || (finding.target_ids.contains(&matrix.id)
+                        && (matrix.board_id.as_deref() == Some(board_id)
+                            || matrix.part_ids.iter().any(|id| board.part_ids.contains(id)))))
+        })
+        .map(|matrix| matrix.name.as_deref().unwrap_or(&matrix.id))
+        .collect()
+}
+
 #[component]
 pub fn KeycapsFitInspector(
     document: Arc<ProjectDoc>,
@@ -236,13 +264,28 @@ pub fn KeycapsFitInspector(
                                             Severity::Warning => ("Clearance warning", false),
                                             Severity::Info => ("Fit note", false),
                                         };
-                                        let src = accepted.source.clone();
-                                        let nav = finding_navigation_target_with_layers(&finding, &document, &src.scope.board_id, &mechanical_layer_ids)
-                                            .filter(|t| target_board_id(t) == src.scope.board_id)
-                                            .map(|target| (
-                                                if matches!(target, FindingNavigationTarget::Outline { .. }) { "Show outline" } else { "Select affected geometry" },
-                                                FindingNavigationRequest { source: src, finding: finding.clone(), target },
-                                            ));
+                                        let src = &accepted.source;
+                                        let board_id = &src.scope.board_id;
+                                        let matrices = fit_matrix_names(&document, board_id, &finding);
+                                        let matrix_label = match matrices.len() {
+                                            0 => None,
+                                            1 => Some(format!("Matrix · {}", matrices.join(", "))),
+                                            _ => Some(format!("Matrices · {}", matrices.join(", "))),
+                                        };
+                                        let board_location = finding_navigation_target(&finding, &document)
+                                            .filter(|target| target_board_id(target) == board_id)
+                                            .map(|target| FindingNavigationRequest {
+                                                source: src.clone(),
+                                                finding: finding.clone(),
+                                                target,
+                                            });
+                                        let case_location = finding_navigation_target_with_layers(&finding, &document, board_id, &mechanical_layer_ids)
+                                            .filter(|target| matches!(target, FindingNavigationTarget::MechanicalLayer { .. }))
+                                            .map(|target| FindingNavigationRequest {
+                                                source: src.clone(),
+                                                finding: finding.clone(),
+                                                target,
+                                            });
                                         rsx! {
                                             li { class: "grid gap-1.5",
                                                 FindingCard {
@@ -250,8 +293,18 @@ pub fn KeycapsFitInspector(
                                                     message: finding.message.clone(),
                                                     is_error,
                                                 }
-                                                if let Some((label, req)) = nav {
-                                                    Button { variant: ButtonVariant::Secondary, class: "justify-self-start", onclick: move |_| on_navigate.call(req.clone()), "{label}" }
+                                                if let Some(label) = matrix_label {
+                                                    p { class: "od-hint", "{label}" }
+                                                }
+                                                if current && (board_location.is_some() || case_location.is_some()) {
+                                                    div { class: "flex flex-wrap gap-1.5",
+                                                        if let Some(req) = board_location {
+                                                            Button { variant: ButtonVariant::Secondary, onclick: move |_| on_navigate.call(req.clone()), "Show on board" }
+                                                        }
+                                                        if let Some(req) = case_location {
+                                                            Button { variant: ButtonVariant::Secondary, onclick: move |_| on_navigate.call(req.clone()), "Show in Case" }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -273,12 +326,52 @@ mod lifecycle_tests {
     //! effect scheduling are real.
     use super::*;
     use boardstudio_application::SessionEpoch;
+    use boardstudio_model::model::Scope as FindingScope;
+    use boardstudio_web_runtime::test_support::TestDoc;
     use std::{
         cell::Cell,
         future::Future,
         rc::Rc,
         task::{Context, Waker},
     };
+
+    #[test]
+    fn fit_attributes_both_affected_matrices_on_the_accepted_board() {
+        let mut document = TestDoc::new("fit-matrices")
+            .board("board", &["a", "b"])
+            .board("other", &["c"])
+            .build();
+        document.matrices = [
+            ("main", Some("Main"), Some("board"), "a"),
+            ("thumb", None, None, "b"),
+            ("decoy", Some("Other"), Some("other"), "c"),
+            ("untouched", Some("Untouched"), Some("board"), "d"),
+        ]
+        .into_iter()
+        .map(|(id, name, board_id, part)| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "boardId": board_id,
+                "rows": 1, "columns": 1, "pitch": {"x": 19.0, "y": 19.0},
+                "origin": {"x": 0.0, "y": 0.0}, "definitionId": "switch",
+                "partIds": [part]
+            }))
+            .unwrap()
+        })
+        .collect();
+        let mut finding = Finding {
+            id: "keycaps/a/b".into(),
+            message: "Caps touch".into(),
+            scope: FindingScope::Case,
+            severity: Severity::Warning,
+            target_ids: vec!["a".into(), "b".into(), "c".into()],
+        };
+        assert_eq!(
+            fit_matrix_names(&document, "board", &finding),
+            ["Main", "thumb"]
+        );
+        finding.target_ids = vec!["board".into()];
+        assert!(fit_matrix_names(&document, "board", &finding).is_empty());
+    }
 
     #[test]
     fn fit_badge_prioritizes_assessment_state_and_findings() {

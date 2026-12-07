@@ -11,12 +11,13 @@ use boardstudio_web_ui_shared::{
     workbench_actions::{jump_to_inspector_selector, toggle_footprints},
 };
 use dioxus::prelude::*;
+use std::rc::Rc;
 
 pub(super) fn target_matrix_profile(
     document: &ProjectDoc,
     view: Option<&KeycapsView>,
     selected_key_id: Option<&str>,
-) -> Option<(String, Option<KeycapProfile>)> {
+) -> Option<(String, Rc<str>, Option<KeycapProfile>)> {
     let view = view?;
     let by_selected_key = selected_key_id.and_then(|key_id| {
         document
@@ -27,7 +28,11 @@ pub(super) fn target_matrix_profile(
     });
     let matrix =
         by_selected_key.or_else(|| view.matrices.first().filter(|_| view.matrices.len() == 1))?;
-    Some((matrix.id.to_string(), matrix.settings.profile))
+    Some((
+        matrix.id.to_string(),
+        matrix.name.clone(),
+        matrix.settings.profile,
+    ))
 }
 
 pub(super) fn use_keycaps_toolbar(
@@ -36,7 +41,7 @@ pub(super) fn use_keycaps_toolbar(
     (assembly_3d, on_view_mode): (Signal<bool>, EventHandler<bool>),
     selected_key_id: Option<&str>,
     matrix_count: usize,
-    target_matrix: Option<(String, Option<KeycapProfile>)>,
+    target_matrix: Option<(String, Rc<str>, Option<KeycapProfile>)>,
     actions: Option<&KeycapsSettingsActions>,
 ) -> (Element, Option<Element>, bool) {
     let on_toggle_footprints = toggle_footprints(store.layers);
@@ -45,7 +50,7 @@ pub(super) fn use_keycaps_toolbar(
     let toolbar_state = use_stage_toolbar_state(visible);
     let active_group = toolbar_state.active();
     let on_matrix_profile = {
-        let target_matrix_id = target_matrix.as_ref().map(|(id, _)| id.clone());
+        let target_matrix_id = target_matrix.as_ref().map(|(id, _, _)| id.clone());
         let actions = actions.cloned();
         use_callback(move |profile: KeycapProfile| {
             if let (Some(matrix_id), Some(actions)) = (target_matrix_id.clone(), actions.as_ref()) {
@@ -55,13 +60,17 @@ pub(super) fn use_keycaps_toolbar(
     };
     let shelf_content = match active_group {
         Some("profile") => {
-            if let (Some((_, current_profile)), Some(_)) = (target_matrix, actions) {
-                stage_choice_shelf(
+            if let (Some((_, matrix_name, current_profile)), Some(_)) = (target_matrix, actions) {
+                let profiles = stage_choice_shelf(
                     "Matrix keycap profile",
                     current_profile,
                     &PROFILES.map(|profile| (profile_label(profile), profile)),
                     on_matrix_profile,
-                )
+                );
+                rsx! {
+                    span { class: "layout-toolbar-note", "Matrix · {matrix_name}" }
+                    {profiles}
+                }
             } else if matrix_count > 1 {
                 rsx! { span { class: "layout-toolbar-note", "Select a key to choose which matrix profile to edit." } }
             } else {

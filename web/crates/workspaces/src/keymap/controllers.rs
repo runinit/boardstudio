@@ -38,15 +38,21 @@ pub fn use_layer_operations(
     *latest_scope.borrow_mut() = source.as_ref().map(|s| s.scope.clone());
     let enabled = *workspace.peek() == Workspace::Keymap && admission_current() && source.is_some();
     let on_operation = use_callback(move |op: KeymapLayerOperation| {
+        if *workspace.peek() != Workspace::Keymap || !admission_current() {
+            return;
+        }
         let Some(scope) = latest_scope.borrow().clone() else {
             return;
         };
+        if runtime.scope().as_ref() != Some(&scope) {
+            return;
+        }
         let Some(snap) = runtime.model().accepted else {
             return;
         };
         let seed = runtime.operation().0;
         let resolver = layer_resolver(scope, op, seed);
-        let added = match resolver.resolve(&snap) {
+        let next_active = match resolver.resolve(&snap) {
             Resolution::Submit(EditCommand {
                 operation:
                     EditOperation::EditKeymap {
@@ -54,11 +60,30 @@ pub fn use_layer_operations(
                     },
                 ..
             }) => Some(id),
+            Resolution::Submit(EditCommand {
+                operation:
+                    EditOperation::EditKeymap {
+                        change: KeymapChange::ReplaceLayer { id, replacement_id },
+                    },
+                ..
+            }) if *active_layer.peek() == id => Some(replacement_id),
+            Resolution::Submit(EditCommand {
+                operation:
+                    EditOperation::EditKeymap {
+                        change: KeymapChange::RemoveLayer { id },
+                    },
+                ..
+            }) if *active_layer.peek() == id => snap
+                .document
+                .keymap
+                .as_ref()
+                .and_then(|map| map.layers.first())
+                .map(|layer| layer.id.clone()),
             _ => None,
         };
         match runtime.commit("keymap-layer", resolver) {
             Ok(_) => {
-                if let Some(id) = added {
+                if let Some(id) = next_active {
                     active_layer.set(id);
                 }
                 feedback.set(None);

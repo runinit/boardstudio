@@ -9,7 +9,9 @@ use boardstudio_model::model::{EncoderDirection, KeyBinding, KeymapMacro, MacroC
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, SelectFieldView, TextCommitField,
 };
-use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, DisclosureCard};
+use boardstudio_web_ui_shared::inspector_primitives::{
+    ChoiceRow, ChoiceStyle, PanelAccordion, SubSection,
+};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
@@ -116,6 +118,7 @@ pub fn BindingEditor(
                     (Behavior::LayerTap, "Layer-Tap".to_owned()),
                     (Behavior::MomentaryLayer, "Momentary".to_owned()),
                 ],
+                choice_style: ChoiceStyle::Mode,
                 disabled: !enabled,
                 on_select: move |b| {
                     if b != behavior {
@@ -124,7 +127,7 @@ pub fn BindingEditor(
                 },
             }
             StaticBindingSelect {
-                label: "All behaviors".to_owned(), aria_label: format!("Behavior for {label}"),
+                label: "Behavior".to_owned(), aria_label: format!("Behavior for {label}"),
                 value: behavior.value().to_owned(), choices: BindingChoices::Behavior, disabled: !enabled,
                 on_commit: move |v: String| if let Some(b) = Behavior::from_value(&v) { e_beh(choose_behavior(b, &v_beh, &layers, &macros)); },
             }
@@ -192,8 +195,8 @@ pub fn EncoderEditor(
     rsx! {
         div { class: "grid min-w-0 gap-2",
             for row in projection.rows.iter() {
-                DisclosureCard { key: "{row.id}", title: row.label.to_string(), default_open: true,
-                    BindingEditor {
+                PanelAccordion { key: "{row.id}", title: row.label.to_string(), default_open: true,
+                    SubSection { title: "Clockwise".to_owned(), BindingEditor {
                         label: format!("{} clockwise", row.label),
                         active_layer_id: projection.effective_layer_id.clone(),
                         target: BindingTarget::EncoderRotation { encoder_id: row.id.to_string(), direction: EncoderDirection::Clockwise },
@@ -201,8 +204,8 @@ pub fn EncoderEditor(
                         layers: projection.layers.clone(),
                         macros: projection.macros.clone(),
                         enabled, on_commit,
-                    }
-                    BindingEditor {
+                    } }
+                    SubSection { title: "Counterclockwise".to_owned(), BindingEditor {
                         label: format!("{} counterclockwise", row.label),
                         active_layer_id: projection.effective_layer_id.clone(),
                         target: BindingTarget::EncoderRotation { encoder_id: row.id.to_string(), direction: EncoderDirection::Counterclockwise },
@@ -210,9 +213,9 @@ pub fn EncoderEditor(
                         layers: projection.layers.clone(),
                         macros: projection.macros.clone(),
                         enabled, on_commit,
-                    }
+                    } }
                     if let (Some(pk), Some(pb)) = (&row.push_key_id, &row.push_binding) {
-                        BindingEditor {
+                        SubSection { title: "Push".to_owned(), BindingEditor {
                             label: format!("{} push", row.label),
                             active_layer_id: projection.effective_layer_id.clone(),
                             target: BindingTarget::EncoderPush { encoder_id: row.id.to_string(), key_id: pk.to_string() },
@@ -220,7 +223,7 @@ pub fn EncoderEditor(
                             layers: projection.layers.clone(),
                             macros: projection.macros.clone(),
                             enabled, on_commit,
-                        }
+                        } }
                     }
                 }
             }
@@ -258,7 +261,7 @@ pub fn MacroEditor(
                     let (id, can_remove_step) = (item.id.clone(), item.steps.len() > 1);
                     let (id_n, id_t, id_w, id_add, id_rm) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
                     rsx! {
-                        DisclosureCard { key: "{id}", title: item.name.clone(), default_open: true,
+                        PanelAccordion { key: "{id}", title: item.name.clone(), default_open: true,
                             TextCommitField {
                                 label: "Name".to_owned(), value: item.name.clone(),
                                 on_commit: move |v: String| on_action.call(MacroEditAction::Change { macro_id: id_n.clone(), change: MacroChange::Name { value: v } }),

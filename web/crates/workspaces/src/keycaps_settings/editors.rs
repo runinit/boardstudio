@@ -5,7 +5,7 @@ use boardstudio_model::model::{
 use boardstudio_web_ui_shared::inspector_fields::{
     ColorSwatchPicker, NumericField, SelectField, TOUCH_CLS, TextCommitField,
 };
-use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
+use boardstudio_web_ui_shared::inspector_primitives::{PanelAccordion, SubSection};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -94,8 +94,7 @@ pub fn KeycapsMatrixSettingsEditor(props: KeycapsMatrixSettingsEditorProps) -> E
     let commit = Rc::new(move |change| actions.set_matrix(matrix_id.clone(), change));
     let [set_profile, set_first_row, set_wall, set_mount] = std::array::from_fn(|_| commit.clone());
     rsx! {
-        fieldset { class: "m-0 grid min-w-0 gap-2 border-0 p-0",
-            legend { class: "mb-1 text-xs font-semibold text-foreground", "{matrix_name}" }
+        SubSection { title: matrix_name.clone(),
             SelectField::<String> {
                 label: "Profile".to_owned(), aria_label: format!("Keycap profile for {matrix_name}"),
                 value: profile_str(settings.profile), options: profile_options("Unassigned"),
@@ -153,6 +152,15 @@ pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
         reset_size,
     ] = std::array::from_fn(|_| commit.clone());
     let units = s.units;
+    let has_custom_legend = s.legend.is_some();
+    let blank = s.legend.as_deref() == Some("");
+    let legend_label = if blank {
+        "Legend · blank"
+    } else if has_custom_legend {
+        "Legend override"
+    } else {
+        "Legend · from binding"
+    };
     rsx! {
         div { class: "grid min-w-0 gap-2 text-foreground", aria_label: "Keycap overrides for {key.reference}",
             ColorSwatchPicker {
@@ -165,17 +173,22 @@ pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
                 on_select: move |color: String| set_color(KeycapKeyChange::Color { value: Some(color) }),
             }
             if s.color.is_some() {
-                Button { variant: ButtonVariant::Secondary, class: "justify-self-start {TOUCH_CLS}", onclick: move |_| reset_color(KeycapKeyChange::Color { value: None }), "Use board color" }
+                Button { variant: ButtonVariant::Ghost, class: "justify-self-start {TOUCH_CLS}", onclick: move |_| reset_color(KeycapKeyChange::Color { value: None }), "Restore board color" }
+            } else {
+                p { class: "od-hint", "Inherited from board" }
             }
             TextCommitField {
-                label: "Legend text".to_owned(), aria_label: format!("Legend for {}", key.reference),
+                label: legend_label.to_owned(),
+                aria_label: format!("Legend for {}", key.reference),
                 value: s.legend.unwrap_or_default(),
-                placeholder: if key.binding_label.is_empty() { "From binding".to_owned() } else { key.binding_label.to_string() },
+                placeholder: if blank { "Blank cap".to_owned() } else if key.binding_label.is_empty() { "From binding".to_owned() } else { key.binding_label.to_string() },
                 on_commit: move |v: String| set_legend(KeycapKeyChange::Legend { value: Some(v.chars().take(12).collect()) }),
             }
             div { class: "flex flex-wrap gap-1.5",
-                Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| use_binding(KeycapKeyChange::Legend { value: None }), "Use binding" }
-                Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| blank_legend(KeycapKeyChange::Legend { value: Some(String::new()) }), "Blank cap" }
+                if has_custom_legend {
+                    Button { variant: ButtonVariant::Ghost, class: TOUCH_CLS, onclick: move |_| use_binding(KeycapKeyChange::Legend { value: None }), "Restore binding legend" }
+                }
+                Button { variant: ButtonVariant::Outline, class: TOUCH_CLS, disabled: blank, onclick: move |_| blank_legend(KeycapKeyChange::Legend { value: Some(String::new()) }), "Blank cap" }
             }
             PanelAccordion { title: "Profile, socket & size".to_owned(), default_open: false,
                 SelectField::<String> {
@@ -195,7 +208,7 @@ pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
                     on_commit: move |v: f64| set_row(KeycapKeyChange::Row { value: Some(v.round() as u8) }),
                 }
                 if s.row.is_some() {
-                    Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| reset_row(KeycapKeyChange::Row { value: None }), "Use matrix row" }
+                    Button { variant: ButtonVariant::Ghost, class: TOUCH_CLS, onclick: move |_| reset_row(KeycapKeyChange::Row { value: None }), "Restore matrix row" }
                 }
                 div { class: "od-field-row",
                     NumericField {
@@ -212,7 +225,7 @@ pub fn KeycapsSettingsEditor(props: KeycapsSettingsEditorProps) -> Element {
                     }
                 }
                 if units.is_some() {
-                    Button { variant: ButtonVariant::Secondary, class: TOUCH_CLS, onclick: move |_| reset_size(KeycapKeyChange::Units { value: None }), "Use envelope size" }
+                    Button { variant: ButtonVariant::Ghost, class: TOUCH_CLS, onclick: move |_| reset_size(KeycapKeyChange::Units { value: None }), "Restore automatic size" }
                 }
             }
             p { class: "od-hint", "Changes apply to the 2D and 3D keycaps as you edit." }

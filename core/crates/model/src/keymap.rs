@@ -118,6 +118,11 @@ pub enum KeymapChange {
     RemoveLayer {
         id: String,
     },
+    ReplaceLayer {
+        id: String,
+        #[serde(rename = "replacementId")]
+        replacement_id: String,
+    },
     SaveMacro {
         value: KeymapMacro,
     },
@@ -221,6 +226,158 @@ pub fn zmk_binding(binding: &KeyBinding, map: &KeymapConfiguration) -> Result<St
         KeyBinding::None => "&none".into(),
     })
 }
+/// Identifies a binding outside the layer being removed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayerReference {
+    Key {
+        layer: usize,
+        key_id: String,
+    },
+    Encoder {
+        layer: usize,
+        encoder_id: String,
+        direction: EncoderDirection,
+    },
+    MacroStep {
+        item: usize,
+        step: usize,
+    },
+}
+
+impl KeyBinding {
+    fn targets_layer(&self, id: &str) -> bool {
+        match self {
+            Self::LayerTap { layer_id, .. }
+            | Self::MomentaryLayer { layer_id }
+            | Self::ToggleLayer { layer_id }
+            | Self::ToLayer { layer_id }
+            | Self::StickyLayer { layer_id } => layer_id == id,
+            _ => false,
+        }
+    }
+}
+
+impl MacroStep {
+    fn binding(&self) -> Option<&KeyBinding> {
+        match self {
+            Self::Tap { binding } | Self::Press { binding } | Self::Release { binding } => {
+                Some(binding)
+            }
+            Self::Wait { .. } => None,
+        }
+    }
+}
+
+fn layer_bindings(
+    layer: &KeymapLayer,
+) -> impl Iterator<Item = (&str, Option<EncoderDirection>, &KeyBinding)> {
+    layer
+        .bindings
+        .iter()
+        .map(|(id, binding)| (id.as_str(), None, binding))
+        .chain(layer.sensors.iter().flat_map(|(id, encoder)| {
+            [
+                (
+                    id.as_str(),
+                    Some(EncoderDirection::Clockwise),
+                    &encoder.clockwise,
+                ),
+                (
+                    id.as_str(),
+                    Some(EncoderDirection::Counterclockwise),
+                    &encoder.counterclockwise,
+                ),
+            ]
+        }))
+}
+
+impl KeymapConfiguration {
+    pub fn layer_references<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> impl Iterator<Item = (LayerReference, &'a KeyBinding)> + 'a {
+        let layers = self
+            .layers
+            .iter()
+            .enumerate()
+            .filter(move |(_, layer)| layer.id != id)
+            .flat_map(move |(layer, value)| {
+                layer_bindings(value)
+                    .filter(move |(_, _, binding)| binding.targets_layer(id))
+                    .map(move |(key, direction, binding)| {
+                        let location = match direction {
+                            None => LayerReference::Key {
+                                layer,
+                                key_id: key.to_owned(),
+                            },
+                            Some(direction) => LayerReference::Encoder {
+                                layer,
+                                encoder_id: key.to_owned(),
+                                direction,
+                            },
+                        };
+                        (location, binding)
+                    })
+            });
+        let macros = self.macros.iter().enumerate().flat_map(move |(item, mac)| {
+            mac.steps
+                .iter()
+                .enumerate()
+                .filter_map(move |(step, step_value)| {
+                    let binding = step_value
+                        .binding()
+                        .filter(|binding| binding.targets_layer(id))?;
+                    Some((LayerReference::MacroStep { item, step }, binding))
+                })
+        });
+        layers.chain(macros)
+    }
+
+    pub fn rewrite_layer_references(&mut self, id: &str, replacement_id: &str) {
+        let locations: Vec<_> = self
+            .layer_references(id)
+            .map(|(location, _)| location)
+            .collect();
+        for location in locations {
+            let binding =
+                match location {
+                    LayerReference::Key { layer, key_id } => {
+                        self.layers[layer].bindings.get_mut(&key_id)
+                    }
+                    LayerReference::Encoder {
+                        layer,
+                        encoder_id,
+                        direction,
+                    } => self.layers[layer]
+                        .sensors
+                        .get_mut(&encoder_id)
+                        .map(|encoder| match direction {
+                            EncoderDirection::Clockwise => &mut encoder.clockwise,
+                            EncoderDirection::Counterclockwise => &mut encoder.counterclockwise,
+                        }),
+                    LayerReference::MacroStep { item, step } => {
+                        match &mut self.macros[item].steps[step] {
+                            MacroStep::Tap { binding }
+                            | MacroStep::Press { binding }
+                            | MacroStep::Release { binding } => Some(binding),
+                            MacroStep::Wait { .. } => None,
+                        }
+                    }
+                };
+            if let Some(
+                KeyBinding::LayerTap { layer_id, .. }
+                | KeyBinding::MomentaryLayer { layer_id }
+                | KeyBinding::ToggleLayer { layer_id }
+                | KeyBinding::ToLayer { layer_id }
+                | KeyBinding::StickyLayer { layer_id },
+            ) = binding
+            {
+                replacement_id.clone_into(layer_id);
+            }
+        }
+    }
+}
+
 pub fn validate(map: &KeymapConfiguration) -> Result<(), String> {
     if map.layers.is_empty() || map.layers.len() > 32 {
         return Err("Keymap needs 1–32 layers".into());
@@ -230,12 +387,8 @@ pub fn validate(map: &KeymapConfiguration) -> Result<(), String> {
         if !identifier(&layer.id) || !name(&layer.name) || !ids.insert(&layer.id) {
             return Err("Layers need unique ids and valid names of 1–32 characters".into());
         }
-        for value in layer.bindings.values() {
-            zmk_binding(value, map)?;
-        }
-        for value in layer.sensors.values() {
-            zmk_binding(&value.clockwise, map)?;
-            zmk_binding(&value.counterclockwise, map)?;
+        for (_, _, binding) in layer_bindings(layer) {
+            zmk_binding(binding, map)?;
         }
     }
     ids.clear();
@@ -270,19 +423,13 @@ pub fn validate(map: &KeymapConfiguration) -> Result<(), String> {
             return Err("Macro exceeds ZMK's 256 expanded binding limit".into());
         }
         for step in &mac.steps {
-            match step {
-                MacroStep::Wait { ms } if *ms > 10000 => {
-                    return Err("Macro wait exceeds 10000 ms".into());
+            if let Some(binding) = step.binding() {
+                if matches!(binding, KeyBinding::Macro { .. }) {
+                    return Err("Nested macro calls are not supported".into());
                 }
-                MacroStep::Wait { .. } => {}
-                MacroStep::Tap { binding: b }
-                | MacroStep::Press { binding: b }
-                | MacroStep::Release { binding: b } => {
-                    if matches!(b, KeyBinding::Macro { .. }) {
-                        return Err("Nested macro calls are not supported".into());
-                    }
-                    zmk_binding(b, map)?;
-                }
+                zmk_binding(binding, map)?;
+            } else if matches!(step, MacroStep::Wait { ms } if *ms > 10000) {
+                return Err("Macro wait exceeds 10000 ms".into());
             }
         }
     }

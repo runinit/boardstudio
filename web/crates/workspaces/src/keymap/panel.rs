@@ -3,15 +3,16 @@ use super::editors::BindingEditor;
 use super::view::KeymapView;
 use crate::binding::{BindingLayerChoice, BindingMacroChoice, BindingTarget};
 use crate::encoder::EncoderEditorProjection;
-use crate::layer_edit::{KeymapLayerFeedback, KeymapLayerOperation};
+use crate::layer_edit::{KeymapLayerFeedback, KeymapLayerOperation, LayerRemovalReview};
 use boardstudio_model::model::{KeyBinding, KeymapMacro, ProjectDoc};
 use boardstudio_web_ui_model::ZMK_TARGET_VERSION;
 use boardstudio_web_ui_model::{store::PtrArc, use_app_store};
+use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::{
     SelectField, TOUCH_CLS, TextCommitField, TextField,
 };
 use boardstudio_web_ui_shared::inspector_primitives::{
-    KeyValueRow, PanelAccordion, PanelSection, StatusBadgeTone,
+    KeyValueRow, PanelAccordion, PanelSection, StatusBadgeTone, SubSection,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -35,6 +36,15 @@ pub fn KeymapNavigation(
     encoder_projection: Option<Rc<EncoderEditorProjection>>,
     macros_editor: Element,
 ) -> Element {
+    let store = use_app_store();
+    let mut removal = use_signal(|| None::<LayerRemovalReview>);
+    let review = removal();
+    let on_cancel_removal = use_callback(move |()| {
+        removal.set(None);
+        if let Some(trigger) = dom::get_element_by_id("keymap-remove-layer") {
+            dom::focus(&trigger);
+        }
+    });
     let active_idx = view
         .layers
         .iter()
@@ -87,13 +97,27 @@ pub fn KeymapNavigation(
                     if let Some(layer) = active.filter(|_| active_idx > 0) {
                         {
                             let id_rem = layer.id.to_string();
+                            let reviewing = review.as_ref().is_some_and(|review| review.layer_id == id_rem);
                             rsx! {
                                 Button {
-                                    variant: ButtonVariant::Destructive,
+                                    id: "keymap-remove-layer",
+                                    variant: ButtonVariant::Outline,
                                     size: ButtonSize::Sm,
                                     class: TOUCH_CLS,
                                     disabled: !layer_operations_enabled,
-                                    onclick: move |_| on_layer_operation.call(KeymapLayerOperation::Remove { layer_id: id_rem.clone() }),
+                                    aria_expanded: reviewing,
+                                    onclick: move |_| {
+                                        if reviewing {
+                                            on_cancel_removal.call(());
+                                            return;
+                                        }
+                                        let runtime = store.runtime();
+                                        if let Some((scope, snapshot)) = runtime.scope().zip(runtime.model().accepted) {
+                                            removal.set(LayerRemovalReview::new(
+                                                &store.resolved_document_or(&snapshot), scope, snapshot.token, &id_rem,
+                                            ));
+                                        }
+                                    },
                                     {format!("Remove {}", layer.name)}
                                 }
                             }
@@ -112,6 +136,18 @@ pub fn KeymapNavigation(
                                 on_commit: move |name: String| on_layer_operation.call(KeymapLayerOperation::Rename { layer_id: id_ren.clone(), name }),
                             }
                         }
+                    }
+                }
+                if let Some(review) = review {
+                    LayerRemovalPanel {
+                        key: "{review.layer_id}",
+                        review,
+                        enabled: layer_operations_enabled,
+                        on_cancel: on_cancel_removal,
+                        on_confirm: move |request| {
+                            removal.set(None);
+                            on_layer_operation.call(request);
+                        },
                     }
                 }
                 if let Some(KeymapLayerFeedback::Failed(msg)) = layer_feedback {
@@ -150,6 +186,67 @@ pub fn KeymapNavigation(
                     view,
                     search_id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
                     on_select_key,
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn LayerRemovalPanel(
+    review: LayerRemovalReview,
+    enabled: bool,
+    on_cancel: EventHandler<()>,
+    on_confirm: EventHandler<KeymapLayerOperation>,
+) -> Element {
+    let mut replacement = use_signal(String::new);
+    let affected = review.affected.len();
+    rsx! {
+        SubSection { title: format!("Remove {}", review.layer_name),
+            if affected == 0 {
+                p { class: "od-hint", "Bindings on this layer will be removed." }
+            } else {
+                p { class: "od-hint", "Bindings on this layer will be removed. Choose where to redirect the {affected} affected bindings below." }
+                ul { class: "m-0 max-h-48 list-disc space-y-1 overflow-auto pl-5 text-xs", aria_label: "Affected bindings",
+                    for label in &review.affected {
+                        li { "{label}" }
+                    }
+                }
+                SelectField::<String> {
+                    label: "Replacement layer".to_owned(),
+                    value: replacement(),
+                    options: review.replacements.clone(),
+                    placeholder: "Choose a layer",
+                    disabled: !enabled,
+                    on_commit: move |id| replacement.set(id),
+                }
+            }
+            div { class: "flex flex-wrap gap-1.5",
+                onmounted: move |_| {
+                    if let Some(button) = dom::get_element_by_id("keymap-cancel-removal") {
+                        dom::focus(&button);
+                    }
+                },
+                Button {
+                    id: "keymap-cancel-removal",
+                    variant: ButtonVariant::Secondary,
+                    size: ButtonSize::Sm,
+                    class: TOUCH_CLS,
+                    onclick: move |_| on_cancel.call(()),
+                    "Cancel"
+                }
+                Button {
+                    variant: ButtonVariant::Destructive,
+                    size: ButtonSize::Sm,
+                    class: TOUCH_CLS,
+                    disabled: !enabled || (affected > 0 && replacement.read().is_empty()),
+                    onclick: move |_| on_confirm.call(KeymapLayerOperation::Remove {
+                        layer_id: review.layer_id.clone(),
+                        replacement_id: (affected > 0).then(|| replacement.peek().clone()),
+                        reviewed_scope: review.scope.clone(),
+                        reviewed_token: review.token,
+                    }),
+                    "Confirm removal"
                 }
             }
         }
@@ -308,15 +405,15 @@ fn KeymapSelectedBindingSection(
         .and_then(|map| map.layers.get(layer_index));
 
     rsx! {
-        PanelSection { title: "Selected binding".to_owned(), tabindex: "-1",
+        PanelSection {
+            title: key.map_or_else(|| "Selected binding".to_owned(), |key| key.reference.to_string()),
+            aria_label: "Selected binding",
+            badge: key.map(|_| active_layer_name),
+            tabindex: "-1",
             if let Some(msg) = binding_error {
                 Alert { variant: AlertVariant::Destructive, "{msg}" }
             }
             if let Some(key) = key {
-                KeyValueRow {
-                    label: "Key".to_owned(),
-                    value: format!("{} · {active_layer_name}", key.reference),
-                }
                 BindingEditor {
                     label: key.reference.to_string(),
                     active_layer_id: layer.map_or_else(|| "base".to_owned(), |layer| layer.id.clone()),
