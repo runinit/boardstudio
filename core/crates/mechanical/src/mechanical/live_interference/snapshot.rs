@@ -91,10 +91,14 @@ pub(super) fn build_live_snapshot_impl(
             &default_settings
         }
     };
-    let is_gasket = match &config.architecture {
-        Some(architecture) => matches!(architecture, EnclosureArchitecture::Gasket { .. }),
-        None => config.mount == MechanicalMount::Gasket,
+    // Mirror the compiler's style selection: authored architecture style, or
+    // the legacy gasket mount's Poron strip.
+    let gasket_style = match &config.architecture {
+        Some(EnclosureArchitecture::Gasket { style, .. }) => Some(*style),
+        Some(_) => None,
+        None => (config.mount == MechanicalMount::Gasket).then_some(GasketStyle::PoronStrip),
     };
+    let is_gasket = gasket_style.is_some();
     let mut mounts: Vec<(Mount, MechanicalMountCollection)> = config
         .mounts
         .iter()
@@ -158,7 +162,11 @@ pub(super) fn build_live_snapshot_impl(
     } else {
         None
     };
-    let (derived_pad_inner, gasket_upper_z) = derive_gasket_pads(assembly, &supports);
+    let DerivedGasketPads {
+        pad_inner: derived_pad_inner,
+        upper: gasket_upper_z,
+        tadpole_stem: gasket_tadpole_stem,
+    } = derive_gasket_pads(assembly, &supports);
     let gasket_pad_inner = derived_pad_inner.unwrap_or_else(|| {
         if is_gasket {
             // No compiled pad bodies (e.g. O-ring cord or a blocked build):
@@ -190,6 +198,8 @@ pub(super) fn build_live_snapshot_impl(
         clearance: sanitized(config.clearance),
         gasket_pad_inner,
         gasket_upper_z,
+        gasket_style,
+        gasket_tadpole_stem,
         minimum_wall: sanitized(settings.minimum_wall) + sanitized(settings.tolerance),
         settings_tolerance: sanitized(settings.tolerance),
         pcb_bottom: keepout_map.pcb_bottom(),
@@ -218,14 +228,22 @@ fn assembly_outer_rings(assembly: &MechanicalAssembly) -> Option<Vec<Contour>> {
         .then(|| bottom.contours.clone())
 }
 
-/// Recover `env.pad_inner` and the upper pad Z band from the compiled gasket
-/// pad bodies in `assembly` (zero drift: no envelope recomputation). Rect
-/// and sock pads expose `pad_inner` as their inner edge; the tadpole bulb is
-/// centred at `pad_inner + width / 2`.
+/// Gasket pad facts recovered from the compiled assembly.
+struct DerivedGasketPads {
+    pad_inner: Option<f64>,
+    upper: Option<(f64, f64)>,
+    tadpole_stem: Option<((f64, f64), ExplosionGroup)>,
+}
+
+/// Recover `env.pad_inner`, the upper pad Z band, and the tadpole stem band
+/// and explosion group from the compiled gasket pad bodies in `assembly`
+/// (zero drift: no envelope recomputation). Rect and sock pads expose
+/// `pad_inner` as their inner edge; the tadpole bulb is centred at
+/// `pad_inner + width / 2`.
 fn derive_gasket_pads(
     assembly: &MechanicalAssembly,
     supports: &[MechanicalGasketSupport],
-) -> (Option<f64>, Option<(f64, f64)>) {
+) -> DerivedGasketPads {
     let body = |id: &str| {
         assembly
             .case
@@ -235,7 +253,14 @@ fn derive_gasket_pads(
     };
     let mut pad_inner = None;
     let mut upper = None;
+    let mut tadpole_stem = None;
     for support in supports {
+        if tadpole_stem.is_none() {
+            tadpole_stem = body(&format!("gasket:{}:tadpole-stem", support.id)).and_then(|entry| {
+                let band = valid_band(entry.body.z.map(|z| (z, z + entry.body.thickness))?)?;
+                Some((band, entry.body.explosion_group?))
+            });
+        }
         if upper.is_none() {
             upper = ["upper", "sock-upper", "tadpole-upper"]
                 .iter()
@@ -276,9 +301,13 @@ fn derive_gasket_pads(
                 })
                 .filter(|value| value.is_finite() && *value >= 0.0);
         }
-        if pad_inner.is_some() && upper.is_some() {
+        if pad_inner.is_some() && upper.is_some() && tadpole_stem.is_some() {
             break;
         }
     }
-    (pad_inner, upper)
+    DerivedGasketPads {
+        pad_inner,
+        upper,
+        tadpole_stem,
+    }
 }

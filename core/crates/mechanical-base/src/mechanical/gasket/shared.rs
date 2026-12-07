@@ -515,6 +515,17 @@ pub fn subtract_plate_cuts(
     Ok(())
 }
 
+/// Tadpole pin `(bulb_radius, stem_radius)` for a support of `width`: the
+/// carrier hole is `0.75 * width` clamped to 1.8..3.5 mm, the bulb overhangs
+/// it by 0.6 mm per side, and the stem fits 0.05 mm per side inside it. Shared
+/// by the compiler and the live placement preview.
+pub fn tadpole_pin_radii(width: f64) -> (f64, f64) {
+    let hole_dia = (width * 0.75).clamp(1.8, 3.5);
+    let outer_dia = hole_dia + 1.2;
+    let stem_dia = (hole_dia - 0.1).max(0.8);
+    (outer_dia / 2., stem_dia / 2.)
+}
+
 pub fn push_gasket_element_body(
     config: &MechanicalConfiguration,
     revision: u64,

@@ -18,7 +18,7 @@ use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     GasketSolidGeometry, PlacementCandidate, PlacementEvaluation, PlacementGeometry,
-    PlacementObstacle, PlacementObstacleKind, ScrewBoreGeometry,
+    PlacementObstacle, PlacementObstacleKind, ScrewBoreGeometry, TadpolePinGeometry,
 };
 use boardstudio_core_mechanical::mechanical::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
@@ -118,6 +118,10 @@ pub(crate) fn gasket_proxy_id(support_id: &str) -> String {
 
 pub(crate) fn gasket_upper_proxy_id(support_id: &str) -> String {
     format!("live-proxy:gasket:{support_id}:upper")
+}
+
+pub(crate) fn gasket_stem_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:gasket:{support_id}:stem")
 }
 
 pub(crate) fn mount_proxy_id(collection: Collection, mount_id: &str) -> String {
@@ -629,6 +633,10 @@ pub(crate) fn mirror_gasket_upper_proxy_id(support_id: &str) -> String {
     format!("live-proxy:mirror:gasket:{support_id}:upper")
 }
 
+pub(crate) fn mirror_gasket_stem_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:mirror:gasket:{support_id}:stem")
+}
+
 pub(crate) fn mirror_mount_proxy_id(collection: Collection, mount_id: &str) -> String {
     let name = match collection {
         Collection::Suspension => "suspension",
@@ -733,11 +741,73 @@ fn build_screw_bore_mesh(proxy_id: &str, bore: &ScrewBoreGeometry) -> Option<Sce
     Some(mesh)
 }
 
+fn tadpole_shape_key(
+    solid: &GasketSolidGeometry,
+    part: &str,
+    radius: f64,
+    band: (f64, f64),
+) -> String {
+    format!(
+        "tadpole:{}:{part}:{radius:.4}:{:.4}:{:.4}",
+        solid.board_id, band.0, band.1
+    )
+}
+
+/// Tadpole pin proxies: lower bulb, stem through the carrier hole, and upper
+/// bulb, each a cylinder centred on `pin_at` so drags pose them by translation.
+fn build_tadpole_meshes(
+    ids: [&str; 3],
+    solid: &GasketSolidGeometry,
+    pin: &TadpolePinGeometry,
+) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
+    let [lower_id, stem_id, upper_id] = ids;
+    let parts = [
+        (
+            lower_id,
+            "lower",
+            pin.bulb_radius,
+            Some(solid.z_band),
+            ExplosionGroup::LowerGasket,
+        ),
+        (
+            stem_id,
+            "stem",
+            pin.stem_radius,
+            pin.stem_z_band,
+            pin.stem_explosion_group,
+        ),
+        (
+            upper_id,
+            "upper",
+            pin.bulb_radius,
+            solid.upper_z_band,
+            ExplosionGroup::UpperGasket,
+        ),
+    ];
+    parts
+        .into_iter()
+        .filter_map(|(id, part, radius, band, group)| {
+            let band = band?;
+            let mut mesh = boss_cylinder_proxy(id, pin.pin_at, radius, band, None)?;
+            mesh.explosion_group = Some(group.as_str().into());
+            Some((
+                id.to_owned(),
+                tadpole_shape_key(solid, part, radius, band),
+                CachedProxyPose::Translation(pin.pin_at),
+                mesh,
+            ))
+        })
+        .collect()
+}
+
 fn build_gasket_meshes(
-    lower_id: &str,
-    upper_id: &str,
+    ids: [&str; 3],
     solid: &GasketSolidGeometry,
 ) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
+    if let Some(pin) = &solid.tadpole {
+        return build_tadpole_meshes(ids, solid, pin);
+    }
+    let [lower_id, _, upper_id] = ids;
     let mut out = Vec::new();
     let center = solid_pad_center(solid);
     let pose = Pose2 {
@@ -789,6 +859,10 @@ fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> Pl
         }),
         PlacementGeometry::GasketSolid(solid) => {
             PlacementGeometry::GasketSolid(GasketSolidGeometry {
+                tadpole: solid.tadpole.as_ref().map(|pin| TadpolePinGeometry {
+                    pin_at: transform_point_2d(matrix, pin.pin_at),
+                    ..pin.clone()
+                }),
                 at: transform_point_2d(matrix, solid.at),
                 tangent: transform_vector_2d(matrix, solid.tangent),
                 normal: transform_vector_2d(matrix, solid.normal),
@@ -827,15 +901,20 @@ fn describe_geometry(
                 .unwrap_or_default()
         }
         PlacementGeometry::GasketSolid(solid) => {
-            let (lower_id, upper_id) = if mirrored {
-                (
+            let [lower_id, stem_id, upper_id] = if mirrored {
+                [
                     mirror_gasket_proxy_id(item_id),
+                    mirror_gasket_stem_proxy_id(item_id),
                     mirror_gasket_upper_proxy_id(item_id),
-                )
+                ]
             } else {
-                (gasket_proxy_id(item_id), gasket_upper_proxy_id(item_id))
+                [
+                    gasket_proxy_id(item_id),
+                    gasket_stem_proxy_id(item_id),
+                    gasket_upper_proxy_id(item_id),
+                ]
             };
-            build_gasket_meshes(&lower_id, &upper_id, solid)
+            build_gasket_meshes([&lower_id, &stem_id, &upper_id], solid)
         }
     }
 }
@@ -843,6 +922,9 @@ fn describe_geometry(
 fn current_pose_for(geometry: &PlacementGeometry) -> CachedProxyPose {
     match geometry {
         PlacementGeometry::ScrewBore(bore) => CachedProxyPose::Translation(bore.at),
+        PlacementGeometry::GasketSolid(GasketSolidGeometry {
+            tadpole: Some(pin), ..
+        }) => CachedProxyPose::Translation(pin.pin_at),
         PlacementGeometry::GasketSolid(solid) => CachedProxyPose::Rigid2d(Pose2 {
             at: solid_pad_center(solid),
             rotation: solid.tangent.y.atan2(solid.tangent.x).to_degrees(),
@@ -878,7 +960,13 @@ fn placement_blocker_scene_ids(
         }
         PlacementObstacleKind::Pcb => vec!["pcb".to_owned()],
         PlacementObstacleKind::SiblingGasket => {
-            vec![format!("gasket:{raw}:lower"), format!("gasket:{raw}:upper")]
+            vec![
+                format!("gasket:{raw}:lower"),
+                format!("gasket:{raw}:upper"),
+                format!("gasket:{raw}:tadpole"),
+                format!("gasket:{raw}:tadpole-stem"),
+                format!("gasket:{raw}:tadpole-upper"),
+            ]
         }
         PlacementObstacleKind::KeycapEnvelope => vec![format!("keycap:{raw}"), raw.to_owned()],
         PlacementObstacleKind::Switch
@@ -1563,6 +1651,7 @@ mod tests {
             footprint: vec![v(5.0, 30.0), v(15.0, 30.0), v(15.0, 33.0), v(5.0, 33.0)],
             z_band: (1.5, 3.0),
             upper_z_band: Some((3.5, 4.5)),
+            tadpole: None,
         };
         let candidates = vec![
             PlacementCandidate {
@@ -1703,5 +1792,191 @@ mod tests {
                 .any(|id| id == "live-proxy:mirror:mount:suspension/m1")
         );
         assert_eq!(frame2.matrices.len(), frame2.ids.len() * 16);
+    }
+
+    fn tadpole_solid(pin_at: Vec2) -> GasketSolidGeometry {
+        GasketSolidGeometry {
+            support_id: "t1".into(),
+            board_id: "board".into(),
+            at: v(10.0, 30.0),
+            tangent: v(1.0, 0.0),
+            normal: v(0.0, 1.0),
+            length: 10.0,
+            width: 3.0,
+            footprint: vec![v(5.0, 30.0), v(15.0, 30.0), v(15.0, 33.0), v(5.0, 33.0)],
+            z_band: (1.5, 3.0),
+            upper_z_band: Some((3.5, 4.5)),
+            tadpole: Some(TadpolePinGeometry {
+                pin_at,
+                bulb_radius: 1.725,
+                stem_radius: 1.075,
+                stem_z_band: Some((3.0, 3.5)),
+                stem_explosion_group: ExplosionGroup::Plate,
+            }),
+        }
+    }
+
+    fn tadpole_eval(primary: Vec2, mirrored: Option<Vec2>) -> PlacementEvaluation {
+        PlacementEvaluation {
+            item_id: "t1".into(),
+            geometry: Some(PlacementGeometry::GasketSolid(tadpole_solid(primary))),
+            obstacles: vec![PlacementObstacle {
+                blocker_id: "g2".into(),
+                kind: PlacementObstacleKind::SiblingGasket,
+                label: "g2 gasket".into(),
+                deficit_mm: 0.4,
+                near: false,
+                marker_pose: MarkerPose {
+                    at: primary,
+                    z: 2.0,
+                },
+            }],
+            mirrored: mirrored.map(|at| PlacementGeometry::GasketSolid(tadpole_solid(at))),
+        }
+    }
+
+    fn proxy_center(proxy: &LiveProxy) -> Vec2 {
+        let positions = &proxy.mesh.positions;
+        let count = (positions.len() / 3) as f64;
+        let (sx, sy) = positions.chunks(3).fold((0.0, 0.0), |(x, y), p| {
+            (x + f64::from(p[0]), y + f64::from(p[1]))
+        });
+        v(sx / count, sy / count)
+    }
+
+    #[test]
+    fn tadpole_solids_emit_bulb_stem_bulb_cylinders_with_explosion_groups() {
+        let mut cache = PlacementLiveCache::default();
+        let pin_at = v(10.0, 32.25);
+        let (frame, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            &[tadpole_eval(pin_at, None)],
+            None,
+            &BTreeMap::new(),
+            Some("t1"),
+        );
+        let ids: Vec<&str> = frame.proxies.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                gasket_proxy_id("t1"),
+                gasket_stem_proxy_id("t1"),
+                gasket_upper_proxy_id("t1")
+            ]
+        );
+        let groups: Vec<Option<&str>> = frame
+            .proxies
+            .iter()
+            .map(|p| p.mesh.explosion_group.as_deref())
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                Some(ExplosionGroup::LowerGasket.as_str()),
+                Some(ExplosionGroup::Plate.as_str()),
+                Some(ExplosionGroup::UpperGasket.as_str()),
+            ]
+        );
+        for proxy in &frame.proxies {
+            let center = proxy_center(proxy);
+            assert!((center.x - pin_at.x).abs() < 1e-3 && (center.y - pin_at.y).abs() < 1e-3);
+        }
+        // Distinct shape keys per part keep three separate cached buffers.
+        let keys: std::collections::BTreeSet<&str> =
+            cache.proxies.iter().map(|p| p.shape_key.as_str()).collect();
+        assert_eq!(keys.len(), 3);
+        // A sibling-gasket obstruction tints every compiled tadpole body.
+        for id in [
+            "gasket:g2:tadpole",
+            "gasket:g2:tadpole-stem",
+            "gasket:g2:tadpole-upper",
+        ] {
+            assert!(
+                frame
+                    .highlights
+                    .iter()
+                    .any(|h| h.id == id && h.severity == HighlightSeverity::Red),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn tadpole_proxies_reuse_gpu_buffers_across_drag_frames() {
+        let mut cache = PlacementLiveCache::default();
+        let refs = BTreeMap::new();
+        let (frame1, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            &[tadpole_eval(v(10.0, 32.25), None)],
+            None,
+            &refs,
+            Some("t1"),
+        );
+        let (frame2, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            &[tadpole_eval(v(12.0, 31.25), None)],
+            None,
+            &refs,
+            Some("t1"),
+        );
+        assert_eq!(frame1.proxies.len(), 3);
+        assert_eq!(frame2.proxies.len(), 3);
+        for (a, b) in frame1.proxies.iter().zip(&frame2.proxies) {
+            assert_eq!(a.id, b.id);
+            assert!(Rc::ptr_eq(&a.mesh.positions, &b.mesh.positions), "{}", a.id);
+        }
+        assert_eq!(frame2.ids.len(), 3);
+        assert_eq!(frame2.matrices.len(), 3 * 16);
+        // Pure translation by (2, -1): x/y translation columns, identity basis.
+        for matrix in frame2.matrices.chunks(16) {
+            assert!((f64::from(matrix[12]) - 2.0).abs() < 1e-5);
+            assert!((f64::from(matrix[13]) + 1.0).abs() < 1e-5);
+            assert!((f64::from(matrix[0]) - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn mirrored_tadpole_solids_emit_mirrored_cylinder_proxies() {
+        use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
+
+        let mut cache = PlacementLiveCache::default();
+        let mirror = HalfSceneIdentity::mirror_x_pose("right", "board", 50.0, 0.0, 0.0).transform;
+        let mirrored_local = v(10.0, 32.25);
+        let (frame, _) = build_placement_live_frame(
+            &mut cache,
+            &[],
+            &[tadpole_eval(v(10.0, 32.25), Some(mirrored_local))],
+            Some(mirror),
+            &BTreeMap::new(),
+            Some("t1"),
+        );
+        assert_eq!(frame.proxies.len(), 6);
+        let expected_world = transform_point_2d(&mirror, mirrored_local);
+        for id in [
+            mirror_gasket_proxy_id("t1"),
+            mirror_gasket_stem_proxy_id("t1"),
+            mirror_gasket_upper_proxy_id("t1"),
+        ] {
+            let proxy = frame
+                .proxies
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            let center = proxy_center(proxy);
+            assert!(
+                (center.x - expected_world.x).abs() < 1e-3
+                    && (center.y - expected_world.y).abs() < 1e-3,
+                "{id}: {center:?}"
+            );
+            assert!(
+                frame
+                    .highlights
+                    .iter()
+                    .any(|h| h.id == id && h.severity == HighlightSeverity::Red)
+            );
+        }
     }
 }
