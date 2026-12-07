@@ -756,6 +756,155 @@ fn js_number_to_string(value: f64) -> String {
     format!("{}{mantissa}e+{power}", if negative { "-" } else { "" })
 }
 
+/// Quantized board-frame mounting-hole position matching Core's fixed-5 hole keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BoardHoleKey(pub i64, pub i64);
+
+impl BoardHoleKey {
+    pub fn from_vec2(at: Vec2) -> Self {
+        Self(
+            (at.x * 100_000.0).round() as i64,
+            (at.y * 100_000.0).round() as i64,
+        )
+    }
+
+    pub fn to_vec2(self) -> Vec2 {
+        Vec2 {
+            x: self.0 as f64 / 100_000.0,
+            y: self.1 as f64 / 100_000.0,
+        }
+    }
+}
+
+pub fn hole_diameter_key(diameter: f64) -> i64 {
+    (diameter * 1_000.0).round() as i64
+}
+
+/// Summary of generated `case-closure/` mounting-hole parts on a board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeneratedBoardHoles {
+    /// Quantized position -> quantized drill diameter for valid generated
+    /// `ceoloide/mounting_hole_npth` parts on the board.
+    pub holes: BTreeMap<BoardHoleKey, i64>,
+    /// True when the board carries orphaned `case-closure/` part IDs,
+    /// `case-closure/` parts missing definitions, non-`ceoloide/mounting_hole_npth`
+    /// `case-closure/` parts, or duplicate generated holes at the same position.
+    pub has_structural_drift: bool,
+}
+
+/// Desired generated mounting holes for `board_id` in Board frame:
+/// quantized position -> quantized drill diameter.
+pub fn desired_board_hole_map(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    board_id: &str,
+    flipped: bool,
+    assembly: &MechanicalAssembly,
+) -> BTreeMap<BoardHoleKey, i64> {
+    let mut holes = BTreeMap::<BoardHoleKey, i64>::new();
+    for requirement in desired_board_holes(document, board_contours, board_id) {
+        let key = BoardHoleKey::from_vec2(requirement.at);
+        let drill = hole_diameter_key(requirement.drill_diameter);
+        holes
+            .entry(key)
+            .and_modify(|existing| *existing = (*existing).max(drill))
+            .or_insert(drill);
+    }
+    for requirement in &assembly.pcb_mount_requirements {
+        let board_at = Vec2 {
+            x: if flipped {
+                -requirement.at.x
+            } else {
+                requirement.at.x
+            },
+            y: requirement.at.y,
+        };
+        let key = BoardHoleKey::from_vec2(board_at);
+        let drill = hole_diameter_key(requirement.drill_diameter);
+        holes
+            .entry(key)
+            .and_modify(|existing| *existing = (*existing).max(drill))
+            .or_insert(drill);
+    }
+    holes
+}
+
+/// Positions, drill diameters, and structural drift of generated `case-closure/`
+/// mounting-hole parts on `board_id`, in Board frame.
+pub fn generated_board_holes(document: &ProjectDoc, board_id: &str) -> GeneratedBoardHoles {
+    let board_parts: HashSet<&str> = document
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .map(|board| board.part_ids.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let board_generated_count = board_parts
+        .iter()
+        .filter(|id| id.starts_with(PART_PREFIX))
+        .count();
+    let mut holes = BTreeMap::new();
+    let mut valid_count = 0usize;
+    let mut has_structural_drift = false;
+    for part in document
+        .parts
+        .iter()
+        .filter(|part| board_parts.contains(part.id.as_str()) && part.id.starts_with(PART_PREFIX))
+    {
+        let Some(definition) = document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id)
+        else {
+            has_structural_drift = true;
+            continue;
+        };
+        if !definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == MOUNTING_HOLE_SOURCE)
+        {
+            has_structural_drift = true;
+            continue;
+        }
+        let drill = part
+            .generator_parameter(definition, "hole_drill")
+            .and_then(Value::as_f64)
+            .or_else(|| definition.pads.iter().find_map(|pad| pad.drill))
+            .unwrap_or(0.0);
+        if holes
+            .insert(
+                BoardHoleKey::from_vec2(part.pose.at),
+                hole_diameter_key(drill),
+            )
+            .is_some()
+        {
+            has_structural_drift = true;
+        }
+        valid_count += 1;
+    }
+    if board_generated_count != valid_count {
+        has_structural_drift = true;
+    }
+    GeneratedBoardHoles {
+        holes,
+        has_structural_drift,
+    }
+}
+
+/// Canonical hole-drift predicate shared by Core (`InitializeClosures`) and
+/// Runtime (`pcb_mount_sync`).
+pub fn has_projected_hole_drift(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    board_id: &str,
+    flipped: bool,
+    assembly: &MechanicalAssembly,
+) -> bool {
+    let desired = desired_board_hole_map(document, board_contours, board_id, flipped, assembly);
+    let existing = generated_board_holes(document, board_id);
+    existing.has_structural_drift || existing.holes != desired
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

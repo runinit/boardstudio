@@ -394,3 +394,62 @@ fn reversible_changes_document_flag_and_only_eligible_existing_part_overrides() 
 }
 
 // -- Mechanical mirror-pair setup -------------------------------------------------
+
+#[test]
+fn pair_correspondences_and_find_feature_exclude_foreign_closure_mounts() {
+    use boardstudio_model::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
+    };
+
+    let foreign_magnet = Mount {
+        id: "magnet:outline-0:0".into(),
+        at: Vec2 { x: 10.0, y: 10.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 3.1,
+        boss_diameter: Some(6.0),
+        height: None,
+    };
+    let active_screw = Mount {
+        id: "closure:outline-0:0".into(),
+        at: Vec2 { x: 20.0, y: 10.0 },
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    };
+    let doc = document();
+    let mut cfg = mechanical(&doc, 6.0);
+    cfg.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        two_piece: None,
+    });
+    cfg.closure_mounts = Some(vec![foreign_magnet.clone(), active_screw.clone()]);
+
+    assert!(
+        find_feature(
+            &cfg,
+            MechanicalFeatureKind::ClosureMount,
+            &foreign_magnet.id
+        )
+        .is_none()
+    );
+    assert!(find_feature(&cfg, MechanicalFeatureKind::ClosureMount, &active_screw.id).is_some());
+
+    let correspondences = correspondences_between(&cfg, &cfg);
+    assert!(
+        correspondences
+            .iter()
+            .all(|c| c.first_feature_id != foreign_magnet.id),
+        "foreign closure mounts must not be proposed as pair correspondences: {correspondences:?}"
+    );
+    assert!(
+        correspondences.iter().any(|c| {
+            c.kind == MechanicalFeatureKind::ClosureMount && c.first_feature_id == active_screw.id
+        }),
+        "active closure mounts must still be proposed: {correspondences:?}"
+    );
+}

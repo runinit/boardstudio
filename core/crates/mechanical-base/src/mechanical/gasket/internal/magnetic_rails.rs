@@ -178,6 +178,8 @@ impl InternalGasket<'_> {
     pub(super) fn plan_user_magnetic_rails(
         &mut self,
         projected_rails: Vec<ResolvedMagneticRail>,
+        suppressed_pair_rails: Vec<crate::mechanical::inputs::SuppressedPairMagneticRail>,
+        remote_linked_rail_ids: Vec<String>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let Some(spec) = self.magnetic_rail_spec() else {
@@ -279,6 +281,34 @@ impl InternalGasket<'_> {
             handled_ids.insert(rail.id.clone());
             result.magnetic_rails.push(rail);
         }
+        for sup in suppressed_pair_rails {
+            handled_ids.insert(sup.id.clone());
+            self.suppressed_rail_ids.push(sup.id);
+            let length = sup.length.unwrap_or(spec.min_segment_length_mm);
+            if length.is_finite() && length > 0.0 {
+                let candidate = Candidate {
+                    at: sup.at,
+                    normal: sup.normal,
+                    tangent: sup.tangent,
+                    anchor: 0.0,
+                };
+                self.suppressed_rail_zones
+                    .push(self.rail_land_poly(&candidate, length, &spec, 0.0));
+            }
+        }
+        for id in remote_linked_rail_ids {
+            handled_ids.insert(id.clone());
+            if self
+                .config
+                .magnetic_rails
+                .iter()
+                .flatten()
+                .any(|anchor| anchor.id == id && anchor.suppressed)
+                && !self.suppressed_rail_ids.iter().any(|known| known == &id)
+            {
+                self.suppressed_rail_ids.push(id);
+            }
+        }
         for anchor in self.config.magnetic_rails.iter().flatten().filter(|rail| {
             rail.placement != Some(GasketPlacement::Generated) && !handled_ids.contains(&rail.id)
         }) {
@@ -303,10 +333,41 @@ impl InternalGasket<'_> {
                 .enumerate()
                 .find(|(_, (region, _))| region.id == anchor.region_id)
             else {
-                return Err(format!(
-                    "Magnetic rail {} references unknown case region {}.",
-                    anchor.id, anchor.region_id
-                ));
+                let fallback = regions.first().and_then(|(region, _)| {
+                    on_track(region, anchor.anchor.rem_euclid(1.0))
+                        .or_else(|| on_track(region, 0.5))
+                });
+                let candidate = fallback.unwrap_or(Candidate {
+                    at: Vec2::default(),
+                    tangent: Vec2 { x: 1.0, y: 0.0 },
+                    normal: Vec2 { x: 0.0, y: -1.0 },
+                    anchor: anchor.anchor,
+                });
+                let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
+                result.magnetic_rails.push(ResolvedMagneticRail {
+                    id: anchor.id.clone(),
+                    region_id: anchor.region_id.clone(),
+                    outline_key: anchor.outline_key.clone(),
+                    anchor: anchor.anchor,
+                    at: candidate.at,
+                    channel_center: self.rail_channel_center(&candidate, &spec),
+                    tangent: candidate.tangent,
+                    normal: candidate.normal,
+                    length,
+                    channel_width: spec.channel_width,
+                    pocket_depth: spec.pocket_depth,
+                    land_width: self.rail_land_width(),
+                    lower_z_band: (self.env.parting - spec.pocket_depth, self.env.parting),
+                    upper_z_band: (self.env.parting, self.env.parting + spec.pocket_depth),
+                    profile: spec.profile,
+                    disc_centers: Vec::new(),
+                    placement: Some(GasketPlacement::User),
+                    pair_id: None,
+                    mirror_axis: None,
+                    unlinked: anchor.unlinked,
+                    fit_error: Some("Outline changed; move or remove this magnetic rail.".into()),
+                });
+                continue;
             };
             let candidate = on_track(region, anchor.anchor).ok_or_else(|| {
                 format!(
@@ -458,7 +519,13 @@ impl InternalGasket<'_> {
         let mut occupied_lands: Vec<Vec<Vec2>> = result
             .magnetic_rails
             .iter()
-            .filter(|rail| rail.length.is_finite() && rail.length > 0.0)
+            .filter(|rail| {
+                rail.length.is_finite()
+                    && rail.length > 0.0
+                    && regions
+                        .iter()
+                        .any(|(region, _)| region.id == rail.region_id)
+            })
             .map(|rail| {
                 let c = Candidate {
                     at: rail.at,
@@ -489,7 +556,12 @@ impl InternalGasket<'_> {
             }
         }
         for rail in &result.magnetic_rails {
-            if rail.length.is_finite() && rail.length > 0.0 {
+            if rail.length.is_finite()
+                && rail.length > 0.0
+                && regions
+                    .iter()
+                    .any(|(region, _)| region.id == rail.region_id)
+            {
                 let c = Candidate {
                     at: rail.at,
                     tangent: rail.tangent,
@@ -992,20 +1064,7 @@ pub(super) fn bar_channel_ring(
 }
 
 fn project_anchor_on_region(region: &Region, at: Vec2) -> Option<f64> {
-    let mut best: Option<(f64, f64)> = None;
-    for track in &region.tracks {
-        let Some(frac) = track_fraction(track, at) else {
-            continue;
-        };
-        let frac = frac.clamp(0.0, 1.0);
-        let dist = crate::geometry2d::point_segment_distance(at, track.start, track.end);
-        let anchor =
-            (track.start_anchor + frac * (track.end_anchor - track.start_anchor)).clamp(0.0, 1.0);
-        if best.is_none_or(|(best_dist, _)| dist < best_dist) {
-            best = Some((dist, anchor));
-        }
-    }
-    best.map(|(_, anchor)| anchor)
+    project_anchor_on_tracks(&region.tracks, at).map(|(_, anchor)| anchor)
 }
 
 fn rail_on_straight_run(runs: &[Run], at: Vec2, tangent: Vec2, length: f64, min_wall: f64) -> bool {

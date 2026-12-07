@@ -134,9 +134,14 @@ fn pending_of(draft: &CaseGestureDraft) -> Option<LivePending<'_>> {
 
 /// Current configuration mount sets, the gate's mount fingerprint source.
 /// Empty when settings/configuration vanished — the gate then fails closed.
-fn config_mounts(settings: Option<&Settings>) -> (&[Mount], &[Mount]) {
+fn config_mounts(
+    settings: Option<&Settings>,
+) -> (std::borrow::Cow<'_, [Mount]>, std::borrow::Cow<'_, [Mount]>) {
     let Some(configuration) = settings.and_then(Settings::configuration) else {
-        return (&[], &[]);
+        return (
+            std::borrow::Cow::Borrowed(&[]),
+            std::borrow::Cow::Borrowed(&[]),
+        );
     };
     (
         mechanical_mounts(configuration, Collection::Suspension).1,
@@ -177,7 +182,7 @@ fn start_live_capture(
         }
         CaseGestureDraft::Placement { .. } | CaseGestureDraft::Battery { .. } => return None,
     };
-    capture_live(snapshot, scene, suspension, closure, &kind)
+    capture_live(snapshot, scene, &suspension, &closure, &kind)
 }
 
 /// What one Move does to the viewport's live-frame signal.
@@ -430,7 +435,7 @@ fn handle_move(
             let (suspension, closure) = config_mounts(settings);
             let was_live = capture.is_some();
             let gate_ok = capture.as_ref().is_some_and(|capture| {
-                is_case_pose_only_compatible(capture, ctx.scene, suspension, closure)
+                is_case_pose_only_compatible(capture, ctx.scene, &suspension, &closure)
             });
             if was_live && !gate_ok {
                 *capture = None;

@@ -66,21 +66,13 @@ pub(super) fn project_handles(
         };
         for collection in [Collection::Suspension, Collection::Closure] {
             let (fallback_body, configured_mounts) = mechanical_mounts(configuration, collection);
-            let matching_closures: Vec<Mount> = if collection == Collection::Closure {
-                configuration.active_closure_mounts().cloned().collect()
+            let mounts: &[Mount] = if collection == Collection::Closure
+                && matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. }))
+                && !assembly.suggested_mounts.is_empty()
+            {
+                assembly.suggested_mounts.as_slice()
             } else {
-                Vec::new()
-            };
-            let mounts = if collection == Collection::Closure {
-                if matching_closures.is_empty()
-                    && matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. }))
-                {
-                    assembly.suggested_mounts.as_slice()
-                } else {
-                    matching_closures.as_slice()
-                }
-            } else {
-                configured_mounts
+                configured_mounts.as_ref()
             };
             let role = mount_role(configuration, collection);
             let z = mount_handle_z(assembly, role, fallback_body);
@@ -319,20 +311,22 @@ fn gasket_handle(support: &MechanicalGasketSupport, z: f64) -> ViewerHandle {
 pub(crate) fn mechanical_mounts(
     configuration: &MechanicalConfiguration,
     collection: Collection,
-) -> (&'static str, &[Mount]) {
+) -> (&'static str, std::borrow::Cow<'_, [Mount]>) {
     match collection {
-        Collection::Suspension if configuration.mount == MechanicalMount::Gasket => ("bottom", &[]),
+        Collection::Suspension if configuration.mount == MechanicalMount::Gasket => {
+            ("bottom", std::borrow::Cow::Borrowed(&[]))
+        }
         Collection::Suspension => (
             if configuration.mount == MechanicalMount::Rigid {
                 "plate"
             } else {
                 "bottom"
             },
-            &configuration.mounts,
+            std::borrow::Cow::Borrowed(&configuration.mounts),
         ),
         Collection::Closure => (
             "bottom",
-            configuration.closure_mounts.as_deref().unwrap_or_default(),
+            std::borrow::Cow::Owned(configuration.active_closure_mounts().cloned().collect()),
         ),
     }
 }
@@ -1023,5 +1017,58 @@ mod tests {
         assert!((rail_h.length - 26.5).abs() < 1e-5);
         assert!(rail_h.invalid);
         assert_eq!(viewport_handle(rail_h).edit_group, 1);
+    }
+
+    #[test]
+    fn mechanical_mounts_excludes_foreign_closure_mounts() {
+        use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
+
+        let foreign_screw = Mount {
+            id: "closure:outline-0:0".into(),
+            at: boardstudio_model::model::Vec2 { x: 10.0, y: 10.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.5),
+            height: Some(3.0),
+        };
+        let active_magnet = Mount {
+            id: "magnet:outline-0:0".into(),
+            at: boardstudio_model::model::Vec2 { x: 20.0, y: 10.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.1,
+            boss_diameter: Some(6.0),
+            height: None,
+        };
+        let mut config = boardstudio_web_runtime::test_support::default_mech_config("board");
+        config.mount = MechanicalMount::Gasket;
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.2,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        });
+        config.closure_mounts = Some(vec![foreign_screw.clone(), active_magnet.clone()]);
+
+        let (_, mounts) = mechanical_mounts(&config, Collection::Closure);
+        assert_eq!(mounts.as_ref(), &[active_magnet]);
+
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        });
+        let (_, rail_mounts) = mechanical_mounts(&config, Collection::Closure);
+        assert!(rail_mounts.is_empty());
     }
 }

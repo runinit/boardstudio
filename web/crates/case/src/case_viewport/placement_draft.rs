@@ -1263,18 +1263,8 @@ fn build_regeneration_suggestions(
         fresh.suggested_mounts
     } else {
         current_config
-            .closure_mounts
-            .as_deref()
-            .unwrap_or(&current_assembly.suggested_mounts)
-            .iter()
-            .filter(|mount| {
-                boardstudio_model::model::closure_mount_matches_architecture(
-                    current_config.architecture.as_ref(),
-                    &mount.id,
-                )
-            })
-            .cloned()
-            .collect()
+            .effective_closure_mounts()
+            .unwrap_or_else(|| current_assembly.suggested_mounts.clone())
     };
     for mount in closures {
         suggestions.push(PlacementItem::Mount {
@@ -2074,5 +2064,66 @@ mod tests {
             "expected O-ring fill_rail_run to span full run ({max_len}), got {}",
             filled.length
         );
+    }
+
+    #[test]
+    fn regeneration_suggestions_fall_back_to_current_suggested_mounts_for_foreign_only_closures() {
+        use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
+
+        let mut config = default_mech_config("board");
+        config.mount = MechanicalMount::Gasket;
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.2,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        });
+        // Saved closure_mounts holds only a foreign screw entry (wrong closure kind).
+        config.closure_mounts = Some(vec![Mount {
+            id: "closure:outline-0:0".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.5),
+            height: Some(3.0),
+        }]);
+        let doc = TestDoc::new("regen-foreign-fallback")
+            .board("board", &[])
+            // Empty contours ensure the fresh regeneration resolve is blocked with no suggestions.
+            .with(|doc| doc.mechanical = Some(config.clone()))
+            .build();
+        let fallback_mount = Mount {
+            id: "magnet:outline-0:0".into(),
+            at: Vec2 { x: 20.0, y: 5.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.1,
+            boss_diameter: Some(6.0),
+            height: None,
+        };
+        let mut current_assembly =
+            boardstudio_core_mechanical::mechanical::profiles::empty_assembly(doc.revision, &[]);
+        current_assembly.suggested_mounts = vec![fallback_mount.clone()];
+
+        let suggestions =
+            build_regeneration_suggestions(&doc, &[], &config, &current_assembly, &[]);
+        let closure_ids: Vec<String> = suggestions
+            .into_iter()
+            .filter_map(|item| match item {
+                PlacementItem::Mount {
+                    mount,
+                    collection: Collection::Closure,
+                } => Some(mount.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closure_ids, vec![fallback_mount.id]);
     }
 }

@@ -1,13 +1,14 @@
 //! Mechanical inputs resolution bound to the full enclosure resolver for pair-linked
 //! gasket supports and magnetic rails.
 pub use boardstudio_core_mechanical_base::mechanical::inputs::{
-    MechanicalInputs, ResolveGasketSupports, ResolveMagneticRails, apply_mechanical_defaults,
-    author_resolved_gasket_assembly_with, author_resolved_magnetic_rails_with,
-    battery_omitted_finding, case_contours, destination_contours, effective_document,
-    effective_document_with_contours, effective_inputs_inner as effective_inputs_base,
-    fallback_case_contours, fallback_contour_finding, fit_battery, manual_battery, mirror_contours,
-    mirror_document_parts, mirror_parts, pair_findings, resolved_pair_gasket_supports_with,
-    resolved_pair_magnetic_rails_with, wants_wireless_battery,
+    MechanicalInputs, ResolveAuthorAssembly, ResolvedPairGasketFeatures,
+    SuppressedPairMagneticRail, apply_mechanical_defaults, author_resolved_assembly_with,
+    author_resolved_gasket_assembly_with, battery_omitted_finding, case_contours,
+    destination_contours, effective_document, effective_document_with_contours,
+    effective_inputs_inner as effective_inputs_base, fallback_case_contours,
+    fallback_contour_finding, fit_battery, manual_battery, mirror_contours, mirror_document_parts,
+    mirror_parts, pair_findings, resolved_pair_gasket_features_with,
+    resolved_pair_gasket_supports_with, resolved_pair_magnetic_rails_with, wants_wireless_battery,
 };
 #[doc(hidden)]
 pub use boardstudio_core_mechanical_base::mechanical::inputs::{
@@ -15,23 +16,9 @@ pub use boardstudio_core_mechanical_base::mechanical::inputs::{
 };
 use boardstudio_model::mechanical::change::MechanicalTarget;
 use boardstudio_model::model::{
-    BoardContours, Contour, MechanicalConfiguration, MechanicalGasketSupport, ProjectDoc,
-    ResolvedMagneticRail,
+    BoardContours, MechanicalAssembly, MechanicalConfiguration, MechanicalGasketSupport,
+    ProjectDoc, ResolvedMagneticRail,
 };
-
-fn resolve_gasket_supports(
-    document: &ProjectDoc,
-    contours: &[Contour],
-) -> Vec<MechanicalGasketSupport> {
-    crate::resolve::resolve(document, contours).gasket_supports
-}
-
-fn resolve_magnetic_rails(
-    document: &ProjectDoc,
-    contours: &[Contour],
-) -> Vec<ResolvedMagneticRail> {
-    crate::resolve::resolve(document, contours).magnetic_rails
-}
 
 /// For a member of an explicit mechanical pair the visible mounts, closure mounts and
 /// authored openings are derived from the pair's single authored values here, so a
@@ -53,13 +40,12 @@ pub fn effective_inputs_inner(
     target: &MechanicalTarget,
     resolve_generated: bool,
 ) -> Result<MechanicalInputs, String> {
-    let support_resolver: ResolveGasketSupports<'_> = &resolve_gasket_supports;
-    let rail_resolver: ResolveMagneticRails<'_> = &resolve_magnetic_rails;
+    let resolver: ResolveAuthorAssembly<'_> = &crate::resolve::resolve;
     effective_inputs_base(
         document,
         board_contours,
         target,
-        resolve_generated.then_some((support_resolver, rail_resolver)),
+        resolve_generated.then_some(resolver),
     )
 }
 
@@ -75,7 +61,7 @@ pub fn resolved_pair_gasket_supports(
         board_contours,
         target,
         configuration,
-        &resolve_gasket_supports,
+        &crate::resolve::resolve,
     )
 }
 
@@ -91,7 +77,21 @@ pub fn resolved_pair_magnetic_rails(
         board_contours,
         target,
         configuration,
-        &resolve_magnetic_rails,
+        &crate::resolve::resolve,
+    )
+}
+
+/// Resolve the author half's full mechanical assembly once in its accepted coordinate frame.
+pub fn author_resolved_assembly(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    author_id: &str,
+) -> Result<Option<MechanicalAssembly>, String> {
+    author_resolved_assembly_with(
+        document,
+        board_contours,
+        author_id,
+        &crate::resolve::resolve,
     )
 }
 
@@ -105,20 +105,6 @@ pub fn author_resolved_gasket_assembly(
         document,
         board_contours,
         author_id,
-        &resolve_gasket_supports,
-    )
-}
-
-/// Resolve all magnetic rails once in the author's accepted coordinate frame.
-pub fn author_resolved_magnetic_rails(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    author_id: &str,
-) -> Result<Vec<ResolvedMagneticRail>, String> {
-    author_resolved_magnetic_rails_with(
-        document,
-        board_contours,
-        author_id,
-        &resolve_magnetic_rails,
+        &crate::resolve::resolve,
     )
 }

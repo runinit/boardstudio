@@ -13,7 +13,7 @@ use boardstudio_core_mechanical::mechanical::change::{
 use boardstudio_core_mechanical::mechanical::{
     MechanicalEditDisposition, clearance, evaluate_edit,
 };
-use boardstudio_model::model::{EditOperation, PartDefinition, Vec2};
+use boardstudio_model::model::{EditOperation, PartDefinition};
 use std::collections::BTreeMap;
 
 /// Outcome of [`Runtime::sync_pcb_mount_requirements`].
@@ -62,8 +62,14 @@ impl Runtime {
         };
         let (assembly, configuration) =
             self.resolve_accepted_mechanical_settings(accepted.clone(), scope.clone())?;
-        let desired = desired_board_hole_map(accepted, &scope, &assembly);
-        let existing = generated_board_hole_map(accepted, &scope.board_id);
+        let desired = clearance::desired_board_hole_map(
+            &accepted.document,
+            &accepted.scene.board_contours,
+            &scope.board_id,
+            instance_is_flipped(accepted, &scope),
+            &assembly,
+        );
+        let existing = clearance::generated_board_holes(&accepted.document, &scope.board_id);
         // The assembly resolved above already carries the accepted configuration
         // for this scope; reuse it instead of re-resolving effective inputs.
         if !adoption_needed(&desired, &existing, &assembly, &configuration) {
@@ -153,12 +159,13 @@ impl Runtime {
 }
 
 fn adoption_needed(
-    desired: &BTreeMap<HoleKey, i64>,
-    existing: &BTreeMap<HoleKey, i64>,
+    desired: &BTreeMap<clearance::BoardHoleKey, i64>,
+    existing: &clearance::GeneratedBoardHoles,
     assembly: &MechanicalAssembly,
     configuration: &MechanicalConfiguration,
 ) -> bool {
-    desired != existing
+    existing.has_structural_drift
+        || desired != &existing.holes
         || assembly.closure_holes_blocking_fabrication()
         || (configuration.effective_closure_mounts().is_none()
             && configuration.mount != boardstudio_model::model::MechanicalMount::Gasket
@@ -171,14 +178,21 @@ fn mount_preview(
     assembly: &MechanicalAssembly,
     configuration: &MechanicalConfiguration,
 ) -> clearance::PcbMountReview {
-    let desired = desired_board_hole_map(accepted, scope, assembly);
-    let existing = generated_board_hole_map(accepted, &scope.board_id);
+    let flipped = instance_is_flipped(accepted, scope);
+    let desired = clearance::desired_board_hole_map(
+        &accepted.document,
+        &accepted.scene.board_contours,
+        &scope.board_id,
+        flipped,
+        assembly,
+    );
+    let existing = clearance::generated_board_holes(&accepted.document, &scope.board_id);
     let holes = desired
         .iter()
         .map(|(key, drill)| clearance::PcbMountPreviewHole {
-            at: key_at(*key),
+            at: key.to_vec2(),
             drill_diameter: *drill as f64 / 1_000.0,
-            status: match existing.get(key) {
+            status: match existing.holes.get(key) {
                 None => clearance::PcbMountHoleStatus::Missing,
                 Some(existing) if existing != drill => clearance::PcbMountHoleStatus::DrillMismatch,
                 Some(_) => clearance::PcbMountHoleStatus::Present,
@@ -186,15 +200,16 @@ fn mount_preview(
         })
         .collect();
     let stale = existing
+        .holes
         .keys()
         .filter(|key| !desired.contains_key(key))
-        .map(|key| key_at(*key))
+        .map(|key| key.to_vec2())
         .collect();
     let closures = clearance::classify_closure_mounts(
         &accepted.document,
         &accepted.scene.board_contours,
         configuration,
-        instance_is_flipped(accepted, scope),
+        flipped,
     );
     clearance::PcbMountReview {
         revision: accepted.document.revision,
@@ -203,28 +218,6 @@ fn mount_preview(
         closures,
         needs_apply: adoption_needed(&desired, &existing, assembly, configuration),
     }
-}
-
-/// Quantized hole position matching Core's fixed-5 hole keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct HoleKey(i64, i64);
-
-fn hole_key(at: Vec2) -> HoleKey {
-    HoleKey(
-        (at.x * 100_000.0).round() as i64,
-        (at.y * 100_000.0).round() as i64,
-    )
-}
-
-fn key_at(key: HoleKey) -> Vec2 {
-    Vec2 {
-        x: key.0 as f64 / 100_000.0,
-        y: key.1 as f64 / 100_000.0,
-    }
-}
-
-fn diameter_key(diameter: f64) -> i64 {
-    (diameter * 1_000.0).round() as i64
 }
 
 fn instance_is_flipped(accepted: &AcceptedSnapshot, scope: &Scope) -> bool {
@@ -238,90 +231,11 @@ fn instance_is_flipped(accepted: &AcceptedSnapshot, scope: &Scope) -> bool {
     })
 }
 
-/// Desired generated mounting holes for `scope.board_id` in Board frame:
-/// quantized position -> quantized drill diameter.
-fn desired_board_hole_map(
-    accepted: &AcceptedSnapshot,
-    scope: &Scope,
-    assembly: &MechanicalAssembly,
-) -> BTreeMap<HoleKey, i64> {
-    let mut holes = BTreeMap::<HoleKey, i64>::new();
-    for requirement in clearance::desired_board_holes(
-        &accepted.document,
-        &accepted.scene.board_contours,
-        &scope.board_id,
-    ) {
-        let key = hole_key(requirement.at);
-        let drill = diameter_key(requirement.drill_diameter);
-        holes
-            .entry(key)
-            .and_modify(|existing| *existing = (*existing).max(drill))
-            .or_insert(drill);
-    }
-    let flipped = instance_is_flipped(accepted, scope);
-    for requirement in &assembly.pcb_mount_requirements {
-        let board_at = Vec2 {
-            x: if flipped {
-                -requirement.at.x
-            } else {
-                requirement.at.x
-            },
-            y: requirement.at.y,
-        };
-        let key = hole_key(board_at);
-        let drill = diameter_key(requirement.drill_diameter);
-        holes
-            .entry(key)
-            .and_modify(|existing| *existing = (*existing).max(drill))
-            .or_insert(drill);
-    }
-    holes
-}
-
-/// Positions and drill diameters of the generated `case-closure/` mounting-hole
-/// parts on `board_id`, in Board frame.
-fn generated_board_hole_map(accepted: &AcceptedSnapshot, board_id: &str) -> BTreeMap<HoleKey, i64> {
-    let document = &accepted.document;
-    let board_parts = document
-        .boards
-        .iter()
-        .find(|board| board.id == board_id)
-        .map(|board| board.part_ids.as_slice())
-        .unwrap_or_default();
-    let mut holes = BTreeMap::new();
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| part.id.starts_with("case-closure/") && board_parts.contains(&part.id))
-    {
-        let Some(definition) = document
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
-            continue;
-        };
-        if !definition
-            .generator
-            .as_ref()
-            .is_some_and(|generator| generator.source == "ceoloide/mounting_hole_npth")
-        {
-            continue;
-        }
-        let drill = part
-            .generator_parameter(definition, "hole_drill")
-            .and_then(serde_json::Value::as_f64)
-            .or_else(|| definition.pads.iter().find_map(|pad| pad.drill))
-            .unwrap_or(0.0);
-        holes.insert(hole_key(part.pose.at), diameter_key(drill));
-    }
-    holes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{TestDoc, default_mech_config};
+    use boardstudio_model::model::Vec2;
 
     fn mounting_hole_template() -> PartDefinition {
         boardstudio_core_kernel::generators::catalogue()
@@ -732,5 +646,69 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(again, PcbMountSyncOutcome::AlreadySynced));
+    }
+
+    #[test]
+    fn non_npth_case_closure_part_at_desired_spot_agrees_between_preview_and_core_sync() {
+        let mut doc = adoption_fixture();
+        // First adopt normally to learn the exact desired hole coordinates and drill.
+        let seed_runtime = Runtime::new().unwrap();
+        seed_runtime.open_project(doc.clone()).unwrap();
+        let seed_scope = seed_runtime.scope().unwrap();
+        let (seed_token, seed_review) = seed_runtime.pcb_mount_preview(&seed_scope).unwrap();
+        let PcbMountSyncOutcome::Adopted(adopted) = seed_runtime
+            .sync_pcb_mount_requirements(
+                seed_scope,
+                seed_token,
+                seed_review.revision,
+                mounting_hole_template(),
+            )
+            .unwrap()
+        else {
+            panic!("seed adoption should succeed");
+        };
+        // Mutate the adopted document so one generated `case-closure/` part points to a
+        // non-`ceoloide/mounting_hole_npth` definition at the exact same spot and drill.
+        doc = (*adopted.document).clone();
+        let gen_def_id = doc
+            .parts
+            .iter()
+            .find(|part| part.id.starts_with(clearance::PART_PREFIX))
+            .expect("generated closure part")
+            .definition_id
+            .clone();
+        let def = doc
+            .definitions
+            .iter_mut()
+            .find(|definition| definition.id == gen_def_id)
+            .expect("generated closure definition");
+        def.generator
+            .as_mut()
+            .expect("generated closure generator")
+            .source = "vendor/non_npth_pad".into();
+
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(doc).unwrap();
+        let scope = runtime.scope().unwrap();
+        let (token, review) = runtime.pcb_mount_preview(&scope).unwrap();
+        assert!(
+            review.needs_apply,
+            "non-npth case-closure/ part must report needs_apply"
+        );
+        // Core InitializeClosures must agree and re-project instead of rejecting as Unchanged.
+        let outcome = runtime
+            .sync_pcb_mount_requirements(
+                scope.clone(),
+                token,
+                review.revision,
+                mounting_hole_template(),
+            )
+            .unwrap();
+        assert!(
+            matches!(outcome, PcbMountSyncOutcome::Adopted(_)),
+            "Core InitializeClosures must agree with preview and re-project: {outcome:?}"
+        );
+        let (_, after) = runtime.pcb_mount_preview(&scope).unwrap();
+        assert!(!after.needs_apply);
     }
 }

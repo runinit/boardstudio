@@ -52,12 +52,7 @@ impl ArchitectureCompiler for GasketCompiler {
                     component_volumes: ctx.component_volumes,
                     keepouts: ctx.keepouts,
                     accepted_contours: ctx.contours,
-                    resolve_supports: &|doc, contours| {
-                        crate::resolve::resolve(doc, contours).gasket_supports
-                    },
-                    resolve_rails: &|doc, contours| {
-                        crate::resolve::resolve(doc, contours).magnetic_rails
-                    },
+                    resolve_author: &crate::resolve::resolve,
                 },
             )
         {

@@ -810,11 +810,9 @@ fn find_feature(
         MechanicalFeatureKind::Mount => {
             contains_id(&configuration.mounts, |mount| mount.id.as_str(), feature_id)
         }
-        MechanicalFeatureKind::ClosureMount => contains_id(
-            configuration.closure_mounts.as_deref().unwrap_or_default(),
-            |mount| mount.id.as_str(),
-            feature_id,
-        ),
+        MechanicalFeatureKind::ClosureMount => configuration
+            .active_closure_mounts()
+            .any(|mount| mount.id == feature_id),
         MechanicalFeatureKind::Opening => contains_id(
             configuration.openings.as_deref().unwrap_or_default(),
             |opening| opening.id.as_str(),
@@ -853,10 +851,12 @@ fn correspondences_between(
         &second.mounts,
         |mount| mount.id.as_str(),
     );
+    let first_closures: Vec<_> = first.active_closure_mounts().cloned().collect();
+    let second_closures: Vec<_> = second.active_closure_mounts().cloned().collect();
     correspondences.extend(correspondences_for(
         MechanicalFeatureKind::ClosureMount,
-        first.closure_mounts.as_deref().unwrap_or_default(),
-        second.closure_mounts.as_deref().unwrap_or_default(),
+        &first_closures,
+        &second_closures,
         |mount| mount.id.as_str(),
     ));
     correspondences.extend(correspondences_for(

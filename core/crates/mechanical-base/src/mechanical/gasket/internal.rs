@@ -28,8 +28,7 @@ pub struct GasketInputs<'a> {
     pub component_volumes: &'a [(String, CaseOpening)],
     pub keepouts: &'a KeepoutMap,
     pub accepted_contours: &'a [Contour],
-    pub resolve_supports: crate::mechanical::inputs::ResolveGasketSupports<'a>,
-    pub resolve_rails: crate::mechanical::inputs::ResolveMagneticRails<'a>,
+    pub resolve_author: crate::mechanical::inputs::ResolveAuthorAssembly<'a>,
 }
 
 pub fn reconcile_installation(config: &mut MechanicalConfiguration) {
@@ -255,8 +254,7 @@ pub(super) fn generate(
         component_volumes,
         keepouts,
         accepted_contours,
-        resolve_supports,
-        resolve_rails,
+        resolve_author,
     } = inputs;
     let style = spec.style;
     let carrier = effective_carrier(spec);
@@ -400,10 +398,14 @@ pub(super) fn generate(
         env: &env,
     };
     gasket.resolve_closures(&caps, result)?;
-    let projected_rails = pair_magnetic_rails(document, config, accepted_contours, resolve_rails)?;
-    gasket.plan_user_magnetic_rails(projected_rails, result)?;
-    let projected = pair_supports(document, config, accepted_contours, resolve_supports)?;
-    let mut chosen = gasket.plan_supports(projected, result)?;
+    let pair_features = pair_gasket_features(document, config, accepted_contours, resolve_author)?;
+    gasket.plan_user_magnetic_rails(
+        pair_features.magnetic_rails,
+        pair_features.suppressed_magnetic_rails,
+        pair_features.remote_linked_rail_ids,
+        result,
+    )?;
+    let mut chosen = gasket.plan_supports(pair_features.gasket_supports, result)?;
     gasket.reconcile_mirrors(&mut chosen, result)?;
     gasket.plan_auto_magnetic_rails(&chosen, result)?;
     gasket.validate_layout(&chosen, result);

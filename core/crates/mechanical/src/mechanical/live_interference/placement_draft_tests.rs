@@ -1641,6 +1641,173 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
 }
 
 #[test]
+fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edits() {
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let config = document.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.2,
+            min_per_half: 4,
+        }),
+        two_piece: None,
+    });
+    let initial = crate::mechanical::resolve(&document, &contours);
+    assert!(!initial.generation_blocked, "{:?}", initial.diagnostics);
+    assert_eq!(initial.suggested_mounts.len(), 4);
+
+    let board_contours = [BoardContours {
+        board_id: document.boards[0].id.clone(),
+        contours: contours.clone(),
+    }];
+    let target = MechanicalTarget::Board {
+        board_id: document.boards[0].id.clone(),
+    };
+    let inputs = crate::mechanical::inputs::effective_inputs(&document, &board_contours, &target)
+        .expect("effective inputs");
+    let evaluator = PlacementEvaluator::new(&document, &inputs, &initial);
+    let base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
+    let moved_id = initial.suggested_mounts[0].id.clone();
+    let mut moved_mount = initial.suggested_mounts[0].clone();
+    // Pick a different valid perimeter site for the same magnet so the drag stays on-rail.
+    let new_site = evaluator
+        .snapshot
+        .magnet_closure_sites
+        .iter()
+        .find(|site| {
+            let d = crate::geometry2d::distance(site.center, moved_mount.at);
+            d > 3.0 && d < 12.0 && (site.normal.x * 1.0 + site.normal.y * 0.0).abs() >= 0.0
+        })
+        .expect("alternate magnet site");
+    moved_mount.at = new_site.center;
+    let dragged_tangent = new_site.tangent;
+    let dragged_at = moved_mount.at;
+
+    let mut next = base.clone();
+    next.place(PlacementItem::Mount {
+        mount: moved_mount,
+        collection: MechanicalMountCollection::Closure,
+    });
+    let edits = next.commit_edits(&base, &target, Some(&mounting_hole_template()));
+    apply_batch_with_ledger(
+        &mut document,
+        &board_contours,
+        &edits,
+        &MechanicalIdentityLedger::default(),
+    )
+    .unwrap();
+    // Commit should persist only the dragged/pinned magnet, not freeze the unpinned ones.
+    let saved_after_apply = document
+        .mechanical
+        .as_ref()
+        .unwrap()
+        .closure_mounts
+        .as_ref()
+        .expect("closure_mounts saved");
+    assert_eq!(saved_after_apply.len(), 1);
+    assert_eq!(saved_after_apply[0].id, moved_id);
+
+    // Now change magnet diameter, radial clearance, and wall thickness in Settings.
+    let config = document.mechanical.as_mut().unwrap();
+    config.wall_thickness += 1.5;
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::Magnets {
+            diameter_mm: 4.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.35,
+            min_per_half: 4,
+        }),
+        two_piece: None,
+    });
+    let after_dim_edit = crate::mechanical::resolve(&document, &contours);
+    assert!(
+        !after_dim_edit.generation_blocked,
+        "dimension edits after dragging 1 discrete magnet must succeed: {:?}",
+        after_dim_edit.diagnostics
+    );
+    assert!(
+        after_dim_edit
+            .diagnostics
+            .iter()
+            .all(|d| !d.message.contains("no longer fits its fixed position")),
+        "must not fail with fixed-position error: {:?}",
+        after_dim_edit.diagnostics
+    );
+    assert_eq!(after_dim_edit.suggested_mounts.len(), 4);
+    let pinned_after = after_dim_edit
+        .suggested_mounts
+        .iter()
+        .find(|m| m.id == moved_id)
+        .expect("pinned magnet preserved");
+    let delta = crate::geometry2d::sub(pinned_after.at, dragged_at);
+    let tangential_drift = (delta.x * dragged_tangent.x + delta.y * dragged_tangent.y).abs();
+    assert!(
+        tangential_drift < 0.1,
+        "pinned magnet should keep its tangential position across radial edits: drift={tangential_drift}"
+    );
+    let reopened =
+        PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &after_dim_edit);
+    assert!(reopened.get(&moved_id).unwrap().pinned);
+    assert_eq!(
+        reopened
+            .candidates
+            .iter()
+            .filter(|c| c.item.id() != moved_id && c.pinned)
+            .count(),
+        0,
+        "unpinned magnets must stay unpinned after dimension edits"
+    );
+
+    // Also verify pre-fix saved documents that stored all 4 sites in `closure_mounts`
+    // alongside `pinned_closure_mount_ids = Some([moved_id])` still adapt cleanly.
+    let mut pre_fix_doc = document.clone();
+    pre_fix_doc.mechanical.as_mut().unwrap().closure_mounts =
+        Some(initial.suggested_mounts.clone());
+    pre_fix_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .closure_mounts
+        .as_mut()
+        .unwrap()[0]
+        .at = dragged_at;
+    let after_pre_fix = crate::mechanical::resolve(&pre_fix_doc, &contours);
+    assert!(
+        !after_pre_fix.generation_blocked,
+        "pre-fix doc with pinned_closure_mount_ids must unfreeze unpinned sites: {:?}",
+        after_pre_fix.diagnostics
+    );
+    assert_eq!(after_pre_fix.suggested_mounts.len(), 4);
+
+    // And legacy documents with `pinned_closure_mount_ids: None` preserve all saved sites.
+    let mut legacy_doc = document.clone();
+    legacy_doc.mechanical.as_mut().unwrap().closure_mounts = Some(initial.suggested_mounts);
+    legacy_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .pinned_closure_mount_ids = None;
+    let after_legacy = crate::mechanical::resolve(&legacy_doc, &contours);
+    assert!(
+        !after_legacy.generation_blocked,
+        "legacy doc with pinned_closure_mount_ids: None must resolve across radial edits: {:?}",
+        after_legacy.diagnostics
+    );
+    assert_eq!(after_legacy.suggested_mounts.len(), 4);
+}
+
+#[test]
 fn o_ring_magnetic_rail_ignores_nominal_gasket_support_footprints() {
     let profile = MagneticRailProfile::Bar {
         end_cap: MagneticRailEndCap::Square,

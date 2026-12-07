@@ -379,21 +379,6 @@ fn has_projected_hole_drift(
     target: &MechanicalTarget,
     assembly: &MechanicalAssembly,
 ) -> bool {
-    let hole_key = |at: Vec2| {
-        (
-            (at.x * 100_000.0).round() as i64,
-            (at.y * 100_000.0).round() as i64,
-        )
-    };
-    let drill_key = |diameter: f64| (diameter * 1_000.0).round() as i64;
-    let mut desired = std::collections::BTreeMap::<(i64, i64), i64>::new();
-    for req in crate::mechanical::clearance::desired_board_holes(doc, board_contours, board_id) {
-        let drill = drill_key(req.drill_diameter);
-        desired
-            .entry(hole_key(req.at))
-            .and_modify(|existing| *existing = (*existing).max(drill))
-            .or_insert(drill);
-    }
     let flipped = match target {
         MechanicalTarget::Instance { instance_id } => {
             doc.hardware.as_ref().is_some_and(|hardware| {
@@ -405,53 +390,13 @@ fn has_projected_hole_drift(
         }
         MechanicalTarget::Board { .. } => false,
     };
-    for req in &assembly.pcb_mount_requirements {
-        let board_at = Vec2 {
-            x: if flipped { -req.at.x } else { req.at.x },
-            y: req.at.y,
-        };
-        let drill = drill_key(req.drill_diameter);
-        desired
-            .entry(hole_key(board_at))
-            .and_modify(|existing| *existing = (*existing).max(drill))
-            .or_insert(drill);
-    }
-    let board_parts: std::collections::HashSet<&str> = doc
-        .boards
-        .iter()
-        .find(|board| board.id == board_id)
-        .map(|board| board.part_ids.iter().map(String::as_str).collect())
-        .unwrap_or_default();
-    let board_generated_count = board_parts
-        .iter()
-        .filter(|id| id.starts_with(crate::mechanical::clearance::PART_PREFIX))
-        .count();
-    let mut existing = std::collections::BTreeMap::<(i64, i64), i64>::new();
-    let mut existing_count = 0usize;
-    for part in doc.parts.iter().filter(|part| {
-        board_parts.contains(part.id.as_str())
-            && part
-                .id
-                .starts_with(crate::mechanical::clearance::PART_PREFIX)
-    }) {
-        let Some(definition) = doc
-            .definitions
-            .iter()
-            .find(|definition| definition.id == part.definition_id)
-        else {
-            return true;
-        };
-        let drill = part
-            .generator_parameter(definition, "hole_drill")
-            .and_then(serde_json::Value::as_f64)
-            .or_else(|| definition.pads.iter().find_map(|pad| pad.drill))
-            .unwrap_or(0.0);
-        existing.insert(hole_key(part.pose.at), drill_key(drill));
-        existing_count += 1;
-    }
-    board_generated_count != existing_count
-        || existing_count != existing.len()
-        || existing != desired
+    crate::mechanical::clearance::has_projected_hole_drift(
+        doc,
+        board_contours,
+        board_id,
+        flipped,
+        assembly,
+    )
 }
 
 /// Initializes absent closure mounts from the resolved assembly and projects them.

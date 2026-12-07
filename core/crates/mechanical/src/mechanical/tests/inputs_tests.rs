@@ -1195,7 +1195,7 @@ fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit
 #[test]
 fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
     use crate::mechanical::features::{inverse_pose, mirror_rail};
-    use crate::mechanical::inputs::author_resolved_magnetic_rails;
+    use crate::mechanical::inputs::author_resolved_assembly;
 
     let assert_close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
     for (source, target, inverse) in [("left", "right", false), ("right", "left", true)] {
@@ -1249,7 +1249,10 @@ fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
             board_id: "board".into(),
             contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
         }];
-        let generated = author_resolved_magnetic_rails(&document, &contours, source).unwrap();
+        let generated = author_resolved_assembly(&document, &contours, source)
+            .unwrap()
+            .unwrap()
+            .magnetic_rails;
         let author_rail = generated
             .iter()
             .find(|rail| rail.length >= 15.0)
@@ -1366,4 +1369,459 @@ fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
         assert_close(resolved_linked.at.x, aligned_expected.at.x);
         assert_close(resolved_linked.at.y, aligned_expected.at.y);
     }
+}
+
+#[test]
+fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_run_on_partner() {
+    use crate::mechanical::change::{MechanicalChange, MechanicalEdit};
+    use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
+    use crate::mechanical::live_interference::placement_draft::PlacementDraft;
+
+    let mut local = configuration("board");
+    local.mount = MechanicalMount::Gasket;
+    local.bottom_thickness = 3.0;
+    local.gasket_travel = Some(0.2);
+    local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+    local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+    local.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        two_piece: None,
+    });
+    let construction = SharedEnclosureSpec::from_configuration(&local);
+    let mut right = instance(
+        "right",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(local.clone()),
+    );
+    right.half = "right".into();
+    right.flipped = true;
+    let mut hardware = hardware(
+        vec![
+            instance(
+                "left",
+                "board",
+                MechanicalConstructionOwnership::Pair,
+                Some(local),
+            ),
+            right,
+        ],
+        None,
+        HardwareTransport::None,
+    );
+    hardware.topology = HardwareTopology::Split;
+    hardware.pairs.push(mirror_pair(
+        "rail-pair",
+        ["left", "right"],
+        pose(0.0, 0.0, 0.0),
+        construction,
+        vec![],
+    ));
+    let mut document = document_with(board("board", vec![], 1.6), hardware);
+    let contours = vec![BoardContours {
+        board_id: "board".into(),
+        contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
+    }];
+
+    // Resolve left half and pick an auto-filled rail on an asymmetric vertical side
+    // (x == 120, outward normal (+1, 0)) whose mirrored counterpart on the flipped right
+    // half has a different perimeter anchor fraction and x == -120, normal (-1, 0).
+    let left_target = MechanicalTarget::Instance {
+        instance_id: "left".into(),
+    };
+    let (left_doc, left_contours) = crate::mechanical::inputs::effective_document_with_contours(
+        &document,
+        &left_target,
+        &contours,
+    )
+    .unwrap();
+    let left_before = crate::mechanical::resolve(&left_doc, &left_contours);
+    assert!(
+        !left_before.generation_blocked,
+        "{:?}",
+        left_before.diagnostics
+    );
+    let target_rail = left_before
+        .magnetic_rails
+        .iter()
+        .find(|rail| rail.normal.x > 0.5)
+        .cloned()
+        .expect("expected auto-filled rail on +X edge of left half");
+    let mirrored_at =
+        boardstudio_model::mechanical::pair::forward(pose(0.0, 0.0, 0.0), target_rail.at);
+    let mirrored_normal = boardstudio_model::mechanical::pair::forward_vector(
+        pose(0.0, 0.0, 0.0),
+        target_rail.normal,
+    );
+
+    // Remove the auto-filled rail on "left" via PlacementDraft::remove + commit_edits.
+    let base = PlacementDraft::from_resolved(left_doc.mechanical.as_ref().unwrap(), &left_before);
+    let mut next = base.clone();
+    assert!(next.remove(&target_rail.id));
+    let edits: Vec<MechanicalEdit> = next.commit_edits(&base, &left_target, None);
+    assert!(edits.iter().any(|edit| matches!(
+        &edit.change,
+        MechanicalChange::SetMagneticRailPlacement { rails }
+            if rails.iter().any(|r| r.id == target_rail.id && r.suppressed)
+    )));
+    apply_batch_with_ledger(
+        &mut document,
+        &contours,
+        &edits,
+        &MechanicalIdentityLedger::default(),
+    )
+    .unwrap();
+
+    // Resolve "right" and assert the mirrored run is NOT re-filled by auto-fill.
+    let right_target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    let (right_doc, right_contours) = crate::mechanical::inputs::effective_document_with_contours(
+        &document,
+        &right_target,
+        &contours,
+    )
+    .unwrap();
+    let right_after = crate::mechanical::resolve(&right_doc, &right_contours);
+    assert!(
+        !right_after.generation_blocked,
+        "{:?}",
+        right_after.diagnostics
+    );
+    let refilled_on_mirrored_run = right_after.magnetic_rails.iter().any(|rail| {
+        let dot = rail.normal.x * mirrored_normal.x + rail.normal.y * mirrored_normal.y;
+        dot > 0.9 && crate::geometry2d::distance(rail.at, mirrored_at) < target_rail.length * 0.75
+    });
+    assert!(
+        !refilled_on_mirrored_run,
+        "mirrored run on right half must stay suppressed, got: {:?}",
+        right_after.magnetic_rails
+    );
+}
+
+#[test]
+fn vanished_region_magnetic_rail_degrades_to_fit_error_and_does_not_leak_to_partner() {
+    // 1. Single-board case: authored rail referencing a vanished region_id resolves with
+    // per-rail fit_error and generation_blocked == true instead of aborting gasket::generate.
+    let (mut single_doc, single_contours) = crate::test_support::rectangle_gasket_fixture();
+    let config = single_doc.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        two_piece: None,
+    });
+    config.magnetic_rails = Some(vec![MagneticRailAnchor {
+        id: "vanished-rail".into(),
+        region_id: "outline-vanished".into(),
+        outline_key: "stale-key".into(),
+        anchor: 0.25,
+        length: Some(25.0),
+        placement: Some(GasketPlacement::User),
+        unlinked: false,
+        suppressed: false,
+    }]);
+    let single_assembly = crate::mechanical::resolve(&single_doc, &single_contours);
+    assert!(single_assembly.generation_blocked);
+    assert!(
+        !single_assembly.gasket_tracks.is_empty(),
+        "case tracks must still resolve for 3D recovery"
+    );
+    let orphaned = single_assembly
+        .magnetic_rails
+        .iter()
+        .find(|rail| rail.id == "vanished-rail")
+        .expect("orphaned rail must remain present for handle/panel recovery");
+    assert!(
+        orphaned.fit_error.is_some(),
+        "orphaned rail must report a per-rail fit_error"
+    );
+    assert!(
+        single_assembly
+            .diagnostics
+            .iter()
+            .all(|d| !d.message.contains("references unknown case region")),
+        "must not abort with unknown region error: {:?}",
+        single_assembly.diagnostics
+    );
+
+    // 2. Mirrored pair: when the author half fails to resolve/reflect a linked rail,
+    // the derived half must not fall back to resolving the raw un-mirrored author anchor.
+    let mut local = configuration("left-board");
+    local.mount = MechanicalMount::Gasket;
+    local.bottom_thickness = 3.0;
+    local.gasket_travel = Some(0.2);
+    local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+    local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+    local.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        two_piece: None,
+    });
+    let construction = SharedEnclosureSpec::from_configuration(&local);
+    let mut right_config = local.clone();
+    right_config.board_id = "right-board".into();
+    let mut right = instance(
+        "right",
+        "right-board",
+        MechanicalConstructionOwnership::Pair,
+        Some(right_config),
+    );
+    right.half = "right".into();
+    let mut hardware = hardware(
+        vec![
+            instance(
+                "left",
+                "left-board",
+                MechanicalConstructionOwnership::Pair,
+                Some(local),
+            ),
+            right,
+        ],
+        None,
+        HardwareTransport::None,
+    );
+    hardware.topology = HardwareTopology::Split;
+    hardware.pairs.push(mirror_pair(
+        "two-board-pair",
+        ["left", "right"],
+        pose(0.0, 0.0, 0.0),
+        construction,
+        vec![MechanicalFeature {
+            id: "shared/rail-0".into(),
+            kind: MechanicalFeatureKind::MagneticRail,
+            author: "left".into(),
+            value: MechanicalFeatureValue::MagneticRail {
+                rail: MagneticRailAnchor {
+                    id: "left-rail-0".into(),
+                    region_id: "left-board:outline-0".into(),
+                    outline_key: "stale".into(),
+                    anchor: 0.25,
+                    length: Some(25.0),
+                    placement: Some(GasketPlacement::User),
+                    unlinked: false,
+                    suppressed: false,
+                },
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: "left-rail-0".into(),
+                    state: MechanicalFeatureState::Linked,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: "right-rail-0".into(),
+                    state: MechanicalFeatureState::Linked,
+                },
+            ],
+        }],
+    ));
+    let mut two_board_doc = document_with(board("left-board", vec![], 1.6), hardware);
+    two_board_doc.boards.push(board("right-board", vec![], 1.6));
+    // Author half ("left-board") has no contours so its resolve cannot emit "left-rail-0".
+    let two_board_contours = vec![BoardContours {
+        board_id: "right-board".into(),
+        contours: vec![rectangle(-120.0, 0.0, 0.0, 84.0)],
+    }];
+    let right_target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    let (right_doc, right_contours) = crate::mechanical::inputs::effective_document_with_contours(
+        &two_board_doc,
+        &right_target,
+        &two_board_contours,
+    )
+    .unwrap();
+    let right_assembly = crate::mechanical::resolve(&right_doc, &right_contours);
+    assert!(
+        right_assembly
+            .diagnostics
+            .iter()
+            .all(|d| !d.message.contains("references unknown case region")),
+        "derived half must not fail with unknown region error when author did not reflect: {:?}",
+        right_assembly.diagnostics
+    );
+    assert!(
+        right_assembly
+            .magnetic_rails
+            .iter()
+            .all(|rail| rail.id != "right-rail-0"),
+        "derived half must not resolve raw un-mirrored author anchor for missing reflected rail"
+    );
+}
+
+#[test]
+fn linked_gasket_supports_and_magnetic_rails_share_single_author_resolve() {
+    use crate::mechanical::inputs::{
+        author_gasket_resolves, author_resolved_assembly, reset_author_gasket_resolves,
+    };
+
+    let mut local = configuration("board");
+    local.mount = MechanicalMount::Gasket;
+    local.bottom_thickness = 3.0;
+    local.gasket_travel = Some(0.2);
+    local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+    local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+    local.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        two_piece: None,
+    });
+    let construction = SharedEnclosureSpec::from_configuration(&local);
+    let mut right = instance(
+        "right",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(local.clone()),
+    );
+    right.half = "right".into();
+    right.flipped = true;
+    let mut hardware = hardware(
+        vec![
+            instance(
+                "left",
+                "board",
+                MechanicalConstructionOwnership::Pair,
+                Some(local),
+            ),
+            right,
+        ],
+        None,
+        HardwareTransport::None,
+    );
+    hardware.topology = HardwareTopology::Split;
+    hardware.pairs.push(mirror_pair(
+        "combined-pair",
+        ["left", "right"],
+        pose(0.0, 0.0, 0.0),
+        construction,
+        vec![],
+    ));
+    let mut document = document_with(board("board", vec![], 1.6), hardware);
+    let contours = vec![BoardContours {
+        board_id: "board".into(),
+        contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
+    }];
+    let author_assembly = author_resolved_assembly(&document, &contours, "left")
+        .unwrap()
+        .expect("author assembly");
+    let author_support = author_assembly
+        .gasket_supports
+        .first()
+        .cloned()
+        .expect("author support");
+    let author_rail = author_assembly
+        .magnetic_rails
+        .iter()
+        .find(|rail| {
+            rail.normal.x * author_support.normal.x + rail.normal.y * author_support.normal.y < -0.5
+        })
+        .cloned()
+        .expect("author rail on opposite side from support");
+
+    document.hardware.as_mut().unwrap().pairs[0].features = vec![
+        MechanicalFeature {
+            id: "shared/support-0".into(),
+            kind: MechanicalFeatureKind::GasketSupport,
+            author: "left".into(),
+            value: MechanicalFeatureValue::GasketSupport {
+                anchor: MechanicalGasketAnchor {
+                    id: author_support.id.clone(),
+                    region_id: author_support.region_id.clone(),
+                    outline_key: author_support.outline_key.clone(),
+                    anchor: author_support.anchor,
+                    length: Some(author_support.length),
+                    width: Some(author_support.width),
+                    placement: Some(GasketPlacement::User),
+                    unlinked: false,
+                },
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: author_support.id.clone(),
+                    state: MechanicalFeatureState::Linked,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: format!("right/{}", author_support.id),
+                    state: MechanicalFeatureState::Linked,
+                },
+            ],
+        },
+        MechanicalFeature {
+            id: "shared/rail-0".into(),
+            kind: MechanicalFeatureKind::MagneticRail,
+            author: "left".into(),
+            value: MechanicalFeatureValue::MagneticRail {
+                rail: MagneticRailAnchor {
+                    id: author_rail.id.clone(),
+                    region_id: author_rail.region_id.clone(),
+                    outline_key: author_rail.outline_key.clone(),
+                    anchor: author_rail.anchor,
+                    length: Some(author_rail.length),
+                    placement: Some(GasketPlacement::User),
+                    unlinked: false,
+                    suppressed: false,
+                },
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: author_rail.id.clone(),
+                    state: MechanicalFeatureState::Linked,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: format!("right/{}", author_rail.id),
+                    state: MechanicalFeatureState::Linked,
+                },
+            ],
+        },
+    ];
+
+    let right_target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    reset_author_gasket_resolves();
+    let right_inputs = effective_inputs(&document, &contours, &right_target).unwrap();
+    assert_eq!(right_inputs.gasket_supports.len(), 1);
+    assert_eq!(right_inputs.magnetic_rails.len(), 1);
+    assert_eq!(
+        author_gasket_resolves(),
+        1,
+        "effective_inputs must resolve author half once when both supports and rails are linked"
+    );
+
+    let (right_doc, right_contours) = crate::mechanical::inputs::effective_document_with_contours(
+        &document,
+        &right_target,
+        &contours,
+    )
+    .unwrap();
+    reset_author_gasket_resolves();
+    let right_assembly = crate::mechanical::resolve(&right_doc, &right_contours);
+    assert!(
+        !right_assembly.generation_blocked,
+        "{:?}",
+        right_assembly.diagnostics
+    );
+    assert_eq!(
+        author_gasket_resolves(),
+        1,
+        "mechanical::resolve must resolve author half once when both supports and rails are linked"
+    );
 }

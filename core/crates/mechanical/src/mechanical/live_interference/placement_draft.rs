@@ -682,6 +682,23 @@ impl PlacementDraft {
             .collect()
     }
 
+    fn committed_mounts(&self, collection: MechanicalMountCollection) -> Vec<Mount> {
+        if collection == MechanicalMountCollection::Closure && self.track_closure_pins {
+            self.candidates
+                .iter()
+                .filter_map(|candidate| match &candidate.item {
+                    PlacementItem::Mount {
+                        mount,
+                        collection: MechanicalMountCollection::Closure,
+                    } if candidate.pinned => Some(mount.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            self.mounts(collection)
+        }
+    }
+
     fn supports(&self) -> impl Iterator<Item = &MechanicalGasketSupport> {
         self.candidates
             .iter()
@@ -841,8 +858,8 @@ impl PlacementDraft {
             }
         }
         for collection in collections {
-            let mounts = self.mounts(collection);
-            if mounts != base.mounts(collection) {
+            let mounts = self.committed_mounts(collection);
+            if mounts != base.committed_mounts(collection) {
                 edits.push(edit(MechanicalChange::SetMountCollection {
                     collection,
                     mounts,

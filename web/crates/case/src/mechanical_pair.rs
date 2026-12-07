@@ -399,7 +399,7 @@ pub fn link_preview(
                 },
             ));
         }
-        for mount in configuration.closure_mounts.as_deref().unwrap_or_default() {
+        for mount in configuration.active_closure_mounts() {
             features.push(describe_value(
                 MechanicalFeatureKind::ClosureMount,
                 &MechanicalFeatureValue::Mount {
@@ -704,9 +704,7 @@ fn configuration_feature(
             .cloned()
             .map(|mount| MechanicalFeatureValue::Mount { mount }),
         MechanicalFeatureKind::ClosureMount => configuration
-            .closure_mounts
-            .as_ref()?
-            .iter()
+            .active_closure_mounts()
             .find(|mount| mount.id == feature_id)
             .cloned()
             .map(|mount| MechanicalFeatureValue::Mount { mount }),
@@ -949,5 +947,70 @@ mod magnetic_rail_tests {
             ),
             "Magnetic rail at 0.25 along its region · 24.0 mm"
         );
+    }
+
+    #[test]
+    fn pair_panel_excludes_foreign_closure_mounts() {
+        let mut doc = document();
+        let foreign_screw = boardstudio_model::model::Mount {
+            id: "closure:outline-0:0".into(),
+            at: boardstudio_model::model::Vec2 { x: 12.0, y: 14.0 },
+            kind: boardstudio_model::model::MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.5),
+            height: Some(3.0),
+        };
+        let hardware = doc.hardware.as_mut().unwrap();
+        let rails_arch = Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+            style: boardstudio_model::model::GasketStyle::PoronStrip,
+            carrier: boardstudio_model::model::GasketCarrier::Plate,
+            plate_mode: boardstudio_model::model::PlateMode::Plated,
+            compression: None,
+            closure: Some(boardstudio_model::model::CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        });
+        for inst in &mut hardware.instances {
+            if let Some(mech) = inst.mechanical.as_mut() {
+                mech.mount = boardstudio_model::model::MechanicalMount::Gasket;
+                mech.architecture = rails_arch.clone();
+                mech.closure_mounts = Some(vec![foreign_screw.clone()]);
+            }
+        }
+        let left_cfg = hardware.instances[0].mechanical.as_ref().unwrap();
+        assert!(
+            configuration_feature(
+                left_cfg,
+                MechanicalFeatureKind::ClosureMount,
+                &foreign_screw.id,
+            )
+            .is_none(),
+            "foreign closure mount under MagneticRails must be excluded from pair feature lookup"
+        );
+
+        // Also verify link_preview omits foreign closure rows for both halves.
+        let mut unlinked = doc.clone();
+        unlinked.hardware.as_mut().unwrap().pairs.clear();
+        for inst in &mut unlinked.hardware.as_mut().unwrap().instances {
+            inst.construction_ownership =
+                boardstudio_model::model::MechanicalConstructionOwnership::Local;
+        }
+        let change = MechanicalChange::LinkMirrorPair {
+            pair_id: "pair-1".into(),
+            members: ["left".into(), "right".into()],
+            mapping: boardstudio_model::model::Pose2 {
+                at: boardstudio_model::model::Vec2::default(),
+                rotation: 0.0,
+            },
+            construction_source: "left".into(),
+            correspondences: Vec::new(),
+        };
+        let preview = link_preview(&unlinked, &[], &change, None).expect("link preview");
+        for half in &preview.members {
+            assert!(
+                half.features.iter().all(|row| !row.contains("Closure")),
+                "link_preview must exclude foreign closure mounts, got: {:?}",
+                half.features
+            );
+        }
     }
 }

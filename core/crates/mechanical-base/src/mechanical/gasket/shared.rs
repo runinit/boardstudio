@@ -207,6 +207,27 @@ pub fn track_fraction(track: &MechanicalGasketTrack, reflected: Vec2) -> Option<
             / length_squared
     })
 }
+
+/// Projects `at` onto the closest track segment and returns `(region_id, anchor)`.
+pub fn project_anchor_on_tracks(
+    tracks: &[MechanicalGasketTrack],
+    at: Vec2,
+) -> Option<(String, f64)> {
+    let mut best: Option<(f64, &str, f64)> = None;
+    for track in tracks {
+        let Some(frac) = track_fraction(track, at) else {
+            continue;
+        };
+        let frac = frac.clamp(0.0, 1.0);
+        let dist = crate::geometry2d::point_segment_distance(at, track.start, track.end);
+        let anchor =
+            (track.start_anchor + frac * (track.end_anchor - track.start_anchor)).clamp(0.0, 1.0);
+        if best.is_none_or(|(best_dist, ..)| dist < best_dist) {
+            best = Some((dist, track.region_id.as_str(), anchor));
+        }
+    }
+    best.map(|(_, region_id, anchor)| (region_id.to_owned(), anchor))
+}
 pub fn mirrored_candidate(
     region: &Region,
     track: &MechanicalGasketTrack,
@@ -629,7 +650,6 @@ pub struct GasketSpec<'a> {
 fn canonical_pair_context(
     document: &ProjectDoc,
     accepted_contours: &[Contour],
-    kind: MechanicalFeatureKind,
 ) -> Option<(String, ProjectDoc, Vec<Contour>)> {
     let instance = document.physical_instance_id.as_ref().and_then(|id| {
         document
@@ -642,7 +662,12 @@ fn canonical_pair_context(
     if !document.hardware.as_ref().is_some_and(|hardware| {
         hardware.pairs.iter().any(|pair| {
             pair.members.contains(&instance.id)
-                && pair.features.iter().any(|feature| feature.kind == kind)
+                && pair.features.iter().any(|feature| {
+                    matches!(
+                        feature.kind,
+                        MechanicalFeatureKind::GasketSupport | MechanicalFeatureKind::MagneticRail
+                    )
+                })
         })
     }) {
         return None;
@@ -658,18 +683,16 @@ fn canonical_pair_context(
     Some((instance.id.clone(), canonical, contours))
 }
 
-pub fn pair_supports(
+pub fn pair_gasket_features(
     document: &ProjectDoc,
     configuration: &MechanicalConfiguration,
     accepted_contours: &[Contour],
-    resolve_supports: inputs::ResolveGasketSupports<'_>,
-) -> Result<Vec<MechanicalGasketSupport>, String> {
-    let Some((instance_id, canonical, contours)) = canonical_pair_context(
-        document,
-        accepted_contours,
-        MechanicalFeatureKind::GasketSupport,
-    ) else {
-        return Ok(Vec::new());
+    resolve_author: inputs::ResolveAuthorAssembly<'_>,
+) -> Result<inputs::ResolvedPairGasketFeatures, String> {
+    let Some((instance_id, canonical, contours)) =
+        canonical_pair_context(document, accepted_contours)
+    else {
+        return Ok(inputs::ResolvedPairGasketFeatures::default());
     };
     let board_id = canonical
         .hardware
@@ -677,40 +700,12 @@ pub fn pair_supports(
         .and_then(|hardware| hardware.instances.iter().find(|i| i.id == instance_id))
         .map(|instance| instance.board_id.clone())
         .unwrap_or_else(|| configuration.board_id.clone());
-    inputs::resolved_pair_gasket_supports_with(
+    inputs::resolved_pair_gasket_features_with(
         &canonical,
         &[BoardContours { board_id, contours }],
         &MechanicalTarget::Instance { instance_id },
         configuration,
-        resolve_supports,
-    )
-}
-
-pub fn pair_magnetic_rails(
-    document: &ProjectDoc,
-    configuration: &MechanicalConfiguration,
-    accepted_contours: &[Contour],
-    resolve_rails: inputs::ResolveMagneticRails<'_>,
-) -> Result<Vec<ResolvedMagneticRail>, String> {
-    let Some((instance_id, canonical, contours)) = canonical_pair_context(
-        document,
-        accepted_contours,
-        MechanicalFeatureKind::MagneticRail,
-    ) else {
-        return Ok(Vec::new());
-    };
-    let board_id = canonical
-        .hardware
-        .as_ref()
-        .and_then(|hardware| hardware.instances.iter().find(|i| i.id == instance_id))
-        .map(|instance| instance.board_id.clone())
-        .unwrap_or_else(|| configuration.board_id.clone());
-    inputs::resolved_pair_magnetic_rails_with(
-        &canonical,
-        &[BoardContours { board_id, contours }],
-        &MechanicalTarget::Instance { instance_id },
-        configuration,
-        resolve_rails,
+        resolve_author,
     )
 }
 

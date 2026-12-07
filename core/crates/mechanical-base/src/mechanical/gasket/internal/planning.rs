@@ -253,14 +253,53 @@ impl InternalGasket<'_> {
             policy.land_poly,
             policy.wall_ok,
         );
-        if let Some(saved) = self
+        let is_fixed_saved = |id: &str| {
+            !self.is_magnets()
+                || self
+                    .config
+                    .pinned_closure_mount_ids
+                    .as_ref()
+                    .is_none_or(|pinned| pinned.iter().any(|p| p == id))
+        };
+        let saved_for_region: Vec<&Mount> = self
             .config
             .closure_mounts
-            .as_ref()
-            .filter(|mounts| mounts.iter().any(|m| m.id.starts_with(prefix)))
-        {
-            for mount in saved.iter().filter(|m| m.id.starts_with(prefix)) {
-                let candidate = available
+            .iter()
+            .flatten()
+            .filter(|m| m.id.starts_with(prefix) && is_fixed_saved(&m.id))
+            .collect();
+        let mut fixed_in_region = 0usize;
+        for mount in &saved_for_region {
+            let candidate = if self.is_magnets() {
+                let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
+                available
+                    .iter()
+                    .filter_map(|c| {
+                        let from_ring = sub(mount.at, c.at);
+                        let radial = from_ring.x * c.normal.x + from_ring.y * c.normal.y;
+                        if radial <= 0. {
+                            return None;
+                        }
+                        let delta = sub(mount.at, (policy.center)(c));
+                        let normal_err = (delta.x * c.normal.x + delta.y * c.normal.y).abs();
+                        let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
+                        if normal_err > max_radial_shift || along.abs() > 0.51 {
+                            return None;
+                        }
+                        let mut placed = c.clone();
+                        placed.at = add(c.at, scale(c.tangent, along));
+                        let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
+                        (contained(&land, self.outer)
+                            && (policy.wall_ok)(&placed)
+                            && self.clears_keepouts(&land, Some(&mount.id)))
+                        .then_some((normal_err, along.abs(), placed))
+                    })
+                    .min_by(|(na, aa, _), (nb, ab, _)| {
+                        na.total_cmp(nb).then_with(|| aa.total_cmp(ab))
+                    })
+                    .map(|(_, _, placed)| placed)
+            } else {
+                available
                     .iter()
                     .filter_map(|c| {
                         let delta = sub(mount.at, (policy.center)(c));
@@ -272,34 +311,26 @@ impl InternalGasket<'_> {
                         }
                         let mut placed = c.clone();
                         placed.at = add(c.at, scale(c.tangent, along));
-                        let land =
-                            (policy.land_poly)(&placed, 0., self.settings.tolerance);
+                        let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
                         (contained(&land, self.outer)
                             && (policy.wall_ok)(&placed)
                             && self.clears_keepouts(&land, Some(&mount.id)))
                         .then_some(placed)
                     })
                     .next()
-                    .ok_or_else(|| {
-                        format!(
-                            "Closure {} no longer fits its fixed position; move it explicitly or change the hardware/clearance.",
-                            mount.id
-                        )
-                    })?;
-                closures.push((mount.id.clone(), candidate));
             }
+            .ok_or_else(|| {
+                format!(
+                    "Closure {} no longer fits its fixed position; move it explicitly or change the hardware/clearance.",
+                    mount.id
+                )
+            })?;
+            closures.push((mount.id.clone(), candidate));
+            fixed_in_region += 1;
+        }
+        if !self.is_magnets() && fixed_in_region > 0 {
             return Ok(());
         }
-        let mut available: Vec<_> = available
-            .into_iter()
-            .filter_map(|candidate| {
-                let land = (policy.land_poly)(&candidate, 0., self.settings.tolerance);
-                self.clears_keepouts(&land, None).then(|| {
-                    let expanded_land = (policy.land_poly)(&candidate, 1., 0.);
-                    (candidate, expanded_land)
-                })
-            })
-            .collect();
         let (_, perimeter) = ring_edges(ring);
         // Site pairs keep opposite rails balanced; magnetic closure honors
         // its per-half minimum on top of the spacing-driven count.
@@ -312,6 +343,21 @@ impl InternalGasket<'_> {
                 policy.too_many_label
             ));
         }
+        let remaining = closure_count.saturating_sub(fixed_in_region);
+        if remaining == 0 {
+            return Ok(());
+        }
+        let clear_extra = self.env.clearance.max(1.);
+        let mut available: Vec<_> = available
+            .into_iter()
+            .filter_map(|candidate| {
+                let land = (policy.land_poly)(&candidate, 0., self.settings.tolerance);
+                self.clears_keepouts(&land, None).then(|| {
+                    let expanded_land = (policy.land_poly)(&candidate, clear_extra, 0.);
+                    (candidate, expanded_land)
+                })
+            })
+            .collect();
         let end_search_radius = if closure_count == 4 {
             f64::INFINITY
         } else {
@@ -323,7 +369,7 @@ impl InternalGasket<'_> {
         let clear_land =
             |available: &mut Vec<(Candidate, Vec<Vec2>)>, other_id: &str, other: &Candidate| {
                 let same_region = other_id.starts_with(prefix);
-                let occupied = (policy.land_poly)(other, 1., 0.);
+                let occupied = (policy.land_poly)(other, clear_extra, 0.);
                 available.retain(|(candidate, land)| {
                     !(same_region
                         && anchor_distance(candidate.anchor, other.anchor) < minimum_anchor_gap
@@ -335,21 +381,31 @@ impl InternalGasket<'_> {
         }
         let closure_ring = placement::closure_ring(ring);
         let placement = placement::ClosurePlacement::new(&closure_ring);
-        for slot in 0..closure_count {
-            let candidate = placement.select(
-                available.iter().map(|(candidate, _)| candidate),
-                land_half + 1.,
-                slot as f64 / closure_count as f64,
-                end_search_radius,
-            )
-            .ok_or_else(|| {
-                format!(
-                    "No independent {} fits {id}; increase perimeter clearance or move openings.",
-                    policy.no_layout_label
+        let mut next_slot = 0usize;
+        for step in 0..remaining {
+            while closures
+                .iter()
+                .any(|(existing, _)| *existing == format!("{prefix}{next_slot}"))
+            {
+                next_slot += 1;
+            }
+            let target = (next_slot % closure_count) as f64 / closure_count as f64;
+            let candidate = placement
+                .select(
+                    available.iter().map(|(candidate, _)| candidate),
+                    land_half + 1.,
+                    target,
+                    end_search_radius,
                 )
-            })?;
-            let id = format!("{prefix}{slot}");
-            if slot + 1 < closure_count {
+                .ok_or_else(|| {
+                    format!(
+                        "No independent {} fits {id}; increase perimeter clearance or move openings.",
+                        policy.no_layout_label
+                    )
+                })?;
+            let id = format!("{prefix}{next_slot}");
+            next_slot += 1;
+            if step + 1 < remaining {
                 clear_land(&mut available, &id, &candidate);
             }
             closures.push((id, candidate));
@@ -373,6 +429,14 @@ impl InternalGasket<'_> {
         if self
             .config
             .active_closure_mounts()
+            .filter(|m| {
+                !self.is_magnets()
+                    || self
+                        .config
+                        .pinned_closure_mount_ids
+                        .as_ref()
+                        .is_none_or(|pinned| pinned.iter().any(|id| id == &m.id))
+            })
             .any(|m| !closures.iter().any(|(id, _)| *id == m.id))
         {
             return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
@@ -391,12 +455,15 @@ impl InternalGasket<'_> {
         result.suggested_mounts = closures
             .iter()
             .map(|(id, c)| {
-                let at = self
-                    .config
-                    .closure_mounts
-                    .as_ref()
-                    .and_then(|mounts| mounts.iter().find(|mount| mount.id == *id))
-                    .map_or_else(|| (policy.center)(c), |mount| mount.at);
+                let at = if self.is_magnets() {
+                    (policy.center)(c)
+                } else {
+                    self.config
+                        .closure_mounts
+                        .as_ref()
+                        .and_then(|mounts| mounts.iter().find(|mount| mount.id == *id))
+                        .map_or_else(|| (policy.center)(c), |mount| mount.at)
+                };
                 Mount {
                     id: id.clone(),
                     at,
