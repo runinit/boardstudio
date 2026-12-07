@@ -6,8 +6,9 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
     PlacementDraft, PlacementEvaluation, PlacementItem,
 };
 use boardstudio_model::model::{
-    BodyRole, CaseKind, MechanicalAssembly, MechanicalBattery, MechanicalConfiguration,
-    MechanicalGasketSupport, MechanicalMount, Mount,
+    BodyRole, CaseClosureSpec, CaseKind, EnclosureArchitecture, MechanicalAssembly,
+    MechanicalBattery, MechanicalConfiguration, MechanicalGasketSupport, MechanicalMount, Mount,
+    ResolvedMagneticRail,
 };
 use boardstudio_web_runtime::case_generation_lifecycle::CadScene;
 
@@ -30,6 +31,7 @@ pub struct ViewerHandle {
 pub enum ViewerHandleTarget {
     Gasket { support_id: String },
     Mount { owner: Collection, mount_id: String },
+    MagneticRail { rail_id: String },
     Battery,
 }
 
@@ -58,8 +60,20 @@ pub(super) fn project_handles(
     if let Some(configuration) = configuration
         && let Some(assembly) = scene.mechanical.as_ref()
     {
+        let closure_spec = match &configuration.architecture {
+            Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.as_ref(),
+            _ => None,
+        };
         for collection in [Collection::Suspension, Collection::Closure] {
-            let (fallback_body, mounts) = mechanical_mounts(configuration, collection);
+            let (fallback_body, configured_mounts) = mechanical_mounts(configuration, collection);
+            let mounts = if collection == Collection::Closure
+                && configured_mounts.is_empty()
+                && matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. }))
+            {
+                assembly.suggested_mounts.as_slice()
+            } else {
+                configured_mounts
+            };
             let role = mount_role(configuration, collection);
             let z = mount_handle_z(assembly, role, fallback_body);
             let body = assembly
@@ -68,7 +82,32 @@ pub(super) fn project_handles(
                 .find(|descriptor| descriptor.role == role)
                 .map(|descriptor| descriptor.id.as_str())
                 .unwrap_or(fallback_body);
-            append_mounts(&mut handles, scene, body, mounts, z, collection);
+            if collection == Collection::Closure
+                && let Some(CaseClosureSpec::Magnets {
+                    diameter_mm,
+                    radial_clearance_mm,
+                    ..
+                }) = closure_spec
+            {
+                append_magnet_pockets(
+                    &mut handles,
+                    scene,
+                    body,
+                    mounts,
+                    z,
+                    *diameter_mm + 2.0 * *radial_clearance_mm,
+                );
+            } else {
+                append_mounts(&mut handles, scene, body, mounts, z, collection);
+            }
+        }
+        if matches!(closure_spec, Some(CaseClosureSpec::MagneticRails { .. })) {
+            handles.extend(
+                assembly
+                    .magnetic_rails
+                    .iter()
+                    .map(|rail| magnetic_rail_handle(rail, rail_handle_z(rail))),
+            );
         }
         if let Some(battery) = &configuration.battery
             && battery_constraints(scene).is_some()
@@ -107,11 +146,29 @@ pub(crate) fn project_placement_handles(
                 let (fallback_body, _) = mechanical_mounts(configuration, *collection);
                 let role = mount_role(configuration, *collection);
                 let z = mount_handle_z(assembly, role, fallback_body);
-                let mut handle = mount_handle(mount, z, *collection);
+                let mut handle = match (&configuration.architecture, *collection) {
+                    (
+                        Some(EnclosureArchitecture::Gasket {
+                            closure:
+                                Some(CaseClosureSpec::Magnets {
+                                    diameter_mm,
+                                    radial_clearance_mm,
+                                    ..
+                                }),
+                            ..
+                        }),
+                        Collection::Closure,
+                    ) => magnet_pocket_handle(mount, z, *diameter_mm + 2.0 * *radial_clearance_mm),
+                    _ => mount_handle(mount, z, *collection),
+                };
                 handle.invalid = invalid;
                 handles.push(handle);
             }
-            PlacementItem::MagneticRail { .. } => {}
+            PlacementItem::MagneticRail { rail } => {
+                let mut handle = magnetic_rail_handle(rail, rail_handle_z(rail));
+                handle.invalid = invalid || rail.fit_error.is_some();
+                handles.push(handle);
+            }
         }
     }
     if let Some(battery) = &configuration.battery
@@ -272,6 +329,73 @@ pub(crate) fn mechanical_mounts(
     }
 }
 
+fn rail_handle_z(rail: &ResolvedMagneticRail) -> f64 {
+    if rail.upper_z_band.1.is_finite() {
+        rail.upper_z_band.1 + 0.7
+    } else {
+        9.0
+    }
+}
+
+fn magnetic_rail_handle(rail: &ResolvedMagneticRail, z: f64) -> ViewerHandle {
+    ViewerHandle {
+        id: format!("mag-rail-handle:{}", rail.id),
+        x: rail.channel_center.x as f32,
+        y: rail.channel_center.y as f32,
+        z: z as f32,
+        tangent_x: rail.tangent.x as f32,
+        tangent_y: rail.tangent.y as f32,
+        normal_x: rail.normal.x as f32,
+        normal_y: rail.normal.y as f32,
+        length: rail.length as f32,
+        invalid: rail.fit_error.is_some(),
+        target: ViewerHandleTarget::MagneticRail {
+            rail_id: rail.id.clone(),
+        },
+    }
+}
+
+fn append_magnet_pockets(
+    handles: &mut Vec<ViewerHandle>,
+    scene: &CadScene,
+    body: &str,
+    mounts: &[Mount],
+    z: f64,
+    pocket_diameter: f64,
+) {
+    if !mounts.is_empty() && mount_constraints(scene, body).is_some() {
+        handles.extend(
+            mounts
+                .iter()
+                .map(|mount| magnet_pocket_handle(mount, z, pocket_diameter)),
+        );
+    }
+}
+
+fn magnet_pocket_handle(mount: &Mount, z: f64, pocket_diameter: f64) -> ViewerHandle {
+    let diameter = if pocket_diameter.is_finite() && pocket_diameter > 0.0 {
+        pocket_diameter
+    } else {
+        mount.hole_diameter
+    };
+    ViewerHandle {
+        id: format!("case-mount:closure/{}", mount.id),
+        x: mount.at.x as f32,
+        y: mount.at.y as f32,
+        z: z as f32,
+        tangent_x: 1.0,
+        tangent_y: 0.0,
+        normal_x: 0.0,
+        normal_y: 1.0,
+        length: (diameter + 1.5) as f32,
+        invalid: false,
+        target: ViewerHandleTarget::Mount {
+            owner: Collection::Closure,
+            mount_id: mount.id.clone(),
+        },
+    }
+}
+
 fn append_mounts(
     handles: &mut Vec<ViewerHandle>,
     scene: &CadScene,
@@ -404,7 +528,7 @@ pub(crate) fn viewport_handle(
         invalid: handle.invalid,
         edit_group: match handle.target {
             ViewerHandleTarget::Gasket { .. } => 0,
-            ViewerHandleTarget::Mount { .. } => 1,
+            ViewerHandleTarget::Mount { .. } | ViewerHandleTarget::MagneticRail { .. } => 1,
             ViewerHandleTarget::Battery => 2,
         },
     }
@@ -743,5 +867,153 @@ mod tests {
         assert!((handles[0].x - 18.2).abs() < 1e-5);
         assert!((handles[0].y - 24.5).abs() < 1e-5);
         assert!(handles[0].invalid);
+    }
+
+    #[test]
+    fn project_placement_handles_emits_magnetic_rail_slide_and_closure_magnet_pocket_handles() {
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementCandidate;
+        use boardstudio_model::model::{
+            GasketCarrier, GasketStyle, MagneticRailProfile, PlateMode, Vec2,
+        };
+        use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+        let mut config = default_mech_config("board");
+        config.mount = MechanicalMount::Gasket;
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.2,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        });
+        let rail = ResolvedMagneticRail {
+            id: "plate:rail:0".into(),
+            region_id: "plate".into(),
+            outline_key: "outer".into(),
+            anchor: 0.25,
+            at: Vec2 { x: 40.0, y: 60.0 },
+            channel_center: Vec2 { x: 40.0, y: 63.6 },
+            tangent: Vec2 { x: 1.0, y: 0.0 },
+            normal: Vec2 { x: 0.0, y: 1.0 },
+            length: 26.5,
+            channel_width: 3.4,
+            pocket_depth: 2.1,
+            land_width: 5.4,
+            lower_z_band: (-1.1, 1.0),
+            upper_z_band: (1.0, 3.1),
+            profile: MagneticRailProfile::default(),
+            disc_centers: vec![],
+            placement: None,
+            pair_id: None,
+            mirror_axis: None,
+            unlinked: false,
+            fit_error: Some("overlaps port".into()),
+        };
+        let pocket_mount = Mount {
+            id: "closure-mag-0".into(),
+            kind: MountKind::Hole,
+            at: Vec2 { x: 12.0, y: 5.0 },
+            hole_diameter: 3.4,
+            boss_diameter: Some(5.4),
+            height: None,
+        };
+        let draft = PlacementDraft::from_candidates(vec![
+            PlacementCandidate {
+                item: PlacementItem::Mount {
+                    mount: pocket_mount,
+                    collection: Collection::Closure,
+                },
+                pinned: false,
+            },
+            PlacementCandidate {
+                item: PlacementItem::MagneticRail { rail },
+                pinned: false,
+            },
+        ]);
+        let mut assembly = empty_assembly();
+        assembly.part_descriptors = vec![descriptor("bottom", BodyRole::BottomCase, -2.0, 2.0)];
+        let doc = TestDoc::new("handles-magnetic")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .build();
+        let snapshot = boardstudio_application::AcceptedSnapshot {
+            token: boardstudio_application::SnapshotToken(1),
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            document: std::sync::Arc::new(doc),
+            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
+                module_scenes: vec![],
+                revision: 1,
+                transaction_id: String::new(),
+                changed_ids: vec![],
+                transforms: vec![],
+                matrix_scenes: vec![],
+                contours: vec![],
+                board_contours: vec![],
+                board_readiness: vec![],
+                board_outline_scenes: vec![],
+                finding_markers: vec![],
+                findings: vec![],
+                readiness: boardstudio_model::model::Readiness {
+                    layout: true,
+                    outline: true,
+                    pcb: true,
+                    case_ready: true,
+                },
+            }),
+        };
+        let scene = CadScene {
+            scope: boardstudio_application::Scope {
+                session_epoch: boardstudio_application::SessionEpoch(1),
+                scope_epoch: 0,
+                document_id: "doc".into(),
+                board_id: "board".into(),
+                instance_id: None,
+            },
+            token: snapshot.token,
+            snapshot,
+            result: Default::default(),
+            prepared: std::rc::Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: 1,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(std::rc::Rc::new(assembly)),
+            fidelity: crate::case_generation_lifecycle::CaseSceneFidelity::Exact,
+            contours: std::rc::Rc::from([]),
+        };
+        let handles = project_placement_handles(&scene, &draft, &[], &config);
+        assert_eq!(handles.len(), 2);
+
+        let pocket = &handles[0];
+        assert_eq!(
+            pocket.target,
+            ViewerHandleTarget::Mount {
+                owner: Collection::Closure,
+                mount_id: "closure-mag-0".into(),
+            }
+        );
+        assert!((pocket.length - 4.9).abs() < 1e-5);
+        assert_eq!(viewport_handle(pocket).edit_group, 1);
+
+        let rail_h = &handles[1];
+        assert_eq!(
+            rail_h.target,
+            ViewerHandleTarget::MagneticRail {
+                rail_id: "plate:rail:0".into(),
+            }
+        );
+        assert!((rail_h.x - 40.0).abs() < 1e-5);
+        assert!((rail_h.y - 63.6).abs() < 1e-5);
+        assert!((rail_h.tangent_x - 1.0).abs() < 1e-5);
+        assert!((rail_h.length - 26.5).abs() < 1e-5);
+        assert!(rail_h.invalid);
+        assert_eq!(viewport_handle(rail_h).edit_group, 1);
     }
 }

@@ -4277,3 +4277,266 @@ fn partially_covered_prebuilt_board_caches_shadow_footprint_for_reuse() {
 
     renderer.dispose();
 }
+
+#[wasm_bindgen_test]
+fn magnetic_rail_and_pocket_proxies_have_distinct_colors_pose_updates_and_explosion_groups() {
+    let mut renderer = new_renderer();
+    let top_case = js_mesh_entry(
+        "top-case",
+        &[-10., -10., 4., 10., -10., 4., 0., 10., 4.],
+        Some(&UNIT_NORMALS),
+        None,
+    );
+    js_set(&top_case, "explosionGroup", &JsValue::from_str("top-shell"));
+    let bottom = js_mesh_entry(
+        "bottom",
+        &[-10., -10., -2., 10., -10., -2., 0., 10., -2.],
+        Some(&UNIT_NORMALS),
+        None,
+    );
+    js_set(
+        &bottom,
+        "explosionGroup",
+        &JsValue::from_str("bottom-shell"),
+    );
+    let scene: JsValue = js_obj([
+        ("revision", 1.into()),
+        ("keepCamera", JsValue::FALSE),
+        ("board", js_rect_board(1.6, -12., -5., 12., 5.).into()),
+        (
+            "mechanicalStack",
+            js_stack(&[("top-case", 4., 2.), ("bottom", -2., 2.)]),
+        ),
+        ("bodies", js_arr([top_case.into(), bottom.into()]).into()),
+    ])
+    .into();
+    assert!(renderer.set_scene(scene).unwrap());
+    renderer.resize(400, 240);
+    renderer.fit();
+    renderer.view("top");
+
+    const RAIL_LOWER: &str = "live-proxy:mag-rail:r1:lower";
+    const RAIL_UPPER: &str = "live-proxy:mag-rail:r1:upper";
+    const POCKET_LOWER: &str = "live-proxy:mag-pocket:m1:lower";
+    const POCKET_UPPER: &str = "live-proxy:mag-pocket:m1:upper";
+    let ids = [RAIL_LOWER, RAIL_UPPER, POCKET_LOWER, POCKET_UPPER];
+
+    let make_proxy = |id: &str, z: f32, group: &str| -> JsValue {
+        let positions = [-1., -1., z, 1., -1., z, 0., 1., z];
+        let entry = js_mesh_entry(id, &positions, Some(&UNIT_NORMALS), None);
+        js_set(&entry, "explosionGroup", &JsValue::from_str(group));
+        entry.into()
+    };
+    let proxies = [
+        make_proxy(RAIL_LOWER, 0.5, "bottom-shell"),
+        make_proxy(RAIL_UPPER, 2.5, "top-shell"),
+        make_proxy(POCKET_LOWER, 0.5, "bottom-shell"),
+        make_proxy(POCKET_UPPER, 2.5, "top-shell"),
+    ];
+
+    let identity_matrices = js_translation_matrices(4, 0., 0., 0.);
+    let packet = js_frame(&ids, &identity_matrices);
+    js_set(&packet, "proxies", &js_arr(proxies.clone()).into());
+    renderer.set_live_preview(packet.into()).unwrap();
+
+    assert_eq!(renderer.live_preview.proxies.len(), 4);
+    fn proxy_by_id<'a>(renderer: &'a Renderer, id: &str) -> &'a RenderObject {
+        renderer
+            .live_preview
+            .proxies
+            .iter()
+            .find(|p| p.id == id)
+            .expect("magnetic proxy present")
+    }
+    let rail_base = proxy_by_id(&renderer, RAIL_LOWER)
+        .object
+        .material
+        .physical
+        .albedo;
+    let pocket_base = proxy_by_id(&renderer, POCKET_LOWER)
+        .object
+        .material
+        .physical
+        .albedo;
+    let case_base = renderer
+        .scene
+        .objects
+        .iter()
+        .find(|o| o.id == "bottom")
+        .unwrap()
+        .object
+        .material
+        .physical
+        .albedo;
+    assert_eq!(
+        rail_base,
+        scene::srgba(scene::body_base_color("light", RAIL_LOWER))
+    );
+    assert_eq!(
+        pocket_base,
+        scene::srgba(scene::body_base_color("light", POCKET_LOWER))
+    );
+    assert_ne!(rail_base, case_base);
+    assert_ne!(pocket_base, case_base);
+    assert_ne!(rail_base, pocket_base);
+    assert_eq!(
+        proxy_by_id(&renderer, RAIL_UPPER)
+            .object
+            .material
+            .physical
+            .albedo,
+        rail_base
+    );
+    assert_eq!(
+        proxy_by_id(&renderer, POCKET_UPPER)
+            .object
+            .material
+            .physical
+            .albedo,
+        pocket_base
+    );
+    assert_eq!(pick_at(&renderer, 0., 0.), "pcb", "proxies never pick");
+
+    let ptrs_before: Vec<_> = ids
+        .iter()
+        .map(|id| proxy_by_id(&renderer, id).triangles().as_ptr())
+        .collect();
+
+    // GPU pose-only Rigid2d (rail rotation + translation) and Translation (pocket)
+    // updates plus Red/Amber highlight states.
+    let (sin, cos) = (std::f32::consts::FRAC_PI_2).sin_cos();
+    let rigid_2d = [
+        cos, sin, 0., 0., -sin, cos, 0., 0., 0., 0., 1., 0., 3.5, -1.5, 0., 1.,
+    ];
+    let translation = [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., -2.5, 4.0, 0., 1.,
+    ];
+    let mut moved_matrices = Vec::with_capacity(64);
+    moved_matrices.extend_from_slice(&rigid_2d);
+    moved_matrices.extend_from_slice(&rigid_2d);
+    moved_matrices.extend_from_slice(&translation);
+    moved_matrices.extend_from_slice(&translation);
+
+    let moved_packet = js_frame(&ids, &moved_matrices);
+    js_set(&moved_packet, "proxies", &js_arr(proxies.clone()).into());
+    with_highlights(
+        &moved_packet,
+        &[
+            (RAIL_LOWER, &[1., 0., 0., 1.]),
+            (RAIL_UPPER, &[1., 0., 0., 1.]),
+            (POCKET_LOWER, &[1., 0.65, 0., 1.]),
+            (POCKET_UPPER, &[1., 0.65, 0., 1.]),
+        ],
+    );
+    renderer.set_live_preview(moved_packet.into()).unwrap();
+
+    for (id, prev_ptr) in ids.iter().zip(&ptrs_before) {
+        assert_eq!(
+            proxy_by_id(&renderer, id).triangles().as_ptr(),
+            *prev_ptr,
+            "unchanged proxy mesh {id} must reuse GPU upload"
+        );
+    }
+    assert!((proxy_by_id(&renderer, RAIL_LOWER).pose.w.x - 3.5).abs() < 1e-5);
+    assert!((proxy_by_id(&renderer, RAIL_UPPER).pose.w.y + 1.5).abs() < 1e-5);
+    assert!((proxy_by_id(&renderer, RAIL_LOWER).pose.x.y - sin).abs() < 1e-5);
+    assert!((proxy_by_id(&renderer, POCKET_LOWER).pose.w.x + 2.5).abs() < 1e-5);
+    assert!((proxy_by_id(&renderer, POCKET_UPPER).pose.w.y - 4.0).abs() < 1e-5);
+    assert_eq!(
+        proxy_by_id(&renderer, RAIL_LOWER)
+            .object
+            .material
+            .physical
+            .albedo,
+        Srgba::new(255, 0, 0, 255)
+    );
+    assert_eq!(
+        proxy_by_id(&renderer, POCKET_UPPER)
+            .object
+            .material
+            .physical
+            .albedo,
+        Srgba::new(255, 166, 0, 255)
+    );
+
+    // Clearing highlights restores distinct base colors, and exploded view
+    // separates bottom-shell (lower) from top-shell (upper) proxies.
+    let pose_only = js_frame(&ids, &moved_matrices);
+    renderer.set_live_preview(pose_only.into()).unwrap();
+    assert_eq!(
+        proxy_by_id(&renderer, RAIL_LOWER)
+            .object
+            .material
+            .physical
+            .albedo,
+        rail_base
+    );
+    assert_eq!(
+        proxy_by_id(&renderer, POCKET_LOWER)
+            .object
+            .material
+            .physical
+            .albedo,
+        pocket_base
+    );
+
+    let set_view = |renderer: &mut Renderer, view: &str, amount: f64| {
+        let state = js_obj([
+            ("view", JsValue::from_str(view)),
+            ("explodeAmount", amount.into()),
+        ]);
+        renderer.set_state(state.into()).unwrap();
+    };
+    set_view(&mut renderer, "exploded", 1.0);
+    assert_eq!(
+        proxy_by_id(&renderer, RAIL_LOWER)
+            .object
+            .geometry
+            .transformation()
+            .w
+            .z,
+        -12.0
+    );
+    assert_eq!(
+        proxy_by_id(&renderer, POCKET_LOWER)
+            .object
+            .geometry
+            .transformation()
+            .w
+            .z,
+        -12.0
+    );
+    assert_eq!(
+        proxy_by_id(&renderer, RAIL_UPPER)
+            .object
+            .geometry
+            .transformation()
+            .w
+            .z,
+        0.0
+    );
+    assert_eq!(
+        proxy_by_id(&renderer, POCKET_UPPER)
+            .object
+            .geometry
+            .transformation()
+            .w
+            .z,
+        0.0
+    );
+
+    set_view(&mut renderer, "assembled", 1.0);
+    for id in ids {
+        assert_eq!(
+            proxy_by_id(&renderer, id)
+                .object
+                .geometry
+                .transformation()
+                .w
+                .z,
+            0.0
+        );
+    }
+
+    renderer.dispose();
+}
