@@ -14,7 +14,7 @@
 | **CMR-1a** | Foundational format-9 schema, gasket magnetic rail & circular magnet compiler, exact lowering & DFM | Done | `b47bf77ff` | `check.py repo tooling` + `quick` (2493 native + 431 CAD tests) green |
 | **CMR-1b** | Parallel Core subsystems: CAD B-Rep/preview, `mirrored-half`/edits, `live_interference::placement_draft` | Done | `66b3bd4a9`, `b1b68230b`, `e671bcab3` | 3 disjoint worktrees + Pass XD + Codex Sol Review #1 fixes; `quick` (2521 native + 434 CAD + 51 WASM) & `test-cad-browser.py` green |
 | **CMR-2** | Parallel 3D UX & QA: renderer/live-preview/handles, settings/placement dock, native & Chrome `case-live` tours | Done | `2c774225c`, `9c935a630`, `e3b6ae4bf`, `d69be88ab`..`22a914c2f` | 3 disjoint worktrees + Pass XD + live-placement/tour stabilization |
-| **Closeout** | Final Codex Sol fixes, full verification gate & Wave Tracker update | Done | `b3b5e2fd1`..`c988fbc8d` | Codex Sol Review #2–#10 approved (0 Blocker / 0 High / 0 Medium / 1 Low); gate green (`.evidence/cmr2-review10-gate.log`: 2580 native, 434 CAD, 51 WASM, 37 renderer, `case-placement` PASS) |
+| **Closeout** | Final Codex Sol + Opus 5.5 High fixes, full verification gate & Wave Tracker update | Done | `b3b5e2fd1`..`52add2e17` | Codex Sol Review #2–#10 + Opus 5.5 High M1–M3/L1–L4 fixes & re-check approved (`be01544de`, `52add2e17`; 0 Blocker / 0 High / 0 Medium / 0 Low); gate green (`.evidence/cmr2-opus-fixes-gate.log`: 2589 native, 434 CAD, 37 renderer, WASM, `case-live` & `case-placement` PASS) |
 
 ---
 
