@@ -172,14 +172,14 @@ pub(super) fn link_pair_closure_proposals(
         .and_then(|hardware| hardware.pairs.get(pair_index))
         .is_some_and(|pair| {
             pair.features.iter().any(|feature| {
-                if feature.kind != MechanicalFeatureKind::ClosureMount {
-                    return false;
-                }
-                let id = match &feature.value {
-                    MechanicalFeatureValue::Mount { mount } => mount.id.as_str(),
-                    _ => feature.id.as_str(),
-                };
-                closure_mount_matches_architecture(configuration.architecture.as_ref(), id)
+                feature.kind == MechanicalFeatureKind::ClosureMount
+                    && feature.members.iter().any(|member| {
+                        member.state == MechanicalFeatureState::Linked
+                            && closure_mount_matches_architecture(
+                                configuration.architecture.as_ref(),
+                                &member.feature_id,
+                            )
+                    })
             })
         });
     if has_active_linked_closure {
