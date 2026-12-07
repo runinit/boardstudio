@@ -1,12 +1,21 @@
 use super::*;
 use crate::viewport_3d::geometry::{
-    ProceduralLayoutFilter, board_packet, enabled_board_reference, layout_models_value,
-    layout_module_bodies, procedural_layout_geometry, reference_packet,
+    ProceduralLayoutFilter, board_packet, cad_decal, enabled_board_reference, layout_models_value,
+    layout_module_bodies, legacy_key_bindings, procedural_layout_geometry, reference_packet,
+    transformed_module_mesh, transformed_module_points,
 };
-use boardstudio_model::model::{ProjectDoc, Transform};
-use boardstudio_web_host::renderer_host::{LegendDecal, SceneMeshBuffers, SceneMeshEntry};
+use boardstudio_model::model::{Board, BodyRole, Contour, PartKind, ProjectDoc, Transform};
+use boardstudio_web_host::renderer_host::{
+    CaseSceneBase, HalfSceneMeshBuffers, LegendDecal, SceneMeshBuffers, SceneMeshEntry,
+};
+use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
+use boardstudio_web_runtime::case_preview::{CapturedCaseInputs, preview_model_part_ids};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 mod case_projection;
 mod entries;
@@ -17,16 +26,19 @@ mod tests;
 
 #[allow(unused_imports)]
 pub(super) use case_projection::WARM_BASE_SCENE;
-use case_projection::project_case;
-use entries::append_keycap_bodies_for_scope;
+use case_projection::{WarmBaseOwner, project_case};
 pub(in crate::viewport_3d) use entries::layout_delivered_parts;
+use entries::{append_keycap_bodies_for_scope, body_entry};
 #[allow(unused_imports)]
 pub(super) use entries::{js_obj, model_entries};
-use warm_key::cad_keycap_parts;
 #[allow(unused_imports)]
 pub(super) use warm_key::{
     SameArc, SameRc, ScopeLocation, WarmBodyMesh, WarmModel, WarmSceneKey,
     clear_procedural_inputs_cache, scope_location, warm_models, warm_scene_key,
+};
+use warm_key::{
+    body_geometry_hash, cad_keycap_parts, hash_contours, hash_models, hash_procedural,
+    hash_reference, hash_scope,
 };
 
 struct LayoutBodiesInput<'a> {

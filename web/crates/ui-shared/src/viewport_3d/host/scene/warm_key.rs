@@ -1,15 +1,4 @@
 use super::*;
-use crate::viewport_3d::geometry::{enabled_board_reference, legacy_key_bindings};
-use boardstudio_model::model::{Board, Contour, ProjectDoc, Transform};
-use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
-use boardstudio_web_runtime::case_preview::CapturedCaseInputs;
-use std::{
-    cell::RefCell,
-    collections::BTreeSet,
-    hash::{DefaultHasher, Hash, Hasher},
-};
-
-use super::case_projection::WarmBaseOwner;
 
 pub(in crate::viewport_3d::host) fn hash_scope(scope: &Scope, hash: &mut DefaultHasher) {
     (

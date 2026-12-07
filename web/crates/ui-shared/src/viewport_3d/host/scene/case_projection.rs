@@ -1,22 +1,4 @@
 use super::*;
-use crate::viewport_3d::geometry::{ProceduralLayoutFilter, procedural_layout_geometry};
-use boardstudio_model::model::{Board, BodyRole, Contour, PartKind, ProjectDoc, Transform};
-use boardstudio_web_host::renderer_host::{
-    CaseSceneBase, HalfSceneMeshBuffers, LegendDecal, SceneMeshBuffers, SceneMeshEntry,
-};
-use boardstudio_web_runtime::case_preview::{CapturedCaseInputs, preview_model_part_ids};
-use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    collections::{BTreeSet, HashMap},
-    hash::{DefaultHasher, Hash, Hasher},
-};
-
-use super::entries::{append_keycap_bodies_for_scope, body_entry, model_entries};
-use super::warm_key::{
-    body_geometry_hash, cad_keycap_parts, hash_contours, hash_models, hash_procedural,
-    hash_reference, hash_scope,
-};
 
 pub(in crate::viewport_3d::host) struct WarmBaseScene {
     key: u64,
@@ -94,6 +76,37 @@ pub(in crate::viewport_3d::host) fn part_kind_role_key(kind: PartKind) -> &'stat
     }
 }
 
+fn case_body_sources<'a>(
+    scene: &'a CadScene,
+    body_id: &str,
+) -> (
+    Option<&'a boardstudio_model::model::PartDescriptor>,
+    Option<&'a boardstudio_model::model::CaseBody>,
+) {
+    let descriptor = scene
+        .mechanical
+        .as_ref()
+        .and_then(|assembly| assembly.part_descriptors.iter().find(|d| d.id == body_id));
+    let source_body = if scene.prepared.bodies.is_empty() {
+        scene.mechanical.as_ref().and_then(|assembly| {
+            assembly
+                .case
+                .bodies
+                .iter()
+                .map(|ir| &ir.body)
+                .find(|b| b.id == body_id)
+        })
+    } else {
+        scene
+            .prepared
+            .bodies
+            .iter()
+            .map(|ir| &ir.body)
+            .find(|b| b.id == body_id)
+    };
+    (descriptor, source_body)
+}
+
 pub(in crate::viewport_3d::host) fn build_case_assembly_roles(
     document: &ProjectDoc,
     board_id: &str,
@@ -107,30 +120,8 @@ pub(in crate::viewport_3d::host) fn build_case_assembly_roles(
     roles.insert("battery".into(), json!("battery"));
 
     if let Some(scene) = cad_scene {
-        let descriptors = scene
-            .mechanical
-            .as_ref()
-            .map(|assembly| assembly.part_descriptors.as_slice())
-            .unwrap_or_default();
         for body in &scene.result.bodies {
-            let descriptor = descriptors.iter().find(|d| d.id == body.id);
-            let source_body = if scene.prepared.bodies.is_empty() {
-                scene.mechanical.as_ref().and_then(|assembly| {
-                    assembly
-                        .case
-                        .bodies
-                        .iter()
-                        .map(|ir| &ir.body)
-                        .find(|b| b.id == body.id)
-                })
-            } else {
-                scene
-                    .prepared
-                    .bodies
-                    .iter()
-                    .map(|ir| &ir.body)
-                    .find(|b| b.id == body.id)
-            };
+            let (descriptor, source_body) = case_body_sources(scene, &body.id);
             let role = descriptor
                 .map(|d| d.role)
                 .or_else(|| source_body.map(|b| b.effective_role()));
@@ -537,30 +528,8 @@ pub(in crate::viewport_3d::host) fn append_case_bodies(
     body_hashes: &mut Vec<Option<u64>>,
     layers: &mut Vec<(String, String)>,
 ) {
-    let descriptors = scene
-        .mechanical
-        .as_ref()
-        .map(|assembly| assembly.part_descriptors.as_slice())
-        .unwrap_or_default();
     for body in &scene.result.bodies {
-        let descriptor = descriptors.iter().find(|d| d.id == body.id);
-        let source_body = if scene.prepared.bodies.is_empty() {
-            scene.mechanical.as_ref().and_then(|assembly| {
-                assembly
-                    .case
-                    .bodies
-                    .iter()
-                    .map(|ir| &ir.body)
-                    .find(|b| b.id == body.id)
-            })
-        } else {
-            scene
-                .prepared
-                .bodies
-                .iter()
-                .map(|ir| &ir.body)
-                .find(|b| b.id == body.id)
-        };
+        let (descriptor, source_body) = case_body_sources(scene, &body.id);
         let role = descriptor
             .map(|d| d.role)
             .or_else(|| source_body.map(|b| b.effective_role()));

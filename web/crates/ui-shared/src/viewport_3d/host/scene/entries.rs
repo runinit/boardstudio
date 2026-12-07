@@ -1,8 +1,4 @@
 use super::*;
-use crate::viewport_3d::geometry::{cad_decal, transformed_module_mesh, transformed_module_points};
-use boardstudio_web_host::renderer_host::{LegendDecal, SceneMeshEntry};
-use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
 
 /// Delivered board models replace the procedural housing for their exact Part.
 pub(in crate::viewport_3d) fn layout_delivered_parts<'a>(
