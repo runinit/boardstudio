@@ -17,11 +17,12 @@ pub(in crate::viewport_3d) fn layout_delivered_parts<'a>(
 pub(in crate::viewport_3d::host) fn js_obj(
     fields: impl IntoIterator<Item = (&'static str, Value)>,
 ) -> Result<Value, String> {
-    let mut object = serde_json::Map::new();
-    for (key, value) in fields {
-        object.insert(key.to_owned(), value);
-    }
-    Ok(Value::Object(object))
+    Ok(Value::Object(
+        fields
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    ))
 }
 
 pub(in crate::viewport_3d::host) fn body_entry(

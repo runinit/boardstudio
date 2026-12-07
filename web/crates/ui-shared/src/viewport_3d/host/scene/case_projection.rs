@@ -1,3 +1,6 @@
+use super::warm_key::{
+    body_geometry_hash, hash_contours, hash_models, hash_procedural, hash_reference, hash_scope,
+};
 use super::*;
 
 pub(in crate::viewport_3d::host) struct WarmBaseScene {
@@ -167,9 +170,7 @@ pub(in crate::viewport_3d::host) fn build_case_assembly_roles(
 }
 
 pub(in crate::viewport_3d::host) fn transform_point_f32(m: &[f64; 16], p: [f32; 3]) -> [f32; 3] {
-    let x = f64::from(p[0]);
-    let y = f64::from(p[1]);
-    let z = f64::from(p[2]);
+    let [x, y, z] = p.map(f64::from);
     [
         (m[0] * x + m[4] * y + m[8] * z + m[12]) as f32,
         (m[1] * x + m[5] * y + m[9] * z + m[13]) as f32,

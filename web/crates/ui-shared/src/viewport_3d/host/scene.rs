@@ -24,21 +24,14 @@ mod warm_key;
 #[cfg(test)]
 mod tests;
 
-#[allow(unused_imports)]
-pub(super) use case_projection::WARM_BASE_SCENE;
 use case_projection::{WarmBaseOwner, project_case};
+pub(super) use entries::js_obj;
 pub(in crate::viewport_3d) use entries::layout_delivered_parts;
-use entries::{append_keycap_bodies_for_scope, body_entry};
-#[allow(unused_imports)]
-pub(super) use entries::{js_obj, model_entries};
+use entries::{append_keycap_bodies_for_scope, body_entry, model_entries};
+use warm_key::cad_keycap_parts;
 #[allow(unused_imports)]
 pub(super) use warm_key::{
-    SameArc, SameRc, ScopeLocation, WarmBodyMesh, WarmModel, WarmSceneKey,
-    clear_procedural_inputs_cache, scope_location, warm_models, warm_scene_key,
-};
-use warm_key::{
-    body_geometry_hash, cad_keycap_parts, hash_contours, hash_models, hash_procedural,
-    hash_reference, hash_scope,
+    WarmSceneKey, clear_procedural_inputs_cache, warm_models, warm_scene_key,
 };
 
 struct LayoutBodiesInput<'a> {
