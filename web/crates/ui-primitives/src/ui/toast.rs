@@ -69,11 +69,12 @@ pub fn ToastProvider(
         "data-slot": "toast-provider",
     });
     let merged = merge_attributes(vec![base, attributes]);
+    let render_toast = use_callback(|p: toast::ToastPropsWithOwner| rsx! { StyledToast { ..p } });
     rsx! {
         toast::ToastProvider {
             default_duration,
             max_toasts,
-            render_toast: Callback::new(|p: toast::ToastPropsWithOwner| rsx! { StyledToast { ..p } }),
+            render_toast,
             attributes: merged,
             {children}
         }
