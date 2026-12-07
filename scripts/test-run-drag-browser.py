@@ -177,7 +177,10 @@ class DragBrowserTests(unittest.TestCase):
             result = smoke.case_handle_point(("gasket-handle:", "case-mount:"))
         self.assertEqual(result, uploaded)
         self.assertEqual(smoke.evaluate.call_count, 4)
-        self.assertEqual(smoke.evaluate.call_args_list[0].args[1], ["gasket-handle:", "case-mount:"])
+        first_js, first_prefixes = smoke.evaluate.call_args_list[0].args
+        self.assertIn("canvas.width !== expectedW || canvas.height !== expectedH", first_js)
+        self.assertIn("probe.renderer.pick(x * scaleX, y * scaleY)", first_js)
+        self.assertEqual(first_prefixes, ["gasket-handle:", "case-mount:"])
 
     def test_case_placement_suite_boots_gasket_directly_for_unblocked_apply(self):
         smoke = drag.Smoke(Mock())

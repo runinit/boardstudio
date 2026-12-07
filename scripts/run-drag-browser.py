@@ -674,11 +674,18 @@ class Smoke:
             const canvas = document.querySelector('canvas[data-scene-submissions]');
             if (!probe?.renderer || !canvas) return null;
             const rect = canvas.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return null;
+            const dpr = Math.max(1, window.devicePixelRatio || 1);
+            const expectedW = Math.max(1, Math.round(rect.width * dpr));
+            const expectedH = Math.max(1, Math.round(rect.height * dpr));
+            if (canvas.width !== expectedW || canvas.height !== expectedH) return null;
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
             for (let y = 5; y < rect.height; y += 8) {
                 for (let x = 5; x < rect.width; x += 8) {
                     if (document.elementFromPoint(rect.left + x, rect.top + y) !== canvas) continue;
                     let id = null;
-                    try { id = probe.renderer.pick(x, y); } catch { return null; }
+                    try { id = probe.renderer.pick(x * scaleX, y * scaleY); } catch { return null; }
                     if (id && prefixes.some(prefix => id.startsWith(prefix))) {
                         let sumX = 0, sumY = 0, count = 0;
                         for (let dy = -12; dy <= 12; dy += 3) {
@@ -687,7 +694,7 @@ class Smoke:
                                 if (px < 0 || py < 0 || px >= rect.width || py >= rect.height) continue;
                                 if (document.elementFromPoint(rect.left + px, rect.top + py) !== canvas) continue;
                                 try {
-                                    if (probe.renderer.pick(px, py) === id) {
+                                    if (probe.renderer.pick(px * scaleX, py * scaleY) === id) {
                                         sumX += px; sumY += py; count += 1;
                                     }
                                 } catch {}
@@ -698,7 +705,7 @@ class Smoke:
                         const rx = Math.round(rect.left + cx);
                         const ry = Math.round(rect.top + cy);
                         const useCentroid = (() => {
-                            try { return probe.renderer.pick(rx - rect.left, ry - rect.top) === id; } catch { return false; }
+                            try { return probe.renderer.pick((rx - rect.left) * scaleX, (ry - rect.top) * scaleY) === id; } catch { return false; }
                         })();
                         const submissions = Number(canvas.dataset.sceneSubmissions || 0);
                         const box = [Math.round(rect.left), Math.round(rect.top),
