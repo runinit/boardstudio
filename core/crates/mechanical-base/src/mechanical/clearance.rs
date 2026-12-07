@@ -39,12 +39,7 @@ fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (
         .iter()
         .filter(|_| configuration.mount != MechanicalMount::Gasket);
     configuration
-        .closure_mounts
-        .iter()
-        .flatten()
-        .filter(|mount| {
-            closure_mount_matches_architecture(configuration.architecture.as_ref(), &mount.id)
-        })
+        .active_closure_mounts()
         .map(|mount| (mount, false))
         .chain(suspension.map(|mount| (mount, true)))
 }
@@ -171,16 +166,13 @@ pub fn classify_closure_mounts(
     configuration: &MechanicalConfiguration,
     flipped: bool,
 ) -> Vec<ClosureMountClassification> {
-    let Some(mounts) = configuration.closure_mounts.as_ref() else {
+    if configuration.closure_mounts.is_none() {
         return Vec::new();
-    };
+    }
     let contours =
         super::inputs::case_contours(document, board_contours, &configuration.board_id).0;
-    mounts
-        .iter()
-        .filter(|mount| {
-            closure_mount_matches_architecture(configuration.architecture.as_ref(), &mount.id)
-        })
+    configuration
+        .active_closure_mounts()
         .map(|mount| {
             let at = Vec2 {
                 x: if flipped { -mount.at.x } else { mount.at.x },

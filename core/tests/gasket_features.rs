@@ -1730,6 +1730,18 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
         screws_assembly.suggested_mounts, clean_screws.suggested_mounts,
         "stale magnet closure_mounts must not perturb fresh Screws placement"
     );
+    assert_eq!(
+        screws_assembly.pcb_mount_requirements, clean_screws.pcb_mount_requirements,
+        "stale magnet closure_mounts must not emit PCB requirements"
+    );
+    assert!(
+        screws_assembly
+            .pcb_mount_requirements
+            .iter()
+            .all(|req| !req.id.starts_with("magnet:")),
+        "stale magnet ids must stay absent from Screws pcb_mount_requirements: {:?}",
+        screws_assembly.pcb_mount_requirements
+    );
 
     // Save screw closure mounts, then switch back to Magnets while stale closure: ids remain.
     let mut to_magnets = to_screws;

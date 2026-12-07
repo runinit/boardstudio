@@ -66,11 +66,19 @@ pub(super) fn project_handles(
         };
         for collection in [Collection::Suspension, Collection::Closure] {
             let (fallback_body, configured_mounts) = mechanical_mounts(configuration, collection);
-            let mounts = if collection == Collection::Closure
-                && configured_mounts.is_empty()
-                && matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. }))
-            {
-                assembly.suggested_mounts.as_slice()
+            let matching_closures: Vec<Mount> = if collection == Collection::Closure {
+                configuration.active_closure_mounts().cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let mounts = if collection == Collection::Closure {
+                if matching_closures.is_empty()
+                    && matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. }))
+                {
+                    assembly.suggested_mounts.as_slice()
+                } else {
+                    matching_closures.as_slice()
+                }
             } else {
                 configured_mounts
             };

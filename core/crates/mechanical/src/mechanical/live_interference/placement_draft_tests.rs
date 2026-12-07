@@ -1948,11 +1948,51 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
         make_box(s_hi + 1.0, straight_b.span + 20.0),
         (-10.0, 10.0),
     ));
+    let mut sub_min_rail = boundary_rail.clone();
+    sub_min_rail.length = keep_len;
+    let sub_min_eval = boundary_ev.evaluate_item(
+        &boundary_draft,
+        &PlacementItem::MagneticRail { rail: sub_min_rail },
+    );
+    assert!(
+        sub_min_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id == "rail-length"),
+        "live evaluation must reject rail 5e-7 mm below minimum length with rail-length: {:?}",
+        sub_min_eval.obstacles
+    );
     assert!(
         boundary_ev
             .fill_rail_run(&boundary_draft, &boundary_rail)
             .is_none(),
-        "sub-min_len span must return None without clamp panic"
+        "sub-min_len span (15.0 - 5e-7) must return None"
+    );
+
+    // [min_len - 1e-9, min_len) boundary: `15.0 - 5e-10` passes `b - a + 1e-9 >= min_len`
+    // and fails `eval_span` on `"pocket-roof"`, hitting the `hi_center < lo_center` guard safely.
+    let tight_keep = 15.0 - 5e-10;
+    let t_lo = s_b - tight_keep / 2.0;
+    let t_hi = s_b + tight_keep / 2.0;
+    boundary_ev.snapshot.keepouts.clear();
+    boundary_ev.snapshot.keepouts.push(keepout(
+        "left-stop",
+        KeepoutKind::PortAccessCorridor,
+        make_box(-20.0, t_lo - 1.0),
+        (-10.0, 10.0),
+    ));
+    boundary_ev.snapshot.keepouts.push(keepout(
+        "right-stop",
+        KeepoutKind::PortAccessCorridor,
+        make_box(t_hi + 1.0, straight_b.span + 20.0),
+        (-10.0, 10.0),
+    ));
+    boundary_ev.snapshot.magnetic_shell.as_mut().unwrap().roof = boundary_rail.upper_z_band.1;
+    assert!(
+        boundary_ev
+            .fill_rail_run(&boundary_draft, &boundary_rail)
+            .is_none(),
+        "[min_len - 1e-9, min_len) span must return None without clamp panic"
     );
 
     // Compiled O-ring gasket + port opening fixture exercises actual O-ring groove + fill_rail_run.

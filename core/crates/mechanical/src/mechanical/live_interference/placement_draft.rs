@@ -1158,7 +1158,7 @@ impl PlacementEvaluator {
         }
         .max(rail.channel_width)
         .max(0.1);
-        if run.span + 1e-6 < min_len + 2.0 * wall {
+        if run.span + 1e-9 < min_len + 2.0 * wall {
             return None;
         }
         const INNER_ALLOWANCE: f64 = 0.002;
@@ -1289,7 +1289,7 @@ impl PlacementEvaluator {
         let mut clear: Vec<(f64, f64)> =
             subtract_intervals(vec![(wall, run.span - wall)], &blocked)
                 .into_iter()
-                .filter(|(a, b)| b - a + 1e-6 >= min_len)
+                .filter(|(a, b)| b - a + 1e-9 >= min_len)
                 .collect();
         let interval_dist = |a: f64, b: f64| {
             if s_current < a {
@@ -1310,7 +1310,7 @@ impl PlacementEvaluator {
 
         let eval_span = |evaluator: &mut Self, lo: f64, hi: f64| -> Option<ResolvedMagneticRail> {
             let len = hi - lo;
-            if len + 1e-6 < min_len {
+            if len + 1e-9 < min_len {
                 return None;
             }
             let cand = apply_rail_pose(rail, run, (lo + hi) / 2.0, len, channel_offset)?;

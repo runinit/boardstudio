@@ -509,3 +509,113 @@ fn dense_hotswap_board_stacks_battery_below_sockets_and_deepens_case() {
         floor(&after)
     );
 }
+
+#[test]
+fn battery_search_and_validation_ignore_stale_closure_mounts() {
+    let target = board_target();
+    let magnets_spec = CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.15,
+        min_per_half: 4,
+    };
+    let gasket_doc_with = |closure: CaseClosureSpec, closure_mounts: Option<Vec<Mount>>| {
+        let (mut doc, _) = rectangle_gasket_fixture();
+        doc.outline.push(rect("outline-0", 50.0, 35.0, 100.0, 70.0));
+        doc.boards[0].outline_ids = vec!["outline-0".into()];
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(closure),
+            two_piece: None,
+        });
+        cfg.closure_mounts = closure_mounts;
+        doc
+    };
+
+    let mut screws_clean = gasket_doc_with(CaseClosureSpec::Screws { hardware_id: None }, None);
+    let screws_baseline = enable_battery(&mut screws_clean, target.clone());
+    let stale_magnet = Mount {
+        id: "magnet:outline-0:0".into(),
+        at: screws_baseline.at,
+        kind: MountKind::Hole,
+        hole_diameter: 3.1,
+        boss_diameter: Some(5.5),
+        height: None,
+    };
+    let mut screws_stale = gasket_doc_with(
+        CaseClosureSpec::Screws { hardware_id: None },
+        Some(vec![stale_magnet]),
+    );
+    let screws_actual = enable_battery(&mut screws_stale, target.clone());
+    assert_eq!(screws_actual.at, screws_baseline.at);
+    let (screws_assembly, _) = resolved(&screws_stale, &target);
+    assert!(
+        !screws_assembly
+            .diagnostics
+            .iter()
+            .any(|f| f.id.contains("battery-mount:")),
+        "stale magnet mount must not trigger battery-mount conflict: {:?}",
+        screws_assembly.diagnostics
+    );
+
+    let mut magnets_clean = gasket_doc_with(magnets_spec.clone(), None);
+    let magnets_baseline = enable_battery(&mut magnets_clean, target.clone());
+    let stale_screw = Mount {
+        id: "closure:outline-0:0".into(),
+        at: magnets_baseline.at,
+        kind: MountKind::Hole,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.8),
+        height: None,
+    };
+    let mut magnets_stale = gasket_doc_with(magnets_spec, Some(vec![stale_screw.clone()]));
+    let magnets_actual = enable_battery(&mut magnets_stale, target.clone());
+    assert_eq!(magnets_actual.at, magnets_baseline.at);
+    let (magnets_assembly, _) = resolved(&magnets_stale, &target);
+    assert!(
+        !magnets_assembly
+            .diagnostics
+            .iter()
+            .any(|f| f.id.contains("battery-mount:")),
+        "stale closure screw mount must not trigger battery-mount conflict: {:?}",
+        magnets_assembly.diagnostics
+    );
+
+    let rails_spec = CaseClosureSpec::default_magnetic_rails();
+    let mut rails_clean = gasket_doc_with(rails_spec.clone(), None);
+    let rails_baseline = enable_battery(&mut rails_clean, target.clone());
+    let mut rails_stale = gasket_doc_with(
+        rails_spec,
+        Some(vec![
+            Mount {
+                id: "closure:outline-0:0".into(),
+                at: rails_baseline.at,
+                ..stale_screw
+            },
+            Mount {
+                id: "magnet:outline-0:0".into(),
+                at: rails_baseline.at,
+                kind: MountKind::Hole,
+                hole_diameter: 3.1,
+                boss_diameter: Some(5.5),
+                height: None,
+            },
+        ]),
+    );
+    let rails_actual = enable_battery(&mut rails_stale, target.clone());
+    assert_eq!(rails_actual.at, rails_baseline.at);
+    let (rails_assembly, _) = resolved(&rails_stale, &target);
+    assert!(
+        !rails_assembly
+            .diagnostics
+            .iter()
+            .any(|f| f.id.contains("battery-mount:")),
+        "stale closure/magnet mounts under MagneticRails must not trigger battery-mount conflict: {:?}",
+        rails_assembly.diagnostics
+    );
+}

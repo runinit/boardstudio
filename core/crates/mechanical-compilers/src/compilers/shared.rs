@@ -655,7 +655,6 @@ pub(super) fn emit_suspension_and_closure_joints(
     has_middle_frame: bool,
     out: &mut CompiledEnclosure,
 ) {
-    let closures = ctx.config.closure_mounts.iter().flatten();
     let mut pass_through = Vec::new();
     if !integrated {
         pass_through.push("plate".to_string());
@@ -663,7 +662,7 @@ pub(super) fn emit_suspension_and_closure_joints(
             pass_through.push("middle-frame".to_string());
         }
     }
-    for mount in closures.clone() {
+    for mount in ctx.config.active_closure_mounts() {
         out.joints.push(closure_joint(
             mount,
             ctx.datums,
@@ -675,7 +674,7 @@ pub(super) fn emit_suspension_and_closure_joints(
     }
     push_suspension_joints(ctx, suspension_kind, out);
     if integrated {
-        for mount in closures {
+        for mount in ctx.config.active_closure_mounts() {
             out.joints.push(closure_joint(
                 mount,
                 ctx.datums,
@@ -691,12 +690,7 @@ pub(super) fn emit_suspension_and_closure_joints(
 /// Monolithic tray joints: floor-post PCB standoffs only (a monolithic single-piece
 /// tray has no upper shell to close, so shell closure joints are omitted).
 pub(super) fn emit_tray_monolithic_joints(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
-    if ctx
-        .config
-        .closure_mounts
-        .as_ref()
-        .is_some_and(|mounts| !mounts.is_empty())
-    {
+    if ctx.config.active_closure_mounts().next().is_some() {
         push_issue(
             out,
             "tray-closure-mounts",

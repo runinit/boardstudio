@@ -14,6 +14,8 @@ use boardstudio_contracts::polygon_contains;
 
 /// Z-overlap epsilon, matching `Keepout::intersects_z_range`.
 const Z_EPSILON: f64 = 1e-6;
+/// Minimum magnetic rail length epsilon, matching compiler `magnetic_rails.rs`.
+const RAIL_LENGTH_EPSILON: f64 = 1e-9;
 /// Peer-mount spacing beyond touching, matching `move_case_mount`.
 const MOUNT_PEER_GAP_MM: f64 = 0.5;
 
@@ -530,6 +532,22 @@ fn check_magnetic_fit(
             ));
         }
     }
+    if let DragTarget::MagneticRail { rail } = target
+        && let Some(CaseClosureSpec::MagneticRails {
+            min_segment_length_mm,
+            ..
+        }) = snapshot.closure_spec
+        && rail.length + RAIL_LENGTH_EPSILON < min_segment_length_mm
+    {
+        hits.push(magnetic_hit(
+            id,
+            "rail-length",
+            LiveBlockerKind::MagneticFit,
+            (min_segment_length_mm - rail.length).max(RAIL_LENGTH_EPSILON),
+            at,
+            shell.seam,
+        ));
+    }
     let mut fit = |blocker_id, deficit, z| {
         if deficit > Z_EPSILON {
             hits.push(magnetic_hit(
@@ -544,17 +562,6 @@ fn check_magnetic_fit(
     };
     let channel = match target {
         DragTarget::MagneticRail { rail } => {
-            if let Some(CaseClosureSpec::MagneticRails {
-                min_segment_length_mm,
-                ..
-            }) = snapshot.closure_spec
-            {
-                fit(
-                    "rail-length",
-                    min_segment_length_mm - rail.length,
-                    shell.seam,
-                );
-            }
             if matches!(rail.profile, MagneticRailProfile::DiscArray { .. })
                 && (rail.disc_centers.is_empty()
                     || rail.disc_centers.iter().any(|at| !at.is_finite()))

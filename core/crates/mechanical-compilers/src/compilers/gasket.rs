@@ -80,7 +80,7 @@ impl ArchitectureCompiler for GasketCompiler {
             Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. })
         );
         if !is_magnetic_closure {
-            for mount in ctx.config.closure_mounts.iter().flatten() {
+            for mount in ctx.config.active_closure_mounts() {
                 out.joints.push(closure_joint(
                     mount,
                     ctx.datums,

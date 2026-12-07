@@ -136,9 +136,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         .filter(|_| rigid_mounts)
         .chain(
             config
-                .closure_mounts
-                .iter()
-                .flatten()
+                .active_closure_mounts()
                 .filter(|_| !internal_closures && !monolithic_tray),
         )
         .collect();
@@ -176,9 +174,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         .filter(|_| config.mount != crate::model::MechanicalMount::Gasket)
         .chain(
             config
-                .closure_mounts
-                .iter()
-                .flatten()
+                .active_closure_mounts()
                 .filter(|_| !internal_closures),
         )
         .collect();

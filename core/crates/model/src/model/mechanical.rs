@@ -315,6 +315,15 @@ impl Clone for MechanicalConfiguration {
     }
 }
 
+impl MechanicalConfiguration {
+    /// Saved `closure_mounts` entries belonging to the active enclosure/closure architecture.
+    pub fn active_closure_mounts(&self) -> impl Iterator<Item = &Mount> {
+        self.closure_mounts.iter().flatten().filter(|mount| {
+            closure_mount_matches_architecture(self.architecture.as_ref(), &mount.id)
+        })
+    }
+}
+
 /// Serde helper: omit an unset identity reservation so existing documents keep their shape.
 pub(crate) fn is_zero(value: &u64) -> bool {
     *value == 0

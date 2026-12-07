@@ -329,7 +329,7 @@ pub fn local_conflict(
     for other in configuration
         .mounts
         .iter()
-        .chain(configuration.closure_mounts.iter().flatten())
+        .chain(configuration.active_closure_mounts())
     {
         let radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
         if local(&other.id) && footprint.overlaps(&Footprint::Disk(other.at, radius)) {

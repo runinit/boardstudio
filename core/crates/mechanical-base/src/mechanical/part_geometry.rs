@@ -864,11 +864,7 @@ pub fn resolve_battery_space(
                     vec!["battery".into()],
                 );
             }
-            for mount in config
-                .mounts
-                .iter()
-                .chain(config.closure_mounts.iter().flatten())
-            {
+            for mount in config.mounts.iter().chain(config.active_closure_mounts()) {
                 if mount_hits_battery_access(&access, mount) {
                     resolver.issue(
                         &format!("battery-mount:{}", mount.id),

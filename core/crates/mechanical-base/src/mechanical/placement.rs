@@ -80,7 +80,7 @@ pub fn battery_fit(
     let mounts: Vec<&Mount> = config
         .mounts
         .iter()
-        .chain(config.closure_mounts.iter().flatten())
+        .chain(config.active_closure_mounts())
         .collect();
     // On a tabbed PCB, gasket tab pockets extend `ROOT_OVERLAP` (0.6 mm) inward
     // across the base outline edge; keep the battery's keepout clear of that
