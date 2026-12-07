@@ -6,9 +6,11 @@ use super::{KeycapsSettingsActions, profile_label};
 use boardstudio_model::keycaps::{COLORWAY_PRESETS, STUDIO_DEFAULT};
 use boardstudio_model::model::{KeycapBoardChange, KeycapBoardSettings, KeycapProfile};
 use boardstudio_web_ui_shared::inspector_fields::{
-    ColorSwatchPicker, NumericField, TOUCH_CLS, TextField, is_valid_hex_color,
+    ColorSwatchPicker, NumericField, TOUCH_CLS, TextField,
 };
-use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, PanelSection};
+use boardstudio_web_ui_shared::inspector_primitives::{
+    ChoiceRow, ChoiceStyle, PanelSection, SubSection,
+};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonVariant},
@@ -180,29 +182,20 @@ fn custom_palette_form(
                 },
             }
             div { class: "grid gap-1.5",
-                span { class: "text-[11px] font-semibold text-muted-foreground", "Palette swatches" }
-                div { class: "od-swatch-row", role: "group", aria_label: "Custom palette swatches",
+                div { class: "od-field-row", role: "group", aria_label: "Custom palette swatches",
                     for (idx, chip_label) in ["Cap", "Modifier", "Accent", "Legend"].iter().enumerate() {
                         {
                             let val = draft.chips.read()[idx].clone();
                             let mut chips = draft.chips;
-                            let update = move |e: FormEvent| {
-                                let next = e.value();
-                                if is_valid_hex_color(&next) {
-                                    chips.write()[idx] = next.to_ascii_lowercase();
-                                }
-                            };
                             rsx! {
-                                label { key: "{idx}", class: "grid justify-items-center gap-1 text-[10px] text-muted-foreground",
-                                    input {
-                                        r#type: "color",
-                                        class: "od-swatch od-swatch-input",
-                                        aria_label: format!("{chip_label} swatch"),
-                                        value: "{val}",
-                                        oninput: update,
-                                        onchange: update,
-                                    }
-                                    span { "{chip_label}" }
+                                ColorSwatchPicker {
+                                    key: "{idx}",
+                                    id: format!("keycaps-palette-chip-{idx}"),
+                                    label: (*chip_label).to_owned(),
+                                    custom_aria_label: format!("Change {chip_label} swatch"),
+                                    value: val.clone(),
+                                    swatches: vec![(val, format!("Current {chip_label} swatch"))],
+                                    on_select: move |color: String| chips.write()[idx] = color,
                                 }
                             }
                         }
@@ -253,15 +246,18 @@ fn profile_and_legends_section(props: KeycapsBoardSettingsEditorProps) -> Elemen
     let cap_actions = actions.clone();
     let legend_actions = actions.clone();
     rsx! {
-        PanelSection { title: "Profile & legends".to_owned(),
+        PanelSection { title: "Board profile & colors".to_owned(),
             if !matrix_ids.is_empty() {
-                ChoiceRow::<Option<KeycapProfile>> {
-                    aria_label: "Common profiles".to_owned(),
-                    value: uniform_profile,
-                    options: [KeycapProfile::Cherry, KeycapProfile::Dsa, KeycapProfile::Choc, KeycapProfile::Sa]
-                        .map(|profile| (Some(profile), profile_label(profile).to_owned()))
-                        .to_vec(),
-                    on_select: move |profile| profile_actions.set_board_matrices_profile(matrix_ids.clone(), profile),
+                SubSection { title: if matrix_ids.len() == 1 { "Apply profile to this matrix".to_owned() } else { format!("Apply profile to all {} matrices", matrix_ids.len()) },
+                    ChoiceRow::<Option<KeycapProfile>> {
+                        aria_label: "Common profiles".to_owned(),
+                        choice_style: ChoiceStyle::Mode,
+                        value: uniform_profile,
+                        options: [KeycapProfile::Cherry, KeycapProfile::Dsa, KeycapProfile::Choc, KeycapProfile::Sa]
+                            .map(|profile| (Some(profile), profile_label(profile).to_owned()))
+                            .to_vec(),
+                        on_select: move |profile| profile_actions.set_board_matrices_profile(matrix_ids.clone(), profile),
+                    }
                 }
             }
             ColorSwatchPicker {

@@ -385,6 +385,16 @@ fn navigate_keycaps_finding(
         active_board_id: model.active_board_id.clone(),
     };
     let owner = ScopedOwner::lineage(scope).with_workspace(Workspace::Keycaps);
+    let document = store.resolved_document_or(snapshot);
+    // A Fit finding can link to its Case obstruction and to its physical key in Layout.
+    let layers = if matches!(
+        request.target,
+        FindingNavigationTarget::MechanicalLayer { .. }
+    ) {
+        live_mechanical_layers.as_deref()
+    } else {
+        Some(&[][..])
+    };
     let Some(admitted) = admit_accepted_request(
         &request,
         NavigationAdmission {
@@ -393,8 +403,8 @@ fn navigate_keycaps_finding(
             live_scope: runtime.scope().as_ref(),
             accepted: &accepted,
             fit_state: &state,
-            document: &snapshot.document,
-            live_mechanical_layers: live_mechanical_layers.as_deref(),
+            document: &document,
+            live_mechanical_layers: layers,
         },
         |target| match target {
             FindingNavigationTarget::Part { part_id, .. } => {

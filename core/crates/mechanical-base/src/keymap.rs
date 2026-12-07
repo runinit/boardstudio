@@ -110,9 +110,20 @@ fn edit(
                 .name = name.clone();
             vec![doc.id.clone()]
         }
-        KeymapChange::RemoveLayer { id } => {
+        KeymapChange::RemoveLayer { id } | KeymapChange::ReplaceLayer { id, .. } => {
             if map.layers.first().is_some_and(|l| l.id == *id) {
                 return Err("The base layer cannot be removed".into());
+            }
+            if let KeymapChange::ReplaceLayer { replacement_id, .. } = change {
+                if !map.layers.iter().any(|layer| &layer.id == id) {
+                    return Err("Unknown layer".into());
+                }
+                if replacement_id == id
+                    || !map.layers.iter().any(|layer| &layer.id == replacement_id)
+                {
+                    return Err("Choose a surviving replacement layer".into());
+                }
+                map.rewrite_layer_references(id, replacement_id);
             }
             map.layers.retain(|l| l.id != *id);
             vec![doc.id.clone()]
@@ -287,5 +298,124 @@ mod tests {
                 layer_id: layer_id.into(),
             },
         );
+    }
+
+    #[test]
+    fn replacement_rewrites_the_reviewed_keys_encoders_and_macro_steps() {
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        for id in ["nav", "fn"] {
+            apply_edit(
+                &mut doc,
+                &KeymapChange::AddLayer {
+                    id: id.into(),
+                    name: id.into(),
+                },
+            )
+            .unwrap();
+        }
+        let layer_tap = KeyBinding::LayerTap {
+            layer_id: "nav".into(),
+            tap: "TAB".into(),
+        };
+        let toggle = KeyBinding::ToggleLayer {
+            layer_id: "nav".into(),
+        };
+        let to = KeyBinding::ToLayer {
+            layer_id: "nav".into(),
+        };
+        let sticky = KeyBinding::StickyLayer {
+            layer_id: "nav".into(),
+        };
+        let momentary = KeyBinding::MomentaryLayer {
+            layer_id: "nav".into(),
+        };
+        let map = doc.keymap.as_mut().unwrap();
+        map.layers[0].bindings.insert("key".into(), layer_tap);
+        map.layers[1]
+            .bindings
+            .insert("removed".into(), toggle.clone());
+        map.layers[2].sensors.insert(
+            "encoder".into(),
+            EncoderBinding {
+                clockwise: toggle,
+                counterclockwise: to,
+            },
+        );
+        map.macros.push(macro_value(
+            "sequence",
+            vec![
+                MacroStep::Tap { binding: sticky },
+                MacroStep::Press {
+                    binding: momentary.clone(),
+                },
+                MacroStep::Wait { ms: 50 },
+                MacroStep::Release { binding: momentary },
+                tap("A"),
+            ],
+        ));
+        let reviewed: Vec<_> = map
+            .layer_references("nav")
+            .map(|(location, _)| location)
+            .collect();
+        assert_eq!(
+            reviewed,
+            [
+                LayerReference::Key {
+                    layer: 0,
+                    key_id: "key".into()
+                },
+                LayerReference::Encoder {
+                    layer: 2,
+                    encoder_id: "encoder".into(),
+                    direction: EncoderDirection::Clockwise
+                },
+                LayerReference::Encoder {
+                    layer: 2,
+                    encoder_id: "encoder".into(),
+                    direction: EncoderDirection::Counterclockwise
+                },
+                LayerReference::MacroStep { item: 0, step: 0 },
+                LayerReference::MacroStep { item: 0, step: 1 },
+                LayerReference::MacroStep { item: 0, step: 3 },
+            ]
+        );
+        let before = doc.clone();
+        for replacement_id in ["nav", "unknown"] {
+            assert!(
+                apply_edit(
+                    &mut doc,
+                    &KeymapChange::ReplaceLayer {
+                        id: "nav".into(),
+                        replacement_id: replacement_id.into()
+                    }
+                )
+                .is_err()
+            );
+            assert_eq!(doc, before);
+        }
+        apply_edit(
+            &mut doc,
+            &KeymapChange::ReplaceLayer {
+                id: "nav".into(),
+                replacement_id: "fn".into(),
+            },
+        )
+        .unwrap();
+        let map = keymap(&doc);
+        assert_eq!(map.layers.len(), 2);
+        assert_eq!(map.layer_references("nav").count(), 0);
+        let bindings: Vec<_> = map
+            .layer_references("fn")
+            .map(|(_, binding)| zmk_binding(binding, map).unwrap())
+            .collect();
+        assert_eq!(bindings, ["&lt 1 TAB", "&sl 1", "&mo 1", "&mo 1"]);
+        let encoder = &map.layers[1].sensors["encoder"];
+        assert_eq!(zmk_binding(&encoder.clockwise, map).unwrap(), "&tog 1");
+        assert_eq!(
+            zmk_binding(&encoder.counterclockwise, map).unwrap(),
+            "&to 1"
+        );
+        assert_eq!(map.macros[0].steps[2], MacroStep::Wait { ms: 50 });
+        assert_eq!(map.macros[0].steps[4], tap("A"));
     }
 }
