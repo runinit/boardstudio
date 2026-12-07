@@ -2350,7 +2350,7 @@ mod magnetic_rail_placement_case {
         let mut dom = VirtualDom::new(controller_host);
         dom.provide_root_context(slot.clone());
         dom.rebuild_to_vec();
-        let controller = slot.borrow().clone().unwrap();
+        let controller = (*slot.borrow()).unwrap();
 
         controller
             .enter(&runtime, &scope, 1, None, None, None)

@@ -1988,11 +1988,11 @@ mod tests {
     #[test]
     fn o_ring_fill_rail_run_ignores_gasket_support_spans() {
         use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
+        type HarnessBag = (PlacementDraftController, Signal<TransientView>);
+        type HarnessSlot = Rc<RefCell<Option<HarnessBag>>>;
 
         fn app() -> Element {
-            let slot = use_context::<
-                Rc<RefCell<Option<(PlacementDraftController, Signal<TransientView>)>>>,
-            >();
+            let slot = use_context::<HarnessSlot>();
             let controller = use_placement_draft_controller();
             let transient = use_signal(TransientView::default);
             *slot.borrow_mut() = Some((controller, transient));
@@ -2014,12 +2014,11 @@ mod tests {
         runtime.open_project(doc).unwrap();
         let scope = runtime.scope().unwrap();
 
-        let bag_slot: Rc<RefCell<Option<(PlacementDraftController, Signal<TransientView>)>>> =
-            Rc::new(RefCell::new(None));
+        let bag_slot: HarnessSlot = Rc::new(RefCell::new(None));
         let mut dom = VirtualDom::new(app);
         dom.provide_root_context(bag_slot.clone());
         dom.rebuild_to_vec();
-        let (controller, transient_sig) = bag_slot.borrow().as_ref().unwrap().clone();
+        let (controller, transient_sig) = *bag_slot.borrow().as_ref().unwrap();
 
         controller
             .enter(&runtime, &scope, 1, Some(transient_sig), None, None)
