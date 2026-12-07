@@ -28,8 +28,8 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 use boardstudio_core_mechanical::mechanical::resolve;
 use boardstudio_model::model::{
     BoardContours, CaseClosureSpec, Contour, EditOperation, EnclosureArchitecture,
-    ExteriorProfileSpec, GasketStyle, InternalGasketConfiguration, MagneticRailAnchor,
-    MechanicalAssembly, MechanicalBottomStyle, MechanicalConfiguration, MechanicalGasketLayout,
+    ExteriorProfileSpec, InternalGasketConfiguration, MagneticRailAnchor, MechanicalAssembly,
+    MechanicalBottomStyle, MechanicalConfiguration, MechanicalGasketLayout,
     MechanicalGasketSupport, MechanicalGasketTrack, MechanicalMount, ModularAttachments,
     PartDefinition, PlateMethod, ProjectDoc, TrayProfile, Vec2,
 };

@@ -491,6 +491,36 @@ fn check_magnetic_fit(
         return;
     };
     let wall = magnetic_min_wall(snapshot);
+    if let DragTarget::Mount { mount, collection } = target
+        && is_magnet_mount(snapshot, *collection)
+        && !snapshot.magnet_closure_sites.is_empty()
+    {
+        let mut best_deficit = f64::INFINITY;
+        let mut on_site = false;
+        for site in &snapshot.magnet_closure_sites {
+            let delta = sub(mount.at, site.center);
+            let normal_off = (delta.x * site.normal.x + delta.y * site.normal.y).abs();
+            let tangent_off = (delta.x * site.tangent.x + delta.y * site.tangent.y).abs();
+            if normal_off <= 1e-2 && tangent_off <= 0.51 {
+                on_site = true;
+                break;
+            }
+            let deficit = (normal_off - 1e-2)
+                .max(0.0)
+                .hypot((tangent_off - 0.51).max(0.0));
+            best_deficit = best_deficit.min(deficit);
+        }
+        if !on_site {
+            hits.push(magnetic_hit(
+                id,
+                "magnet-site",
+                LiveBlockerKind::CaseWall,
+                best_deficit.max(1e-3),
+                mount.at,
+                shell.seam,
+            ));
+        }
+    }
     let mut fit = |blocker_id, deficit, z| {
         if deficit > Z_EPSILON {
             hits.push(magnetic_hit(
@@ -503,7 +533,6 @@ fn check_magnetic_fit(
             ));
         }
     };
-    let mut magnet_site_hit = None;
     let channel = match target {
         DragTarget::MagneticRail { rail } => {
             if let Some(CaseClosureSpec::MagneticRails {
@@ -540,34 +569,7 @@ fn check_magnetic_fit(
             // where a rounded cap or gaps between discs remove less stock.
             shape(rail_channel_footprint(rail, false), rail.upper_z_band, wall)
         }
-        DragTarget::Mount { mount, collection } => {
-            if is_magnet_mount(snapshot, *collection) && !snapshot.magnet_closure_sites.is_empty() {
-                let mut best_deficit = f64::INFINITY;
-                let mut on_site = false;
-                for site in &snapshot.magnet_closure_sites {
-                    let delta = sub(mount.at, site.center);
-                    let normal_off = (delta.x * site.normal.x + delta.y * site.normal.y).abs();
-                    let tangent_off = (delta.x * site.tangent.x + delta.y * site.tangent.y).abs();
-                    if normal_off <= 1e-2 && tangent_off <= 0.51 {
-                        on_site = true;
-                        break;
-                    }
-                    let deficit = (normal_off - 1e-2)
-                        .max(0.0)
-                        .hypot((tangent_off - 0.51).max(0.0));
-                    best_deficit = best_deficit.min(deficit);
-                }
-                if !on_site {
-                    magnet_site_hit = Some(magnetic_hit(
-                        id,
-                        "magnet-site",
-                        LiveBlockerKind::CaseWall,
-                        best_deficit.max(1e-3),
-                        mount.at,
-                        shell.seam,
-                    ));
-                }
-            }
+        DragTarget::Mount { mount, .. } => {
             magnet_pocket_geometry(snapshot, mount, "").and_then(|pocket| {
                 fit(
                     "pocket-floor",
@@ -584,10 +586,6 @@ fn check_magnetic_fit(
         }
         _ => None,
     };
-    drop(fit);
-    if let Some(hit) = magnet_site_hit {
-        hits.push(hit);
-    }
     if let Some(channel) = channel
         && !shell.step_interior.is_empty()
     {

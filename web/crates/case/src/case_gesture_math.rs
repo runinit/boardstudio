@@ -5,12 +5,12 @@
 //! and in native tests. No runtime, signals, or DOM here.
 use boardstudio_core_mechanical::mechanical::battery_keepout;
 use boardstudio_core_mechanical::mechanical::gasket::{
-    StraightRailRun, apply_rail_pose, current_straight_rail_run, magnetic_rail_disc_centers,
-    rail_channel_offset, straight_rail_runs,
+    StraightRailRun, apply_rail_pose, current_straight_rail_run, rail_channel_offset,
+    straight_rail_runs,
 };
 use boardstudio_model::model::{
-    MagneticRailProfile, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack, Mount,
-    MountKind, ResolvedMagneticRail, Vec2, polygon_contains,
+    MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack, Mount, MountKind,
+    ResolvedMagneticRail, Vec2, polygon_contains,
 };
 use std::collections::BTreeMap;
 
@@ -336,7 +336,8 @@ pub fn resize_magnetic_rail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_model::model::{Mount, MountKind, Vec2};
+    use boardstudio_core_mechanical::mechanical::gasket::magnetic_rail_disc_centers;
+    use boardstudio_model::model::{MagneticRailProfile, Mount, MountKind, Vec2};
 
     fn outer() -> Vec<Vec2> {
         vec![
