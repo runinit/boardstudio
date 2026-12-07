@@ -66,6 +66,8 @@ pub enum FeatureSemantic {
     TypingWedge,
     DisplayWindow,
     AccessHole,
+    MagnetRail,
+    MagnetPocket,
 }
 
 /// Right-handed rigid 3D frame locating a body's local XY construction plane in world coordinates.
@@ -934,6 +936,12 @@ pub enum CaseFeature {
         diameter: f64,
         #[serde(rename = "endDiameter")]
         end_diameter: f64,
+    },
+    PrismPocket {
+        id: String,
+        ring: ExactRing,
+        z: f64,
+        height: f64,
     },
 }
 

@@ -576,6 +576,7 @@ fn legacy_configuration(
         configuration.openings = None;
         configuration.mounts.clear();
         configuration.closure_mounts = None;
+        configuration.magnetic_rails = None;
         configuration.battery = None;
         configuration.battery_height = 0.0;
     }

@@ -563,6 +563,12 @@ pub fn validate_features_and_openings(body: &CaseBody) -> Result<(), String> {
                 *height,
                 valid_point(*at) && diameter.is_finite() && *diameter > 0.,
             ),
+            CaseFeature::PrismPocket {
+                id,
+                ring,
+                z,
+                height,
+            } => (id, *z, *height, ring.validate().is_ok()),
         };
         if feature_id.is_empty()
             || !feature_ids.insert(feature_id)

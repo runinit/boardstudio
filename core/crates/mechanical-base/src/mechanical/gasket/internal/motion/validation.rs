@@ -226,14 +226,14 @@ fn append_legacy_feature_sections(
     }
     sections.extend(mount_cuts);
     for detail in &details.features {
-        let (at, z, height, radius) = match detail.feature.as_ref() {
+        let (z, height, profile) = match detail.feature.as_ref() {
             CaseFeature::RoundSeat {
                 at,
                 z,
                 height,
                 diameter,
                 ..
-            } => (*at, *z, *height, diameter / 2.0),
+            } => (*z, *height, vec![circle(*at, diameter / 2.0, false)]),
             CaseFeature::ConicalSeat {
                 at,
                 z,
@@ -241,15 +241,17 @@ fn append_legacy_feature_sections(
                 diameter,
                 end_diameter,
                 ..
-            } => (*at, *z, *height, diameter.min(*end_diameter) / 2.0),
+            } => (
+                *z,
+                *height,
+                vec![circle(*at, diameter.min(*end_diameter) / 2.0, false)],
+            ),
+            CaseFeature::PrismPocket {
+                ring, z, height, ..
+            } => (*z, *height, vec![ring_path(ring)]),
             CaseFeature::SupportPrism { .. } => continue,
         };
-        sections.push(Section::new(
-            z,
-            z + height,
-            vec![circle(at, radius, false)],
-            Difference,
-        ));
+        sections.push(Section::new(z, z + height, profile, Difference));
     }
     sections.extend(details.openings.iter().map(|detail| {
         let opening = &detail.opening;

@@ -8,6 +8,7 @@ use crate::model::*;
 mod assembly;
 mod constants;
 mod envelope;
+mod magnetic_rails;
 pub mod motion;
 mod placement;
 mod planning;
@@ -254,14 +255,17 @@ pub(super) fn generate(
         top_opening: &top_opening,
         keepouts,
         closures: vec![],
+        user_rail_exclusions: vec![],
         pcb_tabs: &tabs,
         shell_openings: &openings,
         env: &env,
     };
     gasket.resolve_closures(&caps, result)?;
+    gasket.plan_user_magnetic_rails(result)?;
     let projected = pair_supports(document, config, accepted_contours, resolve_supports)?;
     let mut chosen = gasket.plan_supports(projected, result)?;
     gasket.reconcile_mirrors(&mut chosen, result)?;
+    gasket.plan_auto_magnetic_rails(&chosen, result)?;
     gasket.validate_layout(&chosen, result);
     if result.generation_blocked {
         return Ok(());

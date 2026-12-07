@@ -1326,3 +1326,445 @@ fn unmodeled_closures_warn_and_fall_back_to_screws() {
         );
     }
 }
+
+#[test]
+fn magnetic_rails_bar_closure_builds_opposed_prism_pockets_for_cnc_and_printed() {
+    for (method, expect_arcs) in [(PlateMethod::Printed, false), (PlateMethod::Cnc, true)] {
+        let (mut doc, contours) = cherish_document(PlateMode::Plated);
+        let config = doc.mechanical.as_mut().unwrap();
+        config.method = method.clone();
+        config.closure_mounts = Some(vec![Mount {
+            id: "stale-closure".into(),
+            at: Vec2 { x: 60.0, y: 30.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.5,
+            boss_diameter: None,
+            height: None,
+        }]);
+        if let Some(EnclosureArchitecture::Gasket { closure, .. }) = &mut config.architecture {
+            *closure = Some(CaseClosureSpec::default_magnetic_rails());
+        }
+        let assembly = crate::mechanical::resolve(&doc, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{method:?} blocked: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
+            assembly.magnetic_rails.len() >= 3,
+            "{method:?} expected >= 3 rails, got {}",
+            assembly.magnetic_rails.len()
+        );
+        // Stale closure_mounts must not emit spurious PCB closure drills.
+        assert!(
+            !assembly.case.bodies.iter().any(|b| b.body.id == "bottom"
+                && b.body
+                    .mounts
+                    .iter()
+                    .flatten()
+                    .any(|m| m.id == "stale-closure")),
+            "{method:?} projected stale closure mount"
+        );
+        assert!(
+            assembly.pcb_mount_requirements.is_empty(),
+            "{method:?} projected stale closure mount onto PCB mount requirements: {:?}",
+            assembly.pcb_mount_requirements
+        );
+
+        let bottom = body(&assembly, "bottom");
+        let top = body(&assembly, "top-case");
+        let bottom_step = step_rabbet(bottom);
+        let top_step = step_rabbet(top);
+        assert_close(bottom_step.2, 1.0);
+        assert_close(top_step.2, -1.2);
+
+        let lower_rails: Vec<_> = bottom
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                } if id.starts_with("magnet-rail-lower:") => {
+                    Some((id, ring, *z_min, *z_max, *semantic))
+                }
+                _ => None,
+            })
+            .collect();
+        let upper_rails: Vec<_> = top
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                } if id.starts_with("magnet-rail-upper:") => {
+                    Some((id, ring, *z_min, *z_max, *semantic))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lower_rails.len(), assembly.magnetic_rails.len());
+        assert_eq!(upper_rails.len(), assembly.magnetic_rails.len());
+
+        let bottom_floor = bottom.body.z.unwrap();
+        let top_roof = top.body.z.unwrap() + top.body.thickness;
+        for (id, ring, z_min, z_max, semantic) in &lower_rails {
+            assert_eq!(*semantic, Some(FeatureSemantic::MagnetRail), "{id}");
+            assert!(
+                *z_min >= bottom_floor + 1.0 - 1e-6,
+                "{id} lower floor violated: z_min={z_min}, floor={bottom_floor}"
+            );
+            assert!(z_max > z_min);
+            let has_arcs = ring
+                .segments
+                .iter()
+                .any(|seg| matches!(seg, RingSegment::Arc { .. }));
+            assert_eq!(
+                has_arcs, expect_arcs,
+                "{method:?} rail {id} arc expectation mismatch"
+            );
+        }
+        for (id, _, z_min, z_max, semantic) in &upper_rails {
+            assert_eq!(*semantic, Some(FeatureSemantic::MagnetRail), "{id}");
+            assert!(
+                *z_max <= top_roof - 1.0 + 1e-6,
+                "{id} upper roof violated: z_max={z_max}, roof={top_roof}"
+            );
+            assert!(z_max > z_min);
+        }
+
+        let bom_total: u32 = assembly
+            .generated_materials
+            .iter()
+            .filter(|item| item.id.starts_with("magnet-rail:"))
+            .map(|item| item.quantity)
+            .sum();
+        assert_eq!(bom_total, (assembly.magnetic_rails.len() * 2) as u32);
+        assert_prepares(&assembly);
+    }
+}
+
+#[test]
+fn magnetic_rails_disc_array_closure_builds_opposed_round_seats_and_bom() {
+    let (mut doc, contours) = cherish_document(PlateMode::Plated);
+    let config = doc.mechanical.as_mut().unwrap();
+    if let Some(EnclosureArchitecture::Gasket { closure, .. }) = &mut config.architecture {
+        *closure = Some(CaseClosureSpec::MagneticRails {
+            strip_width_mm: 5.0,
+            strip_depth_mm: 2.0,
+            recess_clearance_mm: 0.10,
+            min_wall_mm: 1.0,
+            min_segment_length_mm: 15.0,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.20,
+            profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
+        });
+    }
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        !assembly.generation_blocked,
+        "disc array blocked: {:?}",
+        assembly.diagnostics
+    );
+    assert!(!assembly.magnetic_rails.is_empty());
+    let total_discs: usize = assembly
+        .magnetic_rails
+        .iter()
+        .map(|rail| {
+            assert!(
+                !rail.disc_centers.is_empty(),
+                "rail {} missing discs",
+                rail.id
+            );
+            rail.disc_centers.len()
+        })
+        .sum();
+
+    let bottom = body(&assembly, "bottom");
+    let top = body(&assembly, "top-case");
+    let lower_discs: Vec<_> = bottom
+        .body
+        .ops
+        .iter()
+        .filter(|op| {
+            matches!(
+                op,
+                BodyOp::SubtractCylinder {
+                    id,
+                    radius,
+                    semantic: Some(FeatureSemantic::MagnetRail),
+                    ..
+                } if id.starts_with("magnet-rail-disc-lower:") && (*radius * 2.0 - 5.2).abs() < 1e-6
+            )
+        })
+        .collect();
+    let upper_discs: Vec<_> = top
+        .body
+        .ops
+        .iter()
+        .filter(|op| {
+            matches!(
+                op,
+                BodyOp::SubtractCylinder {
+                    id,
+                    radius,
+                    semantic: Some(FeatureSemantic::MagnetRail),
+                    ..
+                } if id.starts_with("magnet-rail-disc-upper:") && (*radius * 2.0 - 5.2).abs() < 1e-6
+            )
+        })
+        .collect();
+    assert_eq!(lower_discs.len(), total_discs);
+    assert_eq!(upper_discs.len(), total_discs);
+
+    let bom_total: u32 = assembly
+        .generated_materials
+        .iter()
+        .filter(|item| item.id.starts_with("magnet-rail:"))
+        .map(|item| item.quantity)
+        .sum();
+    assert_eq!(bom_total, (total_discs * 2) as u32);
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn discrete_magnets_enforce_floor_septum_and_tag_magnet_pocket_semantic() {
+    let (mut doc, contours) = cherish_document(PlateMode::Plated);
+    if let Some(EnclosureArchitecture::Gasket { closure, .. }) =
+        &mut doc.mechanical.as_mut().unwrap().architecture
+    {
+        *closure = Some(CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 4.5,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        });
+    }
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        !assembly.generation_blocked,
+        "deep magnets blocked: {:?}",
+        assembly.diagnostics
+    );
+    let bottom = body(&assembly, "bottom");
+    let top = body(&assembly, "top-case");
+    let bottom_floor = bottom.body.z.unwrap();
+    let mut lower_count = 0usize;
+    for op in &bottom.body.ops {
+        if let BodyOp::SubtractCylinder {
+            id,
+            z_min,
+            semantic,
+            ..
+        } = op
+            && id.starts_with("magnet-pocket-lower:")
+        {
+            lower_count += 1;
+            assert_eq!(*semantic, Some(FeatureSemantic::MagnetPocket));
+            assert!(
+                *z_min >= bottom_floor + 1.0 - 1e-6,
+                "magnet floor breach: z_min={z_min}, floor={bottom_floor}"
+            );
+        }
+    }
+    assert!(lower_count >= 4);
+    assert!(top.body.ops.iter().any(|op| matches!(
+        op,
+        BodyOp::SubtractCylinder {
+            id,
+            semantic: Some(FeatureSemantic::MagnetPocket),
+            ..
+        } if id.starts_with("magnet-pocket-upper:")
+    )));
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn magnetic_rails_coexist_with_o_ring_gasket() {
+    let (mut doc, contours) = rectangle_gasket_fixture();
+    gasket_configured(
+        &mut doc,
+        GasketStyle::ORing,
+        GasketCarrier::Pcb,
+        PlateMode::Plateless,
+        None,
+        Some(CaseClosureSpec::default_magnetic_rails()),
+        None,
+    );
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        !assembly.generation_blocked,
+        "oring + magnetic rails blocked: {:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        assembly
+            .case
+            .bodies
+            .iter()
+            .any(|entry| entry.body.id == "gasket:o-ring")
+    );
+    assert!(!assembly.magnetic_rails.is_empty());
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn magnetic_rails_planning_order_user_rails_and_openings() {
+    let (mut doc, contours) = cherish_document(PlateMode::Plated);
+    if let Some(EnclosureArchitecture::Gasket { closure, .. }) =
+        &mut doc.mechanical.as_mut().unwrap().architecture
+    {
+        *closure = Some(CaseClosureSpec::default_magnetic_rails());
+    }
+    let baseline = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        !baseline.generation_blocked,
+        "baseline blocked: {:?}",
+        baseline.diagnostics
+    );
+    let seed = baseline
+        .magnetic_rails
+        .iter()
+        .find(|rail| rail.normal.y < -0.5)
+        .expect("bottom auto rail")
+        .clone();
+
+    let config = doc.mechanical.as_mut().unwrap();
+    // Pin a user rail centered on the bottom edge; gasket supports must yield to its exclusion zone.
+    config.magnetic_rails = Some(vec![MagneticRailAnchor {
+        id: "user-rail:bottom".into(),
+        region_id: seed.region_id.clone(),
+        outline_key: seed.outline_key.clone(),
+        anchor: seed.anchor,
+        length: Some(seed.length),
+        placement: Some(GasketPlacement::User),
+        unlinked: true,
+    }]);
+    // Add an opening splitting the right edge into short stubs (< 15 mm) that must be dropped.
+    config.openings = Some(vec![MechanicalOpening {
+        id: "side-port".into(),
+        vertices: crate::test_support::rect_points(118.0, 14.0, 132.0, 46.0)
+            .into_iter()
+            .enumerate()
+            .map(|(idx, point)| MechanicalOpeningVertex {
+                id: format!("v{idx}"),
+                point,
+            })
+            .collect(),
+        z: -5.0,
+        height: 15.0,
+        next_vertex_identity: 4,
+    }]);
+
+    let updated = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        !updated.generation_blocked,
+        "user rail + opening blocked: {:?}",
+        updated.diagnostics
+    );
+    let pinned = updated
+        .magnetic_rails
+        .iter()
+        .find(|rail| rail.id == "user-rail:bottom")
+        .expect("pinned user rail preserved");
+    assert_eq!(pinned.placement, Some(GasketPlacement::User));
+    assert!(
+        !updated
+            .magnetic_rails
+            .iter()
+            .any(|rail| rail.normal.x > 0.5),
+        "short stubs below min_segment_length_mm on split right edge must be dropped: {:?}",
+        updated.magnetic_rails
+    );
+    for support in &updated.gasket_supports {
+        if support.normal.y < -0.5 && support.region_id == pinned.region_id {
+            let support_half = support.length * 0.5;
+            let rail_half = pinned.length * 0.5;
+            let gap = (support.at.x - pinned.channel_center.x).abs() - support_half - rail_half;
+            assert!(
+                gap >= 0.0,
+                "gasket support {} overlapped user rail {} (gap={gap})",
+                support.id,
+                pinned.id
+            );
+        }
+    }
+    assert_prepares(&updated);
+}
+
+#[test]
+fn magnetic_rail_coverage_error_when_sides_missing() {
+    let (mut doc, contours) = cherish_document(PlateMode::Plated);
+    let config = doc.mechanical.as_mut().unwrap();
+    if let Some(EnclosureArchitecture::Gasket { closure, .. }) = &mut config.architecture {
+        *closure = Some(CaseClosureSpec::default_magnetic_rails());
+    }
+    // Block Top, Left, and Right perimeters with openings so only Bottom can hold a rail.
+    config.openings = Some(vec![
+        MechanicalOpening {
+            id: "block-top".into(),
+            vertices: crate::test_support::rect_points(10.0, 58.0, 110.0, 72.0)
+                .into_iter()
+                .enumerate()
+                .map(|(idx, point)| MechanicalOpeningVertex {
+                    id: format!("t{idx}"),
+                    point,
+                })
+                .collect(),
+            z: -5.0,
+            height: 15.0,
+            next_vertex_identity: 4,
+        },
+        MechanicalOpening {
+            id: "block-left".into(),
+            vertices: crate::test_support::rect_points(-12.0, 10.0, 2.0, 50.0)
+                .into_iter()
+                .enumerate()
+                .map(|(idx, point)| MechanicalOpeningVertex {
+                    id: format!("l{idx}"),
+                    point,
+                })
+                .collect(),
+            z: -5.0,
+            height: 15.0,
+            next_vertex_identity: 4,
+        },
+        MechanicalOpening {
+            id: "block-right".into(),
+            vertices: crate::test_support::rect_points(118.0, 10.0, 132.0, 50.0)
+                .into_iter()
+                .enumerate()
+                .map(|(idx, point)| MechanicalOpeningVertex {
+                    id: format!("r{idx}"),
+                    point,
+                })
+                .collect(),
+            z: -5.0,
+            height: 15.0,
+            next_vertex_identity: 4,
+        },
+    ]);
+    let assembly = crate::mechanical::resolve(&doc, &contours);
+    assert!(
+        assembly.generation_blocked,
+        "expected insufficient magnetic rail coverage to block: {:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        assembly.diagnostics.iter().any(|f| {
+            f.id.starts_with("magnetic-rail-coverage:") && f.severity == Severity::Error
+        }),
+        "expected magnetic-rail-coverage error: {:?}",
+        assembly.diagnostics
+    );
+}

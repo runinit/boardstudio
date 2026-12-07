@@ -123,6 +123,7 @@ pub(super) fn persist_paired_feature_edit(
         MechanicalFeatureKind::ClosureMount,
         MechanicalFeatureKind::Opening,
         MechanicalFeatureKind::GasketSupport,
+        MechanicalFeatureKind::MagneticRail,
     ] {
         let existing = feature_ids(before, kind);
         let added: std::collections::BTreeSet<String> = feature_ids(after, kind)

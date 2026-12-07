@@ -42,6 +42,7 @@ pub struct CompiledEnclosure {
     pub generated_materials: Vec<MechanicalMaterialSpecification>,
     pub gasket_supports: Vec<MechanicalGasketSupport>,
     pub gasket_tracks: Vec<MechanicalGasketTrack>,
+    pub magnetic_rails: Vec<ResolvedMagneticRail>,
     pub suggested_mounts: Option<Vec<Mount>>,
     pub plate_contours: Option<Vec<Contour>>,
     pub nominal_plate_contours: Option<Vec<Contour>>,

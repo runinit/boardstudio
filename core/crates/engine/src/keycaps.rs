@@ -298,6 +298,17 @@ fn feature_footprint(feature: &CaseFeature) -> (&String, Vec<Vec2>, f64, f64) {
             z,
             height,
         } => (id, points.clone(), *z, *height),
+        CaseFeature::PrismPocket {
+            id,
+            ring,
+            z,
+            height,
+        } => (
+            id,
+            boardstudio_core_kernel::geometry::tessellate_exact_ring(ring, 0.05),
+            *z,
+            *height,
+        ),
         CaseFeature::RoundSeat {
             id,
             at,

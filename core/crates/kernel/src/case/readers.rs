@@ -105,7 +105,8 @@ impl<'a> BodyDetails<'a> {
         let legacy = body.features.iter().flatten().map(|feature| {
             let (CaseFeature::SupportPrism { id, .. }
             | CaseFeature::RoundSeat { id, .. }
-            | CaseFeature::ConicalSeat { id, .. }) = feature;
+            | CaseFeature::ConicalSeat { id, .. }
+            | CaseFeature::PrismPocket { id, .. }) = feature;
             FeatureDetail {
                 feature: Cow::Borrowed(feature),
                 semantic: body.feature_semantics.get(id).copied(),
@@ -160,6 +161,22 @@ impl<'a> BodyDetails<'a> {
                     CaseFeature::SupportPrism {
                         id: feature_id(id, index).into(),
                         points: sample(ring),
+                        z: *z_min,
+                        height: z_max - z_min,
+                    },
+                    *semantic,
+                ),
+                BodyOp::SubtractPrism {
+                    id,
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic:
+                        semantic @ Some(FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket),
+                } => (
+                    CaseFeature::PrismPocket {
+                        id: feature_id(id, index).into(),
+                        ring: ring.clone(),
                         z: *z_min,
                         height: z_max - z_min,
                     },
@@ -511,7 +528,7 @@ fn blind_bore(detail: &FeatureDetail<'_>, center: Vec2) -> Option<(bool, RoundSe
             height,
             ..
         } => (*at, diameter.max(*end_diameter), *z, *height),
-        CaseFeature::SupportPrism { .. } => return None,
+        CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => return None,
     };
     ((at.x - center.x).abs() < 1e-9 && (at.y - center.y).abs() < 1e-9).then_some((
         lead,
@@ -596,6 +613,7 @@ pub fn body_work(part: &PreparedCaseIR) -> (usize, usize) {
         for feature in part.body.features.iter().flatten() {
             match feature {
                 CaseFeature::SupportPrism { points, .. } => add(points.len(), 1),
+                CaseFeature::PrismPocket { ring, .. } => add(ring.segments.len(), 1),
                 CaseFeature::RoundSeat { .. } | CaseFeature::ConicalSeat { .. } => add(4, 1),
             }
         }

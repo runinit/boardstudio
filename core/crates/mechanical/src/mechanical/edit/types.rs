@@ -57,6 +57,12 @@ pub(super) fn feature_ids(
             .flat_map(|layout| layout.supports.iter())
             .map(|anchor| anchor.id.clone())
             .collect(),
+        MechanicalFeatureKind::MagneticRail => configuration
+            .magnetic_rails
+            .iter()
+            .flatten()
+            .map(|rail| rail.id.clone())
+            .collect(),
     }
 }
 

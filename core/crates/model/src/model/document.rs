@@ -591,6 +591,7 @@ pub enum MechanicalFeatureKind {
     ClosureMount,
     Opening,
     GasketSupport,
+    MagneticRail,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,6 +609,7 @@ pub enum MechanicalFeatureValue {
     Mount { mount: Mount },
     Opening { opening: MechanicalOpening },
     GasketSupport { anchor: MechanicalGasketAnchor },
+    MagneticRail { rail: MagneticRailAnchor },
 }
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]

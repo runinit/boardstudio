@@ -109,6 +109,49 @@ fn validate_gasket_spec(spec: GasketSpec<'_>) -> Result<(), String> {
                 );
             }
         }
+        Some(CaseClosureSpec::MagneticRails {
+            strip_width_mm,
+            strip_depth_mm,
+            recess_clearance_mm,
+            min_wall_mm,
+            min_segment_length_mm,
+            step_height_mm,
+            radial_clearance_mm,
+            profile,
+        }) => {
+            if ![
+                strip_width_mm,
+                strip_depth_mm,
+                min_wall_mm,
+                min_segment_length_mm,
+                step_height_mm,
+            ]
+            .iter()
+            .all(|v| v.is_finite() && **v > 0.)
+                || ![recess_clearance_mm, radial_clearance_mm]
+                    .iter()
+                    .all(|v| v.is_finite() && **v >= 0.)
+            {
+                return Err(
+                    "Magnetic rail closure needs positive finite strip width, depth, minimum wall, minimum segment length, and step height plus nonnegative clearances.".into(),
+                );
+            }
+            let channel_width = *strip_width_mm + 2.0 * *recess_clearance_mm;
+            if *min_segment_length_mm + 1e-9 < channel_width {
+                return Err(
+                    "Magnetic rail minimum segment length must be at least the channel width."
+                        .into(),
+                );
+            }
+            if let MagneticRailProfile::DiscArray { spacing_mm } = profile {
+                let min_pitch = channel_width + *min_wall_mm;
+                if !spacing_mm.is_finite() || *spacing_mm + 1e-9 < min_pitch {
+                    return Err(format!(
+                        "Disc-array magnetic rail pitch ({spacing_mm:.2} mm) must be at least {min_pitch:.2} mm (channel width + minimum wall)."
+                    ));
+                }
+            }
+        }
         Some(CaseClosureSpec::Screws { .. } | CaseClosureSpec::Snap { .. }) | None => {}
     }
     if let Some(two_piece) = spec.two_piece
@@ -295,6 +338,7 @@ impl InternalGasket<'_> {
                 }
             }
             record_support_fit_errors(result);
+            self.validate_magnetic_rail_layout(result);
             return;
         }
         // Validate final reflected positions together, not against a follower's temporary placement.
@@ -333,6 +377,7 @@ impl InternalGasket<'_> {
             }
         }
         record_support_fit_errors(result);
+        self.validate_magnetic_rail_layout(result);
     }
 
     pub(super) fn emit_closure_warnings(&self, result: &mut MechanicalAssembly) {

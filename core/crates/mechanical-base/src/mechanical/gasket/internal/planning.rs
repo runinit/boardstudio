@@ -52,6 +52,10 @@ impl InternalGasket<'_> {
         matches!(self.closure, Some(CaseClosureSpec::Magnets { .. }))
     }
 
+    pub(super) fn is_magnetic_rails(&self) -> bool {
+        matches!(self.closure, Some(CaseClosureSpec::MagneticRails { .. }))
+    }
+
     /// Magnet pocket diameter (magnet + glue/fit allowance), pocket depth,
     /// and per-half minimum site count.
     pub(super) fn magnet_pocket(&self) -> Option<(f64, f64, u32)> {
@@ -311,6 +315,11 @@ impl InternalGasket<'_> {
         caps: &[Vec<Vec2>],
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
+        if self.is_magnetic_rails() {
+            self.closures.clear();
+            result.suggested_mounts.clear();
+            return Ok(());
+        }
         self.closures = if self.is_magnets() {
             let Some((pocket_diameter, _, min_per_half)) = self.magnet_pocket() else {
                 return Err("Magnetic closure needs magnet dimensions.".into());
@@ -334,7 +343,8 @@ impl InternalGasket<'_> {
                 land_poly: &|c, extra, tol| self.closure_land_poly(c, extra, tol),
                 center: &|c| self.magnet_center(c),
                 wall_ok: &|c| {
-                    remaining_wall(&pocket_disc(c), self.outer) + 1e-9 >= MAGNET_MIN_WALL_MM
+                    remaining_wall(&pocket_disc(c), self.outer) + 1e-9
+                        >= self.env.groove_inner_offset + MAGNET_MIN_WALL_MM
                 },
             };
             self.resolve_closures_with_policy(caps, result, &policy)?
@@ -430,6 +440,10 @@ impl InternalGasket<'_> {
             .closures
             .iter()
             .any(|(_, c)| overlaps(&pocket, &self.closure_land_poly(c, clearance, 0.)))
+            || self
+                .user_rail_exclusions
+                .iter()
+                .any(|zone| overlaps(&pocket, zone) || overlaps(&tower, zone))
         {
             return false;
         }

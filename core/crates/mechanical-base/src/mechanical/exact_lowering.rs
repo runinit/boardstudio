@@ -81,7 +81,7 @@ pub fn blind_seat_points(
                 CaseFeature::RoundSeat { id, at, .. } | CaseFeature::ConicalSeat { id, at, .. } => {
                     (id, at)
                 }
-                CaseFeature::SupportPrism { .. } => return None,
+                CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => return None,
             };
             semantics
                 .get(id)
@@ -346,6 +346,27 @@ pub fn lower_legacy_features_to_ops(
                     z_min: *z,
                     z_max: z + height,
                     allow_exterior: false,
+                });
+            }
+            CaseFeature::PrismPocket {
+                id,
+                ring,
+                z,
+                height,
+            } => {
+                ring.validate()
+                    .map_err(|err| format!("Feature '{id}' (prism-pocket) {err}."))?;
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    return Err(format!(
+                        "Feature '{id}' (prism-pocket) has an invalid Z span ({z} + {height})."
+                    ));
+                }
+                ops.push(BodyOp::SubtractPrism {
+                    semantic: semantics.remove(id),
+                    id: format!("{id}:{}", ops.len()),
+                    ring: ring.clone(),
+                    z_min: *z,
+                    z_max: z + height,
                 });
             }
         }

@@ -415,6 +415,13 @@ pub(super) fn find_feature_value(
             .find(|anchor| anchor.id == feature_id)
             .cloned()
             .map(|anchor| MechanicalFeatureValue::GasketSupport { anchor }),
+        MechanicalFeatureKind::MagneticRail => configuration
+            .magnetic_rails
+            .as_ref()?
+            .iter()
+            .find(|rail| rail.id == feature_id)
+            .cloned()
+            .map(|rail| MechanicalFeatureValue::MagneticRail { rail }),
     }
 }
 

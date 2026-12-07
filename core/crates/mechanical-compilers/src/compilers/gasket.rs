@@ -72,8 +72,11 @@ impl ArchitectureCompiler for GasketCompiler {
         // without adding duplicate mechanical mounts onto the gasket shells.
         // Magnetic closure carries no screws or PCB drills, so stale saved
         // screw mounts must not project spurious PCB holes.
-        let magnets = matches!(self.closure, Some(CaseClosureSpec::Magnets { .. }));
-        if !magnets {
+        let is_magnetic_closure = matches!(
+            self.closure,
+            Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. })
+        );
+        if !is_magnetic_closure {
             for mount in ctx.config.closure_mounts.iter().flatten() {
                 out.joints.push(closure_joint(
                     mount,
@@ -111,6 +114,7 @@ impl ArchitectureCompiler for GasketCompiler {
             generated_materials,
             gasket_supports,
             gasket_tracks,
+            magnetic_rails,
             suggested_mounts,
             plate_contours,
             nominal_plate_contours,
@@ -124,6 +128,7 @@ impl ArchitectureCompiler for GasketCompiler {
         out.generated_materials = generated_materials;
         out.gasket_supports = gasket_supports;
         out.gasket_tracks = gasket_tracks;
+        out.magnetic_rails = magnetic_rails;
         out.suggested_mounts = Some(suggested_mounts);
         out.plate_contours = Some(plate_contours);
         // A plateless build has no switch plate to fabricate: clear even the
@@ -180,6 +185,16 @@ fn exact_shell_ops_for_lip_step(
                 width: 1.0,
                 height: *step_height_mm,
                 radial_clearance: 0.2,
+                vertical_clearance: 0.15,
+            }),
+            Some(CaseClosureSpec::MagneticRails {
+                step_height_mm,
+                radial_clearance_mm,
+                ..
+            }) => Some(Step {
+                width: 1.0,
+                height: *step_height_mm,
+                radial_clearance: *radial_clearance_mm,
                 vertical_clearance: 0.15,
             }),
             _ => None,

@@ -96,6 +96,13 @@ fn feature_correspondences(
                 .flat_map(|layout| &layout.supports)
                 .map(|support| same(MechanicalFeatureKind::GasketSupport, &support.id)),
         )
+        .chain(
+            configuration
+                .magnetic_rails
+                .iter()
+                .flatten()
+                .map(|rail| same(MechanicalFeatureKind::MagneticRail, &rail.id)),
+        )
         .collect()
 }
 

@@ -829,6 +829,11 @@ fn find_feature(
             |support| support.id.as_str(),
             feature_id,
         ),
+        MechanicalFeatureKind::MagneticRail => contains_id(
+            configuration.magnetic_rails.as_deref().unwrap_or_default(),
+            |rail| rail.id.as_str(),
+            feature_id,
+        ),
     }
     .then_some(())
 }

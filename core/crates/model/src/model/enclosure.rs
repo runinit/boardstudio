@@ -41,6 +41,49 @@ pub enum PlateMode {
     Plateless,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MagneticRailEndCap {
+    #[default]
+    Auto,
+    Rounded,
+    Square,
+}
+
+fn default_rail_disc_spacing_mm() -> f64 {
+    6.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[serde(rename_all_fields = "camelCase")]
+pub enum MagneticRailProfile {
+    Bar {
+        #[serde(default)]
+        end_cap: MagneticRailEndCap,
+    },
+    DiscArray {
+        #[serde(default = "default_rail_disc_spacing_mm")]
+        spacing_mm: f64,
+    },
+}
+
+impl Default for MagneticRailProfile {
+    fn default() -> Self {
+        Self::Bar {
+            end_cap: MagneticRailEndCap::Auto,
+        }
+    }
+}
+
+fn default_rail_min_wall_mm() -> f64 {
+    1.0
+}
+
+fn default_rail_min_length_mm() -> f64 {
+    15.0
+}
+
 /// How the two case halves close. Orthogonal to carrier and plate mode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -52,7 +95,7 @@ pub enum CaseClosureSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hardware_id: Option<String>,
     },
-    /// Cherish-75-style magnetic closure rails + interlocking step lip.
+    /// Cherish-75-style magnetic closure pockets + interlocking step lip.
     Magnets {
         diameter_mm: f64,
         depth_mm: f64,
@@ -60,11 +103,41 @@ pub enum CaseClosureSpec {
         radial_clearance_mm: f64,
         min_per_half: u32,
     },
+    /// Continuous straight-run magnetic closure rails + interlocking step lip.
+    MagneticRails {
+        strip_width_mm: f64,
+        strip_depth_mm: f64,
+        recess_clearance_mm: f64,
+        #[serde(default = "default_rail_min_wall_mm")]
+        min_wall_mm: f64,
+        #[serde(default = "default_rail_min_length_mm")]
+        min_segment_length_mm: f64,
+        step_height_mm: f64,
+        radial_clearance_mm: f64,
+        #[serde(default)]
+        profile: MagneticRailProfile,
+    },
     /// Integrated snap-fit clips along the perimeter seam.
     Snap {
         clip_width_mm: f64,
         undercut_mm: f64,
     },
+}
+
+impl CaseClosureSpec {
+    /// Default continuous magnetic rail closure (3.0 × 2.1 mm bar strip, 3.0 mm step lip).
+    pub fn default_magnetic_rails() -> Self {
+        Self::MagneticRails {
+            strip_width_mm: 3.0,
+            strip_depth_mm: 2.1,
+            recess_clearance_mm: 0.10,
+            min_wall_mm: default_rail_min_wall_mm(),
+            min_segment_length_mm: default_rail_min_length_mm(),
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.20,
+            profile: MagneticRailProfile::default(),
+        }
+    }
 }
 
 /// Assembled gasket pad stack: free thickness, preload, travel, and clearances.
@@ -950,6 +1023,39 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<SharedEnclosureSpec>(encoded).unwrap(),
             shared
+        );
+    }
+
+    #[test]
+    fn magnetic_rails_closure_round_trips_and_defaults_format9_fields() {
+        let minimal = json!({
+            "kind": "magnetic-rails",
+            "stripWidthMm": 3.0,
+            "stripDepthMm": 2.1,
+            "recessClearanceMm": 0.1,
+            "stepHeightMm": 3.0,
+            "radialClearanceMm": 0.2,
+        });
+        let parsed: CaseClosureSpec = serde_json::from_value(minimal).unwrap();
+        assert_eq!(parsed, CaseClosureSpec::default_magnetic_rails());
+
+        let disc_array = CaseClosureSpec::MagneticRails {
+            strip_width_mm: 3.0,
+            strip_depth_mm: 2.1,
+            recess_clearance_mm: 0.10,
+            min_wall_mm: 1.0,
+            min_segment_length_mm: 15.0,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.20,
+            profile: MagneticRailProfile::DiscArray { spacing_mm: 6.0 },
+        };
+        let encoded = serde_json::to_value(&disc_array).unwrap();
+        assert_eq!(encoded["kind"], "magnetic-rails");
+        assert_eq!(encoded["profile"]["kind"], "disc-array");
+        assert_eq!(encoded["profile"]["spacingMm"], 6.0);
+        assert_eq!(
+            serde_json::from_value::<CaseClosureSpec>(encoded).unwrap(),
+            disc_array
         );
     }
 }

@@ -151,23 +151,24 @@ impl InternalGasket<'_> {
         &self,
         bottom_features: &mut Vec<CaseFeature>,
         top_features: &mut Vec<CaseFeature>,
+        bottom_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
+        top_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let env = self.env;
         let Some((pocket_diameter, pocket_depth, _)) = self.magnet_pocket() else {
             return Err("Magnetic closure needs magnet dimensions.".into());
         };
-        if env.parting + pocket_depth > env.parting + env.top_height - MAGNET_MIN_WALL_MM {
+        if env.parting + pocket_depth > env.parting + env.top_height - MAGNET_MIN_WALL_MM + 1e-9 {
             return Err(format!(
                 "Magnet pockets (Ø{pocket_diameter:.2} × {pocket_depth:.2} mm) need at least {MAGNET_MIN_WALL_MM:.1} mm of blind roof below the {top:.2} mm bezel; raise the bezel or shorten the pockets.",
                 top = env.parting + env.top_height,
             ));
         }
-        if env.parting - pocket_depth <= env.floor_z {
-            return Err(
-                "Magnet pockets break through the case floor; deepen the floor or shorten the pockets."
-                    .into(),
-            );
+        if env.parting - pocket_depth < env.floor_z + MAGNET_MIN_WALL_MM - 1e-9 {
+            return Err(format!(
+                "Magnet pockets leave less than {MAGNET_MIN_WALL_MM:.1} mm above the case floor; deepen the floor or shorten the pockets."
+            ));
         }
         for (id, c) in &self.closures {
             let at = self.magnet_center(c);
@@ -177,15 +178,19 @@ impl InternalGasket<'_> {
                 z: env.floor_z,
                 height: env.parting - env.floor_z,
             });
+            let lower_id = format!("magnet-pocket-lower:{id}");
+            bottom_semantics.insert(lower_id.clone(), FeatureSemantic::MagnetPocket);
             bottom_features.push(CaseFeature::RoundSeat {
-                id: format!("magnet-pocket-lower:{id}"),
+                id: lower_id,
                 at,
                 z: env.parting - pocket_depth,
                 height: pocket_depth,
                 diameter: pocket_diameter,
             });
+            let upper_id = format!("magnet-pocket-upper:{id}");
+            top_semantics.insert(upper_id.clone(), FeatureSemantic::MagnetPocket);
             top_features.push(CaseFeature::RoundSeat {
-                id: format!("magnet-pocket-upper:{id}"),
+                id: upper_id,
                 at,
                 z: env.parting,
                 height: pocket_depth,

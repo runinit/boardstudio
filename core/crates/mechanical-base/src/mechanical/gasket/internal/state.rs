@@ -25,6 +25,7 @@ pub(super) struct InternalGasket<'a> {
     pub(super) top_opening: &'a [Contour],
     pub(super) keepouts: &'a KeepoutMap,
     pub(super) closures: Vec<(String, Candidate)>,
+    pub(super) user_rail_exclusions: Vec<Vec<Vec2>>,
     pub(super) pcb_tabs: &'a [PcbTab],
     pub(super) shell_openings: &'a [CaseOpening],
     pub(super) env: &'a InternalEnvelope,

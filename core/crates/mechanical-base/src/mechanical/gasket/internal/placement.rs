@@ -8,11 +8,11 @@ const STRAIGHTNESS_TOLERANCE: f64 = 0.1;
 /// Slack for comparing accumulated run lengths, so a one-ulp coordinate change cannot flip a threshold.
 const LENGTH_EPSILON: f64 = 1e-6;
 
-struct Run {
-    points: Vec<Vec2>,
-    start: f64,
-    end: f64,
-    span: f64,
+pub(super) struct Run {
+    pub(super) points: Vec<Vec2>,
+    pub(super) start: f64,
+    pub(super) end: f64,
+    pub(super) span: f64,
 }
 
 fn merge(a: &Run, b: &Run) -> Option<Run> {
@@ -53,7 +53,7 @@ fn merge(a: &Run, b: &Run) -> Option<Run> {
     })
 }
 
-fn runs(region: &Region) -> Vec<Run> {
+pub(super) fn runs(region: &Region) -> Vec<Run> {
     let mut runs: Vec<Run> = vec![];
     for track in &region.tracks {
         let run = Run {

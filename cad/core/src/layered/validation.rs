@@ -169,6 +169,18 @@ pub(super) fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
                 z,
                 height,
             } => (id, points.as_slice(), z, height),
+            CaseFeature::PrismPocket {
+                id,
+                ring,
+                z,
+                height,
+            } => {
+                ring.validate()
+                    .map_err(|err| format!("{context}, feature '{id}' invalid ring: {err}"))?;
+                let feature_context = format!("{context}, feature '{id}'");
+                check_values(&feature_context, [*z, *height, z + height])?;
+                continue;
+            }
             CaseFeature::RoundSeat {
                 id,
                 at,

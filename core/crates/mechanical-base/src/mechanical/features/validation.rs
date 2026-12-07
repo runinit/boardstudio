@@ -234,6 +234,9 @@ fn value_matches_kind(kind: MechanicalFeatureKind, value: &MechanicalFeatureValu
         ) | (
             MechanicalFeatureKind::GasketSupport,
             MechanicalFeatureValue::GasketSupport { .. }
+        ) | (
+            MechanicalFeatureKind::MagneticRail,
+            MechanicalFeatureValue::MagneticRail { .. }
         )
     )
 }
@@ -275,6 +278,12 @@ fn validate_feature_value(feature_id: &str, value: &MechanicalFeatureValue) -> R
             }
             if let Some(width) = anchor.width {
                 finite("gasket support width", width)?;
+            }
+        }
+        MechanicalFeatureValue::MagneticRail { rail } => {
+            finite("magnetic rail anchor", rail.anchor)?;
+            if let Some(length) = rail.length {
+                finite("magnetic rail length", length)?;
             }
         }
     }

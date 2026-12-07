@@ -116,6 +116,53 @@ pub struct MechanicalGasketSupport {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MagneticRailAnchor {
+    pub id: String,
+    pub region_id: String,
+    pub outline_key: String,
+    pub anchor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<GasketPlacement>,
+    #[serde(default)]
+    pub unlinked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedMagneticRail {
+    pub id: String,
+    pub region_id: String,
+    pub outline_key: String,
+    pub anchor: f64,
+    pub at: Vec2,
+    pub channel_center: Vec2,
+    pub tangent: Vec2,
+    pub normal: Vec2,
+    pub length: f64,
+    pub channel_width: f64,
+    pub pocket_depth: f64,
+    pub land_width: f64,
+    pub lower_z_band: (f64, f64),
+    pub upper_z_band: (f64, f64),
+    pub profile: MagneticRailProfile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disc_centers: Vec<Vec2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<GasketPlacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_axis: Option<f64>,
+    #[serde(default)]
+    pub unlinked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MechanicalGasketTrack {
     pub region_id: String,
     pub start: Vec2,
@@ -159,6 +206,8 @@ pub struct MechanicalConfiguration {
     pub gasket: Option<Gasket>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure_mounts: Option<Vec<Mount>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnetic_rails: Option<Vec<MagneticRailAnchor>>,
     pub board_id: String,
     /// Monotonic reservation for authored opening identities.
     ///
@@ -229,6 +278,7 @@ impl Clone for MechanicalConfiguration {
             part_processes: self.part_processes.clone(),
             gasket: self.gasket.clone(),
             closure_mounts: self.closure_mounts.clone(),
+            magnetic_rails: self.magnetic_rails.clone(),
             board_id: self.board_id.clone(),
             next_opening_identity: self.next_opening_identity,
             next_critical_fit_identity: self.next_critical_fit_identity,
@@ -282,6 +332,8 @@ pub struct MechanicalAssembly {
     pub gasket_supports: Vec<MechanicalGasketSupport>,
     #[serde(default)]
     pub gasket_tracks: Vec<MechanicalGasketTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub magnetic_rails: Vec<ResolvedMagneticRail>,
     #[serde(default)]
     pub generated_hardware: Vec<MechanicalHardwareSpecification>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -780,5 +832,98 @@ mod tests {
             error.format_with_diagnostics(),
             "Primary error. First detail. Second detail."
         );
+    }
+
+    #[test]
+    fn magnetic_rails_configuration_round_trips_and_defaults() {
+        let base_json = serde_json::json!({
+            "boardId": "board",
+            "method": "printed",
+            "mount": "tray",
+            "plateThickness": 1.5,
+            "plateFoamThickness": 0.0,
+            "pcbThickness": 1.6,
+            "bottomFoamThickness": 0.0,
+            "batteryHeight": 0.0,
+            "bottomThickness": 3.0,
+            "plateToPcb": 3.5,
+            "wallThickness": 2.0,
+            "clearance": 0.4,
+            "profiles": []
+        });
+        let mut config: MechanicalConfiguration = serde_json::from_value(base_json).unwrap();
+        assert!(config.magnetic_rails.is_none());
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(!json.contains("magneticRails"));
+
+        let anchor = MagneticRailAnchor {
+            id: "rail:top:0".into(),
+            region_id: "region:0".into(),
+            outline_key: "outer:0".into(),
+            anchor: 0.5,
+            length: Some(30.0),
+            placement: Some(GasketPlacement::User),
+            unlinked: true,
+        };
+        config.magnetic_rails = Some(vec![anchor.clone()]);
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(json.contains("magneticRails"));
+        let decoded: MechanicalConfiguration = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.magnetic_rails, Some(vec![anchor.clone()]));
+
+        let resolved = ResolvedMagneticRail {
+            id: "rail:top:0".into(),
+            region_id: "region:0".into(),
+            outline_key: "outer:0".into(),
+            anchor: 0.5,
+            at: Vec2 { x: 60.0, y: 78.0 },
+            channel_center: Vec2 { x: 60.0, y: 80.5 },
+            tangent: Vec2 { x: 1.0, y: 0.0 },
+            normal: Vec2 { x: 0.0, y: 1.0 },
+            length: 30.0,
+            channel_width: 3.2,
+            pocket_depth: 2.1,
+            land_width: 5.2,
+            lower_z_band: (-0.4, 1.7),
+            upper_z_band: (1.7, 3.8),
+            profile: MagneticRailProfile::Bar {
+                end_cap: MagneticRailEndCap::Auto,
+            },
+            disc_centers: Vec::new(),
+            placement: Some(GasketPlacement::User),
+            pair_id: Some("rail:top:0:mirror".into()),
+            mirror_axis: Some(60.0),
+            unlinked: true,
+            fit_error: None,
+        };
+        let resolved_json = serde_json::to_string(&resolved).unwrap();
+        let decoded_resolved: ResolvedMagneticRail = serde_json::from_str(&resolved_json).unwrap();
+        assert_eq!(decoded_resolved, resolved);
+
+        let kind = MechanicalFeatureKind::MagneticRail;
+        let value = MechanicalFeatureValue::MagneticRail {
+            rail: anchor.clone(),
+        };
+        assert_eq!(
+            serde_json::from_str::<MechanicalFeatureKind>(&serde_json::to_string(&kind).unwrap())
+                .unwrap(),
+            kind
+        );
+        assert_eq!(
+            serde_json::from_str::<MechanicalFeatureValue>(&serde_json::to_string(&value).unwrap())
+                .unwrap(),
+            value
+        );
+
+        let set_change = crate::mechanical::change::MechanicalChange::SetMagneticRailPlacement {
+            rails: vec![anchor],
+        };
+        let reset_change = crate::mechanical::change::MechanicalChange::ResetMagneticRailPlacement;
+        for change in [set_change, reset_change] {
+            let wire = serde_json::to_string(&change).unwrap();
+            let round: crate::mechanical::change::MechanicalChange =
+                serde_json::from_str(&wire).unwrap();
+            assert_eq!(round, change);
+        }
     }
 }

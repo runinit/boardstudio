@@ -614,6 +614,9 @@ fn describe_value(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -
         MechanicalFeatureValue::GasketSupport { anchor } => {
             format!("{label} at {:?} along its region", anchor.anchor)
         }
+        MechanicalFeatureValue::MagneticRail { rail } => {
+            format!("{label} at {:?} along its region", rail.anchor)
+        }
     }
 }
 
@@ -624,6 +627,7 @@ pub fn feature_label(kind: MechanicalFeatureKind) -> &'static str {
         MechanicalFeatureKind::ClosureMount => "Closure mount",
         MechanicalFeatureKind::Opening => "Opening",
         MechanicalFeatureKind::GasketSupport => "Gasket support",
+        MechanicalFeatureKind::MagneticRail => "Magnetic rail",
     }
 }
 
@@ -674,6 +678,13 @@ fn configuration_feature(
             .find(|support| support.id == feature_id)
             .cloned()
             .map(|anchor| MechanicalFeatureValue::GasketSupport { anchor }),
+        MechanicalFeatureKind::MagneticRail => configuration
+            .magnetic_rails
+            .as_ref()?
+            .iter()
+            .find(|rail| rail.id == feature_id)
+            .cloned()
+            .map(|rail| MechanicalFeatureValue::MagneticRail { rail }),
     }
 }
 

@@ -221,7 +221,7 @@ pub(super) fn region_inputs(input: &PreparedCaseIR) -> Result<RegionInputs<'_>, 
                 CaseFeature::ConicalSeat {
                     id, at, z, height, ..
                 } => (id, at, z, height),
-                CaseFeature::SupportPrism { .. } => return None,
+                CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => return None,
             };
             body.feature_semantics
                 .get(id)
@@ -474,6 +474,20 @@ pub(super) fn region_features(
                 features.push(f);
             }
             CaseFeature::SupportPrism { .. } => {}
+            CaseFeature::PrismPocket {
+                id,
+                ring,
+                z,
+                height,
+            } => {
+                features.push(feature(
+                    id.clone(),
+                    contours::exact_ring_to_ring(ring, id, false)?,
+                    *z,
+                    *height,
+                    false,
+                )?);
+            }
         }
     }
     let before_openings = features.len();

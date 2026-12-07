@@ -358,6 +358,7 @@ fn compile_architecture(
         .extend(compiled.generated_materials);
     resolver.result.gasket_supports = compiled.gasket_supports;
     resolver.result.gasket_tracks = compiled.gasket_tracks;
+    resolver.result.magnetic_rails = compiled.magnetic_rails;
     if let Some(suggested_mounts) = compiled.suggested_mounts {
         resolver.result.suggested_mounts = suggested_mounts;
     }

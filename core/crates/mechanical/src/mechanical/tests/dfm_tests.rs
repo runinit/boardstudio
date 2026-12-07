@@ -718,3 +718,78 @@ fn profiled_cnc_cavities_clear_sharp_pcb_corners() {
         }
     }
 }
+
+#[test]
+fn dfm_screens_cnc_square_magnet_rails_tool_diameter_pocket_floor_and_powder_cavity() {
+    use ManufacturingProcessProfile::*;
+
+    // 1. Sharp rectangular CNC magnetic bar pocket triggers square-end warning and thin floor error.
+    let sharp_bar = ExactRing::from_polygon(&crate::test_support::rect_points(5.0, 5.0, 35.0, 8.2));
+    let (config, body) = with_ops(
+        JlcCncMetal,
+        vec![BodyOp::SubtractPrism {
+            id: "magnet-rail-lower:top:0".into(),
+            ring: sharp_bar.clone(),
+            z_min: 0.3,
+            z_max: 2.4,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        }],
+    );
+    let findings = check_part(&config, &body);
+    assert!(
+        findings.iter().any(
+            |f| f.id.starts_with("mechanical:dfm:magnet-rail-square-end:")
+                && f.severity == Severity::Warning
+        ),
+        "expected CNC square-end magnet rail warning: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:dfm:pocket-floor:")
+                && f.severity == Severity::Error),
+        "expected thin pocket-floor error: {findings:?}"
+    );
+
+    // 2. Narrow CNC magnetic rail channel (< 2.0 mm) fails CNC tool-diameter check.
+    let narrow_bar =
+        ExactRing::from_polygon(&crate::test_support::rect_points(5.0, 5.0, 35.0, 6.5));
+    let (cnc_cfg, cnc_narrow) = with_ops(
+        JlcCncMetal,
+        vec![BodyOp::SubtractPrism {
+            id: "magnet-rail-lower:narrow:0".into(),
+            ring: narrow_bar.clone(),
+            z_min: 1.2,
+            z_max: 3.0,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        }],
+    );
+    let cnc_findings = check_part(&cnc_cfg, &cnc_narrow);
+    assert!(
+        cnc_findings
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:dfm:magnet-tool-diameter:")
+                && f.severity == Severity::Error),
+        "expected CNC tool-diameter error: {cnc_findings:?}"
+    );
+
+    // 3. Narrow MJF powder cavity (< 2.0 mm) fails powder-cavity check.
+    let (mjf_cfg, mjf_narrow) = with_ops(
+        Jlc3dpMjfSls,
+        vec![BodyOp::SubtractPrism {
+            id: "magnet-pocket-lower:narrow:0".into(),
+            ring: narrow_bar,
+            z_min: 1.2,
+            z_max: 3.0,
+            semantic: Some(FeatureSemantic::MagnetPocket),
+        }],
+    );
+    let mjf_findings = check_part(&mjf_cfg, &mjf_narrow);
+    assert!(
+        mjf_findings
+            .iter()
+            .any(|f| f.id.starts_with("mechanical:dfm:powder-cavity:")
+                && f.severity == Severity::Warning),
+        "expected MJF powder-cavity warning: {mjf_findings:?}"
+    );
+}

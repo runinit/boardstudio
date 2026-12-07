@@ -342,31 +342,67 @@ impl BodyCheck<'_> {
 
     fn seats(&mut self, features: &[FeatureDetail<'_>], base: f64, top: f64) {
         for detail in features {
-            let (id, at, low, height, width, narrow) = match detail.feature.as_ref() {
-                CaseFeature::RoundSeat {
-                    id,
-                    at,
-                    z,
-                    height,
-                    diameter,
-                } => (id, at, *z, height, *diameter, *diameter),
-                CaseFeature::ConicalSeat {
-                    id,
-                    at,
-                    z,
-                    height,
-                    diameter,
-                    end_diameter,
-                } => (
-                    id,
-                    at,
-                    *z,
-                    height,
-                    diameter.max(*end_diameter),
-                    diameter.min(*end_diameter),
-                ),
-                CaseFeature::SupportPrism { .. } => continue,
-            };
+            let sampled_ring;
+            let (id, probe, low, height, width, narrow, square_end, arc_radius) =
+                match detail.feature.as_ref() {
+                    CaseFeature::RoundSeat {
+                        id,
+                        at,
+                        z,
+                        height,
+                        diameter,
+                    } => (id, *at, *z, *height, *diameter, *diameter, false, None),
+                    CaseFeature::ConicalSeat {
+                        id,
+                        at,
+                        z,
+                        height,
+                        diameter,
+                        end_diameter,
+                    } => (
+                        id,
+                        *at,
+                        *z,
+                        *height,
+                        diameter.max(*end_diameter),
+                        diameter.min(*end_diameter),
+                        false,
+                        None,
+                    ),
+                    CaseFeature::PrismPocket {
+                        id,
+                        ring,
+                        z,
+                        height,
+                    } => {
+                        sampled_ring = crate::geometry::tessellate_exact_ring(ring, 0.005);
+                        if sampled_ring.len() < 3 {
+                            continue;
+                        }
+                        let centroid = Vec2 {
+                            x: sampled_ring.iter().map(|p| p.x).sum::<f64>()
+                                / sampled_ring.len() as f64,
+                            y: sampled_ring.iter().map(|p| p.y).sum::<f64>()
+                                / sampled_ring.len() as f64,
+                        };
+                        let narrow = polygon_narrow_width(&sampled_ring);
+                        let arc_radius = ring
+                            .segments
+                            .iter()
+                            .filter_map(|seg| match seg {
+                                RingSegment::Arc { end, center, .. } => {
+                                    Some((end.x - center.x).hypot(end.y - center.y))
+                                }
+                                RingSegment::Line { .. } => None,
+                            })
+                            .min_by(f64::total_cmp);
+                        let square_end = arc_radius.is_none() || sharp_corner(&sampled_ring);
+                        (
+                            id, centroid, *z, *height, narrow, narrow, square_end, arc_radius,
+                        )
+                    }
+                    CaseFeature::SupportPrism { .. } => continue,
+                };
             self.hole(Some(id), narrow);
             let high = low + height;
             let semantic = detail.semantic;
@@ -376,6 +412,55 @@ impl BodyCheck<'_> {
             );
             let tap = semantic == Some(FeatureSemantic::TappedHole);
             let cnc = self.rules.pocket_tool.is_some();
+            if matches!(
+                semantic,
+                Some(FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket)
+            ) && let Some(tool) = self.rules.pocket_tool
+            {
+                if square_end {
+                    self.emit(
+                        "magnet-rail-square-end",
+                        Some(id),
+                        Severity::Warning,
+                        "CNC magnetic rail channel has square ends; switch end cap to Rounded or Auto for endmill accessibility.".into(),
+                    );
+                }
+                self.minimum(
+                    "magnet-tool-diameter",
+                    Some(id),
+                    narrow,
+                    Minimum(2.0 * tool.radius.0, 2.0 * tool.radius.1),
+                    "magnet pocket width",
+                    "Widen the pocket or use a smaller endmill",
+                );
+                if let Some(radius) = arc_radius {
+                    self.minimum(
+                        "magnet-tool-radius",
+                        Some(id),
+                        radius,
+                        tool.radius,
+                        "magnet pocket corner radius",
+                        "Widen the pocket or use a smaller endmill",
+                    );
+                }
+                let r = arc_radius.unwrap_or(narrow / 2.0);
+                if r > EPSILON && height / r > tool.depth_to_radius + EPSILON {
+                    let limit = tool.depth_to_radius;
+                    self.emit(
+                        "magnet-pocket-depth",
+                        Some(id),
+                        if self.process.strict {
+                            Severity::Error
+                        } else {
+                            Severity::Warning
+                        },
+                        format!(
+                            "CNC magnet pocket depth is {:.1} times its corner radius. Reduce depth or widen the pocket to meet the {limit}:1 limit.",
+                            height / r
+                        ),
+                    );
+                }
+            }
             // The lead is part of the same bore; report hardware compatibility once.
             if semantic == Some(FeatureSemantic::HeatSetInsert)
                 && (cnc || self.process.profile == ManufacturingProcessProfile::Jlc3dpSla)
@@ -399,7 +484,7 @@ impl BodyCheck<'_> {
                 if let CaseFeature::SupportPrism {
                     points, z, height, ..
                 } = feature.feature.as_ref()
-                    && polygon_contains(points, *at)
+                    && polygon_contains(points, probe)
                 {
                     seat_base = seat_base.min(*z);
                     seat_top = seat_top.max(z + height);
@@ -409,7 +494,7 @@ impl BodyCheck<'_> {
                         self.minimum(
                             "boss-wall",
                             Some(id),
-                            point_ring_distance(*at, points) - width / 2.,
+                            point_ring_distance(probe, points) - width / 2.,
                             Minimum(surround, surround),
                             "insert or tap surround",
                             "Widen the closure boss",
@@ -554,6 +639,38 @@ fn remaining_stock(base: f64, top: f64, low: f64, high: f64) -> Option<f64> {
         (true, false) => Some(top - high),
         (false, true) => Some(low - base),
         (false, false) => Some((low - base).min(top - high)),
+    }
+}
+
+fn polygon_narrow_width(points: &[Vec2]) -> f64 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let mut min_width = f64::INFINITY;
+    for i in 0..points.len() {
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len = dx.hypot(dy);
+        if len <= EPSILON {
+            continue;
+        }
+        let nx = -dy / len;
+        let ny = dx / len;
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for p in points {
+            let proj = p.x * nx + p.y * ny;
+            lo = lo.min(proj);
+            hi = hi.max(proj);
+        }
+        min_width = min_width.min(hi - lo);
+    }
+    if min_width.is_finite() {
+        min_width
+    } else {
+        narrow_dimension(points)
     }
 }
 

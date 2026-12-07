@@ -42,7 +42,7 @@ fn assert_blind_roofs_safe(assembly: &MechanicalAssembly, min_roof: f64) {
             let (id, z, height) = match feature {
                 CaseFeature::RoundSeat { id, z, height, .. }
                 | CaseFeature::ConicalSeat { id, z, height, .. } => (id, *z, *height),
-                CaseFeature::SupportPrism { .. } => continue,
+                CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => continue,
             };
             let Some(semantic) = body.body.feature_semantics.get(id).copied() else {
                 continue;

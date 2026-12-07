@@ -248,6 +248,10 @@ pub enum MechanicalChange {
         anchors: Vec<MechanicalGasketAnchor>,
     },
     ResetGasketPlacement,
+    SetMagneticRailPlacement {
+        rails: Vec<MagneticRailAnchor>,
+    },
+    ResetMagneticRailPlacement,
     AssignSwitchProfile {
         definition_id: String,
         family: MechanicalSwitchFamily,

@@ -55,11 +55,27 @@ impl InternalGasket<'_> {
             .iter()
             .map(|(_, c, length, width)| self.pocket(c, *length, *width))
             .collect();
-        let lands: Vec<Vec<Vec2>> = self
+        let mut lands: Vec<Vec<Vec2>> = self
             .closures
             .iter()
             .map(|(_, c)| self.closure_land_poly(c, env.clearance, 0.))
             .collect();
+        if let Some(spec) = self.magnetic_rail_spec() {
+            for rail in &result.magnetic_rails {
+                let c = Candidate {
+                    at: rail.at,
+                    tangent: rail.tangent,
+                    normal: rail.normal,
+                    anchor: rail.anchor,
+                };
+                lands.push(rectangle(
+                    &c,
+                    rail.length + 2.0 * spec.min_wall_mm + 2.0 * env.clearance,
+                    -env.rail_inner,
+                    env.outer_offset,
+                ));
+            }
+        }
         let mut stops = Vec::new();
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
@@ -497,10 +513,20 @@ impl InternalGasket<'_> {
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let env = self.env;
-        if self.is_magnets() {
+        if self.is_magnetic_rails() {
+            self.build_magnetic_rail_features(
+                &mut shells.bottom_features,
+                &mut shells.top_features,
+                &mut shells.bottom_semantics,
+                &mut shells.top_semantics,
+                result,
+            )?;
+        } else if self.is_magnets() {
             self.build_magnet_features(
                 &mut shells.bottom_features,
                 &mut shells.top_features,
+                &mut shells.bottom_semantics,
+                &mut shells.top_semantics,
                 result,
             )?;
         } else {

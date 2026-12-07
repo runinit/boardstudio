@@ -121,7 +121,8 @@ pub fn pair_findings(document: &ProjectDoc, board_contours: &[BoardContours]) ->
                                         <= wall_margin
                             })
                         }
-                        MechanicalFeatureValue::GasketSupport { .. } => false,
+                        MechanicalFeatureValue::GasketSupport { .. }
+                        | MechanicalFeatureValue::MagneticRail { .. } => false,
                     };
                 let conflicts = local_conflict(&value, instance, pair, None);
                 let subject = match feature.kind {
@@ -129,6 +130,7 @@ pub fn pair_findings(document: &ProjectDoc, board_contours: &[BoardContours]) ->
                     MechanicalFeatureKind::ClosureMount => "closure mount",
                     MechanicalFeatureKind::Opening => "opening",
                     MechanicalFeatureKind::GasketSupport => "gasket support",
+                    MechanicalFeatureKind::MagneticRail => "magnetic rail",
                 };
                 if outside {
                     let scope = if feature.kind == MechanicalFeatureKind::ClosureMount {
@@ -244,7 +246,8 @@ pub fn value_point(value: &MechanicalFeatureValue) -> Option<Vec2> {
                     }),
             )
         }
-        MechanicalFeatureValue::GasketSupport { .. } => None,
+        MechanicalFeatureValue::GasketSupport { .. }
+        | MechanicalFeatureValue::MagneticRail { .. } => None,
     }
 }
 
@@ -308,7 +311,8 @@ pub fn local_conflict(
             opening_points = opening.points();
             Footprint::Polygon(&opening_points)
         }
-        MechanicalFeatureValue::GasketSupport { .. } => Footprint::Polygon(resolved_pad?),
+        MechanicalFeatureValue::GasketSupport { .. }
+        | MechanicalFeatureValue::MagneticRail { .. } => Footprint::Polygon(resolved_pad?),
     };
     let configuration = instance.mechanical.as_ref()?;
     let local = |id: &str| {

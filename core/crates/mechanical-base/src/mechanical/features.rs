@@ -190,6 +190,9 @@ fn map_value(
         MechanicalFeatureValue::GasketSupport { anchor } => MechanicalFeatureValue::GasketSupport {
             anchor: anchor.clone(),
         },
+        MechanicalFeatureValue::MagneticRail { rail } => {
+            MechanicalFeatureValue::MagneticRail { rail: rail.clone() }
+        }
     }
 }
 
@@ -334,6 +337,7 @@ fn value_id(value: &MechanicalFeatureValue) -> &str {
         MechanicalFeatureValue::Mount { mount } => &mount.id,
         MechanicalFeatureValue::Opening { opening } => &opening.id,
         MechanicalFeatureValue::GasketSupport { anchor } => &anchor.id,
+        MechanicalFeatureValue::MagneticRail { rail } => &rail.id,
     }
 }
 
@@ -451,6 +455,12 @@ pub fn install_feature(
                 .get_or_insert_with(super::profiles::default_gasket_layout);
             upsert_feature_item(&mut layout.supports, anchor, |entry| &entry.id);
         }
+        (MechanicalFeatureKind::MagneticRail, MechanicalFeatureValue::MagneticRail { rail }) => {
+            let mut rail = rail.clone();
+            rail.id = feature_id.to_owned();
+            let rails = configuration.magnetic_rails.get_or_insert_with(Vec::new);
+            upsert_feature_item(rails, rail, |entry| &entry.id);
+        }
         _ => {
             return Err(format!(
                 "Mechanical feature {feature_id:?} has a value that does not match its kind."
@@ -482,6 +492,11 @@ pub fn remove_feature(
         MechanicalFeatureKind::GasketSupport => {
             if let Some(layout) = configuration.gasket_layout.as_mut() {
                 layout.supports.retain(|anchor| anchor.id != feature_id);
+            }
+        }
+        MechanicalFeatureKind::MagneticRail => {
+            if let Some(rails) = configuration.magnetic_rails.as_mut() {
+                rails.retain(|rail| rail.id != feature_id);
             }
         }
     }

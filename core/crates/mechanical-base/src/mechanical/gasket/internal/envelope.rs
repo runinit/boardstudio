@@ -9,6 +9,8 @@ use crate::model::*;
 pub(super) struct InternalEnvelope {
     pub(super) compressed: f64,
     pub(super) front: f64,
+    pub(super) rail_inner: f64,
+    pub(super) groove_inner_offset: f64,
     pub(super) seam: f64,
     pub(super) pad_inner: f64,
     pub(super) contact: f64,
@@ -283,6 +285,63 @@ pub(super) fn resolve_internal_envelope(
     let wall = two_piece
         .map(|spec| config.wall_thickness.max(spec.bezel_margin))
         .unwrap_or(config.wall_thickness);
+    let o_ring_cs = if style == GasketStyle::ORing {
+        match spec.compression {
+            Some(compression) => compression.free_thickness_mm.clamp(1.5, 4.0),
+            None if config.gasket_layout.is_some() => foam.width.clamp(1.5, 4.0),
+            None => 2.0,
+        }
+    } else {
+        0.0
+    };
+    let rail_inner = if style == GasketStyle::ORing {
+        front + o_ring_cs + clearance
+    } else {
+        front
+    };
+    let step_dims = two_piece
+        .and_then(|spec| spec.lip.as_ref())
+        .map(|lip| (lip.width, lip.radial_clearance))
+        .or(match spec.closure {
+            Some(CaseClosureSpec::Magnets { .. }) => Some((1.0, 0.2)),
+            Some(CaseClosureSpec::MagneticRails {
+                radial_clearance_mm,
+                ..
+            }) => Some((1.0, *radial_clearance_mm)),
+            _ => None,
+        });
+    let groove_inner_offset = step_dims
+        .map(|(step_width, step_rc)| (wall + step_rc).max(step_width + step_rc + 0.4))
+        .unwrap_or(0.0);
+    let closure_cavity_floor = match spec.closure {
+        Some(CaseClosureSpec::Magnets { diameter_mm, .. }) => {
+            let pocket_diameter = diameter_mm + MAGNET_POCKET_ALLOWANCE_MM;
+            let required_outer = front
+                + MAGNET_MIN_WALL_MM
+                + clearance
+                + pocket_diameter
+                + MAGNET_MIN_WALL_MM
+                + groove_inner_offset
+                + OFFSET_GRID_ALLOWANCE;
+            required_outer - wall
+        }
+        Some(CaseClosureSpec::MagneticRails {
+            strip_width_mm,
+            recess_clearance_mm,
+            min_wall_mm,
+            ..
+        }) => {
+            let channel_width = strip_width_mm + 2.0 * recess_clearance_mm;
+            let required_outer = rail_inner
+                + min_wall_mm
+                + channel_width
+                + min_wall_mm
+                + groove_inner_offset
+                + OFFSET_GRID_ALLOWANCE;
+            required_outer - wall
+        }
+        _ => front + 2. * closure_radius + settings.tolerance - wall,
+    };
     let cavity_radius = dfm::cavity_corner_radius(config, "bottom", parting - floor_z);
     let cavity_offset = dfm::cavity_clearance(config.clearance, cavity_radius)
         .max(component_offset)
@@ -290,12 +349,14 @@ pub(super) fn resolve_internal_envelope(
             pocket_outer + settings.tolerance + OFFSET_GRID_ALLOWANCE
                 - (wall - settings.minimum_wall),
         )
-        .max(front + 2. * closure_radius + settings.tolerance - wall);
+        .max(closure_cavity_floor);
     let outer_offset = cavity_offset + wall;
     Ok((
         InternalEnvelope {
             compressed,
             front,
+            rail_inner,
+            groove_inner_offset,
             seam,
             pad_inner,
             contact,

@@ -132,7 +132,9 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetOpeningDimension { .. }
         | MechanicalChange::SetMountPosition { .. }
         | MechanicalChange::SetGasketSupportPlacement { .. }
-        | MechanicalChange::ResetGasketPlacement => (false, true),
+        | MechanicalChange::ResetGasketPlacement
+        | MechanicalChange::SetMagneticRailPlacement { .. }
+        | MechanicalChange::ResetMagneticRailPlacement => (false, true),
         // Pure settings that normalize without moving generated holes.
         MechanicalChange::SetMethod(_)
         | MechanicalChange::SetMount(_)
