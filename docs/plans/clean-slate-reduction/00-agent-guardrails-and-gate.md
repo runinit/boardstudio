@@ -57,14 +57,15 @@ Moving 10,000 lines from `core/crates/mirrored-half` to `core/crates/engine` is 
 - **Keep Rust + Dioxus + `rust-ui.com` primitives.** Do not introduce JS frameworks, new B-Rep kernels, or unapproved crate dependencies (check [deny.toml](../../../deny.toml) before adding any crate).
 
 ### Law 9 — Performance & Bundle Non-Regression Floor
-Every completed wave MUST verify (at integration, not inside parallel lanes) that compared to the prior wave baseline (and original `dev` `5aae86ff4`):
-- Release page WASM bytes do not regress past the current baseline (`18.38 MiB` / `19,276,206 B` post-P2, down from `27.05 MB` on `5aae86ff4`, with zero `core-worker.wasm`).
-- Full `check.py` wall time stays `<= 60–75s` warm (post-Wave-6 baseline `42.7s`).
+Every completed wave MUST verify at **wave closeout** (not inside parallel lanes or intermediate sub-wave merges) that compared to the prior wave baseline (and original `dev` `5aae86ff4`):
+- Release page WASM bytes do not regress past the current baseline (`18.38 MiB` / `19,276,206 B` post-P2, down from `27.05 MB` on `5aae86ff4`, with zero `core-worker.wasm`). Run fat-LTO `python3 scripts/build-web.py` / `check.py release` **only** when explicitly gating shipping WASM byte size or release packaging; for non-size-gate verification release builds or local benchmarks, use thin-LTO `python3 scripts/build-web.py --bench` (`python3 scripts/check.py bench-build`). Never run a redundant fat-LTO `build-web.py` + duplicate standalone `run-drag-browser.py --suite case-live` after `check.py` unless benchmarking or explicitly gating release packaging.
+- Full `check.py` wall time stays `<= 60–75s` warm (post-Wave-6 baseline `42.7s`, excluding auto-triggered/explicit `case-live` + `case-placement` lanes).
 - Cold startup and drag-to-save latency stay non-regressed (`<= 323 ms` cold startup, `<= 25 ms` drag-to-saved).
 
 ### Law 10 — Strict Orchestration & Worktree Hygiene
 - **Max 4 parallel subagent worktrees** at any time; zero overlapping file ownership between active lanes.
-- **No full `check.py`, release builds, or Chrome suites inside parallel worktrees** — run only fast targeted `cargo check` / `cargo test -p <crate>` under the shared lock (`~/.cache/tmp/boardstudio-build.lock`, `BOARDSTUDIO_BUILD_LOCK_FD=9`, `TMPDIR="$HOME/.cache/tmp"`).
+- **Avoid unnecessary foundational-crate churn:** Avoid editing foundational crates (`web/crates/ui-primitives`, `core/crates/mechanical-base`) across separate sub-waves unless required; batch foundational edits into a single merge so `lint`, `test`, and `wasm-check` (`incremental = false`) do not trigger repeated full-workspace rebuilds.
+- **Tiered verification (`quick` intermediate, full at closeout):** Inside parallel worktrees, run only fast targeted `cargo check` / `cargo test -p <crate>` under the shared lock (`exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9`, `BOARDSTUDIO_BUILD_LOCK_FD=9`, `TMPDIR="$HOME/.cache/tmp"`). For intermediate sub-wave merges on the coordinator branch, run `python3 scripts/check.py repo tooling` + `python3 scripts/check.py quick`; reserve full `python3 scripts/check.py` (plus explicit `python3 scripts/check.py case-live` / `--with-case-live` when gating Case) for wave closeout.
 - **Unattended Soft-Delete Rule:** To avoid interactive shell safety prompts during unattended runs (especially in Codex), implementers MUST delete files by moving them out of the worktree (`mkdir -p /tmp/boardstudio-trash/<track> && mv <paths> /tmp/boardstudio-trash/<track>/`) and staging with `git add -u`, NEVER `rm`, `rm -rf`, or `git rm`.
 - **Immediately `git worktree remove`** every merged or abandoned delegate worktree; never leave stale worktrees accumulating gigabytes of `target/` directories.
 - **Review the actual `git diff --stat` and `check_reduction.py` output** before merging any subagent branch.
@@ -127,7 +128,7 @@ At the end of **each wave**, the Orchestrator MUST dispatch one **read-only** au
 2. **Structural Gate & Anti-Bloat (`check_reduction.py`):** Did the combined wave commit exit `0` against the true wave base on all structural hard gates (`--must-delete`, `--forbid-symbol`, `--max-file-lines`, `--max-pattern`, `--max-relocation-ratio`, `LAYER-DIRECTION`) and the wave's anti-bloat floor (treating numeric LOC targets as advisory/observational only — never failing a clean diff for not hitting an arbitrary negative LOC quota)?
 3. **Deleted Manifest & Forbidden Symbols:** Are 100% of `--must-delete` files gone from `git ls-files` and 0 `--forbid-symbol` hits present?
 4. **No Regressions / Bloat:** No new `*_trial.py` / `measure-*.py` scripts, no >100-line `.evidence/` inventories, no raw HTML controls left behind, and no WASM/startup/build regressions.
-5. **Test Suite Verification:** Did `cargo fmt --all --check` and full `python3 scripts/check.py` (including `run-drag-browser.py` where applicable) pass on the merged wave commit?
+5. **Test Suite Verification:** Did `cargo fmt --all --check` and full closeout `python3 scripts/check.py` (with `case-live` + `case-placement` auto-triggered or run via `check.py case-live` where applicable, without redundant fat-LTO release builds or duplicate standalone `case-live` runs) pass on the merged wave commit?
 6. **Worktree Hygiene:** Were merged/abandoned delegate worktrees pruned cleanly?
 
 ### Mandatory Verdict Format

@@ -42,12 +42,13 @@ python3 scripts/serve-web.py web/target/site 4173
 ```
 
 `--fast` skips `wasm-opt` for runtime providers and builds the Dioxus page without
-release optimization. Use `python3 scripts/build-web.py` for the optimized release
-build; it reruns `wasm-pack` for a release provider only when that provider's raw WASM,
-tools or staged outputs changed. For local performance benchmarks, `--bench` builds the
-release page with the faster-linking thin-LTO `wasm-bench` profile (never ship it), and
-`--reuse-page` re-stages providers and assets around the last built page without
-rebuilding it.
+release optimization. Use `python3 scripts/build-web.py` for the optimized fat-LTO release
+build (shipping and WASM size gates); it reruns `wasm-pack` for a release provider only when
+that provider's raw WASM, tools or staged outputs changed. For local performance benchmarks
+and non-size-gate verification release builds, `--bench` (or `python3 scripts/check.py bench-build`)
+builds the release page with the faster-linking thin-LTO `wasm-bench` profile (never ship it
+or use it for WASM size gates), and `--reuse-page` re-stages providers and assets around the
+last built page without rebuilding it.
 
 The build creates `web/target/site/site-subpath/boardstudio`, the `/boardstudio/` route
 GitHub Pages publishes. Add `--routes subpath,root` to also package the root route in
@@ -79,10 +80,11 @@ Cleanup is deferred when browser coordination is unavailable or any saved projec
 Two commands, by purpose:
 
 ```sh
-python3 scripts/check.py quick   # the routine loop: only what your changes touch
-python3 scripts/check.py build   # checked web build without wasm-opt
-python3 scripts/check.py browser # mounted browser tests and browser smoke checks
-python3 scripts/check.py         # the full pre-PR check
+python3 scripts/check.py quick     # the routine loop: only what your changes touch
+python3 scripts/check.py build     # checked web build without wasm-opt
+python3 scripts/check.py browser   # mounted browser tests and browser smoke checks
+python3 scripts/check.py case-live # parallel Case live-drag + hardware-placement suites
+python3 scripts/check.py           # the full pre-PR check
 ```
 
 A single Core Rust test runs with `cargo test -p boardstudio_core --test integration <filter>`.
@@ -108,9 +110,14 @@ run the full provider-and-packaging `build` step.
 Clippy, native Rust and provider tests, a checked web build, native/WASM boundary checks and mounted
 headless browser tests. Name steps (`python3 scripts/check.py --list`) to run only some. Each command
 and step prints its wall time. The checked `build` skips `wasm-opt` and the optimized page build; the
-opt-in `release` step (`python3 scripts/check.py release`) keeps both and is what ships.
-Running the `browser` step by itself first rebuilds the checked page so its real-page drag smoke
-uses current frontend assets.
+opt-in `release` step (`python3 scripts/check.py release`) keeps both with fat LTO and is what ships,
+while `bench-build` (`python3 scripts/check.py bench-build`) builds the thin-LTO `wasm-bench` page for
+local benchmarks and non-size-gate verification. Running the `browser` or `case-live` step by itself
+first rebuilds the checked page so its real-page smokes use current frontend assets. In `browser`,
+the parallel `case-live` and `case-placement` suites always run on CI and auto-trigger locally when
+`case`, `renderer`, `ui-shared::viewport_3d`, `core-mechanical*`, `cad`, `worker-host`, or
+`scripts/run-drag-browser.py` change; otherwise `check.py` logs why they were skipped and they can be
+invoked explicitly with `python3 scripts/check.py case-live` or `--with-case-live`.
 
 **Old-CSS count.** The `repo` step reports how many `.board-*` and `.m1-*` selectors and `--wb-*` variables
 remain under `web/` (distinct names, build output skipped) and never fails on them. `python3 scripts/check.py old-css`

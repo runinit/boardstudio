@@ -180,7 +180,7 @@ class QuickPlanTests(unittest.TestCase):
                     plan = dict(check.quick_plan(selection, PACKAGES))
                     self.assertEqual(plan["test"], check.CARGO_TESTS)
                     self.assertEqual(plan["browser"], [command for command in check.browser()
-                                                     if command != check.DRAG_SMOKE])
+                                                     if command[:2] != check.DRAG_SMOKE])
                     runner = [command for command in plan["browser"]
                               if "scripts/run-wasm-tests.py" in command]
                     self.assertEqual(len(runner), 1)
@@ -193,7 +193,7 @@ class QuickPlanTests(unittest.TestCase):
         self.assertEqual(plan["lint"], check.LINT)
         self.assertEqual(plan["test"], check.CARGO_TESTS)
         self.assertEqual(plan["browser"], [command for command in check.browser()
-                                             if command != check.DRAG_SMOKE])
+                                             if command[:2] != check.DRAG_SMOKE])
 
     def test_quick_scopes_native_and_wasm_clippy_to_affected_packages(self):
         # Editing a crate outside WEB_WASM_LINT_PACKAGES whose dependents do not

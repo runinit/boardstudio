@@ -1011,7 +1011,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--debug", action="store_true", help="build Dioxus without release optimization")
     parser.add_argument("--fast", action="store_true", help="checked build without wasm-opt")
     parser.add_argument("--bench", action="store_true",
-                        help="release page with the faster-linking `wasm-bench` profile (thin LTO); local benchmarks only")
+                        help="release page with the faster-linking `wasm-bench` profile (thin LTO); "
+                             "local benchmarks and non-size-gate verification builds only (never ship)")
     parser.add_argument("--reuse-page", action="store_true",
                         help="skip the page build and re-stage providers and assets around the last built page")
     parser.add_argument("--skip-providers", action="store_true",

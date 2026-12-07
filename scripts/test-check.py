@@ -16,7 +16,13 @@ import check
 class CheckTests(unittest.TestCase):
     def test_browser_targets_and_wasm_lint_are_independent(self):
         self.assertEqual(check.browser(),
-                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
+                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CAD_BROWSER, check.OFFLINE_SMOKE,
+                          *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
+        self.assertEqual(check.browser(include_case_live=True),
+                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE,
+                          check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
+        self.assertEqual(check.STEPS["case-live"], (False, [check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE]))
+        self.assertEqual(check.STEPS["bench-build"], (False, [[check.PY, "scripts/build-web.py", "--bench"]]))
         self.assertEqual(check.BROWSER_PREBUILDS, [check.PAGE_TEST_BUILD])
         self.assertNotIn("browser-packaged", check.STEPS)
         self.assertNotIn("browser-wasm", check.STEPS)
@@ -73,14 +79,58 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(state["page"], "/tmp/page.wasm")
         self.assertEqual(env[check.TEST_CSS_READY], "1")
 
-    def test_drag_smoke_plan_skips_page_prebuild_without_browser(self):
+    def test_drag_smoke_and_case_live_plans_skip_page_prebuild_without_browser(self):
+        for step in ("drag-smoke", "case-live"):
+            with self.subTest(step=step):
+                with patch.object(check.browser_tools, "locate_chrome"), \
+                     patch.object(check.browser_tools, "locate_chromedriver"), \
+                     patch.object(check, "run_plan") as execute:
+                    check.run([step])
+                plan = dict(execute.call_args.args[0])
+                self.assertIn(step, plan)
+                self.assertNotIn(check.PAGE_TEST_BUILD, plan["build"])
+
         with patch.object(check.browser_tools, "locate_chrome"), \
              patch.object(check.browser_tools, "locate_chromedriver"), \
              patch.object(check, "run_plan") as execute:
-            check.run(["drag-smoke"])
+            check.run(["bench-build", "case-live"])
         plan = dict(execute.call_args.args[0])
-        self.assertIn("drag-smoke", plan)
-        self.assertNotIn(check.PAGE_TEST_BUILD, plan["build"])
+        self.assertIn("bench-build", plan)
+        self.assertNotIn("build", plan)
+        self.assertEqual(plan["case-live"], check.CASE_LIVE_SUITES)
+
+    def test_case_live_trigger_reason_covers_ci_overrides_paths_and_fail_closed(self):
+        self.assertEqual(check.case_live_trigger_reason(force=True, env={}, changed=[]), (True, "--with-case-live"))
+        self.assertEqual(check.case_live_trigger_reason(env={"CI": "true"}, changed=[]), (True, "CI"))
+        self.assertEqual(check.case_live_trigger_reason(env={"CI": "true", check.CASE_LIVE_ENV: "0"}, changed=[]),
+                         (True, "CI"))
+        self.assertEqual(check.case_live_trigger_reason(env={check.CASE_LIVE_ENV: "1"}, changed=[]),
+                         (True, f"{check.CASE_LIVE_ENV}=1"))
+        self.assertEqual(check.case_live_trigger_reason(env={check.CASE_LIVE_ENV: "0"},
+                                                        changed=["web/crates/case/src/lib.rs"]),
+                         (False, f"{check.CASE_LIVE_ENV}=0"))
+        for trigger_path in (
+            "web/crates/case/src/workspace.rs",
+            "renderer/src/lib.rs",
+            "web/crates/ui-shared/src/viewport_3d/mod.rs",
+            "web/crates/ui-shared/src/viewport_3d.rs",
+            "core/crates/mechanical-base/src/lib.rs",
+            "core/crates/mechanical/src/lib.rs",
+            "cad/core/src/lib.rs",
+            "web/crates/worker-host/src/cad_worker.rs",
+            "scripts/run-drag-browser.py",
+        ):
+            with self.subTest(path=trigger_path):
+                include, reason = check.case_live_trigger_reason(env={}, changed=[trigger_path])
+                self.assertTrue(include)
+                self.assertIn(trigger_path, reason)
+        include, reason = check.case_live_trigger_reason(env={}, changed=["web/crates/parts/src/lib.rs", "README.md"])
+        self.assertFalse(include)
+        self.assertIn("no case/renderer/viewport_3d/mechanical/cad", reason)
+        with patch.object(check, "_case_live_scope_files", return_value=None):
+            include, reason = check.case_live_trigger_reason(env={})
+            self.assertTrue(include)
+            self.assertIn("fail-closed", reason)
 
     def test_keep_going_runs_every_browser_launch_after_a_failure(self):
         calls = iter([(0, 1)] + [(0, 0)] * (len(check.browser()) - 1))
@@ -92,8 +142,7 @@ class CheckTests(unittest.TestCase):
              patch.object(check, "run_serial", side_effect=launch) as launched:
             _, passed = check.run_browser(check.browser(), {}, check.ROOT, {}, True)
         self.assertFalse(passed)
-        self.assertEqual([call.args[0] for call in launched.call_args_list],
-                         [check.DRAG_SMOKE, check.CAD_BROWSER, check.OFFLINE_SMOKE, *check.PROVIDER_CHECKS, check.PAGE_SUITE, check.RENDERER_WASM])
+        self.assertEqual([call.args[0] for call in launched.call_args_list], check.browser())
 
     def test_run_browser_lane_schedules(self):
         def run_lanes(commands, jobs):
@@ -110,27 +159,48 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(len(recorded), 1)
             return recorded[0]
 
-        full6 = run_lanes(check.browser(), 6)
-        self.assertEqual(len(full6), 6)
-        self.assertEqual(full6[0][0][0], [*check.DRAG_SMOKE, "--suite", "drag"])
-        self.assertEqual(full6[1][0][0], [*check.DRAG_SMOKE, "--suite", "collision"])
-        self.assertEqual(full6[2][0][0], [*check.DRAG_SMOKE, "--suite", "case-live"])
-        self.assertEqual(len(full6[3]), 2 + len(check.PROVIDER_CHECKS))
-        self.assertEqual(full6[3][0][0], check.CAD_BROWSER)
-        self.assertEqual(full6[4][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
-        self.assertEqual(full6[4][0][2]["BOARDSTUDIO_CHECK_JOBS"], "2")
-        self.assertEqual(full6[5][0][0], check.RENDERER_WASM)
+        base6 = run_lanes(check.browser(), 6)
+        self.assertEqual(len(base6), 5)
+        self.assertEqual(base6[0][0][0], check.DRAG_SUITE)
+        self.assertEqual(base6[1][0][0], check.COLLISION_SUITE)
+        self.assertEqual(len(base6[2]), 2 + len(check.PROVIDER_CHECKS))
+        self.assertEqual(base6[2][0][0], check.CAD_BROWSER)
+        self.assertEqual(base6[3][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
+        self.assertEqual(base6[3][0][2]["BOARDSTUDIO_CHECK_JOBS"], "2")
+        self.assertEqual(base6[4][0][0], check.RENDERER_WASM)
+
+        full6 = run_lanes(check.browser(include_case_live=True), 6)
+        self.assertEqual(len(full6), 7)
+        self.assertEqual(full6[0][0][0], check.DRAG_SUITE)
+        self.assertEqual(full6[1][0][0], check.COLLISION_SUITE)
+        self.assertEqual(full6[2][0][0], check.CASE_LIVE_SUITE)
+        self.assertEqual(full6[3][0][0], check.CASE_PLACEMENT_SUITE)
+        self.assertEqual(full6[4][0][0], check.CAD_BROWSER)
+        self.assertEqual(full6[5][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
+        self.assertEqual(full6[5][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
+        self.assertEqual(full6[6][0][0], check.RENDERER_WASM)
+
+        # Narrow machines never drop case-live/case-placement when included.
+        full2 = run_lanes(check.browser(include_case_live=True), 2)
+        self.assertEqual(len(full2), 7)
+        self.assertEqual([lane[0][0] for lane in full2[:4]],
+                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
+        self.assertEqual(full2[5][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
+
+        # Explicit case-live step runs both suites in parallel.
+        case_live_lanes = run_lanes(check.STEPS["case-live"][1], 6)
+        self.assertEqual([lane[0][0] for lane in case_live_lanes],
+                         [check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
+
+        # Explicit drag-smoke expands to all four suites on wide machines.
+        smoke6 = run_lanes([check.DRAG_SMOKE], 6)
+        self.assertEqual([lane[0][0] for lane in smoke6],
+                         [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
 
         page3 = run_lanes([check.PAGE_SUITE], 3)
         self.assertEqual(len(page3), 1)
         self.assertEqual(page3[0][0][0], [*check.PAGE_SUITE, "--test-binary", "/tmp/page.wasm"])
         self.assertEqual(page3[0][0][2]["BOARDSTUDIO_CHECK_JOBS"], "2")
-
-        full2 = run_lanes(check.browser(), 2)
-        self.assertEqual(len(full2), 4)
-        self.assertEqual(full2[0][0][0], check.DRAG_SMOKE)
-        self.assertEqual(full2[2][0][2]["BOARDSTUDIO_CHECK_JOBS"], "1")
-        self.assertEqual(full2[3][0][0], check.RENDERER_WASM)
 
     def test_native_baseline_sees_captured_workspace_output(self):
         plan = [("test", check.CARGO_TESTS)]
@@ -208,6 +278,18 @@ class CheckTests(unittest.TestCase):
         self.assertEqual([cmd[2:] for cmd, _, _ in batch], [
             ["repo"], ["tooling"], ["build", "browser", "--keep-going"], ["lint"], ["test"],
         ])
+        self.assertEqual(batch[2][2][check.CASE_LIVE_ENV], "0")
+
+        plan_with_case = [*plan[:-1], ("browser", check.browser(include_case_live=True))]
+        with patch.dict(os.environ, {"CI": "", "MAKEFLAGS": ""}), \
+             patch.object(check.os, "cpu_count", return_value=8), \
+             patch.object(check, "check_jobs", return_value=6), \
+             patch.object(importlib.import_module("build-web"), "page_tools", return_value=True), \
+             patch.object(check, "run_parallel", return_value=(0, True)) as parallel_case:
+            self.assertEqual(check.overlap_span(plan_with_case), (0, 6))
+            self.assertEqual(check.run_overlapped_steps(plan_with_case, False, keep_going=False), (0, True))
+        batch_case = [lane[0] for lane in parallel_case.call_args.args[0]]
+        self.assertEqual(batch_case[2][0][2:], ["build", "browser", "--with-case-live"])
         with patch.dict(os.environ, {"CI": "1"}):
             self.assertIsNone(check.overlap_span(plan))
 

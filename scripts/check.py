@@ -55,6 +55,24 @@ KICAD_PARTS_TEST = [PY, "scripts/test-import-kicad-parts.py"]
 CAD_TEST = [PY, "cad/scripts/test-cad.py"]
 WASM_PAGE = ["--no-default-features", "--features", "page"]
 DRAG_SMOKE = [PY, "scripts/run-drag-browser.py"]
+DRAG_SUITE = [*DRAG_SMOKE, "--suite", "drag"]
+COLLISION_SUITE = [*DRAG_SMOKE, "--suite", "collision"]
+CASE_LIVE_SUITE = [*DRAG_SMOKE, "--suite", "case-live"]
+CASE_PLACEMENT_SUITE = [*DRAG_SMOKE, "--suite", "case-placement"]
+CASE_LIVE_SUITES = [CASE_LIVE_SUITE, CASE_PLACEMENT_SUITE]
+CASE_LIVE_ENV = "BOARDSTUDIO_CASE_LIVE"
+# Paths whose changes automatically trigger `case-live` + `case-placement` in `browser`.
+CASE_LIVE_TRIGGER_PREFIXES = (
+    "web/crates/case/",
+    "renderer/",
+    "web/crates/ui-shared/src/viewport_3d",
+    "core/crates/mechanical",
+    "cad/",
+    "web/crates/cad-worker/",
+    "web/crates/mechanical-worker/",
+    "web/crates/worker-host/",
+    "scripts/run-drag-browser.py",
+)
 CAD_BROWSER = [PY, "cad/scripts/test-cad-browser.py"]
 OFFLINE_SMOKE = [PY, "scripts/run-offline-browser.py"]
 PROVIDER_CHECKS = [
@@ -89,8 +107,81 @@ def typecheck() -> list[Command]:
              *WASM_PAGE, "--bin", "boardstudio-web"]]
 
 
-def browser() -> list[Command]:
-    return [DRAG_SMOKE, CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS, PAGE_SUITE, RENDERER_WASM]
+def browser(*, include_case_live: bool = False) -> list[Command]:
+    drag = [DRAG_SUITE, COLLISION_SUITE, *(CASE_LIVE_SUITES if include_case_live else ())]
+    return [*drag, CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS, PAGE_SUITE, RENDERER_WASM]
+
+
+def _case_live_scope_files(root: Path) -> list[str] | None:
+    """Return changed paths in the current work scope, or None if git state cannot be read."""
+    def git(*args: str) -> list[str] | None:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+        if done.returncode != 0:
+            return None
+        return [line for line in done.stdout.splitlines() if line]
+
+    branch_lines = git("rev-parse", "--abbrev-ref", "HEAD")
+    working = git("diff", "--name-only", "HEAD")
+    untracked = git("ls-files", "--others", "--exclude-standard")
+    if branch_lines is None or working is None or untracked is None:
+        return None
+    files = set(working) | set(untracked)
+    branch = branch_lines[0] if branch_lines else "HEAD"
+    if branch not in ("dev", "main", "HEAD"):
+        merge_base = None
+        for ref in ("dev", "origin/dev", "main", "origin/main"):
+            base_lines = git("merge-base", "HEAD", ref)
+            if base_lines:
+                merge_base = base_lines[0]
+                break
+        if merge_base is not None:
+            branch_diff = git("diff", "--name-only", merge_base, "HEAD")
+            if branch_diff is None:
+                return None
+            files.update(branch_diff)
+        else:
+            tip = git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "HEAD")
+            if tip is None:
+                return None
+            files.update(tip)
+    else:
+        tip = git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "HEAD")
+        if tip is None:
+            return None
+        files.update(tip)
+    return sorted(files)
+
+
+def case_live_trigger_reason(
+    root: Path = ROOT,
+    *,
+    force: bool = False,
+    env: dict[str, str] | None = None,
+    changed: list[str] | None = None,
+) -> tuple[bool, str]:
+    """Decide explicitly whether `browser` runs `case-live` + `case-placement`, with reason.
+
+    Never silently skips: CI always runs both suites, `--with-case-live` / `BOARDSTUDIO_CASE_LIVE=1`
+    forces them, git errors fail closed (include), and local skips are logged with how to run them.
+    """
+    if force:
+        return True, "--with-case-live"
+    active_env = os.environ if env is None else env
+    if active_env.get("CI"):
+        return True, "CI"
+    override = active_env.get(CASE_LIVE_ENV)
+    if override == "1":
+        return True, f"{CASE_LIVE_ENV}=1"
+    if override == "0":
+        return False, f"{CASE_LIVE_ENV}=0"
+    files = _case_live_scope_files(root) if changed is None else changed
+    if files is None:
+        return True, "git diff unavailable (fail-closed)"
+    hits = [path for path in files if path.startswith(CASE_LIVE_TRIGGER_PREFIXES)]
+    if hits:
+        sample = ", ".join(hits[:3]) + (f" (+{len(hits) - 3} more)" if len(hits) > 3 else "")
+        return True, f"changed {sample}"
+    return False, "no case/renderer/viewport_3d/mechanical/cad changes in scope"
 
 
 def release_commands() -> list[Command]:
@@ -156,9 +247,11 @@ STEPS: dict[str, tuple[bool, list[Command]]] = {
     "build": (True, [[PY, "scripts/build-web.py", "--fast"], *BROWSER_PREBUILDS]),
     "lint": (True, LINT),
     "release": (False, release_commands()),
+    "bench-build": (False, [[PY, "scripts/build-web.py", "--bench"]]),
     "test": (True, [*CARGO_TESTS, CAD_TEST, KICAD_PARTS_TEST]),
     "typecheck": (False, typecheck()),
     "browser": (True, browser()),
+    "case-live": (False, list(CASE_LIVE_SUITES)),
     "drag-smoke": (False, [DRAG_SMOKE]),
     "security": (False, [[PY, "-B", "scripts/security-audit.test.py"], [PY, "scripts/security-audit.py"]]),
     # Fails while any .board-*, .m1-* selector or --wb-* variable remains (the final merge gate).
@@ -174,7 +267,7 @@ DEFAULT = tuple(name for name, (included, _) in STEPS.items() if included)
 
 
 def is_browser_step(name: str) -> bool:
-    return name == "browser"
+    return name in ("browser", "case-live")
 
 
 def no_raw_launch() -> int:
@@ -428,7 +521,7 @@ def _browser_lanes(commands, environment, cwd, state, keep_going):
             # Every drag suite gets an explicit lane: dropping case-live here
             # silently skipped the case-live tour on wide machines.
             lanes += [[([*command, "--suite", suite], directory, env)]
-                      for suite in ("drag", "collision", "case-live")]
+                      for suite in ("drag", "collision", "case-live", "case-placement")]
         elif not keep_going and command in (CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS):
             if not support_checks:
                 lanes.append(support_checks)
@@ -469,7 +562,10 @@ def overlap_span(plan):
         if OVERLAP_STEPS <= names:
             # Only the plain Cargo page can reuse CSS while WASM Clippy reads it.
             if importlib.import_module("build-web").page_tools(quiet=True):
-                if end < len(plan) and plan[end] == ("browser", STEPS["browser"][1]):
+                if end < len(plan) and plan[end][0] == "browser" and plan[end][1] in (
+                    browser(include_case_live=False),
+                    browser(include_case_live=True),
+                ):
                     end += 1
                 return start, end
             return None
@@ -478,7 +574,9 @@ def overlap_span(plan):
 
 def run_overlapped_steps(group, update_native_baseline, *, keep_going=False):
     env = os.environ.copy()
-    include_browser = any(name == "browser" for name, _ in group)
+    browser_group = next((commands for name, commands in group if name == "browser"), None)
+    include_browser = browser_group is not None
+    browser_has_case_live = browser_group is not None and CASE_LIVE_SUITE in browser_group
     with tempfile.TemporaryDirectory(prefix="check-compile-") as temporary:
         with overlap_jobserver(Path(temporary), os.cpu_count() or OVERLAP_MIN_CPUS) as flags:
             batch = []
@@ -487,12 +585,15 @@ def run_overlapped_steps(group, update_native_baseline, *, keep_going=False):
                     continue
                 if name == "build" and include_browser:
                     command = [sys.executable, "scripts/check.py", "build", "browser",
-                               *(["--keep-going"] if keep_going else [])]
+                               *(["--keep-going"] if keep_going else []),
+                               *(["--with-case-live"] if browser_has_case_live else [])]
                 else:
                     command = [sys.executable, "scripts/check.py", name]
                 if name == "test" and update_native_baseline:
                     command.append("--update-native-baseline")
                 child_env = dict(env, MAKEFLAGS=flags, **{IN_OVERLAP_ENV: "1"})
+                if name == "build" and include_browser and not browser_has_case_live:
+                    child_env[CASE_LIVE_ENV] = "0"
                 if name == "lint":
                     child_env["CARGO_TARGET_DIR"] = str(ROOT / "target/lint")
                 elif name == "test":
@@ -722,10 +823,10 @@ def _run_plan(plan, update_native_baseline=False, *, keep_going=False, totals=No
     return 0
 
 
-def run(names, update_native_baseline=False, *, keep_going=False):
+def run(names, update_native_baseline=False, *, keep_going=False, with_case_live=False):
     names = list(names)
     smoke = next((index for index, name in enumerate(names)
-                  if name in ("browser", "drag-smoke")), None)
+                  if name in ("browser", "drag-smoke", "case-live")), None)
     if smoke is not None:
         try:
             browser_tools.locate_chrome()
@@ -733,21 +834,30 @@ def run(names, update_native_baseline=False, *, keep_going=False):
         except browser_tools.MissingBrowserTool as error:
             print(f"check: {error}", file=sys.stderr)
             return 1
-        if not set(names[:smoke]).intersection(("build", "release")):
-            build = next((name for name in names[smoke:] if name in ("build", "release")), None)
+        if not set(names[:smoke]).intersection(("build", "release", "bench-build")):
+            build = next((name for name in names[smoke:] if name in ("build", "release", "bench-build")), None)
             if build:
                 names.remove(build)
             names.insert(smoke, build or "build")
+    include_case_live = False
+    if "browser" in names and "case-live" not in names:
+        include_case_live, reason = case_live_trigger_reason(ROOT, force=with_case_live)
+        if IN_OVERLAP_ENV not in os.environ:
+            if include_case_live:
+                print(f"check: including case-live/case-placement in browser ({reason})", flush=True)
+            else:
+                print(f"check: skipping case-live/case-placement in browser ({reason}; "
+                      "run `python3 scripts/check.py case-live` or pass --with-case-live)", flush=True)
     plan = []
     css_ready = IN_OVERLAP_ENV in os.environ
     for name in names:
-        commands = STEPS[name][1]
-        if name == "build" and "browser" not in names and "drag-smoke" in names:
+        commands = browser(include_case_live=include_case_live) if name == "browser" else STEPS[name][1]
+        if name == "build" and "browser" not in names and set(names).intersection(("drag-smoke", "case-live")):
             commands = [command for command in commands if command != PAGE_TEST_BUILD]
         if name == "lint" and not css_ready:
             plan.append(("test-css", [test_css_command()]))
             css_ready = True
-        if name in ("build", "release"):
+        if name in ("build", "release", "bench-build"):
             css_ready = True
         plan.append((name, commands))
     return run_plan(plan, update_native_baseline, keep_going=keep_going)
@@ -804,7 +914,7 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
         plan.append(("test", native))
         if selection.full_rust:
             # Quick deliberately skips checks requiring a packaged site.
-            commands = [command for command in browser() if command != DRAG_SMOKE]
+            commands = [command for command in browser() if command[:2] != DRAG_SMOKE]
         else:
             migrated = []
             if "boardstudio-web-host" in selection.packages:
@@ -870,8 +980,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--files", nargs="+", metavar="FILE",
                         help="with `quick`: the changed files, instead of the git diff against main")
     parser.add_argument("--keep-going", action="store_true",
-                        help="in `browser`: continue independent browser launches after a failure "
+                        help="in `browser`/`case-live`: continue independent browser launches after a failure "
                         "and exit nonzero if any launch failed")
+    parser.add_argument("--with-case-live", action="store_true",
+                        help="always include `case-live` and `case-placement` in the `browser` step "
+                        "(overrides diff scoping)")
     parser.add_argument("--update-native-baseline", action="store_true",
                         help="after the native tests pass, record the executed test names in "
                         "scripts/check-native-tests-baseline.json (for tests removed or renamed on purpose)")
@@ -880,8 +993,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.list:
             parser.error("--keep-going cannot be combined with --list")
         effective_steps = args.steps or list(DEFAULT)
-        if effective_steps != ["quick"] and "browser" not in effective_steps:
-            parser.error("--keep-going applies to the `browser` step (or `quick`, or a full check)")
+        if effective_steps != ["quick"] and not any(is_browser_step(step) for step in effective_steps):
+            parser.error("--keep-going applies to the `browser`/`case-live` step (or `quick`, or a full check)")
+    if args.with_case_live:
+        if args.list:
+            parser.error("--with-case-live cannot be combined with --list")
+        effective_steps = args.steps or list(DEFAULT)
+        if "browser" not in effective_steps:
+            parser.error("--with-case-live applies to the `browser` step (or a full check)")
     if args.update_native_baseline and args.steps and args.steps != ["quick"] and "test" not in args.steps:
         parser.error("--update-native-baseline applies to the `test` step (or `quick`, or a full check)")
     if args.files and args.steps != ["quick"]:
@@ -904,7 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
         print("no-raw-launch  (single static check; see the `repo` step)")
         return 0
     return run(args.steps or list(DEFAULT), args.update_native_baseline,
-               keep_going=args.keep_going)
+               keep_going=args.keep_going, with_case_live=args.with_case_live)
 
 def stop_on_sigterm(signum, _frame):
     raise SystemExit(128 + signum)

@@ -236,8 +236,9 @@ opt-level = "z"
 [profile.release.package.lyon_tessellation]
 opt-level = "z"
 
-# Local benchmark page builds only (`build-web.py --bench`): release codegen with a parallel,
-# faster-linking thin LTO. Never ship it; size and speed differ from `release`.
+# Local benchmark and non-size-gate verification builds (`build-web.py --bench` /
+# `check.py bench-build`): release codegen with faster-linking thin LTO. Never ship it
+# or use it for WASM size gates; size and speed differ from `release` (fat LTO).
 [profile.wasm-bench]
 inherits = "release"
 lto = "thin"

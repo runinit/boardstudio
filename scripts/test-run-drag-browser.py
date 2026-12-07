@@ -145,7 +145,8 @@ class DragBrowserTests(unittest.TestCase):
         with patch.object(drag, "run") as run:
             for argv, suite in (([], "all"), (["--suite", "drag"], "drag"),
                                 (["--suite", "collision"], "collision"),
-                                (["--suite", "case-live"], "case-live")):
+                                (["--suite", "case-live"], "case-live"),
+                                (["--suite", "case-placement"], "case-placement")):
                 with self.subTest(suite=suite):
                     self.assertEqual(drag.main(argv), 0)
                     self.assertEqual(run.call_args, call(suite, drag.SITE))
@@ -155,6 +156,36 @@ class DragBrowserTests(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()) as stderr:
                 self.assertEqual(drag.main([]), 1)
             self.assertIn("FAIL collision did not complete", stderr.getvalue())
+
+    def test_wait_for_logs_elapsed_duration_when_requested_or_slow(self):
+        with patch.dict("os.environ", {"BOARDSTUDIO_WAIT_TIMINGS": "1"}):
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(drag.wait_for(lambda: "ok", "fast probe", timeout=1), "ok")
+            self.assertRegex(stdout.getvalue(), r"^WAIT \d+\.\d{2}s fast probe\n$")
+        with self.assertRaises(RuntimeError) as ctx:
+            drag.wait_for(lambda: None, "never ready", timeout=0.02)
+        self.assertRegex(str(ctx.exception), r"timed out waiting for never ready after \d+\.\d{2}s")
+
+    def test_case_handle_point_accepts_multiple_prefixes_in_one_scan(self):
+        smoke = drag.Smoke(Mock())
+        hit = {"id": "case-mount:suspension/m1", "x": 42, "y": 84}
+        smoke.evaluate = Mock(side_effect=[hit, hit])
+        with patch.object(drag.time, "sleep"):
+            result = smoke.case_handle_point(("gasket-handle:", "case-mount:"))
+        self.assertEqual(result, hit)
+        self.assertEqual(smoke.evaluate.call_args_list[0].args[1], ["gasket-handle:", "case-mount:"])
+
+    def test_case_placement_suite_boots_rigid_directly_without_gasket_drag(self):
+        smoke = drag.Smoke(Mock())
+        events = []
+        smoke.observe_case_live = Mock(side_effect=lambda: events.append("observe"))
+        smoke.prepare_case_live = Mock(side_effect=lambda *, mount="gasket": events.append(("prepare", mount)))
+        smoke.case_canvas_rect = Mock(side_effect=lambda: events.append("rect"))
+        smoke.evaluate = Mock(return_value=True)
+        smoke.case_placement_tour = Mock(side_effect=lambda: events.append("tour"))
+        smoke.case_placement()
+        self.assertEqual(events, ["observe", ("prepare", "rigid"), "rect", "tour"])
 
 
 if __name__ == "__main__":

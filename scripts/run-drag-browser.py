@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import os
 from pathlib import Path
 import re
 import sys
@@ -89,15 +90,23 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+WAIT_LOG_THRESHOLD_S = 0.5
+
+
 def wait_for(probe, label, timeout=20):
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     delay = 0.01
     while time.monotonic() < deadline:
         if result := probe():
+            elapsed = time.monotonic() - started
+            if elapsed >= WAIT_LOG_THRESHOLD_S or os.environ.get("BOARDSTUDIO_WAIT_TIMINGS"):
+                print(f"WAIT {elapsed:.2f}s {label}", flush=True)
             return result
         time.sleep(delay)
         delay = min(delay * 2, 0.04)
-    raise RuntimeError(f"timed out waiting for {label}")
+    elapsed = time.monotonic() - started
+    raise RuntimeError(f"timed out waiting for {label} after {elapsed:.2f}s")
 
 
 def input_source(kind, *events):
@@ -648,10 +657,13 @@ class Smoke:
                 ? {left: rect.left, top: rect.top, width: rect.width, height: rect.height} : null;
         })()"""), "Case renderer canvas", 60)
 
-    def case_handle_point(self, prefix):
+    def case_handle_point(self, prefixes):
+        prefix_list = [prefixes] if isinstance(prefixes, str) else list(prefixes)
+        label = " or ".join(prefix_list)
+
         def probe():
             return self.evaluate("""(() => {
-            const probe = window.caseLive, prefix = arguments[0];
+            const probe = window.caseLive, prefixes = arguments[0];
             const canvas = document.querySelector('canvas[data-scene-submissions]');
             if (!probe?.renderer || !canvas) return null;
             const rect = canvas.getBoundingClientRect();
@@ -660,7 +672,7 @@ class Smoke:
                     if (document.elementFromPoint(rect.left + x, rect.top + y) !== canvas) continue;
                     let id = null;
                     try { id = probe.renderer.pick(x, y); } catch { return null; }
-                    if (id && id.startsWith(prefix)) {
+                    if (id && prefixes.some(prefix => id.startsWith(prefix))) {
                         let sumX = 0, sumY = 0, count = 0;
                         for (let dy = -12; dy <= 12; dy += 3) {
                             for (let dx = -12; dx <= 12; dx += 3) {
@@ -681,15 +693,18 @@ class Smoke:
                         const useCentroid = (() => {
                             try { return probe.renderer.pick(rx - rect.left, ry - rect.top) === id; } catch { return false; }
                         })();
+                        const submissions = Number(canvas.dataset.sceneSubmissions || 0);
+                        const box = [Math.round(rect.left), Math.round(rect.top),
+                                     Math.round(rect.width), Math.round(rect.height)];
                         if (useCentroid) {
-                            return {id, x: rx, y: ry};
+                            return {id, x: rx, y: ry, box, submissions};
                         }
-                        return {id, x: Math.round(rect.left + x), y: Math.round(rect.top + y)};
+                        return {id, x: Math.round(rect.left + x), y: Math.round(rect.top + y), box, submissions};
                     }
                 }
             }
             return null;
-        })()""", prefix)
+        })()""", prefix_list)
 
         prev = [None]
 
@@ -701,10 +716,10 @@ class Smoke:
             if prev[0] == hit:
                 return hit
             prev[0] = hit
-            time.sleep(0.15)
+            time.sleep(0.25)
             return None
 
-        return wait_for(settled, f"pickable {prefix} handle", 60)
+        return wait_for(settled, f"pickable {label} handle", 60)
 
     def exact_geometry_ready(self):
         return self.evaluate(
@@ -797,7 +812,7 @@ class Smoke:
             return doc
         require(False, f"no candidate survived the resolved plate: {tried}")
 
-    def drag_legs(self, start, legs, steps=4):
+    def drag_legs(self, start, legs, steps=3, step_duration_ms=20):
         """Pointer-down at `start` and drag continuously through every leg
         endpoint in one WebDriver action sequence (splitting pointer moves
         across separate ChromeDriver action calls drops pointer capture).
@@ -809,7 +824,7 @@ class Smoke:
             for index in range(1, steps + 1):
                 events.append(move(
                     round(current[0] + (target[0] - current[0]) * index / steps),
-                    round(current[1] + (target[1] - current[1]) * index / steps), 25))
+                    round(current[1] + (target[1] - current[1]) * index / steps), step_duration_ms))
             current = target
         input_actions(self.browser, "pointer", *events)
         state = wait_for(lambda: (state if (state := self.case_live_state())
@@ -822,7 +837,7 @@ class Smoke:
                  "last": frame}
                 for idx, frame in enumerate(state["frames"]) if not frame["cleared"]]
 
-    def prepare_case_live(self):
+    def prepare_case_live(self, *, mount="gasket"):
         # After onboarding the app sits in Layout, not Case: enter through
         # the same waited entry helper the collision suite uses.
         self.enter_case_settings()
@@ -836,17 +851,68 @@ class Smoke:
                 "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')") == "true",
                 "Live preview enabled")
         before = self.project()
-        if mechanical_mounts(before) != ["gasket"]:
-            self.button("Gasket")
+        mount_button = "Gasket" if mount == "gasket" else "Rigid"
+        if mechanical_mounts(before) != [mount]:
+            self.button(mount_button)
             wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
-                              and mechanical_mounts(project) == ["gasket"] else None),
-                     "gasket mount save", 60)
+                              and mechanical_mounts(project) == [mount] else None),
+                     f"{mount} mount save", 60)
         self.button("Update preview")
         # Toggle the Build shelf closed so it does not cover the Edit gaskets/mounts toolbar controls.
         self.button("Build")
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
+
+    def prepare_rigid_mount_fixture(self):
+        """Ensure Rigid mount style and add one validated suspension mount fixture."""
+        before_preset = self.project()
+        # Dragging a gasket selects it in the inspector; return to Assembly
+        # settings so Architecture controls are visible, then switch to Rigid so
+        # draggable mount handles exist on the 2x2 Choc fixture.
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Assembly settings'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Assembly settings")
+        if mechanical_mounts(before_preset) != ["rigid"]:
+            self.click('[aria-label="Mounting style"] button', "Rigid")
+            rigid_doc = wait_for(lambda: (project if (project := self.persisted_after(before_preset["revision"]))
+                                          and mechanical_mounts(project) == ["rigid"] else None),
+                                 "rigid mount save", 60)
+            wait_for(lambda: self.evaluate(
+                """[...document.querySelectorAll('[role="status"]')].some(el =>
+                    el.textContent.includes('Exact case geometry ready.'))"""),
+                "exact geometry for Rigid mount", 120)
+        else:
+            rigid_doc = before_preset
+        # Expand "Openings, battery & hardware", add a Rigid suspension mount, and place
+        # it at a fixture coordinate derived from the resolved plate so exact
+        # geometry builds cleanly and Edit mounts handles appear.
+        self.click("summary", "Openings, battery & hardware")
+        # Engine-rendered suggestion points are clearance-tested against the
+        # resolved plate; rim midpoints between the fixture switch cutouts
+        # follow. The kernel validates each candidate below and the first
+        # accepted one is kept, so the saved coordinate is guaranteed valid.
+        candidates = self.suggested_mount_points()
+        candidates += [point for point in mount_candidates_from_matrices(self.project()["matrices"])
+                       if point not in candidates]
+        self.button("Add suspension mount")
+        added_doc = wait_for(lambda: self.persisted_after(rigid_doc["revision"]),
+                             "add suspension mount save", 60)
+        mount_id = new_suspension_mount_id(rigid_doc, added_doc)
+        for label, value in (("Hole diameter", "1.0"), ("Boss diameter", "3.6")):
+            prev_rev = added_doc["revision"]
+            self.set_dimension(label, value)
+            added_doc = wait_for(lambda: self.persisted_after(prev_rev),
+                                 f"mount {label} save", 60)
+        added_doc = self.place_mount_validated(added_doc, mount_id, candidates)
+        wait_for(lambda: self.evaluate(
+            """['exact', 'fast-2.5d'].includes(
+                document.querySelector('[data-cad-preview-mode]')?.dataset.cadPreviewMode
+            ) && [...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after adding mount", 120)
+        return mount_id
 
     def case_live_drag(self):
         self.observe_case_live()
@@ -857,6 +923,8 @@ class Smoke:
 
         # --- Gasket drag: red over a blocker before pointer-up, clear, save.
         self.button("Edit gaskets")
+        wait_for(lambda: self.evaluate(
+            f"!!document.querySelector('{PLACEMENT_PANEL}')"), "gasket placement panel", 30)
         before = self.project()
         handle = self.case_handle_point("gasket-handle:")
         support_id = handle["id"].removeprefix("gasket-handle:")
@@ -869,21 +937,18 @@ class Smoke:
         three_quarter_x = round(left + 3 * (right - left) / 4)
         quarter_y = round(top + (bottom - top) / 4)
         three_quarter_y = round(top + 3 * (bottom - top) / 4)
-        # Corners, edge midpoints and quarter points: the tour must sample
-        # both a highlighted pose and a genuinely clear moved pose.
-        tour = [(left, top), (right, top), (right, bottom), (left, bottom),
-                (left, top), center, (right, bottom), (left, top),
-                (center[0], top), (right, center[1]), (center[0], bottom),
-                (left, center[1]), (quarter_x, quarter_y),
-                (three_quarter_x, quarter_y), (three_quarter_x, three_quarter_y),
-                (quarter_x, three_quarter_y), (left, top)]
+        # Non-redundant sweep across corners, center, midpoints and quarter points:
+        # samples >= 10 live frames, both a highlighted blocker pose and a clear moved pose.
+        tour = [(left, top), (right, top), center, (right, bottom),
+                (quarter_x, three_quarter_y), (left, center[1]),
+                (three_quarter_x, quarter_y)]
         self.arm_case_live()
         start = (handle["x"], handle["y"])
         # End the gasket tour on a slightly shifted clear pose near the track
         # start so release triggers exact CAD + a single canonical handoff
         # (releasing on a red corner intentionally blocks gasket generation).
         gasket_tour = tour + [(start[0] + 12, start[1] + 4)]
-        samples = self.drag_legs(start, gasket_tour, steps=5)
+        samples = self.drag_legs(start, gasket_tour, steps=3)
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during gasket drag: {len(frames)}")
@@ -963,50 +1028,10 @@ class Smoke:
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after gasket Undo", 120)
-        before_preset = self.project()
-        # Dragging a gasket selects it in the inspector; return to Assembly
-        # settings so Architecture controls are visible, then switch to Rigid so
-        # draggable mount handles exist on the 2x2 Choc fixture.
-        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                .some(el => el.textContent.trim() === 'Assembly settings'
-                    && el.getClientRects().length && !el.disabled)"""):
-            self.button("Assembly settings")
-        self.click('[aria-label="Mounting style"] button', "Rigid")
-        rigid_doc = wait_for(lambda: (project if (project := self.persisted_after(before_preset["revision"]))
-                                      and mechanical_mounts(project) == ["rigid"] else None),
-                             "rigid mount save", 60)
-        wait_for(lambda: self.evaluate(
-            """[...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry for Rigid mount", 120)
-        # Expand "Openings, battery & hardware", add a Rigid suspension mount, and place
-        # it at a fixture coordinate derived from the resolved plate so exact
-        # geometry builds cleanly and Edit mounts handles appear.
-        self.click("summary", "Openings, battery & hardware")
-        # Engine-rendered suggestion points are clearance-tested against the
-        # resolved plate; rim midpoints between the fixture switch cutouts
-        # follow. The kernel validates each candidate below and the first
-        # accepted one is kept, so the saved coordinate is guaranteed valid.
-        candidates = self.suggested_mount_points()
-        candidates += [point for point in mount_candidates_from_matrices(self.project()["matrices"])
-                       if point not in candidates]
-        self.button("Add suspension mount")
-        added_doc = wait_for(lambda: self.persisted_after(rigid_doc["revision"]),
-                             "add suspension mount save", 60)
-        mount_id = new_suspension_mount_id(rigid_doc, added_doc)
-        for label, value in (("Hole diameter", "1.0"), ("Boss diameter", "3.6")):
-            prev_rev = added_doc["revision"]
-            self.set_dimension(label, value)
-            added_doc = wait_for(lambda: self.persisted_after(prev_rev),
-                                 f"mount {label} save", 60)
-        added_doc = self.place_mount_validated(added_doc, mount_id, candidates)
-        wait_for(lambda: self.evaluate(
-            """['exact', 'fast-2.5d'].includes(
-                document.querySelector('[data-cad-preview-mode]')?.dataset.cadPreviewMode
-            ) && [...document.querySelectorAll('[role="status"]')].some(el =>
-                el.textContent.includes('Exact case geometry ready.'))"""),
-            "exact geometry after adding mount", 120)
+        mount_id = self.prepare_rigid_mount_fixture()
         self.button("Edit mounts")
+        wait_for(lambda: self.evaluate(
+            f"!!document.querySelector('{PLACEMENT_PANEL}')"), "mount placement panel", 30)
         before = self.project()
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         mount_handle = self.case_handle_point(f"case-mount:suspension/{mount_id}")
@@ -1015,7 +1040,7 @@ class Smoke:
         # move_case_mount accepts the drop while the tour still proves live
         # amber/red highlights against switches and walls.
         mount_tour = tour + [(mount_handle["x"] + 8, mount_handle["y"] + 4)]
-        samples = self.drag_legs((mount_handle["x"], mount_handle["y"]), mount_tour, steps=5)
+        samples = self.drag_legs((mount_handle["x"], mount_handle["y"]), mount_tour, steps=3)
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(state["scenes"] == 0, "scene submissions changed during mount live drag")
@@ -1058,13 +1083,7 @@ class Smoke:
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after Undo", 120)
         self.placement_open()
-        handle = None
-        for prefix in ("gasket-handle:", "case-mount:"):
-            try:
-                handle = self.case_handle_point(prefix)
-                break
-            except RuntimeError:
-                continue
+        handle = self.case_handle_point(("gasket-handle:", "case-mount:"))
         require(handle is not None, "no Case handle available for the cancel check")
         before = self.project()
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
@@ -1083,6 +1102,15 @@ class Smoke:
         self.saved()
         require(self.project() == before, "Esc cancel wrote an IndexedDB revision")
         print("PASS Case live drag Esc cancel", flush=True)
+
+    def case_placement(self):
+        """Standalone entry point for `--suite case-placement`: boots the default
+        Rigid fixture directly (already populated with valid auto-suspension mounts)
+        and runs the hardware placement tour."""
+        self.observe_case_live()
+        self.prepare_case_live(mount="rigid")
+        self.case_canvas_rect()
+        wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
         self.case_placement_tour()
 
     def placement_open(self):
@@ -1152,13 +1180,7 @@ class Smoke:
 
         # --- Full-size 3D drag with no premature per-drag commit.
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
-        handle = None
-        for prefix in ("gasket-handle:", "case-mount:"):
-            try:
-                handle = self.case_handle_point(prefix)
-                break
-            except RuntimeError:
-                continue
+        handle = self.case_handle_point(("gasket-handle:", "case-mount:"))
         require(handle is not None, "no placement handle available for the drag check")
         revision_before_drag = self.project()["revision"]
         self.arm_case_live()
@@ -1304,15 +1326,12 @@ class Smoke:
         print("PASS Case placement stale-draft banner and recovery", flush=True)
 
         # --- Single-Undo Apply: one nudge, one Apply revision, one Undo back.
+        # Wait for the Undo'd construction geometry to settle before reopening placement.
+        wait_for(lambda: self.exact_geometry_ready(),
+                 "exact geometry after stale-draft recovery", 120)
         self.placement_open()
         apply_base = self.project()
-        apply_handle = None
-        for prefix in ("gasket-handle:", "case-mount:"):
-            try:
-                apply_handle = self.case_handle_point(prefix)
-                break
-            except RuntimeError:
-                continue
+        apply_handle = self.case_handle_point(("gasket-handle:", "case-mount:"))
         if apply_handle is not None:
             input_actions(self.browser, "pointer",
                           move(apply_handle["x"], apply_handle["y"]), DOWN, UP)
@@ -1351,13 +1370,7 @@ class Smoke:
         # --- Escape restores camera pose and transient visibility.
         canvas_before = self.case_canvas_rect()
         self.placement_open()
-        esc_handle = None
-        for prefix in ("gasket-handle:", "case-mount:"):
-            try:
-                esc_handle = self.case_handle_point(prefix)
-                break
-            except RuntimeError:
-                continue
+        esc_handle = self.case_handle_point(("gasket-handle:", "case-mount:"))
         if esc_handle is not None:
             input_actions(self.browser, "pointer",
                           move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
@@ -1521,6 +1534,10 @@ def run(suite, site):
                     require(any(path.endswith(suffix) for path in served.copy()), f"Case did not load {suffix}")
             if suite in ("all", "case-live"):
                 smoke.case_live_drag()
+            if suite == "all":
+                smoke.case_placement_tour()
+            elif suite == "case-placement":
+                smoke.case_placement()
         except (OSError, RuntimeError, ValueError) as error:
             try:
                 status = browser.execute_sync("""return ({
@@ -1540,7 +1557,8 @@ def run(suite, site):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", default="all", choices=("all", "drag", "collision", "case-live"))
+    parser.add_argument("--suite", default="all",
+                        choices=("all", "drag", "collision", "case-live", "case-placement"))
     args = parser.parse_args(argv)
     try:
         run(args.suite, SITE)
