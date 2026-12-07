@@ -834,9 +834,13 @@ class Smoke:
                     round(current[1] + (target[1] - current[1]) * index / steps), step_duration_ms))
             current = target
         input_actions(self.browser, "pointer", *events)
-        state = wait_for(lambda: (state if (state := self.case_live_state())
-                                  and len(state["frames"]) >= 2 else None),
-                         "live frames for drag tour", 20)
+        try:
+            state = wait_for(lambda: (state if (state := self.case_live_state())
+                                      and len(state["frames"]) >= 2 else None),
+                             "live frames for drag tour", 20)
+        except RuntimeError as exc:
+            exc.add_note(f"drag_legs start={start} legs={legs} state={self.case_live_state()}")
+            raise
         return [{"at": tuple(frame["pointer"]) if frame.get("pointer") else start,
                  "frame_count": idx + 1,
                  "callout": frame.get("callout"),
@@ -1275,8 +1279,8 @@ class Smoke:
         self.drag_legs(
             (handle["x"], handle["y"]),
             [(left, top), (right, top), (right, bottom)],
-            steps=3,
-            step_duration_ms=40,
+            steps=4,
+            step_duration_ms=50,
         )
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
@@ -1493,6 +1497,7 @@ class Smoke:
 
         # --- Full-size 3D drag with no premature per-drag commit.
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry before placement drag", 60)
         handle = self.case_handle_point(("gasket-handle:", "case-mount:"))
         require(handle is not None, "no placement handle available for the drag check")
         revision_before_drag = self.project()["revision"]
@@ -1501,9 +1506,14 @@ class Smoke:
         left = round(rect["left"] + 60)
         right = round(rect["left"] + rect["width"] - 60)
         hy = handle["y"]
-        right_leg = (min(right, handle["x"] + 60), hy)
+        right_leg = (min(right, handle["x"] + 80), hy)
         left_leg = (max(left, handle["x"] - 60), hy)
-        self.drag_legs((handle["x"], hy), [right_leg, left_leg], steps=3, step_duration_ms=40)
+        self.drag_legs(
+            (handle["x"], hy),
+            [right_leg, (handle["x"], hy), left_leg],
+            steps=4,
+            step_duration_ms=60,
+        )
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during placement drag: {len(frames)}")
