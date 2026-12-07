@@ -21,8 +21,9 @@ use super::lowering::{support_points, valid_band};
 use super::types::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MarkerPose, mount_top,
 };
-use crate::geometry2d::{inside_outline, point_ring_distance};
+use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
+use crate::mechanical::gasket::tadpole_pin_radii;
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::mechanical::pair;
@@ -148,6 +149,19 @@ pub struct GasketSolidGeometry {
     pub footprint: Vec<Vec2>,
     pub z_band: (f64, f64),
     pub upper_z_band: Option<(f64, f64)>,
+    /// Bulb + stem pin geometry for `GasketStyle::Tadpole`; `None` otherwise.
+    pub tadpole: Option<TadpolePinGeometry>,
+}
+
+/// Tadpole pin for 3D preview: lower/upper bulbs (`z_band` / `upper_z_band`)
+/// and the stem through the carrier hole, all centred on `pin_at`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TadpolePinGeometry {
+    pub pin_at: Vec2,
+    pub bulb_radius: f64,
+    pub stem_radius: f64,
+    pub stem_z_band: Option<(f64, f64)>,
+    pub stem_explosion_group: ExplosionGroup,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -697,6 +711,28 @@ impl PlacementEvaluator {
             PlacementItem::GasketSupport { support } => {
                 let footprint = support_points(&self.snapshot, support)?;
                 let z_band = valid_band((support.z, support.z + support.thickness))?;
+                let tadpole =
+                    (self.snapshot.gasket_style == Some(GasketStyle::Tadpole)).then(|| {
+                        let (bulb_radius, stem_radius) = tadpole_pin_radii(support.width);
+                        let (stem_z_band, stem_explosion_group) =
+                            match self.snapshot.gasket_tadpole_stem {
+                                Some((band, group)) => (Some(band), group),
+                                None => (None, ExplosionGroup::Plate),
+                            };
+                        TadpolePinGeometry {
+                            pin_at: add(
+                                support.at,
+                                scale(
+                                    support.normal,
+                                    self.snapshot.gasket_pad_inner + support.width / 2.0,
+                                ),
+                            ),
+                            bulb_radius,
+                            stem_radius,
+                            stem_z_band,
+                            stem_explosion_group,
+                        }
+                    });
                 Some(PlacementGeometry::GasketSolid(GasketSolidGeometry {
                     support_id: support.id.clone(),
                     board_id: board_id.to_owned(),
@@ -708,6 +744,7 @@ impl PlacementEvaluator {
                     footprint,
                     z_band,
                     upper_z_band: self.snapshot.gasket_upper_z,
+                    tadpole,
                 }))
             }
         }

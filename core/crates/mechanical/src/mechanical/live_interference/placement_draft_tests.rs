@@ -191,6 +191,160 @@ fn gasket_solids_reuse_the_compiled_pad_footprint_and_bands() {
     assert_eq!(solid.upper_z_band, Some((3.5, 5.0)));
 }
 
+#[test]
+fn tadpole_solids_carry_bulb_and_stem_pin_geometry() {
+    let mut snapshot = snapshot();
+    snapshot.gasket_pad_inner = 0.75;
+    snapshot.gasket_style = Some(GasketStyle::Tadpole);
+    snapshot.gasket_tadpole_stem = Some(((1.6, 3.5), ExplosionGroup::Pcb));
+    let evaluator = evaluator(snapshot, &empty_document());
+    let item = PlacementItem::GasketSupport {
+        support: support("g1", v(50.0, 5.0), 0.25),
+    };
+    let Some(PlacementGeometry::GasketSolid(solid)) = evaluator.geometry(&item) else {
+        panic!("support must yield a gasket solid");
+    };
+    let Some(pin) = solid.tadpole else {
+        panic!("tadpole style must yield pin geometry");
+    };
+    // pin_at = at + normal * (pad_inner + width / 2).
+    assert_point(pin.pin_at, v(50.0, 5.0 + 0.75 + 1.5));
+    // width 3.0: hole 2.25, bulb 3.45 / 2, stem 2.15 / 2.
+    assert_close(pin.bulb_radius, 1.725);
+    assert_close(pin.stem_radius, 1.075);
+    assert_eq!(
+        (pin.bulb_radius, pin.stem_radius),
+        crate::mechanical::gasket::tadpole_pin_radii(3.0)
+    );
+    assert_eq!(pin.stem_z_band, Some((1.6, 3.5)));
+    assert_eq!(pin.stem_explosion_group, ExplosionGroup::Pcb);
+}
+
+#[test]
+fn tadpole_pin_follows_the_mirrored_partner_projection() {
+    let mut document = empty_document();
+    let mut hardware = hardware(vec![], None, HardwareTransport::None);
+    let mapping = pose(120.0, 4.0, 10.0);
+    hardware.pairs.push(mirror_pair(
+        "pair",
+        ["left", "right"],
+        mapping,
+        pair_construction(),
+        vec![],
+    ));
+    document.hardware = Some(hardware);
+    let right = MirrorPartner::for_instance(&document, "left").expect("left partner");
+    let mut snapshot = snapshot();
+    snapshot.gasket_pad_inner = 0.5;
+    snapshot.gasket_style = Some(GasketStyle::Tadpole);
+    snapshot.gasket_tadpole_stem = Some(((1.6, 3.5), ExplosionGroup::Plate));
+    let mut evaluator = evaluator(snapshot, &document).with_mirror(Some(right));
+    let item = PlacementItem::GasketSupport {
+        support: support("g", v(10.0, 2.0), 0.1),
+    };
+    let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
+    let Some(PlacementGeometry::GasketSolid(primary)) = evaluation.geometry else {
+        panic!("primary solid expected");
+    };
+    let Some(PlacementGeometry::GasketSolid(mirrored)) = evaluation.mirrored else {
+        panic!("mirrored solid expected");
+    };
+    let (Some(primary_pin), Some(mirrored_pin)) = (primary.tadpole, mirrored.tadpole) else {
+        panic!("both halves must carry tadpole pins");
+    };
+    assert_eq!(mirrored.board_id, "right");
+    assert_point(primary_pin.pin_at, v(10.0, 4.0));
+    assert_point(mirrored_pin.pin_at, pair::forward(mapping, v(10.0, 4.0)));
+    assert_close(mirrored_pin.bulb_radius, primary_pin.bulb_radius);
+    assert_close(mirrored_pin.stem_radius, primary_pin.stem_radius);
+    assert_eq!(mirrored_pin.stem_z_band, primary_pin.stem_z_band);
+    assert_eq!(mirrored_pin.stem_explosion_group, ExplosionGroup::Plate);
+}
+
+#[test]
+fn compiled_tadpole_pins_match_the_preview_with_zero_drift() {
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let config = document.mechanical.as_mut().expect("config");
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::Tadpole,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: None,
+        two_piece: None,
+    });
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let config = document.mechanical.clone().expect("config");
+    let inputs = MechanicalInputs {
+        board_id: config.board_id.clone(),
+        configuration: config,
+        automatic: false,
+        parts: document.parts.clone(),
+        board_contours: contours,
+        findings: Vec::new(),
+        gasket_supports: Vec::new(),
+    };
+    let evaluator = PlacementEvaluator::new(&document, &inputs, &assembly);
+    let support = assembly.gasket_supports.first().expect("compiled support");
+    let body = |suffix: &str| {
+        assembly
+            .case
+            .bodies
+            .iter()
+            .find(|entry| entry.body.id == format!("gasket:{}:{suffix}", support.id))
+            .expect("compiled tadpole body")
+    };
+    let Some(PlacementGeometry::GasketSolid(solid)) =
+        evaluator.geometry(&PlacementItem::GasketSupport {
+            support: support.clone(),
+        })
+    else {
+        panic!("support must yield a gasket solid");
+    };
+    let pin = solid.tadpole.expect("tadpole pin");
+    let bulb = &body("tadpole").contours[0].points;
+    let stem = body("tadpole-stem");
+    let center = super::super::geometry::centroid(bulb);
+    assert!((pin.pin_at.x - center.x).abs() < 1e-6 && (pin.pin_at.y - center.y).abs() < 1e-6);
+    let radius = |points: &[Vec2]| {
+        points
+            .iter()
+            .map(|p| ((p.x - center.x).powi(2) + (p.y - center.y).powi(2)).sqrt())
+            .fold(0.0, f64::max)
+    };
+    assert!((radius(bulb) - pin.bulb_radius).abs() < 1e-6);
+    assert!((radius(&stem.contours[0].points) - pin.stem_radius).abs() < 1e-6);
+    let stem_z = stem.body.z.expect("stem z");
+    assert_eq!(
+        pin.stem_z_band,
+        Some((stem_z, stem_z + stem.body.thickness))
+    );
+    assert_eq!(pin.stem_explosion_group, ExplosionGroup::Plate);
+    let upper = body("tadpole-upper");
+    let upper_z = upper.body.z.expect("upper z");
+    assert_eq!(
+        solid.upper_z_band,
+        Some((upper_z, upper_z + upper.body.thickness))
+    );
+}
+
+#[test]
+fn non_tadpole_styles_have_no_pin_geometry() {
+    for style in [None, Some(GasketStyle::PoronStrip)] {
+        let mut snapshot = snapshot();
+        snapshot.gasket_style = style;
+        let evaluator = evaluator(snapshot, &empty_document());
+        let item = PlacementItem::GasketSupport {
+            support: support("g1", v(50.0, 5.0), 0.25),
+        };
+        let Some(PlacementGeometry::GasketSolid(solid)) = evaluator.geometry(&item) else {
+            panic!("support must yield a gasket solid");
+        };
+        assert_eq!(solid.tadpole, None, "{style:?}");
+    }
+}
+
 // Deliverable 2: exact obstacle attribution.
 
 fn labelled_document() -> ProjectDoc {

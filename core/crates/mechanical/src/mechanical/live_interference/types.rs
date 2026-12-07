@@ -35,6 +35,11 @@ pub struct LiveClearanceSnapshot {
     pub(super) clearance: f64,
     pub(super) gasket_pad_inner: f64,
     pub(super) gasket_upper_z: Option<(f64, f64)>,
+    /// Compiled gasket style (`None` for non-gasket architectures).
+    pub(super) gasket_style: Option<GasketStyle>,
+    /// Compiled tadpole stem Z band and explosion group, recovered from the
+    /// `gasket:{id}:tadpole-stem` body.
+    pub(super) gasket_tadpole_stem: Option<((f64, f64), ExplosionGroup)>,
     pub(super) minimum_wall: f64,
     pub(super) settings_tolerance: f64,
     pub(super) pcb_bottom: f64,

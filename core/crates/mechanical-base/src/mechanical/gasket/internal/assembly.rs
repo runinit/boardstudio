@@ -751,18 +751,12 @@ impl InternalGasket<'_> {
         };
         for (id, c, _, width) in chosen {
             let pin_at = add(c.at, scale(c.normal, env.pad_inner + width / 2.));
-            let hole_dia = (width * 0.75).clamp(1.8, 3.5);
-            let outer_dia = hole_dia + 1.2;
-            let stem_dia = (hole_dia - 0.1).max(0.8);
-            let bulb_points = crate::geometry2d::regular_polygon(
-                pin_at,
-                outer_dia / 2.,
-                outer_dia / 2.,
-                24,
-                true,
-            );
+            let (bulb_radius, stem_radius) = tadpole_pin_radii(*width);
+            let outer_dia = bulb_radius * 2.;
+            let bulb_points =
+                crate::geometry2d::regular_polygon(pin_at, bulb_radius, bulb_radius, 24, true);
             let stem_points =
-                crate::geometry2d::regular_polygon(pin_at, stem_dia / 2., stem_dia / 2., 24, true);
+                crate::geometry2d::regular_polygon(pin_at, stem_radius, stem_radius, 24, true);
             // Lower bulb, stem fitting strictly inside the carrier hole, and upper bulb (M1).
             push_gasket_element_body(
                 self.config,
