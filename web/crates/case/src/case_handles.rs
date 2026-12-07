@@ -2,6 +2,9 @@
 
 use crate::case_gesture_math::{MountMoveConstraints, mount_radius};
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+    PlacementDraft, PlacementEvaluation, PlacementItem,
+};
 use boardstudio_model::model::{
     BodyRole, CaseKind, MechanicalAssembly, MechanicalBattery, MechanicalConfiguration,
     MechanicalGasketSupport, MechanicalMount, Mount,
@@ -72,6 +75,48 @@ pub(super) fn project_handles(
         {
             handles.push(battery_handle(battery, battery_handle_z(assembly)));
         }
+    }
+    handles
+}
+
+/// Project handles directly from the active uncommitted [`PlacementDraft`] and its
+/// latest [`PlacementEvaluation`] list, including invalid states when items collide.
+pub(crate) fn project_placement_handles(
+    scene: &CadScene,
+    draft: &PlacementDraft,
+    evaluations: &[PlacementEvaluation],
+    configuration: &MechanicalConfiguration,
+) -> Vec<ViewerHandle> {
+    let Some(assembly) = scene.mechanical.as_ref() else {
+        return Vec::new();
+    };
+    let gasket_z = gasket_handle_z(assembly);
+    let mut handles = Vec::with_capacity(draft.candidates.len());
+    for candidate in &draft.candidates {
+        let invalid = evaluations
+            .iter()
+            .find(|eval| eval.item_id == candidate.item.id())
+            .is_some_and(|eval| !eval.is_clear());
+        match &candidate.item {
+            PlacementItem::GasketSupport { support } => {
+                let mut handle = gasket_handle(support, gasket_z);
+                handle.invalid = invalid || support.fit_error.is_some();
+                handles.push(handle);
+            }
+            PlacementItem::Mount { mount, collection } => {
+                let (fallback_body, _) = mechanical_mounts(configuration, *collection);
+                let role = mount_role(configuration, *collection);
+                let z = mount_handle_z(assembly, role, fallback_body);
+                let mut handle = mount_handle(mount, z, *collection);
+                handle.invalid = invalid;
+                handles.push(handle);
+            }
+        }
+    }
+    if let Some(battery) = &configuration.battery
+        && battery_constraints(scene).is_some()
+    {
+        handles.push(battery_handle(battery, battery_handle_z(assembly)));
     }
     handles
 }
@@ -205,7 +250,7 @@ fn gasket_handle(support: &MechanicalGasketSupport, z: f64) -> ViewerHandle {
     }
 }
 
-pub(super) fn mechanical_mounts(
+pub(crate) fn mechanical_mounts(
     configuration: &MechanicalConfiguration,
     collection: Collection,
 ) -> (&'static str, &[Mount]) {
@@ -303,7 +348,7 @@ pub(super) fn mount_handles(
     result
 }
 
-pub(super) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<MountMoveConstraints> {
+pub(crate) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<MountMoveConstraints> {
     let body = scene
         .prepared
         .bodies
@@ -342,7 +387,7 @@ pub(super) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<Mount
 
 /// Project the typed Case handle onto the shared geometry-only viewport
 /// handle: gaskets are edit group 0, mounts edit group 1, the battery group 2.
-pub(super) fn viewport_handle(
+pub(crate) fn viewport_handle(
     handle: &ViewerHandle,
 ) -> boardstudio_web_ui_shared::viewport_3d::ViewportHandle {
     boardstudio_web_ui_shared::viewport_3d::ViewportHandle {
@@ -587,5 +632,117 @@ mod tests {
             thickness: 1.5,
         }];
         assert!((mount_handle_z(&assembly, BodyRole::Plate, "plate") - 4.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn project_placement_handles_tracks_draft_positions_and_obstacle_invalidity() {
+        use boardstudio_core_mechanical::mechanical::MarkerPose;
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+            PlacementCandidate, PlacementObstacle, PlacementObstacleKind,
+        };
+        use boardstudio_model::model::{MountKind, Vec2};
+        use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+        let mut config = default_mech_config("board");
+        config.mount = MechanicalMount::Tray;
+        let mount = Mount {
+            id: "m1".into(),
+            kind: MountKind::Boss,
+            at: Vec2 { x: 18.2, y: 24.5 },
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.0),
+            height: None,
+        };
+        let draft = PlacementDraft {
+            candidates: vec![PlacementCandidate {
+                item: PlacementItem::Mount {
+                    mount: mount.clone(),
+                    collection: Collection::Suspension,
+                },
+                pinned: true,
+            }],
+        };
+        let evaluations = vec![PlacementEvaluation {
+            item_id: "m1".into(),
+            geometry: None,
+            obstacles: vec![PlacementObstacle {
+                blocker_id: "usb".into(),
+                kind: PlacementObstacleKind::PortOpening,
+                label: "USB opening".into(),
+                deficit_mm: 0.4,
+                near: false,
+                marker_pose: MarkerPose {
+                    at: mount.at,
+                    z: 0.0,
+                },
+            }],
+            mirrored: None,
+        }];
+        let mut assembly: MechanicalAssembly = serde_json::from_value(serde_json::json!({
+            "revision": 1,
+            "case": { "revision": 1, "bodies": [] },
+            "stack": [],
+            "suggestedMounts": [],
+            "nominalPlateContours": [],
+            "plateContours": [],
+            "diagnostics": []
+        }))
+        .expect("assembly parses");
+        assembly.part_descriptors = vec![descriptor("bottom", BodyRole::BottomCase, -2.0, 2.0)];
+        let doc = TestDoc::new("handles-placement")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .build();
+        let snapshot = boardstudio_application::AcceptedSnapshot {
+            token: boardstudio_application::SnapshotToken(1),
+            session_epoch: boardstudio_application::SessionEpoch(1),
+            document: std::sync::Arc::new(doc),
+            scene: std::sync::Arc::new(boardstudio_model::model::SceneDelta {
+                module_scenes: vec![],
+                revision: 1,
+                transaction_id: String::new(),
+                changed_ids: vec![],
+                transforms: vec![],
+                matrix_scenes: vec![],
+                contours: vec![],
+                board_contours: vec![],
+                board_readiness: vec![],
+                board_outline_scenes: vec![],
+                finding_markers: vec![],
+                findings: vec![],
+                readiness: boardstudio_model::model::Readiness {
+                    layout: true,
+                    outline: true,
+                    pcb: true,
+                    case_ready: true,
+                },
+            }),
+        };
+        let scene = CadScene {
+            scope: boardstudio_application::Scope {
+                session_epoch: boardstudio_application::SessionEpoch(1),
+                scope_epoch: 0,
+                document_id: "doc".into(),
+                board_id: "board".into(),
+                instance_id: None,
+            },
+            token: snapshot.token,
+            snapshot,
+            result: Default::default(),
+            prepared: std::rc::Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: 1,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(std::rc::Rc::new(assembly)),
+            fidelity: crate::case_generation_lifecycle::CaseSceneFidelity::Exact,
+            contours: std::rc::Rc::from([]),
+        };
+        let handles = project_placement_handles(&scene, &draft, &evaluations, &config);
+        assert_eq!(handles.len(), 1);
+        assert_eq!(handles[0].id, "case-mount:suspension/m1");
+        assert!((handles[0].x - 18.2).abs() < 1e-5);
+        assert!((handles[0].y - 24.5).abs() < 1e-5);
+        assert!(handles[0].invalid);
     }
 }

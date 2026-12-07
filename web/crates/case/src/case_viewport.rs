@@ -1,11 +1,18 @@
 //! Case scene admission, selection, display preferences, and edit gestures.
 
 mod gesture;
+mod placement_draft;
 mod selection;
 use gesture::{CaseDrag, CaseGestureContext, handle_case_gesture, retire_drag};
+#[allow(unused_imports)]
+pub(crate) use placement_draft::{
+    ConstructionFingerprint, PLACEMENT_COARSE_NUDGE_MM, PLACEMENT_FINE_NUDGE_MM,
+    PlacementApplyOutcome, PlacementBlockerRow, PlacementDiffSummary, PlacementDraftController,
+    PlacementDraftSession, PlacementStaleReason, use_placement_draft_controller,
+};
 pub use selection::{CaseSelection, LayerSelection};
 
-use crate::case_live_preview::LiveCallout;
+use crate::case_live_preview::{LiveCallout, PlacementLiveCache, build_placement_live_frame};
 use boardstudio_web_host::renderer_host::LivePreviewBuffers;
 
 use crate::case_preview::NativePreviewSnapshot;
@@ -14,14 +21,18 @@ use crate::mechanical_settings::{
 };
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{
-    CaseDisplay, CaseViewerSource, ScopedDisplayChange, ScopedViewerSignal, ViewerFocusRequest,
-    ViewerHandle, ViewerIdentity, ViewerSignalKind, Viewport3D, ViewportSource,
+    CaseDisplay, CaseViewerSource, CompanionHalfSource, ScopedDisplayChange, ScopedViewerSignal,
+    TransientView, TransientViewSnapshot, ViewerFocusRequest, ViewerHandle, ViewerIdentity,
+    ViewerSignalKind, Viewport3D, Viewport3dControlBridge, ViewportSource,
 };
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
-use boardstudio_application::Scope;
+use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_model::model::MechanicalAssembly;
-use boardstudio_web_runtime::captured_case::captured_case_inputs_cached;
+use boardstudio_web_runtime::captured_case::{
+    captured_case_inputs_cached, resolved_mechanical_cached,
+};
 use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
+use boardstudio_web_ui_shared::dom::{DomEventListener, on_escape_key};
 use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
@@ -302,11 +313,19 @@ fn CaseViewportStage(
     #[cfg(test)]
     STAGE_BUILDS.with(|count| count.set(count.get() + 1));
     let runtime = use_context::<Rc<Runtime>>();
+    let store = use_app_store();
     let settings_slot = try_use_context::<mechanical_settings::MechanicalSettingsSlot>();
+    let placement = use_context::<PlacementDraftController>();
+    let bridge = try_use_context::<Viewport3dControlBridge>();
+    let case_transient =
+        try_use_context::<crate::cad_presentation::CaseTransientView>().map(|slot| slot.0);
+    let local_transient = use_signal(TransientView::default);
+    let transient_signal = case_transient.unwrap_or(local_transient);
+    let hide_inline_toolbar = case_transient.is_some();
     let automatic = use_context::<crate::CaseGenerationState>().automatic;
     let live_preview = use_memo(move || automatic.read().enabled())();
     let CaseViewportSource {
-        scope: _,
+        scope,
         displayed_scene,
         exact_scene,
         preview,
@@ -318,6 +337,203 @@ fn CaseViewportStage(
     let selection_adapter = use_context::<SelectionAdapter>();
     let selection = use_context::<CaseSelection>();
     let theme = use_context::<ResolvedAppearance>().0;
+    let fallback_edit_mode = use_signal(|| None::<usize>);
+    let mut edit_mode = try_use_context::<crate::workspace::CaseWorkspaceState>()
+        .map_or(fallback_edit_mode, |state| state.edit_mode());
+
+    // Load bundled mounting-hole template asynchronously after paint so single-commit
+    // placement Apply attaches the template cleanly.
+    let mut hole_loading = use_signal(|| false);
+    let mut hole_loaded = use_signal(|| false);
+    use_effect(move || {
+        if *hole_loading.peek() || *hole_loaded.peek() {
+            return;
+        }
+        hole_loading.set(true);
+        spawn(async move {
+            #[cfg(target_arch = "wasm32")]
+            boardstudio_web_runtime::platform::yield_for_paint().await;
+            if let Ok(definition) = crate::parts::load_mounting_hole_definition().await {
+                placement.set_mounting_hole(Some(definition));
+                hole_loaded.set(true);
+            }
+            hole_loading.set(false);
+        });
+    });
+
+    // Track resting transient view + camera pose while outside placement mode so
+    // toggling edit_mode restores pre-entry state accurately.
+    #[derive(Default)]
+    struct PlacementSyncState {
+        resting_snapshot: Option<TransientViewSnapshot>,
+        last_edit_mode: Option<usize>,
+        last_placement_active: bool,
+        last_scope: Option<Scope>,
+        escape_listener: Option<DomEventListener>,
+    }
+    let sync_state = use_hook(|| Rc::new(RefCell::new(PlacementSyncState::default())));
+    let snapshot_meta = (store.snapshot_meta)();
+    let current_edit_mode = edit_mode();
+    let current_transient = *transient_signal.read();
+    let _camera_rev = bridge
+        .as_ref()
+        .map(Viewport3dControlBridge::camera_revision);
+    let placement_active_now = placement.is_active();
+    let placement_scope_matches = placement.is_active_for(&scope);
+
+    use_effect(use_reactive(
+        (
+            &scope,
+            &current_edit_mode,
+            &placement_active_now,
+            &placement_scope_matches,
+            &snapshot_meta,
+            &current_transient,
+        ),
+        {
+            let runtime = runtime.clone();
+            let bridge = bridge.clone();
+            let sync_state = sync_state.clone();
+            move |(scope, edit_val, placement_active, scope_matches, _meta, transient_val)| {
+                let mut state = sync_state.borrow_mut();
+                let scope_switched = state.last_scope.as_ref().is_some_and(|prev| *prev != scope);
+                if scope_switched {
+                    state.resting_snapshot = None;
+                    state.last_scope = Some(scope.clone());
+                    if placement_active {
+                        state.escape_listener = None;
+                        state.last_placement_active = false;
+                        state.last_edit_mode = None;
+                        drop(state);
+                        placement.clear_silent();
+                        if matches!(edit_val, Some(0 | 1)) {
+                            edit_mode.set(None);
+                        }
+                        return;
+                    }
+                } else if state.last_scope.is_none() {
+                    state.last_scope = Some(scope.clone());
+                }
+
+                let prev_edit = state.last_edit_mode;
+                let prev_active = state.last_placement_active;
+                state.last_edit_mode = edit_val;
+                state.last_placement_active = placement_active;
+
+                if placement_active && !scope_matches {
+                    state.escape_listener = None;
+                    drop(state);
+                    placement.clear_silent();
+                    if matches!(edit_val, Some(0 | 1)) {
+                        edit_mode.set(None);
+                    }
+                    return;
+                }
+
+                // Direct controller entry syncs edit_mode cleanly without fighting toggles.
+                if placement_active && !prev_active {
+                    let group = placement.with_session(|s| s.entry_edit_group).unwrap_or(1);
+                    if !matches!(edit_val, Some(0 | 1)) {
+                        state.last_edit_mode = Some(group);
+                        drop(state);
+                        edit_mode.set(Some(group));
+                    } else {
+                        drop(state);
+                    }
+                    let bridge_esc = bridge.clone();
+                    let mut sync_ref = sync_state.borrow_mut();
+                    sync_ref.escape_listener = on_escape_key(move || {
+                        placement.cancel(
+                            Some(transient_signal),
+                            bridge_esc.as_ref(),
+                            Some(edit_mode),
+                        );
+                    });
+                    return;
+                }
+
+                // Direct controller cancel/apply clears Escape listener.
+                if !placement_active && prev_active {
+                    state.escape_listener = None;
+                    if matches!(edit_val, Some(0 | 1)) {
+                        state.last_edit_mode = None;
+                        drop(state);
+                        edit_mode.set(None);
+                        return;
+                    }
+                }
+
+                // Toolbar toggle into Gasket(0) or Mount(1) enters placement draft mode.
+                if matches!(edit_val, Some(0 | 1))
+                    && prev_edit != edit_val
+                    && !placement_active
+                    && let Some(group) = edit_val
+                {
+                    let captured = state.resting_snapshot;
+                    drop(state);
+                    if placement
+                        .enter(
+                            &runtime,
+                            &scope,
+                            group,
+                            Some(transient_signal),
+                            bridge.as_ref(),
+                            captured,
+                        )
+                        .is_ok()
+                    {
+                        let bridge_esc = bridge.clone();
+                        let mut sync_ref = sync_state.borrow_mut();
+                        sync_ref.last_placement_active = true;
+                        sync_ref.escape_listener = on_escape_key(move || {
+                            placement.cancel(
+                                Some(transient_signal),
+                                bridge_esc.as_ref(),
+                                Some(edit_mode),
+                            );
+                        });
+                    }
+                    return;
+                }
+
+                // Toolbar toggle off exits placement draft mode and restores camera/visibility.
+                if edit_val.is_none() && matches!(prev_edit, Some(0 | 1)) && placement_active {
+                    state.escape_listener = None;
+                    state.last_placement_active = false;
+                    drop(state);
+                    placement.cancel(Some(transient_signal), bridge.as_ref(), None);
+                    return;
+                }
+
+                // Active placement session tracks external revision / construction changes.
+                if placement_active {
+                    drop(state);
+                    if let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) {
+                        let _ = placement.check_freshness(&accepted, &scope);
+                    }
+                    return;
+                }
+
+                // Idle state: keep latest resting TransientView + camera pose ready.
+                if edit_val.is_none() {
+                    let camera_pose = bridge
+                        .as_ref()
+                        .and_then(Viewport3dControlBridge::snapshot_camera_pose);
+                    state.resting_snapshot = Some(TransientViewSnapshot {
+                        transient: transient_val,
+                        camera_pose,
+                    });
+                }
+            }
+        },
+    ));
+    use_drop({
+        let sync_state = sync_state.clone();
+        move || {
+            sync_state.borrow_mut().escape_listener = None;
+        }
+    });
+
     let focus_request = exact_scene.as_ref().and_then(|scene| {
         let layer = selection.layer.read();
         let id = layer
@@ -336,16 +552,33 @@ fn CaseViewportStage(
             target_ids: vec![id],
         })
     });
-    let handles = exact_scene.as_ref().map_or_else(Vec::new, |scene| {
-        let settings = mechanical_settings
+    let placement_session = placement
+        .with_session(|session| (session.scope == scope).then(|| session.clone()))
+        .flatten();
+    let handles = if let Some(session) = placement_session.as_ref() {
+        exact_scene
             .as_ref()
-            .filter(|settings| settings.is_editable_for(&scene.scope, &scene.snapshot));
-        crate::case_handles::project_handles(
-            scene,
-            settings.is_some(),
-            settings.and_then(MechanicalSettingsState::configuration),
-        )
-    });
+            .or(displayed_scene.as_ref())
+            .map_or_else(Vec::new, |scene| {
+                crate::case_handles::project_placement_handles(
+                    scene,
+                    &session.draft,
+                    &session.evaluations,
+                    &session.config,
+                )
+            })
+    } else {
+        exact_scene.as_ref().map_or_else(Vec::new, |scene| {
+            let settings = mechanical_settings
+                .as_ref()
+                .filter(|settings| settings.is_editable_for(&scene.scope, &scene.snapshot));
+            crate::case_handles::project_handles(
+                scene,
+                settings.is_some(),
+                settings.and_then(MechanicalSettingsState::configuration),
+            )
+        })
+    };
     let gesture = use_hook(|| Rc::new(RefCell::new(CaseDrag::default())));
     // Canvas-scoped live drag frame + worst-hit callout (Wave H): written
     // only by the gesture handler, read here at the canvas scope and in the
@@ -353,11 +586,53 @@ fn CaseViewportStage(
     let mut live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
     let mut live_callout = use_signal(|| None::<LiveCallout>);
     let mut handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-    let fallback_edit_mode = use_signal(|| None::<usize>);
-    let edit_mode = try_use_context::<crate::workspace::CaseWorkspaceState>()
-        .map_or(fallback_edit_mode, |state| state.edit_mode());
     let mut gesture_field = use_signal(|| None::<String>);
     let mut gesture_message = use_signal(|| None::<String>);
+    let placement_live_cache = use_hook(|| Rc::new(RefCell::new(PlacementLiveCache::default())));
+    let companion_scene_cache = use_hook(|| {
+        Rc::new(RefCell::new(
+            None::<(Scope, SnapshotToken, u64, Rc<CadScene>)>,
+        ))
+    });
+    let (placement_live_frame, placement_callout, companion_source, selected_ids) =
+        if let Some(session) = placement_session.as_ref() {
+            let (buffers, callout) = build_placement_live_frame(
+                &mut placement_live_cache.borrow_mut(),
+                &session.draft.candidates,
+                &session.evaluations,
+                session.mirror_transform,
+                &session.part_references,
+                session.selected_id.as_deref(),
+            );
+            let companion = session.companion_identity.as_ref().map(|identity| {
+                let comp_scope = Scope {
+                    session_epoch: session.scope.session_epoch,
+                    scope_epoch: session.scope.scope_epoch,
+                    document_id: session.scope.document_id.clone(),
+                    board_id: identity.board_id.clone(),
+                    instance_id: Some(identity.half_id.clone()),
+                };
+                let scene =
+                    build_cached_companion_scene(&runtime, &comp_scope, &companion_scene_cache);
+                CompanionHalfSource {
+                    identity: identity.clone(),
+                    scope: comp_scope,
+                    scene,
+                    preview: None,
+                    model_rows: None,
+                    keycaps_preview: None,
+                }
+            });
+            let selected = session
+                .selected_id
+                .as_ref()
+                .map(|id| vec![id.clone()])
+                .unwrap_or_default();
+            (Some(Rc::new(buffers)), callout, companion, selected)
+        } else {
+            placement_live_cache.borrow_mut().clear();
+            (None, None, None, Vec::new())
+        };
     let drag_key = exact_scene.as_ref().map(Rc::as_ptr);
     let last_drag_key = use_hook(|| Rc::new(RefCell::new(drag_key)));
     use_effect(use_reactive((&drag_key, &live_preview), {
@@ -525,6 +800,7 @@ fn CaseViewportStage(
                             selection: live_ref.selection,
                             runtime: &live_ref.runtime,
                             live_preview: live_ref.live_preview,
+                            placement: Some(placement),
                         },
                         phase,
                         &handle_id,
@@ -552,23 +828,32 @@ fn CaseViewportStage(
         exact_scene.clone(),
     );
     let gesture_message = (|| {
-        let Some(field_id) = gesture_field() else {
-            return gesture_message();
-        };
-        let feedback_entries = mechanical_for_scene?.feedback.read();
-        let feedback = feedback_entries
-            .iter()
-            .rev()
-            .find(|entry| entry.field_id == field_id)?;
-        match feedback.state {
-            mechanical_settings::MechanicalSettingsFeedbackState::Landed => None,
-            mechanical_settings::MechanicalSettingsFeedbackState::Failed => Some(
-                feedback
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "Position could not be saved.".into()),
-            ),
+        if let Some(field_id) = gesture_field()
+            && let Some(entries) = mechanical_for_scene.map(|s| s.feedback.read())
+            && let Some(feedback) = entries
+                .iter()
+                .rev()
+                .find(|entry| entry.field_id == field_id)
+        {
+            return match feedback.state {
+                mechanical_settings::MechanicalSettingsFeedbackState::Landed => None,
+                mechanical_settings::MechanicalSettingsFeedbackState::Failed => Some(
+                    feedback
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "Position could not be saved.".into()),
+                ),
+            };
         }
+        gesture_message().or_else(|| {
+            placement_session.as_ref().and_then(|session| {
+                session
+                    .stale
+                    .as_ref()
+                    .map(|reason| reason.message.clone())
+                    .or_else(|| placement.error())
+            })
+        })
     })();
     // Case is 3D-only: the viewport always fills the 3D stage layer while
     // keycap feedback and collision findings stay non-overlapping siblings
@@ -576,14 +861,45 @@ fn CaseViewportStage(
     let stage = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
         boardstudio_web_ui_shared::canvas_surface::StageMode::Mode3D,
     );
-    let case_transient =
-        try_use_context::<crate::cad_presentation::CaseTransientView>().map(|slot| slot.0);
-    let hide_inline_toolbar = case_transient.is_some();
+    let active_live_preview =
+        placement_live_frame.or_else(|| exact_scene.as_ref().and(live_frame()));
+    let active_callout_value = match placement_callout {
+        Some(callout) => Some(callout),
+        None => live_callout(),
+    };
+    let mut displayed_callout = use_signal(|| None::<LiveCallout>);
+    if *displayed_callout.peek() != active_callout_value {
+        displayed_callout.set(active_callout_value);
+    }
     let live_callout_overlay: Option<Element> = Some(rsx! {
-        CaseLiveCalloutOverlay { callout: live_callout }
+        CaseLiveCalloutOverlay { callout: displayed_callout }
+    });
+    let bridge_kbd = bridge.clone();
+    let placement_stage_active = placement_session.is_some();
+    let onkeydown = use_callback(move |event: KeyboardEvent| {
+        if !placement.is_active() {
+            return;
+        }
+        let key = event.key().to_string();
+        let shift = event.modifiers().shift();
+        if placement.handle_keydown(
+            &key,
+            shift,
+            Some(transient_signal),
+            bridge_kbd.as_ref(),
+            Some(edit_mode),
+        ) {
+            event.prevent_default();
+            event.stop_propagation();
+        }
     });
     rsx! {
-        div { id: "{stage.id}", class: "{stage.class}", "data-stage-mode": "{stage.data_stage_mode}",
+        div {
+            id: "{stage.id}",
+            class: "{stage.class}",
+            "data-stage-mode": "{stage.data_stage_mode}",
+            tabindex: if placement_stage_active { Some("0") } else { None },
+            onkeydown,
             Viewport3D {
                 source: ViewportSource::Case(CaseViewerSource {
                     scene: displayed_scene,
@@ -601,18 +917,58 @@ fn CaseViewportStage(
                 keycaps_preview,
                 model_rows: model_rows.clone(),
                 selected_layer,
-                live_preview: exact_scene.as_ref().and(live_frame()),
+                selected_ids,
+                live_preview: active_live_preview,
                 display,
                 resolved_theme: theme,
                 on_signal,
                 on_display_change,
                 focus_request,
-                external_transient: case_transient,
+                external_transient: Some(transient_signal),
                 hide_inline_toolbar,
+                companion: companion_source,
                 overlay: live_callout_overlay,
             }
         }
     }
+}
+
+type CompanionSceneCache = RefCell<Option<(Scope, SnapshotToken, u64, Rc<CadScene>)>>;
+
+fn build_cached_companion_scene(
+    runtime: &Runtime,
+    comp_scope: &Scope,
+    cache: &CompanionSceneCache,
+) -> Option<Rc<CadScene>> {
+    let accepted = runtime.with_model(|model| model.accepted.clone())?;
+    if let Some((cached_scope, cached_token, cached_rev, scene)) = cache.borrow().as_ref()
+        && *cached_scope == *comp_scope
+        && *cached_token == accepted.token
+        && *cached_rev == accepted.document.revision
+    {
+        return Some(scene.clone());
+    }
+    let (assembly, _) = resolved_mechanical_cached(&accepted, comp_scope).ok()?;
+    let captured = captured_case_inputs_cached(&accepted, comp_scope).ok()?;
+    let contours = captured
+        .1
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == comp_scope.board_id)
+        .map_or(&[][..], |entry| entry.contours.as_slice());
+    let scene = crate::case_draft_preview::build_draft_case_scene(
+        &accepted,
+        comp_scope,
+        Rc::new((*assembly).clone()),
+        contours,
+    )?;
+    *cache.borrow_mut() = Some((
+        comp_scope.clone(),
+        accepted.token,
+        accepted.document.revision,
+        scene.clone(),
+    ));
+    Some(scene)
 }
 
 /// Case viewport shell: resolves accepted scenes, keycap fit and selection
@@ -623,6 +979,9 @@ pub(crate) fn CaseViewport(
     source: CaseViewportSource,
     model_rows: Option<crate::model_delivery::ModelDeliveryRows>,
 ) -> Element {
+    let fallback_placement = use_placement_draft_controller();
+    let placement = try_use_context::<PlacementDraftController>().unwrap_or(fallback_placement);
+    use_context_provider(|| placement);
     let runtime = use_context::<Rc<Runtime>>();
     // Current and retained completed scenes can both anchor the keycap fit.
     let keycaps_scene = source
@@ -1059,5 +1418,221 @@ mod tests {
         assert!(rebound.scope.instance_id.is_none());
         assert_ne!(rebound.scope.scope_epoch, exact.scope.scope_epoch);
         assert!(Rc::ptr_eq(&rebound.prepared, &exact.prepared));
+    }
+
+    #[test]
+    fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
+        use crate::case_handles::{ViewerHandle, ViewerHandleTarget};
+        use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+        use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+        use boardstudio_model::model::{Mount, MountKind};
+
+        let runtime = new_native_runtime();
+        let mut mech = default_mech_config("board");
+        mech.mount = boardstudio_model::model::MechanicalMount::Tray;
+        mech.mounts = vec![Mount {
+            id: "m1".into(),
+            kind: MountKind::Boss,
+            at: Vec2 { x: 20.0, y: 20.0 },
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.5),
+            height: Some(3.0),
+        }];
+        let document = TestDoc::new("case-placement-drag")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|doc| doc.mechanical = Some(mech))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let initial_rev = accepted.document.revision;
+        let (assembly, _) =
+            resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
+        let scene = Rc::new(CadScene {
+            scope: scope.clone(),
+            token: accepted.token,
+            snapshot: accepted.clone(),
+            result: Default::default(),
+            prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: accepted.document.revision,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(Rc::new((*assembly).clone())),
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from([]),
+        });
+
+        type Bag = (
+            PlacementDraftController,
+            Signal<TransientView>,
+            Signal<Option<String>>,
+            Signal<Option<Vec<ViewerHandle>>>,
+            Signal<Option<Rc<LivePreviewBuffers>>>,
+            Signal<Option<LiveCallout>>,
+            Signal<Option<String>>,
+            CaseSelection,
+            Viewport3dControlBridge,
+            u64,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            let gesture_msg = use_signal(|| None::<String>);
+            let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
+            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
+            let live_callout = use_signal(|| None::<LiveCallout>);
+            let feedback_field = use_signal(|| None::<String>);
+            let selection = CaseSelection {
+                layer: use_signal(|| None),
+                display: use_signal(std::collections::BTreeMap::new),
+            };
+            let bridge = Viewport3dControlBridge::default();
+            let reg = bridge.register_viewport(Viewport3dQueries {
+                dispatch: Rc::new(|_| {}),
+                project_points: Rc::new(|_| Vec::new()),
+                canvas_css_size: Rc::new(|| (800.0, 600.0)),
+                pick_at_client: Rc::new(|_, _| None),
+                point_on_plane_at_client: Rc::new(|_, _, _| None),
+                camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
+            });
+            *slot.borrow_mut() = Some((
+                controller,
+                transient,
+                gesture_msg,
+                handle_preview,
+                live_frame,
+                live_callout,
+                feedback_field,
+                selection,
+                bridge,
+                reg,
+            ));
+            rsx! {}
+        }
+
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+
+        let (
+            controller,
+            transient_sig,
+            gesture_msg,
+            handle_preview,
+            live_frame,
+            live_callout,
+            feedback_field,
+            selection,
+            bridge,
+            _reg,
+        ) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        controller
+            .enter(
+                &runtime,
+                &scope,
+                1,
+                Some(transient_sig),
+                Some(&bridge),
+                None,
+            )
+            .unwrap();
+
+        let handles = vec![ViewerHandle {
+            id: "case-mount:suspension/m1".into(),
+            x: 20.0,
+            y: 20.0,
+            z: 1.0,
+            tangent_x: 1.0,
+            tangent_y: 0.0,
+            normal_x: 0.0,
+            normal_y: 1.0,
+            length: 7.5,
+            invalid: false,
+            target: ViewerHandleTarget::Mount {
+                owner: Collection::Suspension,
+                mount_id: "m1".into(),
+            },
+        }];
+        let gesture = Rc::new(RefCell::new(CaseDrag::default()));
+        let identity = ViewerIdentity {
+            scope: scope.clone(),
+            snapshot_token: accepted.token,
+            revision: accepted.document.revision,
+            renderer_sequence: 1,
+        };
+        let make_ctx = || CaseGestureContext {
+            scene: &scene,
+            identity: &identity,
+            settings: None,
+            handles: &handles,
+            gesture: &gesture,
+            preview: handle_preview,
+            live_frame,
+            callout: live_callout,
+            feedback_field,
+            message: gesture_msg,
+            selection,
+            runtime: &runtime,
+            live_preview: true,
+            placement: Some(controller),
+        };
+
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Start,
+            "case-mount:suspension/m1",
+            Some([20.0, 20.0, 0.0]),
+        );
+        assert_eq!(controller.selected_id().as_deref(), Some("m1"));
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Move,
+            "case-mount:suspension/m1",
+            Some([34.5, 22.0, 0.0]),
+        );
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::End,
+            "case-mount:suspension/m1",
+            Some([35.0, 22.0, 0.0]),
+        );
+        // Must update draft in-place without committing to Runtime!
+        let m1_after_end = controller.candidate("m1").unwrap();
+        assert!((m1_after_end.item.at().x - 35.0).abs() < 1e-6);
+        assert!((m1_after_end.item.at().y - 22.0).abs() < 1e-6);
+        assert!(controller.is_active());
+        assert_eq!(
+            runtime.model().accepted.as_ref().unwrap().document.revision,
+            initial_rev
+        );
+
+        // Start -> Move -> Cancel restores only the dragged item inside the open session.
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Start,
+            "case-mount:suspension/m1",
+            Some([35.0, 22.0, 0.0]),
+        );
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Move,
+            "case-mount:suspension/m1",
+            Some([42.0, 28.0, 0.0]),
+        );
+        assert!((controller.candidate("m1").unwrap().item.at().x - 42.0).abs() < 1e-6);
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Cancel,
+            "case-mount:suspension/m1",
+            None,
+        );
+        assert!(controller.is_active());
+        assert!((controller.candidate("m1").unwrap().item.at().x - 35.0).abs() < 1e-6);
+        assert!((controller.candidate("m1").unwrap().item.at().y - 22.0).abs() < 1e-6);
     }
 }

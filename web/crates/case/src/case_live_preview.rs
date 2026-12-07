@@ -13,9 +13,13 @@
 
 use crate::case_gesture_math::mount_radius;
 use crate::draft_mesh::{boss_cylinder_proxy, oriented_box_proxy};
-use crate::mechanical_settings::MechanicalMountCollection as Collection;
 use crate::runtime::CadScene;
 use boardstudio_application::{Scope, SnapshotToken};
+use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+    GasketSolidGeometry, PlacementCandidate, PlacementEvaluation, PlacementGeometry,
+    PlacementObstacle, PlacementObstacleKind, ScrewBoreGeometry,
+};
 use boardstudio_core_mechanical::mechanical::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
     evaluate_drag,
@@ -617,6 +621,485 @@ pub(crate) fn worst_callout(
     })
 }
 
+pub(crate) fn mirror_gasket_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:mirror:gasket:{support_id}")
+}
+
+pub(crate) fn mirror_gasket_upper_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:mirror:gasket:{support_id}:upper")
+}
+
+pub(crate) fn mirror_mount_proxy_id(collection: Collection, mount_id: &str) -> String {
+    let name = match collection {
+        Collection::Suspension => "suspension",
+        Collection::Closure => "closure",
+    };
+    format!("live-proxy:mirror:mount:{name}/{mount_id}")
+}
+
+#[derive(Clone)]
+enum CachedProxyPose {
+    Translation(Vec2),
+    Rigid2d(Pose2),
+}
+
+#[derive(Clone)]
+struct CachedPlacementProxy {
+    proxy_id: String,
+    shape_key: String,
+    baseline: CachedProxyPose,
+    mesh: SceneMeshEntry,
+}
+
+/// Cached full-size placement proxy meshes so live drags and keyboard nudges
+/// keep `Rc` mesh identity steady across frames while transforming by pose delta.
+#[derive(Default)]
+pub(crate) struct PlacementLiveCache {
+    mirror_transform: Option<[f64; 16]>,
+    proxies: Vec<CachedPlacementProxy>,
+}
+
+impl PlacementLiveCache {
+    pub(crate) fn clear(&mut self) {
+        self.mirror_transform = None;
+        self.proxies.clear();
+    }
+}
+
+fn transform_point_2d(matrix: &[f64; 16], point: Vec2) -> Vec2 {
+    Vec2 {
+        x: matrix[0] * point.x + matrix[4] * point.y + matrix[12],
+        y: matrix[1] * point.x + matrix[5] * point.y + matrix[13],
+    }
+}
+
+fn transform_vector_2d(matrix: &[f64; 16], vec: Vec2) -> Vec2 {
+    Vec2 {
+        x: matrix[0] * vec.x + matrix[4] * vec.y,
+        y: matrix[1] * vec.x + matrix[5] * vec.y,
+    }
+}
+
+fn solid_pad_center(solid: &GasketSolidGeometry) -> Vec2 {
+    if solid.footprint.is_empty() {
+        return solid.at;
+    }
+    let count = solid.footprint.len() as f64;
+    let sum = solid
+        .footprint
+        .iter()
+        .fold(Vec2::default(), |acc, pt| Vec2 {
+            x: acc.x + pt.x,
+            y: acc.y + pt.y,
+        });
+    Vec2 {
+        x: sum.x / count,
+        y: sum.y / count,
+    }
+}
+
+fn screw_bore_shape_key(bore: &ScrewBoreGeometry) -> String {
+    format!(
+        "bore:{}:{:.4}:{:.4}:{:.4}:{:.4}",
+        bore.board_id, bore.bore_radius, bore.outer_radius, bore.z_band.0, bore.z_band.1
+    )
+}
+
+fn gasket_solid_shape_key(solid: &GasketSolidGeometry, upper: bool) -> String {
+    let band = if upper {
+        solid.upper_z_band.unwrap_or(solid.z_band)
+    } else {
+        solid.z_band
+    };
+    format!(
+        "gasket:{}:{}:{:.4}:{:.4}:{:.4}:{:.4}",
+        solid.board_id, upper, solid.length, solid.width, band.0, band.1
+    )
+}
+
+fn build_screw_bore_mesh(proxy_id: &str, bore: &ScrewBoreGeometry) -> Option<SceneMeshEntry> {
+    let radius = bore.outer_radius.max(bore.bore_radius);
+    let hole =
+        (bore.bore_radius > 0.0 && bore.bore_radius < radius - 1e-5).then_some(bore.bore_radius);
+    let mut mesh = boss_cylinder_proxy(proxy_id, bore.at, radius, bore.z_band, hole)?;
+    mesh.explosion_group = Some(
+        match bore.collection {
+            Collection::Closure => ExplosionGroup::BottomShell,
+            Collection::Suspension => ExplosionGroup::BottomShell,
+        }
+        .as_str()
+        .into(),
+    );
+    Some(mesh)
+}
+
+fn build_gasket_meshes(
+    lower_id: &str,
+    upper_id: &str,
+    solid: &GasketSolidGeometry,
+) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
+    let mut out = Vec::new();
+    let center = solid_pad_center(solid);
+    let pose = Pose2 {
+        at: center,
+        rotation: solid.tangent.y.atan2(solid.tangent.x).to_degrees(),
+    };
+    if let Some(mut mesh) = oriented_box_proxy(
+        lower_id,
+        center,
+        solid.tangent,
+        solid.length,
+        solid.width,
+        solid.z_band,
+    ) {
+        mesh.explosion_group = Some(ExplosionGroup::LowerGasket.as_str().into());
+        out.push((
+            lower_id.to_owned(),
+            gasket_solid_shape_key(solid, false),
+            CachedProxyPose::Rigid2d(pose),
+            mesh,
+        ));
+    }
+    if let Some(upper_band) = solid.upper_z_band
+        && let Some(mut mesh) = oriented_box_proxy(
+            upper_id,
+            center,
+            solid.tangent,
+            solid.length,
+            solid.width,
+            upper_band,
+        )
+    {
+        mesh.explosion_group = Some(ExplosionGroup::UpperGasket.as_str().into());
+        out.push((
+            upper_id.to_owned(),
+            gasket_solid_shape_key(solid, true),
+            CachedProxyPose::Rigid2d(pose),
+            mesh,
+        ));
+    }
+    out
+}
+
+fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> PlacementGeometry {
+    match geometry {
+        PlacementGeometry::ScrewBore(bore) => PlacementGeometry::ScrewBore(ScrewBoreGeometry {
+            at: transform_point_2d(matrix, bore.at),
+            ..bore.clone()
+        }),
+        PlacementGeometry::GasketSolid(solid) => {
+            PlacementGeometry::GasketSolid(GasketSolidGeometry {
+                at: transform_point_2d(matrix, solid.at),
+                tangent: transform_vector_2d(matrix, solid.tangent),
+                normal: transform_vector_2d(matrix, solid.normal),
+                footprint: solid
+                    .footprint
+                    .iter()
+                    .map(|pt| transform_point_2d(matrix, *pt))
+                    .collect(),
+                ..solid.clone()
+            })
+        }
+    }
+}
+
+fn describe_geometry(
+    item_id: &str,
+    geometry: &PlacementGeometry,
+    mirrored: bool,
+) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
+    match geometry {
+        PlacementGeometry::ScrewBore(bore) => {
+            let proxy_id = if mirrored {
+                mirror_mount_proxy_id(bore.collection, item_id)
+            } else {
+                mount_proxy_id(bore.collection, item_id)
+            };
+            build_screw_bore_mesh(&proxy_id, bore)
+                .map(|mesh| {
+                    vec![(
+                        proxy_id,
+                        screw_bore_shape_key(bore),
+                        CachedProxyPose::Translation(bore.at),
+                        mesh,
+                    )]
+                })
+                .unwrap_or_default()
+        }
+        PlacementGeometry::GasketSolid(solid) => {
+            let (lower_id, upper_id) = if mirrored {
+                (
+                    mirror_gasket_proxy_id(item_id),
+                    mirror_gasket_upper_proxy_id(item_id),
+                )
+            } else {
+                (gasket_proxy_id(item_id), gasket_upper_proxy_id(item_id))
+            };
+            build_gasket_meshes(&lower_id, &upper_id, solid)
+        }
+    }
+}
+
+fn current_pose_for(geometry: &PlacementGeometry) -> CachedProxyPose {
+    match geometry {
+        PlacementGeometry::ScrewBore(bore) => CachedProxyPose::Translation(bore.at),
+        PlacementGeometry::GasketSolid(solid) => CachedProxyPose::Rigid2d(Pose2 {
+            at: solid_pad_center(solid),
+            rotation: solid.tangent.y.atan2(solid.tangent.x).to_degrees(),
+        }),
+    }
+}
+
+fn placement_obstacle_severity(obstacle: &PlacementObstacle) -> HighlightSeverity {
+    if obstacle.near {
+        HighlightSeverity::Amber
+    } else {
+        HighlightSeverity::Red
+    }
+}
+
+fn placement_blocker_scene_ids(
+    obstacle: &PlacementObstacle,
+    part_references: &BTreeMap<String, String>,
+    item_proxy_ids: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let raw = obstacle.blocker_id.trim();
+    let mut ids = match obstacle.kind {
+        PlacementObstacleKind::CaseWall | PlacementObstacleKind::CaseExterior => {
+            vec!["bottom".to_owned(), "top".to_owned()]
+        }
+        PlacementObstacleKind::CutoutHole => {
+            vec![
+                "bottom".to_owned(),
+                "top".to_owned(),
+                "plate".to_owned(),
+                raw.to_owned(),
+            ]
+        }
+        PlacementObstacleKind::Pcb => vec!["pcb".to_owned()],
+        PlacementObstacleKind::SiblingGasket => {
+            vec![format!("gasket:{raw}:lower"), format!("gasket:{raw}:upper")]
+        }
+        PlacementObstacleKind::KeycapEnvelope => vec![format!("keycap:{raw}"), raw.to_owned()],
+        PlacementObstacleKind::Switch
+        | PlacementObstacleKind::PlateCutout
+        | PlacementObstacleKind::HotswapSocket
+        | PlacementObstacleKind::Controller
+        | PlacementObstacleKind::Component
+        | PlacementObstacleKind::Stabilizer
+        | PlacementObstacleKind::Battery
+        | PlacementObstacleKind::PortOpening
+        | PlacementObstacleKind::SiblingMount => vec![raw.to_owned()],
+    };
+    if let Some(reference) = part_references.get(raw)
+        && !ids.iter().any(|existing| existing == reference)
+    {
+        ids.push(reference.clone());
+    }
+    if let Some(proxies) = item_proxy_ids.get(raw) {
+        for proxy_id in proxies {
+            if !ids.iter().any(|existing| existing == proxy_id) {
+                ids.push(proxy_id.clone());
+            }
+        }
+    }
+    ids
+}
+
+fn placement_callout_text(
+    obstacle: &PlacementObstacle,
+    part_references: &BTreeMap<String, String>,
+) -> String {
+    let raw = obstacle.blocker_id.trim();
+    let label = part_references
+        .get(raw)
+        .filter(|_| {
+            matches!(
+                obstacle.kind,
+                PlacementObstacleKind::Switch
+                    | PlacementObstacleKind::HotswapSocket
+                    | PlacementObstacleKind::Controller
+                    | PlacementObstacleKind::Component
+                    | PlacementObstacleKind::Stabilizer
+            )
+        })
+        .map_or(obstacle.label.as_str(), String::as_str);
+    if !obstacle.near {
+        format!("\u{26a0} -{:.1} mm \u{b7} {label}", obstacle.deficit_mm)
+    } else {
+        format!("{:.1} mm clear \u{b7} {label}", -obstacle.deficit_mm)
+    }
+}
+
+fn best_obstacle_in(eval: &PlacementEvaluation) -> Option<&PlacementObstacle> {
+    eval.obstacles.iter().max_by(|a, b| {
+        (!a.near)
+            .cmp(&(!b.near))
+            .then_with(|| a.deficit_mm.total_cmp(&b.deficit_mm))
+    })
+}
+
+/// Format the worst obstruction callout for `focus_item_id` (falling back to the
+/// worst obstacle across the whole draft if `focus_item_id` has none).
+pub(crate) fn placement_worst_callout(
+    evaluations: &[PlacementEvaluation],
+    focus_item_id: Option<&str>,
+    part_references: &BTreeMap<String, String>,
+) -> Option<LiveCallout> {
+    let focused = focus_item_id
+        .and_then(|id| evaluations.iter().find(|eval| eval.item_id == id))
+        .and_then(best_obstacle_in);
+    let obstacle = focused.or_else(|| {
+        evaluations
+            .iter()
+            .filter_map(best_obstacle_in)
+            .max_by(|a, b| {
+                (!a.near)
+                    .cmp(&(!b.near))
+                    .then_with(|| a.deficit_mm.total_cmp(&b.deficit_mm))
+            })
+    })?;
+    Some(LiveCallout {
+        text: placement_callout_text(obstacle, part_references),
+        at: obstacle.marker_pose.at,
+        z: obstacle.marker_pose.z,
+        red: !obstacle.near,
+    })
+}
+
+/// Build full-size primary + mirrored-partner proxies and per-obstruction
+/// highlights (`HighlightSeverity::Red` / `Amber`) for the active placement draft.
+pub(crate) fn build_placement_live_frame(
+    cache: &mut PlacementLiveCache,
+    _candidates: &[PlacementCandidate],
+    evaluations: &[PlacementEvaluation],
+    mirror_transform: Option<[f64; 16]>,
+    part_references: &BTreeMap<String, String>,
+    focus_item_id: Option<&str>,
+) -> (LivePreviewBuffers, Option<LiveCallout>) {
+    if cache.mirror_transform != mirror_transform {
+        cache.clear();
+        cache.mirror_transform = mirror_transform;
+    }
+
+    let mut desired: Vec<(String, String, bool, PlacementGeometry)> = Vec::new();
+    for eval in evaluations {
+        if let Some(geom) = eval.geometry.as_ref() {
+            for (proxy_id, shape_key, _, _) in describe_geometry(&eval.item_id, geom, false) {
+                desired.push((proxy_id, shape_key, false, geom.clone()));
+            }
+        }
+        if let (Some(mirrored), Some(matrix)) = (eval.mirrored.as_ref(), mirror_transform.as_ref())
+        {
+            let world_mirrored = transform_geometry_2d(mirrored, matrix);
+            for (proxy_id, shape_key, _, _) in
+                describe_geometry(&eval.item_id, &world_mirrored, true)
+            {
+                desired.push((proxy_id, shape_key, true, world_mirrored.clone()));
+            }
+        }
+    }
+
+    // Check if cache keys/shapes match; rebuild missing or changed entries, retaining
+    // matching `Rc` mesh buffers so live drags only ship pose matrices.
+    let mut next_cached = Vec::with_capacity(desired.len());
+    let mut live_poses_to_push: Vec<(String, [f32; 16])> = Vec::new();
+    let mut item_proxy_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for (proxy_id, shape_key, is_mirror, world_geom) in desired {
+        let item_id = match &world_geom {
+            PlacementGeometry::ScrewBore(b) => b.mount_id.clone(),
+            PlacementGeometry::GasketSolid(s) => s.support_id.clone(),
+        };
+        item_proxy_ids
+            .entry(item_id.clone())
+            .or_default()
+            .push(proxy_id.clone());
+
+        if let Some(existing) = cache
+            .proxies
+            .iter()
+            .find(|entry| entry.proxy_id == proxy_id && entry.shape_key == shape_key)
+        {
+            let pose = current_pose_for(&world_geom);
+            let matrix = match (&existing.baseline, &pose) {
+                (CachedProxyPose::Translation(from), CachedProxyPose::Translation(to)) => {
+                    ((from.x - to.x).abs() > 1e-6 || (from.y - to.y).abs() > 1e-6)
+                        .then(|| live_translation_matrix(*from, *to))
+                }
+                (CachedProxyPose::Rigid2d(from), CachedProxyPose::Rigid2d(to)) => {
+                    ((from.at.x - to.at.x).abs() > 1e-6
+                        || (from.at.y - to.at.y).abs() > 1e-6
+                        || (from.rotation - to.rotation).abs() > 1e-5)
+                        .then(|| rigid_2d_delta_matrix(*from, *to, None))
+                }
+                _ => None,
+            };
+            if let Some(matrix) = matrix {
+                live_poses_to_push.push((proxy_id.clone(), matrix));
+            }
+            next_cached.push(existing.clone());
+        } else {
+            let built = describe_geometry(&item_id, &world_geom, is_mirror);
+            for (built_id, built_shape, baseline, mesh) in built {
+                if built_id == proxy_id {
+                    next_cached.push(CachedPlacementProxy {
+                        proxy_id: built_id,
+                        shape_key: built_shape,
+                        baseline,
+                        mesh,
+                    });
+                }
+            }
+        }
+    }
+    cache.proxies = next_cached;
+
+    let mut buffers = LivePreviewBuffers {
+        proxies: cache
+            .proxies
+            .iter()
+            .map(|entry| LiveProxy {
+                id: entry.proxy_id.clone(),
+                mesh: entry.mesh.clone(),
+            })
+            .collect(),
+        ..LivePreviewBuffers::default()
+    };
+    for (id, matrix) in live_poses_to_push {
+        push_live_pose(&mut buffers, &id, matrix);
+    }
+
+    let mut tints: BTreeMap<String, HighlightSeverity> = BTreeMap::new();
+    for eval in evaluations {
+        for obstacle in &eval.obstacles {
+            let severity = placement_obstacle_severity(obstacle);
+            let item_proxies = item_proxy_ids
+                .get(&eval.item_id)
+                .into_iter()
+                .flat_map(|v| v.iter().cloned());
+            let blocker_ids =
+                placement_blocker_scene_ids(obstacle, part_references, &item_proxy_ids);
+            for target_id in item_proxies.chain(blocker_ids) {
+                tints
+                    .entry(target_id)
+                    .and_modify(|existing| {
+                        if severity == HighlightSeverity::Red {
+                            *existing = HighlightSeverity::Red;
+                        }
+                    })
+                    .or_insert(severity);
+            }
+        }
+    }
+    buffers.highlights = tints
+        .into_iter()
+        .map(|(id, severity)| LiveHighlight { id, severity })
+        .collect();
+    let callout = placement_worst_callout(evaluations, focus_item_id, part_references);
+    (buffers, callout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1043,5 +1526,182 @@ mod tests {
             ),
             ["bottom", "top"]
         );
+    }
+
+    #[test]
+    fn placement_live_frame_builds_primary_and_mirrored_proxies_reuses_buffers_and_tints() {
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+            PlacementItem, ScrewThread,
+        };
+        use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
+
+        let mut cache = PlacementLiveCache::default();
+        let mirror = HalfSceneIdentity::mirror_x_pose("right", "board", 50.0, 0.0, 0.0).transform;
+        let bore = ScrewBoreGeometry {
+            mount_id: "m1".into(),
+            board_id: "board".into(),
+            collection: Collection::Suspension,
+            thread: ScrewThread::M2,
+            at: v(20.0, 20.0),
+            bore_radius: 1.1,
+            outer_radius: 2.25,
+            z_band: (-2.0, 2.0),
+        };
+        let mirrored_bore = ScrewBoreGeometry {
+            at: v(80.0, 20.0),
+            board_id: "board".into(),
+            ..bore.clone()
+        };
+        let solid = GasketSolidGeometry {
+            support_id: "g1".into(),
+            board_id: "board".into(),
+            at: v(10.0, 30.0),
+            tangent: v(1.0, 0.0),
+            normal: v(0.0, 1.0),
+            length: 10.0,
+            width: 3.0,
+            footprint: vec![v(5.0, 30.0), v(15.0, 30.0), v(15.0, 33.0), v(5.0, 33.0)],
+            z_band: (1.5, 3.0),
+            upper_z_band: Some((3.5, 4.5)),
+        };
+        let candidates = vec![
+            PlacementCandidate {
+                item: PlacementItem::Mount {
+                    mount: mount("m1", v(20.0, 20.0)),
+                    collection: Collection::Suspension,
+                },
+                pinned: true,
+            },
+            PlacementCandidate {
+                item: PlacementItem::GasketSupport {
+                    support: support("g1", v(10.0, 30.0), None),
+                },
+                pinned: false,
+            },
+        ];
+        let evals = vec![
+            PlacementEvaluation {
+                item_id: "m1".into(),
+                geometry: Some(PlacementGeometry::ScrewBore(bore.clone())),
+                obstacles: vec![
+                    PlacementObstacle {
+                        blocker_id: "port-usb".into(),
+                        kind: PlacementObstacleKind::PortOpening,
+                        label: "USB-C opening".into(),
+                        deficit_mm: 0.7,
+                        near: false,
+                        marker_pose: MarkerPose {
+                            at: v(20.0, 20.0),
+                            z: 1.0,
+                        },
+                    },
+                    PlacementObstacle {
+                        blocker_id: "pcb".into(),
+                        kind: PlacementObstacleKind::Pcb,
+                        label: "PCB".into(),
+                        deficit_mm: -0.2,
+                        near: true,
+                        marker_pose: MarkerPose {
+                            at: v(21.0, 20.0),
+                            z: 1.0,
+                        },
+                    },
+                ],
+                mirrored: Some(PlacementGeometry::ScrewBore(mirrored_bore.clone())),
+            },
+            PlacementEvaluation {
+                item_id: "g1".into(),
+                geometry: Some(PlacementGeometry::GasketSolid(solid.clone())),
+                obstacles: vec![],
+                mirrored: Some(PlacementGeometry::GasketSolid(solid)),
+            },
+        ];
+        let mut refs = BTreeMap::new();
+        refs.insert("part-sw".into(), "SW1".into());
+
+        let (frame1, callout1) = build_placement_live_frame(
+            &mut cache,
+            &candidates,
+            &evals,
+            Some(mirror),
+            &refs,
+            Some("m1"),
+        );
+        // Primary mount (1) + mirrored mount (1) + primary gasket (lower+upper=2) + mirrored gasket (2) = 6 proxies.
+        assert_eq!(frame1.proxies.len(), 6);
+        assert!(
+            frame1
+                .proxies
+                .iter()
+                .any(|p| p.id == "live-proxy:mount:suspension/m1")
+        );
+        assert!(
+            frame1
+                .proxies
+                .iter()
+                .any(|p| p.id == "live-proxy:mirror:mount:suspension/m1")
+        );
+        assert!(
+            frame1
+                .proxies
+                .iter()
+                .any(|p| p.id == "live-proxy:mirror:gasket:g1:upper")
+        );
+        // Per-obstruction severity tints on both primary & mirrored mount proxies, plus port-usb & pcb.
+        assert!(frame1.highlights.iter().any(|h| {
+            h.id == "live-proxy:mount:suspension/m1" && h.severity == HighlightSeverity::Red
+        }));
+        assert!(frame1.highlights.iter().any(|h| {
+            h.id == "live-proxy:mirror:mount:suspension/m1" && h.severity == HighlightSeverity::Red
+        }));
+        assert!(
+            frame1
+                .highlights
+                .iter()
+                .any(|h| h.id == "port-usb" && h.severity == HighlightSeverity::Red)
+        );
+        assert!(
+            frame1
+                .highlights
+                .iter()
+                .any(|h| h.id == "pcb" && h.severity == HighlightSeverity::Amber)
+        );
+        let callout = callout1.expect("callout present");
+        assert!(callout.red);
+        assert!(callout.text.contains("USB-C opening"));
+
+        // Drag/nudge move keeps Rc::ptr_eq on proxy mesh buffers and pushes live poses.
+        let mut evals_moved = evals.clone();
+        if let Some(PlacementGeometry::ScrewBore(ref mut b)) = evals_moved[0].geometry {
+            b.at.x += 0.5;
+        }
+        if let Some(PlacementGeometry::ScrewBore(ref mut b)) = evals_moved[0].mirrored {
+            b.at.x -= 0.5;
+        }
+        let (frame2, _) = build_placement_live_frame(
+            &mut cache,
+            &candidates,
+            &evals_moved,
+            Some(mirror),
+            &refs,
+            Some("m1"),
+        );
+        assert!(Rc::ptr_eq(
+            &frame1.proxies[0].mesh.positions,
+            &frame2.proxies[0].mesh.positions
+        ));
+        assert!(
+            frame2
+                .ids
+                .iter()
+                .any(|id| id == "live-proxy:mount:suspension/m1")
+        );
+        assert!(
+            frame2
+                .ids
+                .iter()
+                .any(|id| id == "live-proxy:mirror:mount:suspension/m1")
+        );
+        assert_eq!(frame2.matrices.len(), frame2.ids.len() * 16);
     }
 }

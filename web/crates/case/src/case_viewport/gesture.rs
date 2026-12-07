@@ -7,6 +7,7 @@
 //! the exact CAD pipeline hand off; cancel clears every live artifact with
 //! zero revision.
 
+use super::placement_draft::PlacementDraftController;
 use super::selection::CaseSelection;
 use crate::case_gesture_math::{
     MountMoveConstraints, move_battery, move_case_mount, move_gasket_support,
@@ -27,6 +28,9 @@ use crate::mechanical_settings::{
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+    PlacementCandidate, PlacementItem,
+};
 use boardstudio_model::model::{
     MechanicalBattery, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
     Mount, Vec2,
@@ -36,6 +40,10 @@ use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) enum CaseGestureDraft {
+    Placement {
+        item_id: String,
+        before: Vec<PlacementCandidate>,
+    },
     Gasket {
         support_id: String,
         before: Vec<MechanicalGasketSupport>,
@@ -60,6 +68,9 @@ pub(super) enum CaseGestureDraft {
 impl CaseGestureDraft {
     fn move_to(&mut self, point: Vec2) -> bool {
         match self {
+            Self::Placement { .. } => {
+                return false;
+            }
             Self::Gasket {
                 support_id,
                 before,
@@ -109,6 +120,7 @@ pub(super) fn retire_drag(gesture: &RefCell<CaseDrag>) -> Option<CaseGestureDraf
 /// The live-evaluated pending set; `None` for drafts without live preview.
 fn pending_of(draft: &CaseGestureDraft) -> Option<LivePending<'_>> {
     match draft {
+        CaseGestureDraft::Placement { .. } | CaseGestureDraft::Battery { .. } => None,
         CaseGestureDraft::Gasket { pending, .. } => Some(LivePending::Gasket(pending)),
         CaseGestureDraft::Mount {
             target, pending, ..
@@ -116,7 +128,6 @@ fn pending_of(draft: &CaseGestureDraft) -> Option<LivePending<'_>> {
             collection: *target,
             mounts: pending,
         }),
-        CaseGestureDraft::Battery { .. } => None,
     }
 }
 
@@ -163,7 +174,7 @@ fn start_live_capture(
                 body_id: body,
             }
         }
-        CaseGestureDraft::Battery { .. } => return None,
+        CaseGestureDraft::Placement { .. } | CaseGestureDraft::Battery { .. } => return None,
     };
     capture_live(snapshot, scene, suspension, closure, &kind)
 }
@@ -189,6 +200,7 @@ pub(super) struct CaseGestureContext<'a> {
     pub(super) selection: CaseSelection,
     pub(super) runtime: &'a Rc<Runtime>,
     pub(super) live_preview: bool,
+    pub(super) placement: Option<PlacementDraftController>,
 }
 
 impl<'a> CaseGestureContext<'a> {
@@ -228,10 +240,22 @@ pub(super) fn handle_case_gesture(
         HandleGesturePhase::Move if identity_current => handle_move(ctx, settings, point),
         HandleGesturePhase::End => handle_end(ctx, settings, identity_current, point),
         HandleGesturePhase::Cancel => {
-            retire_drag(ctx.gesture);
-            ctx.clear_live_artifacts();
-            ctx.feedback_field.set(None);
-            ctx.message.set(Some("Move cancelled.".into()));
+            let retired = retire_drag(ctx.gesture);
+            if let Some(CaseGestureDraft::Placement { before, .. }) = retired
+                && let Some(placement) = ctx.placement
+            {
+                for candidate in before {
+                    let _ = placement.restore_candidate(candidate);
+                }
+                ctx.preview.set(None);
+                ctx.feedback_field.set(None);
+                ctx.message
+                    .set(Some("Move cancelled; draft position restored.".into()));
+            } else {
+                ctx.clear_live_artifacts();
+                ctx.feedback_field.set(None);
+                ctx.message.set(Some("Move cancelled.".into()));
+            }
         }
         // Identity mismatch (superseded scene) mid-drag: retire silently with
         // every live artifact cleared and zero revision, like Cancel.
@@ -250,6 +274,53 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
     let Some(handle) = ctx.handles.iter().find(|handle| handle.id == handle_id) else {
         return;
     };
+    if let Some(placement) = ctx
+        .placement
+        .filter(|controller| controller.is_active_for(&ctx.scene.scope))
+    {
+        match &handle.target {
+            ViewerHandleTarget::Battery => {}
+            ViewerHandleTarget::Gasket { support_id } => {
+                if let Some(before) = placement_drag_snapshot(placement, support_id) {
+                    placement.select_item(Some(support_id.clone()));
+                    ctx.selection.select_layer(
+                        ctx.scene.scope.clone(),
+                        format!("gasket:{support_id}:lower"),
+                    );
+                    {
+                        let mut gesture = ctx.gesture.borrow_mut();
+                        gesture.draft = Some(CaseGestureDraft::Placement {
+                            item_id: support_id.clone(),
+                            before,
+                        });
+                        gesture.preview = None;
+                    }
+                    ctx.feedback_field.set(None);
+                    ctx.message.set(Some(
+                        "Drag the gasket support; release to update draft.".to_owned(),
+                    ));
+                    return;
+                }
+            }
+            ViewerHandleTarget::Mount { mount_id, .. } => {
+                if let Some(before) = placement_drag_snapshot(placement, mount_id) {
+                    placement.select_item(Some(mount_id.clone()));
+                    {
+                        let mut gesture = ctx.gesture.borrow_mut();
+                        gesture.draft = Some(CaseGestureDraft::Placement {
+                            item_id: mount_id.clone(),
+                            before,
+                        });
+                        gesture.preview = None;
+                    }
+                    ctx.feedback_field.set(None);
+                    ctx.message
+                        .set(Some("Drag the mount; release to update draft.".to_owned()));
+                    return;
+                }
+            }
+        }
+    }
     let Some(draft) = start_drag(ctx.scene, settings, ctx.selection, &handle.target) else {
         return;
     };
@@ -302,6 +373,20 @@ fn handle_move(
     let Some(point) = point.map(world_xy) else {
         return;
     };
+    let placement_drag_id = match &ctx.gesture.borrow().draft {
+        Some(CaseGestureDraft::Placement { item_id, .. }) => Some(item_id.clone()),
+        _ => None,
+    };
+    if let Some(item_id) = placement_drag_id
+        && let Some(placement) = ctx
+            .placement
+            .filter(|controller| controller.is_active_for(&ctx.scene.scope))
+    {
+        let moved = placement.set_item_position(&item_id, point);
+        let guidance = placement_drag_guidance(placement, &item_id, moved);
+        ctx.message.set(Some(guidance));
+        return;
+    }
     let Some((overlay, guidance, update, move_callout)) = ({
         let mut gesture = ctx.gesture.borrow_mut();
         let Drag {
@@ -385,6 +470,7 @@ fn handle_move(
                         "Battery placement blocked by the case edge or openings.".to_owned()
                     },
                 ),
+                CaseGestureDraft::Placement { .. } => (Vec::new(), String::new()),
             };
             let update = if gate_ok {
                 match capture.as_mut().zip(pending_of(draft)) {
@@ -432,6 +518,29 @@ fn handle_end(
     point: Option<[f32; 3]>,
 ) {
     let current = retire_drag(ctx.gesture);
+    if let Some(CaseGestureDraft::Placement { item_id, .. }) = current {
+        ctx.preview.set(None);
+        ctx.feedback_field.set(None);
+        if !identity_current {
+            ctx.message.set(None);
+            return;
+        }
+        if let Some(placement) = ctx
+            .placement
+            .filter(|controller| controller.is_active_for(&ctx.scene.scope))
+        {
+            let moved = point.is_none_or(|pt| placement.set_item_position(&item_id, world_xy(pt)));
+            let guidance = if moved {
+                placement_drag_end_guidance(placement, &item_id)
+            } else {
+                "No valid gasket perimeter position here.".to_owned()
+            };
+            ctx.message.set(Some(guidance));
+        } else {
+            ctx.message.set(None);
+        }
+        return;
+    }
     ctx.clear_live_artifacts();
     if !identity_current {
         ctx.message.set(None);
@@ -498,6 +607,7 @@ fn draft_patch(draft: CaseGestureDraft) -> Option<mechanical_settings::Mechanica
                     at: mount.at,
                 },
             ),
+        CaseGestureDraft::Placement { .. } => None,
         CaseGestureDraft::Battery {
             before, pending, ..
         } => ((pending.at.x - before.at.x).abs() > 1e-7
@@ -574,4 +684,61 @@ fn changed_anchors<'a>(
                 .is_none_or(|old| (old.anchor - support.anchor).abs() > 1e-7)
         })
         .map(gasket_anchor)
+}
+
+fn placement_drag_snapshot(
+    placement: PlacementDraftController,
+    item_id: &str,
+) -> Option<Vec<PlacementCandidate>> {
+    let primary = placement.candidate(item_id)?;
+    let mut snapshot = vec![primary.clone()];
+    if let PlacementItem::GasketSupport { support } = &primary.item
+        && !support.unlinked
+        && let Some(pair_id) = support.pair_id.as_deref()
+        && let Some(pair_candidate) = placement.candidate(pair_id)
+    {
+        snapshot.push(pair_candidate);
+    }
+    Some(snapshot)
+}
+
+fn placement_drag_guidance(
+    placement: PlacementDraftController,
+    item_id: &str,
+    moved: bool,
+) -> String {
+    if !moved {
+        return "No valid gasket perimeter position here.".to_owned();
+    }
+    match placement
+        .evaluation_for(item_id)
+        .and_then(|eval| eval.obstacles.first().cloned())
+    {
+        None => "Release to update placement draft.".to_owned(),
+        Some(obstacle) if !obstacle.near => format!(
+            "Overlaps {} by {:.1} mm \u{2014} release to update draft.",
+            obstacle.label, obstacle.deficit_mm
+        ),
+        Some(obstacle) => format!(
+            "Too close to {} ({:.1} mm clear) \u{2014} release to update draft.",
+            obstacle.label, -obstacle.deficit_mm
+        ),
+    }
+}
+
+fn placement_drag_end_guidance(placement: PlacementDraftController, item_id: &str) -> String {
+    match placement
+        .evaluation_for(item_id)
+        .and_then(|eval| eval.obstacles.first().cloned())
+    {
+        None => "Draft position updated \u{2014} Apply to save.".to_owned(),
+        Some(obstacle) if !obstacle.near => format!(
+            "Draft updated (overlaps {} by {:.1} mm) \u{2014} adjust or Apply.",
+            obstacle.label, obstacle.deficit_mm
+        ),
+        Some(obstacle) => format!(
+            "Draft updated ({:.1} mm clear of {}) \u{2014} Apply to save.",
+            -obstacle.deficit_mm, obstacle.label
+        ),
+    }
 }
