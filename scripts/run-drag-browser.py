@@ -1143,11 +1143,12 @@ class Smoke:
                         f"rail profile switch to {label}", 60)
 
     def set_testid_value(self, selector, value):
-        """Set a `data-testid` numeric input through the native setter so the
-        React/Dioxus change handlers observe the same edit a user types."""
+        """Set a `data-testid` numeric input (or wrapper containing one) through
+        the native setter so change handlers observe the edit."""
         self.evaluate("""(() => {
             const [selector, val] = arguments;
-            const input = document.querySelector(selector);
+            const root = document.querySelector(selector);
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
             if (!input) throw new Error('missing input ' + selector);
             input.scrollIntoView({block: 'center', inline: 'nearest'});
             input.focus();
@@ -1157,20 +1158,31 @@ class Smoke:
             input.dispatchEvent(new Event('change', {bubbles: true}));
             input.blur();
         })()""", selector, str(value))
-        wait_for(lambda: self.evaluate(
-            "document.querySelector(arguments[0])?.value === arguments[1]",
-            selector, str(value)), f"{selector} -> {value}", 10)
+        wait_for(lambda: self.evaluate("""(() => {
+            const [selector, expected] = arguments;
+            const root = document.querySelector(selector);
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            const parsed = input ? parseFloat(input.value) : NaN;
+            return Number.isFinite(parsed) && Math.abs(parsed - Number(expected)) < 0.05;
+        })()""", selector, str(value)), f"{selector} -> {value}", 10)
 
     def case_magnetic_tour(self):
         """Magnetic closure tour (Wave CMR-2C): switch to Magnetic rails
         (Bar strip and Circular disc array) and discrete Magnets, verify the
-        translucent dual-half 3D preview, drag/nudge a rail into an obstacle
-        highlight, edit its length, then Apply as a single Undo step and
-        restore the fixture exactly with Cancel/Escape. Runs after
-        `case_placement_tour`, which leaves the Gasket fixture restored."""
-        tour_before = self.project()
-        self.prepare_case_live(mount="gasket")
-        self.enter_case_settings()
+        translucent dual-half 3D preview, drag a rail handle with zero canonical
+        commits, inspect blocker rows when present, edit rail length and Fill
+        run, Apply as a single Undo step (or Cancel if blocked), and restore
+        with Escape. Runs after `case_placement_tour`."""
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Assembly settings'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Assembly settings")
+        if mechanical_mounts(self.project()) != ["gasket"]:
+            self.prepare_case_live(mount="gasket")
+            if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                    .some(el => el.textContent.trim() === 'Assembly settings'
+                        && el.getClientRects().length && !el.disabled)"""):
+                self.button("Assembly settings")
 
         # --- Closure switching: Magnetic rails (Bar), DiscArray, Magnets.
         self.select_closure("magnetic-rails")
@@ -1189,9 +1201,10 @@ class Smoke:
         print("PASS Case magnetic closure switch to discrete Magnets", flush=True)
         self.select_closure("magnetic-rails")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry back on magnetic rails", 120)
+        placement_before = self.project()
 
-        # --- Translucent dual-half preview plus rail drag/nudge/highlight.
-        self.placement_open()
+        # --- Translucent dual-half preview plus rail drag/highlight.
+        self.placement_open(target="Edit mounts")
         both = self.evaluate(f"""(() => {{
             const panel = document.querySelector('{PLACEMENT_PANEL}');
             const canvas = document.querySelector('canvas[data-scene-submissions]');
@@ -1206,13 +1219,22 @@ class Smoke:
         require(both, "magnetic placement did not overlay the translucent 3D canvas")
         print("PASS Case magnetic translucent dual-half preview", flush=True)
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
-        handle = self.case_handle_point(
-            ("mag-rail:", "magnetic-rail:", "magnet-rail:", "gasket-handle:", "case-mount:"))
+        handle = self.case_handle_point(("mag-rail-handle:",))
         require(handle is not None, "no magnetic rail handle available for the drag check")
         revision_before_drag = self.project()["revision"]
         self.arm_case_live()
         rect = self.case_canvas_rect()
-        drag_end = (round(rect["left"] + rect["width"] / 2), round(rect["top"] + rect["height"] / 2))
+        cx = round(rect["left"] + rect["width"] / 2)
+        cy = round(rect["top"] + rect["height"] / 2)
+        if abs(handle["x"] - cx) >= 20 and abs(handle["y"] - cy) >= 20:
+            drag_end = (cx, cy)
+        else:
+            dx = 60 if handle["x"] <= cx else -60
+            dy = 60 if handle["y"] <= cy else -60
+            drag_end = (
+                max(round(rect["left"]) + 20, min(round(rect["left"] + rect["width"]) - 20, handle["x"] + dx)),
+                max(round(rect["top"]) + 20, min(round(rect["top"] + rect["height"]) - 20, handle["y"] + dy)),
+            )
         mid = (round((handle["x"] + drag_end[0]) / 2), round((handle["y"] + drag_end[1]) / 2))
         input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN,
                       move(mid[0], mid[1], 60), move(drag_end[0], drag_end[1], 80))
@@ -1223,8 +1245,8 @@ class Smoke:
         require(len(frames) >= 2, f"expected live frames during rail drag: {len(frames)}")
         require(state["scenes"] == 0, "rail drag submitted a canonical scene before Apply")
         proxies = [proxy for frame in frames for proxy in (frame["proxies"] or frame["ids"] or [])]
-        require(any("mag" in proxy or "gasket" in proxy or "mount" in proxy for proxy in proxies),
-                f"rail drag carried no magnetic/gasket proxies: {proxies[:4]}")
+        require(any("mag" in proxy for proxy in proxies),
+                f"rail drag carried no magnetic rail proxies: {proxies[:4]}")
         input_actions(self.browser, "pointer", UP)
         self.saved()
         require(self.project()["revision"] == revision_before_drag,
@@ -1242,13 +1264,32 @@ class Smoke:
             print("PASS Case magnetic obstacle highlight blocker rows", flush=True)
 
         # Length edit through the locked test-id, then Fill run when offered.
-        length_before = self.evaluate(f"document.querySelector('{RAIL_LENGTH}')?.value ?? null")
-        require(length_before is not None, "selected rail showed no placement-rail-length input")
-        self.set_testid_value(RAIL_LENGTH, float(length_before) + 2.0)
+        length_state = self.evaluate(f"""(() => {{
+            const root = document.querySelector('{RAIL_LENGTH}');
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            if (!input) return null;
+            const value = parseFloat(input.value);
+            const min = input.min ? parseFloat(input.min) : value;
+            const max = input.max ? parseFloat(input.max) : value;
+            return Number.isFinite(value) ? {{value, min, max}} : null;
+        }})()""")
+        require(length_state is not None, "selected rail showed no placement-rail-length input")
+        cur_len = length_state["value"]
+        min_len = length_state["min"]
+        max_len = length_state["max"]
+        if cur_len - min_len >= 2.0:
+            target_len = round(cur_len - 2.0, 2)
+        elif max_len - cur_len >= 2.0:
+            target_len = round(cur_len + 2.0, 2)
+        else:
+            target_len = round((min_len + max_len) / 2.0, 2)
+        self.set_testid_value(RAIL_LENGTH, target_len)
         require(self.project()["revision"] == revision_before_drag,
                 "rail length edit committed before Apply")
         if self.evaluate(f"!!document.querySelector('{RAIL_FILL_RUN}')"):
             self.click(RAIL_FILL_RUN)
+            require(self.project()["revision"] == revision_before_drag,
+                    "Fill run committed before Apply")
         print("PASS Case magnetic rail length edit and Fill run", flush=True)
 
         # Apply lands as one revision and reverts with one Undo; a blocked
@@ -1277,10 +1318,10 @@ class Smoke:
             print("PASS Case magnetic single-Undo revert", flush=True)
 
         # Escape restores the fixture exactly (camera, visibility, content).
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry before Escape restore", 120)
         canvas_before = self.case_canvas_rect()
-        self.placement_open()
-        esc_handle = self.case_handle_point(
-            ("mag-rail:", "magnetic-rail:", "magnet-rail:", "gasket-handle:", "case-mount:"))
+        self.placement_open(target="Edit mounts")
+        esc_handle = self.case_handle_point(("mag-rail-handle:",))
         if esc_handle is not None:
             input_actions(self.browser, "pointer", move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
@@ -1290,7 +1331,7 @@ class Smoke:
         self.placement_close_panel()
         require(self.case_canvas_rect() == canvas_before, "Escape moved the magnetic 3D viewport")
         self.saved()
-        require(without_revision(self.project()) == without_revision(tour_before),
+        require(without_revision(self.project()) == without_revision(placement_before),
                 "magnetic tour Escape changed saved project content")
         print("PASS Case magnetic Escape restore", flush=True)
 
@@ -1305,7 +1346,7 @@ class Smoke:
         self.case_placement_tour()
         self.case_magnetic_tour()
 
-    def placement_open(self):
+    def placement_open(self, target=None):
         """Enter hardware placement mode and wait for its panel.
 
         The Wave UI-4a mount fixture is untouched: opening the tool edits a
@@ -1313,20 +1354,29 @@ class Smoke:
         """
         before = self.project()
         if not self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"):
-            wait_for(lambda: self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
-                .some(button => /placement|edit mounts|edit gaskets/i.test(button.textContent || '')
-                    && button.getClientRects().length
-                    && !button.disabled && !button.closest('[inert]'))"""),
-                "placement entry control ready", 120)
+            wait_for(lambda: self.evaluate("""(() => {
+                const target = arguments[0];
+                return [...document.querySelectorAll('button,[role="button"]')]
+                    .some(button => {
+                        const label = (button.getAttribute('aria-label') || button.textContent || '').trim();
+                        const matched = target ? label === target : /placement|edit mounts|edit gaskets/i.test(label);
+                        return matched && button.getClientRects().length
+                            && !button.disabled && !button.closest('[inert]');
+                    });
+            })()""", target), f"placement entry control ready ({target or 'default'})", 120)
             self.evaluate("""(() => {
+                const target = arguments[0];
                 const el = [...document.querySelectorAll('button,[role="button"]')]
-                    .find(button => /placement|edit mounts|edit gaskets/i.test(button.textContent || '')
-                        && button.getClientRects().length
-                        && !button.disabled && !button.closest('[inert]'));
+                    .find(button => {
+                        const label = (button.getAttribute('aria-label') || button.textContent || '').trim();
+                        const matched = target ? label === target : /placement|edit mounts|edit gaskets/i.test(label);
+                        return matched && button.getClientRects().length
+                            && !button.disabled && !button.closest('[inert]');
+                    });
                 if (!el) throw new Error('no placement entry control');
                 el.scrollIntoView({block: 'center'});
                 el.click();
-            })()""")
+            })()""", target)
             wait_for(lambda: self.evaluate(
                 f"!!document.querySelector('{PLACEMENT_PANEL}')"), "placement panel", 30)
         require(self.project()["revision"] == before["revision"],

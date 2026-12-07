@@ -240,15 +240,14 @@ pub struct PlacementRailSelection {
 }
 
 impl PlacementRailSelection {
-    /// Rail controls for `item`, bounded by the controller's `rail_length_bounds`
-    /// triple. Only its extremes are used as min/max, so the field stays bounded
-    /// whichever slot carries the current length.
+    /// Rail controls for `item`, reading `(min_mm, max_mm, current_mm)` from the
+    /// controller's `rail_length_bounds` tuple.
     pub fn for_item(item: &PlacementItem, bounds: Option<(f64, f64, f64)>) -> Option<Self> {
         let PlacementItem::MagneticRail { rail } = item else {
             return None;
         };
         let (min_mm, max_mm) = bounds
-            .map(|(a, b, c)| (Some(a.min(b).min(c)), Some(a.max(b).max(c))))
+            .map(|(min, max, _)| (Some(min), Some(max)))
             .unwrap_or((None, None));
         Some(Self {
             length_mm: rail.length,
@@ -848,10 +847,10 @@ mod tests {
     }
 
     #[test]
-    fn rail_selection_bounds_use_the_extremes_of_the_controller_triple() {
+    fn rail_selection_bounds_use_min_and_max_from_controller_triple() {
         let item = rail("r1", 0.0, 30.0).item;
         let selection =
-            PlacementRailSelection::for_item(&item, Some((15.0, 30.0, 60.0))).expect("rail");
+            PlacementRailSelection::for_item(&item, Some((15.0, 60.0, 30.0))).expect("rail");
         assert_eq!(
             (selection.length_mm, selection.min_mm, selection.max_mm),
             (30.0, Some(15.0), Some(60.0))

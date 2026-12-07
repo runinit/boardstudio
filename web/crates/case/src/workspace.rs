@@ -378,7 +378,13 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             {
                 groups.push(0);
             }
-            if !mech_scene.suggested_mounts.is_empty() || !mech_scene.hardware_mounts.is_empty() {
+            if !mech_scene.suggested_mounts.is_empty()
+                || !mech_scene.hardware_mounts.is_empty()
+                || mech_scene
+                    .assembly
+                    .as_ref()
+                    .is_some_and(|assembly| !assembly.magnetic_rails.is_empty())
+            {
                 groups.push(1);
             }
             if config.internal_gasket.is_some() || config.battery.is_some() {

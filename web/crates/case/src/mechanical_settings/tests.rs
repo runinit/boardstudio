@@ -460,10 +460,27 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
         closure_for_kind(Some(&bar), ClosureKind::MagneticRails),
         bar
     );
-    // Switching kinds applies the curated defaults; nothing is carried across.
+    // Switching between magnetic closures preserves the shared pocket depth and step lip,
+    // while switching from Screws (or None) starts from the curated defaults.
+    let CaseClosureSpec::Magnets {
+        diameter_mm,
+        depth_mm,
+        step_height_mm,
+        radial_clearance_mm,
+        min_per_half,
+    } = closure_for_kind(Some(&tuned), ClosureKind::Magnets)
+    else {
+        panic!("expected Magnets");
+    };
     assert_eq!(
-        closure_for_kind(Some(&tuned), ClosureKind::Magnets),
-        default_magnets()
+        (
+            diameter_mm,
+            depth_mm,
+            step_height_mm,
+            radial_clearance_mm,
+            min_per_half
+        ),
+        (3.0, 2.0, 3.5, 0.25, 4)
     );
     assert_eq!(
         closure_for_kind(Some(&tuned), ClosureKind::Screws),
@@ -473,9 +490,18 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
         closure_for_kind(None, ClosureKind::MagneticRails),
         CaseClosureSpec::default_magnetic_rails()
     );
+    let CaseClosureSpec::MagneticRails {
+        strip_depth_mm,
+        step_height_mm,
+        radial_clearance_mm,
+        ..
+    } = closure_for_kind(Some(&default_magnets()), ClosureKind::MagneticRails)
+    else {
+        panic!("expected MagneticRails");
+    };
     assert_eq!(
-        closure_for_kind(Some(&default_magnets()), ClosureKind::MagneticRails),
-        CaseClosureSpec::default_magnetic_rails()
+        (strip_depth_mm, step_height_mm, radial_clearance_mm),
+        (2.1, 3.0, 0.15)
     );
     // The curated rail default is a Bar strip with Auto end caps.
     let CaseClosureSpec::MagneticRails {
@@ -1883,17 +1909,8 @@ mod placement_draft_case {
     }
 }
 
-// Wave CMR-2C: magnetic rail and discrete-magnet placement contracts.
-// `PlacementDraftController::{set_rail_length, fill_rail_run, remove_rail,
-// rail_length_bounds}` are locked compile stubs on this HEAD (CMR-2A fills
-// them in); the Core `PlacementDraft` contracts they delegate to are live,
-// so slide/length/pin/regenerate/remove/Apply are asserted here directly.
-// Post-merge (Coordinator Pass XD): add in-session controller assertions
-// that `set_rail_length` clamps to `rail_length_bounds`, `fill_rail_run`
-// extends to the run end, and the panel widgets
-// (`placement-rail-length` / `placement-rail-fill-run` /
-// `placement-rail-remove`) drive them. On HEAD only the no-session stub
-// contract (`false` / `None`, draft untouched) is asserted.
+// Wave CMR-2: magnetic rail and discrete-magnet placement contracts, plus
+// end-to-end controller + HardwarePlacementPanel bindings verified in Pass XD.
 mod magnetic_rail_placement_case {
     use super::sections::hardware_placement::{
         PlacementDiffSummary, PlacementHalf, placement_blocker_rows,
@@ -2304,5 +2321,122 @@ mod magnetic_rail_placement_case {
         );
         assert!(rows[0].summary().ends_with("· USB-C opening"));
         assert!(rows[0].blocked);
+    }
+
+    #[test]
+    fn rail_controller_bounds_resize_fill_and_remove_bind_to_panel() {
+        use super::sections::hardware_placement::{
+            HardwarePlacementPanel, HardwarePlacementView, PlacementRailSelection,
+            PlacementSelection,
+        };
+        use crate::cad_presentation::test_support::attribute_values;
+        use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
+        use std::cell::RefCell;
+
+        let (runtime, _config, assembly) = rail_case_fixture(
+            "rail-xd-controller",
+            CaseClosureSpec::default_magnetic_rails(),
+        );
+        assert!(!assembly.magnetic_rails.is_empty());
+        let scope = runtime.scope().unwrap();
+
+        fn controller_host() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
+            *slot.borrow_mut() = Some(use_placement_draft_controller());
+            rsx! {}
+        }
+
+        let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(controller_host);
+        dom.provide_root_context(slot.clone());
+        dom.rebuild_to_vec();
+        let controller = slot.borrow().clone().unwrap();
+
+        controller
+            .enter(&runtime, &scope, 1, None, None, None)
+            .expect("enter magnetic rail placement");
+        let rail = controller
+            .candidates()
+            .into_iter()
+            .find_map(|candidate| match candidate.item {
+                PlacementItem::MagneticRail { rail } => Some(rail),
+                _ => None,
+            })
+            .expect("seeded rail");
+        let rail_id = rail.id.clone();
+        let (min_mm, max_mm, current_mm) = controller
+            .rail_length_bounds(&rail_id)
+            .expect("rail length bounds");
+        assert!((current_mm - rail.length).abs() < 1e-6);
+        assert!(max_mm >= min_mm);
+
+        let initial_selection = PlacementRailSelection::for_item(
+            &PlacementItem::MagneticRail { rail: rail.clone() },
+            Some((min_mm, max_mm, current_mm)),
+        )
+        .expect("rail selection");
+        assert_eq!(initial_selection.min_mm, Some(min_mm));
+        assert_eq!(initial_selection.max_mm, Some(max_mm));
+
+        // Out-of-range length clamps cleanly inside [min_mm, max_mm].
+        assert!(controller.set_rail_length(&rail_id, min_mm - 5.0));
+        let shortened = match controller.candidate(&rail_id).unwrap().item {
+            PlacementItem::MagneticRail { rail } => rail,
+            _ => panic!("expected rail"),
+        };
+        assert!((shortened.length - min_mm).abs() < 1e-6);
+
+        // `fill_rail_run` restores the clear span up to max_mm.
+        assert!(controller.fill_rail_run(&rail_id));
+        let filled = match controller.candidate(&rail_id).unwrap().item {
+            PlacementItem::MagneticRail { rail } => rail,
+            _ => panic!("expected rail"),
+        };
+        assert!((filled.length - max_mm).abs() < 1e-3);
+
+        // Panel renders all locked rail widgets for the controller-backed selection.
+        let selected_at = filled.at;
+        let view = HardwarePlacementView {
+            selected: Some(PlacementSelection {
+                item_id: rail_id.clone(),
+                at: selected_at,
+                pinned: true,
+                rail: PlacementRailSelection::for_item(
+                    &PlacementItem::MagneticRail { rail: filled },
+                    controller.rail_length_bounds(&rail_id),
+                ),
+            }),
+            ..Default::default()
+        };
+        let mut panel_dom = VirtualDom::new_with_props(
+            |view: HardwarePlacementView| {
+                rsx! {
+                    HardwarePlacementPanel {
+                        view,
+                        on_select: |_| {},
+                        on_set_position: |_| {},
+                        on_nudge: |_| {},
+                        on_toggle_pin: |_| {},
+                        on_suggest: |_| {},
+                        on_apply: |_| {},
+                        on_cancel: |_| {},
+                    }
+                }
+            },
+            view,
+        );
+        let edits = panel_dom.rebuild_to_vec().edits;
+        let test_ids = attribute_values(&edits, "data-testid");
+        for id in [
+            "placement-rail-length",
+            "placement-rail-fill-run",
+            "placement-rail-remove",
+        ] {
+            assert!(test_ids.iter().any(|value| value == id), "missing {id}");
+        }
+
+        // `remove_rail` deletes the candidate from the session draft.
+        assert!(controller.remove_rail(&rail_id));
+        assert!(controller.candidate(&rail_id).is_none());
     }
 }

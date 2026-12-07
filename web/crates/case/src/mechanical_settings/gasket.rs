@@ -486,19 +486,22 @@ pub(crate) fn GasketSection(
             "Screws",
             "Screws outboard of the PCB",
             CaseSectionDiagram::ClosureScrews,
-        ),
+        )
+        .with_aria_label("Screws"),
         VisualChoice::new(
             ClosureKind::Magnets,
             "Magnets",
             "Discrete round magnet pockets",
             CaseSectionDiagram::ClosureMagnets,
-        ),
+        )
+        .with_aria_label("Magnets"),
         VisualChoice::new(
             ClosureKind::MagneticRails,
             "Magnetic rails",
             "Continuous rails along straight runs",
             CaseSectionDiagram::ClosureMagneticRails,
-        ),
+        )
+        .with_aria_label("Magnetic rails"),
     ];
     // The resolved rail summary reads the accepted assembly from the settings slot
     // (this component is a consumer, never the slot's provider).

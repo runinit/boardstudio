@@ -228,6 +228,19 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(smoke.select_closure("magnetic-rails"), after)
         smoke.button.assert_not_called()
 
+    def test_set_testid_value_unwraps_wrapper_container_and_checks_numeric_tolerance(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(side_effect=[None, True])
+        smoke.set_testid_value(drag.RAIL_LENGTH, 32.0)
+        self.assertEqual(smoke.evaluate.call_count, 2)
+        first_js, selector_arg, value_arg = smoke.evaluate.call_args_list[0].args
+        self.assertIn("root.matches('input') ? root : root.querySelector('input')", first_js)
+        self.assertEqual(selector_arg, drag.RAIL_LENGTH)
+        self.assertEqual(value_arg, "32.0")
+        wait_js, wait_sel, wait_val = smoke.evaluate.call_args_list[1].args
+        self.assertIn("Math.abs(parsed - Number(expected)) < 0.05", wait_js)
+        self.assertEqual((wait_sel, wait_val), (drag.RAIL_LENGTH, "32.0"))
+
 
 if __name__ == "__main__":
     unittest.main()
