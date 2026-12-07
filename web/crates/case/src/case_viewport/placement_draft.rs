@@ -690,7 +690,10 @@ impl PlacementDraftController {
                     ..
                 })
             ) {
-            session.evaluator.snap_magnet_site(point).unwrap_or(point)
+            session
+                .evaluator
+                .snap_magnet_site(id, point)
+                .unwrap_or(point)
         } else {
             point
         };
@@ -739,7 +742,10 @@ impl PlacementDraftController {
                             ..
                         })
                     ) {
-                    session.evaluator.snap_magnet_site(point).unwrap_or(point)
+                    session
+                        .evaluator
+                        .snap_magnet_site(&mount.id, point)
+                        .unwrap_or(point)
                 } else {
                     point
                 };

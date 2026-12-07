@@ -526,7 +526,9 @@ impl KeepoutMap {
         for mount in &config.mounts {
             map.add_mount_below(mount, suspension_top);
         }
-        for mount in config.closure_mounts.iter().flatten() {
+        for mount in config.closure_mounts.iter().flatten().filter(|mount| {
+            closure_mount_matches_architecture(config.architecture.as_ref(), &mount.id)
+        }) {
             map.add_mount_below(mount, map.datums.plate_bottom);
         }
         for opening in config.openings.iter().flatten() {

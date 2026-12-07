@@ -1446,6 +1446,11 @@ class Smoke:
         if esc_handle is not None:
             input_actions(self.browser, "pointer", move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
         self.evaluate("(() => { window.caseLive.renderer?.orbit?.(0.25, 0.15); return true; })()")
+        pose_orbited = self.case_live_state().get("cameraPose")
+        require(isinstance(pose_orbited, list)
+                and len(pose_orbited) == len(pose_before)
+                and any(abs(a - b) > 1e-3 for a, b in zip(pose_orbited, pose_before)),
+                f"orbit did not move cameraPose before Escape test: before={pose_before}, orbited={pose_orbited}")
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
         key(self.browser, ESCAPE, "keyDown", "keyUp")

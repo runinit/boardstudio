@@ -328,15 +328,18 @@ impl InternalGasket<'_> {
                 Vec::new()
             };
             let on_single_run = runs.iter().any(|run| {
-                let a = if candidate.anchor < run.start {
+                let a = if candidate.anchor < run.start_anchor {
                     candidate.anchor + 1.0
                 } else {
                     candidate.anchor
                 };
-                if a < run.start - 1e-9 || a > run.end + 1e-9 || run.end <= run.start {
+                if a < run.start_anchor - 1e-9
+                    || a > run.end_anchor + 1e-9
+                    || run.end_anchor <= run.start_anchor
+                {
                     return false;
                 }
-                let s = (a - run.start) / (run.end - run.start) * run.span;
+                let s = (a - run.start_anchor) / (run.end_anchor - run.start_anchor) * run.span;
                 let half = length / 2.0;
                 s - half >= spec.min_wall_mm - 1e-6
                     && s + half <= run.span - spec.min_wall_mm + 1e-6
@@ -576,8 +579,9 @@ impl InternalGasket<'_> {
                         continue;
                     }
                     let s_mid = (a_trim + b_trim) / 2.0;
-                    let anchor =
-                        (run.start + (run.end - run.start) * (s_mid / len)).rem_euclid(1.0);
+                    let anchor = (run.start_anchor
+                        + (run.end_anchor - run.start_anchor) * (s_mid / len))
+                        .rem_euclid(1.0);
                     let candidate = Candidate {
                         at: add(p0, scale(t, s_mid)),
                         tangent: t,

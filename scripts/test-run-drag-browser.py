@@ -265,6 +265,10 @@ class DragBrowserTests(unittest.TestCase):
         self.assertIn("cameraPose", state_js)
         self.assertIn("probe.lastState", state_js)
 
+    def test_magnetic_escape_checks_camera_displacement_before_escape(self):
+        source = Path(drag.__file__).read_text(encoding="utf-8")
+        self.assertIn("orbit did not move cameraPose before Escape test", source)
+
 
 if __name__ == "__main__":
     unittest.main()

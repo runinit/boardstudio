@@ -227,6 +227,8 @@ pub fn magnet_closure_sites(
         GasketCarrier::Plate => &rings,
     };
     magnet_closure_sites_for_regions(
+        document,
+        &config.board_id,
         &planning_rings,
         outer,
         base_rings,

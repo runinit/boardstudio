@@ -495,9 +495,14 @@ fn check_magnetic_fit(
         && is_magnet_mount(snapshot, *collection)
         && !snapshot.magnet_closure_sites.is_empty()
     {
+        let mount_region = crate::mechanical::gasket::magnet_mount_region_id(&mount.id);
         let mut best_deficit = f64::INFINITY;
         let mut on_site = false;
-        for site in &snapshot.magnet_closure_sites {
+        for site in snapshot
+            .magnet_closure_sites
+            .iter()
+            .filter(|site| mount_region.is_none_or(|region| site.region_id == region))
+        {
             let delta = sub(mount.at, site.center);
             let normal_off = (delta.x * site.normal.x + delta.y * site.normal.y).abs();
             let tangent_off = (delta.x * site.tangent.x + delta.y * site.tangent.y).abs();
@@ -515,7 +520,11 @@ fn check_magnetic_fit(
                 id,
                 "magnet-site",
                 LiveBlockerKind::CaseWall,
-                best_deficit.max(1e-3),
+                if best_deficit.is_finite() {
+                    best_deficit.max(1e-3)
+                } else {
+                    wall.max(1.0)
+                },
                 mount.at,
                 shell.seam,
             ));

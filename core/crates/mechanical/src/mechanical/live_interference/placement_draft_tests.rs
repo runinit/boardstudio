@@ -1893,6 +1893,131 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
         evaluator.fill_rail_run(&draft, &rail).is_none(),
         "completely blocked run must return None"
     );
+
+    // Sub-min_len boundary: leave a span of `min_len - 5e-7` (passes `b - a + 1e-6 >= min_len`)
+    // that fails `eval_span` via a partner-half keepout; must return None without clamping panics.
+    let (mut boundary_ev, boundary_draft, _) =
+        compiled_magnetic_draft(rail_spec(MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Square,
+        }));
+    let boundary_rail = boundary_draft
+        .candidates
+        .iter()
+        .find_map(|c| match &c.item {
+            PlacementItem::MagneticRail { rail } => Some(rail.clone()),
+            _ => None,
+        })
+        .expect("boundary rail");
+    let runs_b = crate::mechanical::gasket::straight_rail_runs(
+        &boundary_rail.region_id,
+        &boundary_ev.snapshot.tracks,
+    );
+    let (straight_b, s_b) =
+        crate::mechanical::gasket::current_straight_rail_run(&boundary_rail, &runs_b)
+            .expect("boundary straight run");
+    let (p0_b, t_b, n_b, _) = straight_b.basis().unwrap();
+    let keep_len = 15.0 - 5e-7;
+    let s_lo = s_b - keep_len / 2.0;
+    let s_hi = s_b + keep_len / 2.0;
+    let make_box = |a_s: f64, b_s: f64| {
+        let mid = add(p0_b, scale(t_b, 0.5 * (a_s + b_s)));
+        let half = 0.5 * (b_s - a_s);
+        vec![
+            add(mid, add(scale(t_b, -half), scale(n_b, -4.0))),
+            add(mid, add(scale(t_b, half), scale(n_b, -4.0))),
+            add(mid, add(scale(t_b, half), scale(n_b, 12.0))),
+            add(mid, add(scale(t_b, -half), scale(n_b, 12.0))),
+        ]
+    };
+    boundary_ev.snapshot.keepouts.clear();
+    boundary_ev.snapshot.holes.clear();
+    boundary_ev.snapshot.base_rings.clear();
+    if let Some(shell) = boundary_ev.snapshot.magnetic_shell.as_mut() {
+        shell.top_cutouts.clear();
+        shell.gasket_grooves.clear();
+    }
+    boundary_ev.snapshot.keepouts.push(keepout(
+        "left-stop",
+        KeepoutKind::PortAccessCorridor,
+        make_box(-20.0, s_lo - 1.0),
+        (-10.0, 10.0),
+    ));
+    boundary_ev.snapshot.keepouts.push(keepout(
+        "right-stop",
+        KeepoutKind::PortAccessCorridor,
+        make_box(s_hi + 1.0, straight_b.span + 20.0),
+        (-10.0, 10.0),
+    ));
+    assert!(
+        boundary_ev
+            .fill_rail_run(&boundary_draft, &boundary_rail)
+            .is_none(),
+        "sub-min_len span must return None without clamp panic"
+    );
+
+    // Compiled O-ring gasket + port opening fixture exercises actual O-ring groove + fill_rail_run.
+    let (mut o_ring_doc, o_ring_contours) = crate::test_support::rectangle_gasket_fixture();
+    let o_ring_cfg = o_ring_doc.mechanical.as_mut().unwrap();
+    o_ring_cfg.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::ORing,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plateless,
+        compression: None,
+        closure: Some(rail_spec(MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Square,
+        })),
+        two_piece: None,
+    });
+    let o_ring_resolved = crate::mechanical::resolve(&o_ring_doc, &o_ring_contours);
+    assert!(
+        !o_ring_resolved.generation_blocked,
+        "{:?}",
+        o_ring_resolved.diagnostics
+    );
+    let o_ring_cfg = o_ring_doc.mechanical.clone().unwrap();
+    let o_ring_inputs = MechanicalInputs {
+        board_id: o_ring_cfg.board_id.clone(),
+        configuration: o_ring_cfg,
+        automatic: false,
+        parts: o_ring_doc.parts.clone(),
+        board_contours: o_ring_contours,
+        findings: Vec::new(),
+        gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
+    };
+    let mut o_ring_eval = PlacementEvaluator::new(&o_ring_doc, &o_ring_inputs, &o_ring_resolved);
+    assert!(
+        o_ring_eval
+            .snapshot
+            .magnetic_shell
+            .as_ref()
+            .is_some_and(|s| !s.gasket_grooves.is_empty()),
+        "O-ring snapshot should expose gasket_grooves"
+    );
+    let o_ring_draft =
+        PlacementDraft::from_resolved(&o_ring_inputs.configuration, &o_ring_resolved);
+    let o_ring_rail = o_ring_draft
+        .candidates
+        .iter()
+        .find_map(|c| match &c.item {
+            PlacementItem::MagneticRail { rail } => Some(rail.clone()),
+            _ => None,
+        })
+        .expect("O-ring rail");
+    let o_ring_filled = o_ring_eval
+        .fill_rail_run(&o_ring_draft, &o_ring_rail)
+        .expect("O-ring fill_rail_run succeeds");
+    assert!(
+        o_ring_eval
+            .evaluate_item(
+                &o_ring_draft,
+                &PlacementItem::MagneticRail {
+                    rail: o_ring_filled,
+                },
+            )
+            .is_clear(),
+        "O-ring filled rail must clear groove and shell keepouts"
+    );
 }
 
 #[test]
@@ -1968,7 +2093,7 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_magnet_site_recovers_c
     );
 
     let snapped = evaluator
-        .snap_magnet_site(off_perimeter)
+        .snap_magnet_site(&mount.id, off_perimeter)
         .expect("magnet perimeter snap target");
     let snapped_item = PlacementItem::Mount {
         mount: Mount {
@@ -2007,6 +2132,181 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_magnet_site_recovers_c
                 if m.id == mount.id {
                     Mount {
                         at: snapped,
+                        ..m.clone()
+                    }
+                } else {
+                    m.clone()
+                }
+            })
+            .collect(),
+    );
+    let recompiled = crate::mechanical::resolve(&document, &contours);
+    assert!(
+        !recompiled.generation_blocked,
+        "{:?}",
+        recompiled.diagnostics
+    );
+}
+
+#[test]
+fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split_case() {
+    let (mut document, left_contours) = crate::test_support::rectangle_gasket_fixture();
+    let mut contours = left_contours.clone();
+    for contour in &left_contours {
+        let shifted = Contour {
+            hole: contour.hole,
+            points: contour
+                .points
+                .iter()
+                .map(|pt| v(pt.x + 200.0, pt.y))
+                .collect(),
+        };
+        contours.push(shifted);
+    }
+    let config = document.mechanical.as_mut().unwrap();
+    config.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(magnets_spec()),
+        two_piece: None,
+    });
+    let configuration = config.clone();
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let mut draft = PlacementDraft::from_resolved(&configuration, &assembly);
+    let inputs = MechanicalInputs {
+        board_id: configuration.board_id.clone(),
+        configuration: configuration.clone(),
+        automatic: false,
+        parts: document.parts.clone(),
+        board_contours: contours.clone(),
+        findings: Vec::new(),
+        gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
+    };
+    let mut evaluator = PlacementEvaluator::new(&document, &inputs, &assembly);
+    let mount_a = assembly
+        .suggested_mounts
+        .iter()
+        .find(|m| m.at.x < 150.0)
+        .expect("region A magnet")
+        .clone();
+    let region_a = crate::mechanical::gasket::magnet_mount_region_id(&mount_a.id)
+        .expect("region encoded on magnet id")
+        .to_owned();
+    let site_in_b = assembly
+        .suggested_mounts
+        .iter()
+        .find(|m| {
+            m.at.x > 150.0
+                && crate::mechanical::gasket::magnet_mount_region_id(&m.id)
+                    != Some(region_a.as_str())
+        })
+        .expect("region B magnet")
+        .at;
+
+    // Raw coordinate in region B for a region-A magnet must fail live check with `"magnet-site"`.
+    let cross_region_item = PlacementItem::Mount {
+        mount: Mount {
+            at: site_in_b,
+            ..mount_a.clone()
+        },
+        collection: MechanicalMountCollection::Closure,
+    };
+    draft.place(cross_region_item.clone());
+    let cross_eval = evaluator.evaluate_item(&draft, &cross_region_item);
+    assert!(
+        cross_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id == "magnet-site"),
+        "region-B site must be rejected for region-A magnet: {:?}",
+        cross_eval.obstacles
+    );
+
+    assert_eq!(
+        crate::mechanical::gasket::magnet_mount_region_id("magnet::0"),
+        None
+    );
+
+    // Region-scoped snap keeps the site in region A (`x < 150.0`) when pulling from region B.
+    let cross_snapped_a = evaluator
+        .snap_magnet_site(&mount_a.id, site_in_b)
+        .expect("snapped site in region A");
+    assert!(
+        cross_snapped_a.x < 150.0,
+        "region-A magnet must stay in region A after snap: {cross_snapped_a:?}"
+    );
+
+    // Pick an unoccupied right-edge site in region A, pull from inside region B at that Y,
+    // and confirm snap lands on region A, clears live checks, and compiles cleanly.
+    let max_x_a = evaluator
+        .snapshot
+        .magnet_closure_sites
+        .iter()
+        .filter(|site| site.region_id == region_a)
+        .map(|site| site.center.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        max_x_a > 100.0 && max_x_a < 150.0,
+        "unexpected region A max X: {max_x_a}"
+    );
+    let right_edge_sites_a: Vec<_> = evaluator
+        .snapshot
+        .magnet_closure_sites
+        .iter()
+        .filter(|site| site.region_id == region_a && (site.center.x - max_x_a).abs() < 1e-3)
+        .cloned()
+        .collect();
+    let free_site_a = right_edge_sites_a
+        .into_iter()
+        .find(|site| {
+            let probe_item = PlacementItem::Mount {
+                mount: Mount {
+                    at: site.center,
+                    ..mount_a.clone()
+                },
+                collection: MechanicalMountCollection::Closure,
+            };
+            let mut probe_draft = draft.clone();
+            probe_draft.place(probe_item.clone());
+            evaluator
+                .evaluate_item(&probe_draft, &probe_item)
+                .is_clear()
+        })
+        .expect("unoccupied right-edge site in region A");
+    let pull_in_b = v(210.0, free_site_a.center.y);
+    let snapped_a = evaluator
+        .snap_magnet_site(&mount_a.id, pull_in_b)
+        .expect("snapped unoccupied site in region A");
+    assert!(
+        snapped_a.x < 150.0,
+        "region-A magnet must stay in region A after snap: {snapped_a:?}"
+    );
+    let snapped_item = PlacementItem::Mount {
+        mount: Mount {
+            at: snapped_a,
+            ..mount_a.clone()
+        },
+        collection: MechanicalMountCollection::Closure,
+    };
+    draft.place(snapped_item.clone());
+    let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
+    assert!(
+        snapped_eval.is_clear(),
+        "region-A snapped site must clear all live checks: {:?}",
+        snapped_eval.obstacles
+    );
+    document.mechanical.as_mut().unwrap().closure_mounts = Some(
+        assembly
+            .suggested_mounts
+            .iter()
+            .map(|m| {
+                if m.id == mount_a.id {
+                    Mount {
+                        at: snapped_a,
                         ..m.clone()
                     }
                 } else {

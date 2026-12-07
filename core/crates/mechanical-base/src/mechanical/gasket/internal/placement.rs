@@ -1,90 +1,15 @@
 //! Plan support groups on usable straight runs, independently of compass-side quotas.
 use super::super::shared::*;
 use super::constants::*;
-use crate::geometry2d::{distance, scale};
 use crate::model::*;
 
-const STRAIGHTNESS_TOLERANCE: f64 = 0.1;
 /// Slack for comparing accumulated run lengths, so a one-ulp coordinate change cannot flip a threshold.
 const LENGTH_EPSILON: f64 = 1e-6;
 
-pub(super) struct Run {
-    pub(super) points: Vec<Vec2>,
-    pub(super) start: f64,
-    pub(super) end: f64,
-    pub(super) span: f64,
-}
-
-fn merge(a: &Run, b: &Run) -> Option<Run> {
-    let start = a.points[0];
-    let end = *b.points.last()?;
-    let length = distance(start, end);
-    if length < 1e-6 {
-        return None;
-    }
-    let tangent = scale(
-        Vec2 {
-            x: end.x - start.x,
-            y: end.y - start.y,
-        },
-        1. / length,
-    );
-    let points: Vec<_> = a
-        .points
-        .iter()
-        .chain(b.points.iter().skip(1))
-        .copied()
-        .collect();
-    // Ignore tiny outline jogs, but never bridge a corner or a reversal.
-    if points.iter().any(|p| {
-        let x = p.x - start.x;
-        let y = p.y - start.y;
-        (x * tangent.y - y * tangent.x).abs() > STRAIGHTNESS_TOLERANCE
-            || x * tangent.x + y * tangent.y < -1e-6
-            || x * tangent.x + y * tangent.y > length + 1e-6
-    }) {
-        return None;
-    }
-    Some(Run {
-        points,
-        start: a.start,
-        end: b.end,
-        span: a.span + b.span,
-    })
-}
+pub(super) type Run = StraightRailRun;
 
 pub(super) fn runs(region: &Region) -> Vec<Run> {
-    let mut runs: Vec<Run> = vec![];
-    for track in &region.tracks {
-        let run = Run {
-            points: vec![track.start, track.end],
-            start: track.start_anchor,
-            end: track.end_anchor,
-            span: distance(track.start, track.end),
-        };
-        match runs.last().and_then(|last| merge(last, &run)) {
-            Some(joined) => {
-                runs.pop();
-                runs.push(joined);
-            }
-            None => runs.push(run),
-        }
-    }
-    if runs.len() > 1 {
-        let first = &runs[0];
-        let wrapped = Run {
-            points: first.points.clone(),
-            start: first.start + 1.,
-            end: first.end + 1.,
-            span: first.span,
-        };
-        if let Some(joined) = runs.last().and_then(|last| merge(last, &wrapped)) {
-            runs.remove(0);
-            runs.pop();
-            runs.push(joined);
-        }
-    }
-    runs
+    straight_rail_runs(&region.id, &region.tracks)
 }
 
 pub(super) fn tracks(ring: &Contour, id: &str) -> Vec<MechanicalGasketTrack> {
@@ -151,12 +76,13 @@ impl ClosurePlacement {
             .clone()
             .filter_map(|c| {
                 self.runs.iter().find_map(|run| {
-                    let anchor = if c.anchor < run.start {
+                    let anchor = if c.anchor < run.start_anchor {
                         c.anchor + 1.
                     } else {
                         c.anchor
                     };
-                    let along = (anchor - run.start) / (run.end - run.start) * run.span;
+                    let along = (anchor - run.start_anchor) / (run.end_anchor - run.start_anchor)
+                        * run.span;
                     // Prefer nearby run ends, but never pull a target across a long
                     // side merely to keep that run free for pads.
                     let delta = (c.anchor - target).abs();
@@ -228,7 +154,7 @@ fn group(
             let fraction = ((index as f64 + 0.5) * cell + offset) / run.span;
             let candidate = on_track(
                 region,
-                (run.start + (run.end - run.start) * fraction).rem_euclid(1.),
+                (run.start_anchor + (run.end_anchor - run.start_anchor) * fraction).rem_euclid(1.),
             )?;
             let all: Vec<_> = occupied.iter().chain(pads.iter()).cloned().collect();
             if !fits(&candidate, length, &all) {
@@ -256,12 +182,12 @@ pub(super) fn plan(
     // A pinned support owns its run. It must not be silently moved or crowded.
     remaining.retain(|(_, run)| {
         !pinned.iter().any(|p| {
-            let anchor = if p.anchor < run.start {
+            let anchor = if p.anchor < run.start_anchor {
                 p.anchor + 1.
             } else {
                 p.anchor
             };
-            anchor >= run.start && anchor <= run.end
+            anchor >= run.start_anchor && anchor <= run.end_anchor
         })
     });
     let mut selected: Vec<(Run, Vec<(Candidate, f64)>)> = vec![];
@@ -269,8 +195,11 @@ pub(super) fn plan(
     while !remaining.is_empty() {
         remaining.sort_unstable_by(|(a_index, a), (b_index, b)| {
             let covered_run = |run: &Run| {
-                on_track(region, ((run.start + run.end) / 2.).rem_euclid(1.))
-                    .is_some_and(|c| covered.contains(&side(&c)))
+                on_track(
+                    region,
+                    ((run.start_anchor + run.end_anchor) / 2.).rem_euclid(1.),
+                )
+                .is_some_and(|c| covered.contains(&side(&c)))
             };
             covered_run(a)
                 .cmp(&covered_run(b))

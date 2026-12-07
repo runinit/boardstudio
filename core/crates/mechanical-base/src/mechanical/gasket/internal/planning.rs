@@ -98,6 +98,8 @@ pub(super) fn valid_closure_candidates(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn magnet_closure_sites_for_regions(
+    document: &ProjectDoc,
+    board_id: &str,
     rings: &[Contour],
     outer: &[Contour],
     base_rings: &[Contour],
@@ -116,6 +118,7 @@ pub(super) fn magnet_closure_sites_for_regions(
         let Some(outer_half) = outer.get(index).map(std::slice::from_ref) else {
             continue;
         };
+        let id = region_id(document, board_id, ring, index);
         let available = valid_closure_candidates(
             ring,
             outer_half,
@@ -132,6 +135,7 @@ pub(super) fn magnet_closure_sites_for_regions(
             },
         );
         sites.extend(available.into_iter().map(|c| MagnetClosureSite {
+            region_id: id.clone(),
             center: magnet_center_at(&c, rail_inner, land_half),
             tangent: c.tangent,
             normal: c.normal,

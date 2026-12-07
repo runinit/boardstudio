@@ -29,8 +29,8 @@ use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
 use crate::mechanical::gasket::{
-    apply_rail_pose, clip_polygon_to_band, current_straight_rail_run, rail_channel_offset,
-    straight_rail_runs, subtract_intervals,
+    MagnetClosureSite, apply_rail_pose, clip_polygon_to_band, current_straight_rail_run,
+    magnet_mount_region_id, rail_channel_offset, straight_rail_runs, subtract_intervals,
 };
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
@@ -1093,16 +1093,39 @@ impl PlacementEvaluator {
     }
 
     /// Snaps a dragged or nudged discrete magnet point to the closest valid
-    /// perimeter closure site (`<= 1e-2` normal / `<= 0.5` tangential).
-    pub fn snap_magnet_site(&self, point: Vec2) -> Option<Vec2> {
-        if self.snapshot.magnet_closure_sites.is_empty() {
+    /// perimeter closure site in the mount's own region (`<= 1e-2` normal / `<= 0.5` tangential).
+    pub fn snap_magnet_site(&self, mount_id: &str, point: Vec2) -> Option<Vec2> {
+        let sites = &self.snapshot.magnet_closure_sites;
+        if sites.is_empty() {
             return None;
         }
+        let mount_region = magnet_mount_region_id(mount_id);
         let mut best: Option<(f64, Vec2)> = None;
-        for site in &self.snapshot.magnet_closure_sites {
+        for (idx, site) in sites
+            .iter()
+            .enumerate()
+            .filter(|(_, site)| mount_region.is_none_or(|region| site.region_id == region))
+        {
+            let continues = |other: &MagnetClosureSite, dir: f64| {
+                other.region_id == site.region_id
+                    && (other.tangent.x * site.tangent.x + other.tangent.y * site.tangent.y) > 0.99
+                    && (other.center.x - (site.center.x + dir * site.tangent.x))
+                        .hypot(other.center.y - (site.center.y + dir * site.tangent.y))
+                        <= 0.1
+            };
+            let min_along = if idx > 0 && continues(&sites[idx - 1], -1.0) {
+                -0.5
+            } else {
+                0.0
+            };
+            let max_along = if idx + 1 < sites.len() && continues(&sites[idx + 1], 1.0) {
+                0.5
+            } else {
+                0.0
+            };
             let dx = point.x - site.center.x;
             let dy = point.y - site.center.y;
-            let along = (dx * site.tangent.x + dy * site.tangent.y).clamp(-0.5, 0.5);
+            let along = (dx * site.tangent.x + dy * site.tangent.y).clamp(min_along, max_along);
             let snapped = add(site.center, scale(site.tangent, along));
             let dist = (point.x - snapped.x).hypot(point.y - snapped.y);
             if best.is_none_or(|(best_dist, _)| dist < best_dist) {
@@ -1303,7 +1326,7 @@ impl PlacementEvaluator {
             }
             let lo_center = a + min_len / 2.0;
             let hi_center = b - min_len / 2.0;
-            if hi_center + 1e-6 < lo_center {
+            if !lo_center.is_finite() || !hi_center.is_finite() || hi_center < lo_center {
                 continue;
             }
             let preferred = s_current.clamp(lo_center, hi_center);

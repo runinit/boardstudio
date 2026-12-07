@@ -1718,6 +1718,19 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
     );
     prepare(screws_assembly.case.clone()).unwrap();
 
+    // Compare against clean baselines (`closure_mounts = None`) so stale mounts leave zero keepouts.
+    let screws_clean_doc = magnetic_document(
+        CaseClosureSpec::Screws { hardware_id: None },
+        PlateMethod::Printed,
+        GasketStyle::PoronStrip,
+        PlateMode::Plated,
+    );
+    let clean_screws = resolve_typed(screws_clean_doc);
+    assert_eq!(
+        screws_assembly.suggested_mounts, clean_screws.suggested_mounts,
+        "stale magnet closure_mounts must not perturb fresh Screws placement"
+    );
+
     // Save screw closure mounts, then switch back to Magnets while stale closure: ids remain.
     let mut to_magnets = to_screws;
     {
@@ -1733,6 +1746,10 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
         });
     }
     let magnets_back = resolve_typed(serde_json::to_value(&to_magnets).unwrap());
+    assert_eq!(
+        magnets_back.suggested_mounts, mag_assembly.suggested_mounts,
+        "stale screw closure_mounts must not perturb fresh Magnets placement"
+    );
     assert!(
         !magnet_pocket_ops(&magnets_back, "bottom", "magnet-pocket-lower:").is_empty(),
         "expected discrete magnet pockets after Screws -> Magnets switch"
