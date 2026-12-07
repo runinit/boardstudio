@@ -5,7 +5,7 @@
 //! draft owner (the scoped draft controller) stays the only writer.
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementDraft, PlacementEvaluation, PlacementItem,
+    PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
 };
 use boardstudio_model::model::Vec2;
 use boardstudio_web_ui_shared::dom;
@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 pub(crate) const POSITION_X_ID: &str = "placement-position-x";
 pub(crate) const SUGGEST_ID: &str = "placement-suggest-locations";
+pub(crate) const RAIL_LENGTH_ID: &str = "placement-rail-length";
 pub(crate) const KEYBOARD_HINT: &str = "Arrow keys: 0.1 mm · Shift+Arrow: 1 mm";
 const FINE_STEP_MM: f64 = 0.1;
 const COARSE_STEP_MM: f64 = 1.0;
@@ -86,8 +87,25 @@ impl PlacementBlockerRow {
     }
 }
 
-fn item_kind(item: &PlacementItem) -> &'static str {
+/// Display kind of a draft item. A closure mount evaluated as a magnet pocket (the
+/// discrete `Magnets` closure) reads as a magnet pocket rather than a screw.
+pub(crate) fn item_kind(
+    item: &PlacementItem,
+    evaluation: Option<&PlacementEvaluation>,
+) -> &'static str {
     match item {
+        PlacementItem::Mount {
+            collection: MechanicalMountCollection::Closure,
+            ..
+        } if evaluation.is_some_and(|evaluation| {
+            matches!(
+                evaluation.geometry,
+                Some(PlacementGeometry::MagnetPocket(_))
+            )
+        }) =>
+        {
+            "Magnet pocket"
+        }
         PlacementItem::Mount {
             collection: MechanicalMountCollection::Closure,
             ..
@@ -117,7 +135,12 @@ pub fn placement_blocker_rows(
             Some(PlacementBlockerRow {
                 item_id: item.id().to_owned(),
                 half: half_of(item),
-                location: format!("{} at {:.1}, {:.1}", item_kind(item), at.x, at.y),
+                location: format!(
+                    "{} at {:.1}, {:.1}",
+                    item_kind(item, Some(evaluation)),
+                    at.x,
+                    at.y
+                ),
                 obstacle: worst.label.clone(),
                 deficit_mm: worst.deficit_mm,
                 blocked: !evaluation.is_clear(),
@@ -143,7 +166,12 @@ impl PlacementDiffSummary {
                 None => summary.added += 1,
                 Some(previous) => {
                     let (a, b) = (previous.item.at(), candidate.item.at());
-                    if (a.x - b.x).hypot(a.y - b.y) > MOVE_EPSILON_MM {
+                    let resized = match (rail_length(&previous.item), rail_length(&candidate.item))
+                    {
+                        (Some(before), Some(after)) => (before - after).abs() > MOVE_EPSILON_MM,
+                        _ => false,
+                    };
+                    if resized || (a.x - b.x).hypot(a.y - b.y) > MOVE_EPSILON_MM {
                         summary.moved += 1;
                     } else {
                         summary.kept += 1;
@@ -161,6 +189,13 @@ impl PlacementDiffSummary {
 
     pub fn is_empty(&self) -> bool {
         self.added == 0 && self.moved == 0 && self.removed == 0
+    }
+}
+
+fn rail_length(item: &PlacementItem) -> Option<f64> {
+    match item {
+        PlacementItem::MagneticRail { rail } => Some(rail.length),
+        PlacementItem::Mount { .. } | PlacementItem::GasketSupport { .. } => None,
     }
 }
 
@@ -192,6 +227,35 @@ pub struct PlacementSelection {
     pub item_id: String,
     pub at: Vec2,
     pub pinned: bool,
+    /// Length controls when the selection is a magnetic rail.
+    pub rail: Option<PlacementRailSelection>,
+}
+
+/// A selected magnetic rail's draft length and the bounds its run allows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacementRailSelection {
+    pub length_mm: f64,
+    pub min_mm: Option<f64>,
+    pub max_mm: Option<f64>,
+}
+
+impl PlacementRailSelection {
+    /// Rail controls for `item`, bounded by the controller's `rail_length_bounds`
+    /// triple. Only its extremes are used as min/max, so the field stays bounded
+    /// whichever slot carries the current length.
+    pub fn for_item(item: &PlacementItem, bounds: Option<(f64, f64, f64)>) -> Option<Self> {
+        let PlacementItem::MagneticRail { rail } = item else {
+            return None;
+        };
+        let (min_mm, max_mm) = bounds
+            .map(|(a, b, c)| (Some(a.min(b).min(c)), Some(a.max(b).max(c))))
+            .unwrap_or((None, None));
+        Some(Self {
+            length_mm: rail.length,
+            min_mm,
+            max_mm,
+        })
+    }
 }
 
 /// Screen-space nudge direction; the controller maps it to model axes.
@@ -287,6 +351,9 @@ pub fn HardwarePlacementPanel(
     on_set_position: EventHandler<(String, Vec2)>,
     on_nudge: EventHandler<PlacementNudge>,
     on_toggle_pin: EventHandler<String>,
+    #[props(default)] on_set_rail_length: EventHandler<(String, f64)>,
+    #[props(default)] on_fill_rail_run: EventHandler<String>,
+    #[props(default)] on_remove_rail: EventHandler<String>,
     on_suggest: EventHandler<()>,
     on_apply: EventHandler<()>,
     on_cancel: EventHandler<()>,
@@ -430,6 +497,45 @@ pub fn HardwarePlacementPanel(
                         }
                         p { class: "m-0 text-xs text-muted-foreground", "{KEYBOARD_HINT}" }
                     }
+                    if let Some(rail) = selection.rail {
+                        SubSection { title: "Rail".to_owned(),
+                            div { "data-testid": "{RAIL_LENGTH_ID}", class: "min-w-0",
+                            NumericField {
+                                label: "Length".to_owned(),
+                                unit: "mm",
+                                value: rail.length_mm,
+                                min: rail.min_mm,
+                                max: rail.max_mm,
+                                step: FINE_STEP_MM,
+                                precision: 2,
+                                id: RAIL_LENGTH_ID,
+                                draft_owner: format!("placement:{}:length", selection.item_id),
+                                on_commit: {
+                                    let id = selection.item_id.clone();
+                                    move |length| on_set_rail_length.call((id.clone(), length))
+                                },
+                            }
+                            }
+                            div { class: "flex min-w-0 flex-wrap items-center gap-1.5",
+                                Button { variant: ButtonVariant::Outline, size: ButtonSize::Sm,
+                                    attributes: testid("placement-rail-fill-run"),
+                                    onclick: {
+                                        let id = selection.item_id.clone();
+                                        move |_| on_fill_rail_run.call(id.clone())
+                                    },
+                                    "Fill run"
+                                }
+                                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
+                                    attributes: testid("placement-rail-remove"),
+                                    onclick: {
+                                        let id = selection.item_id.clone();
+                                        move |_| on_remove_rail.call(id.clone())
+                                    },
+                                    "Remove"
+                                }
+                            }
+                        }
+                    }
                 }
                 p { "data-testid": "placement-diff-summary", class: "m-0 text-xs text-muted-foreground",
                     "aria-live": "polite",
@@ -465,10 +571,47 @@ mod tests {
     use super::*;
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::MagnetPocketGeometry;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         PlacementCandidate, PlacementObstacle, PlacementObstacleKind,
     };
-    use boardstudio_model::model::{Mount, MountKind};
+    use boardstudio_model::model::{
+        GasketPlacement, MagneticRailEndCap, MagneticRailProfile, Mount, MountKind,
+        ResolvedMagneticRail,
+    };
+
+    fn rail(id: &str, x: f64, length: f64) -> PlacementCandidate {
+        PlacementCandidate {
+            item: PlacementItem::MagneticRail {
+                rail: ResolvedMagneticRail {
+                    id: id.into(),
+                    region_id: "region:0".into(),
+                    outline_key: "outer:0".into(),
+                    anchor: 0.5,
+                    at: Vec2 { x, y: 0.0 },
+                    channel_center: Vec2 { x, y: 2.5 },
+                    tangent: Vec2 { x: 1.0, y: 0.0 },
+                    normal: Vec2 { x: 0.0, y: 1.0 },
+                    length,
+                    channel_width: 3.2,
+                    pocket_depth: 2.1,
+                    land_width: 5.2,
+                    lower_z_band: (-0.4, 1.7),
+                    upper_z_band: (1.7, 3.8),
+                    profile: MagneticRailProfile::Bar {
+                        end_cap: MagneticRailEndCap::Auto,
+                    },
+                    disc_centers: Vec::new(),
+                    placement: Some(GasketPlacement::User),
+                    pair_id: None,
+                    mirror_axis: None,
+                    unlinked: false,
+                    fit_error: None,
+                },
+            },
+            pinned: false,
+        }
+    }
 
     fn mount(id: &str, x: f64, y: f64) -> PlacementCandidate {
         PlacementCandidate {
@@ -617,6 +760,7 @@ mod tests {
                 item_id: "m1".into(),
                 at: Vec2 { x: 1.0, y: 2.0 },
                 pinned: true,
+                rail: None,
             }),
             diff: PlacementDiffSummary {
                 added: 1,
@@ -664,6 +808,105 @@ mod tests {
             "placement-suggest-locations",
             "placement-apply",
             "placement-cancel",
+        ] {
+            assert!(test_ids.iter().any(|value| value == id), "missing {id}");
+        }
+    }
+
+    #[test]
+    fn rail_and_magnet_pocket_rows_name_their_kind() {
+        let draft = draft(vec![rail("r1", 42.0, 30.0), mount("m1", 3.0, 4.0)]);
+        let mut pocket = evaluation("m1", "Switch", false);
+        pocket.geometry = Some(PlacementGeometry::MagnetPocket(MagnetPocketGeometry {
+            mount_id: "m1".into(),
+            board_id: "board".into(),
+            at: Vec2 { x: 3.0, y: 4.0 },
+            pocket_radius: 1.6,
+            land_radius: 3.0,
+            lower_z_band: (0.0, 2.1),
+            upper_z_band: (2.1, 4.2),
+            land_z_band: None,
+        }));
+        let rows = placement_blocker_rows(
+            &draft,
+            &[evaluation("r1", "USB-C opening", false), pocket],
+            |_| PlacementHalf::Left,
+        );
+        assert_eq!(
+            rows[0].summary(),
+            "Left half · Magnetic rail at 42.0, 0.0 · USB-C opening"
+        );
+        assert_eq!(rows[1].location, "Magnet pocket at 3.0, 4.0");
+    }
+
+    #[test]
+    fn rail_length_edits_count_as_moved() {
+        let base = draft(vec![rail("r1", 10.0, 30.0)]);
+        let longer = draft(vec![rail("r1", 10.0, 36.0)]);
+        assert_eq!(PlacementDiffSummary::between(&base, &longer).moved, 1);
+        assert_eq!(PlacementDiffSummary::between(&base, &base).kept, 1);
+    }
+
+    #[test]
+    fn rail_selection_bounds_use_the_extremes_of_the_controller_triple() {
+        let item = rail("r1", 0.0, 30.0).item;
+        let selection =
+            PlacementRailSelection::for_item(&item, Some((15.0, 30.0, 60.0))).expect("rail");
+        assert_eq!(
+            (selection.length_mm, selection.min_mm, selection.max_mm),
+            (30.0, Some(15.0), Some(60.0))
+        );
+        assert_eq!(
+            PlacementRailSelection::for_item(&item, None).map(|rail| rail.min_mm),
+            Some(None)
+        );
+        assert_eq!(
+            PlacementRailSelection::for_item(&mount("m", 0.0, 0.0).item, None),
+            None
+        );
+    }
+
+    fn rail_panel_host() -> Element {
+        let view = HardwarePlacementView {
+            selected: Some(PlacementSelection {
+                item_id: "r1".into(),
+                at: Vec2 { x: 42.0, y: 0.0 },
+                pinned: false,
+                rail: Some(PlacementRailSelection {
+                    length_mm: 30.0,
+                    min_mm: Some(15.0),
+                    max_mm: Some(60.0),
+                }),
+            }),
+            ..Default::default()
+        };
+        rsx! {
+            HardwarePlacementPanel {
+                view,
+                on_select: |_| {},
+                on_set_position: |_| {},
+                on_nudge: |_| {},
+                on_toggle_pin: |_| {},
+                on_suggest: |_| {},
+                on_apply: |_| {},
+                on_cancel: |_| {},
+            }
+        }
+    }
+
+    #[test]
+    fn rail_selection_renders_length_fill_run_remove_and_pin() {
+        let mut dom = VirtualDom::new(rail_panel_host);
+        let edits = dom.rebuild_to_vec().edits;
+        assert!(contains_rendered_text(&dom, "Fill run"));
+        assert!(contains_rendered_text(&dom, "Remove"));
+        assert!(contains_rendered_text(&dom, "Pin"));
+        let test_ids = attribute_values(&edits, "data-testid");
+        for id in [
+            "placement-rail-length",
+            "placement-rail-fill-run",
+            "placement-rail-remove",
+            "placement-toggle-pin",
         ] {
             assert!(test_ids.iter().any(|value| value == id), "missing {id}");
         }

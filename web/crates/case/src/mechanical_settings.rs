@@ -457,6 +457,10 @@ fn HardwarePlacementDockPanel() -> Element {
                     item_id: id.to_owned(),
                     at: candidate.item.at(),
                     pinned: candidate.pinned,
+                    rail: sections::hardware_placement::PlacementRailSelection::for_item(
+                        &candidate.item,
+                        placement.rail_length_bounds(id),
+                    ),
                 }
             })
         });
@@ -515,6 +519,15 @@ fn HardwarePlacementDockPanel() -> Element {
             },
             on_toggle_pin: move |id: String| {
                 let _ = placement.toggle_pin(&id);
+            },
+            on_set_rail_length: move |(id, length): (String, f64)| {
+                let _ = placement.set_rail_length(&id, length);
+            },
+            on_fill_rail_run: move |id: String| {
+                let _ = placement.fill_rail_run(&id);
+            },
+            on_remove_rail: move |id: String| {
+                let _ = placement.remove_rail(&id);
             },
             on_suggest: move |()| {
                 if let (Some(scope), Some(accepted)) = (

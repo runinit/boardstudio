@@ -26,6 +26,7 @@ pub(crate) enum CaseSectionDiagram {
     Plateless,
     ClosureScrews,
     ClosureMagnets,
+    ClosureMagneticRails,
     ProcessPrinted,
     ProcessCnc,
     CutSheet,
@@ -130,6 +131,16 @@ fn diagram_paths(diagram: CaseSectionDiagram) -> &'static [(&'static str, &'stat
                 "M15 23h10v4H15zM79 23h10v4H79zM15 29h10v4H15zM79 29h10v4H79z",
             ),
             (SHELL, "M12 27h80v8H12z"),
+        ],
+        ClosureMagneticRails => &[
+            (PLATE, "M16 13h72"),
+            (PCB, "M28 20h48"),
+            (
+                PAD,
+                "M15 23h30v4H15zM59 23h30v4H59zM15 29h30v4H15zM59 29h30v4H59z",
+            ),
+            (SHELL, "M12 27h80v8H12z"),
+            (GAP, "M45 25h14M45 31h14"),
         ],
         ProcessPrinted => &[
             (SHELL, "M14 9h76M14 16h76M14 23h76M14 30h76"),

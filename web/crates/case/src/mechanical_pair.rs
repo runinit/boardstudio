@@ -448,6 +448,27 @@ pub fn link_preview(
                 anchor.region_id
             ));
         }
+        // Magnetic rails, like gasket supports, are stated from Core's resolved run
+        // geometry; a rail that does not resolve yet is named by its perimeter anchor.
+        let resolved_rails: std::collections::BTreeSet<&str> = inputs
+            .magnetic_rails
+            .iter()
+            .map(|rail| rail.id.as_str())
+            .collect();
+        for rail in &inputs.magnetic_rails {
+            features.push(describe_rail(rail));
+        }
+        for anchor in configuration.magnetic_rails.as_deref().unwrap_or_default() {
+            if anchor.suppressed || resolved_rails.contains(anchor.id.as_str()) {
+                continue;
+            }
+            features.push(describe_value(
+                MechanicalFeatureKind::MagneticRail,
+                &MechanicalFeatureValue::MagneticRail {
+                    rail: anchor.clone(),
+                },
+            ));
+        }
         // Core's accepted mechanical findings for this half, recomputed against the
         // projected state; the panel does not invent or filter findings itself.
         let findings = inputs
@@ -581,8 +602,30 @@ fn rejoin_preview(
         }
         return Some(description);
     }
+    // A magnetic rail's reviewed geometry is its resolved straight-run segment; an
+    // unresolved rail falls back to its authored perimeter anchor below.
+    if feature.kind == MechanicalFeatureKind::MagneticRail
+        && let Some(rail) = inputs
+            .magnetic_rails
+            .iter()
+            .find(|rail| rail.id == source.feature_id)
+    {
+        return Some(describe_rail(rail));
+    }
     configuration_feature(&inputs.configuration, feature.kind, &source.feature_id)
         .map(|value| describe_value(feature.kind, &value))
+}
+
+/// A resolved magnetic rail: where its run lands, how long it is and its anchor.
+fn describe_rail(rail: &boardstudio_model::model::ResolvedMagneticRail) -> String {
+    format!(
+        "{} at ({:.1}, {:.1}) · {:.1} mm at {:.3} along its region",
+        feature_label(MechanicalFeatureKind::MagneticRail),
+        rail.at.x,
+        rail.at.y,
+        rail.length,
+        rail.anchor
+    )
 }
 
 /// A short human-readable description of the geometry a feature carries.
@@ -614,9 +657,13 @@ fn describe_value(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -
         MechanicalFeatureValue::GasketSupport { anchor } => {
             format!("{label} at {:?} along its region", anchor.anchor)
         }
-        MechanicalFeatureValue::MagneticRail { rail } => {
-            format!("{label} at {:?} along its region", rail.anchor)
-        }
+        MechanicalFeatureValue::MagneticRail { rail } => match rail.length {
+            Some(length) => format!(
+                "{label} at {:?} along its region · {length:.1} mm",
+                rail.anchor
+            ),
+            None => format!("{label} at {:?} along its region", rail.anchor),
+        },
     }
 }
 
@@ -690,3 +737,217 @@ fn configuration_feature(
 
 #[cfg(test)]
 mod tests;
+
+/// Magnetic rail rows reach the same Linked / Local / Omitted / Rejoin surface as the
+/// other linked feature kinds.
+#[cfg(test)]
+mod magnetic_rail_tests {
+    use super::*;
+    use boardstudio_model::model::{
+        Board, GasketPlacement, HardwareConfiguration, HardwareTopology, HardwareTransport,
+        MagneticRailAnchor, MechanicalConstructionOwnership, PhysicalBoardInstance,
+    };
+    use serde_json::json;
+
+    fn configuration(rails: Vec<MagneticRailAnchor>) -> MechanicalConfiguration {
+        let mut configuration: MechanicalConfiguration = serde_json::from_value(json!({
+            "boardId": "board", "method":"printed", "mount":"tray",
+            "integratedPlateFrame":false, "bottomStyle":"shell", "middleFrame":false,
+            "plateThickness":1.5, "plateFoamThickness":3.0, "pcbThickness":1.6,
+            "bottomFoamThickness":2.0, "batteryHeight":0.0, "bottomThickness":3.0,
+            "plateToPcb":3.5, "wallThickness":2.0, "clearance":0.3,
+            "mounts":[], "closureMounts":[], "profiles":[]
+        }))
+        .unwrap();
+        configuration.magnetic_rails = Some(rails);
+        configuration
+    }
+
+    fn rail(id: &str, anchor: f64, length: f64) -> MagneticRailAnchor {
+        MagneticRailAnchor {
+            id: id.into(),
+            region_id: "region-1".into(),
+            outline_key: "outline-1".into(),
+            anchor,
+            length: Some(length),
+            placement: Some(GasketPlacement::Generated),
+            unlinked: false,
+            suppressed: false,
+        }
+    }
+
+    fn instance(id: &str, configuration: MechanicalConfiguration) -> PhysicalBoardInstance {
+        PhysicalBoardInstance {
+            id: id.into(),
+            name: id.into(),
+            board_id: "board".into(),
+            half: id.into(),
+            role: "custom-role".into(),
+            flipped: false,
+            controller_part_id: None,
+            mechanical: Some(configuration),
+            construction_ownership: MechanicalConstructionOwnership::Pair,
+            mechanical_disabled: false,
+            mechanical_identity_reservation: None,
+        }
+    }
+
+    fn rail_feature(
+        id: &str,
+        anchor: f64,
+        left: MechanicalFeatureState,
+        right: MechanicalFeatureState,
+    ) -> MechanicalFeature {
+        MechanicalFeature {
+            id: id.into(),
+            kind: MechanicalFeatureKind::MagneticRail,
+            author: "left".into(),
+            value: MechanicalFeatureValue::MagneticRail {
+                rail: rail(&format!("{id}-left"), anchor, 24.0),
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: format!("{id}-left"),
+                    state: left,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: format!("{id}-right"),
+                    state: right,
+                },
+            ],
+        }
+    }
+
+    /// A local rail on the left half and an omitted one, both linked on the right.
+    fn document() -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("doc", "Fixture");
+        doc.boards.push(Board {
+            id: "board".into(),
+            name: "Board".into(),
+            outline_ids: vec![],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        let left = configuration(vec![rail("rail-1-left", 0.25, 24.0)]);
+        let right = configuration(vec![
+            rail("rail-1-right", 0.40, 30.0),
+            rail("rail-2-right", 0.60, 20.0),
+        ]);
+        let pair = MechanicalMirrorPair {
+            id: "pair-1".into(),
+            members: ["left".into(), "right".into()],
+            mapping: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction: features::shared_construction(&left),
+            construction_source: None,
+            halves: None,
+            features: vec![
+                rail_feature(
+                    "rail-1",
+                    0.25,
+                    MechanicalFeatureState::Local,
+                    MechanicalFeatureState::Linked,
+                ),
+                rail_feature(
+                    "rail-2",
+                    0.60,
+                    MechanicalFeatureState::Omitted,
+                    MechanicalFeatureState::Linked,
+                ),
+            ],
+        };
+        doc.hardware = Some(HardwareConfiguration {
+            topology: HardwareTopology::Split,
+            transport: HardwareTransport::None,
+            instances: vec![instance("left", left), instance("right", right)],
+            boards: vec![],
+            shared_construction: None,
+            pairs: vec![pair],
+        });
+        doc
+    }
+
+    #[test]
+    fn rail_rows_report_state_geometry_and_rejoin_fingerprint() {
+        let doc = document();
+        let projection = pair_projection(&doc, &[], "left").expect("the half belongs to a pair");
+        let rows: Vec<_> = projection
+            .features
+            .iter()
+            .map(|row| (row.feature_id.as_str(), row.kind, row.state))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "rail-1-left",
+                    MechanicalFeatureKind::MagneticRail,
+                    MechanicalFeatureState::Local
+                ),
+                (
+                    "rail-2-left",
+                    MechanicalFeatureKind::MagneticRail,
+                    MechanicalFeatureState::Omitted
+                ),
+            ]
+        );
+        let local = &projection.features[0];
+        assert_eq!(local.counterpart_feature_id, "rail-1-right");
+        let own = local
+            .own_geometry
+            .as_deref()
+            .expect("a local rail has geometry");
+        assert!(own.starts_with("Magnetic rail"), "{own}");
+        assert!(
+            local.rejoin_fingerprint.is_some(),
+            "a rail row carries the reviewed rejoin fingerprint"
+        );
+        let omitted = &projection.features[1];
+        assert_eq!(omitted.own_geometry, None, "an omitted rail has none");
+        assert!(omitted.rejoin_fingerprint.is_some());
+    }
+
+    #[test]
+    fn rail_rejoin_fingerprint_tracks_the_authored_rail_value() {
+        let doc = document();
+        let rejoin = MechanicalChange::RejoinFeatureMember {
+            feature_id: "rail-1-left".into(),
+            instance_id: "left".into(),
+            source_instance_id: "right".into(),
+        };
+        let before = reviewed_fingerprint(&doc, &[], &rejoin).expect("fingerprint");
+        assert!(before.contains("MagneticRail"), "{before}");
+        assert_eq!(
+            reviewed_fingerprint(&doc, &[], &rejoin).as_deref(),
+            Ok(before.as_str()),
+            "the fingerprint is stable for unchanged inputs"
+        );
+        let mut moved = doc.clone();
+        moved.hardware.as_mut().unwrap().pairs[0].features[0].value =
+            MechanicalFeatureValue::MagneticRail {
+                rail: rail("rail-1-left", 0.30, 24.0),
+            };
+        let after = reviewed_fingerprint(&moved, &[], &rejoin).expect("fingerprint");
+        assert_ne!(before, after, "moving the authored rail retires the review");
+    }
+
+    #[test]
+    fn rail_values_describe_anchor_and_length() {
+        assert_eq!(
+            describe_value(
+                MechanicalFeatureKind::MagneticRail,
+                &MechanicalFeatureValue::MagneticRail {
+                    rail: rail("r", 0.25, 24.0)
+                },
+            ),
+            "Magnetic rail at 0.25 along its region · 24.0 mm"
+        );
+    }
+}

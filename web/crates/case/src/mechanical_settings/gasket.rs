@@ -6,10 +6,10 @@ use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoiceGrid};
 use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
     CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
-    PlateMode,
+    MagneticRailEndCap, MagneticRailProfile, PlateMode, ResolvedMagneticRail,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
-use boardstudio_web_ui_shared::inspector_primitives::KeyValueRow;
+use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, KeyValueRow, SubSection};
 use dioxus::prelude::*;
 
 /// Curated Poron default: 2.0 mm free at 15% preload (1.70 mm assembled) with
@@ -48,7 +48,9 @@ pub(crate) fn closure_kind(closure: Option<&CaseClosureSpec>) -> ClosureKind {
 }
 
 /// Closure spec for `kind`, keeping tuned magnet dimensions, screw hardware, or
-/// the curated defaults when the kind changes.
+/// the curated defaults when the kind changes. Switching between the two magnetic
+/// closures carries the shared interlocking step lip (step height and radial
+/// clearance) and the blind pocket depth, so a tuned lip survives the switch.
 pub(crate) fn closure_for_kind(
     current: Option<&CaseClosureSpec>,
     kind: ClosureKind,
@@ -61,9 +63,125 @@ pub(crate) fn closure_for_kind(
         (Some(existing @ CaseClosureSpec::MagneticRails { .. }), ClosureKind::MagneticRails) => {
             existing.clone()
         }
+        (
+            Some(CaseClosureSpec::MagneticRails {
+                strip_depth_mm,
+                step_height_mm,
+                radial_clearance_mm,
+                ..
+            }),
+            ClosureKind::Magnets,
+        ) => {
+            let mut next = default_magnets();
+            if let CaseClosureSpec::Magnets {
+                depth_mm,
+                step_height_mm: step,
+                radial_clearance_mm: radial,
+                ..
+            } = &mut next
+            {
+                *depth_mm = *strip_depth_mm;
+                *step = *step_height_mm;
+                *radial = *radial_clearance_mm;
+            }
+            next
+        }
+        (
+            Some(CaseClosureSpec::Magnets {
+                depth_mm,
+                step_height_mm,
+                radial_clearance_mm,
+                ..
+            }),
+            ClosureKind::MagneticRails,
+        ) => {
+            let mut next = CaseClosureSpec::default_magnetic_rails();
+            if let CaseClosureSpec::MagneticRails {
+                strip_depth_mm,
+                step_height_mm: step,
+                radial_clearance_mm: radial,
+                ..
+            } = &mut next
+            {
+                *strip_depth_mm = *depth_mm;
+                *step = *step_height_mm;
+                *radial = *radial_clearance_mm;
+            }
+            next
+        }
         (_, ClosureKind::Screws) => CaseClosureSpec::Screws { hardware_id: None },
         (_, ClosureKind::Magnets) => default_magnets(),
         (_, ClosureKind::MagneticRails) => CaseClosureSpec::default_magnetic_rails(),
+    }
+}
+
+/// Model default for `MagneticRailProfile::DiscArray::spacing_mm`.
+const DEFAULT_DISC_SPACING_MM: f64 = 6.0;
+
+/// Which continuous rail profile is selected, independent of its tuning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RailProfileKind {
+    Bar,
+    DiscArray,
+}
+
+pub(crate) fn rail_profile_kind(profile: &MagneticRailProfile) -> RailProfileKind {
+    match profile {
+        MagneticRailProfile::Bar { .. } => RailProfileKind::Bar,
+        MagneticRailProfile::DiscArray { .. } => RailProfileKind::DiscArray,
+    }
+}
+
+/// Rail closure with `kind` as its profile. Every dimension field is kept; only the
+/// profile's own tuning (end cap or disc spacing) starts from its default when the
+/// profile kind actually changes.
+pub(crate) fn with_rail_profile(
+    closure: &CaseClosureSpec,
+    kind: RailProfileKind,
+) -> CaseClosureSpec {
+    let mut next = closure.clone();
+    if let CaseClosureSpec::MagneticRails { profile, .. } = &mut next
+        && rail_profile_kind(profile) != kind
+    {
+        *profile = match kind {
+            RailProfileKind::Bar => MagneticRailProfile::Bar {
+                end_cap: MagneticRailEndCap::Auto,
+            },
+            RailProfileKind::DiscArray => MagneticRailProfile::DiscArray {
+                spacing_mm: DEFAULT_DISC_SPACING_MM,
+            },
+        };
+    }
+    next
+}
+
+/// Resolved rail summary, e.g. `2 rails · 84.0 mm · 0 discs`.
+pub(crate) fn magnetic_rail_summary(rails: &[ResolvedMagneticRail]) -> String {
+    let total_mm = rails.iter().fold(0.0, |total, rail| total + rail.length);
+    let discs: usize = rails.iter().map(|rail| rail.disc_centers.len()).sum();
+    format!("{} rails · {total_mm:.1} mm · {discs} discs", rails.len())
+}
+
+/// Commit `mutate` applied to the active closure spec; a no-op without one.
+fn closure_commit<V: 'static>(
+    send: Sender,
+    architecture: &EnclosureArchitecture,
+    mut mutate: impl FnMut(&mut CaseClosureSpec, V) + 'static,
+) -> impl FnMut(V) + 'static {
+    let architecture = architecture.clone();
+    move |value| {
+        let EnclosureArchitecture::Gasket {
+            closure: Some(closure),
+            ..
+        } = &architecture
+        else {
+            return;
+        };
+        let mut next = closure.clone();
+        mutate(&mut next, value);
+        send.send(MechanicalSettingsPatch::SetArchitecture(Some(
+            with_closure(&architecture, Some(next)),
+        )));
     }
 }
 
@@ -365,17 +483,31 @@ pub(crate) fn GasketSection(
     let closure_choices = vec![
         VisualChoice::new(
             ClosureKind::Screws,
-            "Outboard screws",
+            "Screws",
             "Screws outboard of the PCB",
             CaseSectionDiagram::ClosureScrews,
         ),
         VisualChoice::new(
             ClosureKind::Magnets,
             "Magnets",
-            "Ø3.0 × 2.1 mm, 3.0 mm step",
+            "Discrete round magnet pockets",
             CaseSectionDiagram::ClosureMagnets,
         ),
+        VisualChoice::new(
+            ClosureKind::MagneticRails,
+            "Magnetic rails",
+            "Continuous rails along straight runs",
+            CaseSectionDiagram::ClosureMagneticRails,
+        ),
     ];
+    // The resolved rail summary reads the accepted assembly from the settings slot
+    // (this component is a consumer, never the slot's provider).
+    let settings_slot = try_use_context::<super::MechanicalSettingsSlot>();
+    let rail_summary = settings_slot
+        .filter(|_| active_closure == ClosureKind::MagneticRails)
+        .and_then(|slot| slot.current().scene)
+        .and_then(|scene| scene.assembly)
+        .map(|assembly| magnetic_rail_summary(&assembly.magnetic_rails));
     rsx! {
         VisualChoiceGrid::<GasketCarrier> {
             label: "Gasket carrier",
@@ -438,11 +570,11 @@ pub(crate) fn GasketSection(
                 }
             },
         }
-        if active_closure == ClosureKind::Magnets {
-            KeyValueRow {
-                label: "Magnet spec".to_owned(),
-                value: "Ø3.0 × 2.1 mm, 3.0 mm step".to_owned(),
-            }
+        if let Some(spec @ CaseClosureSpec::Magnets { .. }) = closure.clone() {
+            MagnetClosureFields { architecture: architecture.clone(), spec, send }
+        }
+        if let Some(spec @ CaseClosureSpec::MagneticRails { .. }) = closure.clone() {
+            MagneticRailFields { architecture: architecture.clone(), spec, summary: rail_summary, send }
         }
         ToggleField {
             label: "Custom compression",
@@ -496,5 +628,301 @@ pub(crate) fn GasketSection(
                 }
             }
         }
+    }
+}
+
+/// Live dimensions of discrete round magnet pockets.
+#[component]
+fn MagnetClosureFields(
+    architecture: EnclosureArchitecture,
+    spec: CaseClosureSpec,
+    send: Sender,
+) -> Element {
+    let CaseClosureSpec::Magnets {
+        diameter_mm,
+        depth_mm,
+        step_height_mm,
+        radial_clearance_mm,
+        min_per_half,
+    } = spec
+    else {
+        return rsx! {};
+    };
+    rsx! {
+        SubSection { title: "Magnet pockets".to_owned(),
+            div { class: "od-field-row",
+                NumericField {
+                    label: "Diameter",
+                    unit: "mm",
+                    value: diameter_mm,
+                    min: 1.0,
+                    max: 20.0,
+                    step: 0.1,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { diameter_mm, .. } = c { *diameter_mm = v }),
+                }
+                NumericField {
+                    label: "Depth",
+                    unit: "mm",
+                    value: depth_mm,
+                    min: 0.5,
+                    max: 10.0,
+                    step: 0.1,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { depth_mm, .. } = c { *depth_mm = v }),
+                }
+                NumericField {
+                    label: "Step height",
+                    unit: "mm",
+                    value: step_height_mm,
+                    min: 0.0,
+                    max: 10.0,
+                    step: 0.1,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { step_height_mm, .. } = c { *step_height_mm = v }),
+                }
+                NumericField {
+                    label: "Radial clearance",
+                    unit: "mm",
+                    value: radial_clearance_mm,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.05,
+                    precision: 2,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { radial_clearance_mm, .. } = c { *radial_clearance_mm = v }),
+                }
+                NumericField {
+                    label: "Min / half",
+                    value: f64::from(min_per_half),
+                    min: 1.0,
+                    max: 32.0,
+                    step: 1.0,
+                    precision: 0,
+                    on_commit: closure_commit(send, &architecture, |c, v: f64| if let CaseClosureSpec::Magnets { min_per_half, .. } = c {
+                        // The field is bounded to 1..=32, so the rounded value fits.
+                        *min_per_half = v.round().clamp(1.0, 32.0) as u32;
+                    }),
+                }
+            }
+        }
+    }
+}
+
+/// Continuous rail profile, recess, lip and resolved summary.
+#[component]
+fn MagneticRailFields(
+    architecture: EnclosureArchitecture,
+    spec: CaseClosureSpec,
+    summary: Option<String>,
+    send: Sender,
+) -> Element {
+    let CaseClosureSpec::MagneticRails {
+        strip_width_mm,
+        strip_depth_mm,
+        recess_clearance_mm,
+        min_wall_mm,
+        min_segment_length_mm,
+        step_height_mm,
+        radial_clearance_mm,
+        profile,
+    } = spec.clone()
+    else {
+        return rsx! {};
+    };
+    let profile_kind = rail_profile_kind(&profile);
+    let width_label = match profile_kind {
+        RailProfileKind::Bar => "Strip width",
+        RailProfileKind::DiscArray => "Disc diameter",
+    };
+    rsx! {
+        SubSection { title: "Magnetic rails".to_owned(),
+            ChoiceRow::<RailProfileKind> {
+                aria_label: "Rail profile".to_owned(),
+                value: profile_kind,
+                options: vec![
+                    (RailProfileKind::Bar, "Bar strip".to_owned()),
+                    (RailProfileKind::DiscArray, "Circular disc array".to_owned()),
+                ],
+                on_select: {
+                    let architecture = architecture.clone();
+                    let spec = spec.clone();
+                    move |kind| {
+                        send.send(MechanicalSettingsPatch::SetArchitecture(Some(with_closure(
+                            &architecture,
+                            Some(with_rail_profile(&spec, kind)),
+                        ))));
+                    }
+                },
+            }
+            match profile {
+                MagneticRailProfile::Bar { end_cap } => rsx! {
+                    ChoiceRow::<MagneticRailEndCap> {
+                        aria_label: "End cap".to_owned(),
+                        value: end_cap,
+                        options: vec![
+                            (MagneticRailEndCap::Auto, "Auto".to_owned()),
+                            (MagneticRailEndCap::Rounded, "Rounded".to_owned()),
+                            (MagneticRailEndCap::Square, "Square".to_owned()),
+                        ],
+                        on_select: closure_commit(send, &architecture, |c, cap| if let CaseClosureSpec::MagneticRails { profile, .. } = c {
+                            *profile = MagneticRailProfile::Bar { end_cap: cap };
+                        }),
+                    }
+                },
+                MagneticRailProfile::DiscArray { spacing_mm } => rsx! {
+                    NumericField {
+                        label: "Disc spacing",
+                        unit: "mm",
+                        value: spacing_mm,
+                        min: 1.0,
+                        max: 50.0,
+                        step: 0.1,
+                        on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { profile, .. } = c {
+                            *profile = MagneticRailProfile::DiscArray { spacing_mm: v };
+                        }),
+                    }
+                },
+            }
+            div { class: "od-field-row",
+                NumericField {
+                    label: width_label.to_owned(),
+                    unit: "mm",
+                    value: strip_width_mm,
+                    min: 1.0,
+                    max: 20.0,
+                    step: 0.1,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { strip_width_mm, .. } = c { *strip_width_mm = v }),
+                }
+                NumericField {
+                    label: "Recess depth",
+                    unit: "mm",
+                    value: strip_depth_mm,
+                    min: 0.5,
+                    max: 10.0,
+                    step: 0.1,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { strip_depth_mm, .. } = c { *strip_depth_mm = v }),
+                }
+                NumericField {
+                    label: "Fit clearance",
+                    unit: "mm",
+                    value: recess_clearance_mm,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.05,
+                    precision: 2,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { recess_clearance_mm, .. } = c { *recess_clearance_mm = v }),
+                }
+                NumericField {
+                    label: "Step height",
+                    unit: "mm",
+                    value: step_height_mm,
+                    min: 0.0,
+                    max: 10.0,
+                    step: 0.1,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { step_height_mm, .. } = c { *step_height_mm = v }),
+                }
+                NumericField {
+                    label: "Radial clearance",
+                    unit: "mm",
+                    value: radial_clearance_mm,
+                    min: 0.0,
+                    max: 1.0,
+                    step: 0.05,
+                    precision: 2,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { radial_clearance_mm, .. } = c { *radial_clearance_mm = v }),
+                }
+                NumericField {
+                    label: "Min wall",
+                    unit: "mm",
+                    value: min_wall_mm,
+                    min: 0.4,
+                    max: 5.0,
+                    step: 0.1,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { min_wall_mm, .. } = c { *min_wall_mm = v }),
+                }
+                NumericField {
+                    label: "Min segment length",
+                    unit: "mm",
+                    value: min_segment_length_mm,
+                    min: 5.0,
+                    max: 200.0,
+                    step: 1.0,
+                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { min_segment_length_mm, .. } = c { *min_segment_length_mm = v }),
+                }
+            }
+            if let Some(summary) = summary {
+                KeyValueRow { label: "Resolved rails".to_owned(), value: summary }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod closure_tests {
+    use super::*;
+
+    #[test]
+    fn switching_magnetic_closures_carries_the_tuned_lip_and_depth() {
+        let tuned = CaseClosureSpec::Magnets {
+            diameter_mm: 4.0,
+            depth_mm: 2.6,
+            step_height_mm: 2.4,
+            radial_clearance_mm: 0.3,
+            min_per_half: 6,
+        };
+        let CaseClosureSpec::MagneticRails {
+            strip_depth_mm,
+            step_height_mm,
+            radial_clearance_mm,
+            ..
+        } = closure_for_kind(Some(&tuned), ClosureKind::MagneticRails)
+        else {
+            panic!("rails");
+        };
+        assert_eq!(
+            (strip_depth_mm, step_height_mm, radial_clearance_mm),
+            (2.6, 2.4, 0.3)
+        );
+        let rails = closure_for_kind(Some(&tuned), ClosureKind::MagneticRails);
+        let CaseClosureSpec::Magnets {
+            depth_mm,
+            step_height_mm,
+            radial_clearance_mm,
+            ..
+        } = closure_for_kind(Some(&rails), ClosureKind::Magnets)
+        else {
+            panic!("magnets");
+        };
+        assert_eq!(
+            (depth_mm, step_height_mm, radial_clearance_mm),
+            (2.6, 2.4, 0.3)
+        );
+        assert_eq!(
+            closure_for_kind(Some(&rails), ClosureKind::MagneticRails),
+            rails
+        );
+    }
+
+    #[test]
+    fn toggling_rail_profile_keeps_every_dimension() {
+        let mut rails = CaseClosureSpec::default_magnetic_rails();
+        if let CaseClosureSpec::MagneticRails { strip_width_mm, .. } = &mut rails {
+            *strip_width_mm = 4.5;
+        }
+        let discs = with_rail_profile(&rails, RailProfileKind::DiscArray);
+        let CaseClosureSpec::MagneticRails {
+            strip_width_mm,
+            profile,
+            ..
+        } = &discs
+        else {
+            panic!("rails");
+        };
+        assert_eq!(*strip_width_mm, 4.5);
+        assert_eq!(rail_profile_kind(profile), RailProfileKind::DiscArray);
+        assert_eq!(with_rail_profile(&discs, RailProfileKind::DiscArray), discs);
+        assert_eq!(with_rail_profile(&discs, RailProfileKind::Bar), rails);
+    }
+
+    #[test]
+    fn rail_summary_counts_rails_length_and_discs() {
+        assert_eq!(magnetic_rail_summary(&[]), "0 rails · 0.0 mm · 0 discs");
     }
 }
