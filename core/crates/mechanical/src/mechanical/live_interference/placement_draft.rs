@@ -1,7 +1,7 @@
 //! Interactive hardware placement draft evaluation (Wave UI-4b).
 //!
-//! A [`PlacementDraft`] is the uncommitted set of screw mounts and gasket
-//! supports the Case placement tool edits. [`PlacementEvaluator`] reuses the
+//! A [`PlacementDraft`] is the uncommitted set of mounts, magnetic closures,
+//! and gasket supports the Case placement tool edits. [`PlacementEvaluator`] reuses the
 //! live clearance snapshot (the compiler's exact keepout sequence) to return,
 //! per pointer move, full-size 3D preview descriptors and obstacles attributed
 //! to the exact obstructing part ("USB-C opening", "PCB", "controller", "plate
@@ -16,10 +16,14 @@
 
 use std::collections::BTreeMap;
 
-use super::geometry::{evaluate, signed_gap};
-use super::lowering::{support_points, tadpole_pin_geometry, valid_band};
+use super::geometry::{evaluate, lower_peer, magnetic_target, peer_gaps, signed_gap};
+use super::lowering::{
+    magnet_pocket_geometry, magnetic_rail_geometry, support_points, tadpole_pin_geometry,
+    valid_band,
+};
 use super::types::{
-    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MarkerPose, mount_top,
+    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MarkerPose,
+    is_magnet_mount, magnetic_min_wall, mount_top,
 };
 use crate::geometry2d::{inside_outline, point_ring_distance};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
@@ -83,6 +87,9 @@ pub enum PlacementItem {
     GasketSupport {
         support: MechanicalGasketSupport,
     },
+    MagneticRail {
+        rail: ResolvedMagneticRail,
+    },
 }
 
 impl PlacementItem {
@@ -90,6 +97,7 @@ impl PlacementItem {
         match self {
             Self::Mount { mount, .. } => &mount.id,
             Self::GasketSupport { support } => &support.id,
+            Self::MagneticRail { rail } => &rail.id,
         }
     }
 
@@ -97,6 +105,7 @@ impl PlacementItem {
         match self {
             Self::Mount { mount, .. } => mount.at,
             Self::GasketSupport { support } => support.at,
+            Self::MagneticRail { rail } => rail.at,
         }
     }
 
@@ -109,6 +118,7 @@ impl PlacementItem {
             Self::GasketSupport { support } => DragTarget::GasketSupport {
                 support: support.clone(),
             },
+            Self::MagneticRail { rail } => DragTarget::MagneticRail { rail: rail.clone() },
         }
     }
 }
@@ -163,10 +173,50 @@ pub struct TadpolePinGeometry {
     pub stem_explosion_group: ExplosionGroup,
 }
 
+/// Opposed blind circular pockets at the case seam.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MagnetPocketGeometry {
+    pub mount_id: String,
+    pub board_id: String,
+    pub at: Vec2,
+    pub pocket_radius: f64,
+    pub land_radius: f64,
+    pub lower_z_band: (f64, f64),
+    pub upper_z_band: (f64, f64),
+    pub land_z_band: Option<(f64, f64)>,
+}
+
+/// Opposed bar channels or disc arrays and their supporting rail land.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MagneticRailGeometry {
+    pub rail_id: String,
+    pub board_id: String,
+    pub profile: MagneticRailProfile,
+    pub at: Vec2,
+    pub channel_center: Vec2,
+    pub tangent: Vec2,
+    pub normal: Vec2,
+    pub length: f64,
+    pub channel_width: f64,
+    pub pocket_depth: f64,
+    pub land_width: f64,
+    /// Lower channel outline. For disc arrays this is their straight channel envelope.
+    pub channel_footprint: Vec<Vec2>,
+    /// Upper channel outline when its machining method uses different end caps.
+    pub upper_channel_footprint: Option<Vec<Vec2>>,
+    pub land_footprint: Vec<Vec2>,
+    pub disc_centers: Vec<Vec2>,
+    pub lower_z_band: (f64, f64),
+    pub upper_z_band: (f64, f64),
+    pub land_z_band: (f64, f64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlacementGeometry {
     ScrewBore(ScrewBoreGeometry),
     GasketSolid(GasketSolidGeometry),
+    MagnetPocket(MagnetPocketGeometry),
+    MagneticRail(MagneticRailGeometry),
 }
 
 impl PlacementGeometry {
@@ -174,6 +224,8 @@ impl PlacementGeometry {
     fn footprint(&self) -> (&[Vec2], Option<(Vec2, f64)>) {
         match self {
             Self::ScrewBore(bore) => (&[], Some((bore.at, bore.outer_radius))),
+            Self::MagnetPocket(pocket) => (&[], Some((pocket.at, pocket.land_radius))),
+            Self::MagneticRail(rail) => (&rail.land_footprint, None),
             Self::GasketSolid(solid) => match &solid.tadpole {
                 Some(pin) => (&[], Some((pin.pin_at, pin.bulb_radius))),
                 None => (&solid.footprint, None),
@@ -185,6 +237,11 @@ impl PlacementGeometry {
         match self {
             Self::ScrewBore(bore) => bore.z_band,
             Self::GasketSolid(solid) => solid.z_band,
+            Self::MagnetPocket(pocket) => (
+                pocket.land_z_band.unwrap_or(pocket.lower_z_band).0,
+                pocket.upper_z_band.1,
+            ),
+            Self::MagneticRail(rail) => (rail.land_z_band.0, rail.upper_z_band.1),
         }
     }
 }
@@ -212,6 +269,9 @@ pub enum PlacementObstacleKind {
     CaseWall,
     SiblingMount,
     SiblingGasket,
+    SiblingMagneticRail,
+    StepLip,
+    MagneticFit,
     KeycapEnvelope,
 }
 
@@ -327,33 +387,57 @@ impl MirrorPartner {
                     ..support.clone()
                 },
             },
+            PlacementItem::MagneticRail { rail } => PlacementItem::MagneticRail {
+                rail: ResolvedMagneticRail {
+                    at: self.project_point(rail.at),
+                    channel_center: self.project_point(rail.channel_center),
+                    tangent: pair::forward_vector(self.mapping, rail.tangent),
+                    normal: pair::forward_vector(self.mapping, rail.normal),
+                    disc_centers: rail
+                        .disc_centers
+                        .iter()
+                        .map(|&at| self.project_point(at))
+                        .collect(),
+                    ..rail.clone()
+                },
+            },
         }
     }
 }
 
 /// The uncommitted placement draft.
 ///
-/// The draft is authoritative for every mount collection it contains and, when
-/// it contains any gasket support, for the gasket supports.
+/// The draft owns its magnetic rails, every mount collection it contains, and
+/// its gasket supports when any are present.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlacementDraft {
     pub candidates: Vec<PlacementCandidate>,
 }
 
 impl PlacementDraft {
-    /// Seeds a draft from the accepted configuration's mounts (closure mounts
-    /// fall back to the resolved suggestions when none are authored) and the
-    /// resolved gasket supports. User-placed supports start pinned.
     pub fn from_accepted(config: &MechanicalConfiguration, assembly: &MechanicalAssembly) -> Self {
+        Self::from_resolved(config, assembly)
+    }
+
+    /// Seeds the draft with accepted mounts and resolved closure and gasket geometry.
+    pub fn from_resolved(config: &MechanicalConfiguration, assembly: &MechanicalAssembly) -> Self {
+        let closure = match &config.architecture {
+            Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.as_ref(),
+            _ => None,
+        };
+        let authored_closures = config.closure_mounts.as_deref();
+        let magnets = matches!(closure, Some(CaseClosureSpec::Magnets { .. }));
+        let closures: &[Mount] = match closure {
+            Some(CaseClosureSpec::MagneticRails { .. }) => &[],
+            _ if magnets && !assembly.suggested_mounts.is_empty() => &assembly.suggested_mounts,
+            _ => authored_closures.unwrap_or(&assembly.suggested_mounts),
+        };
         let mut candidates: Vec<PlacementCandidate> = config
             .mounts
             .iter()
             .map(|mount| (mount, MechanicalMountCollection::Suspension))
             .chain(
-                config
-                    .closure_mounts
-                    .as_deref()
-                    .unwrap_or(&assembly.suggested_mounts)
+                closures
                     .iter()
                     .map(|mount| (mount, MechanicalMountCollection::Closure)),
             )
@@ -362,7 +446,10 @@ impl PlacementDraft {
                     mount: mount.clone(),
                     collection,
                 },
-                pinned: false,
+                pinned: magnets
+                    && collection == MechanicalMountCollection::Closure
+                    && authored_closures
+                        .is_some_and(|authored| authored.iter().any(|site| site.id == mount.id)),
             })
             .collect();
         candidates.extend(
@@ -376,6 +463,19 @@ impl PlacementDraft {
                     },
                 }),
         );
+        candidates.extend(assembly.magnetic_rails.iter().map(|rail| {
+            PlacementCandidate {
+                pinned: config
+                    .magnetic_rails
+                    .iter()
+                    .flatten()
+                    .find(|anchor| anchor.id == rail.id)
+                    .map_or(rail.placement == Some(GasketPlacement::User), |anchor| {
+                        anchor.placement != Some(GasketPlacement::Generated)
+                    }),
+                item: PlacementItem::MagneticRail { rail: rail.clone() },
+            }
+        }));
         Self { candidates }
     }
 
@@ -442,14 +542,43 @@ impl PlacementDraft {
             .iter()
             .filter_map(|candidate| match &candidate.item {
                 PlacementItem::GasketSupport { support } => Some(support),
-                PlacementItem::Mount { .. } => None,
+                _ => None,
             })
+    }
+
+    fn rails(&self) -> impl Iterator<Item = (&ResolvedMagneticRail, bool)> {
+        self.candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.item {
+                PlacementItem::MagneticRail { rail } => Some((rail, candidate.pinned)),
+                _ => None,
+            })
+    }
+
+    fn pinned_rails(&self) -> BTreeMap<&str, MagneticRailAnchor> {
+        self.rails()
+            .filter(|(_, pinned)| *pinned)
+            .map(|(rail, _)| {
+                (
+                    rail.id.as_str(),
+                    MagneticRailAnchor {
+                        id: rail.id.clone(),
+                        region_id: rail.region_id.clone(),
+                        outline_key: rail.outline_key.clone(),
+                        anchor: rail.anchor,
+                        length: Some(rail.length),
+                        placement: Some(GasketPlacement::User),
+                        unlinked: rail.unlinked,
+                    },
+                )
+            })
+            .collect()
     }
 
     /// Replaces every unpinned item with `suggestions`, preserving pinned
     /// items exactly (position, order, id). A suggestion is dropped when it
-    /// reuses a pinned id or its full-size geometry comes within the peer gap
-    /// of a pinned item of the same kind: the pinned item takes that slot.
+    /// reuses a pinned id, crowds a pinned peer, or intersects pinned hardware
+    /// when either item is a magnetic closure.
     pub fn regenerate_unpinned(
         &self,
         evaluator: &PlacementEvaluator,
@@ -461,11 +590,19 @@ impl PlacementDraft {
             .filter(|candidate| candidate.pinned)
             .cloned()
             .collect();
-        let pinned_geometry: Vec<(&PlacementItem, Option<PlacementGeometry>)> = pinned
+        let snapshot = &evaluator.snapshot;
+        let pinned_geometry: Vec<_> = pinned
             .iter()
-            .map(|candidate| (&candidate.item, evaluator.geometry(&candidate.item)))
+            .map(|candidate| {
+                let target = candidate.item.drag_target();
+                (
+                    magnetic_target(snapshot, &target).is_some(),
+                    lower_peer(snapshot, &target),
+                    evaluator.geometry(&candidate.item),
+                )
+            })
             .collect();
-        let mut candidates = pinned.clone();
+        let mut candidates = pinned;
         for suggestion in suggestions {
             if candidates
                 .iter()
@@ -473,18 +610,34 @@ impl PlacementDraft {
             {
                 continue;
             }
+            let target = suggestion.drag_target();
+            let is_magnetic = magnetic_target(snapshot, &target).is_some();
             let geometry = evaluator.geometry(&suggestion);
-            let conflicts = pinned_geometry.iter().any(|(item, pinned_geometry)| {
-                std::mem::discriminant(*item) == std::mem::discriminant(&suggestion)
-                    && match (&geometry, pinned_geometry) {
-                        (Some(a), Some(b)) => {
-                            let (a_points, a_circle) = a.footprint();
-                            let (b_points, b_circle) = b.footprint();
-                            signed_gap(a_points, a_circle, b_points, b_circle).0 < PEER_GAP_MM
+            let lowered = lower_peer(snapshot, &target);
+            let conflicts =
+                pinned_geometry
+                    .iter()
+                    .any(|(pinned_magnetic, peer, pinned_geometry)| {
+                        if is_magnetic || *pinned_magnetic {
+                            let required = magnetic_min_wall(snapshot)
+                                .max(snapshot.clearance)
+                                .max(PEER_GAP_MM);
+                            return lowered.as_ref().zip(peer.as_ref()).is_some_and(|(a, b)| {
+                                peer_gaps(a, b, required).any(|(gap, _)| gap + 1e-6 < required)
+                            });
                         }
-                        _ => false,
-                    }
-            });
+                        geometry
+                            .as_ref()
+                            .zip(pinned_geometry.as_ref())
+                            .is_some_and(|(a, b)| {
+                                if std::mem::discriminant(a) != std::mem::discriminant(b) {
+                                    return false;
+                                }
+                                let (a_points, a_circle) = a.footprint();
+                                let (b_points, b_circle) = b.footprint();
+                                signed_gap(a_points, a_circle, b_points, b_circle).0 < PEER_GAP_MM
+                            })
+                    });
             if !conflicts {
                 candidates.push(PlacementCandidate {
                     item: suggestion,
@@ -498,7 +651,8 @@ impl PlacementDraft {
     /// Lowers the difference from `base` (the draft the tool opened with) to an
     /// ordered edit batch: one `SetMountCollection` per changed collection,
     /// then one `SetGasketSupportPlacement` per moved support (with its linked
-    /// partner's anchor when the partner is in the draft). Commit the result
+    /// partner's anchor when the partner is in the draft), followed by any
+    /// change to the authored rail anchors. Commit the result
     /// as one batch so Apply is a single revision and a single Undo step.
     pub fn commit_edits(
         &self,
@@ -564,6 +718,16 @@ impl PlacementDraft {
             edits.push(edit(MechanicalChange::SetGasketSupportPlacement {
                 support_id: support.id.clone(),
                 anchors,
+            }));
+        }
+        let rails = self.pinned_rails();
+        if rails != base.pinned_rails() {
+            edits.push(edit(if rails.is_empty() {
+                MechanicalChange::ResetMagneticRailPlacement
+            } else {
+                MechanicalChange::SetMagneticRailPlacement {
+                    rails: rails.into_values().collect(),
+                }
             }));
         }
         edits
@@ -701,6 +865,16 @@ impl PlacementEvaluator {
         board_id: &str,
     ) -> Option<PlacementGeometry> {
         match item {
+            PlacementItem::MagneticRail { rail } => {
+                magnetic_rail_geometry(snapshot, rail, board_id)
+                    .map(PlacementGeometry::MagneticRail)
+            }
+            PlacementItem::Mount { mount, collection }
+                if is_magnet_mount(snapshot, *collection) =>
+            {
+                magnet_pocket_geometry(snapshot, mount, board_id)
+                    .map(PlacementGeometry::MagnetPocket)
+            }
             PlacementItem::Mount { mount, collection } => {
                 let outer_radius = mount_radius(mount)?;
                 let bore_radius = mount.hole_diameter / 2.0;
@@ -790,6 +964,10 @@ impl PlacementEvaluator {
         let saved_mounts = std::mem::replace(&mut self.snapshot.mounts, mounts);
         let saved_supports = (!draft_supports.is_empty())
             .then(|| std::mem::replace(&mut self.snapshot.supports, draft_supports));
+        let saved_rails = std::mem::replace(
+            &mut self.snapshot.magnetic_rails,
+            draft.rails().map(|(rail, _)| rail.clone()).collect(),
+        );
         let hits = evaluate(&self.snapshot, &item.drag_target(), &[]);
         let mut obstacles: Vec<PlacementObstacle> = hits
             .into_iter()
@@ -799,6 +977,7 @@ impl PlacementEvaluator {
             .map(|hit| self.attribute(item, hit))
             .collect();
         self.snapshot.mounts = saved_mounts;
+        self.snapshot.magnetic_rails = saved_rails;
         if let Some(supports) = saved_supports {
             self.snapshot.supports = supports;
         }
@@ -821,8 +1000,19 @@ impl PlacementEvaluator {
                 .then_with(|| a.blocker_id.cmp(&b.blocker_id))
         });
         let mirrored = self.mirror.as_ref().and_then(|mirror| {
+            if matches!(item, PlacementItem::MagneticRail { rail } if rail.unlinked) {
+                return None;
+            }
             let snapshot = self.mirror_snapshot.as_ref().unwrap_or(&self.snapshot);
-            self.geometry_for(snapshot, &mirror.project(item), &mirror.instance_id)
+            let mut item = mirror.project(item);
+            if let PlacementItem::MagneticRail { rail } = &mut item
+                && let Some(shell) = &snapshot.magnetic_shell
+            {
+                let shift = shell.seam - rail.lower_z_band.1;
+                rail.lower_z_band = (rail.lower_z_band.0 + shift, shell.seam);
+                rail.upper_z_band = (rail.upper_z_band.0 + shift, rail.upper_z_band.1 + shift);
+            }
+            self.geometry_for(snapshot, &item, &mirror.instance_id)
         });
         PlacementEvaluation {
             item_id: item.id().to_owned(),
@@ -864,12 +1054,50 @@ impl PlacementEvaluator {
                 (PlacementObstacleKind::CutoutHole, "cutout".into())
             }
             LiveBlockerKind::CaseWall => (PlacementObstacleKind::CaseWall, "case wall".into()),
-            LiveBlockerKind::SiblingMount => {
-                (PlacementObstacleKind::SiblingMount, "screw mount".into())
+            LiveBlockerKind::CaseExterior => {
+                (PlacementObstacleKind::CaseExterior, "case exterior".into())
             }
+            LiveBlockerKind::Pcb => (PlacementObstacleKind::Pcb, "PCB".into()),
+            LiveBlockerKind::StepLip => {
+                (PlacementObstacleKind::StepLip, "alignment step lip".into())
+            }
+            LiveBlockerKind::MagneticFit => (
+                PlacementObstacleKind::MagneticFit,
+                match hit.blocker_id.as_str() {
+                    "rail-length" => "minimum magnetic rail length",
+                    "rail-run" => "straight perimeter run",
+                    "pocket-floor" => "blind pocket floor",
+                    "pocket-roof" => "blind pocket roof",
+                    _ => "magnetic closure fit",
+                }
+                .into(),
+            ),
+            LiveBlockerKind::SiblingMount => {
+                let magnet = self.snapshot.mounts.iter().any(|(mount, collection)| {
+                    mount.id == hit.blocker_id && is_magnet_mount(&self.snapshot, *collection)
+                });
+                (
+                    PlacementObstacleKind::SiblingMount,
+                    if magnet {
+                        "magnet pocket"
+                    } else {
+                        "screw mount"
+                    }
+                    .into(),
+                )
+            }
+            LiveBlockerKind::SiblingMagneticRail => (
+                PlacementObstacleKind::SiblingMagneticRail,
+                "magnetic rail".into(),
+            ),
             LiveBlockerKind::SiblingGasket => (
                 PlacementObstacleKind::SiblingGasket,
-                "gasket support".into(),
+                if hit.blocker_id == "gasket-track" {
+                    "gasket track"
+                } else {
+                    "gasket support"
+                }
+                .into(),
             ),
             LiveBlockerKind::KeycapEnvelope => {
                 (PlacementObstacleKind::KeycapEnvelope, "keycap".into())

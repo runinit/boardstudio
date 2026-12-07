@@ -1,9 +1,11 @@
 use super::lowering::{
-    Lowered, LoweredShape, is_self_or_pair, lower, support_points, tadpole_pin_geometry, valid_band,
+    Lowered, LoweredShape, circle_shape, gasket_tower_shape, is_self_or_pair, lower, lower_rail,
+    magnet_pocket_geometry, rail_channel_footprint, shape, support_points, tadpole_pin_geometry,
+    valid_band,
 };
 use super::types::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
-    MarkerPose, SUPPORT_END_GAP_MM, mount_top,
+    MarkerPose, SUPPORT_END_GAP_MM, is_magnet_mount, magnetic_min_wall, mount_top,
 };
 use crate::geometry2d::*;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
@@ -109,8 +111,11 @@ pub(super) fn signed_gap(
         .copied()
         .filter(|point| polygon_contains(a_points, *point))
         .collect();
-    // Fast disjoint path: separated rings with no containment cannot overlap.
-    if inside_a.is_empty() && inside_b.is_empty() && ring_gap > 0.0 {
+    // Crossing strips can overlap even when neither ring contains a vertex.
+    if inside_a.is_empty()
+        && inside_b.is_empty()
+        && bounds_min_distance(points_bounds(a_points), points_bounds(b_points)) > 0.0
+    {
         return (ring_gap, marker);
     }
     // Overlap is decided by area, separately from depth: `polygon_contains`
@@ -357,44 +362,56 @@ fn check_walls(
     target: &DragTarget,
     hits: &mut Vec<LiveInterference>,
 ) {
-    let Some(shape) = lowered.shapes.first() else {
-        return;
+    let magnetic = magnetic_target(snapshot, target);
+    let shapes = if magnetic.is_some() {
+        &lowered.shapes[..]
+    } else {
+        lowered.shapes.get(..1).unwrap_or(&[])
     };
-    let z_mid = (shape.z_band.0 + shape.z_band.1) / 2.0;
-    let push_wall = |blocker_id: &str, gap: f64, marker: Vec2, hits: &mut Vec<LiveInterference>| {
-        if let Some((deficit_mm, near)) = classify(gap, lowered.wall_required, true) {
-            hits.push(LiveInterference {
-                target_id: lowered.target_id.clone(),
-                blocker_id: blocker_id.into(),
-                kind: LiveBlockerKind::CaseWall,
-                deficit_mm,
-                near,
-                marker_pose: MarkerPose {
-                    at: marker,
-                    z: z_mid,
-                },
-            });
-        }
-    };
-    if !snapshot.outer.is_empty() {
-        if let Some((penetration, marker)) = wall_crossing(shape, &snapshot.outer) {
-            push_wall("case-wall", -penetration, marker, hits);
-        } else {
-            let (margin, marker) = wall_margin(shape, &snapshot.outer);
-            if margin.is_finite() {
-                push_wall("case-wall", margin, marker, hits);
+    let exterior = magnetic
+        .is_some_and(|(_, at)| !snapshot.outer.is_empty() && !inside_outline(at, &snapshot.outer));
+    for shape in shapes {
+        let z_mid = (shape.z_band.0 + shape.z_band.1) / 2.0;
+        let push_wall =
+            |blocker_id: &str, gap: f64, marker: Vec2, hits: &mut Vec<LiveInterference>| {
+                if let Some((deficit_mm, near)) = classify(gap, lowered.wall_required, true) {
+                    hits.push(LiveInterference {
+                        target_id: lowered.target_id.clone(),
+                        blocker_id: blocker_id.into(),
+                        kind: if exterior && blocker_id == "case-wall" {
+                            LiveBlockerKind::CaseExterior
+                        } else {
+                            LiveBlockerKind::CaseWall
+                        },
+                        deficit_mm,
+                        near,
+                        marker_pose: MarkerPose {
+                            at: marker,
+                            z: z_mid,
+                        },
+                    });
+                }
+            };
+        if !snapshot.outer.is_empty() {
+            if let Some((penetration, marker)) = wall_crossing(shape, &snapshot.outer) {
+                push_wall("case-wall", -penetration, marker, hits);
+            } else {
+                let (margin, marker) = wall_margin(shape, &snapshot.outer);
+                if margin.is_finite() {
+                    push_wall("case-wall", margin, marker, hits);
+                }
             }
         }
-    }
-    for hole in &snapshot.holes {
-        let (gap, marker) = signed_gap(&shape.points, shape.circle, hole, None);
-        push_wall("case-hole", gap, marker, hits);
-    }
-    if matches!(target, DragTarget::Battery { .. })
-        && !snapshot.base_rings.is_empty()
-        && let Some((penetration, marker)) = wall_crossing(shape, &snapshot.base_rings)
-    {
-        push_wall("case-wall", -penetration, marker, hits);
+        for hole in &snapshot.holes {
+            let (gap, marker) = signed_gap(&shape.points, shape.circle, hole, None);
+            push_wall("case-hole", gap, marker, hits);
+        }
+        if matches!(target, DragTarget::Battery { .. })
+            && !snapshot.base_rings.is_empty()
+            && let Some((penetration, marker)) = wall_crossing(shape, &snapshot.base_rings)
+        {
+            push_wall("case-wall", -penetration, marker, hits);
+        }
     }
 }
 
@@ -430,6 +447,325 @@ fn track_end_gap(
     Some((along(a.at) - along(b.at)).abs() - (a.length + b.length) / 2.0)
 }
 
+pub(super) fn magnetic_target<'a>(
+    snapshot: &LiveClearanceSnapshot,
+    target: &'a DragTarget,
+) -> Option<(&'a str, Vec2)> {
+    match target {
+        DragTarget::MagneticRail { rail } => Some((&rail.id, rail.channel_center)),
+        DragTarget::Mount { mount, collection } if is_magnet_mount(snapshot, *collection) => {
+            Some((&mount.id, mount.at))
+        }
+        _ => None,
+    }
+}
+
+fn magnetic_hit(
+    target_id: &str,
+    blocker_id: &str,
+    kind: LiveBlockerKind,
+    deficit_mm: f64,
+    at: Vec2,
+    z: f64,
+) -> LiveInterference {
+    LiveInterference {
+        target_id: target_id.into(),
+        blocker_id: blocker_id.into(),
+        kind,
+        deficit_mm,
+        near: false,
+        marker_pose: MarkerPose { at, z },
+    }
+}
+
+fn check_magnetic_fit(
+    snapshot: &LiveClearanceSnapshot,
+    lowered: &Lowered,
+    target: &DragTarget,
+    hits: &mut Vec<LiveInterference>,
+) {
+    let Some((id, at)) = magnetic_target(snapshot, target) else {
+        return;
+    };
+    let Some(shell) = &snapshot.magnetic_shell else {
+        return;
+    };
+    let wall = magnetic_min_wall(snapshot);
+    let mut fit = |blocker_id, deficit, z| {
+        if deficit > Z_EPSILON {
+            hits.push(magnetic_hit(
+                id,
+                blocker_id,
+                LiveBlockerKind::MagneticFit,
+                deficit,
+                at,
+                z,
+            ));
+        }
+    };
+    let channel = match target {
+        DragTarget::MagneticRail { rail } => {
+            if let Some(CaseClosureSpec::MagneticRails {
+                min_segment_length_mm,
+                ..
+            }) = snapshot.closure_spec
+            {
+                fit(
+                    "rail-length",
+                    min_segment_length_mm - rail.length,
+                    shell.seam,
+                );
+            }
+            if matches!(rail.profile, MagneticRailProfile::DiscArray { .. })
+                && (rail.disc_centers.is_empty()
+                    || rail.disc_centers.iter().any(|at| !at.is_finite()))
+            {
+                fit("rail-discs", rail.channel_width, shell.seam);
+            }
+            if !rail_on_track(snapshot, rail, wall) {
+                fit("rail-run", wall, shell.seam);
+            }
+            fit(
+                "pocket-floor",
+                shell.floor + wall - rail.lower_z_band.0,
+                rail.lower_z_band.0,
+            );
+            fit(
+                "pocket-roof",
+                rail.upper_z_band.1 + wall - shell.roof,
+                rail.upper_z_band.1,
+            );
+            // The compiler reserves the full rectangular channel band, even
+            // where a rounded cap or gaps between discs remove less stock.
+            shape(rail_channel_footprint(rail, false), rail.upper_z_band, wall)
+        }
+        DragTarget::Mount { mount, .. } => {
+            magnet_pocket_geometry(snapshot, mount, "").and_then(|pocket| {
+                fit(
+                    "pocket-floor",
+                    shell.floor + wall - pocket.lower_z_band.0,
+                    pocket.lower_z_band.0,
+                );
+                fit(
+                    "pocket-roof",
+                    pocket.upper_z_band.1 + wall - shell.roof,
+                    pocket.upper_z_band.1,
+                );
+                circle_shape(pocket.at, pocket.pocket_radius, pocket.upper_z_band, wall)
+            })
+        }
+        _ => None,
+    };
+    if let Some(channel) = channel
+        && !shell.step_interior.is_empty()
+    {
+        let (gap, marker) = wall_crossing(&channel, &shell.step_interior).map_or_else(
+            || wall_margin(&channel, &shell.step_interior),
+            |(depth, at)| (-depth, at),
+        );
+        if gap + Z_EPSILON < wall {
+            hits.push(magnetic_hit(
+                id,
+                "step-lip",
+                LiveBlockerKind::StepLip,
+                wall - gap,
+                marker,
+                shell.seam,
+            ));
+        }
+    }
+    for occupied in &lowered.shapes {
+        if occupied.z_band.1 > shell.seam + Z_EPSILON {
+            for hole in &shell.top_cutouts {
+                let (gap, marker) = signed_gap(&occupied.points, occupied.circle, hole, None);
+                if gap < -Z_EPSILON {
+                    hits.push(magnetic_hit(
+                        id,
+                        "case-hole",
+                        LiveBlockerKind::CaseWall,
+                        -gap,
+                        marker,
+                        shell.seam,
+                    ));
+                }
+            }
+        }
+        for groove in &shell.gasket_grooves {
+            let groove_band = (groove.z, groove.z + groove.height);
+            if z_overlaps(occupied.z_band, groove_band) {
+                let (gap, marker) =
+                    signed_gap(&occupied.points, occupied.circle, &groove.points, None);
+                if gap < -Z_EPSILON {
+                    hits.push(magnetic_hit(
+                        id,
+                        "gasket-track",
+                        LiveBlockerKind::SiblingGasket,
+                        -gap,
+                        marker,
+                        z_overlap_mid(occupied.z_band, groove_band),
+                    ));
+                }
+            }
+        }
+    }
+    let Some(land) = lowered.shapes.first() else {
+        return;
+    };
+    for ring in snapshot
+        .base_rings
+        .iter()
+        .filter(|ring| !ring.hole && ring.points.len() >= 3)
+    {
+        let (gap, marker) = signed_gap(&land.points, land.circle, &ring.points, None);
+        if gap < -Z_EPSILON {
+            hits.push(magnetic_hit(
+                id,
+                "pcb",
+                LiveBlockerKind::Pcb,
+                -gap,
+                marker,
+                shell.seam,
+            ));
+        }
+    }
+}
+
+fn rail_on_track(snapshot: &LiveClearanceSnapshot, rail: &ResolvedMagneticRail, wall: f64) -> bool {
+    // Require uninterrupted support under both ends of the land. Tracks are
+    // the compiler's original perimeter edges, with adjacent collinear edges
+    // allowed to cover one run together.
+    let tracks: Vec<_> = snapshot
+        .tracks
+        .iter()
+        .filter(|track| track.region_id == rail.region_id)
+        .collect();
+    if tracks.is_empty() {
+        return snapshot.tracks.is_empty();
+    }
+    let along = |point: Vec2| {
+        let delta = sub(point, rail.at);
+        (
+            delta.x * rail.tangent.x + delta.y * rail.tangent.y,
+            delta.x * rail.normal.x + delta.y * rail.normal.y,
+        )
+    };
+    // Allow the same 0.1 mm of outline jog as the gasket compiler's straight runs.
+    let mut spans: Vec<_> = tracks
+        .into_iter()
+        .filter_map(|track| {
+            let (start, start_offset) = along(track.start);
+            let (end, end_offset) = along(track.end);
+            (start_offset.abs().max(end_offset.abs()) <= 0.1)
+                .then_some((start.min(end), start.max(end)))
+        })
+        .collect();
+    spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let end = rail.length / 2.0 + wall;
+    let mut covered = -end;
+    for (start, stop) in spans {
+        if start > covered + Z_EPSILON {
+            break;
+        }
+        covered = covered.max(stop);
+        if covered + Z_EPSILON >= end {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn peer_gaps<'a>(
+    a: &'a Lowered,
+    b: &'a Lowered,
+    required: f64,
+) -> impl Iterator<Item = (f64, MarkerPose)> + 'a {
+    a.shapes.iter().flat_map(move |shape| {
+        b.shapes.iter().filter_map(move |peer| {
+            if !z_overlaps(shape.z_band, peer.z_band)
+                || bounds_min_distance(shape.bounds, peer.bounds) > required
+            {
+                return None;
+            }
+            let (gap, at) = signed_gap(&shape.points, shape.circle, &peer.points, peer.circle);
+            Some((
+                gap,
+                MarkerPose {
+                    at,
+                    z: z_overlap_mid(shape.z_band, peer.z_band),
+                },
+            ))
+        })
+    })
+}
+
+pub(super) fn lower_peer(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Option<Lowered> {
+    let mut peer = lower(snapshot, target)?;
+    if let DragTarget::GasketSupport { support } = target {
+        peer.shapes.extend(gasket_tower_shape(snapshot, support));
+    }
+    Some(peer)
+}
+
+fn check_magnetic_siblings(
+    snapshot: &LiveClearanceSnapshot,
+    lowered: &Lowered,
+    target: &DragTarget,
+    hits: &mut Vec<LiveInterference>,
+) {
+    let is_magnetic = magnetic_target(snapshot, target).is_some();
+    let mut check = |sibling: Lowered, kind, required| {
+        for (gap, marker_pose) in peer_gaps(lowered, &sibling, required) {
+            if let Some((deficit_mm, near)) = classify(gap, required, true) {
+                hits.push(LiveInterference {
+                    target_id: lowered.target_id.clone(),
+                    blocker_id: sibling.target_id.clone(),
+                    kind,
+                    deficit_mm,
+                    near,
+                    marker_pose,
+                });
+            }
+        }
+    };
+    let ignored = |id: &String| lowered.ignore_owners.contains(id);
+    let wall = magnetic_min_wall(snapshot);
+    for rail in &snapshot.magnetic_rails {
+        if !ignored(&rail.id)
+            && let Some(sibling) = lower_rail(snapshot, rail)
+        {
+            check(sibling, LiveBlockerKind::SiblingMagneticRail, wall);
+        }
+    }
+    for (mount, collection) in &snapshot.mounts {
+        if (is_magnetic || is_magnet_mount(snapshot, *collection))
+            && !ignored(&mount.id)
+            && let Some(sibling) = lower(
+                snapshot,
+                &DragTarget::Mount {
+                    mount: mount.clone(),
+                    collection: *collection,
+                },
+            )
+        {
+            check(sibling, LiveBlockerKind::SiblingMount, MOUNT_PEER_GAP_MM);
+        }
+    }
+    if is_magnetic {
+        for support in &snapshot.supports {
+            if !ignored(&support.id)
+                && let Some(sibling) = lower_peer(
+                    snapshot,
+                    &DragTarget::GasketSupport {
+                        support: support.clone(),
+                    },
+                )
+            {
+                check(sibling, LiveBlockerKind::SiblingGasket, snapshot.clearance);
+            }
+        }
+    }
+}
+
 /// Group 3: sibling mounts, gasket supports, and (fallback) battery.
 fn check_siblings(
     snapshot: &LiveClearanceSnapshot,
@@ -440,12 +776,17 @@ fn check_siblings(
     let Some(shape) = lowered.shapes.first() else {
         return;
     };
+    let is_magnetic = magnetic_target(snapshot, target).is_some();
     let target_mount_id = match target {
         DragTarget::Mount { mount, .. } => Some(mount.id.as_str()),
         _ => None,
     };
     for (mount, collection) in &snapshot.mounts {
-        if target_mount_id == Some(mount.id.as_str()) || lowered.ignore_owners.contains(&mount.id) {
+        if is_magnetic
+            || is_magnet_mount(snapshot, *collection)
+            || target_mount_id == Some(mount.id.as_str())
+            || lowered.ignore_owners.contains(&mount.id)
+        {
             continue;
         }
         let Some(radius) = mount_radius(mount) else {
@@ -492,7 +833,8 @@ fn check_siblings(
         _ => None,
     };
     for sibling in &snapshot.supports {
-        if target_support.is_some_and(|support| is_self_or_pair(support, sibling))
+        if is_magnetic
+            || target_support.is_some_and(|support| is_self_or_pair(support, sibling))
             || lowered.ignore_owners.contains(&sibling.id)
         {
             continue;
@@ -576,13 +918,24 @@ pub(super) fn evaluate(
     extra_ignore: &[String],
 ) -> Vec<LiveInterference> {
     let Some(mut lowered) = lower(snapshot, target) else {
-        return Vec::new();
+        return magnetic_target(snapshot, target).map_or_else(Vec::new, |(id, at)| {
+            vec![magnetic_hit(
+                id,
+                "magnetic-fit",
+                LiveBlockerKind::MagneticFit,
+                1.0,
+                if at.is_finite() { at } else { Vec2::default() },
+                snapshot.stack_range.0,
+            )]
+        });
     };
     lowered.ignore_owners.extend(extra_ignore.iter().cloned());
     let mut hits = Vec::new();
     check_keepouts(snapshot, &lowered, &mut hits);
     check_walls(snapshot, &lowered, target, &mut hits);
     check_siblings(snapshot, &lowered, target, &mut hits);
+    check_magnetic_siblings(snapshot, &lowered, target, &mut hits);
+    check_magnetic_fit(snapshot, &lowered, target, &mut hits);
     hits.retain(|hit| hit.deficit_mm.is_finite() && hit.marker_pose.at.is_finite());
     hits.sort_by(|a, b| {
         b.deficit_mm
