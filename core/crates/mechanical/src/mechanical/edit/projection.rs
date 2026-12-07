@@ -189,31 +189,49 @@ pub(super) fn link_pair_closure_proposals(
         Some(mounts) => mounts,
         None => initialize_closure_mounts(doc, board_contours, &target)?,
     };
+    let mut pair_taken: std::collections::BTreeSet<String> = doc
+        .hardware
+        .as_ref()
+        .and_then(|hardware| {
+            let pair = hardware.pairs.get(pair_index)?;
+            let pair_ids = pair.features.iter().flat_map(|feature| {
+                std::iter::once(feature.id.clone()).chain(
+                    feature
+                        .members
+                        .iter()
+                        .map(|member| member.feature_id.clone()),
+                )
+            });
+            let other_local_closure_ids = pair
+                .members
+                .iter()
+                .filter(|member_id| **member_id != source)
+                .filter_map(|member_id| {
+                    hardware
+                        .instances
+                        .iter()
+                        .find(|instance| instance.id == *member_id)
+                })
+                .filter_map(|instance| instance.mechanical.as_ref())
+                .filter_map(|config| config.closure_mounts.as_ref())
+                .flat_map(|mounts| mounts.iter().map(|mount| mount.id.clone()));
+            Some(pair_ids.chain(other_local_closure_ids).collect())
+        })
+        .unwrap_or_default();
+    let mut all_used = pair_taken.clone();
+    for mount in &mounts {
+        all_used.insert(mount.id.clone());
+    }
     instance_configuration_mut(doc, &source)?.closure_mounts = Some(Vec::new());
     let pair = &mut doc
         .hardware
         .as_mut()
         .ok_or("Physical instances are unavailable")?
         .pairs[pair_index];
-    let mut pair_taken: std::collections::BTreeSet<String> = pair
-        .features
-        .iter()
-        .flat_map(|feature| {
-            std::iter::once(feature.id.clone()).chain(
-                feature
-                    .members
-                    .iter()
-                    .map(|member| member.feature_id.clone()),
-            )
-        })
-        .collect();
-    let mut all_used = pair_taken.clone();
-    for mount in &mounts {
-        all_used.insert(mount.id.clone());
-    }
     for mut mount in mounts {
         if pair_taken.contains(&mount.id) {
-            mount.id = unique_pair_closure_id(&mount.id, &all_used);
+            mount.id =
+                unique_pair_closure_id(&mount.id, configuration.architecture.as_ref(), &all_used);
         }
         pair_taken.insert(mount.id.clone());
         all_used.insert(mount.id.clone());
@@ -232,11 +250,18 @@ pub(super) fn link_pair_closure_proposals(
     Ok(true)
 }
 
-fn unique_pair_closure_id(base: &str, used: &std::collections::BTreeSet<String>) -> String {
+fn unique_pair_closure_id(
+    base: &str,
+    architecture: Option<&EnclosureArchitecture>,
+    used: &std::collections::BTreeSet<String>,
+) -> String {
+    let expected_match = closure_mount_matches_architecture(architecture, base);
     let mut suffix = 2usize;
     loop {
-        let candidate = format!("{base}-{suffix}");
-        if !used.contains(&candidate) {
+        let candidate = format!("{base}_{suffix}");
+        if !used.contains(&candidate)
+            && closure_mount_matches_architecture(architecture, &candidate) == expected_match
+        {
             return candidate;
         }
         suffix += 1;
