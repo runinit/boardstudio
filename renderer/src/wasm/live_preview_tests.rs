@@ -4283,14 +4283,14 @@ fn magnetic_rail_and_pocket_proxies_have_distinct_colors_pose_updates_and_explos
     let mut renderer = new_renderer();
     let top_case = js_mesh_entry(
         "top-case",
-        &[-10., -10., 4., 10., -10., 4., 0., 10., 4.],
+        &[6., -4., 4., 10., -4., 4., 8., 4., 4.],
         Some(&UNIT_NORMALS),
         None,
     );
     js_set(&top_case, "explosionGroup", &JsValue::from_str("top-shell"));
     let bottom = js_mesh_entry(
         "bottom",
-        &[-10., -10., -2., 10., -10., -2., 0., 10., -2.],
+        &[6., -4., -2., 10., -4., -2., 8., 4., -2.],
         Some(&UNIT_NORMALS),
         None,
     );
@@ -4328,10 +4328,10 @@ fn magnetic_rail_and_pocket_proxies_have_distinct_colors_pose_updates_and_explos
         entry.into()
     };
     let proxies = [
-        make_proxy(RAIL_LOWER, 0.5, "bottom-shell"),
-        make_proxy(RAIL_UPPER, 2.5, "top-shell"),
-        make_proxy(POCKET_LOWER, 0.5, "bottom-shell"),
-        make_proxy(POCKET_UPPER, 2.5, "top-shell"),
+        make_proxy(RAIL_LOWER, 2.2, "bottom-shell"),
+        make_proxy(RAIL_UPPER, 3.2, "top-shell"),
+        make_proxy(POCKET_LOWER, 2.2, "bottom-shell"),
+        make_proxy(POCKET_UPPER, 3.2, "top-shell"),
     ];
 
     let identity_matrices = js_translation_matrices(4, 0., 0., 0.);
