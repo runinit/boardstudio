@@ -478,6 +478,13 @@ fn WorkspaceRouter() -> Element {
     use_context_provider(|| setup_wiring_error);
     let canvas_navigation = use_canvas_navigation_state();
     use_context_provider(|| canvas_navigation);
+    let export_return_handoff = use_signal(|| {
+        None::<(
+            boardstudio_web_ui_model::handoffs::ExportReturnRow,
+            Option<Workspace>,
+        )>
+    });
+    use_context_provider(|| export_return_handoff);
 
     let parts_state = use_parts_workspace_state();
     let case_state = use_case_workspace_state();

@@ -165,6 +165,27 @@ fn PcbWorkspaceBody(
                 .map_or(&[][..], |plan| plan.nets.as_slice());
             resolve_selected_net(&resolved_doc, board, preview_nets, id).cloned()
         });
+    let export_return_handoff = try_use_context::<
+        Signal<
+            Option<(
+                boardstudio_web_ui_model::handoffs::ExportReturnRow,
+                Option<Workspace>,
+            )>,
+        >,
+    >();
+    let active_export_return = export_return_handoff
+        .and_then(|handoff| handoff())
+        .and_then(|(row, applied)| applied.is_none().then_some(row));
+    let on_export_return = use_callback(move |_row_id: String| {
+        if let Some(mut handoff) = export_return_handoff {
+            let current = handoff.peek().clone();
+            if let Some((row, _)) = current {
+                handoff.set(Some((row, Some(Workspace::Pcb))));
+            }
+        }
+        let mut ws = store.workspace;
+        ws.set(Workspace::Export);
+    });
     let inspector = if let Some(module_id) = selected_module {
         pcb_module_inspector::inspector(pcb_module_inspector::InspectorInput {
             runtime: runtime.clone(),
@@ -181,6 +202,8 @@ fn PcbWorkspaceBody(
                 resolution: resolution.clone(),
                 on_choose_controller: placement_bridge.on_choose_controller,
                 on_edit_board_wiring: pcb_wiring_edit_board,
+                export_return: active_export_return,
+                on_export_return,
             }
         }
     } else {

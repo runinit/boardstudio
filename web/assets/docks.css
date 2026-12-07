@@ -1784,50 +1784,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   padding: 2px 0;
 }
 
-.od-disclosure {
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--card);
-  overflow: hidden;
-  min-width: 0;
-}
-
-.od-disclosure > summary {
-  list-style: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  background: var(--muted);
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.2;
-  cursor: pointer;
-}
-
-.od-disclosure > summary::-webkit-details-marker {
-  display: none;
-}
-
-.od-disclosure > summary svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-  color: var(--muted-foreground);
-}
-
-.od-disclosure[open] > summary svg {
-  transform: rotate(90deg);
-}
-
-.od-disc-body {
-  display: grid;
-  gap: 8px;
-  padding: 9px 10px;
-  min-width: 0;
-}
-
 .od-catalog-footer {
   position: sticky;
   bottom: 0;
@@ -2232,7 +2188,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .objects-tree-item,
   .od-crumb,
   .od-footer-link,
-  .od-disclosure > summary,
   .od-panel-accordion > summary,
   .od-stepper button,
   .od-preset,
@@ -2364,9 +2319,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
       transform: scale(.98);
       transition-duration: 0ms;
     }
-  }
-  .od-disclosure > summary svg {
-    transition: transform var(--panel-motion);
   }
   .od-panel-accordion {
     --od-fold-time: 160ms;
@@ -3120,7 +3072,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .workspace-panel-track,
   .workspace-seg-indicator,
   .workspace-panel-column[data-panel-enter],
-  .od-disclosure > summary svg,
   .od-panel-accordion > summary .od-accordion-chevron,
   .od-panel-accordion::details-content,
   .od-accordion-content,
