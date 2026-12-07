@@ -673,11 +673,11 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         active_mag_doc.mechanical.as_ref().unwrap(),
         false,
     );
-    assert!(
-        classifications.iter().all(|c| {
-            c.transfer != crate::mechanical::clearance::ClosureMountTransfer::TransferablePcbMount
-        }),
-        "saved discrete magnets must never classify as TransferablePcbMount: {classifications:?}"
+    assert_eq!(classifications.len(), 1, "{classifications:?}");
+    assert_eq!(classifications[0].mount_id, "magnet:outline-0:0");
+    assert_eq!(
+        classifications[0].transfer,
+        crate::mechanical::clearance::ClosureMountTransfer::CaseOnlyOutboard
     );
 
     let rails_spec = CaseClosureSpec::default_magnetic_rails();

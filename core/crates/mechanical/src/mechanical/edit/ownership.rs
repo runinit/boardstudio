@@ -468,7 +468,6 @@ pub(super) fn initialize_closures(
     let inputs = effective_inputs_inner(doc, board_contours, target, false)?;
     let (effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
     let assembly = crate::mechanical::resolve::resolve(&effective, &contours);
-    let effective_arch = inputs.configuration.architecture.clone();
     let effective_mount = inputs.configuration.mount.clone();
     let needs_closure_init = inputs.configuration.effective_closure_mounts().is_none()
         && effective_mount != MechanicalMount::Gasket;
@@ -489,11 +488,7 @@ pub(super) fn initialize_closures(
     if configuration.mounts.is_empty() {
         configuration.mounts = assembly.suggested_suspension_mounts;
     }
-    if configuration
-        .effective_closure_mounts_for(effective_arch.as_ref())
-        .is_none()
-        && effective_mount != MechanicalMount::Gasket
-    {
+    if needs_closure_init {
         configuration.closure_mounts = Some(if paired_index(doc, target).is_some() {
             persist(doc, target, configuration.clone())?;
             initialize_target_closures(doc, board_contours, target, &mut changed)?

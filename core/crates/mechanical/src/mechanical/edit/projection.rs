@@ -155,13 +155,6 @@ pub(super) fn link_pair_closure_proposals(
         .as_ref()
         .and_then(|hardware| hardware.pairs.get(pair_index))
         .ok_or("The mechanical pair is unavailable.")?;
-    if pair
-        .features
-        .iter()
-        .any(|feature| feature.kind == MechanicalFeatureKind::ClosureMount)
-    {
-        return Ok(false);
-    }
     let source = pair
         .construction_source
         .clone()
@@ -171,6 +164,25 @@ pub(super) fn link_pair_closure_proposals(
     };
     let configuration = effective_inputs_inner(doc, board_contours, &target, false)?.configuration;
     if configuration.mount == MechanicalMount::Gasket {
+        return Ok(false);
+    }
+    let has_active_linked_closure = doc
+        .hardware
+        .as_ref()
+        .and_then(|hardware| hardware.pairs.get(pair_index))
+        .is_some_and(|pair| {
+            pair.features.iter().any(|feature| {
+                if feature.kind != MechanicalFeatureKind::ClosureMount {
+                    return false;
+                }
+                let id = match &feature.value {
+                    MechanicalFeatureValue::Mount { mount } => mount.id.as_str(),
+                    _ => feature.id.as_str(),
+                };
+                closure_mount_matches_architecture(configuration.architecture.as_ref(), id)
+            })
+        });
+    if has_active_linked_closure {
         return Ok(false);
     }
     let mounts = match configuration.effective_closure_mounts() {

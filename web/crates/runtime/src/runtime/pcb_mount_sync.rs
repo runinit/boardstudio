@@ -634,4 +634,103 @@ mod tests {
             assert!(after.stale.is_empty());
         }
     }
+
+    #[test]
+    fn sync_initializes_rigid_mirror_pair_with_foreign_only_linked_magnet_closure() {
+        let mut doc = adoption_fixture();
+        let mut cfg = doc.mechanical.take().unwrap();
+        cfg.closure_mounts = Some(Vec::new());
+        let shared = boardstudio_core_mechanical::mechanical::features::shared_construction(&cfg);
+        let stale_magnet = boardstudio_model::model::Mount {
+            id: "magnet:outline-0:0".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            kind: boardstudio_model::model::MountKind::Hole,
+            hole_diameter: 3.1,
+            boss_diameter: Some(5.5),
+            height: None,
+        };
+        let mut pair = boardstudio_model::model::MechanicalMirrorPair {
+            id: "pair".into(),
+            members: ["left".into(), "right".into()],
+            mapping: boardstudio_model::model::Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction: shared,
+            construction_source: Some("left".into()),
+            halves: None,
+            features: Vec::new(),
+        };
+        boardstudio_core_mechanical::mechanical::features::add_linked_feature(
+            &mut pair,
+            boardstudio_model::model::MechanicalFeature {
+                id: stale_magnet.id.clone(),
+                kind: boardstudio_model::model::MechanicalFeatureKind::ClosureMount,
+                author: "left".into(),
+                value: boardstudio_model::model::MechanicalFeatureValue::Mount {
+                    mount: stale_magnet,
+                },
+                members: Vec::new(),
+            },
+        )
+        .unwrap();
+        let inst =
+            |id: &str, half: &str, flipped: bool| boardstudio_model::model::PhysicalBoardInstance {
+                id: id.into(),
+                name: half.into(),
+                board_id: "board".into(),
+                half: half.into(),
+                role: "primary".into(),
+                flipped,
+                controller_part_id: None,
+                construction_ownership:
+                    boardstudio_model::model::MechanicalConstructionOwnership::Pair,
+                mechanical: Some(cfg.clone()),
+                mechanical_disabled: false,
+                mechanical_identity_reservation: None,
+            };
+        doc.hardware = Some(boardstudio_model::model::HardwareConfiguration {
+            topology: boardstudio_model::model::HardwareTopology::Split,
+            transport: boardstudio_model::model::HardwareTransport::None,
+            boards: Vec::new(),
+            shared_construction: None,
+            instances: vec![inst("left", "left", false), inst("right", "right", true)],
+            pairs: vec![pair],
+        });
+
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(doc).unwrap();
+        runtime
+            .navigate("board".into(), Some("right".into()))
+            .unwrap();
+        let scope = runtime.scope().unwrap();
+        let (token, review) = runtime.pcb_mount_preview(&scope).unwrap();
+        assert!(review.needs_apply, "foreign-only linked pair needs apply");
+
+        let PcbMountSyncOutcome::Adopted(adopted) = runtime
+            .sync_pcb_mount_requirements(
+                scope.clone(),
+                token,
+                review.revision,
+                mounting_hole_template(),
+            )
+            .unwrap()
+        else {
+            panic!("rigid pair with foreign-only linked magnet should adopt auto closures");
+        };
+        assert!(mount_hole_count(&adopted.document) > 0);
+
+        let (_, after) = runtime.pcb_mount_preview(&scope).unwrap();
+        assert!(!after.needs_apply);
+        let live = runtime.accepted_snapshot().unwrap();
+        let again = runtime
+            .sync_pcb_mount_requirements(
+                scope,
+                live.token,
+                live.document.revision,
+                mounting_hole_template(),
+            )
+            .unwrap();
+        assert!(matches!(again, PcbMountSyncOutcome::AlreadySynced));
+    }
 }

@@ -2247,3 +2247,131 @@ fn initialize_closures_prunes_obsolete_pcb_drills_on_magnetic_gasket_stack() {
         );
     }
 }
+
+#[test]
+fn initialize_closures_initializes_pair_with_foreign_only_linked_magnet_closure() {
+    let mut doc = document_with_outline();
+    let mut left_cfg = edit_configuration();
+    left_cfg.mounts.clear();
+    left_cfg.closure_mounts = Some(Vec::new());
+    let mut right_cfg = left_cfg.clone();
+    right_cfg.closure_mounts = Some(Vec::new());
+    let left_inst = instance(
+        "left",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(left_cfg),
+    );
+    let mut right_inst = instance(
+        "right",
+        "board",
+        MechanicalConstructionOwnership::Pair,
+        Some(right_cfg),
+    );
+    right_inst.flipped = true;
+    right_inst.half = "right".into();
+    let stale_magnet = Mount {
+        id: "magnet:outline-0:0".into(),
+        at: Vec2 { x: 10.0, y: 10.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 3.1,
+        boss_diameter: Some(5.5),
+        height: None,
+    };
+    let mut pair = MechanicalMirrorPair {
+        id: "pair-left-right".into(),
+        members: ["left".into(), "right".into()],
+        mapping: pose(0.0, 0.0, 0.0),
+        construction: features::shared_construction(&edit_configuration()),
+        construction_source: Some("left".into()),
+        halves: None,
+        features: Vec::new(),
+    };
+    features::add_linked_feature(
+        &mut pair,
+        MechanicalFeature {
+            id: stale_magnet.id.clone(),
+            kind: MechanicalFeatureKind::ClosureMount,
+            author: "left".into(),
+            value: MechanicalFeatureValue::Mount {
+                mount: stale_magnet,
+            },
+            members: Vec::new(),
+        },
+    )
+    .unwrap();
+    doc.hardware = Some(HardwareConfiguration {
+        topology: HardwareTopology::Split,
+        transport: HardwareTransport::None,
+        boards: Vec::new(),
+        instances: vec![left_inst, right_inst],
+        shared_construction: None,
+        pairs: vec![pair],
+    });
+    doc.mechanical = None;
+
+    let right_target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    let left_target = MechanicalTarget::Instance {
+        instance_id: "left".into(),
+    };
+    apply(
+        &mut doc,
+        &[],
+        &MechanicalEdit {
+            target: right_target.clone(),
+            change: MechanicalChange::InitializeClosures,
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+
+    let pair = &pairs(&doc)[0];
+    let linked_auto: Vec<&str> = pair
+        .features
+        .iter()
+        .filter(|f| f.kind == MechanicalFeatureKind::ClosureMount)
+        .filter_map(|f| match &f.value {
+            MechanicalFeatureValue::Mount { mount } if mount.id.starts_with("auto-closure/") => {
+                Some(mount.id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !linked_auto.is_empty(),
+        "expected fresh auto-closure linked features on pair: {:?}",
+        pair.features
+    );
+    for half in ["left", "right"] {
+        let effective = instance_config(&doc, half)
+            .effective_closure_mounts()
+            .expect("effective closures should now be Some on paired half");
+        assert!(
+            effective.iter().all(|m| m.id.starts_with("auto-closure/")),
+            "{half}: {effective:?}"
+        );
+    }
+    assert!(
+        doc.parts
+            .iter()
+            .any(|p| p.id.starts_with(crate::mechanical::clearance::PART_PREFIX)),
+        "expected projected PCB closure holes after pair initialization"
+    );
+    for target in [left_target, right_target] {
+        assert!(
+            apply(
+                &mut doc,
+                &[],
+                &MechanicalEdit {
+                    target,
+                    change: MechanicalChange::InitializeClosures,
+                    mounting_hole: Some(Box::new(mounting_hole_template())),
+                },
+            )
+            .is_err(),
+            "follow-up InitializeClosures on paired half should reject once synced"
+        );
+    }
+}
