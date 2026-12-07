@@ -69,6 +69,18 @@ pub(super) fn CaseDisplayShelf(has_generated_bodies: bool) -> Element {
     }
 }
 
+fn toolbar_action_btn(label: &'static str, disabled: bool, on_click: Callback<()>) -> Element {
+    rsx! {
+        button {
+            r#type: "button",
+            class: "layout-toolbar-control",
+            disabled,
+            onclick: move |_| on_click.call(()),
+            "{label}"
+        }
+    }
+}
+
 /// Unified trigger-row + second-row shelf toolbar for the Case workspace
 /// (`Display > | Build > | Camera >`). Takes the workspace-computed
 /// [`CaseActions`] by reference (single compute in `CaseWorkspace`); the
@@ -77,7 +89,7 @@ pub(crate) fn use_case_toolbar_parts(
     visible: bool,
     actions: Option<&CaseActions>,
     edit_groups: &[usize],
-) -> boardstudio_web_ui_shared::stage_toolbar::StageToolbarParts {
+) -> StageToolbarParts {
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let edit_mode =
         try_use_context::<crate::workspace::CaseWorkspaceState>().map(|s| s.edit_mode());
@@ -179,20 +191,13 @@ pub(crate) fn use_case_toolbar_parts(
             div { class: "flex flex-none items-center gap-1.5", "aria-label": "Build readiness",
                 StatusBadge { label: badge, tone: badge_tone }
                 if actions.generation_busy {
-                    button {
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        onclick: move |_| on_cancel.call(()),
-                        "Cancel"
-                    }
+                    {toolbar_action_btn("Cancel", false, on_cancel)}
                 } else {
-                    button {
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        disabled: !actions.generation_ready,
-                        onclick: move |_| on_generate.call(()),
-                        if actions.has_reusable_result { "Regenerate" } else { "Generate" }
-                    }
+                    {toolbar_action_btn(
+                        if actions.has_reusable_result { "Regenerate" } else { "Generate" },
+                        !actions.generation_ready,
+                        on_generate,
+                    )}
                 }
             }
         }
@@ -278,24 +283,16 @@ fn CaseBuildControls(actions: CaseActions, #[props(default)] shelf: bool) -> Ele
     rsx! {
         if shelf {
             div { class: "lane-custom", {toggle} }
-            span { class: "layout-toolbar-sep", "aria-hidden": "true" }
+            {stage_separator()}
         } else {
             {toggle}
         }
-        button {
-            r#type: "button",
-            class: "layout-toolbar-control",
-            disabled: !actions.generation_ready || actions.generation_busy,
-            onclick: move |_| on_generate.call(()),
-            "Update preview"
-        }
-        button {
-            r#type: "button",
-            class: "layout-toolbar-control",
-            disabled: !actions.generation_busy,
-            onclick: move |_| on_cancel.call(()),
-            "Cancel"
-        }
+        {toolbar_action_btn(
+            "Update preview",
+            !actions.generation_ready || actions.generation_busy,
+            on_generate,
+        )}
+        {toolbar_action_btn("Cancel", !actions.generation_busy, on_cancel)}
         if let Some(exports) = actions.mechanical_exports {
             MechanicalExportButtons { exports, export_current: actions.export_current, on_export: actions.on_export }
         }

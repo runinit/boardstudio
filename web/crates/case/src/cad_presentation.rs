@@ -34,8 +34,8 @@ use boardstudio_web_ui_shared::{
         PanelAccordion, PanelSection, StatusBadge, StatusBadgeTone, SummaryCard,
     },
     stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_choice_shelf,
-        stage_separator, use_stage_toolbar_state,
+        StageToolbarConfig, StageToolbarGroup, StageToolbarParts, render_stage_toolbar,
+        stage_choice_shelf, stage_separator, use_stage_toolbar_state,
     },
     ui::{
         alert::{Alert, AlertDescription, AlertVariant},
