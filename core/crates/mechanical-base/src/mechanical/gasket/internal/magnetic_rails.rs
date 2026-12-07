@@ -1,6 +1,6 @@
 //! Continuous straight-run magnetic closure rails (`Bar` and `DiscArray`).
 use super::super::shared::*;
-use super::constants::TAB_MARGIN;
+use super::constants::{OFFSET_GRID_ALLOWANCE, TAB_MARGIN};
 use super::placement::{self, Run};
 use super::state::InternalGasket;
 use super::validation::remaining_wall;
@@ -95,6 +95,23 @@ impl InternalGasket<'_> {
         (self.env.outer_offset - self.settings.tolerance - self.env.rail_inner).max(0.0)
     }
 
+    fn o_ring_channels(&self) -> Result<Vec<Contour>, String> {
+        if self.style != GasketStyle::ORing || self.env.o_ring_channel_offset <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let mut channels = Vec::new();
+        for ring in self.rings {
+            let expanded = crate::mechanical::types::expanded_outline(
+                std::slice::from_ref(ring),
+                self.env.o_ring_channel_offset,
+                self.document.revision,
+            )?;
+            channels.extend(expanded.into_iter().filter(|c| !c.hole));
+        }
+        Ok(channels)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn rail_fits(
         &self,
         region_index: usize,
@@ -102,6 +119,7 @@ impl InternalGasket<'_> {
         length: f64,
         spec: &RailSpec,
         occupied_lands: &[Vec<Vec2>],
+        o_ring_channels: &[Contour],
         owner: Option<&str>,
     ) -> bool {
         if !length.is_finite() || length + 1e-9 < spec.min_segment_length_mm {
@@ -118,6 +136,20 @@ impl InternalGasket<'_> {
             .any(|ring| overlaps(&land, &ring.points))
         {
             return false;
+        }
+        if !o_ring_channels.is_empty() {
+            let inset_land = rectangle(
+                candidate,
+                length + 2.0 * spec.min_wall_mm,
+                -(self.env.rail_inner + OFFSET_GRID_ALLOWANCE),
+                self.env.outer_offset - self.settings.tolerance,
+            );
+            if o_ring_channels
+                .iter()
+                .any(|channel| overlaps(&inset_land, &channel.points))
+            {
+                return false;
+            }
         }
         let channel = self.rail_channel_rect(candidate, length, spec);
         if remaining_wall(&channel, self.outer) + 1e-9
@@ -152,6 +184,7 @@ impl InternalGasket<'_> {
             return Ok(());
         };
         let regions = self.rail_regions();
+        let o_ring_channels = self.o_ring_channels()?;
         let mut occupied_lands: Vec<Vec<Vec2>> = Vec::new();
         let mut handled_ids: HashSet<String> = HashSet::new();
         for mut rail in projected_rails {
@@ -221,6 +254,7 @@ impl InternalGasket<'_> {
                     rail.length,
                     &spec,
                     &occupied_lands,
+                    &o_ring_channels,
                     Some(&rail.id),
                 ) {
                     Some(
@@ -233,12 +267,14 @@ impl InternalGasket<'_> {
             }
             if rail.length.is_finite() && rail.length > 0.0 {
                 occupied_lands.push(self.rail_land_poly(&candidate, rail.length, &spec, 0.0));
-                self.user_rail_exclusions.push(self.rail_land_poly(
-                    &candidate,
-                    rail.length,
-                    &spec,
-                    self.env.clearance,
-                ));
+                if self.style != GasketStyle::ORing {
+                    self.user_rail_exclusions.push(self.rail_land_poly(
+                        &candidate,
+                        rail.length,
+                        &spec,
+                        self.env.clearance,
+                    ));
+                }
             }
             handled_ids.insert(rail.id.clone());
             result.magnetic_rails.push(rail);
@@ -325,6 +361,7 @@ impl InternalGasket<'_> {
                     length,
                     &spec,
                     &occupied_lands,
+                    &o_ring_channels,
                     Some(&anchor.id),
                 )
             {
@@ -337,12 +374,14 @@ impl InternalGasket<'_> {
             };
             if length.is_finite() && length > 0.0 {
                 occupied_lands.push(self.rail_land_poly(&candidate, length, &spec, 0.0));
-                self.user_rail_exclusions.push(self.rail_land_poly(
-                    &candidate,
-                    length,
-                    &spec,
-                    self.env.clearance,
-                ));
+                if self.style != GasketStyle::ORing {
+                    self.user_rail_exclusions.push(self.rail_land_poly(
+                        &candidate,
+                        length,
+                        &spec,
+                        self.env.clearance,
+                    ));
+                }
             }
             result.magnetic_rails.push(ResolvedMagneticRail {
                 id: anchor.id.clone(),
@@ -382,6 +421,7 @@ impl InternalGasket<'_> {
             return Ok(());
         };
         let regions = self.rail_regions();
+        let o_ring_channels = self.o_ring_channels()?;
         let mut used_ids: HashSet<String> = result
             .magnetic_rails
             .iter()
@@ -431,17 +471,19 @@ impl InternalGasket<'_> {
         let land_hi = self.env.outer_offset - self.settings.tolerance + self.env.clearance;
 
         let mut static_obstacles: Vec<(Vec<Vec2>, f64, f64, f64)> = Vec::new();
-        for (_, c, length, width) in chosen {
-            let pocket = self.pocket(c, *length, *width);
-            let tower = rectangle(
-                c,
-                *length + 2.0 * TAB_MARGIN,
-                -self.env.front,
-                self.env.outer_offset - self.settings.tolerance,
-            );
-            let pad = self.env.clearance + spec.min_wall_mm;
-            static_obstacles.push((pocket, land_lo, land_hi, pad));
-            static_obstacles.push((tower, land_lo, land_hi, pad));
+        if self.style != GasketStyle::ORing {
+            for (_, c, length, width) in chosen {
+                let pocket = self.pocket(c, *length, *width);
+                let tower = rectangle(
+                    c,
+                    *length + 2.0 * TAB_MARGIN,
+                    -self.env.front,
+                    self.env.outer_offset - self.settings.tolerance,
+                );
+                let pad = self.env.clearance + spec.min_wall_mm;
+                static_obstacles.push((pocket, land_lo, land_hi, pad));
+                static_obstacles.push((tower, land_lo, land_hi, pad));
+            }
         }
         for rail in &result.magnetic_rails {
             if rail.length.is_finite() && rail.length > 0.0 {
@@ -479,7 +521,15 @@ impl InternalGasket<'_> {
         for opening in self.top_opening {
             static_obstacles.push((
                 opening.points.clone(),
-                self.env.rail_inner + 1e-4,
+                self.env.rail_inner + OFFSET_GRID_ALLOWANCE,
+                land_hi,
+                spec.min_wall_mm,
+            ));
+        }
+        for contour in &o_ring_channels {
+            static_obstacles.push((
+                contour.points.clone(),
+                self.env.rail_inner + OFFSET_GRID_ALLOWANCE,
                 land_hi,
                 spec.min_wall_mm,
             ));
@@ -540,6 +590,7 @@ impl InternalGasket<'_> {
                         rail_len,
                         &spec,
                         &occupied_lands,
+                        &o_ring_channels,
                         None,
                     ) {
                         continue;
@@ -670,24 +721,13 @@ impl InternalGasket<'_> {
         }
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
-            let region_rails: Vec<&ResolvedMagneticRail> = result
+            let normals: Vec<Vec2> = result
                 .magnetic_rails
                 .iter()
                 .filter(|rail| rail.region_id == id && rail.fit_error.is_none())
+                .map(|rail| rail.normal)
                 .collect();
-            let sides: HashSet<_> = region_rails
-                .iter()
-                .map(|rail| compass_side(rail.normal))
-                .collect();
-            let balanced_pair = sides.len() == 2
-                && ((sides.contains(&0) && sides.contains(&2))
-                    || (sides.contains(&1) && sides.contains(&3)));
-            let opposed = region_rails.iter().enumerate().any(|(a, first)| {
-                region_rails.iter().skip(a + 1).any(|second| {
-                    first.normal.x * second.normal.x + first.normal.y * second.normal.y < -0.5
-                })
-            });
-            if region_rails.is_empty() || (sides.len() < 3 && !balanced_pair && !opposed) {
+            if !has_balanced_perimeter_coverage(&normals) {
                 result.diagnostics.push(case_finding(
                     format!("magnetic-rail-coverage:{id}"),
                     Severity::Error,

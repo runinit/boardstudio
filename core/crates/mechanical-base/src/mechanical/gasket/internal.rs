@@ -240,6 +240,12 @@ pub(super) fn generate(
             ));
         }
     }
+    let pcb_rings = outer_rings(accepted_contours);
+    let base_rings: &[Contour] = match carrier {
+        GasketCarrier::Pcb => &rings,
+        GasketCarrier::Plate if !pcb_rings.is_empty() => &pcb_rings,
+        GasketCarrier::Plate => &rings,
+    };
     let mut gasket = InternalGasket {
         document,
         config,
@@ -252,7 +258,7 @@ pub(super) fn generate(
         foam,
         nominal: &nominal,
         rings: &planning_rings,
-        base_rings: &rings,
+        base_rings,
         outer: &outer,
         top_opening: &top_opening,
         keepouts,

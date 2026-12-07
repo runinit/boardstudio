@@ -346,7 +346,7 @@ impl InternalGasket<'_> {
         for ring in self.rings {
             let mut channel = expanded_outline(
                 std::slice::from_ref(ring),
-                env.front + o_ring_cs + env.clearance,
+                env.o_ring_channel_offset,
                 self.document.revision,
             )?;
             for (_, closure) in &self.closures {

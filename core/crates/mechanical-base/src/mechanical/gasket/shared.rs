@@ -440,6 +440,25 @@ pub fn compass_side(normal: Vec2) -> usize {
     }
 }
 
+/// Returns `true` when the outward normals cover at least three compass sides
+/// or an opposing pair (`+X/-X`, `+Y/-Y`, or `dot < -0.5`).
+pub fn has_balanced_perimeter_coverage(normals: &[Vec2]) -> bool {
+    if normals.is_empty() {
+        return false;
+    }
+    let sides: std::collections::HashSet<usize> =
+        normals.iter().map(|&normal| compass_side(normal)).collect();
+    let opposing_pair =
+        (sides.contains(&0) && sides.contains(&1)) || (sides.contains(&2) && sides.contains(&3));
+    let opposed = normals.iter().enumerate().any(|(a, first)| {
+        normals
+            .iter()
+            .skip(a + 1)
+            .any(|second| first.x * second.x + first.y * second.y < -0.5)
+    });
+    sides.len() >= 3 || opposing_pair || opposed
+}
+
 pub fn apply_plate_tabs(
     result: &mut MechanicalAssembly,
     nominal: &[Contour],

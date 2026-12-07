@@ -133,7 +133,13 @@ impl InternalGasket<'_> {
             .into_iter()
             .filter(|c| {
                 let land = (policy.land_poly)(c, 0., self.settings.tolerance);
-                if !contained(&land, outer_half) || overlaps(&land, &ring.points) {
+                if !contained(&land, outer_half)
+                    || overlaps(&land, &ring.points)
+                    || (self.carrier == GasketCarrier::Plate
+                        && self.base_rings.iter().any(|r| {
+                            overlaps(&(policy.land_poly)(c, self.env.clearance, 0.), &r.points)
+                        }))
+                {
                     return false;
                 }
                 let (land_min, land_max) = points_bounds(&land);
@@ -613,7 +619,11 @@ impl InternalGasket<'_> {
         let local: Vec<_> = foam
             .supports
             .iter()
-            .filter(|s| s.region_id == id && s.placement != Some(GasketPlacement::Generated))
+            .filter(|s| {
+                s.region_id == id
+                    && s.placement != Some(GasketPlacement::Generated)
+                    && !s.id.contains(":gasket-tab/")
+            })
             .filter(|s| !slot_of(&s.id).is_some_and(|slot| linked_slots.contains(&slot)))
             .filter_map(|s| on_track(&region, s.anchor).map(|c| (s, c)))
             .collect();
@@ -627,42 +637,79 @@ impl InternalGasket<'_> {
         } else {
             vec![foam.length]
         };
-        let plan = placement::plan(
-            &region,
-            (!automatic_count).then_some(settings.support_count.saturating_sub(pinned.len())),
-            &lengths,
-            TAB_MARGIN + self.env.clearance + 1.,
-            &pinned.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>(),
-            |c, length, planned| {
-                let pocket = self.pocket(c, length, foam.width);
-                self.valid_support(c, length, foam.width, None)
-                    && !local.iter().any(|(s, other)| {
-                        overlaps(
-                            &pocket,
-                            &self.pocket(
-                                other,
-                                s.length.unwrap_or(foam.length),
-                                s.width.unwrap_or(foam.width),
-                            ),
-                        )
-                    })
-                    && !chosen.iter().any(|(_, other, other_length, other_width)| {
-                        overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
-                    })
-                    && !planned.iter().any(|(other, other_length)| {
-                        overlaps(&pocket, &self.pocket(other, *other_length, foam.width))
-                    })
-                    && self
-                        .document
-                        .layouts
-                        .iter()
-                        .filter_map(|l| l.mirror_link.as_ref().map(|link| (l, link)))
-                        .filter(|(l, link)| l.id == id || link.source_id == id)
-                        .all(|(_, link)| {
-                            self.valid_support(&reflect(c, link.axis_x), length, foam.width, None)
+        let base_margin = TAB_MARGIN + self.env.clearance + 1.;
+        let budget =
+            (!automatic_count).then_some(settings.support_count.saturating_sub(pinned.len()));
+        let pinned_candidates: Vec<_> = pinned.iter().map(|(_, c)| c.clone()).collect();
+        let plan_with_margin = |margin: f64| {
+            placement::plan(
+                &region,
+                budget,
+                &lengths,
+                margin,
+                &pinned_candidates,
+                |c, length, planned| {
+                    let pocket = self.pocket(c, length, foam.width);
+                    self.valid_support(c, length, foam.width, None)
+                        && !local.iter().any(|(s, other)| {
+                            overlaps(
+                                &pocket,
+                                &self.pocket(
+                                    other,
+                                    s.length.unwrap_or(foam.length),
+                                    s.width.unwrap_or(foam.width),
+                                ),
+                            )
                         })
-            },
-        );
+                        && !chosen.iter().any(|(_, other, other_length, other_width)| {
+                            overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
+                        })
+                        && !planned.iter().any(|(other, other_length)| {
+                            overlaps(&pocket, &self.pocket(other, *other_length, foam.width))
+                        })
+                        && self
+                            .document
+                            .layouts
+                            .iter()
+                            .filter_map(|l| l.mirror_link.as_ref().map(|link| (l, link)))
+                            .filter(|(l, link)| l.id == id || link.source_id == id)
+                            .all(|(_, link)| {
+                                self.valid_support(
+                                    &reflect(c, link.axis_x),
+                                    length,
+                                    foam.width,
+                                    None,
+                                )
+                            })
+                },
+            )
+        };
+        let plan = if self.style != GasketStyle::ORing
+            && automatic
+            && let Some(spec) = self.magnetic_rail_spec()
+        {
+            // Reserve run end space for a magnetic rail when auto-sizing
+            // discrete gasket tabs, falling back if side coverage would drop.
+            let rail_margin = base_margin.max(
+                spec.min_segment_length_mm
+                    + 2.0 * spec.min_wall_mm
+                    + TAB_MARGIN
+                    + 2.0 * self.env.clearance,
+            );
+            let reserved = plan_with_margin(rail_margin);
+            let normals: Vec<Vec2> = pinned_candidates
+                .iter()
+                .chain(reserved.iter().map(|(c, _)| c))
+                .map(|c| c.normal)
+                .collect();
+            if has_balanced_perimeter_coverage(&normals) {
+                reserved
+            } else {
+                plan_with_margin(base_margin)
+            }
+        } else {
+            plan_with_margin(base_margin)
+        };
         let slots: Vec<usize> = if automatic_count {
             let mut taken: Vec<usize> = local
                 .iter()

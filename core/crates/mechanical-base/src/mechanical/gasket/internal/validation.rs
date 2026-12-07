@@ -357,16 +357,13 @@ impl InternalGasket<'_> {
         }
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
-            let sides: std::collections::HashSet<_> = result
+            let normals: Vec<Vec2> = result
                 .gasket_supports
                 .iter()
                 .filter(|support| support.region_id == id)
-                .map(|support| compass_side(support.normal))
+                .map(|support| support.normal)
                 .collect();
-            let balanced_pair = sides.len() == 2
-                && ((sides.contains(&0) && sides.contains(&2))
-                    || (sides.contains(&1) && sides.contains(&3)));
-            if sides.len() < 3 && !balanced_pair {
+            if !has_balanced_perimeter_coverage(&normals) {
                 result.diagnostics.push(case_finding(
                     format!("gasket-coverage:{id}"),
                     Severity::Error,

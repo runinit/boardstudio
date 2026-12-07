@@ -774,7 +774,7 @@ class Smoke:
                 .find(el => el.getAttribute('aria-label') === label
                     || el.closest('label')?.textContent?.includes(label));
             if (!input) throw new Error('missing input ' + label);
-            input.scrollIntoView({block: 'center', inline: 'nearest'});
+            input.scrollIntoView({block: 'nearest', inline: 'nearest'});
             input.focus();
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
             setter.call(input, val);
@@ -1161,7 +1161,7 @@ class Smoke:
             const root = document.querySelector(selector);
             const input = root && (root.matches('input') ? root : root.querySelector('input'));
             if (!input) throw new Error('missing input ' + selector);
-            input.scrollIntoView({block: 'center', inline: 'nearest'});
+            input.scrollIntoView({block: 'nearest', inline: 'nearest'});
             input.focus();
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
             setter.call(input, val);
@@ -1261,24 +1261,23 @@ class Smoke:
         require(self.project()["revision"] == revision_before_drag,
                 "rail length edit committed before Apply")
 
-        # Drag the selected rail handle without premature commit.
+        # Drag the selected rail handle through a multi-leg perimeter sweep
+        # without premature commit (horizontal + vertical legs ensure both
+        # X-aligned and Y-aligned rails emit >= 2 live frames).
         handle = self.case_handle_point(rail_handle_id)
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
         rect = self.case_canvas_rect()
-        cx = round(rect["left"] + rect["width"] / 2)
-        cy = round(rect["top"] + rect["height"] / 2)
-        if abs(handle["x"] - cx) >= 20 and abs(handle["y"] - cy) >= 20:
-            drag_end = (cx, cy)
-        else:
-            dx = 60 if handle["x"] <= cx else -60
-            dy = 60 if handle["y"] <= cy else -60
-            drag_end = (
-                max(round(rect["left"]) + 20, min(round(rect["left"] + rect["width"]) - 20, handle["x"] + dx)),
-                max(round(rect["top"]) + 20, min(round(rect["top"] + rect["height"]) - 20, handle["y"] + dy)),
-            )
-        mid = (round((handle["x"] + drag_end[0]) / 2), round((handle["y"] + drag_end[1]) / 2))
-        self.drag_legs((handle["x"], handle["y"]), [mid, drag_end], steps=3, step_duration_ms=40)
+        left = round(rect["left"] + 60)
+        top = round(rect["top"] + 80)
+        right = round(rect["left"] + rect["width"] - 60)
+        bottom = round(rect["top"] + rect["height"] - 80)
+        self.drag_legs(
+            (handle["x"], handle["y"]),
+            [(left, top), (right, top), (right, bottom)],
+            steps=3,
+            step_duration_ms=40,
+        )
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during rail drag: {len(frames)}")
@@ -1297,42 +1296,92 @@ class Smoke:
             const rows = [...document.querySelectorAll('{PLACEMENT_BLOCKER_ROW}')];
             return rows.map(row => row.textContent.trim());
         }})()""")
-        if rows:
-            require(any("Magnetic rail at" in text or "Magnet pocket at" in text for text in rows),
-                    f"blocker rows did not name the magnetic item: {rows}")
-            print("PASS Case magnetic obstacle highlight blocker rows", flush=True)
+        require(rows, "expected magnetic obstacle highlight blocker rows after perimeter sweep")
+        require(any("Magnetic rail at" in text or "Magnet pocket at" in text for text in rows),
+                f"blocker rows did not name the magnetic item: {rows}")
+        print("PASS Case magnetic obstacle highlight blocker rows", flush=True)
 
-        # Restore clear span via Fill run when offered (still session-only).
-        if self.evaluate(f"!!document.querySelector('{RAIL_FILL_RUN}')"):
-            self.click(RAIL_FILL_RUN)
-            require(self.project()["revision"] == revision_before_drag,
-                    "Fill run committed before Apply")
+        # Cancel the dragged-into-sibling session cleanly without saving, then
+        # reopen cleanly to test length edit, Fill run, Apply, and single Undo.
+        self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
+        self.placement_close_panel()
+        require(self.project()["revision"] == revision_before_drag,
+                "cancelling magnetic drag wrote a revision")
+
+        self.placement_open(target="Edit mounts")
+        fill_handle = self.case_handle_point(("mag-rail-handle:",))
+        require(fill_handle is not None, "no magnetic rail handle after reopen")
+        input_actions(self.browser, "pointer", move(fill_handle["x"], fill_handle["y"]), DOWN, UP)
+        length_state2 = wait_for(lambda: self.evaluate(f"""(() => {{
+            const root = document.querySelector('{RAIL_LENGTH}');
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            if (!input) return null;
+            const value = parseFloat(input.value);
+            const min = input.min ? parseFloat(input.min) : value;
+            const max = input.max ? parseFloat(input.max) : value;
+            return Number.isFinite(value) ? {{value, min, max}} : null;
+        }})()"""), "reopened placement-rail-length input", 10)
+        cur_len2 = length_state2["value"]
+        min_len2 = length_state2["min"]
+        max_len2 = length_state2["max"]
+        if cur_len2 - min_len2 >= 2.0:
+            target_len2 = round(max(min_len2, cur_len2 - 6.0), 2)
+        elif max_len2 - cur_len2 >= 2.0:
+            target_len2 = round(min(max_len2, cur_len2 + 2.0), 2)
+        else:
+            target_len2 = round((min_len2 + max_len2) / 2.0, 2)
+        self.set_testid_value(RAIL_LENGTH, target_len2)
+        wait_for(lambda: self.evaluate(f"""(() => {{
+            const root = document.querySelector('{RAIL_LENGTH}');
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            const value = input ? parseFloat(input.value) : NaN;
+            return Number.isFinite(value) && Math.abs(value - {target_len2}) < 0.25;
+        }})()"""), "shortened placement-rail-length input", 10)
+        wait_for(lambda: self.evaluate(
+            f"(() => {{ const btn = document.querySelector('{RAIL_FILL_RUN}'); return !!btn && !btn.disabled; }})()"),
+            "Fill run button enabled", 10)
+        self.click(RAIL_FILL_RUN)
+        filled_state = wait_for(lambda: self.evaluate(f"""(() => {{
+            const root = document.querySelector('{RAIL_LENGTH}');
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            const value = input ? parseFloat(input.value) : NaN;
+            return Number.isFinite(value) && value > {target_len2 + 0.5} ? value : null;
+        }})()"""), "Fill run restored rail length", 10)
+        require(filled_state >= cur_len2 - 0.5,
+                f"Fill run did not restore length toward {cur_len2}: {filled_state}")
+        require(self.project()["revision"] == revision_before_drag,
+                "Fill run committed before Apply")
+        clean_delta = round(max(min_len2, cur_len2 - 2.0), 2)
+        if abs(clean_delta - filled_state) < 0.05 and clean_delta > min_len2 + 1.0:
+            clean_delta = round(clean_delta - 1.0, 2)
+        self.set_testid_value(RAIL_LENGTH, clean_delta)
+        wait_for(lambda: self.evaluate(f"""(() => {{
+            const root = document.querySelector('{RAIL_LENGTH}');
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            const value = input ? parseFloat(input.value) : NaN;
+            return Number.isFinite(value) && Math.abs(value - {clean_delta}) < 0.25;
+        }})()"""), "clean placement-rail-length delta", 10)
         print("PASS Case magnetic rail length edit and Fill run", flush=True)
 
-        # Apply lands as one revision and reverts with one Undo; a blocked
-        # Apply instead Cancels without writing (compact-fixture guard).
+        # Apply lands as one revision and reverts with one Undo.
         apply_base = self.project()
-        apply_disabled = self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.disabled ?? false")
-        if apply_disabled:
-            self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
-            self.placement_close_panel()
-            require(self.project()["revision"] == apply_base["revision"],
-                    "cancelling blocked magnetic Apply wrote a revision")
-            print("PASS Case magnetic blocked Apply guard", flush=True)
-        else:
-            self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
-            applied = wait_for(lambda: self.persisted_after(apply_base["revision"]),
-                               "magnetic placement Apply durable revision", 60)
-            require(applied["revision"] == apply_base["revision"] + 1,
-                    "magnetic Apply did not land as a single revision")
-            wait_for(lambda: self.exact_geometry_ready(), "exact geometry after magnetic Apply", 120)
-            print("PASS Case magnetic single-revision Apply", flush=True)
-            self.button("Undo")
-            undone = wait_for(lambda: self.persisted_after(applied["revision"]),
-                              "magnetic Apply durable Undo", 60)
-            require(without_revision(undone) == without_revision(apply_base),
-                    "single Undo did not revert the magnetic Apply")
-            print("PASS Case magnetic single-Undo revert", flush=True)
+        require(apply_base["revision"] == revision_before_drag,
+                "unexpected revision bump before magnetic Apply")
+        apply_disabled = self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.disabled ?? true")
+        require(not apply_disabled, "magnetic Apply remained disabled on clean length edit")
+        self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
+        applied = wait_for(lambda: self.persisted_after(apply_base["revision"]),
+                           "magnetic placement Apply durable revision", 60)
+        require(applied["revision"] == apply_base["revision"] + 1,
+                "magnetic Apply did not land as a single revision")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry after magnetic Apply", 120)
+        print("PASS Case magnetic single-revision Apply", flush=True)
+        self.button("Undo")
+        undone = wait_for(lambda: self.persisted_after(applied["revision"]),
+                          "magnetic Apply durable Undo", 60)
+        require(without_revision(undone) == without_revision(apply_base),
+                "single Undo did not revert the magnetic Apply")
+        print("PASS Case magnetic single-Undo revert", flush=True)
 
         # Escape restores the fixture exactly (camera, visibility, content).
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry before Escape restore", 120)
@@ -1391,7 +1440,12 @@ class Smoke:
                             && !button.disabled && !button.closest('[inert]');
                     });
                 if (!el) throw new Error('no placement entry control');
-                el.scrollIntoView({block: 'center'});
+                const box = el.getBoundingClientRect();
+                const cx = Math.round(box.left + box.width / 2);
+                const cy = Math.round(box.top + box.height / 2);
+                if (!el.contains(document.elementFromPoint(cx, cy))) {
+                    el.scrollIntoView({block: 'nearest', inline: 'nearest'});
+                }
                 el.click();
             })()""", target)
             wait_for(lambda: self.evaluate(
@@ -1444,11 +1498,12 @@ class Smoke:
         revision_before_drag = self.project()["revision"]
         self.arm_case_live()
         rect = self.case_canvas_rect()
-        drag_end = (round(rect["left"] + rect["width"] / 2),
-                    round(rect["top"] + rect["height"] / 2))
-        mid = (round((handle["x"] + drag_end[0]) / 2),
-               round((handle["y"] + drag_end[1]) / 2))
-        self.drag_legs((handle["x"], handle["y"]), [mid, drag_end], steps=3, step_duration_ms=40)
+        left = round(rect["left"] + 60)
+        right = round(rect["left"] + rect["width"] - 60)
+        hy = handle["y"]
+        right_leg = (min(right, handle["x"] + 60), hy)
+        left_leg = (max(left, handle["x"] - 60), hy)
+        self.drag_legs((handle["x"], hy), [right_leg, left_leg], steps=3, step_duration_ms=40)
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during placement drag: {len(frames)}")

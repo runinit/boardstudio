@@ -1530,3 +1530,139 @@ fn magnetic_rail_format9_minimal_json_uses_curated_defaults() {
     };
     assert_eq!(spacing_mm, 7.5);
 }
+
+#[test]
+fn magnetic_rails_fit_compact_2x2_board_for_both_o_ring_and_poron_strip() {
+    let disc_closure = CaseClosureSpec::MagneticRails {
+        strip_width_mm: 5.0,
+        strip_depth_mm: 2.0,
+        recess_clearance_mm: 0.10,
+        min_wall_mm: 1.0,
+        min_segment_length_mm: 15.0,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.20,
+        profile: MagneticRailProfile::DiscArray { spacing_mm: 8.0 },
+    };
+    for (style, closure, min_expected_len) in [
+        (
+            GasketStyle::ORing,
+            CaseClosureSpec::default_magnetic_rails(),
+            40.0,
+        ),
+        (GasketStyle::ORing, disc_closure.clone(), 40.0),
+        (
+            GasketStyle::PoronStrip,
+            CaseClosureSpec::default_magnetic_rails(),
+            15.0,
+        ),
+        (GasketStyle::PoronStrip, disc_closure, 15.0),
+    ] {
+        let mut doc_val =
+            magnetic_document(closure, PlateMethod::Printed, style, PlateMode::Plated);
+        let mut typed: ProjectDoc = serde_json::from_value(doc_val).unwrap();
+        let config = typed.mechanical.as_mut().unwrap();
+        if let Some(EnclosureArchitecture::Gasket { carrier, .. }) = config.architecture.as_mut() {
+            *carrier = GasketCarrier::Plate;
+        }
+        if let Some(layout) = config.gasket_layout.as_mut() {
+            layout.auto_size = Some(true);
+        }
+        doc_val = serde_json::to_value(typed).unwrap();
+        let resolved = resolve_internal_sized(doc_val, 47.0, 47.0);
+        assert_eq!(
+            resolved["generationBlocked"], false,
+            "style={style:?}: {resolved}"
+        );
+        let assembly: MechanicalAssembly = serde_json::from_value(resolved).unwrap();
+        assert!(
+            assembly.magnetic_rails.len() >= 3,
+            "style={style:?} expected >= 3 rails, got {}",
+            assembly.magnetic_rails.len()
+        );
+        for rail in &assembly.magnetic_rails {
+            assert!(
+                rail.fit_error.is_none(),
+                "style={style:?} rail {} fit error: {:?}",
+                rail.id,
+                rail.fit_error
+            );
+            assert!(
+                rail.length + 1e-9 >= min_expected_len,
+                "style={style:?} rail {} length {} < {min_expected_len}",
+                rail.id,
+                rail.length
+            );
+        }
+        prepare(assembly.case.clone()).unwrap();
+    }
+}
+
+#[test]
+fn magnetic_rail_coverage_rejects_adjacent_only_sides() {
+    let mut base_doc = magnetic_document(
+        CaseClosureSpec::default_magnetic_rails(),
+        PlateMethod::Printed,
+        GasketStyle::ORing,
+        PlateMode::Plated,
+    );
+    let mut typed_base: ProjectDoc = serde_json::from_value(base_doc).unwrap();
+    if let Some(EnclosureArchitecture::Gasket { carrier, .. }) = typed_base
+        .mechanical
+        .as_mut()
+        .and_then(|c| c.architecture.as_mut())
+    {
+        *carrier = GasketCarrier::Plate;
+    }
+    base_doc = serde_json::to_value(typed_base).unwrap();
+    let resolved = resolve_internal_sized(base_doc.clone(), 47.0, 47.0);
+    assert_eq!(resolved["generationBlocked"], false, "{resolved}");
+    let baseline: MechanicalAssembly = serde_json::from_value(resolved).unwrap();
+    assert_eq!(baseline.magnetic_rails.len(), 4);
+
+    let suppress_where = |keep: &dyn Fn(&ResolvedMagneticRail) -> bool| -> Value {
+        let mut typed: ProjectDoc = serde_json::from_value(base_doc.clone()).unwrap();
+        let config = typed.mechanical.as_mut().unwrap();
+        config.magnetic_rails = Some(
+            baseline
+                .magnetic_rails
+                .iter()
+                .map(|rail| MagneticRailAnchor {
+                    id: rail.id.clone(),
+                    region_id: rail.region_id.clone(),
+                    outline_key: rail.outline_key.clone(),
+                    anchor: rail.anchor,
+                    length: Some(rail.length),
+                    placement: Some(GasketPlacement::User),
+                    unlinked: false,
+                    suppressed: !keep(rail),
+                })
+                .collect(),
+        );
+        resolve_internal_sized(serde_json::to_value(typed).unwrap(), 47.0, 47.0)
+    };
+
+    // Adjacent-only sides (+X and +Y) must fail coverage.
+    let adjacent = suppress_where(&|rail| rail.normal.x > 0.5 || rail.normal.y > 0.5);
+    assert_eq!(adjacent["generationBlocked"], true, "{adjacent}");
+    assert!(
+        arr(&adjacent["diagnostics"])
+            .iter()
+            .any(|diag| diag["severity"] == "error"
+                && diag["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("magnetic-rail-coverage:"))),
+        "expected magnetic-rail-coverage error for adjacent-only rails: {adjacent}"
+    );
+
+    // Opposing sides (+X and -X) must satisfy balanced_pair coverage.
+    let opposing = suppress_where(&|rail| rail.normal.x.abs() > 0.5);
+    assert_eq!(opposing["generationBlocked"], false, "{opposing}");
+
+    // Pinning all four O-ring user rails must still keep retainers and prepare cleanly.
+    let all_pinned = suppress_where(&|_| true);
+    assert_eq!(all_pinned["generationBlocked"], false, "{all_pinned}");
+    let all_assembly: MechanicalAssembly = serde_json::from_value(all_pinned).unwrap();
+    assert_eq!(all_assembly.magnetic_rails.len(), 4);
+    assert!(!all_assembly.gasket_supports.is_empty());
+    prepare(all_assembly.case).unwrap();
+}

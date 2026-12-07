@@ -712,6 +712,13 @@ fn check_magnetic_siblings(
     target: &DragTarget,
     hits: &mut Vec<LiveInterference>,
 ) {
+    // Under O-ring gasket architecture, nominal GasketSupport towers sit on the
+    // inner bead inside the O-ring channel and never compete with outboard rails.
+    if snapshot.gasket_style == Some(GasketStyle::ORing)
+        && matches!(target, DragTarget::GasketSupport { .. })
+    {
+        return;
+    }
     let is_magnetic = magnetic_target(snapshot, target).is_some();
     let mut check = |sibling: Lowered, kind, required| {
         for (gap, marker_pose) in peer_gaps(lowered, &sibling, required) {
@@ -750,7 +757,7 @@ fn check_magnetic_siblings(
             check(sibling, LiveBlockerKind::SiblingMount, MOUNT_PEER_GAP_MM);
         }
     }
-    if is_magnetic {
+    if is_magnetic && snapshot.gasket_style != Some(GasketStyle::ORing) {
         for support in &snapshot.supports {
             if !ignored(&support.id)
                 && let Some(sibling) = lower_peer(

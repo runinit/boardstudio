@@ -18,8 +18,10 @@ pub(super) struct InternalGasket<'a> {
     pub(super) foam: &'a MechanicalGasketLayout,
     pub(super) nominal: &'a [Contour],
     pub(super) rings: &'a [Contour],
-    /// Pre-tab base rings: tower footprints overlap the tab solids they carry
-    /// by design, so concavity checks run against the base outline instead.
+    /// Pre-tab base rings under `GasketCarrier::Pcb` (tower footprints overlap
+    /// the tab solids they carry by design), or physical PCB outer rings under
+    /// `GasketCarrier::Plate` so towers, rails, and closures avoid leftover PCB
+    /// tab ears on the board.
     pub(super) base_rings: &'a [Contour],
     pub(super) outer: &'a [Contour],
     pub(super) top_opening: &'a [Contour],

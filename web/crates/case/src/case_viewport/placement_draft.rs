@@ -28,8 +28,8 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 use boardstudio_core_mechanical::mechanical::resolve;
 use boardstudio_model::model::{
     BoardContours, CaseClosureSpec, Contour, EditOperation, EnclosureArchitecture,
-    ExteriorProfileSpec, InternalGasketConfiguration, MagneticRailAnchor, MechanicalAssembly,
-    MechanicalBottomStyle, MechanicalConfiguration, MechanicalGasketLayout,
+    ExteriorProfileSpec, GasketStyle, InternalGasketConfiguration, MagneticRailAnchor,
+    MechanicalAssembly, MechanicalBottomStyle, MechanicalConfiguration, MechanicalGasketLayout,
     MechanicalGasketSupport, MechanicalGasketTrack, MechanicalMount, ModularAttachments,
     PartDefinition, PlateMethod, ProjectDoc, TrayProfile, Vec2,
 };
@@ -606,6 +606,13 @@ impl PlacementDraftController {
             return false;
         };
         let (min_len, min_wall) = magnetic_rail_limits(&session.config);
+        let is_o_ring = matches!(
+            session.config.architecture,
+            Some(EnclosureArchitecture::Gasket {
+                style: GasketStyle::ORing,
+                ..
+            })
+        );
         let pad = min_wall + session.config.clearance.max(0.0);
         let blocked_spans: Vec<(f64, f64)> = session
             .draft
@@ -625,7 +632,9 @@ impl PlacementDraftController {
                         pad,
                     )
                 }
-                PlacementItem::GasketSupport { support } if support.region_id == rail.region_id => {
+                PlacementItem::GasketSupport { support }
+                    if !is_o_ring && support.region_id == rail.region_id =>
+                {
                     blocked_span_on_rail_run(
                         &rail,
                         &session.tracks,
@@ -1973,6 +1982,79 @@ mod tests {
         assert_ne!(
             fp_rails,
             ConstructionFingerprint::from_configuration(&rails_anchor_changed)
+        );
+    }
+
+    #[test]
+    fn o_ring_fill_rail_run_ignores_gasket_support_spans() {
+        use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
+
+        fn app() -> Element {
+            let slot = use_context::<
+                Rc<RefCell<Option<(PlacementDraftController, Signal<TransientView>)>>>,
+            >();
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            *slot.borrow_mut() = Some((controller, transient));
+            rsx! {}
+        }
+
+        let mut doc = magnetic_rails_test_doc();
+        let mech = doc.mechanical.as_mut().unwrap();
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::ORing,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plateless,
+            compression: None,
+            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        });
+
+        let runtime = new_native_runtime();
+        runtime.open_project(doc).unwrap();
+        let scope = runtime.scope().unwrap();
+
+        let bag_slot: Rc<RefCell<Option<(PlacementDraftController, Signal<TransientView>)>>> =
+            Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+        let (controller, transient_sig) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        controller
+            .enter(&runtime, &scope, 1, Some(transient_sig), None, None)
+            .expect("enter O-ring magnetic rail placement");
+
+        assert!(
+            controller
+                .candidates()
+                .iter()
+                .any(|c| matches!(c.item, PlacementItem::GasketSupport { .. })),
+            "O-ring assembly should carry nominal retainer candidates"
+        );
+        let active_id = controller
+            .candidates()
+            .into_iter()
+            .find_map(|c| match c.item {
+                PlacementItem::MagneticRail { rail } => Some(rail.id),
+                _ => None,
+            })
+            .expect("O-ring magnetic rail candidate");
+        let (min_len, max_len, _curr_len) = controller
+            .rail_length_bounds(&active_id)
+            .expect("rail bounds");
+        assert!(max_len > min_len + 2.0);
+        assert!(controller.set_rail_length(&active_id, min_len));
+        assert!(controller.fill_rail_run(&active_id));
+        let PlacementItem::MagneticRail { rail: filled } =
+            &controller.candidate(&active_id).unwrap().item
+        else {
+            panic!("expected magnetic rail");
+        };
+        assert!(
+            (filled.length - max_len).abs() < 1e-5,
+            "expected O-ring fill_rail_run to span full run ({max_len}), got {}",
+            filled.length
         );
     }
 }

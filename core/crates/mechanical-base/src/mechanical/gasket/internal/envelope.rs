@@ -9,6 +9,7 @@ use crate::model::*;
 pub(super) struct InternalEnvelope {
     pub(super) compressed: f64,
     pub(super) front: f64,
+    pub(super) o_ring_channel_offset: f64,
     pub(super) rail_inner: f64,
     pub(super) groove_inner_offset: f64,
     pub(super) seam: f64,
@@ -294,11 +295,12 @@ pub(super) fn resolve_internal_envelope(
     } else {
         0.0
     };
-    let rail_inner = if style == GasketStyle::ORing {
+    let o_ring_channel_offset = if style == GasketStyle::ORing {
         front + o_ring_cs + clearance
     } else {
-        front
+        0.0
     };
+    let rail_inner = o_ring_channel_offset.max(front).max(cap_offset);
     let step_dims = two_piece
         .and_then(|spec| spec.lip.as_ref())
         .map(|lip| (lip.width, lip.radial_clearance))
@@ -358,6 +360,7 @@ pub(super) fn resolve_internal_envelope(
         InternalEnvelope {
             compressed,
             front,
+            o_ring_channel_offset,
             rail_inner,
             groove_inner_offset,
             seam,

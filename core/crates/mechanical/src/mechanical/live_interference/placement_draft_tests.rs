@@ -1636,3 +1636,67 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
         "unpinned sites must remain unpinned after reopen"
     );
 }
+
+#[test]
+fn o_ring_magnetic_rail_ignores_nominal_gasket_support_footprints() {
+    let profile = MagneticRailProfile::Bar {
+        end_cap: MagneticRailEndCap::Square,
+    };
+    let mut snapshot = magnetic_snapshot(rail_spec(profile));
+    snapshot.gasket_style = Some(GasketStyle::ORing);
+    let mut evaluator = evaluator(snapshot, &labelled_document());
+    let rail = test_rail("active", v(50.0, 52.0), profile);
+    let peers = draft([(
+        PlacementItem::GasketSupport {
+            support: support("gasket:0", v(50.0, 55.0), 0.5),
+        },
+        false,
+    )]);
+    let evaluation = evaluator.evaluate_item(&peers, &rail);
+    assert!(
+        !evaluation
+            .obstacles
+            .iter()
+            .any(|o| o.kind == PlacementObstacleKind::SiblingGasket),
+        "O-ring rail should not report nominal gasket support blocker: {:?}",
+        evaluation.obstacles
+    );
+
+    // Also verify end-to-end against a compiled O-ring + MagneticRails assembly.
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let config_mut = document.mechanical.as_mut().unwrap();
+    config_mut.architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::ORing,
+        carrier: GasketCarrier::Pcb,
+        plate_mode: PlateMode::Plateless,
+        compression: None,
+        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        two_piece: None,
+    });
+    let config = document.mechanical.clone().unwrap();
+    let resolved = crate::mechanical::resolve(&document, &contours);
+    assert!(!resolved.generation_blocked, "{:?}", resolved.diagnostics);
+    assert!(!resolved.magnetic_rails.is_empty());
+    assert!(!resolved.gasket_supports.is_empty());
+    let inputs = MechanicalInputs {
+        board_id: config.board_id.clone(),
+        configuration: config.clone(),
+        automatic: false,
+        parts: document.parts.clone(),
+        board_contours: contours,
+        findings: Vec::new(),
+        gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
+    };
+    let mut live_evaluator = PlacementEvaluator::new(&document, &inputs, &resolved);
+    let compiled_draft = PlacementDraft::from_resolved(&config, &resolved);
+    for candidate in &compiled_draft.candidates {
+        let item_eval = live_evaluator.evaluate_item(&compiled_draft, &candidate.item);
+        assert!(
+            item_eval.obstacles.is_empty(),
+            "compiled O-ring candidate {} reported unexpected obstacles: {:?}",
+            candidate.item.id(),
+            item_eval.obstacles
+        );
+    }
+}
