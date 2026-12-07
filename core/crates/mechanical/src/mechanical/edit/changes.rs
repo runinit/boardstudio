@@ -11,6 +11,7 @@ use crate::model::*;
 
 pub(super) mod construction;
 pub(super) mod gaskets;
+pub(super) mod magnetic_rails;
 pub(super) mod mounts;
 pub(super) mod openings;
 pub(super) mod profiles;
@@ -49,6 +50,7 @@ pub(super) fn apply_change(
         || mounts::try_apply(configuration, change, document, identity_floor, changed)?.is_some()
         || openings::try_apply(configuration, change, identity_floor, changed)?.is_some()
         || gaskets::try_apply(configuration, change, changed)?.is_some()
+        || magnetic_rails::try_apply(configuration, change, changed)?.is_some()
         || profiles::try_apply(configuration, change, document, board_id, changed)?.is_some();
     if !handled {
         return Err("This change is handled by the mechanical edit lifecycle.".into());

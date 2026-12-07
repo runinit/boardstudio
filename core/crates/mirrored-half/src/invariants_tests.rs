@@ -668,3 +668,56 @@ fn seeded_operation_sequence_keeps_mirror_invariants() {
         "all 9 mirror op families must exercise across 32x40 runs: {totals:?}"
     );
 }
+
+#[test]
+fn mechanical_projection_reflects_points_and_keeps_perimeter_anchors() {
+    use crate::model::{GasketPlacement, MagneticRailAnchor, MechanicalConfiguration};
+
+    let mut source: MechanicalConfiguration = serde_json::from_value(serde_json::json!({
+        "boardId": "source", "method": "printed", "mount": "gasket",
+        "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
+        "bottomFoamThickness": 0.4, "batteryHeight": 4.0, "bottomThickness": 3.0,
+        "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
+        "mounts": [{"id": "mount-1", "at": {"x": 2.0, "y": 3.0}, "kind": "hole",
+                    "holeDiameter": 2.2}],
+        "profiles": []
+    }))
+    .unwrap();
+    let rail = MagneticRailAnchor {
+        id: "source:rail:0".into(),
+        region_id: "source".into(),
+        outline_key: "0.000,0.000;40.000,0.000".into(),
+        anchor: 0.3,
+        length: Some(24.0),
+        placement: Some(GasketPlacement::User),
+        unlinked: true,
+    };
+    source.magnetic_rails = Some(vec![rail.clone()]);
+
+    let mut doc = two_board_fixture();
+    let hardware = doc.hardware.as_mut().unwrap();
+    hardware.instances[0].mechanical = Some(source);
+    let mut destination = hardware.instances[0].clone();
+    destination.id = "right".into();
+    destination.board_id = "destination".into();
+    destination.mechanical = None;
+    hardware.instances.push(destination);
+
+    let resolved = project_document(&doc);
+    assert_eq!(project_document(resolved.geometry()), resolved);
+    let projected = resolved.geometry().hardware.as_ref().unwrap().instances[1]
+        .mechanical
+        .as_ref()
+        .expect("the destination half receives the reflected configuration");
+    assert_eq!(projected.board_id, "destination");
+    // A point feature maps through the pair transform (x' = 10 - x).
+    assert_eq!(projected.mounts[0].at, Vec2 { x: 8.0, y: 3.0 });
+    // A perimeter rail keeps its association, fraction, length, pin and link state.
+    assert_eq!(projected.magnetic_rails.as_deref(), Some(&[rail][..]));
+    // The canonical source stays untouched.
+    assert!(
+        doc.hardware.as_ref().unwrap().instances[1]
+            .mechanical
+            .is_none()
+    );
+}

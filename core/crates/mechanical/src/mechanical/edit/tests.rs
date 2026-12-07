@@ -247,6 +247,12 @@ fn reflected_feature_installation_preserves_each_members_identity() {
                 },
             },
         ),
+        (
+            MechanicalFeatureKind::MagneticRail,
+            MechanicalFeatureValue::MagneticRail {
+                rail: rail("left-feature", 0.25),
+            },
+        ),
     ];
     for (kind, value) in values {
         let mut configuration = edit_configuration();
@@ -283,6 +289,19 @@ fn reflected_feature_installation_preserves_each_members_identity() {
                 assert_eq!(installed.region_id, authored.region_id);
                 assert_eq!(installed.outline_key, authored.outline_key);
                 assert_eq!(installed.anchor, authored.anchor);
+            }
+            (
+                MechanicalFeatureValue::MagneticRail { rail: authored },
+                MechanicalFeatureValue::MagneticRail { rail: installed },
+            ) => {
+                assert_eq!(installed.id, "right-feature");
+                assert_eq!(
+                    installed,
+                    crate::model::MagneticRailAnchor {
+                        id: installed.id.clone(),
+                        ..authored.clone()
+                    }
+                );
             }
             _ => panic!("installation must preserve the feature kind"),
         }
@@ -1531,4 +1550,277 @@ fn part_stack_rejects_invalid_self_parent_and_cycles_without_mutation() {
             set_stacked_on("mcu", Some(stack_spec("spare", 1.0))),
         ],
     );
+}
+
+// ---- magnetic rails ---------------------------------------------------------------------------
+
+fn rail(id: &str, anchor: f64) -> crate::model::MagneticRailAnchor {
+    crate::model::MagneticRailAnchor {
+        id: id.into(),
+        region_id: "board".into(),
+        outline_key: "outline-key".into(),
+        anchor,
+        length: Some(20.0),
+        placement: None,
+        unlinked: false,
+    }
+}
+
+fn use_magnetic_rails(configuration: &mut MechanicalConfiguration) {
+    let mut architecture = crate::model::EnclosureArchitecture::plate_tab_gasket_default();
+    if let crate::model::EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
+        *closure = Some(crate::model::CaseClosureSpec::default_magnetic_rails());
+    }
+    configuration.architecture = Some(architecture);
+}
+
+fn rails_of(configuration: &MechanicalConfiguration) -> Vec<crate::model::MagneticRailAnchor> {
+    configuration.magnetic_rails.clone().unwrap_or_default()
+}
+
+#[test]
+fn magnetic_rail_placement_pins_upserts_and_resets_to_the_planner() {
+    let mut doc = document();
+    use_magnetic_rails(doc.mechanical.as_mut().unwrap());
+    let set = MechanicalChange::SetMagneticRailPlacement {
+        rails: vec![rail("board:rail:0", 0.25), rail("board:rail:1", 0.5)],
+    };
+    assert!(requires_projection(&set) && affects_outline(&set));
+    let changed = apply_change(&mut doc, set).unwrap();
+    for id in ["board:rail:0", "board:rail:1"] {
+        assert!(changed.iter().any(|changed| changed == id), "{changed:?}");
+    }
+    let rails = rails_of(stored(&doc));
+    assert_eq!(rails.len(), 2);
+    assert!(
+        rails
+            .iter()
+            .all(|rail| rail.placement == Some(GasketPlacement::User)),
+        "an authored rail is pinned"
+    );
+
+    // Re-placing one rail replaces it in place and keeps its sibling.
+    let mut moved = rail("board:rail:0", 0.3);
+    moved.length = Some(35.0);
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetMagneticRailPlacement { rails: vec![moved] },
+    )
+    .unwrap();
+    let rails = rails_of(stored(&doc));
+    assert_eq!(rails.len(), 2);
+    assert_eq!(rails[0].anchor, 0.3);
+    assert_eq!(rails[0].length, Some(35.0));
+    assert_eq!(rails[1].anchor, 0.5);
+
+    let reset = MechanicalChange::ResetMagneticRailPlacement;
+    assert!(requires_projection(&reset));
+    let changed = apply_change(&mut doc, reset).unwrap();
+    for id in ["board:rail:0", "board:rail:1"] {
+        assert!(changed.iter().any(|changed| changed == id), "{changed:?}");
+    }
+    assert_eq!(stored(&doc).magnetic_rails, None);
+}
+
+#[test]
+fn invalid_magnetic_rail_placements_error_and_mutate_nothing() {
+    let invalid = |mutate: fn(&mut crate::model::MagneticRailAnchor)| {
+        let mut anchor = rail("board:rail:0", 0.25);
+        mutate(&mut anchor);
+        MechanicalChange::SetMagneticRailPlacement {
+            rails: vec![anchor],
+        }
+    };
+    let mut doc = document();
+    use_magnetic_rails(doc.mechanical.as_mut().unwrap());
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [
+            MechanicalChange::SetMagneticRailPlacement { rails: vec![] },
+            MechanicalChange::SetMagneticRailPlacement {
+                rails: vec![rail("board:rail:0", 0.1), rail("board:rail:0", 0.2)],
+            },
+            invalid(|rail| rail.id.clear()),
+            invalid(|rail| rail.region_id.clear()),
+            invalid(|rail| rail.outline_key.clear()),
+            invalid(|rail| rail.anchor = 1.5),
+            invalid(|rail| rail.anchor = f64::NAN),
+            invalid(|rail| rail.length = Some(0.0)),
+            invalid(|rail| rail.length = Some(f64::INFINITY)),
+        ],
+    );
+    // A closure that is not magnetic rails has no rails to place or reset.
+    let mut screws = document();
+    assert_rejected_unchanged(
+        &mut screws,
+        board_target(),
+        true,
+        [
+            MechanicalChange::SetMagneticRailPlacement {
+                rails: vec![rail("board:rail:0", 0.25)],
+            },
+            MechanicalChange::ResetMagneticRailPlacement,
+        ],
+    );
+}
+
+/// A linked pair whose shared construction uses magnetic rails, with one rail
+/// authored on the left half (so it joins the pair as a linked feature).
+fn linked_rail_document() -> ProjectDoc {
+    let mut doc = mirror_document();
+    for instance in &mut doc.hardware.as_mut().unwrap().instances {
+        use_magnetic_rails(instance.mechanical.as_mut().unwrap());
+    }
+    apply_change(&mut doc, link_pair_change("pair-left-right", "left")).unwrap();
+    apply_instance(
+        &mut doc,
+        MechanicalChange::SetMagneticRailPlacement {
+            rails: vec![rail("board:rail:0", 0.25)],
+        },
+    )
+    .unwrap();
+    doc
+}
+
+fn visible_rail(doc: &ProjectDoc, instance_id: &str) -> Option<crate::model::MagneticRailAnchor> {
+    rails_of(&instance_config(doc, instance_id))
+        .into_iter()
+        .find(|rail| rail.id == "board:rail:0")
+}
+
+#[test]
+fn a_rail_added_on_a_paired_half_joins_the_pair_and_both_halves_show_it() {
+    let doc = linked_rail_document();
+    let pair = &pairs(&doc)[0];
+    let feature = pair
+        .features
+        .iter()
+        .find(|feature| feature.id == "board:rail:0")
+        .expect("the authored rail joins the pair");
+    assert_eq!(feature.kind, MechanicalFeatureKind::MagneticRail);
+    assert_eq!(feature.author, "left");
+    for half in ["left", "right"] {
+        assert_eq!(
+            features::member_state(pair, half, "board:rail:0"),
+            Some(MechanicalFeatureState::Linked)
+        );
+        // A linked rail is owned by the pair; neither half stores a copy.
+        assert!(rails_of(stored_instance(&doc, half)).is_empty(), "{half}");
+        let shown = visible_rail(&doc, half).expect("both halves show the rail");
+        // The rail keeps its perimeter association, fraction, length and pin.
+        assert_eq!(shown.anchor, 0.25);
+        assert_eq!(shown.length, Some(20.0));
+        assert_eq!(shown.outline_key, "outline-key");
+        assert_eq!(shown.placement, Some(GasketPlacement::User));
+    }
+    features::validate(&doc).unwrap();
+}
+
+#[test]
+fn linked_rail_make_local_omit_and_rejoin_follow_the_feature_lifecycle() {
+    // Make local materializes the rail the half showed; the other half stays linked.
+    let mut doc = linked_rail_document();
+    apply_instance(
+        &mut doc,
+        MechanicalChange::MakeFeatureLocal {
+            feature_id: "board:rail:0".into(),
+            instance_id: "right".into(),
+        },
+    )
+    .unwrap();
+    let pair = &pairs(&doc)[0];
+    assert_eq!(
+        features::member_state(pair, "right", "board:rail:0"),
+        Some(MechanicalFeatureState::Local)
+    );
+    assert_eq!(
+        features::member_state(pair, "left", "board:rail:0"),
+        Some(MechanicalFeatureState::Linked)
+    );
+    let local = rails_of(stored_instance(&doc, "right"));
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].anchor, 0.25);
+    features::validate(&doc).unwrap();
+
+    // The local half drifts, then rejoins from the left half's value.
+    doc.hardware
+        .as_mut()
+        .unwrap()
+        .instances
+        .iter_mut()
+        .find(|instance| instance.id == "right")
+        .unwrap()
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .magnetic_rails
+        .as_mut()
+        .unwrap()[0]
+        .anchor = 0.9;
+    apply_instance(
+        &mut doc,
+        MechanicalChange::RejoinFeatureMember {
+            feature_id: "board:rail:0".into(),
+            instance_id: "right".into(),
+            source_instance_id: "left".into(),
+        },
+    )
+    .unwrap();
+    let pair = &pairs(&doc)[0];
+    assert_eq!(
+        features::member_state(pair, "right", "board:rail:0"),
+        Some(MechanicalFeatureState::Linked)
+    );
+    assert!(rails_of(stored_instance(&doc, "right")).is_empty());
+    assert_eq!(visible_rail(&doc, "right").unwrap().anchor, 0.25);
+
+    // Omit removes the rail from one half only.
+    apply_instance(
+        &mut doc,
+        MechanicalChange::OmitFeatureMember {
+            feature_id: "board:rail:0".into(),
+            instance_id: "right".into(),
+        },
+    )
+    .unwrap();
+    assert!(visible_rail(&doc, "right").is_none());
+    assert_eq!(visible_rail(&doc, "left").unwrap().anchor, 0.25);
+    features::validate(&doc).unwrap();
+}
+
+#[test]
+fn moving_a_linked_rail_updates_the_pair_value_and_reset_removes_it_from_both_halves() {
+    let mut doc = linked_rail_document();
+    apply_instance(
+        &mut doc,
+        MechanicalChange::SetMagneticRailPlacement {
+            rails: vec![rail("board:rail:0", 0.4)],
+        },
+    )
+    .unwrap();
+    let pair = &pairs(&doc)[0];
+    let MechanicalFeatureValue::MagneticRail { rail: stored_rail } = &pair
+        .features
+        .iter()
+        .find(|feature| feature.id == "board:rail:0")
+        .unwrap()
+        .value
+    else {
+        panic!("a linked rail stores a rail");
+    };
+    assert_eq!(stored_rail.anchor, 0.4);
+    assert_eq!(visible_rail(&doc, "right").unwrap().anchor, 0.4);
+
+    apply_instance(&mut doc, MechanicalChange::ResetMagneticRailPlacement).unwrap();
+    assert!(
+        !pairs(&doc)[0]
+            .features
+            .iter()
+            .any(|feature| feature.kind == MechanicalFeatureKind::MagneticRail),
+        "resetting a linked rail removes the relationship"
+    );
+    assert!(visible_rail(&doc, "left").is_none());
+    assert!(visible_rail(&doc, "right").is_none());
 }
