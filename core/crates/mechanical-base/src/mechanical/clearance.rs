@@ -33,18 +33,22 @@ fn boss_clearance(mount: &Mount, clearance: f64) -> f64 {
     mount.boss_diameter.unwrap_or(mount.hole_diameter) + 2.0 * clearance
 }
 
-fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (&Mount, bool)> {
-    let suspension = configuration
-        .mounts
-        .iter()
-        .filter(|_| configuration.mount != MechanicalMount::Gasket);
-    let magnetic_closure = matches!(
+fn is_magnetic_closure(configuration: &MechanicalConfiguration) -> bool {
+    matches!(
         configuration.architecture,
         Some(EnclosureArchitecture::Gasket {
             closure: Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }),
             ..
         })
-    );
+    )
+}
+
+fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (&Mount, bool)> {
+    let suspension = configuration
+        .mounts
+        .iter()
+        .filter(|_| configuration.mount != MechanicalMount::Gasket);
+    let magnetic_closure = is_magnetic_closure(configuration);
     configuration
         .active_closure_mounts()
         .filter(move |_| !magnetic_closure)
@@ -179,6 +183,7 @@ pub fn classify_closure_mounts(
     }
     let contours =
         super::inputs::case_contours(document, board_contours, &configuration.board_id).0;
+    let magnetic = is_magnetic_closure(configuration);
     configuration
         .active_closure_mounts()
         .map(|mount| {
@@ -187,7 +192,7 @@ pub fn classify_closure_mounts(
                 y: mount.at.y,
             };
             let envelope_diameter = boss_clearance(mount, configuration.clearance);
-            let transfer = if overlaps_pcb(at, envelope_diameter, &contours) {
+            let transfer = if !magnetic && overlaps_pcb(at, envelope_diameter, &contours) {
                 ClosureMountTransfer::TransferablePcbMount
             } else {
                 ClosureMountTransfer::CaseOnlyOutboard

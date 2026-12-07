@@ -693,9 +693,7 @@ pub fn hardware_mount_choices(
         .flatten()
         .map(|mount| choice(part_id, part_name, mount));
     let closure = configuration
-        .closure_mounts
-        .iter()
-        .flatten()
+        .active_closure_mounts()
         .map(|mount| choice("bottom", "Bottom", mount));
     suspension.chain(closure).collect()
 }
@@ -801,6 +799,64 @@ mod tests {
             name: "X".into(),
         }];
         assert_eq!(critical_fit_parts(&c, &resolved, true), resolved);
+    }
+
+    #[test]
+    fn hardware_mount_choices_excludes_foreign_closure_mounts() {
+        let mut c = configuration();
+        c.mounts.clear();
+        let screw = Mount {
+            id: "closure:outline-0:0".into(),
+            at: Vec2 { x: 1.0, y: 2.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.2,
+            boss_diameter: None,
+            height: None,
+        };
+        let magnet = Mount {
+            id: "magnet:outline-0:0".into(),
+            at: Vec2 { x: 3.0, y: 4.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.1,
+            boss_diameter: Some(5.5),
+            height: None,
+        };
+        c.closure_mounts = Some(vec![screw, magnet]);
+
+        c.architecture = None;
+        let ids = |cfg: &MechanicalConfiguration| -> Vec<String> {
+            hardware_mount_choices(cfg, &[])
+                .into_iter()
+                .map(|m| m.feature_id)
+                .collect()
+        };
+        assert_eq!(ids(&c), ["closure:outline-0:0"]);
+
+        c.architecture = Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+            style: boardstudio_model::model::GasketStyle::PoronStrip,
+            carrier: boardstudio_model::model::GasketCarrier::Pcb,
+            plate_mode: boardstudio_model::model::PlateMode::Plated,
+            compression: None,
+            closure: Some(boardstudio_model::model::CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.15,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        });
+        assert_eq!(ids(&c), ["magnet:outline-0:0"]);
+
+        c.architecture = Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+            style: boardstudio_model::model::GasketStyle::PoronStrip,
+            carrier: boardstudio_model::model::GasketCarrier::Pcb,
+            plate_mode: boardstudio_model::model::PlateMode::Plated,
+            compression: None,
+            closure: Some(boardstudio_model::model::CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        });
+        assert!(ids(&c).is_empty());
     }
 
     #[test]

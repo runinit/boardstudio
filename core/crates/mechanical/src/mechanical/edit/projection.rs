@@ -173,7 +173,7 @@ pub(super) fn link_pair_closure_proposals(
     if configuration.mount == MechanicalMount::Gasket {
         return Ok(false);
     }
-    let mounts = match configuration.closure_mounts.clone() {
+    let mounts = match configuration.effective_closure_mounts() {
         Some(mounts) => mounts,
         None => initialize_closure_mounts(doc, board_contours, &target)?,
     };

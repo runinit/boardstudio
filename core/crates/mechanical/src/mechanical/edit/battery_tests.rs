@@ -619,7 +619,7 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         height: None,
     };
     let mut magnets_stale = gasket_doc_with(
-        magnets_spec,
+        magnets_spec.clone(),
         Some(vec![stale_auto_closure, stale_zero_closure]),
     );
     let magnets_actual = enable_battery(&mut magnets_stale, target.clone());
@@ -648,7 +648,36 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
     assert!(
         crate::mechanical::clearance::desired_board_holes(&magnets_stale, &[], &board_id)
             .is_empty(),
-        "desired_board_holes must ignore stale auto-closure and active magnets under Magnets"
+        "desired_board_holes must ignore stale auto-closure mounts under Magnets"
+    );
+
+    // Saved active discrete magnet whose envelope overlaps the board must still emit
+    // zero desired PCB holes and classify as `CaseOnlyOutboard` (never `TransferablePcbMount`).
+    let active_magnet = Mount {
+        id: "magnet:outline-0:0".into(),
+        at: magnets_baseline.at,
+        kind: MountKind::Hole,
+        hole_diameter: 3.1,
+        boss_diameter: Some(5.5),
+        height: None,
+    };
+    let active_mag_doc = gasket_doc_with(magnets_spec, Some(vec![active_magnet]));
+    assert!(
+        crate::mechanical::clearance::desired_board_holes(&active_mag_doc, &[], &board_id)
+            .is_empty(),
+        "active magnet mount must never emit PCB holes"
+    );
+    let classifications = crate::mechanical::clearance::classify_closure_mounts(
+        &active_mag_doc,
+        &[],
+        active_mag_doc.mechanical.as_ref().unwrap(),
+        false,
+    );
+    assert!(
+        classifications.iter().all(|c| {
+            c.transfer != crate::mechanical::clearance::ClosureMountTransfer::TransferablePcbMount
+        }),
+        "saved discrete magnets must never classify as TransferablePcbMount: {classifications:?}"
     );
 
     let rails_spec = CaseClosureSpec::default_magnetic_rails();

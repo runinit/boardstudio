@@ -100,7 +100,7 @@ pub(super) fn apply_settings(
             | MechanicalChange::SetPartSocket { .. }
             | MechanicalChange::SetPartStackedOn { .. }
     ) && edit.mounting_hole.is_some()
-        && configuration.closure_mounts.is_none()
+        && configuration.effective_closure_mounts().is_none()
         && configuration.mount != MechanicalMount::Gasket;
     // Part mounting edits change document parts without touching the stored
     // configuration, so their pushed part id - not configuration equality -

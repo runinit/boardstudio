@@ -264,7 +264,7 @@ pub(super) fn enable(
     {
         // A legacy second half can inherit construction while still needing
         // its own closure list (generator-parameters ticket 06, finding B).
-        if inputs.configuration.closure_mounts.is_none()
+        if inputs.configuration.effective_closure_mounts().is_none()
             && inputs.configuration.mount != MechanicalMount::Gasket
         {
             return initialize_closures(doc, board_contours, target, board_id, edit);
@@ -372,10 +372,92 @@ pub(super) fn disable(
     Ok(changed)
 }
 
+fn has_projected_hole_drift(
+    doc: &ProjectDoc,
+    board_contours: &[BoardContours],
+    board_id: &str,
+    target: &MechanicalTarget,
+    assembly: &MechanicalAssembly,
+) -> bool {
+    let hole_key = |at: Vec2| {
+        (
+            (at.x * 100_000.0).round() as i64,
+            (at.y * 100_000.0).round() as i64,
+        )
+    };
+    let drill_key = |diameter: f64| (diameter * 1_000.0).round() as i64;
+    let mut desired = std::collections::BTreeMap::<(i64, i64), i64>::new();
+    for req in crate::mechanical::clearance::desired_board_holes(doc, board_contours, board_id) {
+        let drill = drill_key(req.drill_diameter);
+        desired
+            .entry(hole_key(req.at))
+            .and_modify(|existing| *existing = (*existing).max(drill))
+            .or_insert(drill);
+    }
+    let flipped = match target {
+        MechanicalTarget::Instance { instance_id } => {
+            doc.hardware.as_ref().is_some_and(|hardware| {
+                hardware
+                    .instances
+                    .iter()
+                    .any(|instance| instance.id == *instance_id && instance.flipped)
+            })
+        }
+        MechanicalTarget::Board { .. } => false,
+    };
+    for req in &assembly.pcb_mount_requirements {
+        let board_at = Vec2 {
+            x: if flipped { -req.at.x } else { req.at.x },
+            y: req.at.y,
+        };
+        let drill = drill_key(req.drill_diameter);
+        desired
+            .entry(hole_key(board_at))
+            .and_modify(|existing| *existing = (*existing).max(drill))
+            .or_insert(drill);
+    }
+    let board_parts: std::collections::HashSet<&str> = doc
+        .boards
+        .iter()
+        .find(|board| board.id == board_id)
+        .map(|board| board.part_ids.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let board_generated_count = board_parts
+        .iter()
+        .filter(|id| id.starts_with(crate::mechanical::clearance::PART_PREFIX))
+        .count();
+    let mut existing = std::collections::BTreeMap::<(i64, i64), i64>::new();
+    let mut existing_count = 0usize;
+    for part in doc.parts.iter().filter(|part| {
+        board_parts.contains(part.id.as_str())
+            && part
+                .id
+                .starts_with(crate::mechanical::clearance::PART_PREFIX)
+    }) {
+        let Some(definition) = doc
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id)
+        else {
+            return true;
+        };
+        let drill = part
+            .generator_parameter(definition, "hole_drill")
+            .and_then(serde_json::Value::as_f64)
+            .or_else(|| definition.pads.iter().find_map(|pad| pad.drill))
+            .unwrap_or(0.0);
+        existing.insert(hole_key(part.pose.at), drill_key(drill));
+        existing_count += 1;
+    }
+    board_generated_count != existing_count
+        || existing_count != existing.len()
+        || existing != desired
+}
+
 /// Initializes absent closure mounts from the resolved assembly and projects them.
 ///
-/// An existing collection can be reprojected when its PCB clearance is missing.
-/// An explicitly empty closure list stays empty.
+/// An existing collection can be reprojected when its PCB clearance is missing
+/// or obsolete. An explicitly empty closure list stays empty.
 pub(super) fn initialize_closures(
     doc: &mut ProjectDoc,
     board_contours: &[BoardContours],
@@ -386,10 +468,12 @@ pub(super) fn initialize_closures(
     let inputs = effective_inputs_inner(doc, board_contours, target, false)?;
     let (effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
     let assembly = crate::mechanical::resolve::resolve(&effective, &contours);
-    if (inputs.configuration.closure_mounts.is_some()
-        || inputs.configuration.mount == MechanicalMount::Gasket)
-        && !assembly.closure_holes_blocking_fabrication()
-    {
+    let effective_arch = inputs.configuration.architecture.clone();
+    let effective_mount = inputs.configuration.mount.clone();
+    let needs_closure_init = inputs.configuration.effective_closure_mounts().is_none()
+        && effective_mount != MechanicalMount::Gasket;
+    let has_hole_drift = has_projected_hole_drift(doc, board_contours, board_id, target, &assembly);
+    if !needs_closure_init && !assembly.closure_holes_blocking_fabrication() && !has_hole_drift {
         return Err("The current stack no longer needs mounting-location initialization.".into());
     }
     validate_supplied_template(edit.mounting_hole.as_deref())?;
@@ -405,7 +489,11 @@ pub(super) fn initialize_closures(
     if configuration.mounts.is_empty() {
         configuration.mounts = assembly.suggested_suspension_mounts;
     }
-    if configuration.closure_mounts.is_none() && configuration.mount != MechanicalMount::Gasket {
+    if configuration
+        .effective_closure_mounts_for(effective_arch.as_ref())
+        .is_none()
+        && effective_mount != MechanicalMount::Gasket
+    {
         configuration.closure_mounts = Some(if paired_index(doc, target).is_some() {
             persist(doc, target, configuration.clone())?;
             initialize_target_closures(doc, board_contours, target, &mut changed)?

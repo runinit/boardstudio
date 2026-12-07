@@ -2168,3 +2168,82 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
         None
     );
 }
+
+#[test]
+fn initialize_closures_initializes_foreign_only_stale_list_on_rigid_stack() {
+    let mut doc = document_with_outline();
+    doc.mechanical.as_mut().unwrap().closure_mounts =
+        Some(vec![mount("magnet:outline-0:0", 10.0, 10.0)]);
+    let changed = apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
+    assert_eq!(changed[0], "board");
+    let saved = stored(&doc)
+        .closure_mounts
+        .clone()
+        .expect("saved closure mounts");
+    assert!(
+        !saved.is_empty(),
+        "Rigid initialization should persist auto closures"
+    );
+    assert!(
+        saved.iter().all(|m| m.id.starts_with("auto-closure/")),
+        "foreign magnet entry must be replaced by fresh auto-closure entries: {saved:?}"
+    );
+    assert!(
+        doc.parts.iter().any(|part| part
+            .id
+            .starts_with(crate::mechanical::clearance::PART_PREFIX)),
+        "expected generated PCB mounting holes after InitializeClosures"
+    );
+}
+
+#[test]
+fn initialize_closures_prunes_obsolete_pcb_drills_on_magnetic_gasket_stack() {
+    let magnets = CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.15,
+        min_per_half: 4,
+    };
+    for closure in [magnets, CaseClosureSpec::default_magnetic_rails()] {
+        let mut doc = document_with_outline();
+        apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
+        assert!(
+            doc.parts
+                .iter()
+                .any(|p| p.id.starts_with(crate::mechanical::clearance::PART_PREFIX))
+        );
+
+        let cfg = doc.mechanical.as_mut().unwrap();
+        cfg.mount = MechanicalMount::Gasket;
+        cfg.wall_thickness = 4.0;
+        cfg.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+        cfg.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+        cfg.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(closure),
+            two_piece: None,
+        });
+
+        apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
+        assert!(
+            !doc.parts
+                .iter()
+                .any(|p| p.id.starts_with(crate::mechanical::clearance::PART_PREFIX)),
+            "obsolete generated closure parts must be removed on magnetic gasket switch"
+        );
+        assert!(
+            !doc.definitions.iter().any(|d| d
+                .id
+                .starts_with(crate::mechanical::clearance::DEFINITION_PREFIX)),
+            "obsolete generated closure definitions must be removed"
+        );
+        assert!(
+            apply_change(&mut doc, MechanicalChange::InitializeClosures).is_err(),
+            "follow-up InitializeClosures with no drift should reject cleanly"
+        );
+    }
+}

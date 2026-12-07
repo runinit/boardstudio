@@ -160,7 +160,9 @@ fn adoption_needed(
 ) -> bool {
     desired != existing
         || assembly.closure_holes_blocking_fabrication()
-        || (configuration.closure_mounts.is_none() && !assembly.suggested_mounts.is_empty())
+        || (configuration.effective_closure_mounts().is_none()
+            && configuration.mount != boardstudio_model::model::MechanicalMount::Gasket
+            && !assembly.suggested_mounts.is_empty())
 }
 
 fn mount_preview(
@@ -554,5 +556,82 @@ mod tests {
             matches!(again, PcbMountSyncOutcome::AlreadySynced),
             "flipped half must compare requirements in Board frame and report AlreadySynced"
         );
+    }
+
+    #[test]
+    fn sync_removes_obsolete_closure_drills_on_magnetic_gasket_build() {
+        let magnets = boardstudio_model::model::CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        };
+        for closure in [
+            magnets,
+            boardstudio_model::model::CaseClosureSpec::default_magnetic_rails(),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            runtime.open_project(adoption_fixture()).unwrap();
+            let scope = runtime.scope().unwrap();
+            let before = runtime.accepted_snapshot().unwrap();
+            let PcbMountSyncOutcome::Adopted(adopted) = runtime
+                .sync_pcb_mount_requirements(
+                    scope.clone(),
+                    before.token,
+                    before.document.revision,
+                    mounting_hole_template(),
+                )
+                .unwrap()
+            else {
+                panic!("initial rigid fixture must adopt holes");
+            };
+            assert!(mount_hole_count(&adopted.document) > 0);
+
+            let mut switched = (*adopted.document).clone();
+            let cfg = switched.mechanical.as_mut().unwrap();
+            cfg.mount = boardstudio_model::model::MechanicalMount::Gasket;
+            cfg.wall_thickness = 4.0;
+            cfg.internal_gasket =
+                Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+            cfg.gasket_layout =
+                Some(boardstudio_core_mechanical::mechanical::default_gasket_layout());
+            cfg.architecture = Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+                style: boardstudio_model::model::GasketStyle::PoronStrip,
+                carrier: boardstudio_model::model::GasketCarrier::Pcb,
+                plate_mode: boardstudio_model::model::PlateMode::Plated,
+                compression: None,
+                closure: Some(closure),
+                two_piece: None,
+            });
+
+            let runtime = Runtime::new().unwrap();
+            runtime.open_project(switched).unwrap();
+            let scope = runtime.scope().unwrap();
+            let (token, review) = runtime.pcb_mount_preview(&scope).unwrap();
+            assert!(
+                review.needs_apply,
+                "obsolete drills must require sync Apply"
+            );
+            assert!(review.holes.is_empty(), "{:?}", review.holes);
+            assert!(!review.stale.is_empty(), "{:?}", review.stale);
+
+            let PcbMountSyncOutcome::Adopted(cleaned) = runtime
+                .sync_pcb_mount_requirements(
+                    scope.clone(),
+                    token,
+                    review.revision,
+                    mounting_hole_template(),
+                )
+                .unwrap()
+            else {
+                panic!("sync must prune obsolete closure drills on magnetic build");
+            };
+            assert_eq!(mount_hole_count(&cleaned.document), 0);
+
+            let (_, after) = runtime.pcb_mount_preview(&scope).unwrap();
+            assert!(!after.needs_apply);
+            assert!(after.stale.is_empty());
+        }
     }
 }
