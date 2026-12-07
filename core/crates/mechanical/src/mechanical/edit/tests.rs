@@ -2248,14 +2248,17 @@ fn initialize_closures_prunes_obsolete_pcb_drills_on_magnetic_gasket_stack() {
     }
 }
 
-fn assert_pair_initializes_with_foreign_linked_closure(
+fn assert_foreign_pair_initializes(
+    left_closures: Option<Vec<Mount>>,
+    expected_prefix: &str,
     add_foreign_closure: impl FnOnce(&mut MechanicalMirrorPair),
-) {
+) -> ProjectDoc {
     let mut doc = document_with_outline();
     let mut left_cfg = edit_configuration();
     left_cfg.mounts.clear();
-    left_cfg.closure_mounts = Some(Vec::new());
-    let mut right_cfg = left_cfg.clone();
+    left_cfg.closure_mounts = left_closures;
+    let mut right_cfg = edit_configuration();
+    right_cfg.mounts.clear();
     right_cfg.closure_mounts = Some(Vec::new());
     let left_inst = instance(
         "left",
@@ -2311,32 +2314,42 @@ fn assert_pair_initializes_with_foreign_linked_closure(
     features::validate(&doc).expect("initialized pair should remain valid");
 
     let pair = &pairs(&doc)[0];
-    let mut linked_auto: Vec<&str> = pair
-        .features
-        .iter()
-        .filter(|f| f.kind == MechanicalFeatureKind::ClosureMount)
-        .filter_map(|f| match &f.value {
-            MechanicalFeatureValue::Mount { mount } if mount.id.starts_with("auto-closure/") => {
-                Some(mount.id.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(
-        !linked_auto.is_empty(),
-        "expected fresh auto-closure linked features on pair: {:?}",
-        pair.features
-    );
-    linked_auto.sort_unstable();
     for half in ["left", "right"] {
-        let effective = instance_config(&doc, half)
+        let config = instance_config(&doc, half);
+        let mut linked_ids: Vec<&str> = pair
+            .features
+            .iter()
+            .filter(|f| f.kind == MechanicalFeatureKind::ClosureMount)
+            .filter_map(|f| {
+                f.members.iter().find(|member| {
+                    member.instance_id == half
+                        && member.state == MechanicalFeatureState::Linked
+                        && crate::model::closure_mount_matches_architecture(
+                            config.architecture.as_ref(),
+                            &member.feature_id,
+                        )
+                })
+            })
+            .map(|member| member.feature_id.as_str())
+            .collect();
+        assert!(
+            !linked_ids.is_empty(),
+            "{half}: expected active linked closures on pair: {:?}",
+            pair.features
+        );
+        assert!(
+            linked_ids.iter().all(|id| id.starts_with(expected_prefix)),
+            "{half}: expected active linked closures starting with {expected_prefix:?}, got {linked_ids:?}"
+        );
+        linked_ids.sort_unstable();
+        let effective = config
             .effective_closure_mounts()
             .expect("effective closures should now be Some on paired half");
         let mut actual_ids: Vec<&str> = effective.iter().map(|m| m.id.as_str()).collect();
         actual_ids.sort_unstable();
         assert_eq!(
-            actual_ids, linked_auto,
-            "{half}: effective closures should match linked auto proposals"
+            actual_ids, linked_ids,
+            "{half}: effective closures should match linked proposals"
         );
     }
     assert!(
@@ -2360,19 +2373,24 @@ fn assert_pair_initializes_with_foreign_linked_closure(
             "follow-up InitializeClosures on paired half should reject once synced"
         );
     }
+    doc
+}
+
+fn stale_closure_mount(id: &str) -> Mount {
+    Mount {
+        id: id.into(),
+        at: Vec2 { x: 10.0, y: 10.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 3.1,
+        boss_diameter: Some(5.5),
+        height: None,
+    }
 }
 
 #[test]
 fn initialize_closures_initializes_pair_with_foreign_only_linked_magnet_closure() {
-    assert_pair_initializes_with_foreign_linked_closure(|pair| {
-        let stale_magnet = Mount {
-            id: "magnet:outline-0:0".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.1,
-            boss_diameter: Some(5.5),
-            height: None,
-        };
+    assert_foreign_pair_initializes(Some(Vec::new()), "auto-closure/", |pair| {
+        let stale_magnet = stale_closure_mount("magnet:outline-0:0");
         features::add_linked_feature(
             pair,
             MechanicalFeature {
@@ -2392,15 +2410,8 @@ fn initialize_closures_initializes_pair_with_foreign_only_linked_magnet_closure(
 #[test]
 fn initialize_closures_initializes_pair_when_linked_member_ids_are_foreign_despite_screw_stored_id()
 {
-    assert_pair_initializes_with_foreign_linked_closure(|pair| {
-        let stale_screw = Mount {
-            id: "closure-legacy".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.1,
-            boss_diameter: Some(5.5),
-            height: None,
-        };
+    assert_foreign_pair_initializes(Some(Vec::new()), "auto-closure/", |pair| {
+        let stale_screw = stale_closure_mount("closure-legacy");
         pair.features.push(MechanicalFeature {
             id: stale_screw.id.clone(),
             kind: MechanicalFeatureKind::ClosureMount,
@@ -2420,4 +2431,127 @@ fn initialize_closures_initializes_pair_when_linked_member_ids_are_foreign_despi
             ],
         });
     });
+}
+
+#[test]
+fn initialize_closures_promotes_source_mount_colliding_with_stale_pair_feature_id() {
+    let doc = assert_foreign_pair_initializes(
+        Some(vec![stale_closure_mount("closure-legacy")]),
+        "closure-legacy",
+        |pair| {
+            let stale_screw = stale_closure_mount("closure-legacy");
+            pair.features.push(MechanicalFeature {
+                id: stale_screw.id.clone(),
+                kind: MechanicalFeatureKind::ClosureMount,
+                author: "left".into(),
+                value: MechanicalFeatureValue::Mount { mount: stale_screw },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: "magnet:outline-0:0".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: "magnet:outline-0:0".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                ],
+            });
+        },
+    );
+    assert_eq!(
+        instance_config(&doc, "left")
+            .effective_closure_mounts()
+            .unwrap()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["closure-legacy-2"]
+    );
+}
+
+#[test]
+fn initialize_closures_promotes_source_mount_avoiding_local_member_id_reservation() {
+    let doc = assert_foreign_pair_initializes(
+        Some(vec![stale_closure_mount("closure-legacy")]),
+        "closure-legacy",
+        |pair| {
+            pair.features.push(MechanicalFeature {
+                id: "stale-magnet-feature".into(),
+                kind: MechanicalFeatureKind::ClosureMount,
+                author: "right".into(),
+                value: MechanicalFeatureValue::Mount {
+                    mount: stale_closure_mount("magnet:outline-0:0"),
+                },
+                members: vec![
+                    MechanicalFeatureMember {
+                        instance_id: "left".into(),
+                        feature_id: "closure-legacy".into(),
+                        state: MechanicalFeatureState::Local,
+                    },
+                    MechanicalFeatureMember {
+                        instance_id: "right".into(),
+                        feature_id: "magnet:outline-0:0".into(),
+                        state: MechanicalFeatureState::Linked,
+                    },
+                ],
+            });
+        },
+    );
+    assert_eq!(
+        instance_config(&doc, "left")
+            .effective_closure_mounts()
+            .unwrap()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["closure-legacy-2"]
+    );
+}
+
+#[test]
+fn initialize_closures_proposals_avoid_omitted_member_id_reservation() {
+    let mut probe = document_with_outline();
+    probe.mechanical.as_mut().unwrap().mounts.clear();
+    apply_change(&mut probe, MechanicalChange::InitializeClosures).unwrap();
+    let reserved_auto_id = probe
+        .mechanical
+        .as_ref()
+        .unwrap()
+        .effective_closure_mounts()
+        .unwrap()[0]
+        .id
+        .clone();
+
+    let doc = assert_foreign_pair_initializes(None, "auto-closure/", |pair| {
+        pair.features.push(MechanicalFeature {
+            id: "stale-magnet-feature".into(),
+            kind: MechanicalFeatureKind::ClosureMount,
+            author: "right".into(),
+            value: MechanicalFeatureValue::Mount {
+                mount: stale_closure_mount("magnet:outline-0:0"),
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: reserved_auto_id.clone(),
+                    state: MechanicalFeatureState::Omitted,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: "magnet:outline-0:0".into(),
+                    state: MechanicalFeatureState::Linked,
+                },
+            ],
+        });
+    });
+    let ids: Vec<String> = instance_config(&doc, "left")
+        .effective_closure_mounts()
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert!(!ids.contains(&reserved_auto_id), "{ids:?}");
+    assert!(ids.contains(&format!("{reserved_auto_id}-2")), "{ids:?}");
 }

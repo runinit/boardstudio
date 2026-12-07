@@ -832,3 +832,53 @@ fn add_linked_feature_rejects_unknown_authors_and_duplicate_ids() {
     }
     assert!(add_linked_feature(&mut pair, unnamed).is_err());
 }
+
+#[test]
+fn add_linked_feature_rejects_member_feature_id_reserved_by_local_or_omitted_record() {
+    for state in [
+        MechanicalFeatureState::Linked,
+        MechanicalFeatureState::Local,
+        MechanicalFeatureState::Omitted,
+    ] {
+        let mut pair = consistent_pair(vec![]);
+        pair.features.push(MechanicalFeature {
+            id: "existing-feature".into(),
+            kind: MechanicalFeatureKind::ClosureMount,
+            author: "left".into(),
+            value: MechanicalFeatureValue::Mount {
+                mount: Mount {
+                    id: "magnet:outline-0:0".into(),
+                    at: Vec2::default(),
+                    kind: MountKind::Hole,
+                    hole_diameter: 3.1,
+                    boss_diameter: Some(5.5),
+                    height: None,
+                },
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: "left".into(),
+                    feature_id: "magnet:outline-0:0".into(),
+                    state: MechanicalFeatureState::Linked,
+                },
+                MechanicalFeatureMember {
+                    instance_id: "right".into(),
+                    feature_id: "closure-legacy".into(),
+                    state,
+                },
+            ],
+        });
+        let err = add_linked_feature(
+            &mut pair,
+            linked_mount_feature(
+                "distinct-feature",
+                "left",
+                "closure-legacy",
+                Vec2::default(),
+            ),
+        )
+        .unwrap_err();
+        assert!(err.contains("closure-legacy"), "{err}");
+        assert!(err.contains("right"), "{err}");
+    }
+}

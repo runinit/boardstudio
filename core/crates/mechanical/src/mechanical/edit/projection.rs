@@ -195,7 +195,28 @@ pub(super) fn link_pair_closure_proposals(
         .as_mut()
         .ok_or("Physical instances are unavailable")?
         .pairs[pair_index];
-    for mount in mounts {
+    let mut pair_taken: std::collections::BTreeSet<String> = pair
+        .features
+        .iter()
+        .flat_map(|feature| {
+            std::iter::once(feature.id.clone()).chain(
+                feature
+                    .members
+                    .iter()
+                    .map(|member| member.feature_id.clone()),
+            )
+        })
+        .collect();
+    let mut all_used = pair_taken.clone();
+    for mount in &mounts {
+        all_used.insert(mount.id.clone());
+    }
+    for mut mount in mounts {
+        if pair_taken.contains(&mount.id) {
+            mount.id = unique_pair_closure_id(&mount.id, &all_used);
+        }
+        pair_taken.insert(mount.id.clone());
+        all_used.insert(mount.id.clone());
         let id = mount.id.clone();
         features::add_linked_feature(
             pair,
@@ -209,6 +230,17 @@ pub(super) fn link_pair_closure_proposals(
         )?;
     }
     Ok(true)
+}
+
+fn unique_pair_closure_id(base: &str, used: &std::collections::BTreeSet<String>) -> String {
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
 }
 
 /// The pair an instance target belongs to, by its index in the document's pairs.

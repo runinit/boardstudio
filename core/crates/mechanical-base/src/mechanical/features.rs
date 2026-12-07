@@ -342,6 +342,19 @@ pub fn add_linked_feature(
             feature.id, pair.id
         ));
     }
+    if let Some(member) = pair
+        .features
+        .iter()
+        .flat_map(|existing| &existing.members)
+        .find(|member| {
+            pair.members.contains(&member.instance_id) && member.feature_id == member_feature_id
+        })
+    {
+        return Err(format!(
+            "member feature id {:?} is not unique for physical instance {:?} in pair {:?}",
+            member_feature_id, member.instance_id, pair.id
+        ));
+    }
     feature.members = pair
         .members
         .iter()
