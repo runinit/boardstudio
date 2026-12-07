@@ -63,11 +63,12 @@ def find_wasm_opt(*, prefer_dx: bool = True) -> Path | None:
 
 def test_build_env(environment, root):
     # Keep page-test compilation in `target/wasm-tests` rather than sharing root `target/`.
-    # Empirical A/B (2026-12-07): sharing `target/` slowed standalone `check.py build` by +30%
-    # (`ui-primitives`: 27.3s -> 35.8s; `mechanical-base`: 46.9s -> 60.8s) and overlapped
-    # `build lint test` (`mechanical-base`: 87.5s -> 96.7s) because Cargo's `.cargo-lock`
-    # serializes the disjoint `test-support`/dev-dependency graph behind `build-web.py --fast`
-    # and native `test`.
+    # Empirical A/B (2026-12-07, `.evidence/rec6-ab.log`): in completed standalone
+    # `check.py build` runs, sharing `target/` was ~30% slower (`ui-primitives`: 27.3s -> 35.8s;
+    # `mechanical-base`: 46.9s -> 60.8s). Overlapped `build lint test` trials (which exited
+    # nonzero on an unformatted temporary probe in `lint`) ran `ui-primitives` 74.1s vs 68.1s
+    # and `mechanical-base` 87.5s vs 96.7s, showing no consistent overlap win to offset the
+    # standalone regression.
     env = dict(environment, CARGO_TARGET_DIR=str(Path(root) / "target/wasm-tests"))
     env.setdefault("CARGO_PROFILE_DEV_DEBUG", "false")
     return env

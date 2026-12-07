@@ -110,6 +110,12 @@ class CheckTests(unittest.TestCase):
                                                         changed=["web/crates/case/src/lib.rs"]),
                          (False, f"{check.CASE_LIVE_ENV}=0"))
         for trigger_path in (
+            "Cargo.toml",
+            "Cargo.lock",
+            ".cargo/config.toml",
+            "rust-toolchain.toml",
+            "web/Cargo.toml",
+            "web/src/shell/router.rs",
             "web/crates/case/src/workspace.rs",
             "renderer/src/lib.rs",
             "web/crates/ui-shared/src/viewport_3d/mod.rs",
@@ -124,13 +130,91 @@ class CheckTests(unittest.TestCase):
                 include, reason = check.case_live_trigger_reason(env={}, changed=[trigger_path])
                 self.assertTrue(include)
                 self.assertIn(trigger_path, reason)
-        include, reason = check.case_live_trigger_reason(env={}, changed=["web/crates/parts/src/lib.rs", "README.md"])
+        include, reason = check.case_live_trigger_reason(
+            env={}, changed=["web/crates/parts/src/lib.rs", "web/crates/ui-shared/src/inspector_primitives.rs", "README.md"])
         self.assertFalse(include)
         self.assertIn("no case/renderer/viewport_3d/mechanical/cad", reason)
         with patch.object(check, "_case_live_scope_files", return_value=None):
             include, reason = check.case_live_trigger_reason(env={})
             self.assertTrue(include)
             self.assertIn("fail-closed", reason)
+
+    def test_case_live_git_scoping_handles_initial_commit_renames_branches_and_oserror(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git_env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+                       "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=repo, env=git_env, check=True, capture_output=True, text=True)
+
+            git("init", "-b", "dev")
+            case_file = repo / "web/crates/case/src/a.rs"
+            case_file.parent.mkdir(parents=True)
+            case_file.write_text("pub fn a() {}\n")
+            git("add", ".")
+            git("commit", "-m", "initial case")
+            # Initial commit on dev must be inspected with `--root` so trigger files are seen.
+            include, reason = check.case_live_trigger_reason(repo, env={})
+            self.assertTrue(include, reason)
+            self.assertIn("web/crates/case/src/a.rs", reason)
+
+            # A newer unrelated commit on dev skips when working tree is clean.
+            parts = repo / "web/crates/parts/src/b.rs"
+            parts.parent.mkdir(parents=True)
+            parts.write_text("pub fn b() {}\n")
+            git("add", ".")
+            git("commit", "-m", "unrelated parts")
+            include, _ = check.case_live_trigger_reason(repo, env={})
+            self.assertFalse(include)
+
+            # Moving a file OUT of a trigger dir must still report the original trigger path (`--no-renames`).
+            moved = repo / "web/crates/parts/src/moved.rs"
+            git("mv", "web/crates/case/src/a.rs", "web/crates/parts/src/moved.rs")
+            include, reason = check.case_live_trigger_reason(repo, env={})
+            self.assertTrue(include, reason)
+            self.assertIn("web/crates/case/src/a.rs", reason)
+            git("reset", "--hard", "HEAD")
+
+            # Feature branch with an earlier Case commit followed by an unrelated commit still triggers.
+            git("checkout", "-b", "feat/case-then-doc")
+            case_file.write_text("pub fn a() { let _ = 1; }\n")
+            git("add", ".")
+            git("commit", "-m", "case edit")
+            (repo / "README.md").write_text("notes\n")
+            git("add", "README.md")
+            git("commit", "-m", "doc follow-up")
+            include, reason = check.case_live_trigger_reason(repo, env={})
+            self.assertTrue(include, reason)
+            self.assertIn("web/crates/case/src/a.rs", reason)
+
+            # Feature branch without any dev/main ref fails closed (includes Case suites).
+            git("branch", "-D", "dev")
+            include, reason = check.case_live_trigger_reason(repo, env={})
+            self.assertTrue(include)
+            self.assertIn("fail-closed", reason)
+
+        # OSError launching git must fail closed rather than escaping uncaught.
+        with patch.object(check.subprocess, "run", side_effect=OSError("git missing")):
+            include, reason = check.case_live_trigger_reason(check.ROOT, env={})
+            self.assertTrue(include)
+            self.assertIn("fail-closed", reason)
+
+    def test_keep_going_continues_across_browser_and_case_live_steps(self):
+        ran = []
+
+        def fake_run_commands(name, commands, env, cwd=check.ROOT, *, state=None, keep_going=False):
+            ran.append((name, list(commands), keep_going))
+            return 0.1, name != "browser"
+
+        with patch.object(check, "run_commands", side_effect=fake_run_commands):
+            code = check._run_plan(
+                [("browser", check.browser()), ("case-live", check.CASE_LIVE_SUITES)],
+                keep_going=True,
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual([name for name, _, _ in ran], ["browser", "case-live"])
+        self.assertEqual([kg for _, _, kg in ran], [True, True])
 
     def test_keep_going_runs_every_browser_launch_after_a_failure(self):
         calls = iter([(0, 1)] + [(0, 0)] * (len(check.browser()) - 1))
@@ -192,9 +276,13 @@ class CheckTests(unittest.TestCase):
         self.assertEqual([lane[0][0] for lane in case_live_lanes],
                          [check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
 
-        # Explicit drag-smoke expands to all four suites on wide machines.
-        smoke6 = run_lanes([check.DRAG_SMOKE], 6)
-        self.assertEqual([lane[0][0] for lane in smoke6],
+        # Explicit drag-smoke dispatches through run_commands -> run_browser -> 4 parallel lanes.
+        recorded_drag = []
+        with patch.object(check, "check_jobs", return_value=6), \
+             patch.object(check, "run_parallel", side_effect=lambda lanes, _env: (recorded_drag.append(lanes), (0, True))[1]):
+            self.assertEqual(check._run_plan([("drag-smoke", check.STEPS["drag-smoke"][1])]), 0)
+        self.assertEqual(len(recorded_drag), 1)
+        self.assertEqual([lane[0][0] for lane in recorded_drag[0]],
                          [check.DRAG_SUITE, check.COLLISION_SUITE, check.CASE_LIVE_SUITE, check.CASE_PLACEMENT_SUITE])
 
         page3 = run_lanes([check.PAGE_SUITE], 3)

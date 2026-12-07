@@ -63,6 +63,12 @@ CASE_LIVE_SUITES = [CASE_LIVE_SUITE, CASE_PLACEMENT_SUITE]
 CASE_LIVE_ENV = "BOARDSTUDIO_CASE_LIVE"
 # Paths whose changes automatically trigger `case-live` + `case-placement` in `browser`.
 CASE_LIVE_TRIGGER_PREFIXES = (
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/",
+    "rust-toolchain.toml",
+    "web/Cargo.toml",
+    "web/src/",
     "web/crates/case/",
     "renderer/",
     "web/crates/ui-shared/src/viewport_3d",
@@ -113,16 +119,26 @@ def browser(*, include_case_live: bool = False) -> list[Command]:
 
 
 def _case_live_scope_files(root: Path) -> list[str] | None:
-    """Return changed paths in the current work scope, or None if git state cannot be read."""
-    def git(*args: str) -> list[str] | None:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    """Return changed paths in the current work scope, or None if git state cannot be read.
+
+    Uses NUL-delimited output (`-z`) with rename detection disabled (`--no-renames`) so
+    moving a file out of a trigger directory reports its original path, and includes
+    `--root` when inspecting `HEAD` so initial commits are covered. Any Git launch error
+    or unresolved feature-branch merge-base returns None (fail-closed).
+    """
+    def git(*args: str, nul: bool = False) -> list[str] | None:
+        try:
+            done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+        except OSError:
+            return None
         if done.returncode != 0:
             return None
-        return [line for line in done.stdout.splitlines() if line]
+        parts = done.stdout.split("\0") if nul else done.stdout.splitlines()
+        return [item for item in parts if item]
 
     branch_lines = git("rev-parse", "--abbrev-ref", "HEAD")
-    working = git("diff", "--name-only", "HEAD")
-    untracked = git("ls-files", "--others", "--exclude-standard")
+    working = git("diff", "-z", "--no-renames", "--name-only", "HEAD", nul=True)
+    untracked = git("ls-files", "-z", "--others", "--exclude-standard", nul=True)
     if branch_lines is None or working is None or untracked is None:
         return None
     files = set(working) | set(untracked)
@@ -134,18 +150,15 @@ def _case_live_scope_files(root: Path) -> list[str] | None:
             if base_lines:
                 merge_base = base_lines[0]
                 break
-        if merge_base is not None:
-            branch_diff = git("diff", "--name-only", merge_base, "HEAD")
-            if branch_diff is None:
-                return None
-            files.update(branch_diff)
-        else:
-            tip = git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "HEAD")
-            if tip is None:
-                return None
-            files.update(tip)
+        if merge_base is None:
+            return None
+        branch_diff = git("diff", "-z", "--no-renames", "--name-only", merge_base, "HEAD", nul=True)
+        if branch_diff is None:
+            return None
+        files.update(branch_diff)
     else:
-        tip = git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", "HEAD")
+        tip = git("diff-tree", "-z", "--no-renames", "--root", "--no-commit-id",
+                  "--name-only", "-r", "-m", "--first-parent", "HEAD", nul=True)
         if tip is None:
             return None
         files.update(tip)
@@ -267,7 +280,7 @@ DEFAULT = tuple(name for name, (included, _) in STEPS.items() if included)
 
 
 def is_browser_step(name: str) -> bool:
-    return name in ("browser", "case-live")
+    return name in ("browser", "case-live", "drag-smoke")
 
 
 def no_raw_launch() -> int:
@@ -776,6 +789,7 @@ def _run_plan(plan, update_native_baseline=False, *, keep_going=False, totals=No
     span = overlap_span(plan)
     state = {"css": IN_OVERLAP_ENV in os.environ}
     baseline_checked = False
+    browser_failed = False
     index = 0
     while index < len(plan):
         name, commands = plan[index]
@@ -815,8 +829,14 @@ def _run_plan(plan, update_native_baseline=False, *, keep_going=False, totals=No
             baseline_checked |= written
         if not passed:
             print(f"check: step '{name}' failed", file=sys.stderr)
+            if keep_going and is_browser_step(name):
+                browser_failed = True
+                index += 1
+                continue
             return 1
         index += 1
+    if browser_failed:
+        return 1
     if update_native_baseline and not baseline_checked:
         print("check: no native cargo test ran; the baseline is unchanged", file=sys.stderr)
         return 1

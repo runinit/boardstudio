@@ -1005,6 +1005,8 @@ class Smoke:
         self.click('[data-testid="placement-apply"]')
         after = wait_for(lambda: self.persisted_after(before["revision"]),
                          "gasket live drag durable revision", 60)
+        require(after["revision"] == before["revision"] + 1,
+                f"gasket live drag Apply did not land as a single revision: {before['revision']} -> {after['revision']}")
         # Wait for exact geometry to land, then verify bounded post-release
         # handoff (instant draft + async PCB/keycap settle + exact CAD).
         wait_for(lambda: self.evaluate(
@@ -1104,11 +1106,11 @@ class Smoke:
         print("PASS Case live drag Esc cancel", flush=True)
 
     def case_placement(self):
-        """Standalone entry point for `--suite case-placement`: boots the default
-        Rigid fixture directly (already populated with valid auto-suspension mounts)
+        """Standalone entry point for `--suite case-placement`: boots the Gasket
+        fixture directly (unblocked supports so single-Undo Apply executes end-to-end)
         and runs the hardware placement tour."""
         self.observe_case_live()
-        self.prepare_case_live(mount="rigid")
+        self.prepare_case_live(mount="gasket")
         self.case_canvas_rect()
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
         self.case_placement_tour()
@@ -1287,16 +1289,19 @@ class Smoke:
                     && el.getClientRects().length && !el.disabled)"""):
             self.button("Assembly settings")
         before_construction = self.project()["revision"]
-        self.evaluate("""(() => {
-            const labels = [...document.querySelectorAll('label, button, [role="switch"]')];
-            const toggle = labels.find(el =>
-                /integrate plate frame|add middle frame/i.test(el.textContent || '')
-                && el.getClientRects().length);
-            if (!toggle) throw new Error('no construction toggle found');
-            const input = toggle.querySelector('input, button, [role="switch"]') || toggle;
-            input.scrollIntoView({block: 'center'});
-            input.click();
-        })()""")
+        if mechanical_mounts(tour_before) == ["gasket"]:
+            self.click('[aria-label="Mounting style"] button', "Rigid")
+        else:
+            self.evaluate("""(() => {
+                const labels = [...document.querySelectorAll('label, button, [role="switch"]')];
+                const toggle = labels.find(el =>
+                    /integrate plate frame|add middle frame/i.test(el.textContent || '')
+                    && el.getClientRects().length);
+                if (!toggle) throw new Error('no construction toggle found');
+                const input = toggle.querySelector('input, button, [role="switch"]') || toggle;
+                input.scrollIntoView({block: 'center'});
+                input.click();
+            })()""")
         wait_for(lambda: self.persisted_after(before_construction),
                  "construction change save", 60)
         wait_for(lambda: self.evaluate(
@@ -1341,15 +1346,18 @@ class Smoke:
         wait_for(lambda: (val if (val := selected_x()) is not None
                           and abs(val - x_apply_before) > 1e-4 else None),
                  "X coordinate before Apply", 10)
-        if self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.disabled ?? false"):
+        apply_disabled = self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.disabled ?? false")
+        if mechanical_mounts(tour_before) == ["gasket"]:
+            require(not apply_disabled, "expected unblocked placement Apply after 0.1 mm nudge on Gasket fixture")
+        if apply_disabled:
             # On the compact 2x2 Rigid fixture, the added mount sits over the
             # PCB keepout so Apply stays safely disabled; clear Single-Undo
-            # Apply was already verified on the Gasket fixture above.
+            # Apply is verified on the Gasket fixture.
             self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
             self.placement_close_panel()
             require(self.project()["revision"] == apply_base["revision"],
                     "cancelling blocked placement Apply wrote a revision")
-            print("PASS Case placement blocked Apply guard (single-Undo Apply verified on Gasket)", flush=True)
+            print("PASS Case placement blocked Apply guard", flush=True)
         else:
             self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
             applied = wait_for(lambda: self.persisted_after(apply_base["revision"]),
@@ -1366,6 +1374,9 @@ class Smoke:
                               "placement Apply durable Undo", 60)
             require(without_revision(undone) == without_revision(apply_base),
                     "single Undo did not revert every placement edit together")
+            wait_for(lambda: self.exact_geometry_ready(),
+                     "exact geometry after placement Apply Undo", 120)
+            print("PASS Case placement single-Undo revert", flush=True)
 
         # --- Escape restores camera pose and transient visibility.
         canvas_before = self.case_canvas_rect()
@@ -1397,7 +1408,7 @@ class Smoke:
         self.saved()
         require(without_revision(self.project()) == without_revision(tour_before),
                 "Escape changed saved project content")
-        print("PASS Case placement single-Undo Apply and Escape restore", flush=True)
+        print("PASS Case placement Escape camera and visibility restore", flush=True)
 
 
 def without_revision(project):
@@ -1535,6 +1546,20 @@ def run(suite, site):
             if suite in ("all", "case-live"):
                 smoke.case_live_drag()
             if suite == "all":
+                # Switch back to Gasket so `case_placement_tour` also verifies unblocked
+                # single-revision Apply + single-Undo revert in the combined `--suite all` run.
+                if mechanical_mounts(smoke.project()) != ["gasket"]:
+                    if smoke.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                            .some(el => el.textContent.trim() === 'Assembly settings'
+                                && el.getClientRects().length && !el.disabled)"""):
+                        smoke.button("Assembly settings")
+                    before_gasket = smoke.project()
+                    smoke.click('[aria-label="Mounting style"] button', "Gasket")
+                    wait_for(lambda: (project if (project := smoke.persisted_after(before_gasket["revision"]))
+                                      and mechanical_mounts(project) == ["gasket"] else None),
+                             "gasket mount restore before placement tour", 60)
+                    wait_for(lambda: smoke.exact_geometry_ready(),
+                             "exact geometry for gasket placement tour", 120)
                 smoke.case_placement_tour()
             elif suite == "case-placement":
                 smoke.case_placement()

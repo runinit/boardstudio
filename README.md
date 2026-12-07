@@ -115,9 +115,11 @@ while `bench-build` (`python3 scripts/check.py bench-build`) builds the thin-LTO
 local benchmarks and non-size-gate verification. Running the `browser` or `case-live` step by itself
 first rebuilds the checked page so its real-page smokes use current frontend assets. In `browser`,
 the parallel `case-live` and `case-placement` suites always run on CI and auto-trigger locally when
-`case`, `renderer`, `ui-shared::viewport_3d`, `core-mechanical*`, `cad`, `worker-host`, or
+`Cargo.toml`/`Cargo.lock`/`.cargo/`/`rust-toolchain.toml`, `web/src/`, `case`, `renderer`,
+`ui-shared::viewport_3d`, `core-mechanical*`, `cad`, `worker-host`, or
 `scripts/run-drag-browser.py` change; otherwise `check.py` logs why they were skipped and they can be
-invoked explicitly with `python3 scripts/check.py case-live` or `--with-case-live`.
+invoked explicitly with `python3 scripts/check.py --with-case-live` (inside a full check) or
+`python3 scripts/check.py case-live` (standalone).
 
 **Old-CSS count.** The `repo` step reports how many `.board-*` and `.m1-*` selectors and `--wb-*` variables
 remain under `web/` (distinct names, build output skipped) and never fails on them. `python3 scripts/check.py old-css`

@@ -167,16 +167,19 @@ class DragBrowserTests(unittest.TestCase):
             drag.wait_for(lambda: None, "never ready", timeout=0.02)
         self.assertRegex(str(ctx.exception), r"timed out waiting for never ready after \d+\.\d{2}s")
 
-    def test_case_handle_point_accepts_multiple_prefixes_in_one_scan(self):
+    def test_case_handle_point_accepts_multiple_prefixes_and_waits_for_stable_box_and_submissions(self):
         smoke = drag.Smoke(Mock())
-        hit = {"id": "case-mount:suspension/m1", "x": 42, "y": 84}
-        smoke.evaluate = Mock(side_effect=[hit, hit])
+        moving_box = {"id": "case-mount:suspension/m1", "x": 42, "y": 84, "box": [0, 0, 800, 600], "submissions": 2}
+        resized = {"id": "case-mount:suspension/m1", "x": 42, "y": 84, "box": [0, 0, 640, 600], "submissions": 2}
+        uploaded = {"id": "case-mount:suspension/m1", "x": 42, "y": 84, "box": [0, 0, 640, 600], "submissions": 3}
+        smoke.evaluate = Mock(side_effect=[moving_box, resized, uploaded, uploaded])
         with patch.object(drag.time, "sleep"):
             result = smoke.case_handle_point(("gasket-handle:", "case-mount:"))
-        self.assertEqual(result, hit)
+        self.assertEqual(result, uploaded)
+        self.assertEqual(smoke.evaluate.call_count, 4)
         self.assertEqual(smoke.evaluate.call_args_list[0].args[1], ["gasket-handle:", "case-mount:"])
 
-    def test_case_placement_suite_boots_rigid_directly_without_gasket_drag(self):
+    def test_case_placement_suite_boots_gasket_directly_for_unblocked_apply(self):
         smoke = drag.Smoke(Mock())
         events = []
         smoke.observe_case_live = Mock(side_effect=lambda: events.append("observe"))
@@ -185,7 +188,7 @@ class DragBrowserTests(unittest.TestCase):
         smoke.evaluate = Mock(return_value=True)
         smoke.case_placement_tour = Mock(side_effect=lambda: events.append("tour"))
         smoke.case_placement()
-        self.assertEqual(events, ["observe", ("prepare", "rigid"), "rect", "tour"])
+        self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour"])
 
 
 if __name__ == "__main__":
