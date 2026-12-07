@@ -1191,3 +1191,178 @@ fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit
     assert!(actual.iter().any(|support| support.fit_error.is_none()));
     assert!(actual.iter().any(|support| support.fit_error.is_some()));
 }
+
+#[test]
+fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
+    use crate::mechanical::features::{inverse_pose, mirror_rail};
+    use crate::mechanical::inputs::author_resolved_magnetic_rails;
+
+    let assert_close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    for (source, target, inverse) in [("left", "right", false), ("right", "left", true)] {
+        let mut local = configuration("board");
+        local.mount = MechanicalMount::Gasket;
+        local.bottom_thickness = 3.0;
+        local.gasket_travel = Some(0.2);
+        local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+        local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+        local.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            two_piece: None,
+        });
+        let construction = SharedEnclosureSpec::from_configuration(&local);
+        let mut right = instance(
+            "right",
+            "board",
+            MechanicalConstructionOwnership::Pair,
+            Some(local.clone()),
+        );
+        right.half = "right".into();
+        right.flipped = true;
+        let mut hardware = hardware(
+            vec![
+                instance(
+                    "left",
+                    "board",
+                    MechanicalConstructionOwnership::Pair,
+                    Some(local),
+                ),
+                right,
+            ],
+            None,
+            HardwareTransport::None,
+        );
+        hardware.topology = HardwareTopology::Split;
+        let mapping = pose(35.0, 0.0, 0.0);
+        hardware.pairs.push(mirror_pair(
+            "rail-pair",
+            ["left", "right"],
+            mapping,
+            construction,
+            vec![],
+        ));
+        let mut document = document_with(board("board", vec![], 1.6), hardware);
+        let contours = vec![BoardContours {
+            board_id: "board".into(),
+            contours: vec![rectangle(0.0, 0.0, 120.0, 84.0)],
+        }];
+        let generated = author_resolved_magnetic_rails(&document, &contours, source).unwrap();
+        let author_rail = generated
+            .iter()
+            .find(|rail| rail.length >= 15.0)
+            .cloned()
+            .expect("expected at least one magnetic rail on author");
+        let pair = &mut document.hardware.as_mut().unwrap().pairs[0];
+        pair.features = vec![MechanicalFeature {
+            id: format!("shared/{}", author_rail.id),
+            kind: MechanicalFeatureKind::MagneticRail,
+            author: source.into(),
+            value: MechanicalFeatureValue::MagneticRail {
+                rail: MagneticRailAnchor {
+                    id: author_rail.id.clone(),
+                    region_id: author_rail.region_id.clone(),
+                    outline_key: author_rail.outline_key.clone(),
+                    anchor: author_rail.anchor,
+                    length: Some(author_rail.length),
+                    placement: Some(GasketPlacement::User),
+                    unlinked: false,
+                },
+            },
+            members: vec![
+                MechanicalFeatureMember {
+                    instance_id: source.into(),
+                    feature_id: author_rail.id.clone(),
+                    state: MechanicalFeatureState::Linked,
+                },
+                MechanicalFeatureMember {
+                    instance_id: target.into(),
+                    feature_id: format!("{target}/{}", author_rail.id),
+                    state: MechanicalFeatureState::Linked,
+                },
+            ],
+        }];
+
+        let author_inputs = effective_inputs(
+            &document,
+            &contours,
+            &MechanicalTarget::Instance {
+                instance_id: source.into(),
+            },
+        )
+        .unwrap();
+        let target_inputs = effective_inputs(
+            &document,
+            &contours,
+            &MechanicalTarget::Instance {
+                instance_id: target.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(author_inputs.magnetic_rails.len(), 1, "{source}");
+        assert_eq!(target_inputs.magnetic_rails.len(), 1, "{target}");
+        let authored = &author_inputs.magnetic_rails[0];
+        let reflected = &target_inputs.magnetic_rails[0];
+        assert_close(authored.at.x, author_rail.at.x);
+        assert_close(authored.at.y, author_rail.at.y);
+
+        let expected = mirror_rail(
+            if inverse {
+                inverse_pose(mapping)
+            } else {
+                mapping
+            },
+            &author_rail,
+        );
+        assert_close(reflected.at.x, expected.at.x);
+        assert_close(reflected.at.y, expected.at.y);
+        assert_close(reflected.channel_center.x, expected.channel_center.x);
+        assert_close(reflected.channel_center.y, expected.channel_center.y);
+        assert_close(reflected.tangent.x, expected.tangent.x);
+        assert_close(reflected.tangent.y, expected.tangent.y);
+        assert_close(reflected.normal.x, expected.normal.x);
+        assert_close(reflected.normal.y, expected.normal.y);
+        assert!(
+            (reflected.at.x - author_rail.at.x).abs() > 1.0
+                || (reflected.at.y - author_rail.at.y).abs() > 1.0
+        );
+        let board_inputs = effective_inputs(
+            &document,
+            &contours,
+            &MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+        )
+        .unwrap();
+        assert!(board_inputs.magnetic_rails.is_empty());
+
+        // With an aligned split-pair pose, resolving the partner half places the linked
+        // rail at its reflected geometry with zero "Outline changed" error.
+        let mut aligned = document.clone();
+        aligned.hardware.as_mut().unwrap().pairs[0].mapping = pose(0.0, 0.0, 0.0);
+        let mut partner_doc = aligned.clone();
+        partner_doc.physical_instance_id = Some(target.into());
+        let partner_inputs = effective_inputs(
+            &aligned,
+            &contours,
+            &MechanicalTarget::Instance {
+                instance_id: target.into(),
+            },
+        )
+        .unwrap();
+        partner_doc.mechanical = Some(partner_inputs.configuration);
+        let partner_assembly =
+            crate::mechanical::resolve(&partner_doc, &partner_inputs.board_contours);
+        let resolved_linked = partner_assembly
+            .magnetic_rails
+            .iter()
+            .find(|rail| rail.id == format!("{target}/{}", author_rail.id))
+            .expect("expected linked magnetic rail in partner assembly");
+        assert_eq!(resolved_linked.fit_error, None);
+        let aligned_expected = mirror_rail(pose(0.0, 0.0, 0.0), &author_rail);
+        assert_close(resolved_linked.at.x, aligned_expected.at.x);
+        assert_close(resolved_linked.at.y, aligned_expected.at.y);
+    }
+}

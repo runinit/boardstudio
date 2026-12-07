@@ -555,6 +555,23 @@ impl PlacementDraftController {
         reason
     }
 
+    /// Locked Wave CMR-2 rail editing surface; CMR-2A replaces these compile stubs.
+    pub(crate) fn set_rail_length(self, _item_id: &str, _length_mm: f64) -> bool {
+        false
+    }
+
+    pub(crate) fn fill_rail_run(self, _item_id: &str) -> bool {
+        false
+    }
+
+    pub(crate) fn remove_rail(self, _item_id: &str) -> bool {
+        false
+    }
+
+    pub(crate) fn rail_length_bounds(&self, _item_id: &str) -> Option<(f64, f64, f64)> {
+        None
+    }
+
     pub(crate) fn toggle_pin(mut self, id: &str) -> bool {
         let mut guard = self.session.write();
         let Some(session) = guard.as_mut() else {
@@ -637,7 +654,7 @@ impl PlacementDraftController {
                     .iter()
                     .filter_map(|candidate| match &candidate.item {
                         PlacementItem::GasketSupport { support } => Some(support.clone()),
-                        PlacementItem::Mount { .. } => None,
+                        PlacementItem::Mount { .. } | PlacementItem::MagneticRail { .. } => None,
                     })
                     .collect();
                 let Some(next_supports) =
@@ -667,6 +684,7 @@ impl PlacementDraftController {
                     }
                 }
             }
+            PlacementItem::MagneticRail { .. } => return false,
         }
         session.re_evaluate();
         true

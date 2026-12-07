@@ -216,6 +216,29 @@ pub fn mirror_support(
     }
 }
 
+/// Mirrors a resolved magnetic rail through the pair map.
+///
+/// The rail's `at`, `channel_center`, and every `disc_centers` point map
+/// through the pair map while its `tangent`/`normal` transform through the
+/// linear part; `length`, `channel_width`, `pocket_depth`, `land_width`, Z
+/// bands, `profile`, identity, and placement ownership are preserved. Pass
+/// [`inverse_pose`]`(pair.mapping)` to mirror from the second member back to
+/// the first.
+pub fn mirror_rail(mapping: Pose2, rail: &ResolvedMagneticRail) -> ResolvedMagneticRail {
+    ResolvedMagneticRail {
+        at: boardstudio_model::mechanical::pair::forward(mapping, rail.at),
+        channel_center: boardstudio_model::mechanical::pair::forward(mapping, rail.channel_center),
+        tangent: boardstudio_model::mechanical::pair::forward_vector(mapping, rail.tangent),
+        normal: boardstudio_model::mechanical::pair::forward_vector(mapping, rail.normal),
+        disc_centers: rail
+            .disc_centers
+            .iter()
+            .map(|&point| boardstudio_model::mechanical::pair::forward(mapping, point))
+            .collect(),
+        ..rail.clone()
+    }
+}
+
 /// The shared construction subset of a mechanical configuration.
 ///
 /// Shared by a pair: plate/case `method` and `mount`, `integrated_plate_frame`,

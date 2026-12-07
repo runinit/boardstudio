@@ -573,6 +573,51 @@ fn mirror_support_mirrors_resolved_geometry_tangent_and_normal() {
 }
 
 #[test]
+fn mirror_rail_mirrors_resolved_geometry_tangent_normal_and_disc_centers() {
+    let mapping = pose(10.0, 5.0, 90.0);
+    let rail = ResolvedMagneticRail {
+        id: "rail-1".into(),
+        region_id: "region".into(),
+        outline_key: "outline".into(),
+        anchor: 0.25,
+        at: Vec2 { x: 2.0, y: 3.0 },
+        channel_center: Vec2 { x: 2.0, y: 5.5 },
+        tangent: Vec2 { x: 1.0, y: 0.0 },
+        normal: Vec2 { x: 0.0, y: 1.0 },
+        length: 20.0,
+        channel_width: 3.2,
+        pocket_depth: 2.1,
+        land_width: 8.6,
+        lower_z_band: (-2.1, 0.0),
+        upper_z_band: (0.0, 2.1),
+        profile: MagneticRailProfile::DiscArray { spacing_mm: 5.0 },
+        disc_centers: vec![Vec2 { x: -2.0, y: 5.5 }, Vec2 { x: 6.0, y: 5.5 }],
+        placement: Some(GasketPlacement::User),
+        pair_id: Some("pair-left-right".into()),
+        mirror_axis: None,
+        unlinked: false,
+        fit_error: None,
+    };
+    let mirrored = mirror_rail(mapping, &rail);
+    assert_point(mirrored.at, Vec2 { x: 7.0, y: 3.0 });
+    assert_point(mirrored.channel_center, Vec2 { x: 4.5, y: 3.0 });
+    assert_point(mirrored.tangent, Vec2 { x: 0.0, y: -1.0 });
+    assert_point(mirrored.normal, Vec2 { x: -1.0, y: 0.0 });
+    assert_eq!(mirrored.disc_centers.len(), 2);
+    assert_point(mirrored.disc_centers[0], Vec2 { x: 4.5, y: 7.0 });
+    assert_point(mirrored.disc_centers[1], Vec2 { x: 4.5, y: -1.0 });
+    assert_close(mirrored.length, rail.length);
+    assert_eq!(mirrored.profile, rail.profile);
+    let restored = mirror_rail(inverse_pose(mapping), &mirrored);
+    assert_point(restored.at, rail.at);
+    assert_point(restored.channel_center, rail.channel_center);
+    assert_point(restored.tangent, rail.tangent);
+    assert_point(restored.normal, rail.normal);
+    assert_point(restored.disc_centers[0], rail.disc_centers[0]);
+    assert_point(restored.disc_centers[1], rail.disc_centers[1]);
+}
+
+#[test]
 fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_untouched() {
     let mut configuration = configuration("board");
     configuration.method = PlateMethod::Cnc;

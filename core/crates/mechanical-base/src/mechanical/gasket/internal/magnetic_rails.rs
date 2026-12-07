@@ -141,10 +141,11 @@ impl InternalGasket<'_> {
         true
     }
 
-    /// Step 1 of coordinated planning: resolve user-authored magnetic rails
-    /// first and record their lands as exclusion zones for gasket supports.
+    /// Step 1 of coordinated planning: resolve pair-linked and user-authored
+    /// magnetic rails first and record their lands as exclusion zones for gasket supports.
     pub(super) fn plan_user_magnetic_rails(
         &mut self,
+        projected_rails: Vec<ResolvedMagneticRail>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let Some(spec) = self.magnetic_rail_spec() else {
@@ -152,13 +153,90 @@ impl InternalGasket<'_> {
         };
         let regions = self.rail_regions();
         let mut occupied_lands: Vec<Vec<Vec2>> = Vec::new();
-        for anchor in self
-            .config
-            .magnetic_rails
-            .iter()
-            .flatten()
-            .filter(|rail| rail.placement != Some(GasketPlacement::Generated))
-        {
+        let mut handled_ids: HashSet<String> = HashSet::new();
+        for mut rail in projected_rails {
+            let Some((region_index, (region, _runs))) = regions
+                .iter()
+                .enumerate()
+                .find(|(_, (region, _))| rail.id.starts_with(&format!("{}:", region.id)))
+                .or_else(|| {
+                    regions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, entry)| {
+                            let dist = self.rings[index]
+                                .points
+                                .iter()
+                                .zip(self.rings[index].points.iter().cycle().skip(1))
+                                .map(|(&a, &b)| {
+                                    crate::geometry2d::point_segment_distance(rail.at, a, b)
+                                })
+                                .fold(f64::INFINITY, f64::min);
+                            (dist, index, entry)
+                        })
+                        .min_by(|(a, ..), (b, ..)| a.total_cmp(b))
+                        .map(|(_, index, entry)| (index, entry))
+                })
+            else {
+                continue;
+            };
+            let candidate = Candidate {
+                at: rail.at,
+                normal: rail.normal,
+                tangent: rail.tangent,
+                anchor: rail.anchor,
+            };
+            rail.region_id = region.id.clone();
+            rail.outline_key = region.key.clone();
+            rail.channel_width = spec.channel_width;
+            rail.pocket_depth = spec.pocket_depth;
+            rail.land_width = self.rail_land_width();
+            rail.lower_z_band = (self.env.parting - spec.pocket_depth, self.env.parting);
+            rail.upper_z_band = (self.env.parting, self.env.parting + spec.pocket_depth);
+            rail.profile = spec.profile;
+            if rail.fit_error.is_none() {
+                rail.fit_error = if !rail.length.is_finite() || rail.length <= 0.0 {
+                    Some("Magnetic rail length must be finite and positive.".into())
+                } else if rail.length + 1e-9 < spec.min_segment_length_mm {
+                    Some(format!(
+                        "Magnetic rail length ({:.1} mm) is shorter than the {:.1} mm minimum segment length.",
+                        rail.length, spec.min_segment_length_mm
+                    ))
+                } else if matches!(spec.profile, MagneticRailProfile::DiscArray { .. })
+                    && rail.disc_centers.is_empty()
+                {
+                    Some("Magnetic rail is too short to fit a circular disc pocket.".into())
+                } else if !self.rail_fits(
+                    region_index,
+                    &candidate,
+                    rail.length,
+                    &spec,
+                    &occupied_lands,
+                    Some(&rail.id),
+                ) {
+                    Some(
+                        "The reflected magnetic rail does not fit on this half; move it clear of corners, openings, and other rails."
+                            .into(),
+                    )
+                } else {
+                    None
+                };
+            }
+            if rail.length.is_finite() && rail.length > 0.0 {
+                occupied_lands.push(self.rail_land_poly(&candidate, rail.length, &spec, 0.0));
+                self.user_rail_exclusions.push(self.rail_land_poly(
+                    &candidate,
+                    rail.length,
+                    &spec,
+                    self.env.clearance,
+                ));
+            }
+            handled_ids.insert(rail.id.clone());
+            result.magnetic_rails.push(rail);
+        }
+        for anchor in self.config.magnetic_rails.iter().flatten().filter(|rail| {
+            rail.placement != Some(GasketPlacement::Generated) && !handled_ids.contains(&rail.id)
+        }) {
             let Some((region_index, (region, runs))) = regions
                 .iter()
                 .enumerate()

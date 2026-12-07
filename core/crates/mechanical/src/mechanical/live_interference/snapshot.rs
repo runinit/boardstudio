@@ -87,6 +87,12 @@ pub(super) fn build_live_snapshot_impl(
             supports.push(support.clone());
         }
     }
+    let mut magnetic_rails = assembly.magnetic_rails.clone();
+    for rail in &inputs.magnetic_rails {
+        if !magnetic_rails.iter().any(|known| known.id == rail.id) {
+            magnetic_rails.push(rail.clone());
+        }
+    }
     let default_settings;
     let settings = match config.internal_gasket.as_ref() {
         Some(settings) => settings,
@@ -206,7 +212,7 @@ pub(super) fn build_live_snapshot_impl(
         holes,
         supports,
         tracks: assembly.gasket_tracks.clone(),
-        magnetic_rails: assembly.magnetic_rails.clone(),
+        magnetic_rails,
         closure_spec,
         magnetic_shell,
         mounts,

@@ -681,6 +681,7 @@ fn inputs_for(
         board_contours: contours.to_vec(),
         findings: Vec::new(),
         gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
     }
 }
 

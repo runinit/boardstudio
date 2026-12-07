@@ -607,34 +607,27 @@ pub struct GasketSpec<'a> {
     pub two_piece: Option<&'a TwoPieceSpec>,
 }
 
-pub fn pair_supports(
+fn canonical_pair_context(
     document: &ProjectDoc,
-    configuration: &MechanicalConfiguration,
     accepted_contours: &[Contour],
-    resolve_supports: inputs::ResolveGasketSupports<'_>,
-) -> Result<Vec<MechanicalGasketSupport>, String> {
-    let Some(instance) = document.physical_instance_id.as_ref().and_then(|id| {
+    kind: MechanicalFeatureKind,
+) -> Option<(String, ProjectDoc, Vec<Contour>)> {
+    let instance = document.physical_instance_id.as_ref().and_then(|id| {
         document
             .hardware
             .as_ref()?
             .instances
             .iter()
             .find(|instance| &instance.id == id)
-    }) else {
-        return Ok(Vec::new());
-    };
+    })?;
     if !document.hardware.as_ref().is_some_and(|hardware| {
         hardware.pairs.iter().any(|pair| {
             pair.members.contains(&instance.id)
-                && pair
-                    .features
-                    .iter()
-                    .any(|feature| feature.kind == MechanicalFeatureKind::GasketSupport)
+                && pair.features.iter().any(|feature| feature.kind == kind)
         })
     }) {
-        return Ok(Vec::new());
+        return None;
     }
-
     // Assembly receives parts and contours in the active half's frame. Pair
     // projection consumes canonical frames so it can independently orient the author.
     let mut canonical = document.clone();
@@ -643,17 +636,62 @@ pub fn pair_supports(
         inputs::mirror_document_parts(&mut canonical, document, &instance.board_id);
         contours = inputs::mirror_contours(contours);
     }
+    Some((instance.id.clone(), canonical, contours))
+}
+
+pub fn pair_supports(
+    document: &ProjectDoc,
+    configuration: &MechanicalConfiguration,
+    accepted_contours: &[Contour],
+    resolve_supports: inputs::ResolveGasketSupports<'_>,
+) -> Result<Vec<MechanicalGasketSupport>, String> {
+    let Some((instance_id, canonical, contours)) = canonical_pair_context(
+        document,
+        accepted_contours,
+        MechanicalFeatureKind::GasketSupport,
+    ) else {
+        return Ok(Vec::new());
+    };
+    let board_id = canonical
+        .hardware
+        .as_ref()
+        .and_then(|hardware| hardware.instances.iter().find(|i| i.id == instance_id))
+        .map(|instance| instance.board_id.clone())
+        .unwrap_or_else(|| configuration.board_id.clone());
     inputs::resolved_pair_gasket_supports_with(
         &canonical,
-        &[BoardContours {
-            board_id: instance.board_id.clone(),
-            contours,
-        }],
-        &MechanicalTarget::Instance {
-            instance_id: instance.id.clone(),
-        },
+        &[BoardContours { board_id, contours }],
+        &MechanicalTarget::Instance { instance_id },
         configuration,
         resolve_supports,
+    )
+}
+
+pub fn pair_magnetic_rails(
+    document: &ProjectDoc,
+    configuration: &MechanicalConfiguration,
+    accepted_contours: &[Contour],
+    resolve_rails: inputs::ResolveMagneticRails<'_>,
+) -> Result<Vec<ResolvedMagneticRail>, String> {
+    let Some((instance_id, canonical, contours)) = canonical_pair_context(
+        document,
+        accepted_contours,
+        MechanicalFeatureKind::MagneticRail,
+    ) else {
+        return Ok(Vec::new());
+    };
+    let board_id = canonical
+        .hardware
+        .as_ref()
+        .and_then(|hardware| hardware.instances.iter().find(|i| i.id == instance_id))
+        .map(|instance| instance.board_id.clone())
+        .unwrap_or_else(|| configuration.board_id.clone());
+    inputs::resolved_pair_magnetic_rails_with(
+        &canonical,
+        &[BoardContours { board_id, contours }],
+        &MechanicalTarget::Instance { instance_id },
+        configuration,
+        resolve_rails,
     )
 }
 

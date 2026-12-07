@@ -94,6 +94,7 @@ fn item_kind(item: &PlacementItem) -> &'static str {
         } => "Closure screw",
         PlacementItem::Mount { .. } => "Suspension mount",
         PlacementItem::GasketSupport { .. } => "Gasket support",
+        PlacementItem::MagneticRail { .. } => "Magnetic rail",
     }
 }
 

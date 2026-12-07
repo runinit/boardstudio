@@ -55,6 +55,9 @@ impl ArchitectureCompiler for GasketCompiler {
                     resolve_supports: &|doc, contours| {
                         crate::resolve::resolve(doc, contours).gasket_supports
                     },
+                    resolve_rails: &|doc, contours| {
+                        crate::resolve::resolve(doc, contours).magnetic_rails
+                    },
                 },
             )
         {

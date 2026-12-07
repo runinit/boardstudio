@@ -564,6 +564,11 @@ pub(crate) fn blocker_label(
         LiveBlockerKind::Port => format!("{id} port"),
         LiveBlockerKind::SiblingMount => format!("{id} mount"),
         LiveBlockerKind::SiblingGasket => format!("{id} gasket"),
+        LiveBlockerKind::SiblingMagneticRail => format!("{id} magnetic rail"),
+        LiveBlockerKind::StepLip => "alignment step lip".to_owned(),
+        LiveBlockerKind::Pcb => "PCB".to_owned(),
+        LiveBlockerKind::CaseExterior => "case exterior".to_owned(),
+        LiveBlockerKind::MagneticFit => "magnetic closure fit".to_owned(),
         LiveBlockerKind::KeycapEnvelope => format!("{id} keycap"),
         LiveBlockerKind::Component => id.to_owned(),
     }
@@ -880,6 +885,7 @@ fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> Pl
                 ..solid.clone()
             })
         }
+        PlacementGeometry::MagnetPocket(_) | PlacementGeometry::MagneticRail(_) => geometry.clone(),
     }
 }
 
@@ -922,6 +928,7 @@ fn describe_geometry(
             };
             build_gasket_meshes([&lower_id, &stem_id, &upper_id], solid)
         }
+        PlacementGeometry::MagnetPocket(_) | PlacementGeometry::MagneticRail(_) => Vec::new(),
     }
 }
 
@@ -934,6 +941,11 @@ fn current_pose_for(geometry: &PlacementGeometry) -> CachedProxyPose {
         PlacementGeometry::GasketSolid(solid) => CachedProxyPose::Rigid2d(Pose2 {
             at: solid_pad_center(solid),
             rotation: solid.tangent.y.atan2(solid.tangent.x).to_degrees(),
+        }),
+        PlacementGeometry::MagnetPocket(pocket) => CachedProxyPose::Translation(pocket.at),
+        PlacementGeometry::MagneticRail(rail) => CachedProxyPose::Rigid2d(Pose2 {
+            at: rail.channel_center,
+            rotation: rail.tangent.y.atan2(rail.tangent.x).to_degrees(),
         }),
     }
 }
@@ -983,7 +995,11 @@ fn placement_blocker_scene_ids(
         | PlacementObstacleKind::Stabilizer
         | PlacementObstacleKind::Battery
         | PlacementObstacleKind::PortOpening
-        | PlacementObstacleKind::SiblingMount => vec![raw.to_owned()],
+        | PlacementObstacleKind::SiblingMount
+        | PlacementObstacleKind::SiblingMagneticRail => vec![raw.to_owned()],
+        PlacementObstacleKind::StepLip | PlacementObstacleKind::MagneticFit => {
+            vec!["bottom".to_owned(), "top".to_owned()]
+        }
     };
     if let Some(reference) = part_references.get(raw)
         && !ids.iter().any(|existing| existing == reference)
@@ -1104,6 +1120,8 @@ pub(crate) fn build_placement_live_frame(
         let item_id = match &world_geom {
             PlacementGeometry::ScrewBore(b) => b.mount_id.clone(),
             PlacementGeometry::GasketSolid(s) => s.support_id.clone(),
+            PlacementGeometry::MagnetPocket(p) => p.mount_id.clone(),
+            PlacementGeometry::MagneticRail(r) => r.rail_id.clone(),
         };
         item_proxy_ids
             .entry(item_id.clone())

@@ -111,6 +111,7 @@ pub(crate) fn project_placement_handles(
                 handle.invalid = invalid;
                 handles.push(handle);
             }
+            PlacementItem::MagneticRail { .. } => {}
         }
     }
     if let Some(battery) = &configuration.battery

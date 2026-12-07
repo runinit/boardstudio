@@ -332,6 +332,7 @@ fn compiled_tadpole_pins_match_the_preview_with_zero_drift() {
         board_contours: contours,
         findings: Vec::new(),
         gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
     };
     let evaluator = PlacementEvaluator::new(&document, &inputs, &assembly);
     let support = assembly.gasket_supports.first().expect("compiled support");
@@ -922,6 +923,7 @@ fn compiled_magnetic_draft(
         board_contours: contours,
         findings: Vec::new(),
         gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
     };
     (
         PlacementEvaluator::new(&document, &inputs, &assembly),

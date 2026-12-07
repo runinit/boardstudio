@@ -659,6 +659,7 @@ fn CaseViewportStage(
                         };
                         vec![format!("live-proxy:mount:{kind}/{}", mount.id)]
                     }
+                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::MagneticRail { .. } => Vec::new(),
                 })
                 .unwrap_or_default();
         (Some(Rc::new(buffers)), callout, companion, selected)

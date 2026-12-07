@@ -34,13 +34,15 @@ pub(crate) fn default_magnets() -> CaseClosureSpec {
 pub(crate) enum ClosureKind {
     Screws,
     Magnets,
+    MagneticRails,
 }
 
-/// The closure the compiler builds: only `Magnets` branches to magnetic rails,
-/// so an absent or snap closure reads as outboard screws.
+/// The closure the compiler builds: only `Magnets` and `MagneticRails` branch to
+/// magnetic closures, so an absent or snap closure reads as outboard screws.
 pub(crate) fn closure_kind(closure: Option<&CaseClosureSpec>) -> ClosureKind {
     match closure {
         Some(CaseClosureSpec::Magnets { .. }) => ClosureKind::Magnets,
+        Some(CaseClosureSpec::MagneticRails { .. }) => ClosureKind::MagneticRails,
         _ => ClosureKind::Screws,
     }
 }
@@ -56,8 +58,12 @@ pub(crate) fn closure_for_kind(
         (Some(existing @ CaseClosureSpec::Magnets { .. }), ClosureKind::Magnets) => {
             existing.clone()
         }
+        (Some(existing @ CaseClosureSpec::MagneticRails { .. }), ClosureKind::MagneticRails) => {
+            existing.clone()
+        }
         (_, ClosureKind::Screws) => CaseClosureSpec::Screws { hardware_id: None },
         (_, ClosureKind::Magnets) => default_magnets(),
+        (_, ClosureKind::MagneticRails) => CaseClosureSpec::default_magnetic_rails(),
     }
 }
 

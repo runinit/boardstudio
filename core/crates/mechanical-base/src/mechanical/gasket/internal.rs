@@ -28,6 +28,7 @@ pub struct GasketInputs<'a> {
     pub keepouts: &'a KeepoutMap,
     pub accepted_contours: &'a [Contour],
     pub resolve_supports: crate::mechanical::inputs::ResolveGasketSupports<'a>,
+    pub resolve_rails: crate::mechanical::inputs::ResolveMagneticRails<'a>,
 }
 
 pub fn reconcile_installation(config: &mut MechanicalConfiguration) {
@@ -51,6 +52,7 @@ pub(super) fn generate(
         keepouts,
         accepted_contours,
         resolve_supports,
+        resolve_rails,
     } = inputs;
     let style = spec.style;
     let carrier = effective_carrier(spec);
@@ -261,7 +263,8 @@ pub(super) fn generate(
         env: &env,
     };
     gasket.resolve_closures(&caps, result)?;
-    gasket.plan_user_magnetic_rails(result)?;
+    let projected_rails = pair_magnetic_rails(document, config, accepted_contours, resolve_rails)?;
+    gasket.plan_user_magnetic_rails(projected_rails, result)?;
     let projected = pair_supports(document, config, accepted_contours, resolve_supports)?;
     let mut chosen = gasket.plan_supports(projected, result)?;
     gasket.reconcile_mirrors(&mut chosen, result)?;
