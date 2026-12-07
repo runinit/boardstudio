@@ -1142,6 +1142,17 @@ class Smoke:
                                  and rail_profile_of(project) == profile else None),
                         f"rail profile switch to {label}", 60)
 
+    def select_gasket_style(self, style, label):
+        """Switch the gasket style (`poron-strip`, `o-ring`, ...) through its
+        locked VisualChoice label and wait for the persisted architecture."""
+        before = self.project()
+        if gasket_style_of(before) == style:
+            return before
+        self.button(label)
+        return wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
+                                 and gasket_style_of(project) == style else None),
+                        f"gasket style switch to {label}", 60)
+
     def set_testid_value(self, selector, value):
         """Set a `data-testid` numeric input (or wrapper containing one) through
         the native setter so change handlers observe the edit."""
@@ -1167,12 +1178,13 @@ class Smoke:
         })()""", selector, str(value)), f"{selector} -> {value}", 10)
 
     def case_magnetic_tour(self):
-        """Magnetic closure tour (Wave CMR-2C): switch to Magnetic rails
-        (Bar strip and Circular disc array) and discrete Magnets, verify the
-        translucent dual-half 3D preview, drag a rail handle with zero canonical
-        commits, inspect blocker rows when present, edit rail length and Fill
-        run, Apply as a single Undo step (or Cancel if blocked), and restore
-        with Escape. Runs after `case_placement_tour`."""
+        """Magnetic closure tour (Wave CMR-2C): switch to O-ring perimeter
+        so all 4 compact 2x2 runs fit uninterrupted magnetic rails, test
+        Bar strip / Circular disc array / discrete Magnets switching, verify
+        the translucent dual-half 3D preview, resize/drag a rail handle with zero
+        canonical commits, inspect blocker rows when present, Fill run, Apply as
+        a single Undo step (or Cancel if blocked), and restore with Escape.
+        Runs after `case_placement_tour`."""
         if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
                 .some(el => el.textContent.trim() === 'Assembly settings'
                     && el.getClientRects().length && !el.disabled)"""):
@@ -1183,6 +1195,8 @@ class Smoke:
                     .some(el => el.textContent.trim() === 'Assembly settings'
                         && el.getClientRects().length && !el.disabled)"""):
                 self.button("Assembly settings")
+        self.select_gasket_style("o-ring", "O-ring")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry for O-ring gasket", 120)
 
         # --- Closure switching: Magnetic rails (Bar), DiscArray, Magnets.
         self.select_closure("magnetic-rails")
@@ -1203,7 +1217,7 @@ class Smoke:
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry back on magnetic rails", 120)
         placement_before = self.project()
 
-        # --- Translucent dual-half preview plus rail drag/highlight.
+        # --- Translucent dual-half preview plus rail resize/drag/highlight.
         self.placement_open(target="Edit mounts")
         both = self.evaluate(f"""(() => {{
             const panel = document.querySelector('{PLACEMENT_PANEL}');
@@ -1218,10 +1232,38 @@ class Smoke:
         }})()""")
         require(both, "magnetic placement did not overlay the translucent 3D canvas")
         print("PASS Case magnetic translucent dual-half preview", flush=True)
-        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         handle = self.case_handle_point(("mag-rail-handle:",))
         require(handle is not None, "no magnetic rail handle available for the drag check")
+        rail_handle_id = handle["id"]
         revision_before_drag = self.project()["revision"]
+
+        # Select the rail handle and shorten its length first so it has slide slack.
+        input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN, UP)
+        length_state = wait_for(lambda: self.evaluate(f"""(() => {{
+            const root = document.querySelector('{RAIL_LENGTH}');
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            if (!input) return null;
+            const value = parseFloat(input.value);
+            const min = input.min ? parseFloat(input.min) : value;
+            const max = input.max ? parseFloat(input.max) : value;
+            return Number.isFinite(value) ? {{value, min, max}} : null;
+        }})()"""), "placement-rail-length input", 10)
+        cur_len = length_state["value"]
+        min_len = length_state["min"]
+        max_len = length_state["max"]
+        if cur_len - min_len >= 2.0:
+            target_len = round(max(min_len, cur_len - 6.0), 2)
+        elif max_len - cur_len >= 2.0:
+            target_len = round(min(max_len, cur_len + 2.0), 2)
+        else:
+            target_len = round((min_len + max_len) / 2.0, 2)
+        self.set_testid_value(RAIL_LENGTH, target_len)
+        require(self.project()["revision"] == revision_before_drag,
+                "rail length edit committed before Apply")
+
+        # Drag the selected rail handle without premature commit.
+        handle = self.case_handle_point(rail_handle_id)
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
         self.arm_case_live()
         rect = self.case_canvas_rect()
         cx = round(rect["left"] + rect["width"] / 2)
@@ -1236,10 +1278,7 @@ class Smoke:
                 max(round(rect["top"]) + 20, min(round(rect["top"] + rect["height"]) - 20, handle["y"] + dy)),
             )
         mid = (round((handle["x"] + drag_end[0]) / 2), round((handle["y"] + drag_end[1]) / 2))
-        input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN,
-                      move(mid[0], mid[1], 60), move(drag_end[0], drag_end[1], 80))
-        wait_for(lambda: len(self.case_live_state()["frames"]) >= 2,
-                 "magnetic live frames during drag", 20)
+        self.drag_legs((handle["x"], handle["y"]), [mid, drag_end], steps=3, step_duration_ms=40)
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during rail drag: {len(frames)}")
@@ -1263,29 +1302,7 @@ class Smoke:
                     f"blocker rows did not name the magnetic item: {rows}")
             print("PASS Case magnetic obstacle highlight blocker rows", flush=True)
 
-        # Length edit through the locked test-id, then Fill run when offered.
-        length_state = self.evaluate(f"""(() => {{
-            const root = document.querySelector('{RAIL_LENGTH}');
-            const input = root && (root.matches('input') ? root : root.querySelector('input'));
-            if (!input) return null;
-            const value = parseFloat(input.value);
-            const min = input.min ? parseFloat(input.min) : value;
-            const max = input.max ? parseFloat(input.max) : value;
-            return Number.isFinite(value) ? {{value, min, max}} : null;
-        }})()""")
-        require(length_state is not None, "selected rail showed no placement-rail-length input")
-        cur_len = length_state["value"]
-        min_len = length_state["min"]
-        max_len = length_state["max"]
-        if cur_len - min_len >= 2.0:
-            target_len = round(cur_len - 2.0, 2)
-        elif max_len - cur_len >= 2.0:
-            target_len = round(cur_len + 2.0, 2)
-        else:
-            target_len = round((min_len + max_len) / 2.0, 2)
-        self.set_testid_value(RAIL_LENGTH, target_len)
-        require(self.project()["revision"] == revision_before_drag,
-                "rail length edit committed before Apply")
+        # Restore clear span via Fill run when offered (still session-only).
         if self.evaluate(f"!!document.querySelector('{RAIL_FILL_RUN}')"):
             self.click(RAIL_FILL_RUN)
             require(self.project()["revision"] == revision_before_drag,
@@ -1431,10 +1448,7 @@ class Smoke:
                     round(rect["top"] + rect["height"] / 2))
         mid = (round((handle["x"] + drag_end[0]) / 2),
                round((handle["y"] + drag_end[1]) / 2))
-        input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN,
-                      move(mid[0], mid[1], 60), move(drag_end[0], drag_end[1], 80))
-        wait_for(lambda: len(self.case_live_state()["frames"]) >= 2,
-                 "placement live frames during drag", 20)
+        self.drag_legs((handle["x"], handle["y"]), [mid, drag_end], steps=3, step_duration_ms=40)
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during placement drag: {len(frames)}")
@@ -1748,6 +1762,17 @@ def closure_of(project):
         closure = ((configuration or {}).get("architecture") or {}).get("closure")
         if closure is not None:
             return closure
+    return None
+
+
+def gasket_style_of(project):
+    """Persisted gasket style (`poron-strip`, `o-ring`, ...), or None."""
+    configurations = [project.get("mechanical")]
+    configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
+    for configuration in configurations:
+        style = ((configuration or {}).get("architecture") or {}).get("style")
+        if style is not None:
+            return style
     return None
 
 

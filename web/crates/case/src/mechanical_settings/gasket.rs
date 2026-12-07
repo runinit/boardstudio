@@ -252,7 +252,9 @@ fn gasket_style_choices(carrier: GasketCarrier) -> Vec<VisualChoice<GasketStyle>
     .filter(|(style, ..)| {
         EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier)
     })
-    .map(|(style, label, detail, diagram)| VisualChoice::new(style, label, detail, diagram))
+    .map(|(style, label, detail, diagram)| {
+        VisualChoice::new(style, label, detail, diagram).with_aria_label(label)
+    })
     .collect()
 }
 

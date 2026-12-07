@@ -192,9 +192,10 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour", "magnetic"])
 
     def test_magnetic_closure_helpers_read_persisted_architecture(self):
-        rails = {"mechanical": {"architecture": {"closure": {
+        rails = {"mechanical": {"architecture": {"style": "o-ring", "closure": {
             "kind": "magnetic-rails", "profile": {"kind": "disc-array", "spacingMm": 8.0}}},
             "magneticRails": [{"id": "r1"}]}, "hardware": {"instances": []}}
+        self.assertEqual(drag.gasket_style_of(rails), "o-ring")
         self.assertEqual(drag.closure_kind_of(rails), "magnetic-rails")
         self.assertEqual(drag.rail_profile_of(rails), "disc-array")
         self.assertEqual(drag.magnetic_rail_anchors(rails), [{"id": "r1"}])
