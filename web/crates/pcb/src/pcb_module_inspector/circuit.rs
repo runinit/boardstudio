@@ -2,7 +2,7 @@ use boardstudio_application::AcceptedSnapshot;
 use boardstudio_model::model::{Board, EditOperation, ModuleDefinition, Pose2};
 use boardstudio_web_ui_model::state::ComponentPlacementAction;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
@@ -60,7 +60,7 @@ pub(super) fn render(
 
     rsx! {
         if let Some(circuit) = &definition.circuit {
-            DisclosureCard { title: "Use circuit on PCB", default_open: true,
+            PanelAccordion { title: "Use circuit on PCB", default_open: true,
                 p { "Creates an independent, editable copy. Choose host nets for explicit joins; other nets remain local to this copy." }
                 for port in circuit.ports.keys().cloned() {
                     SelectField::<String> {
@@ -115,7 +115,7 @@ pub(super) fn render(
                 }
             }
         }
-        DisclosureCard { title: "Individual components", default_open: true,
+        PanelAccordion { title: "Individual components", default_open: true,
             p { "Place available source footprints independently. Component heights and assembly completeness need separate review." }
             if let Some(circuit) = &definition.circuit {
                 for (index, constituent) in definition.constituents.iter().enumerate() {

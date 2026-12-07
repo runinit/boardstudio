@@ -4,7 +4,7 @@ use boardstudio_application::EditResolver;
 use boardstudio_core_mechanical_base::electrical::{ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS};
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::SubSection;
 use boardstudio_web_ui_shared::ui::toggle_group::{ToggleGroup, ToggleItem};
 use dioxus::prelude::*;
 
@@ -266,7 +266,7 @@ pub(super) fn assignment_group(
         return rsx! {};
     }
     rsx! {
-        DisclosureCard { default_open: false, title: title.to_owned(), badge: rows.len().to_string(),
+        SubSection { title: title.to_owned(), badge: rows.len().to_string(),
             for row in rows.iter() {
                 {assignment_row(row, plan, on_pin)}
             }

@@ -2,7 +2,7 @@ use boardstudio_core_mechanical_base::electrical::ElectricalPlan;
 use boardstudio_model::model::ElectricalHandoffBaseline;
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;
-use boardstudio_web_ui_shared::inspector_primitives::{DisclosureCard, FindingCard, ItemCard};
+use boardstudio_web_ui_shared::inspector_primitives::{FindingCard, ItemCard, PanelAccordion};
 use boardstudio_web_ui_shared::ui::alert::{Alert, AlertVariant};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
@@ -31,7 +31,7 @@ pub(super) fn diagnostics(plan: &ElectricalPlan) -> Element {
     rsx! {
         {cards(0, visible_count, "")}
         if overflow_count > 0 {
-            DisclosureCard {
+            PanelAccordion {
                 title: if overflow_count == 1 {
                     "Show 1 more diagnostic".to_owned()
                 } else {
@@ -76,7 +76,7 @@ pub(super) fn protected_handoff(
                 title: "Protected handoff",
             if let Some(handoff) = handoff {
                 p { class: "od-hint", "Pins protected by PCB handoff at revision {handoff.revision}." }
-                DisclosureCard { default_open: false, title: "Review PCB remap",
+                PanelAccordion { default_open: false, title: "Review PCB remap",
                     p { class: "od-hint", "Changing a protected assignment creates a new hardware revision." }
                     Button {
                         variant: ButtonVariant::Secondary,

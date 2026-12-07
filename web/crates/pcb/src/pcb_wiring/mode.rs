@@ -10,7 +10,9 @@ use boardstudio_application::{
 };
 use boardstudio_core_mechanical_base::electrical::{self, ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The accepted board plan matching `identity`; ADR-0005 `Unchanged` stays in `replace_document_resolver`.
 pub(crate) fn current_plan_for(
@@ -33,6 +35,43 @@ pub(crate) fn current_plan_for(
 
 /// One electrical preview-then-resolve shared by firmware-position and pin locks.
 pub(super) fn resolve_preview_plan(document: &ProjectDoc, board_id: &str) -> ElectricalPlan {
+    resolve_plan_in_mode(document, board_id, board_mode(document, board_id))
+}
+
+/// Accepted document, board and mode one proposed plan was resolved for.
+type ProposedPlanEntry = (Arc<ProjectDoc>, String, ElectricalMode, Rc<ElectricalPlan>);
+
+thread_local! {
+    /// The last proposed-mode plan, shared by the inspector's review gate and
+    /// the Nets panel pin budget so one accepted document resolves once.
+    static PROPOSED_PLAN: RefCell<Option<ProposedPlanEntry>> = const { RefCell::new(None) };
+}
+
+/// The plan `board_id` would resolve to in `mode`, keeping its controller and locks.
+pub(super) fn proposed_plan(
+    document: &Arc<ProjectDoc>,
+    board_id: &str,
+    mode: ElectricalMode,
+) -> Rc<ElectricalPlan> {
+    PROPOSED_PLAN.with_borrow_mut(|cache| {
+        if let Some((cached, id, cached_mode, plan)) = cache.as_ref()
+            && Arc::ptr_eq(cached, document)
+            && id == board_id
+            && *cached_mode == mode
+        {
+            return plan.clone();
+        }
+        let plan = Rc::new(resolve_plan_in_mode(document, board_id, mode));
+        *cache = Some((document.clone(), board_id.to_owned(), mode, plan.clone()));
+        plan
+    })
+}
+
+fn resolve_plan_in_mode(
+    document: &ProjectDoc,
+    board_id: &str,
+    mode: ElectricalMode,
+) -> ElectricalPlan {
     use boardstudio_core_mechanical_base::electrical::{ElectricalPlanRequest, resolve};
 
     let configuration = document.hardware.as_ref().and_then(|hardware| {
@@ -44,7 +83,7 @@ pub(super) fn resolve_preview_plan(document: &ProjectDoc, board_id: &str) -> Ele
     resolve(ElectricalPlanRequest {
         document: document.clone(),
         instance_id: None,
-        mode: configuration.map_or(ElectricalMode::Matrix, |item| item.mode),
+        mode,
         locks: configuration.map_or_else(Default::default, |item| item.locks.clone()),
         controller_profile: None,
         board_id: Some(board_id.to_owned()),

@@ -136,6 +136,109 @@ pub fn unsaved_pcb_holes(
     })
 }
 
+/// How one saved closure mount relates to the PCB, as a read-only review label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosureMountTransfer {
+    /// The boss envelope overlaps the PCB: the closure fastens through a PCB mounting hole.
+    TransferablePcbMount,
+    /// The boss envelope lies wholly outside the PCB outline: the closure fastens the
+    /// Case shells only, so the PCB has nothing to drill for it.
+    CaseOnlyOutboard,
+}
+
+/// One saved closure mount with its PCB transfer label, in Board frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClosureMountClassification {
+    pub mount_id: String,
+    pub at: Vec2,
+    pub envelope_diameter: f64,
+    pub transfer: ClosureMountTransfer,
+}
+
+/// Labels each saved closure mount of `configuration` as a transferable PCB mount
+/// or a Case-only outboard closure.
+///
+/// Read-only: it neither filters nor changes the holes that closure projection
+/// (`desired_board_holes` / `project_with_contours`) derives, so transferable
+/// closure rules stay exactly as they are. Suspension mounts are not closures and
+/// are never listed.
+pub fn classify_closure_mounts(
+    document: &ProjectDoc,
+    board_contours: &[BoardContours],
+    configuration: &MechanicalConfiguration,
+    flipped: bool,
+) -> Vec<ClosureMountClassification> {
+    let Some(mounts) = configuration.closure_mounts.as_ref() else {
+        return Vec::new();
+    };
+    let contours =
+        super::inputs::case_contours(document, board_contours, &configuration.board_id).0;
+    mounts
+        .iter()
+        .map(|mount| {
+            let at = Vec2 {
+                x: if flipped { -mount.at.x } else { mount.at.x },
+                y: mount.at.y,
+            };
+            let envelope_diameter = boss_clearance(mount, configuration.clearance);
+            let transfer = if overlaps_pcb(at, envelope_diameter, &contours) {
+                ClosureMountTransfer::TransferablePcbMount
+            } else {
+                ClosureMountTransfer::CaseOnlyOutboard
+            };
+            ClosureMountClassification {
+                mount_id: mount.id.clone(),
+                at,
+                envelope_diameter,
+                transfer,
+            }
+        })
+        .collect()
+}
+
+/// How one desired PCB mounting hole compares with the generated holes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PcbMountHoleStatus {
+    /// A generated hole already matches position and drill.
+    Present,
+    /// A generated hole sits here with a different drill diameter.
+    DrillMismatch,
+    /// No generated hole exists here yet.
+    Missing,
+}
+
+/// One desired PCB mounting hole in Board frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbMountPreviewHole {
+    pub at: Vec2,
+    pub drill_diameter: f64,
+    pub status: PcbMountHoleStatus,
+}
+
+/// Read-only review of what a mounting-hole adoption would change for one
+/// accepted revision; adapters pair it with their snapshot identity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbMountReview {
+    pub revision: u64,
+    /// Desired holes, Board frame.
+    pub holes: Vec<PcbMountPreviewHole>,
+    /// Generated holes no longer desired, Board frame.
+    pub stale: Vec<Vec2>,
+    /// Saved closure mounts with their PCB transfer label, Board frame.
+    pub closures: Vec<ClosureMountClassification>,
+    /// Whether an adoption would commit a change.
+    pub needs_apply: bool,
+}
+
+impl PcbMountReview {
+    /// Case-only outboard closures: Case shell fasteners with no PCB transfer.
+    pub fn case_only_closures(&self) -> impl Iterator<Item = &ClosureMountClassification> {
+        self.closures
+            .iter()
+            .filter(|item| item.transfer == ClosureMountTransfer::CaseOnlyOutboard)
+    }
+}
+
 /// Shared desired-hole collector used by both `pcb_mount_requirements` (Case frame)
 /// and `project_with_contours` / `desired_board_holes` (Board frame).
 fn collect_configuration_holes(
@@ -640,4 +743,67 @@ fn js_number_to_string(value: f64) -> String {
         format!("{}.{}", &digits[..1], fraction)
     };
     format!("{}{mantissa}e+{power}", if negative { "-" } else { "" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{board, rectangle, rigid_configuration};
+
+    fn mount(id: &str, x: f64, y: f64) -> Mount {
+        Mount {
+            id: id.into(),
+            at: Vec2 { x, y },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(5.0),
+            height: None,
+        }
+    }
+
+    #[test]
+    fn closure_classification_labels_outboard_mounts_without_changing_projection() {
+        let mut document = ProjectDoc::empty("doc", "Fixture");
+        document.boards.push(board("board", vec![], 1.6));
+        let contours = [BoardContours {
+            board_id: "board".into(),
+            contours: vec![rectangle(0.0, 0.0, 80.0, 50.0)],
+        }];
+        let mut configuration = rigid_configuration("board");
+        configuration.closure_mounts = Some(vec![
+            mount("inside", 10.0, 10.0),
+            mount("edge", 81.0, 25.0),
+            mount("outboard", 95.0, 25.0),
+        ]);
+        document.mechanical = Some(configuration.clone());
+        // Transferable closure rules are unchanged: every closure still projects a hole.
+        let before = desired_board_holes(&document, &contours, "board");
+        assert_eq!(before.len(), 3);
+
+        let labels = classify_closure_mounts(&document, &contours, &configuration, false)
+            .into_iter()
+            .map(|item| (item.mount_id, item.transfer))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                ("inside".into(), ClosureMountTransfer::TransferablePcbMount),
+                // The boss envelope still reaches the board edge.
+                ("edge".into(), ClosureMountTransfer::TransferablePcbMount),
+                ("outboard".into(), ClosureMountTransfer::CaseOnlyOutboard),
+            ]
+        );
+        // A flipped instance mirrors into Board frame before classifying.
+        let flipped = classify_closure_mounts(&document, &contours, &configuration, true);
+        assert!(
+            flipped
+                .iter()
+                .all(|item| item.transfer == ClosureMountTransfer::CaseOnlyOutboard)
+        );
+        assert_eq!(flipped[2].at, Vec2 { x: -95.0, y: 25.0 });
+        assert_eq!(desired_board_holes(&document, &contours, "board"), before);
+
+        configuration.closure_mounts = None;
+        assert!(classify_closure_mounts(&document, &contours, &configuration, false).is_empty());
+    }
 }

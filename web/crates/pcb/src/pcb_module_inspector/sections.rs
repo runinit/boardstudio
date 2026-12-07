@@ -6,7 +6,7 @@ use boardstudio_model::model::{
 use boardstudio_web_ui_shared::inspector_fields::{
     NumericField, SelectField, TOUCH_CLS, TextCommitField, ToggleField,
 };
-use boardstudio_web_ui_shared::inspector_primitives::DisclosureCard;
+use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
@@ -302,7 +302,7 @@ pub(super) fn render_vik_section(
     let automatic_connector_id_for_toggle = automatic_connector_id.clone();
 
     rsx! {
-        DisclosureCard { title: "VIK connection", default_open: true,
+        PanelAccordion { title: "VIK connection", default_open: true,
             ToggleField {
                 label: "Assign host connection",
                 checked: draft.connection.is_some(),

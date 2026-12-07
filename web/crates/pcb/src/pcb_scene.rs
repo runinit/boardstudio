@@ -12,6 +12,7 @@ use std::{
     rc::Rc,
 };
 
+mod mount_holes;
 mod nets;
 mod parts;
 
@@ -291,6 +292,7 @@ pub fn PcbScene(props: PcbSceneProps) -> Element {
             super::pcb_module_footprints::PcbFindingMarkers {
                 snapshot: snapshot.clone(), board_id: scope.board_id.clone(),
             }
+            mount_holes::PcbMountHoleOverlay { scope: scope.clone(), token: snapshot.token }
         }
     }
 }
