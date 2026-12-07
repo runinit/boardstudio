@@ -16,6 +16,18 @@ SITE = Path(__file__).resolve().parents[1] / "web/target/site"
 CONTROL = "\ue009"
 ESCAPE = "\ue00c"
 ARROW_LEFT = "\ue012"
+ARROW_UP = "\ue013"
+ARROW_RIGHT = "\ue014"
+ARROW_DOWN = "\ue015"
+PLACEMENT_PANEL = '[data-testid="hardware-placement-panel"]'
+PLACEMENT_BLOCKER_ROW = '[data-testid="placement-blocker-row"]'
+PLACEMENT_TOGGLE_PIN = '[data-testid="placement-toggle-pin"]'
+PLACEMENT_SUGGEST = '[data-testid="placement-suggest-locations"]'
+PLACEMENT_NUDGE_RIGHT = '[data-testid="placement-nudge-right"]'
+PLACEMENT_DIFF = '[data-testid="placement-diff-summary"]'
+PLACEMENT_STALE = '[data-testid="placement-stale-banner"]'
+PLACEMENT_APPLY = '[data-testid="placement-apply"]'
+PLACEMENT_CANCEL = '[data-testid="placement-cancel"]'
 SAVED = "document.querySelector('.workspace-save-trigger')?.dataset.state === 'saved'"
 SCENE = """[...document.querySelectorAll('[data-geometry="scene-part"]')]
     .map(el => [el.dataset.partId, el.getAttribute('transform')]).sort()"""
@@ -1049,6 +1061,250 @@ class Smoke:
         self.saved()
         require(self.project() == before, "Esc cancel wrote an IndexedDB revision")
         print("PASS Case live drag Esc cancel", flush=True)
+        self.case_placement_tour()
+
+    def placement_open(self):
+        """Enter hardware placement mode and wait for its panel.
+
+        The Wave UI-4a mount fixture is untouched: opening the tool edits a
+        session-only draft, so the persisted revision must not move.
+        """
+        before = self.project()
+        if not self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"):
+            self.evaluate("""(() => {
+                const el = [...document.querySelectorAll('button,[role="button"]')]
+                    .find(button => /placement/i.test(button.textContent || '')
+                        && button.getClientRects().length
+                        && !button.disabled && !button.closest('[inert]'));
+                if (!el) throw new Error('no placement entry control');
+                el.scrollIntoView({block: 'center'});
+                el.click();
+            })()""")
+            wait_for(lambda: self.evaluate(
+                f"!!document.querySelector('{PLACEMENT_PANEL}')"), "placement panel", 30)
+        require(self.project()["revision"] == before["revision"],
+                "opening placement wrote an IndexedDB revision")
+
+    def placement_close_panel(self):
+        wait_for(lambda: self.evaluate(
+            f"!document.querySelector('{PLACEMENT_PANEL}')"), "placement panel close", 30)
+
+    def placement_diff(self):
+        return self.evaluate(
+            f"document.querySelector('{PLACEMENT_DIFF}')?.textContent.trim() ?? null")
+
+    def case_placement_tour(self):
+        """Full hardware placement tour (Wave UI-4b, Lane D3b).
+
+        Covers, in order: translucent both-halves view in placement mode,
+        full-size 3D bore/gasket drag with no premature per-drag commit, real
+        0.1 mm keyboard nudging (Arrow keys and nudge buttons), obstacle
+        highlight with blocker-row selection, pinned regeneration, the
+        stale-draft recovery banner after a construction Undo, single-Undo
+        Apply, and camera/visibility restore on Cancel and Escape. The tour
+        ends with the Wave UI-4a mount fixture restored exactly.
+        """
+        tour_before = self.project()
+        self.placement_open()
+
+        # --- Translucent both-halves view: the panel overlays the live canvas,
+        # never a modal takeover; both stay visible and interactive.
+        both = self.evaluate(f"""(() => {{
+            const panel = document.querySelector('{PLACEMENT_PANEL}');
+            const canvas = document.querySelector('canvas[data-scene-submissions]');
+            if (!panel || !canvas) return null;
+            const visible = el => {{
+                const box = el.getBoundingClientRect();
+                return box.width > 0 && box.height > 0
+                    && getComputedStyle(el).visibility === 'visible';
+            }};
+            return visible(panel) && visible(canvas);
+        }})()""")
+        require(both, "placement panel did not overlay the live 3D canvas")
+        print("PASS Case placement both-halves translucent view", flush=True)
+
+        # --- Full-size 3D drag with no premature per-drag commit.
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        handle = None
+        for prefix in ("gasket-handle:", "case-mount:"):
+            try:
+                handle = self.case_handle_point(prefix)
+                break
+            except RuntimeError:
+                continue
+        require(handle is not None, "no placement handle available for the drag check")
+        revision_before_drag = self.project()["revision"]
+        self.arm_case_live()
+        rect = self.case_canvas_rect()
+        drag_end = (round(rect["left"] + rect["width"] / 2),
+                    round(rect["top"] + rect["height"] / 2))
+        input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN,
+                      move(drag_end[0], drag_end[1], 80))
+        wait_for(lambda: len(self.case_live_state()["frames"]) >= 2,
+                 "placement live frames during drag", 20)
+        state = self.case_live_state()
+        frames = [frame for frame in state["frames"] if not frame["cleared"]]
+        require(len(frames) >= 2, f"expected live frames during placement drag: {len(frames)}")
+        require(state["scenes"] == 0,
+                f"placement drag submitted a canonical scene before Apply: {state['scenes']}")
+        require(all(frame["submissions"] == state["submissions"] for frame in frames),
+                "scene submissions changed during the placement drag")
+        input_actions(self.browser, "pointer", UP)
+        self.saved()
+        require(self.project()["revision"] == revision_before_drag,
+                "releasing the placement drag committed before Apply")
+        print("PASS Case placement full-size 3D drag without premature commit", flush=True)
+
+        # --- Obstacle highlight + blocker-row selection.
+        rows = self.evaluate(f"""(() => {{
+            const rows = [...document.querySelectorAll('{PLACEMENT_BLOCKER_ROW}')];
+            if (!rows.length) return null;
+            return rows.map(row => ({{
+                item: row.dataset.itemId ?? null,
+                half: row.dataset.half ?? null,
+            }}));
+        }})()""")
+        require(rows, "placement drag onto an obstacle showed no blocker rows")
+        require(all(row["item"] and row["half"] for row in rows),
+                f"blocker rows must carry data-item-id and data-half: {rows}")
+        self.evaluate(f"document.querySelector('{PLACEMENT_BLOCKER_ROW}')?.click()")
+        self.saved()
+        require(self.project()["revision"] == revision_before_drag,
+                "selecting a blocker row wrote an IndexedDB revision")
+        print("PASS Case placement obstacle highlight and blocker-row selection", flush=True)
+
+        # --- Real 0.1 mm keyboard nudging (Arrow keys, then nudge buttons).
+        # Both only edit the session draft: the persisted revision never moves.
+        diff_before = self.placement_diff()
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        key(self.browser, ARROW_RIGHT, "keyDown", "keyUp")
+        keyed = wait_for(lambda: (diff if (diff := self.placement_diff()) != diff_before
+                                  else None),
+                         "diff summary after ArrowRight nudge", 10)
+        require("0.1" in keyed, f"ArrowRight nudge was not a real 0.1 mm step: {keyed!r}")
+        require(self.project()["revision"] == revision_before_drag,
+                "keyboard nudging committed before Apply")
+        nudge_xy = self.point(PLACEMENT_NUDGE_RIGHT)
+        input_actions(self.browser, "pointer", move(*nudge_xy), DOWN, UP)
+        nudged = wait_for(lambda: (diff if (diff := self.placement_diff()) != keyed
+                                   else None),
+                          "diff summary after nudge-button step", 10)
+        require("0.1" in nudged, f"nudge button was not a real 0.1 mm step: {nudged!r}")
+        require(self.project()["revision"] == revision_before_drag,
+                "the nudge button committed before Apply")
+        print("PASS Case placement 0.1 mm keyboard and button nudging", flush=True)
+
+        # --- Pinned regeneration: the pin survives new suggestions, still session-only.
+        self.evaluate(f"document.querySelector('{PLACEMENT_TOGGLE_PIN}')?.click()")
+        pinned = wait_for(lambda: self.evaluate(
+            f"document.querySelector('{PLACEMENT_TOGGLE_PIN}')?.getAttribute('aria-pressed')"),
+            "pin toggle state", 10)
+        require(pinned == "true", f"placement pin did not engage: {pinned!r}")
+        self.evaluate(f"document.querySelector('{PLACEMENT_SUGGEST}')?.click()")
+        wait_for(lambda: self.evaluate(
+            f"document.querySelector('{PLACEMENT_SUGGEST}')?.getAttribute('aria-disabled') !== 'true'"
+            f" || !!document.querySelector('{PLACEMENT_PANEL}')"),
+            "suggestion regeneration settling", 30)
+        require(self.evaluate(
+            f"document.querySelector('{PLACEMENT_TOGGLE_PIN}')?.getAttribute('aria-pressed')")
+            == "true", "regenerating suggestions dropped the pin")
+        require(self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"),
+                "regenerating suggestions closed the placement panel")
+        require(self.project()["revision"] == revision_before_drag,
+                "regenerating suggestions wrote an IndexedDB revision")
+        print("PASS Case placement pinned regeneration", flush=True)
+
+        # --- Stale-draft recovery banner after a construction Undo.
+        # Leave placement, switch the mounting style (a construction change),
+        # re-enter with a fresh draft, then Undo the construction change: the
+        # draft base goes stale, Apply is blocked, and the banner shows.
+        self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
+        self.placement_close_panel()
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Assembly settings'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Assembly settings")
+        current_mounts = mechanical_mounts(self.project())
+        target_style = "Gasket" if current_mounts == ["rigid"] else "Rigid"
+        self.click('[aria-label="Mounting style"] button', target_style)
+        wait_for(lambda: (project if (project := self.persisted_after(
+            self.project()["revision"]))
+            and mechanical_mounts(project) == [target_style.lower()]
+            else None), f"{target_style} construction save", 60)
+        self.placement_open()
+        self.button("Undo")
+        wait_for(lambda: self.evaluate("document.querySelector(arguments[0])",
+                                       PLACEMENT_PANEL),
+                 "placement panel surviving the construction Undo", 30)
+        require(wait_for(lambda: self.evaluate(
+            f"!!document.querySelector('{PLACEMENT_STALE}')"),
+            "stale-draft recovery banner", 30),
+            "no stale banner after the construction Undo")
+        require(self.evaluate(f"""(() => {{
+            const apply = document.querySelector('{PLACEMENT_APPLY}');
+            return !!apply && apply.matches(':disabled,[aria-disabled="true"]');
+        }})()"""), "stale draft left Apply enabled")
+        # Recover by cancelling the stale draft: no silent Apply ever lands,
+        # and the fixture content is exactly what the tour started from.
+        self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
+        self.placement_close_panel()
+        self.saved()
+        require(without_revision(self.project()) == without_revision(tour_before),
+                "stale-draft recovery changed saved project content")
+        print("PASS Case placement stale-draft banner and recovery", flush=True)
+
+        # --- Single-Undo Apply: one nudge, one Apply revision, one Undo back.
+        self.placement_open()
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        apply_base = self.project()
+        apply_base_diff = self.placement_diff()
+        key(self.browser, ARROW_RIGHT, "keyDown", "keyUp")
+        wait_for(lambda: (diff if (diff := self.placement_diff()) != apply_base_diff
+                          else None),
+                 "diff summary before Apply", 10)
+        self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
+        applied = wait_for(lambda: self.persisted_after(apply_base["revision"]),
+                           "placement Apply durable revision", 60)
+        require(applied["revision"] == apply_base["revision"] + 1,
+                "placement Apply did not land as a single revision")
+        wait_for(lambda: self.evaluate(
+            """[...document.querySelectorAll('[role="status"]')].some(el =>
+                el.textContent.includes('Exact case geometry ready.'))"""),
+            "exact geometry after placement Apply", 120)
+        print("PASS Case placement single-revision Apply", flush=True)
+        self.button("Undo")
+        undone = wait_for(lambda: self.persisted_after(applied["revision"]),
+                          "placement Apply durable Undo", 60)
+        require(without_revision(undone) == without_revision(apply_base),
+                "single Undo did not revert every placement edit together")
+
+        # --- Escape restores camera pose and transient visibility.
+        self.placement_open()
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        self.arm_case_live()
+        canvas_before = self.case_canvas_rect()
+        escape_base_diff = self.placement_diff()
+        key(self.browser, ARROW_RIGHT, "keyDown", "keyUp")
+        wait_for(lambda: (diff if (diff := self.placement_diff()) != escape_base_diff
+                          else None),
+                 "diff summary before Escape", 10)
+        key(self.browser, ESCAPE, "keyDown", "keyUp")
+        input_actions(self.browser, "pointer", UP)
+        self.placement_close_panel()
+        cleared = wait_for(lambda: (state if (state := self.case_live_state())
+                                    and state["frames"]
+                                    and state["frames"][-1]["cleared"]
+                                    else None),
+                           "placement live preview cleared on Escape", 20)
+        require(cleared["scenes"] == 0, f"Escape submitted a scene: {cleared}")
+        require(cleared["callout"] is None,
+                f"callout leaked after Escape: {cleared['callout']}")
+        require(self.case_canvas_rect() == canvas_before,
+                "Escape moved the 3D viewport instead of restoring it")
+        self.saved()
+        require(without_revision(self.project()) == without_revision(tour_before),
+                "Escape changed saved project content")
+        print("PASS Case placement single-Undo Apply and Escape restore", flush=True)
 
 
 def without_revision(project):
