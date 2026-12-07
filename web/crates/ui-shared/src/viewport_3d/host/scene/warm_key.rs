@@ -1,13 +1,8 @@
 use super::*;
 
 pub(in crate::viewport_3d::host) fn hash_scope(scope: &Scope, hash: &mut DefaultHasher) {
-    (
-        scope.session_epoch.0,
-        &scope.document_id,
-        &scope.board_id,
-        &scope.instance_id,
-    )
-        .hash(hash);
+    let (epoch, document_id, board_id, instance_id) = scope_location(scope);
+    (epoch.0, document_id, board_id, instance_id).hash(hash);
 }
 
 pub(in crate::viewport_3d::host) fn hash_models(
@@ -244,33 +239,23 @@ pub(in crate::viewport_3d::host) fn cad_keycap_parts(
 /// Pointer identity of a shared allocation. Holding the `Weak` keeps the
 /// allocation's address reserved, so a later allocation can never reuse it (no
 /// ABA) while the scene contents it identifies stay owned by the runtime.
-pub(in crate::viewport_3d::host) struct SameRc<T: ?Sized>(Weak<T>);
-
-impl<T: ?Sized> Clone for SameRc<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
+macro_rules! same_weak {
+    ($name:ident, $($weak:tt)*) => {
+        pub(in crate::viewport_3d::host) struct $name<T: ?Sized>($($weak)*<T>);
+        impl<T: ?Sized> Clone for $name<T> {
+            fn clone(&self) -> Self {
+                Self(self.0.clone())
+            }
+        }
+        impl<T: ?Sized> PartialEq for $name<T> {
+            fn eq(&self, other: &Self) -> bool {
+                $($weak)*::ptr_eq(&self.0, &other.0)
+            }
+        }
+    };
 }
-
-impl<T: ?Sized> PartialEq for SameRc<T> {
-    fn eq(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.0, &other.0)
-    }
-}
-
-pub(in crate::viewport_3d::host) struct SameArc<T: ?Sized>(std::sync::Weak<T>);
-
-impl<T: ?Sized> Clone for SameArc<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
-impl<T: ?Sized> PartialEq for SameArc<T> {
-    fn eq(&self, other: &Self) -> bool {
-        std::sync::Weak::ptr_eq(&self.0, &other.0)
-    }
-}
+same_weak!(SameRc, Weak);
+same_weak!(SameArc, std::sync::Weak);
 
 /// A `Scope` with the visit epoch removed: warm keys must survive tab
 /// round trips, which bump `scope_epoch` without moving location.

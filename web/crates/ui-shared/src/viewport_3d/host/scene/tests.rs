@@ -1,3 +1,4 @@
+use super::case_projection::WARM_BASE_SCENE;
 use super::*;
 use boardstudio_model::model::{ExplosionGroup, PreparedCaseAssemblyIR, Vec2};
 use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult};
