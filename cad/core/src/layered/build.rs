@@ -8,22 +8,121 @@ use super::topology;
 use super::validation::check_coordinates;
 use crate::{mesh::MeshBuffers, model::ExactModel};
 use boardstudio_contracts::{
-    BodyOp, CaseFeature, CaseKind, FeatureSemantic, MountKind, PreparedCaseIR, RingSegment, Vec2,
+    BodyOp, BodyRole, CaseFeature, CaseKind, FeatureSemantic, MountKind, PreparedCaseIR,
+    RingSegment, Vec2,
 };
 use cavalier_contours::polyline::PlineSource;
 use std::rc::Rc;
 
 /// Minimum solid material between a blind bore end and an exterior face (mm).
 const MIN_BLIND_ROOF_MM: f64 = 1.5;
+/// Minimum solid wall/floor/roof for blind magnet rails and pockets (mm).
+const MIN_MAGNET_BLIND_WALL_MM: f64 = 1.0;
 
-/// Seat semantics whose bores terminate blind inside the receiver stock.
+/// Seat and pocket semantics that terminate blind inside the receiver stock.
 fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
     matches!(
         semantic,
         FeatureSemantic::HeatSetInsert
             | FeatureSemantic::HeatSetInsertLead
             | FeatureSemantic::TappedHole
+            | FeatureSemantic::MagnetRail
+            | FeatureSemantic::MagnetPocket
     )
+}
+
+fn min_blind_roof_for_semantic(semantic: FeatureSemantic) -> f64 {
+    match semantic {
+        FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket => MIN_MAGNET_BLIND_WALL_MM,
+        _ => MIN_BLIND_ROOF_MM,
+    }
+}
+
+fn validate_blind_pocket_containment(
+    id: &str,
+    semantic: FeatureSemantic,
+    role: BodyRole,
+    stock_lo: f64,
+    stock_hi: f64,
+    lo: f64,
+    hi: f64,
+) -> Result<(), String> {
+    let min_roof = min_blind_roof_for_semantic(semantic);
+    let bottom_roof = lo - stock_lo;
+    let top_roof = stock_hi - hi;
+    let roof = match role {
+        BodyRole::TopCase => top_roof,
+        BodyRole::BottomCase => bottom_roof,
+        _ => bottom_roof.max(top_roof),
+    };
+    if !roof.is_finite() || roof + 1e-9 < min_roof {
+        return Err(format!(
+            "Blind seat '{id}' leaves only {roof:.2} mm of solid roof; blind receivers \
+             require at least {min_roof:.2} mm before an exterior face."
+        ));
+    }
+    if matches!(
+        semantic,
+        FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket
+    ) && (lo < stock_lo - 1e-9 || hi > stock_hi + 1e-9)
+    {
+        return Err(format!(
+            "Blind pocket '{id}' ({lo:.2}..{hi:.2} mm) extends outside body stock \
+             ({stock_lo:.2}..{stock_hi:.2} mm) without solid roof/floor containment."
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_blind_ops_containment(role: BodyRole, ops: &[BodyOp]) -> Result<(), String> {
+    let mut stock_lo = f64::INFINITY;
+    let mut stock_hi = f64::NEG_INFINITY;
+    for op in ops {
+        if let BodyOp::Extrude { z_min, z_max, .. } = op {
+            stock_lo = stock_lo.min(*z_min);
+            stock_hi = stock_hi.max(*z_max);
+        }
+    }
+    if !stock_lo.is_finite() || !stock_hi.is_finite() {
+        return Ok(());
+    }
+    for op in ops {
+        let (id, z_min, z_max, semantic) = match op {
+            BodyOp::SubtractPrism {
+                id,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            }
+            | BodyOp::SubtractCylinder {
+                id,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            }
+            | BodyOp::SubtractCone {
+                id,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => (id.as_str(), *z_min, *z_max, *semantic),
+            _ => continue,
+        };
+        if let Some(semantic) = semantic.filter(|s| {
+            matches!(
+                s,
+                FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket
+            )
+        }) {
+            validate_blind_pocket_containment(
+                id, semantic, role, stock_lo, stock_hi, z_min, z_max,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// A support prism borrowed from the case body: identity, polygon, base elevation, height.
@@ -206,43 +305,40 @@ pub(super) fn region_inputs(input: &PreparedCaseIR) -> Result<RegionInputs<'_>, 
     }
     let body = &input.body;
     let (base, wall, total) = body_dimensions(input)?;
-    // Blind receiver seats (heat-set inserts, tapped holes) terminate inside the
-    // stock: their mount drills stay bounded to the seat bore instead of punching
-    // through the far exterior face.
-    let blind_seats: Vec<BlindSeat<'_>> = body
-        .features
-        .iter()
-        .flatten()
-        .filter_map(|item| {
-            let (id, at, z, height) = match item {
-                CaseFeature::RoundSeat {
-                    id, at, z, height, ..
-                } => (id, at, z, height),
-                CaseFeature::ConicalSeat {
-                    id, at, z, height, ..
-                } => (id, at, z, height),
-                CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => return None,
-            };
-            body.feature_semantics
-                .get(id)
-                .copied()
-                .filter(|semantic| is_blind_receiver_semantic(*semantic))
-                .map(|_| (id.as_str(), at.x, at.y, *z, *z + *height))
-        })
-        .collect();
-    for (id, _, _, lo, hi) in &blind_seats {
-        let bottom_roof = *lo - base;
-        let top_roof = base + total - *hi;
-        let roof = match body.effective_role() {
-            boardstudio_contracts::BodyRole::TopCase => top_roof,
-            boardstudio_contracts::BodyRole::BottomCase => bottom_roof,
-            _ => bottom_roof.max(top_roof),
+    // Blind receiver seats and magnet pockets terminate inside the stock: their
+    // mount drills stay bounded to the seat bore instead of punching through
+    // the far exterior face, and every blind pocket keeps solid roof/floor.
+    let mut blind_seats: Vec<BlindSeat<'_>> = Vec::new();
+    for item in body.features.iter().flatten() {
+        let (id, at, z, height) = match item {
+            CaseFeature::RoundSeat {
+                id, at, z, height, ..
+            }
+            | CaseFeature::ConicalSeat {
+                id, at, z, height, ..
+            } => (id, Some(*at), *z, *height),
+            CaseFeature::PrismPocket { id, z, height, .. } => (id, None, *z, *height),
+            CaseFeature::SupportPrism { .. } => continue,
         };
-        if !roof.is_finite() || roof < MIN_BLIND_ROOF_MM {
-            return Err(format!(
-                "Blind seat '{id}' leaves only {roof:.2} mm of solid roof; blind receivers \
-                 require at least {MIN_BLIND_ROOF_MM:.2} mm before an exterior face."
-            ));
+        let Some(semantic) = body
+            .feature_semantics
+            .get(id)
+            .copied()
+            .filter(|semantic| is_blind_receiver_semantic(*semantic))
+        else {
+            continue;
+        };
+        validate_blind_pocket_containment(
+            id,
+            semantic,
+            body.effective_role(),
+            base,
+            base + total,
+            z,
+            z + height,
+        )?;
+        if let Some(at) = at {
+            blind_seats.push((id.as_str(), at.x, at.y, z, z + height));
         }
     }
     let normalized = input
@@ -992,6 +1088,7 @@ fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>),
 
 fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
+    validate_blind_ops_containment(input.body.effective_role(), layered_ops)?;
     let (features, heights) = lower_layered_ops(layered_ops)?;
     let (bands, _) = sweep_bands(&SweepConfig {
         heights: &heights,

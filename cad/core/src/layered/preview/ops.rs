@@ -1,7 +1,7 @@
 //! Feature-to-band evaluation and region/op preview builders.
 use super::super::{
     bands::{PrefixCache, prefix_profile, snap_heights, snap_spans},
-    build::{region_features, region_inputs},
+    build::{region_features, region_inputs, validate_blind_ops_containment},
     contours,
     feature::Feature,
     region,
@@ -363,6 +363,7 @@ fn op_ring(exact: &boardstudio_contracts::ExactRing, id: &str, hole: bool) -> Op
 }
 
 pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<Triangle>> {
+    validate_blind_ops_containment(input.body.effective_role(), ops).ok()?;
     let mut features = Vec::with_capacity(ops.len());
     let mut extrudes = vec![];
     let mut constrained = vec![];

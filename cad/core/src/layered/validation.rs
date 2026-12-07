@@ -4,7 +4,7 @@
 //! and `preview.rs` share one contract before calling planar predicates.
 use super::contours::ring::Ring;
 use boardstudio_contracts::{
-    CaseFeature, CaseKind, MechanicalShape, Mount, Pose3, PreparedCaseIR, Vec2,
+    CaseFeature, CaseKind, MechanicalShape, Mount, Pose3, PreparedCaseIR, RingSegment, Vec2,
 };
 
 pub(super) fn check_values(
@@ -175,9 +175,18 @@ pub(super) fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
                 z,
                 height,
             } => {
-                ring.validate()
-                    .map_err(|err| format!("{context}, feature '{id}' invalid ring: {err}"))?;
                 let feature_context = format!("{context}, feature '{id}'");
+                check_points(&feature_context, std::iter::once(&ring.start))?;
+                for segment in &ring.segments {
+                    match segment {
+                        RingSegment::Line { end } => check_points(&feature_context, [end])?,
+                        RingSegment::Arc { end, center, .. } => {
+                            check_points(&feature_context, [end, center])?;
+                        }
+                    }
+                }
+                ring.validate()
+                    .map_err(|err| format!("{feature_context} invalid ring: {err}"))?;
                 check_values(&feature_context, [*z, *height, z + height])?;
                 continue;
             }

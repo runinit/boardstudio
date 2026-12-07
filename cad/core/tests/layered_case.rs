@@ -4,9 +4,9 @@ use boardstudio_cad::{
     qualification::prepare_vendor_analysis,
 };
 use boardstudio_contracts::{
-    BodyOp, CaseFeature, CaseKind, CaseOpening, ExportMeshOptions, ExportMeshQuality, Gasket,
-    Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment, StlVerificationReport,
-    Vec2, polygon_signed_area,
+    BodyOp, CaseFeature, CaseKind, CaseOpening, ExactRing, ExportMeshOptions, ExportMeshQuality,
+    FeatureSemantic, Gasket, Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment,
+    StlVerificationReport, Vec2, polygon_signed_area,
 };
 use cgmath::{InnerSpace, Point3};
 use std::collections::HashMap;
@@ -714,4 +714,340 @@ fn planar_multi_ring_step_round_trips_and_qualifies() {
         let source = qualified.source_qualification();
         assert!(source.total_bound_mm().is_some(), "{context}: {source:?}");
     }
+}
+
+fn exact_rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> ExactRing {
+    ExactRing::from_polygon(&rectangle(x0, y0, x1, y1))
+}
+
+fn stadium_channel_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: bool) -> ExactRing {
+    let radius = width / 2.0;
+    if !rounded {
+        return exact_rect_ring(
+            cx - length / 2.0,
+            cy - radius,
+            cx + length / 2.0,
+            cy + radius,
+        );
+    }
+    let half_straight = ((length - width) / 2.0).max(0.0);
+    let c_neg = Vec2 {
+        x: cx - half_straight,
+        y: cy,
+    };
+    let c_pos = Vec2 {
+        x: cx + half_straight,
+        y: cy,
+    };
+    let p0 = Vec2 {
+        x: c_neg.x,
+        y: cy + radius,
+    };
+    let p1 = Vec2 {
+        x: c_neg.x,
+        y: cy - radius,
+    };
+    let p2 = Vec2 {
+        x: c_pos.x,
+        y: cy - radius,
+    };
+    let p3 = Vec2 {
+        x: c_pos.x,
+        y: cy + radius,
+    };
+    ExactRing {
+        start: p0,
+        segments: vec![
+            RingSegment::Arc {
+                end: p1,
+                center: c_neg,
+                ccw: true,
+            },
+            RingSegment::Line { end: p2 },
+            RingSegment::Arc {
+                end: p3,
+                center: c_pos,
+                ccw: true,
+            },
+            RingSegment::Line { end: p0 },
+        ],
+    }
+}
+
+fn ops_body_ir(
+    id: &str,
+    role: boardstudio_contracts::BodyRole,
+    ops: Vec<BodyOp>,
+) -> PreparedCaseIR {
+    PreparedCaseIR {
+        revision: 1,
+        body: boardstudio_contracts::CaseBody {
+            id: id.into(),
+            name: id.into(),
+            board_id: "board".into(),
+            kind: CaseKind::Plate,
+            role: Some(role),
+            ops,
+            ..boardstudio_contracts::CaseBody::default()
+        },
+        regions: Vec::new(),
+    }
+}
+
+fn assert_watertight_stl_and_step(
+    input: &PreparedCaseIR,
+    expected_cylinders: usize,
+    context: &str,
+) {
+    let model = build_case(input).unwrap_or_else(|error| panic!("{context}: build: {error}"));
+    checked_meshes(&model, context);
+    let analysis = mesh_profile_for_analysis(&model, Some(1e-4)).unwrap();
+    assert!(analysis.mesh_closed_oriented, "{context}");
+    assert!(
+        signed_volume(analysis_triangles(&analysis)) > 0.0,
+        "{context}"
+    );
+
+    let (stl, report) = export_stl_with_report(&model, ExportMeshOptions::default())
+        .unwrap_or_else(|error| panic!("{context}: STL: {error}"));
+    verify_binary_stl(&stl, &report);
+
+    let step = String::from_utf8(
+        export_step(&model).unwrap_or_else(|error| panic!("{context}: STEP: {error}")),
+    )
+    .unwrap();
+    assert!(
+        step.contains("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));"),
+        "{context}"
+    );
+    assert!(
+        step.contains("MANIFOLD_SOLID_BREP(") && step.ends_with("END-ISO-10303-21;\n"),
+        "{context}: incomplete STEP solid"
+    );
+    assert!(
+        !step.contains("B_SPLINE_SURFACE"),
+        "{context}: unexpected NURBS fallback"
+    );
+    assert_eq!(
+        step.matches("CYLINDRICAL_SURFACE(").count(),
+        expected_cylinders,
+        "{context}: STEP cylindrical surface count"
+    );
+    if expected_cylinders > 0 {
+        assert!(
+            step.matches("CIRCLE(").count() >= expected_cylinders * 2,
+            "{context}: STEP analytic circles"
+        );
+    }
+
+    let imported = import_step(step.into_bytes())
+        .unwrap_or_else(|error| panic!("{context}: STEP import: {error}"));
+    assert_eq!(imported.solid_count(), 1, "{context}");
+    assert!(imported.accuracy().mesh_closed_oriented, "{context}");
+}
+
+#[test]
+fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_and_exact_step() {
+    let outer = exact_rect_ring(0., 0., 120., 60.);
+    let rabbet_outer = exact_rect_ring(-0.2, -0.2, 120.2, 60.2);
+    let cavity = exact_rect_ring(2., 2., 118., 58.);
+    let window = exact_rect_ring(12., 12., 108., 48.);
+    let interior_outer = exact_rect_ring(2., 2., 118., 58.);
+    let rail_land = exact_rect_ring(28., 0.05, 92., 9.5);
+
+    let bottom_shell = || {
+        vec![
+            BodyOp::Extrude {
+                id: "bottom-stock:0".into(),
+                outer: outer.clone(),
+                holes: vec![],
+                z_min: -5.6,
+                z_max: 4.7,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "cavity:0".into(),
+                ring: cavity.clone(),
+                z_min: -3.6,
+                z_max: 4.7,
+                semantic: None,
+            },
+            BodyOp::StepRabbet {
+                id: "alignment-lip:0".into(),
+                ring: outer.clone(),
+                z_min: 1.7,
+                z_max: 4.7,
+                inset: 1.0,
+                semantic: None,
+            },
+        ]
+    };
+    let top_shell = || {
+        vec![
+            BodyOp::Extrude {
+                id: "top-stock:0".into(),
+                outer: outer.clone(),
+                holes: vec![window.clone()],
+                z_min: 1.7,
+                z_max: 8.5,
+                semantic: None,
+            },
+            BodyOp::StepRabbet {
+                id: "alignment-rabbet:0".into(),
+                ring: rabbet_outer.clone(),
+                z_min: 1.7,
+                z_max: 4.85,
+                inset: -1.2,
+                semantic: None,
+            },
+            BodyOp::Extrude {
+                id: "alignment-interior:0:0".into(),
+                outer: interior_outer.clone(),
+                holes: vec![window.clone()],
+                z_min: 1.7,
+                z_max: 4.85,
+                semantic: None,
+            },
+        ]
+    };
+
+    // (a) Bar magnetic rail: square (0 cylinders) and CNC arc-capped stadium (2 cylinders per rail).
+    for (label, rounded, expected_cylinders) in [("bar-square", false, 0), ("bar-rounded", true, 2)]
+    {
+        let mut b_ops = bottom_shell();
+        b_ops.push(BodyOp::UnionPrism {
+            id: "magnet-rail-land:0".into(),
+            ring: rail_land.clone(),
+            z_min: -3.6,
+            z_max: 1.7,
+            allow_exterior: false,
+            semantic: None,
+        });
+        b_ops.push(BodyOp::SubtractPrism {
+            id: "magnet-rail-lower:0".into(),
+            ring: stadium_channel_ring(60., 6.1, 40., 3.2, rounded),
+            z_min: -0.4,
+            z_max: 1.7,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+        assert_watertight_stl_and_step(
+            &ops_body_ir("bottom", boardstudio_contracts::BodyRole::BottomCase, b_ops),
+            expected_cylinders,
+            &format!("{label}/bottom"),
+        );
+
+        let mut t_ops = top_shell();
+        t_ops.push(BodyOp::SubtractPrism {
+            id: "magnet-rail-upper:0".into(),
+            ring: stadium_channel_ring(60., 6.1, 40., 3.2, rounded),
+            z_min: 1.7,
+            z_max: 3.8,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+        assert_watertight_stl_and_step(
+            &ops_body_ir("top-case", boardstudio_contracts::BodyRole::TopCase, t_ops),
+            expected_cylinders,
+            &format!("{label}/top-case"),
+        );
+    }
+
+    // (b) DiscArray magnetic rail: union land + 5 opposed blind circular pockets.
+    let disc_xs = [40.0, 50.0, 60.0, 70.0, 80.0];
+    let mut disc_b_ops = bottom_shell();
+    disc_b_ops.push(BodyOp::UnionPrism {
+        id: "magnet-rail-land:0".into(),
+        ring: rail_land,
+        z_min: -3.6,
+        z_max: 1.7,
+        allow_exterior: false,
+        semantic: None,
+    });
+    let mut disc_t_ops = top_shell();
+    for (i, x) in disc_xs.into_iter().enumerate() {
+        disc_b_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-rail-disc-lower:0:{i}"),
+            at: Vec2 { x, y: 6.1 },
+            radius: 2.6,
+            z_min: -0.4,
+            z_max: 1.7,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+        disc_t_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-rail-disc-upper:0:{i}"),
+            at: Vec2 { x, y: 6.1 },
+            radius: 2.6,
+            z_min: 1.7,
+            z_max: 3.8,
+            semantic: Some(FeatureSemantic::MagnetRail),
+        });
+    }
+    assert_watertight_stl_and_step(
+        &ops_body_ir(
+            "bottom",
+            boardstudio_contracts::BodyRole::BottomCase,
+            disc_b_ops,
+        ),
+        disc_xs.len(),
+        "disc-array/bottom",
+    );
+    assert_watertight_stl_and_step(
+        &ops_body_ir(
+            "top-case",
+            boardstudio_contracts::BodyRole::TopCase,
+            disc_t_ops,
+        ),
+        disc_xs.len(),
+        "disc-array/top-case",
+    );
+
+    // (c) Discrete circular magnet pockets: 4 opposed blind circular pockets + StepRabbet.
+    let sites = [(25., 5.5), (95., 5.5), (25., 54.5), (95., 54.5)];
+    let mut mag_b_ops = bottom_shell();
+    let mut mag_t_ops = top_shell();
+    for (i, (x, y)) in sites.into_iter().enumerate() {
+        let land_y0 = if y < 30. { 0.05 } else { 51.0 };
+        let land_y1 = if y < 30. { 9.0 } else { 59.95 };
+        mag_b_ops.push(BodyOp::UnionPrism {
+            id: format!("magnet-land:{i}"),
+            ring: exact_rect_ring(x - 3.5, land_y0, x + 3.5, land_y1),
+            z_min: -3.6,
+            z_max: 1.7,
+            allow_exterior: false,
+            semantic: None,
+        });
+        mag_b_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-pocket-lower:{i}"),
+            at: Vec2 { x, y },
+            radius: 1.55,
+            z_min: -0.4,
+            z_max: 1.7,
+            semantic: Some(FeatureSemantic::MagnetPocket),
+        });
+        mag_t_ops.push(BodyOp::SubtractCylinder {
+            id: format!("magnet-pocket-upper:{i}"),
+            at: Vec2 { x, y },
+            radius: 1.55,
+            z_min: 1.7,
+            z_max: 3.8,
+            semantic: Some(FeatureSemantic::MagnetPocket),
+        });
+    }
+    assert_watertight_stl_and_step(
+        &ops_body_ir(
+            "bottom",
+            boardstudio_contracts::BodyRole::BottomCase,
+            mag_b_ops,
+        ),
+        sites.len(),
+        "discrete-magnets/bottom",
+    );
+    assert_watertight_stl_and_step(
+        &ops_body_ir(
+            "top-case",
+            boardstudio_contracts::BodyRole::TopCase,
+            mag_t_ops,
+        ),
+        sites.len(),
+        "discrete-magnets/top-case",
+    );
 }
