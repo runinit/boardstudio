@@ -187,8 +187,46 @@ class DragBrowserTests(unittest.TestCase):
         smoke.case_canvas_rect = Mock(side_effect=lambda: events.append("rect"))
         smoke.evaluate = Mock(return_value=True)
         smoke.case_placement_tour = Mock(side_effect=lambda: events.append("tour"))
+        smoke.case_magnetic_tour = Mock(side_effect=lambda: events.append("magnetic"))
         smoke.case_placement()
-        self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour"])
+        self.assertEqual(events, ["observe", ("prepare", "gasket"), "rect", "tour", "magnetic"])
+
+    def test_magnetic_closure_helpers_read_persisted_architecture(self):
+        rails = {"mechanical": {"architecture": {"closure": {
+            "kind": "magnetic-rails", "profile": {"kind": "disc-array", "spacingMm": 8.0}}},
+            "magneticRails": [{"id": "r1"}]}, "hardware": {"instances": []}}
+        self.assertEqual(drag.closure_kind_of(rails), "magnetic-rails")
+        self.assertEqual(drag.rail_profile_of(rails), "disc-array")
+        self.assertEqual(drag.magnetic_rail_anchors(rails), [{"id": "r1"}])
+        bar = {"mechanical": {"architecture": {"closure": {"kind": "magnetic-rails"}}}}
+        self.assertEqual(drag.rail_profile_of(bar), "bar")
+        magnets = {"mechanical": None, "hardware": {"instances": [
+            {"mechanical": {"architecture": {"closure": {"kind": "magnets"}}}}]}}
+        self.assertEqual(drag.closure_kind_of(magnets), "magnets")
+        self.assertIsNone(drag.rail_profile_of(magnets))
+        self.assertIsNone(drag.closure_kind_of({}))
+        self.assertEqual(drag.CLOSURE_LABELS["magnetic-rails"], "Magnetic rails")
+        self.assertEqual(drag.RAIL_PROFILE_LABELS["disc-array"], "Circular disc array")
+        self.assertEqual(drag.RAIL_LENGTH, '[data-testid="placement-rail-length"]')
+        self.assertEqual(drag.RAIL_FILL_RUN, '[data-testid="placement-rail-fill-run"]')
+        self.assertEqual(drag.RAIL_REMOVE, '[data-testid="placement-rail-remove"]')
+
+    def test_select_closure_uses_locked_labels_and_waits_for_persistence(self):
+        smoke = drag.Smoke(Mock())
+        events = []
+        before = {"revision": 3, "mechanical": {"architecture": {"closure": {"kind": "screws"}}}}
+        after = {"revision": 4, "mechanical": {"architecture": {"closure": {"kind": "magnetic-rails"}}}}
+        smoke.project = Mock(return_value=before)
+        smoke.button = Mock(side_effect=lambda name: events.append(name))
+        smoke.persisted_after = Mock(return_value=after)
+        self.assertEqual(smoke.select_closure("magnetic-rails"), after)
+        self.assertEqual(events, ["Magnetic rails"])
+        self.assertEqual(smoke.persisted_after.call_args_list, [call(3)])
+        # Already on the requested closure: no click, no wait.
+        smoke.button.reset_mock()
+        smoke.project = Mock(return_value=after)
+        self.assertEqual(smoke.select_closure("magnetic-rails"), after)
+        smoke.button.assert_not_called()
 
 
 if __name__ == "__main__":

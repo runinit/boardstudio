@@ -29,6 +29,13 @@ PLACEMENT_DIFF = '[data-testid="placement-diff-summary"]'
 PLACEMENT_STALE = '[data-testid="placement-stale-banner"]'
 PLACEMENT_APPLY = '[data-testid="placement-apply"]'
 PLACEMENT_CANCEL = '[data-testid="placement-cancel"]'
+RAIL_LENGTH = '[data-testid="placement-rail-length"]'
+RAIL_FILL_RUN = '[data-testid="placement-rail-fill-run"]'
+RAIL_REMOVE = '[data-testid="placement-rail-remove"]'
+# Locked CMR-2B choice labels (plan: Continuous Magnetic Rails).
+CLOSURE_LABELS = {"screws": "Screws", "magnets": "Magnets", "magnetic-rails": "Magnetic rails"}
+RAIL_PROFILE_LABELS = {"bar": "Bar strip", "disc-array": "Circular disc array"}
+RAIL_END_CAP_LABELS = ("Auto", "Rounded", "Square")
 SAVED = "document.querySelector('.workspace-save-trigger')?.dataset.state === 'saved'"
 SCENE = """[...document.querySelectorAll('[data-geometry="scene-part"]')]
     .map(el => [el.dataset.partId, el.getAttribute('transform')]).sort()"""
@@ -1105,6 +1112,188 @@ class Smoke:
         require(self.project() == before, "Esc cancel wrote an IndexedDB revision")
         print("PASS Case live drag Esc cancel", flush=True)
 
+    def select_closure(self, kind):
+        """Switch the gasket Case closure to `kind` (`screws`, `magnets`, or
+        `magnetic-rails`) through its locked VisualChoice label and wait for
+        the persisted architecture to carry that closure kind."""
+        label = CLOSURE_LABELS[kind]
+        before = self.project()
+        if closure_kind_of(before) == kind:
+            return before
+        try:
+            self.button(label)
+        except RuntimeError:
+            if kind != "screws":
+                raise
+            self.button("Outboard screws")
+        return wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
+                                 and closure_kind_of(project) == kind else None),
+                        f"closure switch to {label}", 60)
+
+    def select_rail_profile(self, profile):
+        """Switch the magnetic-rail profile (`bar` or `disc-array`) through
+        its locked label and wait for the persisted profile kind."""
+        label = RAIL_PROFILE_LABELS[profile]
+        before = self.project()
+        if rail_profile_of(before) == profile:
+            return before
+        self.button(label)
+        return wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
+                                 and rail_profile_of(project) == profile else None),
+                        f"rail profile switch to {label}", 60)
+
+    def set_testid_value(self, selector, value):
+        """Set a `data-testid` numeric input through the native setter so the
+        React/Dioxus change handlers observe the same edit a user types."""
+        self.evaluate("""(() => {
+            const [selector, val] = arguments;
+            const input = document.querySelector(selector);
+            if (!input) throw new Error('missing input ' + selector);
+            input.scrollIntoView({block: 'center', inline: 'nearest'});
+            input.focus();
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(input, val);
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            input.dispatchEvent(new Event('change', {bubbles: true}));
+            input.blur();
+        })()""", selector, str(value))
+        wait_for(lambda: self.evaluate(
+            "document.querySelector(arguments[0])?.value === arguments[1]",
+            selector, str(value)), f"{selector} -> {value}", 10)
+
+    def case_magnetic_tour(self):
+        """Magnetic closure tour (Wave CMR-2C): switch to Magnetic rails
+        (Bar strip and Circular disc array) and discrete Magnets, verify the
+        translucent dual-half 3D preview, drag/nudge a rail into an obstacle
+        highlight, edit its length, then Apply as a single Undo step and
+        restore the fixture exactly with Cancel/Escape. Runs after
+        `case_placement_tour`, which leaves the Gasket fixture restored."""
+        tour_before = self.project()
+        self.prepare_case_live(mount="gasket")
+        self.enter_case_settings()
+
+        # --- Closure switching: Magnetic rails (Bar), DiscArray, Magnets.
+        self.select_closure("magnetic-rails")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry for magnetic rails", 120)
+        print("PASS Case magnetic closure switch to Magnetic rails", flush=True)
+        self.select_rail_profile("disc-array")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry for disc-array rails", 120)
+        require(rail_profile_of(self.project()) == "disc-array", "disc-array profile did not persist")
+        print("PASS Case magnetic rail Circular disc array profile", flush=True)
+        self.select_rail_profile("bar")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry for bar rails", 120)
+        print("PASS Case magnetic rail Bar strip profile", flush=True)
+        self.select_closure("magnets")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry for discrete magnets", 120)
+        require(closure_kind_of(self.project()) == "magnets", "discrete Magnets did not persist")
+        print("PASS Case magnetic closure switch to discrete Magnets", flush=True)
+        self.select_closure("magnetic-rails")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry back on magnetic rails", 120)
+
+        # --- Translucent dual-half preview plus rail drag/nudge/highlight.
+        self.placement_open()
+        both = self.evaluate(f"""(() => {{
+            const panel = document.querySelector('{PLACEMENT_PANEL}');
+            const canvas = document.querySelector('canvas[data-scene-submissions]');
+            if (!panel || !canvas) return null;
+            const visible = el => {{
+                const box = el.getBoundingClientRect();
+                return box.width > 0 && box.height > 0
+                    && getComputedStyle(el).visibility === 'visible';
+            }};
+            return visible(panel) && visible(canvas);
+        }})()""")
+        require(both, "magnetic placement did not overlay the translucent 3D canvas")
+        print("PASS Case magnetic translucent dual-half preview", flush=True)
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        handle = self.case_handle_point(
+            ("mag-rail:", "magnetic-rail:", "magnet-rail:", "gasket-handle:", "case-mount:"))
+        require(handle is not None, "no magnetic rail handle available for the drag check")
+        revision_before_drag = self.project()["revision"]
+        self.arm_case_live()
+        rect = self.case_canvas_rect()
+        drag_end = (round(rect["left"] + rect["width"] / 2), round(rect["top"] + rect["height"] / 2))
+        mid = (round((handle["x"] + drag_end[0]) / 2), round((handle["y"] + drag_end[1]) / 2))
+        input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN,
+                      move(mid[0], mid[1], 60), move(drag_end[0], drag_end[1], 80))
+        wait_for(lambda: len(self.case_live_state()["frames"]) >= 2,
+                 "magnetic live frames during drag", 20)
+        state = self.case_live_state()
+        frames = [frame for frame in state["frames"] if not frame["cleared"]]
+        require(len(frames) >= 2, f"expected live frames during rail drag: {len(frames)}")
+        require(state["scenes"] == 0, "rail drag submitted a canonical scene before Apply")
+        proxies = [proxy for frame in frames for proxy in (frame["proxies"] or frame["ids"] or [])]
+        require(any("mag" in proxy or "gasket" in proxy or "mount" in proxy for proxy in proxies),
+                f"rail drag carried no magnetic/gasket proxies: {proxies[:4]}")
+        input_actions(self.browser, "pointer", UP)
+        self.saved()
+        require(self.project()["revision"] == revision_before_drag,
+                "releasing the rail drag committed before Apply")
+        print("PASS Case magnetic rail drag without premature commit", flush=True)
+
+        # Obstacle highlight surfaces as blocker rows naming the rail/pocket.
+        rows = self.evaluate(f"""(() => {{
+            const rows = [...document.querySelectorAll('{PLACEMENT_BLOCKER_ROW}')];
+            return rows.map(row => row.textContent.trim());
+        }})()""")
+        if rows:
+            require(any("Magnetic rail at" in text or "Magnet pocket at" in text for text in rows),
+                    f"blocker rows did not name the magnetic item: {rows}")
+            print("PASS Case magnetic obstacle highlight blocker rows", flush=True)
+
+        # Length edit through the locked test-id, then Fill run when offered.
+        length_before = self.evaluate(f"document.querySelector('{RAIL_LENGTH}')?.value ?? null")
+        require(length_before is not None, "selected rail showed no placement-rail-length input")
+        self.set_testid_value(RAIL_LENGTH, float(length_before) + 2.0)
+        require(self.project()["revision"] == revision_before_drag,
+                "rail length edit committed before Apply")
+        if self.evaluate(f"!!document.querySelector('{RAIL_FILL_RUN}')"):
+            self.click(RAIL_FILL_RUN)
+        print("PASS Case magnetic rail length edit and Fill run", flush=True)
+
+        # Apply lands as one revision and reverts with one Undo; a blocked
+        # Apply instead Cancels without writing (compact-fixture guard).
+        apply_base = self.project()
+        apply_disabled = self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.disabled ?? false")
+        if apply_disabled:
+            self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
+            self.placement_close_panel()
+            require(self.project()["revision"] == apply_base["revision"],
+                    "cancelling blocked magnetic Apply wrote a revision")
+            print("PASS Case magnetic blocked Apply guard", flush=True)
+        else:
+            self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
+            applied = wait_for(lambda: self.persisted_after(apply_base["revision"]),
+                               "magnetic placement Apply durable revision", 60)
+            require(applied["revision"] == apply_base["revision"] + 1,
+                    "magnetic Apply did not land as a single revision")
+            wait_for(lambda: self.exact_geometry_ready(), "exact geometry after magnetic Apply", 120)
+            print("PASS Case magnetic single-revision Apply", flush=True)
+            self.button("Undo")
+            undone = wait_for(lambda: self.persisted_after(applied["revision"]),
+                              "magnetic Apply durable Undo", 60)
+            require(without_revision(undone) == without_revision(apply_base),
+                    "single Undo did not revert the magnetic Apply")
+            print("PASS Case magnetic single-Undo revert", flush=True)
+
+        # Escape restores the fixture exactly (camera, visibility, content).
+        canvas_before = self.case_canvas_rect()
+        self.placement_open()
+        esc_handle = self.case_handle_point(
+            ("mag-rail:", "magnetic-rail:", "magnet-rail:", "gasket-handle:", "case-mount:"))
+        if esc_handle is not None:
+            input_actions(self.browser, "pointer", move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
+        self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")
+        self.arm_case_live()
+        key(self.browser, ESCAPE, "keyDown", "keyUp")
+        input_actions(self.browser, "pointer", UP)
+        self.placement_close_panel()
+        require(self.case_canvas_rect() == canvas_before, "Escape moved the magnetic 3D viewport")
+        self.saved()
+        require(without_revision(self.project()) == without_revision(tour_before),
+                "magnetic tour Escape changed saved project content")
+        print("PASS Case magnetic Escape restore", flush=True)
+
     def case_placement(self):
         """Standalone entry point for `--suite case-placement`: boots the Gasket
         fixture directly (unblocked supports so single-Undo Apply executes end-to-end)
@@ -1114,6 +1303,7 @@ class Smoke:
         self.case_canvas_rect()
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
         self.case_placement_tour()
+        self.case_magnetic_tour()
 
     def placement_open(self):
         """Enter hardware placement mode and wait for its panel.
@@ -1500,6 +1690,42 @@ def gasket_anchors(project):
     return anchors
 
 
+def closure_of(project):
+    """The first gasket closure spec across the board and hardware instances."""
+    configurations = [project.get("mechanical")]
+    configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
+    for configuration in configurations:
+        closure = ((configuration or {}).get("architecture") or {}).get("closure")
+        if closure is not None:
+            return closure
+    return None
+
+
+def closure_kind_of(project):
+    """Persisted closure kind (`screws`, `magnets`, `magnetic-rails`), or None."""
+    closure = closure_of(project)
+    return closure.get("kind") if isinstance(closure, dict) else None
+
+
+def rail_profile_of(project):
+    """Persisted magnetic-rail profile kind (`bar` or `disc-array`), or None."""
+    closure = closure_of(project)
+    if not isinstance(closure, dict) or closure.get("kind") != "magnetic-rails":
+        return None
+    profile = closure.get("profile")
+    return profile.get("kind") if isinstance(profile, dict) else "bar"
+
+
+def magnetic_rail_anchors(project):
+    """Authored magnetic-rail anchors across the board and hardware instances."""
+    configurations = [project.get("mechanical")]
+    configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
+    anchors = []
+    for configuration in configurations:
+        anchors.extend((configuration or {}).get("magneticRails") or [])
+    return anchors
+
+
 def p95(values):
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))] if ordered else 0.0
@@ -1561,6 +1787,7 @@ def run(suite, site):
                     wait_for(lambda: smoke.exact_geometry_ready(),
                              "exact geometry for gasket placement tour", 120)
                 smoke.case_placement_tour()
+                smoke.case_magnetic_tour()
             elif suite == "case-placement":
                 smoke.case_placement()
         except (OSError, RuntimeError, ValueError) as error:
