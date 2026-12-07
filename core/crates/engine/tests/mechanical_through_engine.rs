@@ -273,3 +273,377 @@ fn an_end_to_end_link_commits_and_one_undo_restores_the_document() {
     assert_eq!(document.hardware, before.hardware);
     assert_eq!(document.mechanical, before.mechanical);
 }
+
+// ---- magnetic closures: placement, pair lifecycle and single-Undo batches ----------------------
+
+use boardstudio_core_engine::mechanical::change::MechanicalMountCollection;
+use boardstudio_core_engine::model::{
+    CaseClosureSpec, EnclosureArchitecture, GasketPlacement, MagneticRailAnchor,
+    MechanicalFeatureState, MechanicalFeatureValue, MechanicalMirrorPair,
+};
+
+const RAIL: &str = "board:rail:0";
+
+fn with_closure(configuration: &mut MechanicalConfiguration, spec: CaseClosureSpec) {
+    let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    if let EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
+        *closure = Some(spec);
+    }
+    configuration.architecture = Some(architecture);
+}
+
+fn rail(id: &str, anchor: f64) -> MagneticRailAnchor {
+    MagneticRailAnchor {
+        id: id.into(),
+        region_id: "board".into(),
+        outline_key: "outline-key".into(),
+        anchor,
+        length: Some(20.0),
+        placement: None,
+        unlinked: false,
+    }
+}
+
+fn place_rails(target: MechanicalTarget, rails: Vec<MagneticRailAnchor>) -> MechanicalEdit {
+    plain_edit(target, MechanicalChange::SetMagneticRailPlacement { rails })
+}
+
+fn plain_edit(target: MechanicalTarget, change: MechanicalChange) -> MechanicalEdit {
+    MechanicalEdit {
+        target,
+        change,
+        mounting_hole: Some(Box::new(hole_template())),
+    }
+}
+
+fn instance_target(instance_id: &str) -> MechanicalTarget {
+    MechanicalTarget::Instance {
+        instance_id: instance_id.into(),
+    }
+}
+
+/// Commits one Apply batch as a single revision, or returns the engine's rejection.
+fn commit_batch(
+    engine: &mut CoreEngine,
+    transaction_id: &str,
+    edits: Vec<MechanicalEdit>,
+) -> Result<ProjectDoc, String> {
+    let revision = match engine.snapshot() {
+        Ok(committed) => committed.document.revision,
+        reply => panic!("snapshot failed: {reply:?}"),
+    };
+    match engine.commit_edit(EditCommand {
+        base_revision: revision,
+        transaction_id: transaction_id.into(),
+        phase: EditPhase::Commit,
+        target_ids: vec![],
+        operation: EditOperation::ApplyMechanicalEdits { edits },
+    }) {
+        Ok(CommittedScene { document, .. }) => Ok(document),
+        reply => Err(format!("{reply:?}")),
+    }
+}
+
+fn undo(engine: &mut CoreEngine) -> ProjectDoc {
+    match engine.undo() {
+        Ok(CommittedScene { document, .. }) => document,
+        reply => panic!("undo must succeed: {reply:?}"),
+    }
+}
+
+fn effective(doc: &ProjectDoc, target: &MechanicalTarget) -> MechanicalConfiguration {
+    boardstudio_core_engine::mechanical::effective_inputs(doc, &[], target)
+        .unwrap()
+        .configuration
+}
+
+fn visible_rail(doc: &ProjectDoc, instance_id: &str) -> Option<MagneticRailAnchor> {
+    effective(doc, &instance_target(instance_id))
+        .magnetic_rails
+        .into_iter()
+        .flatten()
+        .find(|rail| rail.id == RAIL)
+}
+
+fn pair(doc: &ProjectDoc) -> &MechanicalMirrorPair {
+    &doc.hardware.as_ref().unwrap().pairs[0]
+}
+
+fn member_state(doc: &ProjectDoc, feature_id: &str, instance_id: &str) -> MechanicalFeatureState {
+    pair(doc)
+        .features
+        .iter()
+        .find(|feature| feature.id == feature_id)
+        .and_then(|feature| {
+            feature
+                .members
+                .iter()
+                .find(|member| member.instance_id == instance_id)
+        })
+        .map(|member| member.state)
+        .unwrap_or_else(|| panic!("{feature_id} has no {instance_id} member"))
+}
+
+/// Two linked physical halves whose shared gasket construction uses `spec`.
+fn linked_magnetic_pair(spec: CaseClosureSpec, closure_mounts: Vec<Mount>) -> CoreEngine {
+    let mut before = mirror_document();
+    for instance in &mut before.hardware.as_mut().unwrap().instances {
+        let mechanical = instance.mechanical.as_mut().unwrap();
+        with_closure(mechanical, spec.clone());
+        // Each half carries its own copy of every corresponding closure site.
+        mechanical.closure_mounts = Some(closure_mounts.clone());
+    }
+    let mut engine = CoreEngine::new();
+    assert!(engine.open(before).is_ok(), "open must succeed");
+    let mut link = link_edit(board_target(), "pair-left-right", "left");
+    if let MechanicalChange::LinkMirrorPair {
+        correspondences, ..
+    } = &mut link.change
+    {
+        correspondences.extend(closure_mounts.iter().map(|mount| {
+            MechanicalFeatureCorrespondence {
+                kind: MechanicalFeatureKind::ClosureMount,
+                first_feature_id: mount.id.clone(),
+                second_feature_id: mount.id.clone(),
+                source_instance_id: None,
+            }
+        }));
+    }
+    commit_batch(&mut engine, "link", vec![link]).expect("the link must commit");
+    engine
+}
+
+#[test]
+fn single_board_magnetic_rail_placement_and_reset_commit_and_undo_as_one_step() {
+    let mut before = ProjectDoc::empty("doc", "Fixture");
+    before.boards.push(board("board"));
+    let mut mechanical = configuration();
+    with_closure(&mut mechanical, CaseClosureSpec::default_magnetic_rails());
+    before.mechanical = Some(mechanical);
+    let mut engine = CoreEngine::new();
+    let Ok(CommittedScene {
+        document: opened, ..
+    }) = engine.open(before)
+    else {
+        panic!("open must succeed");
+    };
+
+    // Two placements in one batch land as one revision.
+    let placed = commit_batch(
+        &mut engine,
+        "place",
+        vec![
+            place_rails(board_target(), vec![rail("board:rail:0", 0.25)]),
+            place_rails(board_target(), vec![rail("board:rail:1", 0.6)]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(placed.revision, opened.revision + 1);
+    let rails = placed
+        .mechanical
+        .as_ref()
+        .unwrap()
+        .magnetic_rails
+        .clone()
+        .unwrap();
+    assert_eq!(rails.len(), 2);
+    assert!(
+        rails
+            .iter()
+            .all(|rail| rail.placement == Some(GasketPlacement::User))
+    );
+
+    // A batch whose later edit is invalid commits nothing.
+    let rejected = commit_batch(
+        &mut engine,
+        "partial",
+        vec![
+            place_rails(board_target(), vec![rail("board:rail:2", 0.1)]),
+            place_rails(board_target(), vec![rail("board:rail:3", 7.0)]),
+        ],
+    );
+    assert!(rejected.is_err());
+    match engine.snapshot() {
+        Ok(committed) => assert_eq!(committed.document.mechanical, placed.mechanical),
+        reply => panic!("snapshot failed: {reply:?}"),
+    }
+
+    let reset = commit_batch(
+        &mut engine,
+        "reset",
+        vec![plain_edit(
+            board_target(),
+            MechanicalChange::ResetMagneticRailPlacement,
+        )],
+    )
+    .unwrap();
+    assert_eq!(reset.mechanical.as_ref().unwrap().magnetic_rails, None);
+    assert_eq!(undo(&mut engine).mechanical, placed.mechanical);
+    assert_eq!(undo(&mut engine).mechanical, opened.mechanical);
+}
+
+#[test]
+fn mirrored_magnetic_rails_link_localize_omit_and_rejoin_with_atomic_undo() {
+    let mut engine = linked_magnetic_pair(CaseClosureSpec::default_magnetic_rails(), vec![]);
+
+    // Placing a rail on one half links it; the partner shows the same perimeter anchor.
+    let linked = commit_batch(
+        &mut engine,
+        "place",
+        vec![place_rails(instance_target("left"), vec![rail(RAIL, 0.25)])],
+    )
+    .unwrap();
+    assert_eq!(
+        member_state(&linked, RAIL, "right"),
+        MechanicalFeatureState::Linked
+    );
+    for half in ["left", "right"] {
+        let shown = visible_rail(&linked, half).expect("both halves show the rail");
+        assert_eq!((shown.anchor, shown.length), (0.25, Some(20.0)), "{half}");
+    }
+
+    // Moving the linked rail reflects to the partner in the same revision.
+    let moved = commit_batch(
+        &mut engine,
+        "move",
+        vec![place_rails(instance_target("left"), vec![rail(RAIL, 0.4)])],
+    )
+    .unwrap();
+    assert_eq!(visible_rail(&moved, "right").unwrap().anchor, 0.4);
+
+    // Make local and drift the local copy in one batch; one Undo restores the link.
+    let localized = commit_batch(
+        &mut engine,
+        "localize",
+        vec![
+            plain_edit(
+                instance_target("left"),
+                MechanicalChange::MakeFeatureLocal {
+                    feature_id: RAIL.into(),
+                    instance_id: "right".into(),
+                },
+            ),
+            place_rails(instance_target("right"), vec![rail(RAIL, 0.7)]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        member_state(&localized, RAIL, "right"),
+        MechanicalFeatureState::Local
+    );
+    assert_eq!(visible_rail(&localized, "right").unwrap().anchor, 0.7);
+    assert_eq!(visible_rail(&localized, "left").unwrap().anchor, 0.4);
+    assert_eq!(undo(&mut engine).hardware, moved.hardware);
+
+    // Omit hides the rail on one half only; rejoin restores the linked value.
+    let omitted = commit_batch(
+        &mut engine,
+        "omit",
+        vec![plain_edit(
+            instance_target("left"),
+            MechanicalChange::OmitFeatureMember {
+                feature_id: RAIL.into(),
+                instance_id: "right".into(),
+            },
+        )],
+    )
+    .unwrap();
+    assert!(visible_rail(&omitted, "right").is_none());
+    assert_eq!(visible_rail(&omitted, "left").unwrap().anchor, 0.4);
+    let rejoined = commit_batch(
+        &mut engine,
+        "rejoin",
+        vec![plain_edit(
+            instance_target("left"),
+            MechanicalChange::RejoinFeatureMember {
+                feature_id: RAIL.into(),
+                instance_id: "right".into(),
+                source_instance_id: "left".into(),
+            },
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        member_state(&rejoined, RAIL, "right"),
+        MechanicalFeatureState::Linked
+    );
+    assert_eq!(visible_rail(&rejoined, "right").unwrap().anchor, 0.4);
+    assert_eq!(undo(&mut engine).hardware, omitted.hardware);
+    assert_eq!(undo(&mut engine).hardware, moved.hardware);
+}
+
+#[test]
+fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
+    let magnets = CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: 3.0,
+        radial_clearance_mm: 0.2,
+        min_per_half: 2,
+    };
+    let mut engine = linked_magnetic_pair(magnets, vec![mount("magnet-1", 4.0, 5.0)]);
+    let linked = match engine.snapshot() {
+        Ok(committed) => committed.document,
+        reply => panic!("snapshot failed: {reply:?}"),
+    };
+    let site = |doc: &ProjectDoc, half: &str| {
+        effective(doc, &instance_target(half))
+            .closure_mounts
+            .into_iter()
+            .flatten()
+            .find(|mount| mount.id == "magnet-1")
+            .map(|mount| mount.at)
+    };
+    assert_eq!(
+        member_state(&linked, "magnet-1", "right"),
+        MechanicalFeatureState::Linked
+    );
+    assert_eq!(site(&linked, "right"), Some(Vec2 { x: -4.0, y: 5.0 }));
+
+    // A placement Apply moves the linked magnet site; the partner follows in the same revision.
+    let moved = commit_batch(
+        &mut engine,
+        "move-magnet",
+        vec![plain_edit(
+            instance_target("left"),
+            MechanicalChange::SetMountCollection {
+                collection: MechanicalMountCollection::Closure,
+                mounts: vec![mount("magnet-1", 6.0, 5.0)],
+            },
+        )],
+    )
+    .unwrap();
+    assert_eq!(moved.revision, linked.revision + 1);
+    assert_eq!(site(&moved, "left"), Some(Vec2 { x: 6.0, y: 5.0 }));
+    assert_eq!(site(&moved, "right"), Some(Vec2 { x: -6.0, y: 5.0 }));
+    let MechanicalFeatureValue::Mount { mount: stored } = &pair(&moved)
+        .features
+        .iter()
+        .find(|feature| feature.id == "magnet-1")
+        .unwrap()
+        .value
+    else {
+        panic!("a magnet site is a closure mount");
+    };
+    assert_eq!(stored.at, Vec2 { x: 6.0, y: 5.0 });
+
+    // Rails are unavailable under a discrete magnet closure, and the batch stays atomic.
+    assert!(
+        commit_batch(
+            &mut engine,
+            "rails-under-magnets",
+            vec![
+                plain_edit(
+                    instance_target("left"),
+                    MechanicalChange::SetMountCollection {
+                        collection: MechanicalMountCollection::Closure,
+                        mounts: vec![mount("magnet-1", 8.0, 5.0)],
+                    },
+                ),
+                place_rails(instance_target("left"), vec![rail(RAIL, 0.2)]),
+            ],
+        )
+        .is_err()
+    );
+    assert_eq!(undo(&mut engine).hardware, linked.hardware);
+}

@@ -116,6 +116,14 @@ pub(crate) fn outline(
     Some(projected)
 }
 
+/// Reflects a source half's mechanical configuration onto the destination board.
+///
+/// Point-placed features (openings, mounts, closure mounts, battery) map through
+/// the pair transform. Perimeter-anchored features - gasket support anchors and
+/// magnetic rail anchors - are carried verbatim: their `region_id`,
+/// `outline_key` and `anchor` fraction address the destination's own
+/// (reflected) outline, where the planner re-associates them, and their
+/// `length`, `placement` and `unlinked` state are half-independent.
 pub(crate) fn mechanical(
     mirror: &MirroredPair,
     source: &crate::model::MechanicalConfiguration,
