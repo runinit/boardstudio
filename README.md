@@ -48,7 +48,10 @@ that provider's raw WASM, tools or staged outputs changed. For local performance
 and non-size-gate verification release builds, `--bench` (or `python3 scripts/check.py bench-build`)
 builds the release page with the faster-linking thin-LTO `wasm-bench` profile (never ship it
 or use it for WASM size gates), and `--reuse-page` re-stages providers and assets around the
-last built page without rebuilding it.
+last built page without rebuilding it. Subpath release builds pass
+`DIOXUS_ASSET_ROOT=boardstudio` when compiling `boardstudio-web`; standalone release `cargo`
+runs on `boardstudio-web` without that env var invalidate `dioxus-cli-config` and downstream UI
+crates on the next `build-web.py` run.
 
 The build creates `web/target/site/site-subpath/boardstudio`, the `/boardstudio/` route
 GitHub Pages publishes. Add `--routes subpath,root` to also package the root route in

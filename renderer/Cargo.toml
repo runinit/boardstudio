@@ -24,6 +24,9 @@ web-sys = { workspace = true }
 euclid = "=0.22.14"
 futures-channel = { version = "=0.3.34", features = ["sink"] }
 futures-sink = { version = "=0.3.34", default-features = false, features = ["std"] }
+# The page's `futures` and `futures-executor` turn on futures-task's `default`. Pinning it keeps a
+# provider-only batch (`build-web.py --bench`) on the page batch's futures units, so it skips relinking.
+futures-task = "=0.3.34"
 futures-core = "=0.3.34"
 futures-util = { version = "=0.3.34", features = ["channel", "io", "sink"] }
 num-traits = { version = "=0.2.19", features = ["i128", "libm"] }

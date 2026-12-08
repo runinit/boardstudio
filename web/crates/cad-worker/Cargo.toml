@@ -29,6 +29,9 @@ syn = { version = "=2.0.119", features = ["extra-traits", "full", "visit", "visi
 futures-channel = { version = "=0.3.34", features = ["sink"] }
 futures-core = "=0.3.34"
 futures-sink = { version = "=0.3.34", default-features = false, features = ["std"] }
+# The page's `futures` and `futures-executor` turn on futures-task's `default`. Pinning it keeps a
+# provider-only batch (`build-web.py --bench`) on the page batch's futures units, so it skips relinking.
+futures-task = "=0.3.34"
 futures-util = { version = "=0.3.34", features = ["channel", "io", "sink"] }
 num-integer = { version = "=0.1.47", features = ["i128"] }
 num-traits = { version = "=0.2.19", features = ["i128", "libm"] }

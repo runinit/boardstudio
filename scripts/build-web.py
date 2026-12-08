@@ -550,9 +550,13 @@ def plain_page(route: str, tools: tuple[Path, Path, str], public: Path, *,
     if not assets.is_dir() or not any(assets.iterdir()):
         raise FileNotFoundError(f"dx tools assets extracted no files into {assets}")
     # dx's checked page has no name section either; it would triple the module the browser loads.
+    # The checked page keeps wasm-bindgen single-threaded beside the parallel check batch. The release
+    # page's bindgen sits on the critical path between Cargo and wasm-opt, and its parallel passes
+    # emit byte-identical output in about half the time (5.0 s -> 2.6 s measured on the page).
+    bindgen_env = dict(os.environ) if opt_path is not None else {**os.environ, "RAYON_NUM_THREADS": "1"}
     run([str(bindgen), "--target", "web", "--no-typescript", "--remove-name-section",
          "--out-dir", str(public / "wasm"), "--out-name", "boardstudio-web", str(module)],
-        env={**os.environ, "RAYON_NUM_THREADS": "1"})
+        env=bindgen_env)
     if not bound_wasm.is_file():
         raise FileNotFoundError(f"wasm-bindgen did not generate {bound_wasm}")
     if opt_path is not None:

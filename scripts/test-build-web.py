@@ -154,6 +154,36 @@ class BuildWebTests(unittest.TestCase):
                     alternate.touch()
                     assert_miss((tools[0], alternate, tools[2]))
 
+    def test_release_page_bindgen_runs_multithreaded_before_wasm_opt(self):
+        bindgen_js = ("let wasm;\nfunction __wbg_get_imports() {}\nfunction initSync(module) {}\n"
+                      "async function __wbg_init(module_or_path) {}\n")
+        cargo_wasm = self.write("target/boardstudio-web.wasm", b"cargo")
+        tools = (self.root / "tailwindcss", self.root / "wasm-bindgen", str(self.root / "dx"))
+        wasm_opt = self.write("wasm-opt", b"opt")
+        for tool in tools[1:]:
+            Path(tool).touch()
+        public = self.root / "page/public"
+        calls = []
+
+        def fake_run(command, *, cwd=BUILD.ROOT, env=None, output=None):
+            calls.append((command, env))
+            if command[1:3] == ["tools", "assets"]:
+                Path(command[4]).mkdir(parents=True)
+                (Path(command[4]) / "focus-trap-dxh0.js").write_text("export {}")
+            elif command[0] == str(tools[1].resolve()):
+                out = Path(command[command.index("--out-dir") + 1])
+                out.mkdir(parents=True)
+                (out / "boardstudio-web.js").write_text(bindgen_js)
+                (out / "boardstudio-web_bg.wasm").write_bytes(b"bound")
+
+        with patch.dict(os.environ, {}, clear=False), patch.object(BUILD, "run", fake_run):
+            os.environ.pop("RAYON_NUM_THREADS", None)
+            BUILD.plain_page("subpath", tools, public, artifact=cargo_wasm, wasm_opt=wasm_opt)
+        self.assertEqual([Path(command[0]).name for command, _ in calls], ["dx", "wasm-bindgen", "wasm-opt"])
+        # Only the checked page pins wasm-bindgen to one thread; the release page is on the critical path.
+        self.assertNotIn("RAYON_NUM_THREADS", calls[1][1])
+        self.assertEqual(calls[2][0][1:3], ["-Oz", "--low-memory-unused"])
+
     def test_worker_builds_share_root_cargo_target(self):
         root = self.root
         with patch.object(BUILD, "ROOT", root), patch.object(BUILD, "WEB", root / "web"), \
