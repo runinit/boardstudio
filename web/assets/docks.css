@@ -3500,6 +3500,51 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   }
 }
 
+/* The shell-level update control stays available as workspaces change. */
+.workbench-update {
+  --update-inset: max(1rem, env(safe-area-inset-left));
+  --update-bottom: max(1rem, env(safe-area-inset-bottom));
+  position: fixed;
+  inset-inline-start: var(--update-inset);
+  inset-block-end: var(--update-bottom);
+  z-index: 35;
+}
+
+.workbench-update-trigger[data-slot] {
+  border: 1px solid var(--border);
+  background-color: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--theme-shadow-md);
+}
+
+.workbench-update-trigger[data-slot]:hover {
+  background-color: var(--hover-surface);
+}
+
+.workbench-update > [data-slot="popover-content"] {
+  inset-block: auto calc(100% + 0.5rem);
+  inset-inline-start: 0;
+  margin: 0;
+  translate: none;
+  transform-origin: center bottom;
+  width: min(20rem, calc(100dvw - 2 * var(--update-inset)));
+  max-block-size: calc(100dvh - var(--control-touch) - var(--update-bottom) - 1.5rem);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+}
+
+@media (max-width: 620px) {
+  .workbench-update {
+    --update-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+@media (pointer: coarse) {
+  .workbench-update :is(.workbench-update-trigger, [data-slot="button"]) {
+    min-block-size: var(--control-touch);
+  }
+}
+
 /* A single portaled stack above the bottom tool dock. The newest toast sits
    in front; older notifications fan out when the region is hovered or focused. */
 .workbench-toast-stack {
