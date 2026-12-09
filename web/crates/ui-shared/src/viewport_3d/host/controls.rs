@@ -1,5 +1,5 @@
 use crate::case_display::CaseDisplay;
-use crate::inspector_fields::{SelectField, ToggleField};
+use crate::inspector_fields::{SelectField, SwitchField};
 use crate::inspector_primitives::PanelAccordion;
 use crate::ui::{
     button::{Button as UiButton, ButtonSize as UiButtonSize, ButtonVariant as UiButtonVariant},
@@ -326,7 +326,7 @@ pub(crate) fn ViewerChrome(
         }
     };
     let show_hidden = rsx! {
-        ToggleField {
+        SwitchField {
             label: "Show hidden lines",
             checked: transient().show_hidden,
             on_commit: move |checked| transient.with_mut(|view| view.show_hidden = checked),
@@ -459,7 +459,7 @@ fn assembly_adjustments(mut transient: Signal<TransientView>, inline: bool) -> E
             value: Some(f64::from(transient().section_position)),
             on_value_change: move |value: f64| transient.with_mut(|state| state.section_position = (value as f32).clamp(-100.0, 100.0)),
         }
-        ToggleField {
+        SwitchField {
             label: show_plane,
             checked: transient().show_section_plane,
             on_commit: move |checked| transient.with_mut(|state| state.show_section_plane = checked),
