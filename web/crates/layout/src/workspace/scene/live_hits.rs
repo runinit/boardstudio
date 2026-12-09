@@ -1,5 +1,5 @@
 use super::inputs::LayoutCanvasInputs;
-use crate::screen_scale::px_to_world;
+use crate::screen_scale::ui_px_to_world;
 use boardstudio_application::Scope;
 use boardstudio_model::model::{Part, ProjectDoc, SceneDelta, Vec2};
 use boardstudio_web_ui_shared::svg_points::polygon_points;
@@ -371,8 +371,8 @@ pub(super) fn layout_live_hit_overlay(input: &LayoutCanvasInputs<'_>, width: f64
     if hits.is_empty() {
         return rsx! {};
     }
-    let label_font = px_to_world(11.0, width, (input.zoom_surface_size)().0);
-    let label_offset = px_to_world(12.0, width, (input.zoom_surface_size)().0);
+    let label_font = ui_px_to_world(11.0, width, (input.zoom_surface_size)().0);
+    let label_offset = ui_px_to_world(12.0, width, (input.zoom_surface_size)().0);
     rsx! {
         for hit in hits {
             {
@@ -405,7 +405,7 @@ pub(super) fn layout_live_hit_overlay(input: &LayoutCanvasInputs<'_>, width: f64
                         "aria-hidden": "true",
                         polygon { points: "{points}", class: outline_class }
                         text {
-                            transform: "translate({center_x},{label_y}) scale(1,-1)",
+                            transform: crate::workspace::scene::upright_svg_text_transform(center_x, label_y),
                             text_anchor: "middle",
                             class: label_class,
                             style: "font-size:{label_font}px",

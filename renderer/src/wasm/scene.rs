@@ -542,6 +542,7 @@ fn build_scene_templates(
             has_explicit_normals,
             finite_vertices,
             local_edges: std::cell::OnceCell::new(),
+            gpu_cache: TemplateGpuCache::default(),
         });
         if map.insert(tpl.id, built).is_some() {
             return Err(JsValue::from_str("Duplicate mesh template id"));

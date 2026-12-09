@@ -547,6 +547,8 @@ impl MeshBatch {
                 },
             ),
             base_transform,
+            template_transform: Mat4::identity(),
+            shared_template: None,
             pcb_placed,
             pose: Mat4::identity(),
             handle_length: None,
@@ -675,9 +677,9 @@ impl MeshBatch {
             .unwrap_or(AxisAlignedBoundingBox::EMPTY);
         self.render_object.object.geometry.set_aabb(gpu_aabb);
         if let Some(lines) = &mut self.render_object.lines {
-            lines.geometry.positions.fill(&self.all_lines);
-            lines.geometry.vertex_count = self.all_lines.len() as u32;
-            lines.geometry.aabb = self.full_lines_aabb;
+            lines
+                .geometry
+                .update_points(&self.all_lines, self.full_lines_aabb);
         }
         if let Some(edges) = &mut self.render_object.edges
             && let Some(segments) = &self.all_edge_segments
@@ -1204,13 +1206,12 @@ impl MeshBatch {
             .unwrap_or(AxisAlignedBoundingBox::EMPTY);
         self.render_object.object.geometry.set_aabb(gpu_aabb);
         if let (Some(lines), Some(pts)) = (&mut self.render_object.lines, active_lines) {
-            lines.geometry.positions.fill(&pts);
-            lines.geometry.vertex_count = pts.len() as u32;
-            lines.geometry.aabb = if pts.is_empty() {
+            let aabb = if pts.is_empty() {
                 AxisAlignedBoundingBox::EMPTY
             } else {
                 AxisAlignedBoundingBox::new_with_positions(&pts)
             };
+            lines.geometry.update_points(&pts, aabb);
         }
         if let (Some(edges), Some(segs)) = (&mut self.render_object.edges, active_segments) {
             edges.geometry.update_segments(&segs);
@@ -1335,6 +1336,8 @@ pub(super) fn build_member_override(
             },
         ),
         base_transform: source.base_transform,
+        template_transform: Mat4::identity(),
+        shared_template: None,
         pcb_placed: source.pcb_placed,
         pose: m.pose,
         handle_length: None,

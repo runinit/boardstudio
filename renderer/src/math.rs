@@ -199,6 +199,20 @@ pub(crate) fn parse_camera_pose_command(preset: &str) -> Option<([f32; 3], f32, 
     parts.next().is_none().then_some(pose)
 }
 
+/// `(yaw, pitch)` for a named camera preset, or `None` for unknown names.
+/// `Front` looks along `+Y` from `-Y`; `Side` looks along `-X` from `+X`.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn camera_view_preset_angles(preset: &str) -> Option<(f32, f32)> {
+    match preset {
+        "top" => Some((-std::f32::consts::FRAC_PI_2, 1.56)),
+        "bottom" => Some((std::f32::consts::FRAC_PI_2, -1.56)),
+        "isometric" => Some((0.78, 0.55)),
+        "front" => Some((-std::f32::consts::FRAC_PI_2, 0.0)),
+        "side" => Some((0.0, 0.0)),
+        _ => None,
+    }
+}
+
 /// Smooth Z-up camera up vector derived from `(yaw, pitch)`, matching `look_at(_, _, +Z)`
 /// away from the poles and staying continuous at `pitch = ±PI/2`.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -642,6 +656,17 @@ mod projection_tests {
         assert!(parse_camera_pose_command("isometric").is_none());
         assert!(parse_camera_pose_command("pose:1,2,3,4,5,6").is_none());
         assert!(parse_camera_pose_command("pose:1,2,3,4,5,NaN,34").is_none());
+
+        // Front/Side are axis-aligned elevations (pitch 0) orthogonal to Top/Bottom.
+        assert_eq!(
+            camera_view_preset_angles("front"),
+            Some((-std::f32::consts::FRAC_PI_2, 0.0))
+        );
+        assert_eq!(camera_view_preset_angles("side"), Some((0.0, 0.0)));
+        assert_eq!(camera_view_preset_angles("unknown"), None);
+        for name in ["top", "bottom", "isometric", "front", "side"] {
+            assert!(camera_view_preset_angles(name).is_some(), "{name}");
+        }
 
         let top_up =
             camera_up_for_angles(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);

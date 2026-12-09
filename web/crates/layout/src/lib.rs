@@ -14,7 +14,7 @@ pub(crate) use boardstudio_web_layout_core::outline as outline_lifecycle;
 pub(crate) use boardstudio_web_runtime::operation_outcomes;
 pub(crate) use boardstudio_web_runtime::runtime;
 pub(crate) use boardstudio_web_ui_model::selection;
-pub(crate) use boardstudio_web_ui_model::svg_coordinates::{coordinates, coordinates_with_scale};
+pub(crate) use boardstudio_web_ui_model::svg_coordinates::coordinates;
 
 pub use boardstudio_web_layout_core::{
     anchor_badge, anchor_pick, canvas_projection, companion_placement, component_inspector,

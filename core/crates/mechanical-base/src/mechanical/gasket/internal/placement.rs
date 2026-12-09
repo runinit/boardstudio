@@ -121,14 +121,24 @@ fn group(
     run: &Run,
     count: usize,
     lengths: &[f64],
-    margin: f64,
+    margins: (f64, f64),
     occupied: &[(Candidate, f64)],
     fits: &impl Fn(&Candidate, f64, &[(Candidate, f64)]) -> bool,
 ) -> Option<Vec<(Candidate, f64)>> {
+    let (start_margin, end_margin) = margins;
     let cell = run.span / count as f64;
-    let maximum_shift = ((cell - lengths.last()?) / 2. - margin).max(0.).floor() as usize;
-    let offsets: Vec<_> = std::iter::once(0.)
-        .chain((1..=maximum_shift).flat_map(|step| [step as f64, -(step as f64)]))
+    let shortest = *lengths.last()?;
+    let min_offset = (start_margin - (cell - shortest) / 2.).ceil() as isize;
+    let max_offset = ((cell - shortest) / 2. - end_margin).floor() as isize;
+    if min_offset > max_offset {
+        return None;
+    }
+    let mut integer_offsets: Vec<isize> = (min_offset..=max_offset).collect();
+    // Try centered first, then symmetric outward (positive before negative).
+    integer_offsets.sort_unstable_by_key(|&offset| (offset.unsigned_abs(), offset < 0));
+    let offsets: Vec<f64> = integer_offsets
+        .into_iter()
+        .map(|step| step as f64)
         .collect();
     let mut options: Vec<_> = lengths
         .iter()
@@ -145,8 +155,8 @@ fn group(
         primary.then_with(|| a_index.cmp(b_index))
     });
     for (_, (length, offset)) in options {
-        let slack = (cell - length) / 2. - margin;
-        if slack < offset.abs() {
+        let half_slack = (cell - length) / 2.;
+        if offset < start_margin - half_slack - 1e-9 || offset > half_slack - end_margin + 1e-9 {
             continue;
         }
         let mut pads = vec![];
@@ -173,7 +183,7 @@ pub(super) fn plan(
     region: &Region,
     budget: Option<usize>,
     lengths: &[f64],
-    margin: f64,
+    margins: (f64, f64),
     pinned: &[Candidate],
     fits: impl Fn(&Candidate, f64, &[(Candidate, f64)]) -> bool,
 ) -> Vec<(Candidate, f64)> {
@@ -218,10 +228,12 @@ pub(super) fn plan(
         let desired = if budget.is_some() {
             1
         } else {
-            ((run.span - 2. * margin) / lengths[0]).ceil().max(1.) as usize
+            ((run.span - margins.0 - margins.1) / lengths[0])
+                .ceil()
+                .max(1.) as usize
         };
         for count in (1..=desired.min(available)).rev() {
-            if let Some(pads) = group(region, &run, count, lengths, margin, &occupied, &fits) {
+            if let Some(pads) = group(region, &run, count, lengths, margins, &occupied, &fits) {
                 covered.extend(pads.iter().map(|(c, _)| side(c)));
                 selected.push((run, pads));
                 break;
@@ -250,7 +262,7 @@ pub(super) fn plan(
                 run,
                 pads.len() + 1,
                 lengths,
-                margin,
+                margins,
                 &occupied,
                 &fits,
             ) {

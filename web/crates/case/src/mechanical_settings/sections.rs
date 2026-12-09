@@ -219,6 +219,12 @@ pub(super) fn OpeningsHardwareSection(
     send: Sender,
 ) -> Element {
     let openings = config.openings.as_deref().unwrap_or_default();
+    let is_gasket = config.mount == MechanicalMount::Gasket
+        || matches!(
+            config.architecture,
+            Some(boardstudio_model::model::EnclosureArchitecture::Gasket { .. })
+        )
+        || config.internal_gasket.is_some();
     rsx! {
         PanelAccordion { title: "Openings, battery & hardware".to_owned(), default_open: false,
             SubSection {
@@ -253,11 +259,11 @@ pub(super) fn OpeningsHardwareSection(
                 Button { variant: ButtonVariant::Secondary, disabled: !editable || !hole_loaded,
                     onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
             }
-            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.active_closure_mounts().cloned().collect(), allow_add: config.internal_gasket.is_none(), editable, send }
+            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.active_closure_mounts().cloned().collect(), allow_add: !is_gasket, editable, send }
             SubSection {
                 title: "Suggested mount locations".to_owned(),
                 badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
-                SuggestedMountsBody { suggested, internal_gasket: config.internal_gasket.is_some(), editable, send }
+                SuggestedMountsBody { suggested, internal_gasket: is_gasket, editable, send }
             }
             if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
                 SubSection {
@@ -510,8 +516,14 @@ fn MountSection(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let finding_key = match collection {
+        MechanicalMountCollection::Closure => "closure",
+        MechanicalMountCollection::Suspension => "suspension",
+    }
+    .to_owned();
+    let has_multiple = mounts.len() > 1;
     rsx! {
-        SubSection { title: label.to_owned(), badge: mounts.len().to_string(),
+        SubSection { title: label.to_owned(), badge: mounts.len().to_string(), finding_key,
             Fields { editable,
                 if mounts.is_empty() { Callout { "No {label.to_lowercase()} configured." } }
                 for (index, mount) in mounts.into_iter().enumerate() {
@@ -532,7 +544,10 @@ fn MountSection(
                             onclick: { let id = mount.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveMount { collection, mount_id: id.clone() }) }, "Remove" }
                     }
                 }
-                if allow_add { Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddMount { collection }), "Add {label.trim_end_matches('s').to_lowercase()}" } }
+                div { class: "flex flex-wrap gap-2",
+                    if allow_add { Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddMount { collection }), "Add {label.trim_end_matches('s').to_lowercase()}" } }
+                    if has_multiple { Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection, mounts: Vec::new() }), "Clear all" } }
+                }
             }
         }
     }

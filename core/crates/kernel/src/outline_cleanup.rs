@@ -21,8 +21,8 @@ use i_overlay::{
 };
 use std::collections::BTreeSet;
 
-/// Arc discretization step (radians) for rounded morphological closing (~13 segments per 90°).
-const CLOSING_ROUND_STEP_RAD: f64 = 0.12;
+/// Arc discretization step (radians) for rounded morphological closing (~7 segments per 90°).
+const CLOSING_ROUND_STEP_RAD: f64 = 0.22;
 /// Minimum area (mm²) for a closed difference component to count as a real gap rather than
 /// a sub-pixel discretization sliver at an outer corner.
 const MIN_GAP_AREA_MM2: f64 = 0.05;
@@ -215,16 +215,17 @@ pub(super) fn bridge_metadata(
     }
 }
 
-/// Clean snapped ring: snap coordinates, remove consecutive duplicates and collinear points.
-/// Removes sub-0.01 mm micro-edges and <= 0.005 mm collinear rounding jaggies
-/// left when unioning a morphological closing back onto slanted original edges.
-fn clean_repaired_ring(raw: &Path) -> Path {
+/// Clean snapped ring: snap coordinates, remove consecutive micro-edges and collinear points.
+/// Removes sub-`min_edge_mm` micro-edges/jaggies left when clipping or unioning morphological
+/// closings back onto slanted or orthogonal original edges, while keeping `simple` geometry.
+pub(crate) fn clean_ring(raw: &Path, min_edge_mm: f64) -> Path {
     let mut pts: Path = raw.iter().map(|&[x, y]| [snap(x), snap(y)]).collect();
-    for _ in 0..4 {
+    let dedup_tol = 0.01;
+    for _ in 0..8 {
         let mut deduped: Path = Vec::with_capacity(pts.len());
         for pt in pts {
             if let Some(&last) = deduped.last()
-                && (pt[0] - last[0]).hypot(pt[1] - last[1]) < 0.01
+                && (pt[0] - last[0]).hypot(pt[1] - last[1]) < dedup_tol
             {
                 continue;
             }
@@ -233,7 +234,7 @@ fn clean_repaired_ring(raw: &Path) -> Path {
         while deduped.len() > 3 {
             let first = deduped[0];
             let last = deduped[deduped.len() - 1];
-            if (first[0] - last[0]).hypot(first[1] - last[1]) < 0.01 {
+            if (first[0] - last[0]).hypot(first[1] - last[1]) < dedup_tol {
                 deduped.pop();
             } else {
                 break;
@@ -245,24 +246,52 @@ fn clean_repaired_ring(raw: &Path) -> Path {
         let n = deduped.len();
         let mut out = Vec::with_capacity(n);
         let mut changed = false;
-        for i in 0..n {
-            let prev = deduped[(i + n - 1) % n];
+        let mut i = 0;
+        while i < n {
+            let prev = *out.last().unwrap_or(&deduped[(i + n - 1) % n]);
             let curr = deduped[i];
             let next = deduped[(i + 1) % n];
             let u = sub(curr, prev);
             let v = sub(next, curr);
+            let lu = u[0].hypot(u[1]);
+            let lv = v[0].hypot(v[1]);
             let chord = sub(next, prev);
             let chord_len = chord[0].hypot(chord[1]);
-            if chord_len > 1e-9 && (u[0] * v[0] + u[1] * v[1]) > 0.0 {
-                let perp = cross(chord, u).abs() / chord_len;
-                if perp <= 0.005 {
-                    changed = true;
-                    continue;
+            let perp = if chord_len > 1e-9 {
+                cross(chord, u).abs() / chord_len
+            } else {
+                lu.min(lv)
+            };
+            let dot = u[0] * v[0] + u[1] * v[1];
+            let forward_collinear = chord_len > 1e-9 && dot > 0.0 && perp <= 0.005;
+            let micro_sliver = min_edge_mm > dedup_tol
+                && lu.min(lv) < min_edge_mm
+                && (perp <= 0.12 || (dot < 0.0 && chord_len < min_edge_mm * 1.5 && perp <= 0.25));
+            if forward_collinear || micro_sliver {
+                // Skip only one vertex at a time if removing two in a row would skip a corner.
+                if micro_sliver && i + 1 < n {
+                    let next2 = deduped[(i + 2) % n];
+                    let next_chord = sub(next2, curr);
+                    let next_len = next_chord[0].hypot(next_chord[1]);
+                    let next_perp = if next_len > 1e-9 {
+                        cross(next_chord, v).abs() / next_len
+                    } else {
+                        0.0
+                    };
+                    if lv < min_edge_mm && next_perp < perp {
+                        out.push(curr);
+                        i += 1;
+                        continue;
+                    }
                 }
+                changed = true;
+                i += 1;
+                continue;
             }
             out.push(curr);
+            i += 1;
         }
-        if out.len() < 3 {
+        if out.len() < 3 || (min_edge_mm > dedup_tol && !simple(&out)) {
             return deduped;
         }
         pts = out;
@@ -271,6 +300,10 @@ fn clean_repaired_ring(raw: &Path) -> Path {
         }
     }
     pts
+}
+
+fn clean_repaired_ring(raw: &Path) -> Path {
+    clean_ring(raw, 0.35)
 }
 
 fn simplify_gap_ring(raw: &Path) -> Path {
@@ -527,7 +560,7 @@ pub(super) fn repair(
     let indexed_envelopes = index_envelopes(envelopes);
     let protected_bounds: Vec<[f64; 4]> = protected.iter().map(path_bounds).collect();
     let mut gaps = Vec::with_capacity(candidates.len());
-    let mut filled_count = 0usize;
+    let mut accepted_fills: Vec<Path> = Vec::new();
     for (raw_fill, path, span) in candidates {
         let points: Vec<_> = path
             .iter()
@@ -571,25 +604,29 @@ pub(super) fn repair(
             protected_ids,
         });
         if settings.enabled && !keep {
-            filled_count += 1;
+            accepted_fills.push(raw_fill);
         } else {
             rejected.push(raw_fill);
         }
     }
-    if settings.enabled && filled_count > 0 && !closed.is_empty() {
-        // Union with the closed body (minus any unfilled/kept gaps) instead of
-        // unioning interior-disjoint gap polygons along rotated boundaries, which
-        // can leave 1-ULP seams or detached fragments.
-        let fill_body = if rejected.is_empty() {
-            closed
-        } else {
+    if settings.enabled && !accepted_fills.is_empty() && !closed.is_empty() {
+        // Intersect `closed` with a slightly padded mask of only accepted gap fills
+        // (excluding rejected/kept gaps and convex-corner discretization slivers) so
+        // rotated boundaries keep zero 1-ULP seams without welding bevel/arc garbage.
+        let bridge_style = OutlineStyle::new(0.05).line_join(LineJoin::Miter(0.1));
+        let accepted_shapes: Shapes = accepted_fills.into_iter().map(|path| vec![path]).collect();
+        let fill_mask = accepted_shapes
+            .outline_fixed_scale(&bridge_style, SCALE)
+            .unwrap_or(accepted_shapes);
+        let mut fill_body = closed.overlay(&fill_mask, OverlayRule::Intersect, FillRule::EvenOdd);
+        if !rejected.is_empty() {
             let cut_style = OutlineStyle::new(0.02).line_join(LineJoin::Miter(0.1));
             let rejected_shapes: Shapes = rejected.into_iter().map(|path| vec![path]).collect();
             let unfilled = rejected_shapes
                 .outline_fixed_scale(&cut_style, SCALE)
                 .unwrap_or(rejected_shapes);
-            closed.overlay(&unfilled, OverlayRule::Difference, FillRule::EvenOdd)
-        };
+            fill_body = fill_body.overlay(&unfilled, OverlayRule::Difference, FillRule::EvenOdd);
+        }
         if !fill_body.is_empty() {
             *shapes = shapes.overlay(&fill_body, OverlayRule::Union, FillRule::NonZero);
             for shape in shapes.iter_mut() {

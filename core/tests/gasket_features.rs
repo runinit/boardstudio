@@ -912,7 +912,11 @@ fn automatic_gaskets_use_mixed_cut_lengths_and_support_four_sides() {
     for support in supports {
         sides.insert(support_side(support));
         let length = support["length"].as_f64().unwrap();
-        assert!((5. ..=80.).contains(&length) && (length % 10. == 0. || length == 5.));
+        assert!(
+            boardstudio_core::mechanical::rules::is_standard_gasket_support_length(length)
+                && length <= 80.,
+            "unexpected gasket support length {length}"
+        );
         lengths.push(length as u32);
     }
     lengths.sort();
@@ -969,7 +973,8 @@ fn oversized_saved_gasket_remains_editable_and_resizing_repairs_it() {
 fn dense_automatic_gaskets_balance_all_sides_without_exhausting_short_edges() {
     let mut doc = auto_sized_gaskets();
     doc["mechanical"]["internalGasket"]["supportCount"] = json!(12);
-    let result = resolve_internal(doc);
+    // With a 20 mm minimum cut length, 12 discrete supports + corner closures require a 140 × 90 perimeter.
+    let result = resolve_internal_sized(doc, 140., 90.);
     assert_eq!(
         result["generationBlocked"], false,
         "{}",
@@ -1093,7 +1098,12 @@ fn run_placement_handles_rotated_reversed_and_split_outlines() {
             assert!(
                 arr(&result["gasketSupports"])
                     .iter()
-                    .all(|s| s["fitError"].is_null())
+                    .all(|s| s["fitError"].is_null()
+                        && s["length"].as_f64().is_some_and(
+                            boardstudio_core::mechanical::rules::is_standard_gasket_support_length
+                        )),
+                "angle {angle}: {:?}",
+                result["gasketSupports"]
             );
         }
     }

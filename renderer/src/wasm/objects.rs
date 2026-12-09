@@ -58,6 +58,15 @@ pub(super) fn same_precomputed_edges(a: &Option<BoardEdges>, b: &Option<BoardEdg
     }
 }
 
+#[derive(Default)]
+pub(super) struct TemplateGpuCache {
+    local_bounds: std::cell::OnceCell<(Option<(Vec3, Vec3)>, bool)>,
+    local_triangles: std::cell::OnceCell<Rc<[[Vec3; 3]]>>,
+    gpu_mesh: std::cell::OnceCell<GpuMesh>,
+    gpu_edges: std::cell::OnceCell<Option<EdgeInstances>>,
+    gpu_lines: std::cell::OnceCell<Option<WorldLines>>,
+}
+
 /// Deduplicated local-space mesh template shared across placed instances.
 pub(super) struct SceneMeshTemplate {
     pub(super) geometry_hash: u64,
@@ -69,6 +78,7 @@ pub(super) struct SceneMeshTemplate {
     pub(super) has_explicit_normals: bool,
     pub(super) finite_vertices: bool,
     pub(super) local_edges: std::cell::OnceCell<Vec<[[f32; 3]; 2]>>,
+    pub(super) gpu_cache: TemplateGpuCache,
 }
 
 impl SceneMeshTemplate {
@@ -82,6 +92,93 @@ impl SceneMeshTemplate {
                 .map(|tri| tri.map(|p| [p.x, p.y, p.z]));
             feature_edges_from_triangles(iter, self.positions.len() / 3)
         })
+    }
+
+    pub(super) fn local_bounds(&self) -> (Option<(Vec3, Vec3)>, bool) {
+        *self.gpu_cache.local_bounds.get_or_init(|| {
+            let mut finite = self.finite_vertices;
+            let (low, high) = if self.finite_vertices {
+                bounds_of(self.positions.iter().chain(&self.lines).copied())
+            } else {
+                bounds_of(
+                    self.positions
+                        .iter()
+                        .chain(&self.lines)
+                        .copied()
+                        .inspect(|p| {
+                            finite &= p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+                        }),
+                )
+            };
+            (low.x.is_finite().then_some((low, high)), finite)
+        })
+    }
+
+    pub(super) fn triangles_rc(&self) -> &Rc<[[Vec3; 3]]> {
+        self.gpu_cache
+            .local_triangles
+            .get_or_init(|| Rc::from(self.positions.as_chunks::<3>().0))
+    }
+
+    pub(super) fn gpu_mesh(
+        &self,
+        context: &three_d::core::Context,
+        aabb: AxisAlignedBoundingBox,
+    ) -> &GpuMesh {
+        self.gpu_cache.gpu_mesh.get_or_init(|| {
+            GpuMesh::from_template(
+                context,
+                &self.positions,
+                (!self.normals.is_empty()).then_some(self.normals.as_slice()),
+                self.colors.as_deref(),
+                aabb,
+            )
+        })
+    }
+
+    pub(super) fn gpu_edges(
+        &self,
+        context: &three_d::core::Context,
+        template: &Rc<EdgeTemplate>,
+        local_aabb: Option<(Vec3, Vec3)>,
+    ) -> Option<EdgeInstances> {
+        self.gpu_cache
+            .gpu_edges
+            .get_or_init(|| {
+                let segments = self.local_edges();
+                if segments.is_empty() {
+                    return None;
+                }
+                Some(EdgeInstances::new(context, template, segments, local_aabb))
+            })
+            .clone()
+    }
+
+    pub(super) fn gpu_lines(
+        &self,
+        context: &three_d::core::Context,
+        gl: &WebGl2RenderingContext,
+        vertex_shader: &str,
+    ) -> Option<WorldLines> {
+        self.gpu_cache
+            .gpu_lines
+            .get_or_init(|| {
+                if self.lines.is_empty() {
+                    return None;
+                }
+                let normals = vec![Vec3::new(0.0, 0.0, 1.0); self.lines.len()];
+                Some(WorldLines {
+                    context: context.clone(),
+                    gl: gl.clone(),
+                    positions: Rc::new(VertexBuffer::new_with_data(context, &self.lines)),
+                    normals: Rc::new(VertexBuffer::new_with_data(context, &normals)),
+                    vertex_count: self.lines.len() as u32,
+                    aabb: AxisAlignedBoundingBox::new_with_positions(&self.lines),
+                    transformation: Mat4::identity(),
+                    vertex_shader: vertex_shader.to_owned(),
+                })
+            })
+            .clone()
     }
 }
 
@@ -153,15 +250,28 @@ impl SceneObject {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct WorldLines {
     pub(super) context: three_d::core::Context,
     pub(super) gl: WebGl2RenderingContext,
-    pub(super) positions: VertexBuffer<Vec3>,
-    pub(super) normals: VertexBuffer<Vec3>,
+    pub(super) positions: Rc<VertexBuffer<Vec3>>,
+    pub(super) normals: Rc<VertexBuffer<Vec3>>,
     pub(super) vertex_count: u32,
     pub(super) aabb: AxisAlignedBoundingBox,
     pub(super) transformation: Mat4,
     pub(super) vertex_shader: String,
+}
+
+impl WorldLines {
+    pub(super) fn update_points(&mut self, points: &[Vec3], aabb: AxisAlignedBoundingBox) {
+        if let Some(positions) = Rc::get_mut(&mut self.positions) {
+            positions.fill(points);
+        } else {
+            self.positions = Rc::new(VertexBuffer::new_with_data(&self.context, points));
+        }
+        self.vertex_count = points.len() as u32;
+        self.aabb = aabb;
+    }
 }
 
 impl<'a> IntoIterator for &'a WorldLines {
@@ -258,6 +368,10 @@ pub(super) struct RenderObject {
     /// Accepted board/object placement kept off the vertex buffer so Z-shifts
     /// and board-local mesh caches stay invariant to placement changes.
     pub(super) base_transform: Mat4,
+    /// Shared-template local placement when `object`/`edges`/`triangles` remain
+    /// in template-local coordinates rather than baking `inst.transform`.
+    pub(super) template_transform: Mat4,
+    pub(super) shared_template: Option<Rc<SceneMeshTemplate>>,
     pub(super) pcb_placed: bool,
     /// Local pose, kept separate from exploded/state transforms so retained
     /// interactive objects can move without rebuilding their mesh.
@@ -270,10 +384,11 @@ pub(super) struct RenderObject {
 }
 
 impl RenderObject {
-    /// Combined unexploded world transform: live pose over accepted base transform.
+    /// Combined unexploded world transform: live pose over accepted base and
+    /// unmaterialized template transforms.
     #[inline]
     pub(super) fn world_transform(&self) -> Mat4 {
-        self.pose * self.base_transform
+        self.pose * self.base_transform * self.template_transform
     }
 
     pub(super) fn raw_triangle_count(&self) -> usize {

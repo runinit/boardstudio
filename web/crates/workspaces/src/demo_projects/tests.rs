@@ -108,7 +108,6 @@ fn split42_binds_known_switches_across_both_halves() {
 #[test]
 fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
     let doc = build_demo("Split 42");
-    // Flagship default (Locked-In Decision #1): Floating-PCB Tab Gasket.
     let mechanical = doc
         .mechanical
         .as_ref()
@@ -117,40 +116,24 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
         matches!(
             mechanical.architecture,
             Some(EnclosureArchitecture::Gasket {
-                carrier: boardstudio_model::model::GasketCarrier::Pcb,
+                carrier: boardstudio_model::model::GasketCarrier::Plate,
                 ..
             })
         ),
-        "Split 42 should open as a Floating-PCB Tab Gasket: {:?}",
+        "Split 42 should open as Plate-Tab Gasket without PCB gasket tabs: {:?}",
         mechanical.architecture
     );
-    // Editable BoardStudio:GasketTab parts are pre-placed on both halves
-    // (left at x < 0, mirrored right at x > 0).
-    let tab_definitions: BTreeSet<&str> = doc
-        .definitions
-        .iter()
-        .filter(|definition| {
-            definition
-                .generator
-                .as_ref()
-                .is_some_and(|generator| generator.source == "boardstudio/gasket_tab")
-        })
-        .map(|definition| definition.id.as_str())
-        .collect();
+    // No BoardStudio:GasketTab (GT*) parts or case-closure (MH*) parts by default.
     assert!(
-        !tab_definitions.is_empty(),
-        "Split 42 should carry the BoardStudio:GasketTab definition"
-    );
-    let tab_halves: BTreeSet<bool> = doc
-        .parts
-        .iter()
-        .filter(|part| tab_definitions.contains(part.definition_id.as_str()))
-        .map(|part| part.pose.at.x < 0.0)
-        .collect();
-    assert_eq!(
-        tab_halves,
-        BTreeSet::from([false, true]),
-        "Split 42 should pre-place gasket tabs on both halves"
+        doc.definitions.iter().all(|definition| {
+            !definition.generator.as_ref().is_some_and(|generator| {
+                matches!(
+                    generator.source.as_str(),
+                    "boardstudio/gasket_tab" | "ceoloide/mounting_hole_npth"
+                )
+            })
+        }),
+        "Split 42 should not pre-place PCB gasket tabs or mounting holes by default"
     );
     let mut engine = CoreEngine::new();
     let opened = engine.open(doc.clone()).expect("open Split 42");
@@ -220,6 +203,15 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
             "Split 42 gasket case should emit {side} Poron pads"
         );
     }
+    assert!(
+        !assembly.gasket_supports.is_empty() && assembly.gasket_supports.iter().all(|support| {
+            boardstudio_core_mechanical_base::mechanical::rules::is_standard_gasket_support_length(
+                support.length,
+            )
+        }),
+        "Split 42 auto-placed gaskets must use >= 20 mm 10 mm-increment lengths: {:?}",
+        assembly.gasket_supports
+    );
     for assembly in [&assembly, &eff_assembly] {
         let prepared = boardstudio_core_kernel::case::prepare(&assembly.case)
             .expect("Split 42 CaseAssemblyIR must prepare cleanly");
@@ -240,6 +232,29 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
                 .any(|cut| cut.semantic == boardstudio_model::model::FeatureSemantic::PortCutout)),
             "Split 42 gasket case should cut USB port openings"
         );
+        assert!(
+            !assembly
+                .diagnostics
+                .iter()
+                .any(|d| d.id.starts_with("mechanical:component-plate:")),
+            "Split 42 plate cutouts must clear both MCUs without warnings: {:?}",
+            assembly.diagnostics
+        );
+        let mcu_left = eff_doc
+            .parts
+            .iter()
+            .find(|p| p.id == "mcu-left")
+            .expect("mcu-left");
+        for x in [mcu_left.pose.at.x, -mcu_left.pose.at.x] {
+            let at = Vec2 {
+                x,
+                y: mcu_left.pose.at.y,
+            };
+            assert!(
+                !boardstudio_core_kernel::geometry2d::inside_outline(at, &assembly.plate_contours),
+                "Split 42 plate_contours must cut MCU opening at {at:?}"
+            );
+        }
     }
 }
 
@@ -344,6 +359,22 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     // changing it: a Mill-Max socketed MCU, a display stacked over it,
     // top-edge power/reset switches and a wireless battery envelope.
     let mut doc = split42("Split 42 Wireless");
+    {
+        let mut wireless_builder = DemoBuilder::open(doc).expect("open split42 for wireless");
+        (doc, _) = wireless_builder
+            .commit(EditOperation::ApplyMechanicalEdit {
+                edit: Box::new(MechanicalEdit {
+                    target: MechanicalTarget::Board {
+                        board_id: "demo-board".into(),
+                    },
+                    change: MechanicalChange::SetArchitecture(Some(
+                        EnclosureArchitecture::floating_pcb_gasket_default(),
+                    )),
+                    mounting_hole: None,
+                }),
+            })
+            .expect("switch wireless fixture to floating PCB gasket");
+    }
     let display_def =
         (*load_generator_definition("ceoloide/display_nice_view", false).expect("display")).clone();
     let display_def_id = display_def.id.clone();
@@ -1375,5 +1406,244 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
             boardstudio_core_kernel::case::prepare(&assembly.case).is_ok(),
             "{name} CaseAssemblyIR must prepare cleanly"
         );
+    }
+}
+
+#[test]
+fn split42_diodes_are_key_assemblies_that_follow_moves_and_swap_cleanly() {
+    let mut doc = split42("Split 42");
+    assert!(
+        !doc.parts.iter().any(|p| p.id.starts_with("diode-left-")),
+        "Split 42 diodes must live on key assemblies rather than unanchored standalone parts"
+    );
+
+    let mut diode_refs: Vec<String> = doc
+        .parts
+        .iter()
+        .filter(|p| p.id.ends_with("/diode"))
+        .map(|p| p.reference.clone())
+        .collect();
+    diode_refs.sort();
+    let mut expected_diode_refs: Vec<String> = (1..=21).map(|i| format!("D{i}")).collect();
+    expected_diode_refs.sort();
+    assert_eq!(
+        diode_refs, expected_diode_refs,
+        "Split 42 companion diodes should keep D1..D21 references"
+    );
+
+    let mut alt_diode = doc
+        .definitions
+        .iter()
+        .find(|d| d.id == "generator:ceoloide/diode_tht_sod123")
+        .expect("Split 42 diode definition")
+        .clone();
+    alt_diode.id = "custom-smd-diode".into();
+    alt_diode.name = "Custom SMD Diode".into();
+    doc.definitions.push(alt_diode);
+
+    let mut engine = CoreEngine::new();
+    let opened = engine.open(doc).expect("open Split 42");
+    let rev = opened.document.revision;
+
+    let key_id = member_id("left-main", 1, 2);
+    let diode_id = format!("{key_id}/diode");
+    let thumb_id = member_id("left-thumb", 0, 0);
+    let thumb_diode_id = format!("{thumb_id}/diode");
+    let part_pose = |doc: &ProjectDoc, id: &str| {
+        doc.parts
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("missing part {id}"))
+            .pose
+    };
+
+    let main_key_before = part_pose(&opened.document, &key_id);
+    let main_diode_before = part_pose(&opened.document, &diode_id);
+    let thumb_key_before = part_pose(&opened.document, &thumb_id);
+    let thumb_diode_before = part_pose(&opened.document, &thumb_diode_id);
+
+    // Move one main key and one rotated thumb key via MoveParts (canvas drag / nudge route).
+    let moved = engine
+        .commit_edit(EditCommand {
+            base_revision: rev,
+            transaction_id: "move-keys-check-diodes".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![key_id.clone(), thumb_id.clone()],
+            operation: EditOperation::MoveParts {
+                positions: vec![
+                    boardstudio_model::model::Position {
+                        id: key_id.clone(),
+                        at: Vec2 {
+                            x: main_key_before.at.x + 4.0,
+                            y: main_key_before.at.y - 3.5,
+                        },
+                    },
+                    boardstudio_model::model::Position {
+                        id: thumb_id.clone(),
+                        at: Vec2 {
+                            x: thumb_key_before.at.x - 2.5,
+                            y: thumb_key_before.at.y + 1.5,
+                        },
+                    },
+                ],
+            },
+        })
+        .expect("move keys")
+        .document;
+
+    let main_diode_after = part_pose(&moved, &diode_id);
+    assert!(
+        (main_diode_after.at.x - (main_diode_before.at.x + 4.0)).abs() < 1e-6
+            && (main_diode_after.at.y - (main_diode_before.at.y - 3.5)).abs() < 1e-6,
+        "main key diode must follow key move: before={main_diode_before:?}, after={main_diode_after:?}"
+    );
+    let thumb_diode_after = part_pose(&moved, &thumb_diode_id);
+    assert!(
+        (thumb_diode_after.at.x - (thumb_diode_before.at.x - 2.5)).abs() < 1e-6
+            && (thumb_diode_after.at.y - (thumb_diode_before.at.y + 1.5)).abs() < 1e-6,
+        "thumb key diode must follow key move: before={thumb_diode_before:?}, after={thumb_diode_after:?}"
+    );
+
+    // Mirrored right-half switch and diode follow symmetrically.
+    let eff = boardstudio_application::resolved_document(&moved);
+    let pair = &moved.mirrored_pairs[0];
+    let right_key_id = mirrored_part_id(&moved, pair, &key_id);
+    let right_diode_id = mirrored_part_id(&moved, pair, &diode_id);
+    let right_key_pose = part_pose(eff.as_ref(), &right_key_id);
+    let right_diode_pose = part_pose(eff.as_ref(), &right_diode_id);
+    assert!(
+        (right_key_pose.at.x + main_key_before.at.x + 4.0).abs() < 1e-6
+            && (right_diode_pose.at.x + main_diode_after.at.x).abs() < 1e-6
+            && (right_diode_pose.at.y - main_diode_after.at.y).abs() < 1e-6,
+        "mirrored right-half diode must track mirrored key: key={right_key_pose:?}, diode={right_diode_pose:?}"
+    );
+
+    // Rotate the key and swap out its diode assembly definition in one cell update.
+    let mut main_matrix = moved
+        .matrices
+        .iter()
+        .find(|m| m.id == "left-main")
+        .expect("left-main matrix")
+        .clone();
+    let cell = main_matrix
+        .cells
+        .iter_mut()
+        .find(|c| c.row == 1 && c.column == 2)
+        .expect("left-main r1c2 cell");
+    cell.rotation = Some(15.0);
+    cell.assemblies[0].definition_id = "custom-smd-diode".into();
+    let swapped = engine
+        .commit_edit(EditCommand {
+            base_revision: moved.revision,
+            transaction_id: "rotate-key-and-swap-diode".into(),
+            phase: EditPhase::Commit,
+            target_ids: vec![main_matrix.id.clone()],
+            operation: EditOperation::SetMatrix {
+                matrix: main_matrix,
+                definitions: None,
+            },
+        })
+        .expect("rotate key and swap diode assembly")
+        .document;
+
+    let key_rotated = part_pose(&swapped, &key_id);
+    let diode_swapped = swapped
+        .parts
+        .iter()
+        .find(|p| p.id == diode_id)
+        .expect("swapped diode part");
+    assert_eq!(diode_swapped.definition_id, "custom-smd-diode");
+    let rad = key_rotated.rotation.to_radians();
+    let expected_x = key_rotated.at.x + 6.5 * rad.sin();
+    let expected_y = key_rotated.at.y - 6.5 * rad.cos();
+    assert!(
+        (diode_swapped.pose.at.x - expected_x).abs() < 1e-6
+            && (diode_swapped.pose.at.y - expected_y).abs() < 1e-6
+            && (diode_swapped.pose.rotation - key_rotated.rotation).abs() < 1e-6,
+        "swapped diode must stay anchored in key's rotated frame: got={:?}, expected=({expected_x}, {expected_y}, {})",
+        diode_swapped.pose,
+        key_rotated.rotation
+    );
+
+    let eff_swapped = boardstudio_application::resolved_document(&swapped);
+    let mirrored_diode = eff_swapped
+        .parts
+        .iter()
+        .find(|p| p.id == right_diode_id)
+        .expect("mirrored swapped diode");
+    assert_eq!(
+        mirrored_diode.definition_id, "custom-smd-diode",
+        "mirrored right-half diode should reflect swapped assembly definition"
+    );
+}
+
+#[test]
+fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
+    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
+    use boardstudio_model::model::{BodyOp, ExteriorProfileSpec, FeatureSemantic};
+
+    for name in ["Split 42", "Studio 60", "Macro 12"] {
+        let doc_base = build_demo(name);
+        let accepted = CoreEngine::new()
+            .open(doc_base.clone())
+            .expect("open demo")
+            .scene
+            .board_contours;
+        let target = MechanicalTarget::Board {
+            board_id: doc_base.boards[0].id.clone(),
+        };
+        let mut builder = DemoBuilder::open(doc_base).expect("open builder");
+        let (doc, _) = builder
+            .commit(EditOperation::ApplyMechanicalEdit {
+                edit: Box::new(MechanicalEdit {
+                    target: target.clone(),
+                    change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                        top_chamfer_mm: 1.0,
+                        bottom_chamfer_mm: 1.0,
+                        ..ExteriorProfileSpec::default()
+                    }),
+                    mounting_hole: None,
+                }),
+            })
+            .expect("apply top/bottom chamfers");
+
+        let (effective, contours) =
+            effective_document_with_contours(&doc, &target, &accepted).expect("effective contours");
+        let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{name} blocked with top/bottom chamfers: {:?}",
+            assembly.diagnostics
+        );
+        let prepared = boardstudio_core_kernel::case::prepare(&assembly.case)
+            .unwrap_or_else(|error| panic!("{name} failed case preparation: {error}"));
+        assert!(!prepared.bodies.is_empty());
+
+        let has_top = assembly.case.bodies.iter().any(|body| {
+            body.body.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    BodyOp::PerimeterChamfer {
+                        top: true,
+                        semantic: Some(FeatureSemantic::ExteriorChamfer),
+                        ..
+                    }
+                )
+            })
+        });
+        let has_bottom = assembly.case.bodies.iter().any(|body| {
+            body.body.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    BodyOp::PerimeterChamfer {
+                        top: false,
+                        semantic: Some(FeatureSemantic::ExteriorChamfer),
+                        ..
+                    }
+                )
+            })
+        });
+        assert!(has_top, "{name} missing top PerimeterChamfer");
+        assert!(has_bottom, "{name} missing bottom PerimeterChamfer");
     }
 }

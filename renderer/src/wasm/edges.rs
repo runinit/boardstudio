@@ -67,13 +67,18 @@ impl EdgeTemplate {
     }
 }
 
-pub(super) struct EdgeInstances {
+struct EdgeInstancesData {
     context: three_d::core::Context,
     template: Rc<EdgeTemplate>,
     start: InstanceBuffer<[f32; 3]>,
     end: InstanceBuffer<[f32; 3]>,
     count: u32,
     aabb: AxisAlignedBoundingBox,
+}
+
+#[derive(Clone)]
+pub(super) struct EdgeInstances {
+    data: Rc<EdgeInstancesData>,
     transformation: Mat4,
 }
 
@@ -104,12 +109,14 @@ impl EdgeInstances {
             AxisAlignedBoundingBox::new_with_positions(&[low - pad, high + pad])
         };
         Self {
-            context: context.clone(),
-            template: template.clone(),
-            start: InstanceBuffer::new_with_data(context, &starts[..count]),
-            end: InstanceBuffer::new_with_data(context, &ends[..count]),
-            count: count as u32,
-            aabb,
+            data: Rc::new(EdgeInstancesData {
+                context: context.clone(),
+                template: template.clone(),
+                start: InstanceBuffer::new_with_data(context, &starts[..count]),
+                end: InstanceBuffer::new_with_data(context, &ends[..count]),
+                count: count as u32,
+                aabb,
+            }),
             transformation: Mat4::identity(),
         }
     }
@@ -134,11 +141,21 @@ impl EdgeInstances {
         self.transformation
     }
 
+    #[cfg(test)]
+    pub(super) fn shares_gpu_data_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
+    }
+
     pub(super) fn set_transformation(&mut self, transformation: Mat4) {
         self.transformation = transformation;
     }
 
     pub(super) fn update_segments(&mut self, segments: &[[[f32; 3]; 2]]) {
+        let Some(data) = Rc::get_mut(&mut self.data) else {
+            let rebuilt = Self::new(&self.data.context, &self.data.template, segments, None);
+            self.data = rebuilt.data;
+            return;
+        };
         let mut start = Vec::with_capacity(segments.len());
         let mut end = Vec::with_capacity(segments.len());
         let mut low = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
@@ -156,10 +173,10 @@ impl EdgeInstances {
             end.push(b);
         }
         let pad = Vec3::new(EDGE_AABB_PAD, EDGE_AABB_PAD, EDGE_AABB_PAD);
-        self.start.fill(&start);
-        self.end.fill(&end);
-        self.count = segments.len() as u32;
-        self.aabb = if segments.is_empty() {
+        data.start.fill(&start);
+        data.end.fill(&end);
+        data.count = segments.len() as u32;
+        data.aabb = if segments.is_empty() {
             AxisAlignedBoundingBox::EMPTY
         } else {
             AxisAlignedBoundingBox::new_with_positions(&[low - pad, high + pad])
@@ -178,13 +195,13 @@ impl<'a> IntoIterator for &'a EdgeInstances {
 
 impl Geometry for EdgeInstances {
     fn aabb(&self) -> AxisAlignedBoundingBox {
-        self.aabb.transformed(self.transformation)
+        self.data.aabb.transformed(self.transformation)
     }
 
     fn animate(&mut self, _time: f32) {}
 
     fn draw(&self, viewer: &dyn Viewer, program: &Program, render_states: RenderStates) {
-        if self.count == 0 {
+        if self.data.count == 0 {
             return;
         }
         let Some(inverse) = self.transformation.invert() else {
@@ -193,14 +210,14 @@ impl Geometry for EdgeInstances {
         program.use_uniform_if_required("normalMatrix", inverse.transpose());
         program.use_uniform("viewProjection", viewer.projection() * viewer.view());
         program.use_uniform("modelMatrix", self.transformation);
-        program.use_vertex_attribute("corner", &self.template.corners);
-        program.use_instance_attribute("seg_a", &self.start);
-        program.use_instance_attribute("seg_b", &self.end);
+        program.use_vertex_attribute("corner", &self.data.template.corners);
+        program.use_instance_attribute("seg_a", &self.data.start);
+        program.use_instance_attribute("seg_b", &self.data.end);
         program.draw_elements_instanced(
             render_states,
             viewer.viewport(),
-            &self.template.indices,
-            self.count,
+            &self.data.template.indices,
+            self.data.count,
         );
     }
 
@@ -219,8 +236,13 @@ impl Geometry for EdgeInstances {
         viewer: &dyn Viewer,
         lights: &[&dyn Light],
     ) {
-        let _ =
-            three_d::renderer::render_with_material(&self.context, viewer, &self, material, lights);
+        let _ = three_d::renderer::render_with_material(
+            &self.data.context,
+            viewer,
+            &self,
+            material,
+            lights,
+        );
     }
 
     fn render_with_effect(
@@ -232,7 +254,7 @@ impl Geometry for EdgeInstances {
         depth_texture: Option<DepthTexture>,
     ) {
         let _ = three_d::renderer::render_with_effect(
-            &self.context,
+            &self.data.context,
             viewer,
             self,
             material,

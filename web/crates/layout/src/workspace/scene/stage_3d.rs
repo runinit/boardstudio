@@ -285,6 +285,7 @@ fn layout_part_for_pick(
 }
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(super) struct ProjectedRail {
     pub(super) size: (f64, f64),
     pub(super) anchor: Option<(f64, f64)>,

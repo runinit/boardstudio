@@ -59,11 +59,12 @@ mod plate_clearance_tests {
         let mut document = switch_document(
             vec![
                 part_at("in-cutout", "aperture", 20.0, 20.0),
-                part_at("across-cutout-edge", "tall", 17.0, 20.0),
-                part_at("outside-clipped-plate", "tall", -1.0, 20.0),
+                part_at("auto-cut", "auto-tall", 10.0, 20.0),
+                part_at("across-cutout-edge", "undersized", 17.0, 20.0),
+                part_at("outside-clipped-plate", "auto-tall", -1.0, 20.0),
                 part_at("below-plate", "short", 30.0, 20.0),
             ],
-            ["aperture", "tall", "short"]
+            ["aperture", "auto-tall", "undersized", "short"]
                 .map(|id| definition(id, "custom", None))
                 .to_vec(),
         );
@@ -79,22 +80,33 @@ mod plate_clearance_tests {
         });
         config.closure_mounts = Some(vec![]);
         config.plate_foam_thickness = 0.0;
-        config.profiles = [("aperture", 5.0), ("tall", 5.0), ("short", 3.5)]
-            .map(|(id, height)| {
-                let mut profile = profile(id);
-                profile.clearance_volumes = Some(vec![CaseOpening {
-                    points: rectangle(-0.5, -0.5, 0.5, 0.5).points,
-                    z: 0.0,
-                    height,
-                }]);
-                profile
-            })
-            .to_vec();
+        config.profiles = [
+            ("aperture", 5.0),
+            ("auto-tall", 5.0),
+            ("undersized", 5.0),
+            ("short", 3.5),
+        ]
+        .map(|(id, height)| {
+            let mut profile = profile(id);
+            profile.clearance_volumes = Some(vec![CaseOpening {
+                points: rectangle(-0.5, -0.5, 0.5, 0.5).points,
+                z: 0.0,
+                height,
+            }]);
+            profile
+        })
+        .to_vec();
         config.profiles[0].cutouts = vec![rectangle(-3.0, -3.0, 3.0, 3.0).points];
+        // Explicit undersized aperture leaves outer edge of clearance volume intersecting plate.
+        config.profiles[2].cutouts = vec![rectangle(-0.1, -0.1, 0.1, 0.1).points];
         document.mechanical = Some(config);
 
         let assembly = resolve(&document, &[rectangle(0.0, 0.0, 40.0, 40.0)]);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(
+            !crate::geometry2d::inside_outline(Vec2 { x: 10.0, y: 20.0 }, &assembly.plate_contours),
+            "un-profiled tall part must cut a plate aperture automatically"
+        );
         let warnings: Vec<_> = assembly
             .diagnostics
             .iter()
@@ -141,6 +153,83 @@ mod plate_clearance_tests {
                     && f.severity == Severity::Warning),
             "integrated plate must warn on tall component intersecting switch web: {:?}",
             assembly.diagnostics
+        );
+    }
+
+    #[test]
+    fn mcu_and_tall_components_cut_apertures_in_plate_and_match_cad() {
+        use crate::test_support::{catalogue_definition, part_full};
+
+        let mut nano = catalogue_definition("ceoloide/mcu_nice_nano");
+        nano.id = "nano".into();
+        let mut encoder = catalogue_definition("ceoloide/rotary_encoder_ec11_ec12");
+        encoder.id = "encoder".into();
+        let mut trrs = catalogue_definition("ceoloide/trrs_pj320a");
+        trrs.id = "trrs".into();
+        let mut reset_side = catalogue_definition("ceoloide/reset_switch_smd_side");
+        reset_side.id = "reset-side".into();
+        let mut mx = catalogue_definition("ceoloide/switch_mx");
+        mx.id = "mx".into();
+
+        let mut socketed_mcu =
+            part_full("mcu-socketed", "nano", "U2", 55.0, 35.0, 0.0, Side::Front);
+        socketed_mcu.set_socket_kind(Some(SocketKind::PinHeader));
+
+        let mut document = switch_document(
+            vec![
+                part_at("switch", "mx", 15.0, 35.0),
+                part_at("mcu-direct", "nano", 32.0, 35.0),
+                socketed_mcu,
+                part_at("enc", "encoder", 80.0, 35.0),
+                part_at("trrs", "trrs", 98.0, 35.0),
+                part_at("reset-low", "reset-side", 112.0, 35.0),
+            ],
+            vec![mx, nano, encoder, trrs, reset_side],
+        );
+        let mut config = configuration("board");
+        config.mount = MechanicalMount::Rigid;
+        config.architecture = Some(EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: Some(MechanicalBottomStyle::Shell),
+            middle_frame: false,
+        });
+        config.disabled_auto_ports = vec![
+            "mcu-direct".into(),
+            "mcu-socketed".into(),
+            "trrs".into(),
+            "reset-low".into(),
+        ];
+        config.plate_foam_thickness = 0.0;
+        document.mechanical = Some(config);
+
+        let assembly = resolve(&document, &[rectangle(0.0, 0.0, 125.0, 70.0)]);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(
+            !assembly
+                .diagnostics
+                .iter()
+                .any(|f| f.id.starts_with("mechanical:component-plate:")),
+            "plate cutouts must eliminate component-plate warnings: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
+            crate::case::prepare(&assembly.case).is_ok(),
+            "prepared case with component plate cutouts must succeed"
+        );
+        for (label, at) in [
+            ("direct MCU", Vec2 { x: 32.0, y: 35.0 }),
+            ("PinHeader MCU", Vec2 { x: 55.0, y: 35.0 }),
+            ("rotary encoder", Vec2 { x: 80.0, y: 35.0 }),
+            ("TRRS jack", Vec2 { x: 98.0, y: 35.0 }),
+        ] {
+            assert!(
+                !crate::geometry2d::inside_outline(at, &assembly.plate_contours),
+                "{label} at {at:?} must cut an opening in plate_contours"
+            );
+        }
+        assert!(
+            crate::geometry2d::inside_outline(Vec2 { x: 112.0, y: 35.0 }, &assembly.plate_contours),
+            "low-profile SMD reset switch (2.2 mm < 3.5 mm plate) must keep solid plate above it"
         );
     }
 }

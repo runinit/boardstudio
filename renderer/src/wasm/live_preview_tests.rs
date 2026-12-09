@@ -2263,6 +2263,7 @@ fn template_batching_fingerprints_and_per_template_edges_match_inline_and_direct
         has_explicit_normals: true,
         finite_vertices: true,
         local_edges: std::cell::OnceCell::new(),
+        gpu_cache: TemplateGpuCache::default(),
     });
     assert_eq!(tpl.positions.len(), tri_count * 3);
 
@@ -2343,6 +2344,7 @@ fn template_batching_fingerprints_and_per_template_edges_match_inline_and_direct
             has_explicit_normals: tpl.has_explicit_normals,
             finite_vertices: tpl.finite_vertices,
             local_edges: std::cell::OnceCell::new(),
+            gpu_cache: TemplateGpuCache::default(),
         };
         obj.template = Some(TemplateInstance {
             template: Rc::new(tpl_clone),
@@ -2468,6 +2470,135 @@ fn template_batching_fingerprints_and_per_template_edges_match_inline_and_direct
     );
     templated.dispose();
     inline.dispose();
+}
+
+#[wasm_bindgen_test]
+fn unbatched_template_instances_share_gpu_mesh_edges_and_triangles() {
+    // 2 rigid instances + 1 mirrored instance (< MIN_BATCH_MEMBERS = 4 so none batch).
+    // Closed tetrahedron with crisp feature edges.
+    let v = [
+        [0.0_f32, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [0.0, 4.0, 0.0],
+        [0.0, 0.0, 6.0],
+    ];
+    let tris = [
+        [v[0], v[2], v[1]],
+        [v[0], v[1], v[3]],
+        [v[1], v[2], v[3]],
+        [v[2], v[0], v[3]],
+    ];
+    let mut positions = Vec::with_capacity(tris.len() * 9);
+    let mut normals = Vec::with_capacity(tris.len() * 9);
+    for [a, b, c] in tris {
+        let ab = Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        let ac = Vec3::new(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+        let n = ab.cross(ac).normalize();
+        for p in [a, b, c] {
+            positions.extend_from_slice(&p);
+            normals.extend_from_slice(&[n.x, n.y, n.z]);
+        }
+    }
+    let board = js_rect_board(1.6, -40., -30., 40., 30.);
+    let board_models = js_arr([
+        js_obj([
+            ("id", "sw:0".into()),
+            ("reference", "SW0".into()),
+            ("scale", js_vec3(1.0, 1.0, 1.0)),
+            (
+                "pose",
+                js_obj([("at", js_point(-15., 0.)), ("rotation", 0.0.into())]).into(),
+            ),
+        ])
+        .into(),
+        js_obj([
+            ("id", "sw:1".into()),
+            ("reference", "SW1".into()),
+            ("scale", js_vec3(1.0, 1.0, 1.0)),
+            (
+                "pose",
+                js_obj([("at", js_point(15., 5.)), ("rotation", 90.0.into())]).into(),
+            ),
+        ])
+        .into(),
+        js_obj([
+            ("id", "sw:2".into()),
+            ("reference", "SW2".into()),
+            ("scale", js_vec3(-1.0, 1.0, 1.0)),
+            (
+                "pose",
+                js_obj([("at", js_point(0., -10.)), ("rotation", 0.0.into())]).into(),
+            ),
+        ])
+        .into(),
+    ]);
+    js_set(&board, "models", &board_models.into());
+    let models = js_arr(["sw:0", "sw:1", "sw:2"].map(|id| {
+        js_obj([
+            ("id", id.into()),
+            ("mesh", js_obj([("templateId", 0.into())]).into()),
+        ])
+        .into()
+    }));
+    let tpl_js = js_obj([
+        ("id", 0.into()),
+        ("geometryHash", JsValue::from(0xabcd_ef01_u64)),
+        ("positions", Float32Array::from(positions.as_slice()).into()),
+        ("normals", Float32Array::from(normals.as_slice()).into()),
+    ]);
+    let scene = js_obj([
+        ("revision", 1.into()),
+        ("mode", "hybrid".into()),
+        ("board", board.into()),
+        ("models", models.into()),
+        ("meshTemplates", js_arr([tpl_js.into()]).into()),
+    ]);
+
+    let mut renderer = new_renderer();
+    renderer.resize(320, 240);
+    assert!(renderer.set_scene(scene.into()).unwrap());
+    renderer
+        .set_state(js_obj([("mode", "hybrid".into())]).into())
+        .unwrap();
+
+    assert!(renderer.scene.batches.is_empty());
+    let obj = |id: &str| {
+        renderer
+            .scene
+            .objects
+            .iter()
+            .find(|o| o.id == id)
+            .expect(id)
+    };
+    let sw0 = obj("SW0");
+    let sw1 = obj("SW1");
+    let sw2 = obj("SW2");
+
+    // Rigid positive instances share GPU mesh, GPU edges, and CPU triangles.
+    assert!(
+        sw0.object
+            .geometry
+            .shares_gpu_data_with(&sw1.object.geometry)
+    );
+    assert_eq!(sw0.triangles().as_ptr(), sw1.triangles().as_ptr());
+    let e0 = sw0.edges.as_ref().expect("sw0 edges");
+    let e1 = sw1.edges.as_ref().expect("sw1 edges");
+    assert!(e0.geometry.shares_gpu_data_with(&e1.geometry));
+    assert_ne!(sw0.world_transform(), sw1.world_transform());
+    assert!((sw0.world_transform().w.x - (-15.0)).abs() < 1e-4);
+    assert!((sw1.world_transform().w.x - 15.0).abs() < 1e-4);
+    assert_eq!(sw0.object.geometry.transformation(), sw0.world_transform());
+    assert_eq!(e0.geometry.transformation(), sw0.world_transform());
+
+    // Negative-determinant mirrored instance keeps safe fallback identity template_transform.
+    assert_eq!(sw2.template_transform, Mat4::identity());
+    assert!(
+        !sw0.object
+            .geometry
+            .shares_gpu_data_with(&sw2.object.geometry)
+    );
+
+    renderer.dispose();
 }
 
 #[wasm_bindgen_test]

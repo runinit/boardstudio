@@ -58,8 +58,6 @@ pub(super) fn apply_typing_wedge(
         z_front,
         y_front: lo.y,
         tan: theta.tan(),
-        sin,
-        cos,
     };
     let z_rear = sloped.height_at(hi.y);
     let has_exposed_weight = ctx

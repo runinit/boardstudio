@@ -12,6 +12,26 @@ use boardstudio_model::mechanical::change::{
     MechanicalHardwareTextField, MechanicalMountCollection,
 };
 
+pub(super) fn cleanup_gasket_state(configuration: &mut MechanicalConfiguration) {
+    configuration.internal_gasket = None;
+    if let Some(closures) = configuration.closure_mounts.as_mut() {
+        closures.retain(|entry| {
+            !(entry.id.starts_with("closure:")
+                || entry.id.starts_with("auto-closure/closure:")
+                || entry.id.starts_with("magnet:")
+                || entry.id.starts_with("magnet-")
+                || entry.id.starts_with("auto-closure/magnet:")
+                || entry.id.starts_with("auto-closure/magnet-"))
+        });
+        if closures.is_empty() {
+            configuration.closure_mounts = None;
+        }
+    }
+    configuration
+        .mounts
+        .retain(|entry| !entry.id.starts_with("closure:"));
+}
+
 fn mount_mut<'a>(
     configuration: &'a mut MechanicalConfiguration,
     collection: MechanicalMountCollection,
@@ -302,6 +322,11 @@ fn try_apply_mounts(
 ) -> Result<Option<()>, String> {
     match change {
         MechanicalChange::SetMount(mount) => {
+            let was_gasket = configuration.mount == MechanicalMount::Gasket
+                || matches!(
+                    configuration.architecture,
+                    Some(EnclosureArchitecture::Gasket { .. })
+                );
             configuration.architecture = None;
             configuration.mount = mount.clone();
             if *mount == MechanicalMount::Gasket {
@@ -320,6 +345,8 @@ fn try_apply_mounts(
                 configuration.integrated_plate_frame = false;
                 configuration.bottom_style = Some(MechanicalBottomStyle::Shell);
                 configuration.middle_frame = Some(false);
+            } else if was_gasket {
+                cleanup_gasket_state(configuration);
             }
         }
         MechanicalChange::AddMount { collection } => {
@@ -358,7 +385,13 @@ fn try_apply_mounts(
             changed.push(id);
         }
         MechanicalChange::AddSuggestedClosureMounts(suggestions) => {
-            if configuration.internal_gasket.is_some() {
+            if configuration.internal_gasket.is_some()
+                || configuration.mount == MechanicalMount::Gasket
+                || matches!(
+                    configuration.architecture,
+                    Some(EnclosureArchitecture::Gasket { .. })
+                )
+            {
                 return Err("Adding closure screws is unavailable with an internal gasket.".into());
             }
             let height = configuration.plate_to_pcb
@@ -369,7 +402,11 @@ fn try_apply_mounts(
             let mounts = configuration.closure_mounts.get_or_insert_with(Vec::new);
             for suggestion in suggestions {
                 let id = format!("auto-closure/{}", suggestion.id);
-                if mounts.iter().any(|mount| mount.id == id) {
+                if mounts.iter().any(|mount| {
+                    mount.id == id
+                        || mount.id == suggestion.id
+                        || crate::geometry2d::distance(mount.at, suggestion.at) < 0.01
+                }) {
                     continue;
                 }
                 let mut mount = suggestion.clone();
@@ -433,7 +470,13 @@ fn try_apply_mounts(
             }
         }
         MechanicalChange::AdoptClosurePositions(mounts) => {
-            if configuration.internal_gasket.is_none() {
+            if configuration.internal_gasket.is_none()
+                && configuration.mount != MechanicalMount::Gasket
+                && !matches!(
+                    configuration.architecture,
+                    Some(EnclosureArchitecture::Gasket { .. })
+                )
+            {
                 return Err("Closure positions can only be adopted for an internal gasket.".into());
             }
             validate_mounts(mounts)?;

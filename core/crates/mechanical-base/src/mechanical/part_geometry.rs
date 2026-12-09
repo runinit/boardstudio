@@ -902,7 +902,7 @@ pub fn resolve_battery_space(
     })
 }
 
-fn battery_envelope(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
+pub fn battery_envelope(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
     let hx = battery.size.x / 2.0 + margin;
     let hy = battery.size.y / 2.0 + margin;
     crate::geometry2d::rect_corners(

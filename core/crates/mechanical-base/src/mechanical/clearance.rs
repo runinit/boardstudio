@@ -168,10 +168,7 @@ pub struct ClosureMountClassification {
 /// Labels each saved closure mount of `configuration` as a transferable PCB mount
 /// or a Case-only outboard closure.
 ///
-/// Read-only: it neither filters nor changes the holes that closure projection
-/// (`desired_board_holes` / `project_with_contours`) derives, so transferable
-/// closure rules stay exactly as they are. Suspension mounts are not closures and
-/// are never listed.
+/// Suspension mounts are not closures and are never listed.
 pub fn classify_closure_mounts(
     document: &ProjectDoc,
     board_contours: &[BoardContours],
@@ -287,6 +284,14 @@ fn collect_configuration_holes(
                 if !overlaps_pcb(at, keepout, contours) {
                     continue;
                 }
+            }
+        } else if let Some(board) = board {
+            // Case-only outboard closures lie wholly outside the PCB outline and
+            // fasten the case shells only; never project floating NPTH drills outside it.
+            let contours =
+                cached_contours.get_or_insert_with(|| contours_for_board(board.id.as_str()));
+            if !contours.is_empty() && !overlaps_pcb(at, keepout, contours) {
+                continue;
             }
         }
         if (mount.kind == MountKind::Boss || suspension)
@@ -922,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn closure_classification_labels_outboard_mounts_without_changing_projection() {
+    fn closure_classification_labels_and_skips_outboard_mounts_in_pcb_projection() {
         let mut document = ProjectDoc::empty("doc", "Fixture");
         document.boards.push(board("board", vec![], 1.6));
         let contours = [BoardContours {
@@ -936,9 +941,10 @@ mod tests {
             mount("outboard", 95.0, 25.0),
         ]);
         document.mechanical = Some(configuration.clone());
-        // Transferable closure rules are unchanged: every closure still projects a hole.
-        let before = desired_board_holes(&document, &contours, "board");
-        assert_eq!(before.len(), 3);
+        // Only transferable mounts overlapping the PCB outline project PCB holes;
+        // CaseOnlyOutboard shell closures must never drill holes outside the PCB.
+        let projected = desired_board_holes(&document, &contours, "board");
+        assert_eq!(projected.len(), 2);
 
         let labels = classify_closure_mounts(&document, &contours, &configuration, false)
             .into_iter()
@@ -961,7 +967,10 @@ mod tests {
                 .all(|item| item.transfer == ClosureMountTransfer::CaseOnlyOutboard)
         );
         assert_eq!(flipped[2].at, Vec2 { x: -95.0, y: 25.0 });
-        assert_eq!(desired_board_holes(&document, &contours, "board"), before);
+        assert_eq!(
+            desired_board_holes(&document, &contours, "board"),
+            projected
+        );
 
         configuration.closure_mounts = None;
         assert!(classify_closure_mounts(&document, &contours, &configuration, false).is_empty());

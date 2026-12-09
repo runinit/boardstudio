@@ -96,13 +96,22 @@ pub(super) fn compose<'a>(
                 corner_locations = locations;
                 shapes = finished;
                 if let Some(actual) = reduced {
+                    let base_size = if settings.corners == crate::model::CornerStyle::Progressive {
+                        settings
+                            .progressive_tiers_sorted()
+                            .last()
+                            .copied()
+                            .unwrap_or(0.0)
+                    } else {
+                        settings.size
+                    };
                     findings.push(Finding {
                         id: "outline:corners:fitted".into(),
                         severity: Severity::Warning,
                         scope: Scope::Outline,
                         message: format!(
                             "Corner size reduced from {} mm to as little as {:.3} mm to fit nearby edges",
-                            settings.size, actual
+                            base_size, actual
                         ),
                         target_ids: target_ids.clone(),
                     });
@@ -177,22 +186,15 @@ fn apply_feature_to_shapes(
 }
 
 fn snap_and_clean_shapes(shapes: &mut Shapes) {
-    // Float clipping may introduce sub-grid vertices on straight shared edges.
-    // Resolve those at our document precision before measuring corner lengths.
+    // Float clipping may introduce sub-grid or collinear vertices along shared straight
+    // edges. Resolve those at document precision before measuring corner lengths.
     for path in shapes.iter_mut().flatten() {
         snap_path(path);
-        let original = path.clone();
-        let n = original.len();
-        if n >= 3 {
-            *path = (0..n)
-                .filter_map(|i| {
-                    let a = original[(i + n - 1) % n];
-                    let b = original[i];
-                    let c = original[(i + 1) % n];
-                    let cross = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
-                    (cross.abs() > 1e-8).then_some(b)
-                })
-                .collect();
+        if path.len() >= 3 {
+            let cleaned = automatic::clean_ring(path, 0.01);
+            if cleaned.len() >= 3 {
+                *path = cleaned;
+            }
         }
     }
 }

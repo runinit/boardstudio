@@ -1,6 +1,7 @@
 //! Keycaps vertical-slice workspace root and bounds helpers.
-use crate::keycaps_scene::KeycapsView;
-use boardstudio_model::model::Contour;
+use crate::keycaps_scene::{KeycapsCanvas, KeycapsView, project};
+use boardstudio_model::keycaps::COLORWAY_PRESETS;
+use boardstudio_model::model::{Contour, KeycapProfile, ProjectDoc};
 use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
 use crate::{
@@ -9,9 +10,9 @@ use crate::{
         AcceptedNavigationSource, NavigationAdmission, RouteAction, admit_accepted_request,
         dispatch_route_with_camera_basis, focused_finding_for_admitted_route,
     },
-    keycaps_scene::{KeycapsCanvas, project},
     keycaps_settings::{
-        KeycapsEditSource, use_colorway_palette_controller, use_keycaps_settings_actions,
+        KeycapsEditSource, PROFILES, profile_label, use_colorway_palette_controller,
+        use_keycaps_settings_actions,
     },
     runtime::Runtime,
 };
@@ -34,20 +35,45 @@ use boardstudio_web_ui_shared::{
     findings_inspector::{FindingNavigator, current_case_layer_ids},
     layout_camera::layout_camera_basis,
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
+    tool_dock::{DockDivider, DockIcon, DockMenu, DockMenuItem, ToolDock},
     viewport_3d::{
         assembly_viewer::AssemblyViewer3d,
         morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
     },
-    workbench_actions::{design_consumer_view_mode_handler, design_key_select_handler},
+    workbench_actions::{
+        design_consumer_view_mode_handler, design_key_select_handler, toggle_footprints,
+    },
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
 use dioxus::prelude::*;
 use std::{collections::BTreeSet, rc::Rc};
 
 mod panels;
-mod toolbar;
 use panels::{render_inspector, render_objects, uniform_profile};
-use toolbar::{target_matrix_profile, use_keycaps_toolbar};
+
+/// Matrix targeted by dock profile edits: the selected key's matrix, or the
+/// only matrix when the board has exactly one.
+fn target_matrix_profile(
+    document: &ProjectDoc,
+    view: Option<&KeycapsView>,
+    selected_key_id: Option<&str>,
+) -> Option<(String, Rc<str>, Option<KeycapProfile>)> {
+    let view = view?;
+    let by_selected_key = selected_key_id.and_then(|key_id| {
+        document
+            .matrices
+            .iter()
+            .find(|m| m.part_ids.iter().any(|id| id == key_id))
+            .and_then(|m| view.matrices.iter().find(|vm| vm.id.as_ref() == m.id))
+    });
+    let matrix =
+        by_selected_key.or_else(|| view.matrices.first().filter(|_| view.matrices.len() == 1))?;
+    Some((
+        matrix.id.to_string(),
+        matrix.name.clone(),
+        matrix.settings.profile,
+    ))
+}
 
 /// World-space bounding box of the projected Keycaps keys and board contours.
 pub fn keycaps_bounds(view: &KeycapsView, contours: &[Contour]) -> Option<(f64, f64, f64, f64)> {
@@ -166,15 +192,132 @@ fn KeycapsWorkspaceBody(
     );
     let view = keycaps_view.as_deref();
     let selected_key_id = selected_key_id.as_deref();
-    let (toolbar, toolbar_shelf, toolbar_shelf_open) = use_keycaps_toolbar(
-        store,
-        !guide.active,
-        (assembly_3d, on_view_mode),
-        selected_key_id,
-        view.map_or(0, |v| v.matrices.len()),
-        target_matrix_profile(&document, view, selected_key_id),
-        actions.as_ref(),
-    );
+    // ToolDock flyouts mirroring the reference `TOOLBARS.keycaps` lanes
+    // (Profile > | Keycap > | View >). Profile edits target the selected
+    // key's matrix (or the only matrix); the Keycap menu applies a board
+    // colorway with live swatch previews.
+    let target_matrix = target_matrix_profile(&document, view, selected_key_id);
+    let matrix_count = view.map_or(0, |v| v.matrices.len());
+    let on_toggle_footprints = toggle_footprints(store.layers);
+    let footprints_visible =
+        (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
+    let is_3d = assembly_3d();
+    let board_colors = document
+        .keycaps
+        .as_ref()
+        .and_then(|keycaps| keycaps.boards.get(render_scope.board_id.as_str()))
+        .map(|settings| (settings.color.clone(), settings.legend_color.clone()));
+    let panels = store.panels;
+    let on_open_layers = use_callback(move |()| {
+        select_panel(panels, Some(PanelSide::Objects));
+    });
+    let keycaps_dock = rsx! {
+        ToolDock { aria_label: "Keycaps tools",
+            DockMenu { id: "profile", label: "Profile".to_owned(), icon: DockIcon::Keycap,
+                if let (Some((matrix_id, matrix_name, current)), Some(settings)) =
+                    (target_matrix.clone(), actions.clone())
+                {
+                    for profile in PROFILES {
+                        {
+                            let label = profile_label(profile).to_owned();
+                            let matrix_id = matrix_id.clone();
+                            let settings = settings.clone();
+                            rsx! {
+                                DockMenuItem {
+                                    key: "{label}",
+                                    label: label,
+                                    icon: Some(DockIcon::Keycap),
+                                    checked: Some(current == Some(profile)),
+                                    onclick: move |_| {
+                                        settings.set_matrix_profile(matrix_id.clone(), Some(profile));
+                                    },
+                                }
+                            }
+                        }
+                    }
+                    span { class: "dock-note", "Matrix · {matrix_name}" }
+                } else if matrix_count > 1 {
+                    DockMenuItem {
+                        label: "Select a key to choose which matrix profile to edit".to_owned(),
+                        disabled: true,
+                        onclick: move |_| {},
+                    }
+                } else {
+                    DockMenuItem {
+                        label: "Add a matrix in Layout to set a profile".to_owned(),
+                        disabled: true,
+                        onclick: move |_| {},
+                    }
+                }
+            }
+            DockDivider {}
+            DockMenu { id: "keycap", label: "Keycap".to_owned(), icon: DockIcon::Keycap,
+                for preset in COLORWAY_PRESETS.iter() {
+                    {
+                        let name = preset.name.to_owned();
+                        let swatch = format!(
+                            "background:linear-gradient(90deg,{} 0 50%,{} 50% 100%)",
+                            preset.chips[0],
+                            preset.chips[2],
+                        );
+                        let active = board_colors.as_ref().is_some_and(|(color, legend)| {
+                            preset.cap.eq_ignore_ascii_case(color)
+                                && preset.legend.eq_ignore_ascii_case(legend)
+                        });
+                        let no_actions = actions.is_none();
+                        let board_id = render_scope.board_id.clone();
+                        let cap = preset.cap.to_owned();
+                        let legend = preset.legend.to_owned();
+                        let settings = actions.clone();
+                        rsx! {
+                            DockMenuItem {
+                                key: "{name}",
+                                label: name,
+                                icon: Some(DockIcon::Keycap),
+                                swatch_style: Some(swatch),
+                                checked: Some(active),
+                                disabled: no_actions,
+                                onclick: move |_| {
+                                    if let Some(settings) = settings.as_ref() {
+                                        settings.set_board_colorway(
+                                            board_id.clone(),
+                                            cap.clone(),
+                                            legend.clone(),
+                                        );
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            DockDivider {}
+            DockMenu { id: "view", label: "View".to_owned(), icon: DockIcon::Eye,
+                DockMenuItem {
+                    label: "2D".to_owned(), icon: Some(DockIcon::Grid),
+                    checked: Some(!is_3d),
+                    onclick: move |_| on_view_mode.call(false),
+                }
+                DockMenuItem {
+                    label: "3D".to_owned(), icon: Some(DockIcon::Cube),
+                    checked: Some(is_3d),
+                    onclick: move |_| on_view_mode.call(true),
+                }
+                if !is_3d {
+                    DockMenuItem {
+                        label: "Footprints".to_owned(), icon: Some(DockIcon::Layers),
+                        checked: Some(footprints_visible),
+                        keep_open: true,
+                        onclick: move |_| on_toggle_footprints.call(()),
+                    }
+                }
+                DockMenuItem {
+                    label: "Layers…".to_owned(), icon: Some(DockIcon::Layers),
+                    onclick: move |_| on_open_layers.call(()),
+                }
+            }
+        }
+    };
     let mechanical_layer_ids =
         current_case_layer_ids(&runtime, &render_scope, &snapshot).unwrap_or_else(|| Rc::from([]));
     let uniform_profile = view.and_then(uniform_profile);
@@ -208,9 +351,7 @@ fn KeycapsWorkspaceBody(
             on_view_mode,
             objects,
             inspector,
-            toolbar,
-            toolbar_shelf,
-            toolbar_shelf_open,
+            tool_dock: keycaps_dock,
             guide,
         }
     }
@@ -232,9 +373,7 @@ fn KeycapsStage2d(
     on_view_mode: EventHandler<bool>,
     objects: Element,
     inspector: Element,
-    toolbar: Element,
-    toolbar_shelf: Option<Element>,
-    toolbar_shelf_open: bool,
+    tool_dock: Element,
     guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
@@ -327,17 +466,16 @@ fn KeycapsStage2d(
         },
     );
 
+    let _ = &canvas_setup.dock_state;
+
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Keycaps,
             panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Keycaps),
             objects: Some(objects),
             inspector: Some(inspector),
-            toolbar: Some(toolbar),
-            toolbar_shelf,
-            toolbar_shelf_open,
+            tool_dock: Some(tool_dock),
             canvas: canvas_view,
-            status: Some(canvas_setup.dock_state.render(None, Some(is_3d), Some(on_view_mode))),
             guide,
         }
     }

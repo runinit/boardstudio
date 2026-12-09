@@ -153,6 +153,10 @@ impl KeepoutMap {
         &self.entries
     }
 
+    pub fn controllers(&self) -> &[Vec2] {
+        &self.controllers
+    }
+
     pub fn stack_range(&self) -> (f64, f64) {
         self.stack_range
     }
@@ -636,7 +640,7 @@ pub fn add_part(
             (pcb_bottom - hi, pcb_bottom - lo)
         }
     };
-    if super::ports::is_controller(definition) {
+    if super::ports::is_controller(definition) || definition.kind == PartKind::Controller {
         map.controllers.push(part.pose.at);
     }
     let mut add = |kind, z_range, points: &[Vec2]| {

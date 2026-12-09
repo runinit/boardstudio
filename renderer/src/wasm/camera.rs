@@ -138,20 +138,12 @@ impl CameraRig {
             self.update();
             return true;
         }
-        match preset {
-            "top" => {
-                self.yaw = -std::f32::consts::FRAC_PI_2;
-                self.pitch = 1.56;
+        match crate::math::camera_view_preset_angles(preset) {
+            Some((yaw, pitch)) => {
+                self.yaw = yaw;
+                self.pitch = pitch;
             }
-            "bottom" => {
-                self.yaw = std::f32::consts::FRAC_PI_2;
-                self.pitch = -1.56;
-            }
-            "isometric" => {
-                self.yaw = 0.78;
-                self.pitch = 0.55;
-            }
-            _ => return false,
+            None => return false,
         }
         self.target = self.bounds_center;
         self.fov_y_degrees = FOV_Y_DEGREES;

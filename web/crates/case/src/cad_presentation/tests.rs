@@ -1,7 +1,8 @@
 use super::auto_generation::*;
 use super::panel::*;
-use super::test_support::{collect_texts, component, element_attr, publishes_text};
-use super::toolbar::CaseDisplayShelf;
+use super::test_support::{
+    collect_texts, component, contains_rendered_text, element_attr, publishes_text,
+};
 use super::*;
 use crate::case_generation_lifecycle::{
     AutomaticCaseGeneration, CaseGenerationOwner, CaseSceneFidelity,
@@ -745,7 +746,7 @@ fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
 }
 
 #[component]
-fn DisplayShelfHost(
+fn ToolDockHost(
     host_renders: PtrRc<Cell<usize>>,
     transient_cell: PtrRc<Cell<Option<Signal<TransientView>>>>,
 ) -> Element {
@@ -758,21 +759,18 @@ fn DisplayShelfHost(
     let transient = use_signal(TransientView::default);
     transient_cell.0.set(Some(transient));
     use_context_provider(|| CaseTransientView(transient));
-    // Standalone host: no `CaseActionsSlot` provider, so the toolbar
-    // falls back to a direct compute (no actions without a snapshot).
-    let fallback = compute_case_actions(true);
-    let (toolbar, shelf, _open) = use_case_toolbar_parts(true, fallback.as_ref(), &[]);
-    rsx! {
-        {toolbar}
-        {shelf}
-        CaseDisplayShelf { has_generated_bodies: true }
-    }
+    // Standalone host: no `CaseActionsSlot` provider, so build test
+    // actions directly like the panel hosts do.
+    let automatic_generation = use_signal(AutomaticCaseGeneration::new);
+    let actions = use_test_case_actions(automatic_generation, None, true, false);
+    let dock = use_case_tool_dock(true, Some(&actions), &[]);
+    rsx! { {dock} }
 }
 
 #[test]
-fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
+fn case_tool_dock_menus_reflect_display_state_without_host_rerender() {
     let runtime = new_native_runtime();
-    let document = TestDoc::new("case-display-leaf")
+    let document = TestDoc::new("case-tool-dock")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
         .build();
@@ -781,21 +779,45 @@ fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
     let host_renders = PtrRc(Rc::new(Cell::new(0)));
     let transient_cell = PtrRc(Rc::new(Cell::new(None)));
     let mut dom = VirtualDom::new_with_props(
-        DisplayShelfHost,
-        DisplayShelfHostProps {
+        ToolDockHost,
+        ToolDockHostProps {
             host_renders: host_renders.clone(),
             transient_cell: transient_cell.clone(),
         },
     );
     dom.provide_root_context(runtime.clone());
     dom.rebuild_to_vec();
+    for item in [
+        "Display",
+        "Build",
+        "Camera",
+        "Shaded",
+        "Wireframe",
+        "Hybrid",
+        "Hidden",
+        "Live preview",
+        "Update preview",
+        "Generate",
+        "Iso",
+        "Top",
+        "Bottom",
+    ] {
+        assert!(contains_rendered_text(&dom, item), "case dock shows {item}");
+    }
+    // Assembly items stay gated on generated bodies, matching the old shelf.
+    for item in ["Assembled", "Exploded", "Section"] {
+        assert!(
+            !contains_rendered_text(&dom, item),
+            "case dock hides {item} without generated bodies"
+        );
+    }
     let baseline_renders = host_renders.0.get();
     let mut transient = transient_cell
         .0
         .get()
         .expect("host provided CaseTransientView");
 
-    // Slider drag changes neither CaseDisplayShelf nor its host.
+    // Slider drag changes neither the display menu DOM nor its host.
     transient.with_mut(|view| {
         view.section_position = 0.35;
         view.explode_amount = 0.6;
@@ -804,14 +826,14 @@ fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
     assert_eq!(
         host_renders.0.get(),
         baseline_renders,
-        "slider drag must not re-render toolbar host"
+        "slider drag must not re-render dock host"
     );
     assert!(
         slider_edits.is_empty(),
-        "slider drag must not even dirty CaseDisplayShelf DOM"
+        "slider drag must not even dirty display menu DOM"
     );
 
-    // Mode/assembly toggles update CaseDisplayShelf without re-rendering the host.
+    // Mode/assembly toggles update the display menu without re-rendering the host.
     transient.with_mut(|view| {
         view.assembly = AssemblyView::Section;
         view.mode = RenderMode::Wireframe;
@@ -821,11 +843,104 @@ fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
     assert_eq!(
         host_renders.0.get(),
         baseline_renders,
-        "toggling Section/Wireframe/Hidden must not re-render toolbar host"
+        "toggling Section/Wireframe/Hidden must not re-render dock host"
     );
     assert!(
         !mode_edits.is_empty(),
-        "CaseDisplayShelf leaf should reflect mode/assembly updates"
+        "display menu leaf should reflect mode/assembly updates"
+    );
+}
+
+#[test]
+fn panel_caps_error_blockers_at_two_and_exposes_inspect_all_button() {
+    use boardstudio_model::model::{Finding, Scope as FindingScope, Severity};
+
+    let runtime = new_native_runtime();
+    let document = TestDoc::new("case-error-cap")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+        .build();
+    runtime.open_project(document).unwrap();
+
+    #[component]
+    fn ErrorCapHost(trigger_cell: PtrRc<Cell<Option<Signal<bool>>>>) -> Element {
+        use_panel_host_contexts();
+        let diagnostics_open = use_signal(|| false);
+        trigger_cell.0.set(Some(diagnostics_open));
+        use_context_provider(|| crate::workspace::CaseDiagnosticsTrigger(diagnostics_open));
+        let findings: Rc<[Finding]> = Rc::from(
+            (0..5)
+                .map(|i| Finding {
+                    id: format!("mechanical:err:{i}"),
+                    severity: Severity::Error,
+                    scope: FindingScope::Case,
+                    message: format!("Error detail {i}"),
+                    target_ids: vec![],
+                })
+                .collect::<Vec<_>>(),
+        );
+        let feedback = use_signal(|| Rc::from([]));
+        let settings_state = crate::mechanical_settings::MechanicalSettingsState {
+            generation_ready: false,
+            status: None,
+            source: None,
+            extract_profile: None,
+            scene: Some(crate::mechanical_settings::MechanicalSceneData {
+                layers: Rc::from([]),
+                gasket_supports: Rc::from([]),
+                fit_parts: Rc::from([]),
+                fit_parts_resolved: false,
+                hardware_mounts: Rc::from([]),
+                suggested_mounts: Rc::from([]),
+                suggested_suspension_mounts: Rc::from([]),
+                findings,
+                assembly: None,
+                quick_fixes: Rc::from([]),
+            }),
+            feedback,
+            hole_error: None,
+            retry_hole: use_callback(|()| {}),
+            resolution_settled: true,
+            hole: None,
+            on_select_layer: use_callback(|_| {}),
+            on_show_finding: use_callback(|_| {}),
+        };
+        let slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(settings_state);
+        use_context_provider(|| crate::mechanical_settings::MechanicalSettingsSlot(slot));
+        let automatic = use_signal(AutomaticCaseGeneration::new);
+        let actions = use_test_case_actions(automatic, None, false, false);
+        rsx! {
+            CasePanelBody {
+                actions: CasePanelBodyActions(actions),
+                show_inline_controls: false,
+            }
+        }
+    }
+
+    let trigger_cell = PtrRc(Rc::new(Cell::new(None)));
+    let mut dom = VirtualDom::new_with_props(
+        ErrorCapHost,
+        ErrorCapHostProps {
+            trigger_cell: trigger_cell.clone(),
+        },
+    );
+    dom.provide_root_context(runtime);
+    dom.rebuild_to_vec();
+    let banners = overlay_banners(&dom, dom.base_scope().root_node());
+    let alerts: Vec<_> = banners
+        .iter()
+        .filter(|b| b.tag == "p" && b.role.as_deref() == Some("alert"))
+        .collect();
+    assert_eq!(
+        alerts.len(),
+        2,
+        "overlay alerts must be capped at 2: {banners:?}"
+    );
+    assert!(
+        banners
+            .iter()
+            .any(|b| b.tag == "button" && b.texts.iter().any(|t| t.contains("Inspect all (5)"))),
+        "expected Inspect all summary button: {banners:?}"
     );
 }
 

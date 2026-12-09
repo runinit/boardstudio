@@ -471,17 +471,19 @@ fn build_shells(
         .map_err(geometry_error)?;
         for mount in &plate_mounts {
             let radius = mount.hole_diameter / 2.0 + config.clearance;
-            require_land(
-                profile_contains(&plate_profile, mount.at, radius)
-                    && !overlaps_pcb(mount.at, 1.8 * mount.hole_diameter, &cutouts),
-                "plate-mount-land",
-                || {
-                    format!(
-                        "Suspension mount '{}' requires plate material clear of switch and stabilizer openings.",
-                        mount.id
-                    )
-                },
-            )?;
+            let in_plate = profile_contains(&plate_profile, mount.at, radius);
+            let hits_cutout = overlaps_pcb(mount.at, 1.8 * mount.hole_diameter, &cutouts);
+            require_land(in_plate && !hits_cutout, "plate-mount-land", || {
+                let detail = if hits_cutout {
+                    "intersects a switch/stabilizer cutout"
+                } else {
+                    "lies outside solid plate material"
+                };
+                format!(
+                    "Suspension mount '{}' at ({:.1}, {:.1} mm) requires plate material clear of switch and stabilizer openings ({detail}; needs {:.2} mm radius incl. clearance). Move or remove it in Suspension mounts.",
+                    mount.id, mount.at.x, mount.at.y, radius
+                )
+            })?;
         }
         let mut plate = case_ir(
             ctx,
@@ -752,26 +754,49 @@ fn closures_and_joints(
         .map_err(geometry_error)?,
         None => placement::closures(config, ctx.contours, outer, ctx.keepouts, wall_height),
     };
+    let bezel_margin = match &config.architecture {
+        Some(
+            EnclosureArchitecture::TopMount { two_piece }
+            | EnclosureArchitecture::BottomMount { two_piece }
+            | EnclosureArchitecture::IntegratedPlate { two_piece },
+        ) => config.wall_thickness.max(two_piece.bezel_margin),
+        Some(EnclosureArchitecture::TwoPiece { spec }) => {
+            config.wall_thickness.max(spec.bezel_margin)
+        }
+        _ => config.wall_thickness,
+    };
     require_land(
         !precise || closure_anchors.is_some() || !closures.is_empty(),
         "closure-land",
-        || "No outboard shell closure sites fit around the plate and PCB.",
+        || {
+            format!(
+                "No outboard shell closure sites fit around the plate and PCB (each screw needs {:.2} mm radial land with {:.2} mm clearance; current housing margin is {:.2} mm). Increase Bezel margin / Wall thickness in Construction or Dimensions.",
+                closure_diameter / 2.0,
+                config.clearance,
+                bezel_margin
+            )
+        },
     )?;
     for mount in closures.iter_mut() {
         if precise {
             let diameter = mounts::boss_diameter(config, mount);
             let envelope = diameter + 2.0 * config.clearance;
-            require_land(
-                !overlaps_pcb(mount.at, envelope, &protected)
-                    && profile_contains(outer, mount.at, envelope / 2.0),
-                "closure-land",
-                || {
-                    format!(
-                        "Shell closure '{}' requires an outboard land clear of the plate and PCB.",
-                        mount.id
-                    )
-                },
-            )?;
+            let hits_plate = overlaps_pcb(mount.at, envelope, &protected);
+            let inside_outer = profile_contains(outer, mount.at, envelope / 2.0);
+            require_land(!hits_plate && inside_outer, "closure-land", || {
+                let reason = match (hits_plate, inside_outer) {
+                    (true, false) => {
+                        "overlaps the plate/PCB and extends past the outer housing wall"
+                    }
+                    (true, true) => "overlaps the plate or PCB clearance zone",
+                    (false, false) => "extends outside the outer housing bezel wall",
+                    (false, true) => "lacks required outboard clearance",
+                };
+                format!(
+                    "Shell closure '{}' at ({:.1}, {:.1} mm) requires an outboard land clear of the plate and PCB ({reason}; needs {:.2} mm envelope vs {:.2} mm margin). Move or remove it in Closure screws, or increase Bezel margin.",
+                    mount.id, mount.at.x, mount.at.y, envelope, bezel_margin
+                )
+            })?;
             mount.boss_diameter = Some(diameter);
             // The closure column runs from the exterior bottom up to the blind upper receiver.
             reserve_fastener_material(cavity, mount).map_err(geometry_error)?;

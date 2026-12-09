@@ -414,3 +414,12 @@ pub fn cross_bore(
         semantic: None,
     }
 }
+
+pub fn perimeter_chamfer(id: &str, size: f64, top: bool) -> BodyOp {
+    BodyOp::PerimeterChamfer {
+        id: id.into(),
+        size,
+        top,
+        semantic: None,
+    }
+}

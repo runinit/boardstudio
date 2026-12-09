@@ -6,7 +6,7 @@ use crate::objects::{TreeContext, TreeSelectRequest, publish_layout_target};
 use crate::workspace::runtime_providers::LayoutRuntimeHandle;
 use crate::workspace::selection_handlers::tree_select_to_ui;
 use boardstudio_application::Scope;
-use boardstudio_model::model::{CornerStyle, Operation, OutlineFeature};
+use boardstudio_model::model::{Operation, OutlineFeature};
 use boardstudio_web_ui_model::{selection::SelectionAdapter, tree, use_app_store};
 use boardstudio_web_ui_shared::{
     inspector_primitives::{PanelSection, StatusBadgeTone, SummaryCard},
@@ -143,10 +143,7 @@ pub fn LayoutBoardPanel(scope: Scope, on_edit_outline: EventHandler<()>) -> Elem
                 .and_then(|entry| entry.generated_last_valid.as_ref())
                 .map(|snap| &snap.settings)
         })
-        .map_or(0.0, |settings| match settings.corners {
-            CornerStyle::Sharp => 0.0,
-            CornerStyle::Fillet | CornerStyle::Chamfer => settings.size,
-        });
+        .map_or(0.0, |settings| settings.display_corner_size());
     let outline_subtitle =
         format!("{mode_label} · {outline_padding} pad · {radius_mm:.1} mm radius");
     let cutouts: Vec<(String, String)> = active_features

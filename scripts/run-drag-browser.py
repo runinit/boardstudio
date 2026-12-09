@@ -239,19 +239,13 @@ class Smoke:
         return project if project["revision"] > revision and self.evaluate(SAVED) else None
 
     def scope(self, name):
-        label = "Select " + name
-        if self.evaluate("[...document.querySelectorAll('button')].some(el => "
-                         "el.getAttribute('aria-label') === arguments[0] && el.getClientRects().length "
-                         "&& !el.closest('[inert]'))", label):
-            self.button(label)
-        else:
-            self.click("#m1-layout-select-trigger")
-            self.click("#m1-layout-toolbar-shelf button", label)
+        self.click('[data-dock-menu="select"]')
+        self.click('[data-dock-flyout="select"] [role="menuitemradio"]', name)
         self.click(HIT_AREA)
         wait_for(lambda: self.evaluate(
-            "(() => { const s = document.querySelector('.toolbar-shelf'); "
-            "return !s || s.getBoundingClientRect().height < 1; })()"),
-            "toolbar shelf collapse", 5)
+            "(() => { const f = document.querySelector('[data-dock-flyout=\"select\"]'); "
+            "return !f || f.hidden || f.getBoundingClientRect().height < 1; })()"),
+            "tool-dock select flyout collapse", 5)
 
     def gesture(self, name, selector, scene, *, ctrl=False, cancel=False):
         self.browser.execute_sync("""

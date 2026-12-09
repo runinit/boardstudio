@@ -12,10 +12,10 @@ use crate::canvas_interaction::{
 use crate::runtime::Runtime;
 use boardstudio_model::model::{EditPhase, Operation, OutlineFeature, Vec2, polygon_signed_area};
 use boardstudio_web_layout_core::outline::{
-    OutlineAction, OutlineActionEnvelope, OutlineActionKind, OutlineDrawTool, OutlinePointTarget,
+    OutlineActionEnvelope, OutlineActionKind, OutlineDrawTool, OutlinePointTarget,
 };
 use boardstudio_web_ui_shared::dom::{self, SvgElement};
-use boardstudio_web_ui_shared::svg_points::{polygon_points, polygon_points_joined};
+use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -50,36 +50,14 @@ fn snap_options(
     }
 }
 
-fn clear_outline_preview_and_chrome(
-    runtime: &Rc<Runtime>,
-    active: &ActiveOutlineDrag,
-    mut preview: Signal<Option<Vec<Vec2>>>,
-    mut guides: Signal<Option<crate::presentation::outline_snapping::Snap>>,
-) {
-    if active.preview_submitted {
-        runtime.clear_preview(
-            active.envelope.token,
-            active.envelope.revision,
-            &active.envelope.board_id,
-            &active.transaction_id,
-        );
-    }
-    if let Ok(mut state) = preview.try_write() {
-        *state = None;
-    }
-    if let Ok(mut state) = guides.try_write() {
-        *state = None;
-    }
-}
-
 fn perimeter_action(
     envelope: OutlineActionEnvelope,
     target: OutlinePointTarget,
     points: Vec<Vec2>,
     phase: EditPhase,
     transaction_id: String,
-) -> OutlineAction {
-    OutlineAction {
+) -> boardstudio_web_layout_core::outline::OutlineAction {
+    boardstudio_web_layout_core::outline::OutlineAction {
         envelope,
         kind: OutlineActionKind::EditPerimeter {
             target,
@@ -100,6 +78,114 @@ struct PointOverlayCtx {
     view: (f64, f64, f64, f64),
     preview: Signal<Option<Vec<Vec2>>>,
     guides: Signal<Option<crate::presentation::outline_snapping::Snap>>,
+    inserted_midpoint: Signal<bool>,
+    last_core_preview_ms: Signal<f64>,
+}
+
+fn clear_outline_preview_and_chrome(
+    runtime: &Rc<Runtime>,
+    active: &ActiveOutlineDrag,
+    mut preview: Signal<Option<Vec<Vec2>>>,
+    mut guides: Signal<Option<crate::presentation::outline_snapping::Snap>>,
+    mut inserted_midpoint: Signal<bool>,
+) {
+    if active.preview_submitted {
+        runtime.clear_preview(
+            active.envelope.token,
+            active.envelope.revision,
+            &active.envelope.board_id,
+            &active.transaction_id,
+        );
+    }
+    if let Ok(mut state) = preview.try_write() {
+        *state = None;
+    }
+    if let Ok(mut state) = guides.try_write() {
+        *state = None;
+    }
+    if let Ok(mut inserted) = inserted_midpoint.try_write() {
+        *inserted = false;
+    }
+}
+
+fn start_outline_point_drag(
+    ctx: &PointOverlayCtx,
+    event: &PointerEvent,
+    seed: OutlineHandleSeed,
+    inserted: bool,
+) {
+    let pointer = PointerSample::from_event(event);
+    if pointer.button() != 0 || ctx.arbiter.current().is_some() {
+        return;
+    }
+    let Some(handle) = dom::event_target(event)
+        .filter(|target| dom::get_attribute(target, "role").as_deref() == Some("button"))
+    else {
+        return;
+    };
+    let point_index = seed.point_index;
+    let preview_points = seed.preview_points.clone();
+    let id = pointer.pointer_id();
+    if !ctx
+        .arbiter
+        .handle(CanvasEvent::PointerDown {
+            id,
+            client: client_point(&pointer),
+            control: pointer.ctrl_key(),
+            seed: Some(GestureSeed::OutlineHandle(seed)),
+        })
+        .is_empty()
+        && ctx.svg.borrow().as_ref().is_some_and(|surface| {
+            dom::try_capture_pointer(&dom::Element::from(surface.clone()), id).is_ok()
+        })
+    {
+        event.prevent_default();
+        dom::focus_prevent_scroll(&handle);
+        let (mut preview, mut inserted_sig, mut canvas_ui, mut last_ms) = (
+            ctx.preview,
+            ctx.inserted_midpoint,
+            ctx.session.ui.canvas_ui,
+            ctx.last_core_preview_ms,
+        );
+        canvas_ui.write().selected_point = point_index;
+        inserted_sig.set(inserted);
+        last_ms.set(0.0);
+        if inserted {
+            preview.set(Some(preview_points));
+        }
+        let cancel_ctx = ctx.clone();
+        ctx.arbiter.on_cancel(move || {
+            if let Some(canceled) = cancel_ctx.arbiter.take_canceled_outline_drag() {
+                release_capture(&cancel_ctx.svg, canceled.pointer_id);
+                clear_outline_preview_and_chrome(
+                    &cancel_ctx.runtime,
+                    &canceled,
+                    cancel_ctx.preview,
+                    cancel_ctx.guides,
+                    cancel_ctx.inserted_midpoint,
+                );
+            }
+        });
+        let motion_ctx = ctx.clone();
+        ctx.arbiter.on_pointer(move |pointer, released| {
+            let sample = PointerSample::from_event(pointer);
+            let Some(active) = motion_ctx
+                .arbiter
+                .outline_drag()
+                .filter(|drag| drag.pointer_id == sample.pointer_id())
+            else {
+                return;
+            };
+            pointer.stop_propagation();
+            if released {
+                finish_outline_point(&motion_ctx, &sample, active);
+            } else {
+                move_outline_point(&motion_ctx, &sample);
+            }
+        });
+    } else {
+        ctx.arbiter.end(CanvasMode::DraggingOutlineHandle);
+    }
 }
 
 fn move_outline_point(ctx: &PointOverlayCtx, pointer: &PointerSample) {
@@ -128,12 +214,15 @@ fn move_outline_point(ctx: &PointOverlayCtx, pointer: &PointerSample) {
     else {
         return;
     };
-    let (mut preview, mut guides) = (ctx.preview, ctx.guides);
+    let (mut preview, mut guides, mut last_ms) =
+        (ctx.preview, ctx.guides, ctx.last_core_preview_ms);
     preview.set(Some(active.preview_points.clone()));
     guides.set(active.snap.clone());
-    let operation = active
-        .moved
+    let now = dom::now_ms();
+    let throttle_ready = (now - *last_ms.peek()) >= 50.0 || now <= 0.0;
+    let operation = (active.moved && throttle_ready)
         .then(|| {
+            last_ms.set(now);
             let tx = active.transaction_id.clone();
             preview_outline_perimeter(
                 &ctx.runtime,
@@ -186,15 +275,18 @@ fn finish_outline_point(
             active = updated;
         }
     }
+    let was_inserted = (ctx.inserted_midpoint)();
     ctx.arbiter.handle(CanvasEvent::PointerUp {
         id: pointer.pointer_id(),
         operation: None,
     });
     release_capture(&ctx.svg, pointer.pointer_id());
-    let (mut preview, mut guides) = (ctx.preview, ctx.guides);
+    let (mut preview, mut guides, mut inserted_sig) =
+        (ctx.preview, ctx.guides, ctx.inserted_midpoint);
     preview.set(None);
     guides.set(None);
-    if active.moved {
+    inserted_sig.set(false);
+    if active.moved || was_inserted {
         commit_outline_action(
             &ctx.runtime,
             ctx.session.ui,
@@ -236,6 +328,10 @@ pub fn OutlinePointCanvasOverlay(
     let _ = arbiter.version();
     let preview = use_signal(|| None::<Vec<Vec2>>);
     let guides = use_signal(|| None::<crate::presentation::outline_snapping::Snap>);
+    let hovered_point = use_signal(|| None::<usize>);
+    let hovered_edge = use_signal(|| None::<usize>);
+    let inserted_midpoint = use_signal(|| false);
+    let last_core_preview_ms = use_signal(|| 0.0_f64);
     let token = session.token;
     let revision = session.revision;
     let drop_board_id = session.board_id.clone();
@@ -282,7 +378,10 @@ pub fn OutlinePointCanvasOverlay(
         view: (view_x, view_y, width, height),
         preview,
         guides,
+        inserted_midpoint,
+        last_core_preview_ms,
     };
+    let active_drag_index = arbiter.outline_drag().map(|d| d.point_index);
     let rendered_points = preview().unwrap_or(canvas_points.clone());
     let screen_width = svg
         .borrow()
@@ -292,9 +391,16 @@ pub fn OutlinePointCanvasOverlay(
         })
         .filter(|value| *value > 0.0)
         .unwrap_or(800.0);
-    let handle_radius = width / screen_width * 12.0;
-    let rendered_point_string =
-        polygon_points_joined(rendered_points.iter().chain(rendered_points.first()), " ");
+    let px = (width / screen_width).max(0.01);
+    let ui_px = px * crate::screen_scale::UI_SCALE;
+    let handle_radius = ui_px * 4.2;
+    let active_handle_radius = ui_px * 5.4;
+    let hit_radius = ui_px * 10.5;
+    let mid_radius = ui_px * 2.8;
+    let mid_hover_radius = ui_px * 4.0;
+    let mid_hit_radius = ui_px * 8.0;
+    let rendered_count = rendered_points.len();
+    let rendered_point_string = polygon_points(&rendered_points);
     rsx! {
         g { "aria-label": "Outline perimeter points",
             if let Some(snap) = guides().as_ref().filter(|snap| !snap.guides.is_empty()) {
@@ -302,7 +408,9 @@ pub fn OutlinePointCanvasOverlay(
                     for (index, guide) in snap.guides.iter().enumerate() {
                         line {
                             key: "guide-{index}-{guide.id}",
-                            class: "pointer-events-none stroke-selected-foreground stroke-[0.3] [stroke-dasharray:1_0.7]",
+                            class: "pointer-events-none stroke-selected-foreground",
+                            stroke_width: "{px * 1.0}",
+                            stroke_dasharray: "{px * 4.0} {px * 3.0}",
                             x1: "{guide.from.x - guide.direction.x * width * 2.0}",
                             y1: "{guide.from.y - guide.direction.y * width * 2.0}",
                             x2: "{guide.from.x + guide.direction.x * width * 2.0}",
@@ -310,22 +418,144 @@ pub fn OutlinePointCanvasOverlay(
                             "data-guide": "{guide.label}"
                         }
                         text {
-                            class: "pointer-events-none fill-selected-foreground stroke-canvas stroke-[0.25] text-[2.6px] [paint-order:stroke]",
-                            transform: "translate({snap.at.x - handle_radius} {snap.at.y - handle_radius * (2.0 + index as f64)}) scale(1,-1)",
+                            class: "pointer-events-none fill-selected-foreground stroke-canvas [paint-order:stroke] font-medium",
+                            font_size: "{ui_px * 10.5}px",
+                            stroke_width: "{px * 2.5}",
+                            transform: crate::workspace::upright_svg_text_transform(
+                                snap.at.x - ui_px * 8.0,
+                                snap.at.y - ui_px * (16.0 + index as f64 * 14.0),
+                            ),
                             text_anchor: "end",
                             "{guide.label}"
                         }
                     }
                 }
             }
-            polyline {
-                class: "pointer-events-none fill-none stroke-primary stroke-[0.65] [stroke-dasharray:1.2_0.6]",
+            polygon {
+                class: if active_drag_index.is_some() { "pointer-events-none fill-primary/10 stroke-none" } else { "pointer-events-none fill-primary/4 stroke-none" },
                 points: "{rendered_point_string}",
+            }
+            for edge_index in 0..rendered_count {
+                {
+                    let next_index = (edge_index + 1) % rendered_count;
+                    let a = rendered_points[edge_index];
+                    let b = rendered_points[next_index];
+                    let edge_len = (b.x - a.x).hypot(b.y - a.y);
+                    let edge_hovered = hovered_edge() == Some(edge_index);
+                    let show_midpoint = active_drag_index.is_none()
+                        && enabled
+                        && edge_len >= px * 26.0;
+                    let mid = Vec2 {
+                        x: (a.x + b.x) * 0.5,
+                        y: (a.y + b.y) * 0.5,
+                    };
+                    let mut hover_edge_enter = hovered_edge;
+                    let mut hover_edge_leave = hovered_edge;
+                    let mid_ctx = ctx.clone();
+                    let (mut mid_points, mut mid_canvas_points, mid_target, mid_envelope) = (
+                        saved_points.clone(),
+                        canvas_points.clone(),
+                        target.clone(),
+                        envelope.clone(),
+                    );
+                    rsx! {
+                        g { key: "outline-edge-group-{edge_index}",
+                            line {
+                                class: if edge_hovered { "pointer-events-none stroke-primary" } else { "pointer-events-none stroke-primary/80" },
+                                stroke_width: if edge_hovered { px * 2.1 } else { px * 1.4 },
+                                stroke_dasharray: if edge_hovered { String::new() } else { format!("{} {}", px * 4.5, px * 2.5) },
+                                x1: "{a.x}", y1: "{a.y}",
+                                x2: "{b.x}", y2: "{b.y}",
+                            }
+                            if active_drag_index.is_none() {
+                                line {
+                                    class: "cursor-crosshair fill-none stroke-transparent [pointer-events:stroke]",
+                                    stroke_width: "{px * 10.0}",
+                                    x1: "{a.x}", y1: "{a.y}",
+                                    x2: "{b.x}", y2: "{b.y}",
+                                    onpointerenter: move |_| hover_edge_enter.set(Some(edge_index)),
+                                    onpointerleave: move |_| {
+                                        if *hover_edge_leave.peek() == Some(edge_index) {
+                                            hover_edge_leave.set(None);
+                                        }
+                                    },
+                                }
+                            }
+                            if show_midpoint {
+                                {
+                                    let r_vis = if edge_hovered { mid_hover_radius } else { mid_radius };
+                                    let mut hover_mid_enter = hovered_edge;
+                                    let mut hover_mid_leave = hovered_edge;
+                                    rsx! {
+                                        circle {
+                                            class: if edge_hovered { "pointer-events-none fill-card stroke-primary opacity-100" } else { "pointer-events-none fill-card/90 stroke-primary/70 opacity-75" },
+                                            stroke_width: "{px * 1.2}",
+                                            cx: "{mid.x}", cy: "{mid.y}", r: "{r_vis}",
+                                        }
+                                        if edge_hovered || edge_len >= px * 34.0 {
+                                            g {
+                                                class: if edge_hovered { "pointer-events-none stroke-primary opacity-100" } else { "pointer-events-none stroke-primary/70 opacity-75" },
+                                                stroke_width: "{px * 1.1}",
+                                                line { x1: "{mid.x - px * 1.6}", y1: "{mid.y}", x2: "{mid.x + px * 1.6}", y2: "{mid.y}" }
+                                                line { x1: "{mid.x}", y1: "{mid.y - px * 1.6}", x2: "{mid.x}", y2: "{mid.y + px * 1.6}" }
+                                            }
+                                        }
+                                        circle {
+                                            class: "cursor-copy fill-transparent stroke-none [pointer-events:all]",
+                                            role: "button",
+                                            tabindex: "-1",
+                                            "aria-label": format!("Insert point after {}", edge_index + 1),
+                                            cx: "{mid.x}", cy: "{mid.y}", r: "{mid_hit_radius}",
+                                            onpointerenter: move |_| hover_mid_enter.set(Some(edge_index)),
+                                            onpointerleave: move |_| {
+                                                if *hover_mid_leave.peek() == Some(edge_index) {
+                                                    hover_mid_leave.set(None);
+                                                }
+                                            },
+                                            onpointerdown: move |event: PointerEvent| {
+                                                if !enabled || mid_ctx.arbiter.current().is_some() || mid_canvas_points.len() < 3 {
+                                                    return;
+                                                }
+                                                let next_idx = (edge_index + 1).min(mid_canvas_points.len());
+                                                let saved_mid = anchor.map_or(mid, |a| a.local(mid));
+                                                mid_points.insert(next_idx, saved_mid);
+                                                mid_canvas_points.insert(next_idx, mid);
+                                                start_outline_point_drag(
+                                                    &mid_ctx,
+                                                    &event,
+                                                    OutlineHandleSeed {
+                                                        point_index: next_idx,
+                                                        points: mid_points.clone(),
+                                                        preview_points: mid_canvas_points.clone(),
+                                                        original_world: mid,
+                                                        target: mid_target.clone(),
+                                                        anchor,
+                                                        envelope: mid_envelope.clone(),
+                                                        transaction_id: format!(
+                                                            "outline-drag-{}",
+                                                            mid_ctx.runtime.operation().0
+                                                        ),
+                                                    },
+                                                    true,
+                                                );
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             for (index, point) in rendered_points.iter().copied().enumerate() {
                 {
                     let is_selected = canvas_ui.read().selected_point == index;
+                    let is_hovered = hovered_point() == Some(index);
+                    let is_dragging = active_drag_index == Some(index);
+                    let is_active = is_selected || is_hovered || is_dragging;
                     let mut point_selected = canvas_ui;
+                    let mut hover_enter = hovered_point;
+                    let mut hover_leave = hovered_point;
                     let point_id = format!("outline-point-{index}");
                     let point_label = format!("Outline point {}", index + 1);
                     let down_ctx = ctx.clone();
@@ -335,125 +565,147 @@ pub fn OutlinePointCanvasOverlay(
                         target.clone(),
                         envelope.clone(),
                     );
-                    let motion_ctx = ctx.clone();
-                    let pointer_motion = Rc::new(move |event: &PointerEvent, released: bool| {
-                        let pointer = PointerSample::from_event(event);
-                        let Some(active) = motion_ctx
-                            .arbiter
-                            .outline_drag()
-                            .filter(|drag| drag.pointer_id == pointer.pointer_id())
-                        else {
-                            return;
-                        };
-                        event.stop_propagation();
-                        if released {
-                            finish_outline_point(&motion_ctx, &pointer, active);
-                        } else {
-                            move_outline_point(&motion_ctx, &pointer);
-                        }
-                    });
                     let key_ctx = ctx.clone();
                     let (key_target, key_points) = (target.clone(), saved_points.clone());
+                    let dbl_ctx = ctx.clone();
+                    let (mut dbl_points, dbl_target) = (saved_points.clone(), target.clone());
+                    let mut dbl_selected = canvas_ui;
+                    let vis_r = if is_active { active_handle_radius } else { handle_radius };
                     rsx! {
-                        circle {
-                            key: "{point_id}",
-                            class: if is_selected { "cursor-grab fill-primary stroke-card stroke-[1.2] [pointer-events:all] focus-visible:stroke-primary focus-visible:stroke-[1.7]" } else { "cursor-grab fill-card stroke-primary stroke-[0.9] [pointer-events:all] focus-visible:stroke-primary focus-visible:stroke-[1.7]" },
-                            role: "button",
-                            tabindex: "0",
-                            "aria-label": "{point_label}",
-                            "aria-pressed": "{is_selected}",
-                            cx: "{point.x}", cy: "{point.y}", r: "{handle_radius}",
-                            onfocus: move |_| point_selected.write().selected_point = index,
-                            onpointerdown: move |event: PointerEvent| {
-                                let pointer = PointerSample::from_event(&event);
-                                if !enabled || pointer.button() != 0 || down_ctx.arbiter.current().is_some() { return; }
-                                let Some(handle) = dom::event_target(&event)
-                                    .filter(|target| dom::get_attribute(target, "role").as_deref() == Some("button")) else {
-                                    return;
-                                };
-                                let id = pointer.pointer_id();
-                                let seed = GestureSeed::OutlineHandle(OutlineHandleSeed {
-                                    point_index: index,
-                                    points: down_points.clone(),
-                                    preview_points: down_canvas_points.clone(),
-                                    original_world: down_canvas_points[index],
-                                    target: down_target.clone(),
-                                    anchor,
-                                    envelope: down_envelope.clone(),
-                                    transaction_id: format!("outline-drag-{}", down_ctx.runtime.operation().0),
-                                });
-                                if !down_ctx.arbiter.handle(CanvasEvent::PointerDown {
-                                    id, client: client_point(&pointer), control: pointer.ctrl_key(), seed: Some(seed),
-                                }).is_empty()
-                                    && down_ctx.svg.borrow().as_ref().is_some_and(|surface| dom::try_capture_pointer(&dom::Element::from(surface.clone()), id).is_ok())
-                                {
-                                    event.prevent_default();
-                                    dom::focus_prevent_scroll(&handle);
-                                    point_selected.write().selected_point = index;
-                                    let cancel_ctx = down_ctx.clone();
-                                    down_ctx.arbiter.on_cancel(move || {
-                                        if let Some(canceled) = cancel_ctx.arbiter.take_canceled_outline_drag() {
-                                            release_capture(&cancel_ctx.svg, canceled.pointer_id);
-                                            clear_outline_preview_and_chrome(&cancel_ctx.runtime, &canceled, cancel_ctx.preview, cancel_ctx.guides);
-                                        }
-                                    });
-                                    let motion = pointer_motion.clone();
-                                    down_ctx.arbiter.on_pointer(move |pointer, released| motion(pointer, released));
-                                } else {
-                                    down_ctx.arbiter.end(CanvasMode::DraggingOutlineHandle);
+                        g { key: "{point_id}-group",
+                            if is_active {
+                                circle {
+                                    class: "pointer-events-none fill-primary/20 stroke-none",
+                                    cx: "{point.x}", cy: "{point.y}", r: "{ui_px * 8.5}",
                                 }
-                            },
-                            onkeydown: move |event: KeyboardEvent| {
-                                let pressed = event.key();
-                                if pressed == Key::Escape && key_ctx.arbiter.outline_drag().is_some() {
-                                    event.prevent_default(); event.stop_propagation();
-                                    key_ctx.arbiter.handle(CanvasEvent::KeyDown {
-                                        key: CanvasKey::Escape, layout: true, canvas: true, typing: false, prevented: false,
-                                    });
-                                    return;
-                                }
-                                if pressed == Key::Escape {
-                                    event.prevent_default(); event.stop_propagation();
-                                    if key_ctx.session.selected_context.read().as_ref().is_some_and(|sel| {
-                                        sel.scope == key_ctx.session.scope
-                                            && matches!(&sel.context, crate::objects::TreeContext::Outline { board_id } if board_id == &key_ctx.session.board_id)
-                                    }) {
-                                        let mut editing_points = key_ctx.session.ui.editing_points;
-                                        editing_points.set(false);
+                            }
+                            circle {
+                                class: if is_selected || is_dragging { "pointer-events-none fill-primary stroke-card" } else { "pointer-events-none fill-card stroke-primary" },
+                                stroke_width: "{px * 1.4}",
+                                cx: "{point.x}", cy: "{point.y}", r: "{vis_r}",
+                            }
+                            circle {
+                                class: if is_dragging { "cursor-grabbing fill-transparent stroke-none [pointer-events:all] focus-visible:outline-none" } else { "cursor-grab fill-transparent stroke-none [pointer-events:all] focus-visible:outline-none" },
+                                role: "button",
+                                tabindex: "0",
+                                "aria-label": "{point_label}",
+                                "aria-pressed": "{is_selected}",
+                                cx: "{point.x}", cy: "{point.y}", r: "{hit_radius}",
+                                onfocus: move |_| point_selected.write().selected_point = index,
+                                onpointerenter: move |_| hover_enter.set(Some(index)),
+                                onpointerleave: move |_| {
+                                    if *hover_leave.peek() == Some(index) {
+                                        hover_leave.set(None);
                                     }
-                                    return;
-                                }
-                                if key_ctx.arbiter.current().is_some() || !enabled { return; }
-                                let mut points = key_points.clone();
-                                let shift = event.modifiers().shift();
-                                let step_x = grid.x.max(0.1) * if shift { 10.0 } else { 1.0 };
-                                let step_y = grid.y.max(0.1) * if shift { 10.0 } else { 1.0 };
-                                let world = anchor.map_or(point, |a| a.world(key_points[index]));
-                                let (dx, dy) = match &pressed {
-                                    Key::ArrowLeft => (-step_x, 0.0), Key::ArrowRight => (step_x, 0.0),
-                                    Key::ArrowUp => (0.0, step_y), Key::ArrowDown => (0.0, -step_y),
-                                    _ if pressed == Key::Delete || pressed == Key::Backspace => {
+                                },
+                                onpointerdown: move |event: PointerEvent| {
+                                    if !enabled { return; }
+                                    start_outline_point_drag(
+                                        &down_ctx,
+                                        &event,
+                                        OutlineHandleSeed {
+                                            point_index: index,
+                                            points: down_points.clone(),
+                                            preview_points: down_canvas_points.clone(),
+                                            original_world: down_canvas_points[index],
+                                            target: down_target.clone(),
+                                            anchor,
+                                            envelope: down_envelope.clone(),
+                                            transaction_id: format!(
+                                                "outline-drag-{}",
+                                                down_ctx.runtime.operation().0
+                                            ),
+                                        },
+                                        false,
+                                    );
+                                },
+                                ondoubleclick: move |event: MouseEvent| {
+                                    if !enabled || dbl_ctx.arbiter.current().is_some() || dbl_points.len() <= 3 {
+                                        return;
+                                    }
+                                    event.prevent_default();
+                                    event.stop_propagation();
+                                    dbl_points.remove(index);
+                                    dbl_selected.write().selected_point = index.saturating_sub(1);
+                                    dbl_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
+                                        target: dbl_target.clone(),
+                                        points: dbl_points.clone(),
+                                        phase: EditPhase::Commit,
+                                        transaction_id: format!(
+                                            "outline-delete-{}-{}",
+                                            dbl_ctx.runtime.operation().0,
+                                            index
+                                        ),
+                                    });
+                                },
+                                onkeydown: move |event: KeyboardEvent| {
+                                    let pressed = event.key();
+                                    if pressed == Key::Escape && key_ctx.arbiter.outline_drag().is_some() {
                                         event.prevent_default(); event.stop_propagation();
-                                        if points.len() <= 3 { return; }
-                                        points.remove(index); point_selected.write().selected_point = index.saturating_sub(1);
-                                        key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
-                                            target: key_target.clone(), points, phase: EditPhase::Commit,
-                                            transaction_id: format!("outline-delete-{}-{}", key_ctx.runtime.operation().0, index),
+                                        key_ctx.arbiter.handle(CanvasEvent::KeyDown {
+                                            key: CanvasKey::Escape, layout: true, canvas: true, typing: false, prevented: false,
                                         });
                                         return;
                                     }
-                                    _ => return,
-                                };
-                                event.prevent_default(); event.stop_propagation();
-                                let next = Vec2 { x: world.x + dx, y: world.y + dy };
-                                points[index] = anchor.map_or(next, |a| a.local(next));
-                                key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
-                                    target: key_target.clone(), points, phase: EditPhase::Commit,
-                                    transaction_id: format!("outline-nudge-{}-{}", key_ctx.runtime.operation().0, index),
-                                });
+                                    if pressed == Key::Escape {
+                                        event.prevent_default(); event.stop_propagation();
+                                        if key_ctx.session.selected_context.read().as_ref().is_some_and(|sel| {
+                                            sel.scope == key_ctx.session.scope
+                                                && matches!(&sel.context, crate::objects::TreeContext::Outline { board_id } if board_id == &key_ctx.session.board_id)
+                                        }) {
+                                            let mut editing_points = key_ctx.session.ui.editing_points;
+                                            editing_points.set(false);
+                                        }
+                                        return;
+                                    }
+                                    if key_ctx.arbiter.current().is_some() || !enabled { return; }
+                                    let mut points = key_points.clone();
+                                    let shift = event.modifiers().shift();
+                                    let step_x = grid.x.max(0.1) * if shift { 10.0 } else { 1.0 };
+                                    let step_y = grid.y.max(0.1) * if shift { 10.0 } else { 1.0 };
+                                    let world = anchor.map_or(point, |a| a.world(key_points[index]));
+                                    let (dx, dy) = match &pressed {
+                                        Key::ArrowLeft => (-step_x, 0.0), Key::ArrowRight => (step_x, 0.0),
+                                        Key::ArrowUp => (0.0, step_y), Key::ArrowDown => (0.0, -step_y),
+                                        _ if pressed == Key::Delete || pressed == Key::Backspace => {
+                                            event.prevent_default(); event.stop_propagation();
+                                            if points.len() <= 3 { return; }
+                                            points.remove(index); point_selected.write().selected_point = index.saturating_sub(1);
+                                            key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
+                                                target: key_target.clone(), points, phase: EditPhase::Commit,
+                                                transaction_id: format!("outline-delete-{}-{}", key_ctx.runtime.operation().0, index),
+                                            });
+                                            return;
+                                        }
+                                        _ => return,
+                                    };
+                                    event.prevent_default(); event.stop_propagation();
+                                    let next = Vec2 { x: world.x + dx, y: world.y + dy };
+                                    points[index] = anchor.map_or(next, |a| a.local(next));
+                                    key_ctx.session.dispatch(OutlineActionKind::EditPerimeter {
+                                        target: key_target.clone(), points, phase: EditPhase::Commit,
+                                        transaction_id: format!("outline-nudge-{}-{}", key_ctx.runtime.operation().0, index),
+                                    });
+                                }
+                            }
+                            if is_active {
+                                text {
+                                    class: "pointer-events-none fill-foreground stroke-canvas [paint-order:stroke] font-medium tabular-nums",
+                                    font_size: "{ui_px * 10.5}px",
+                                    stroke_width: "{px * 2.5}",
+                                    transform: crate::workspace::upright_svg_text_transform(
+                                        point.x + ui_px * 8.0,
+                                        point.y + ui_px * 8.0,
+                                    ),
+                                    "aria-hidden": "true",
+                                    if is_dragging {
+                                        "#{index + 1} ({point.x:.2}, {point.y:.2})"
+                                    } else {
+                                        "#{index + 1}"
+                                    }
+                                }
                             }
                         }
-                        text { class: "pointer-events-none fill-foreground stroke-card stroke-[0.3] text-[2.5px] [paint-order:stroke]", x: "{point.x + 2.0}", y: "{point.y + 2.0}", "aria-hidden": "true", "{index + 1}" }
                     }
                 }
             }

@@ -15,6 +15,7 @@ use crate::model::{
     RingSegment, Side, Vec2,
 };
 use boardstudio_contracts::{path_contains, path_signed_area};
+pub(crate) use cleanup::clean_ring;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     i_float::{
@@ -746,7 +747,20 @@ pub(super) fn finish(
     if !settings.size.is_finite() || settings.size < 0.0 {
         return Err("Corner size must be nonnegative".into());
     }
-    if settings.corners == CornerStyle::Sharp || settings.size == 0.0 {
+    if let Some(radii) = &settings.progressive_radii
+        && (radii.is_empty() || radii.iter().any(|r| !r.is_finite() || *r < 0.0))
+    {
+        return Err("Progressive fillet radii must be finite nonnegative numbers".into());
+    }
+    let progressive_tiers = if settings.corners == CornerStyle::Progressive {
+        settings.progressive_tiers_sorted()
+    } else {
+        vec![]
+    };
+    if settings.corners == CornerStyle::Sharp
+        || (settings.corners == CornerStyle::Progressive && progressive_tiers.is_empty())
+        || (settings.corners != CornerStyle::Progressive && settings.size == 0.0)
+    {
         return Ok((shapes, None, vec![]));
     }
     let mut reduced: Option<f64> = None;
@@ -759,6 +773,7 @@ pub(super) fn finish(
                 &path,
                 settings.corners,
                 settings.size,
+                &progressive_tiers,
                 MAX_CHORD_ERROR_MM,
                 MAX_ARC_SEGMENTS,
                 |actual, [x, y]| {
@@ -783,10 +798,12 @@ pub(super) fn finish(
     Ok((result, reduced, locations))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_ring(
     path: &[[f64; 2]],
     corners: CornerStyle,
     size: f64,
+    progressive_tiers: &[f64],
     chord_error: f64,
     max_segments: usize,
     mut report_reduction: impl FnMut(f64, [f64; 2]),
@@ -807,15 +824,30 @@ fn finish_ring(
             emit_corner(p, None);
             continue;
         }
-        let requested = if corners == CornerStyle::Fillet {
-            size / (theta / 2.0).tan()
-        } else {
-            size
+        let tan_half = (theta / 2.0).tan();
+        let max_tangent = (la * 0.45).min(lb * 0.45);
+        let (requested, tangent) = match corners {
+            CornerStyle::Fillet => {
+                let req = size / tan_half;
+                (req, req.min(max_tangent))
+            }
+            CornerStyle::Progressive => {
+                if let Some(&tier) = progressive_tiers
+                    .iter()
+                    .find(|&&r| r / tan_half <= max_tangent + 1e-6)
+                {
+                    let req = tier / tan_half;
+                    (req, req.min(max_tangent))
+                } else {
+                    let fallback = progressive_tiers.last().copied().unwrap_or(0.0);
+                    (fallback / tan_half, max_tangent)
+                }
+            }
+            CornerStyle::Chamfer | CornerStyle::Sharp => (size, size.min(max_tangent)),
         };
-        let tangent = requested.min(la * 0.45).min(lb * 0.45);
         if tangent + 0.001 < requested {
-            let actual = if corners == CornerStyle::Fillet {
-                tangent * (theta / 2.0).tan()
+            let actual = if matches!(corners, CornerStyle::Fillet | CornerStyle::Progressive) {
+                tangent * tan_half
             } else {
                 tangent
             };
@@ -827,7 +859,12 @@ fn finish_ring(
             out.extend([start, end]);
             continue;
         }
-        let r = tangent * (theta / 2.0).tan();
+        let r = tangent * tan_half;
+        if r <= 1e-6 {
+            out.push(p);
+            emit_corner(p, None);
+            continue;
+        }
         let bisector = [u[0] + v[0], u[1] + v[1]];
         let l = length(bisector);
         let center = [
@@ -879,6 +916,7 @@ pub(crate) fn fillet_case_ring(
         path,
         CornerStyle::Fillet,
         radius,
+        &[],
         CASE_CHORD_ERROR_MM,
         usize::MAX,
         |_, _| {},

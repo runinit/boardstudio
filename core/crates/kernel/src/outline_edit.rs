@@ -376,10 +376,11 @@ fn addressed_entity_is_gone(version: &OutlineVersion, change: &OutlineChange) ->
 
 /// The settings field a named settings change carries, if any.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum SettingsField {
+enum SettingsField<'a> {
     Margin(f64),
     Corners(CornerStyle),
     Size(f64),
+    ProgressiveRadii(&'a [f64]),
     BridgeWidth(f64),
     RepairEnabled(bool),
     RepairStyle(OutlineCleanupStyle),
@@ -389,11 +390,14 @@ enum SettingsField {
     EdgeClearance(f64),
 }
 
-fn settings_field(change: &OutlineChange) -> Option<SettingsField> {
+fn settings_field(change: &OutlineChange) -> Option<SettingsField<'_>> {
     match change {
         OutlineChange::SetMargin { margin } => Some(SettingsField::Margin(*margin)),
         OutlineChange::SetCorners { corners } => Some(SettingsField::Corners(*corners)),
         OutlineChange::SetSize { size } => Some(SettingsField::Size(*size)),
+        OutlineChange::SetProgressiveRadii { radii } => {
+            Some(SettingsField::ProgressiveRadii(radii))
+        }
         OutlineChange::SetBridgeWidth { bridge_width } => {
             Some(SettingsField::BridgeWidth(*bridge_width))
         }
@@ -413,7 +417,16 @@ fn settings_field(change: &OutlineChange) -> Option<SettingsField> {
 
 /// Refuses a value outside the field's range: every length is finite and non-negative,
 /// and a bridge needs a positive width.
-fn validate_settings_field(field: SettingsField) -> Result<(), String> {
+fn validate_settings_field(field: SettingsField<'_>) -> Result<(), String> {
+    if let SettingsField::ProgressiveRadii(radii) = field {
+        if radii.is_empty() || radii.len() > 8 {
+            return Err("Progressive fillet requires 1 to 8 radius tiers".into());
+        }
+        if radii.iter().any(|r| !r.is_finite() || *r < 0.0) {
+            return Err("The outline progressive fillet radii must be zero or more".into());
+        }
+        return Ok(());
+    }
     let (label, value, positive) = match field {
         SettingsField::Margin(value) => ("margin", value, false),
         SettingsField::Size(value) => ("size", value, false),
@@ -422,6 +435,7 @@ fn validate_settings_field(field: SettingsField) -> Result<(), String> {
         SettingsField::MinimumConnectionWidth(value) => ("minimum connection width", value, false),
         SettingsField::EdgeClearance(value) => ("edge clearance", value, false),
         SettingsField::Corners(_)
+        | SettingsField::ProgressiveRadii(_)
         | SettingsField::RepairEnabled(_)
         | SettingsField::RepairStyle(_)
         | SettingsField::RepairGapJoin(_) => return Ok(()),
@@ -435,11 +449,14 @@ fn validate_settings_field(field: SettingsField) -> Result<(), String> {
 }
 
 /// Applies a settings field to the outline settings owner.
-fn write_settings(settings: &mut OutlineSettings, field: SettingsField) {
+fn write_settings(settings: &mut OutlineSettings, field: SettingsField<'_>) {
     match field {
         SettingsField::Margin(_) => {}
         SettingsField::Corners(value) => settings.corners = value,
         SettingsField::Size(value) => settings.size = value,
+        SettingsField::ProgressiveRadii(radii) => {
+            settings.progressive_radii = Some(radii.to_vec());
+        }
         SettingsField::BridgeWidth(value) => settings.bridge_width = value,
         SettingsField::RepairEnabled(value) => {
             settings.repair.get_or_insert_with(Default::default).enabled = value
@@ -522,7 +539,7 @@ fn apply_staged(doc: &mut ProjectDoc, edit: &OutlineEdit) -> Result<Vec<String>,
 fn apply_settings(
     doc: &mut ProjectDoc,
     target: &OutlineEditTarget,
-    field: SettingsField,
+    field: SettingsField<'_>,
 ) -> Result<Vec<String>, String> {
     validate_settings_field(field)?;
     match target {

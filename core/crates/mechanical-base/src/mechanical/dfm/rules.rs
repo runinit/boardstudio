@@ -124,6 +124,7 @@ pub fn requires_multi_setup(body: &CaseBody) -> bool {
         BodyOp::ClipPlane { normal, .. } => {
             normalized_z(*normal).is_some_and(|nz| nz.abs() > 0.001 && nz.abs() < 0.999)
         }
+        BodyOp::PerimeterChamfer { .. } => true,
         _ => false,
     })
 }

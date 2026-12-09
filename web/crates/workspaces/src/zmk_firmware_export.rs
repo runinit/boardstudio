@@ -87,7 +87,7 @@ pub fn ZmkFirmwareExportRow(ready: bool, on_export: EventHandler<()>) -> Element
         div { "data-export-kind": "ZMK firmware",
             Item { class: "grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-none border-0 border-t border-border p-4 bg-card max-[760px]:grid-cols-1",
                 ItemContent { class: "flex-row flex-wrap items-start gap-1 min-w-0 max-[760px]:flex-col",
-                    strong { class: "text-[18px]", "ZMK firmware" }
+                    strong { class: "text-[1.125rem]", "ZMK firmware" }
                     Badge { variant: if ready { BadgeVariant::Success } else { BadgeVariant::Warning },
                         if ready { "Available" } else { "Needs controller wiring" }
                     }

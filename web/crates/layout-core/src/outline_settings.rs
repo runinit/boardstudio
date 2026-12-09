@@ -11,6 +11,7 @@ pub enum OutlineEdit {
     SetMargin(f64),
     SetCorners(CornerStyle),
     SetSize(f64),
+    SetProgressiveRadii(Vec<f64>),
     SetBridgeWidth(f64),
     SetRepairEnabled(bool),
     SetRepairStyle(OutlineCleanupStyle),
@@ -51,6 +52,7 @@ pub fn reference_outline_settings() -> OutlineSettings {
     OutlineSettings {
         corners: CornerStyle::Fillet,
         size: 2.0,
+        progressive_radii: None,
         bridge_width: 10.0,
         repair: None,
     }

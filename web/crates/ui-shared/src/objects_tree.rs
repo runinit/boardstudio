@@ -8,6 +8,7 @@ use crate::runtime::Runtime;
 use crate::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     icons::ChevronDown,
+    select::{Select, SelectOption},
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
 };
 use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode, SessionEpoch};
@@ -257,7 +258,8 @@ fn SharedObjectsTreeBody(
     let current_expanded = expanded_for_render(&expanded.read(), &disclosure);
     let mut by_part = use_signal(stored_object_view);
     let source = AcceptedSource(snapshot.clone());
-    let grouping_choice = use_memo(move || if by_part() { "part" } else { "layout" }.to_owned());
+    let grouping_choice =
+        use_memo(move || Some(if by_part() { "part" } else { "layout" }.to_owned()));
     let group_by_part = by_part();
     let items = use_memo(use_reactive(
         (
@@ -332,18 +334,19 @@ fn SharedObjectsTreeBody(
                 span { class: "objects-section-title", "{section_title}" }
                 div { class: "objects-tree-actions",
                     if !hide_tree {
-                        select {
+                        Select {
                             class: "objects-group-select",
                             aria_label: "Group objects by",
-                            title: "Group objects by",
-                            value: "{grouping_choice()}",
-                            onchange: move |event: FormEvent| {
-                                let next = event.value() == "part";
-                                by_part.set(next);
-                                store_object_view(next);
+                            value: Some(grouping_choice.into()),
+                            on_value_change: move |value: Option<String>| {
+                                if let Some(value) = value {
+                                    let next = value == "part";
+                                    by_part.set(next);
+                                    store_object_view(next);
+                                }
                             },
-                            option { value: "layout", selected: !group_by_part, "By layout" }
-                            option { value: "part", selected: group_by_part, "By part" }
+                            SelectOption { class: crate::inspector_fields::TOUCH_CLS, index: 0usize, value: "layout", text_value: "By layout", "By layout" }
+                            SelectOption { class: crate::inspector_fields::TOUCH_CLS, index: 1usize, value: "part", text_value: "By part", "By part" }
                         }
                     }
                     if let Some(action) = header_action { {action} }

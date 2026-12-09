@@ -25,8 +25,8 @@ pub fn compile_sculpting(
     if profile.is_default() && ctx.config.attachments.side_panels.is_empty() {
         return;
     }
-    let wedge = apply_typing_wedge(ctx, bodies, diagnostics, fillet_ops);
-    apply_exterior_chamfers(ctx, bodies, wedge.as_ref(), diagnostics, fillet_ops);
+    let _ = apply_typing_wedge(ctx, bodies, diagnostics, fillet_ops);
+    apply_exterior_chamfers(ctx, bodies, diagnostics, fillet_ops);
     if let Some(lip) = &ctx.config.exterior_profile.cherry_lip {
         apply_cherry_lip(ctx, bodies, lip, diagnostics, fillet_ops);
     }
@@ -41,8 +41,6 @@ struct SlopedBottom {
     z_front: f64,
     y_front: f64,
     tan: f64,
-    sin: f64,
-    cos: f64,
 }
 
 impl SlopedBottom {

@@ -95,7 +95,7 @@ pub fn MatrixSetup(props: MatrixSetupProps) -> Element {
         section {
             class: "absolute inset-x-2 top-[100px] bottom-2 z-6 flex flex-col gap-2.5 overflow-auto rounded-md border border-border-strong bg-card p-3 text-foreground shadow-md [&_form]:grid [&_form]:gap-2 [&_footer]:flex [&_footer]:justify-end [&_footer]:gap-2",
             aria_label: "New matrix", onkeydown: stop_space_pan,
-            header { class: "flex items-baseline justify-between gap-2 [&_h2]:m-0 [&_h2]:text-[16px]!", h2 { "New matrix" } }
+            header { class: "flex items-baseline justify-between gap-2 [&_h2]:m-0 [&_h2]:text-[1rem]!", h2 { "New matrix" } }
             form {
                 onsubmit: move |e: FormEvent| { e.prevent_default(); if let (Ok(rows), Ok(columns)) = (sr.trim().parse(), sc.trim().parse()) { create_cb.call(MatrixSetupCreateRequest { owner: so.clone(), rows, columns, preset }); } },
                 div { id: "m1-matrix-rows-focus",

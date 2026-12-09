@@ -147,7 +147,9 @@ pub fn RelationMatrixKey(
         "fill-muted-foreground stroke-muted-foreground stroke-[0.42]"
     } else if hovered {
         "fill-selected/60 stroke-primary stroke-[0.42]"
-    } else if anchor_target || highlighted {
+    } else if anchor_target {
+        "fill-geometry-fill-muted/55 stroke-geometry-anchor stroke-[0.42] [stroke-dasharray:1.2_0.8]"
+    } else if highlighted {
         "fill-geometry-fill-muted/55 stroke-geometry-part stroke-[0.42] [stroke-dasharray:1.2_0.8]"
     } else if dimmed {
         "fill-none stroke-border-strong/55 stroke-[0.3]"
@@ -201,7 +203,9 @@ pub fn RelationPartOutline(
         "fill-muted-foreground stroke-muted-foreground stroke-[0.8]"
     } else if hovered {
         "fill-selected/60 stroke-primary stroke-[0.8]"
-    } else if anchor_target || highlighted {
+    } else if anchor_target {
+        "fill-geometry-body stroke-geometry-anchor stroke-[0.8] [stroke-dasharray:1.2_0.8]"
+    } else if highlighted {
         "fill-geometry-body stroke-geometry-part stroke-[0.8] [stroke-dasharray:1.2_0.8]"
     } else if dimmed {
         "fill-none stroke-border-strong/55 stroke-[0.4]"

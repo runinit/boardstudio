@@ -869,3 +869,63 @@ fn preview_magnetic_rails_and_discrete_magnets_match_exact_with_step_rabbet() {
     );
     parity(&valid_land);
 }
+
+#[test]
+fn perimeter_chamfer_preview_matches_exact_across_concave_split_and_wedged_shells() {
+    use boardstudio_contracts::{ExactRing, Vec2};
+    let concave = |dx: f64| {
+        ExactRing::from_polygon(&[
+            Vec2 { x: dx, y: 0.0 },
+            Vec2 {
+                x: dx + 50.0,
+                y: 0.0,
+            },
+            Vec2 {
+                x: dx + 50.0,
+                y: 22.0,
+            },
+            Vec2 {
+                x: dx + 32.0,
+                y: 22.0,
+            },
+            Vec2 {
+                x: dx + 32.0,
+                y: 40.0,
+            },
+            Vec2 { x: dx, y: 40.0 },
+        ])
+    };
+    let mut split = ops_case(
+        vec![
+            extrude_holed(
+                "left",
+                concave(0.0),
+                vec![exact_rect(4.0, 4.0, 26.0, 36.0)],
+                -5.0,
+                14.0,
+            ),
+            extrude_holed(
+                "right",
+                concave(60.0),
+                vec![exact_rect(64.0, 4.0, 86.0, 36.0)],
+                -5.0,
+                14.0,
+            ),
+            clip_plane(
+                "typing-wedge",
+                [45.0, 0.0, 0.0],
+                [
+                    0.0,
+                    -(5.0_f64.to_radians().sin()),
+                    -(5.0_f64.to_radians().cos()),
+                ],
+            ),
+            crate::test_support::perimeter_chamfer("chamfer:top", 1.2, true),
+            crate::test_support::perimeter_chamfer("chamfer:bottom", 1.0, false),
+        ],
+        true,
+    );
+    split.body.id = "bottom".into();
+    split.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    parity(&split);
+}

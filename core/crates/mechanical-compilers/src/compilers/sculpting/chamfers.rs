@@ -1,41 +1,69 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
-use std::f64::consts::FRAC_1_SQRT_2;
 
 pub(super) fn apply_exterior_chamfers(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
-    wedge: Option<&SlopedBottom>,
     diagnostics: &mut Vec<Finding>,
     fillet_ops: &mut FilletOps,
 ) {
     let profile = &ctx.config.exterior_profile;
     if profile.top_chamfer_mm.is_finite() && profile.top_chamfer_mm > 0.0 {
-        let target = shell_index(bodies, BodyRole::TopCase)
-            .or_else(|| shell_index(bodies, BodyRole::BottomCase));
-        if let Some(index) = target {
-            chamfer_shell_top(
+        for index in top_shell_indices(bodies) {
+            chamfer_shell_perimeter(
                 ctx,
                 &mut bodies[index],
                 profile.top_chamfer_mm,
+                true,
                 diagnostics,
                 fillet_ops,
             );
         }
     }
-    if profile.bottom_chamfer_mm.is_finite()
-        && profile.bottom_chamfer_mm > 0.0
-        && let Some(index) = shell_index(bodies, BodyRole::BottomCase)
-    {
-        chamfer_shell_bottom(
-            ctx,
-            &mut bodies[index],
-            profile.bottom_chamfer_mm,
-            wedge,
-            diagnostics,
-            fillet_ops,
-        );
+    if profile.bottom_chamfer_mm.is_finite() && profile.bottom_chamfer_mm > 0.0 {
+        for shell in bodies
+            .iter_mut()
+            .filter(|shell| shell.body.effective_role() == BodyRole::BottomCase)
+        {
+            chamfer_shell_perimeter(
+                ctx,
+                shell,
+                profile.bottom_chamfer_mm,
+                false,
+                diagnostics,
+                fillet_ops,
+            );
+        }
     }
+}
+
+fn top_shell_indices(bodies: &[CaseIR]) -> Vec<usize> {
+    let top_cases: Vec<usize> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, shell)| shell.body.effective_role() == BodyRole::TopCase)
+        .map(|(index, _)| index)
+        .collect();
+    if !top_cases.is_empty() {
+        return top_cases;
+    }
+    let integrated_lids: Vec<usize> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, shell)| {
+            shell.body.effective_role() == BodyRole::Plate && shell.body.kind == CaseKind::Lid
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if !integrated_lids.is_empty() {
+        return integrated_lids;
+    }
+    bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, shell)| shell.body.effective_role() == BodyRole::BottomCase)
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// Clamp a chamfer so it can neither pierce the wall nor consume the shell.
@@ -69,14 +97,16 @@ fn clamp_chamfer(
     Some(clamped)
 }
 
-fn chamfer_shell_top(
+fn chamfer_shell_perimeter(
     ctx: &CompileContext<'_>,
     shell: &mut CaseIR,
     requested: f64,
+    top: bool,
     diagnostics: &mut Vec<Finding>,
     fillet_ops: &mut FilletOps,
 ) {
-    let Some(size) = clamp_chamfer(ctx, shell, requested, "Top", diagnostics) else {
+    let label = if top { "Top" } else { "Bottom" };
+    let Some(size) = clamp_chamfer(ctx, shell, requested, label, diagnostics) else {
         return;
     };
     if ensure_ops_shell(shell, fillet_ops).is_err() {
@@ -87,161 +117,15 @@ fn chamfer_shell_top(
     if hi.x <= lo.x || hi.y <= lo.y {
         return;
     }
-    let top_z =
-        shell.body.z.unwrap_or(0.0) + shell.body.thickness + shell.body.wall_height.unwrap_or(0.0);
-    let cx = (lo.x + hi.x) / 2.0;
-    let cy = (lo.y + hi.y) / 2.0;
-    let h = FRAC_1_SQRT_2;
+    let op_base = if top { "chamfer:top" } else { "chamfer:bottom" };
     let body = &mut shell.body;
-    for (edge, origin, normal) in [
-        (
-            "front",
-            Vec3 {
-                x: cx,
-                y: lo.y + size,
-                z: top_z,
-            },
-            Vec3 {
-                x: 0.0,
-                y: -h,
-                z: h,
-            },
-        ),
-        (
-            "rear",
-            Vec3 {
-                x: cx,
-                y: hi.y - size,
-                z: top_z,
-            },
-            Vec3 { x: 0.0, y: h, z: h },
-        ),
-        (
-            "left",
-            Vec3 {
-                x: lo.x + size,
-                y: cy,
-                z: top_z,
-            },
-            Vec3 {
-                x: -h,
-                y: 0.0,
-                z: h,
-            },
-        ),
-        (
-            "right",
-            Vec3 {
-                x: hi.x - size,
-                y: cy,
-                z: top_z,
-            },
-            Vec3 { x: h, y: 0.0, z: h },
-        ),
-    ] {
-        let id = unique_op_id_in_ops(&body.ops, &format!("chamfer:top:{edge}"));
-        body.ops.push(BodyOp::ClipPlane {
-            id,
-            origin,
-            normal,
-            semantic: Some(FeatureSemantic::ExteriorChamfer),
-        });
-    }
-}
-
-fn chamfer_shell_bottom(
-    ctx: &CompileContext<'_>,
-    shell: &mut CaseIR,
-    requested: f64,
-    wedge: Option<&SlopedBottom>,
-    diagnostics: &mut Vec<Finding>,
-    fillet_ops: &mut FilletOps,
-) {
-    let Some(size) = clamp_chamfer(ctx, shell, requested, "Bottom", diagnostics) else {
-        return;
-    };
-    if ensure_ops_shell(shell, fillet_ops).is_err() {
-        push_lower_warning(shell, diagnostics);
-        return;
-    }
-    let (lo, hi) = contour_bounds(&shell.contours);
-    if hi.x <= lo.x || hi.y <= lo.y {
-        return;
-    }
-    let base = shell.body.z.unwrap_or(0.0);
-    let cx = (lo.x + hi.x) / 2.0;
-    let cy = (lo.y + hi.y) / 2.0;
-    let h = FRAC_1_SQRT_2;
-    // A typing wedge already slopes the front/rear underside; on sloped shells,
-    // tilt the left/right bottom chamfer planes along the exact bisector of the
-    // vertical side wall `(±1, 0, 0)` and the sloped underside `(0, -sin, -cos)`
-    // so the chamfer width stays uniform `size` from front to rear.
-    let (mid_z, ny, nz) = match wedge {
-        Some(sloped) => (sloped.height_at(cy), -h * sloped.sin, -h * sloped.cos),
-        None => (base, 0.0, -h),
-    };
-    let mut planes = vec![
-        (
-            "left",
-            Vec3 {
-                x: lo.x + size,
-                y: cy,
-                z: mid_z,
-            },
-            Vec3 {
-                x: -h,
-                y: ny,
-                z: nz,
-            },
-        ),
-        (
-            "right",
-            Vec3 {
-                x: hi.x - size,
-                y: cy,
-                z: mid_z,
-            },
-            Vec3 { x: h, y: ny, z: nz },
-        ),
-    ];
-    if wedge.is_none() {
-        planes.push((
-            "front",
-            Vec3 {
-                x: cx,
-                y: lo.y + size,
-                z: base,
-            },
-            Vec3 {
-                x: 0.0,
-                y: -h,
-                z: -h,
-            },
-        ));
-        planes.push((
-            "rear",
-            Vec3 {
-                x: cx,
-                y: hi.y - size,
-                z: base,
-            },
-            Vec3 {
-                x: 0.0,
-                y: h,
-                z: -h,
-            },
-        ));
-    }
-    let body = &mut shell.body;
-    for (edge, origin, normal) in planes {
-        let id = unique_op_id_in_ops(&body.ops, &format!("chamfer:bottom:{edge}"));
-        body.ops.push(BodyOp::ClipPlane {
-            id,
-            origin,
-            normal,
-            semantic: Some(FeatureSemantic::ExteriorChamfer),
-        });
-    }
+    let id = unique_op_id_in_ops(&body.ops, op_base);
+    body.ops.push(BodyOp::PerimeterChamfer {
+        id,
+        size,
+        top,
+        semantic: Some(FeatureSemantic::ExteriorChamfer),
+    });
 }
 
 /// Cut the oblique front top-bezel lip across the front edge of `TopCase`

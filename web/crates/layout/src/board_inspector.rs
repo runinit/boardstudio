@@ -273,6 +273,14 @@ fn project_current(
             |settings| match settings.corners {
                 CornerStyle::Sharp => "Sharp".to_owned(),
                 CornerStyle::Fillet => format!("Fillet · {:.1} mm", settings.size),
+                CornerStyle::Progressive => {
+                    let tiers: Vec<String> = settings
+                        .progressive_tiers_sorted()
+                        .into_iter()
+                        .map(|r| format!("{r:.1}"))
+                        .collect();
+                    format!("Progressive · {} mm", tiers.join(" / "))
+                }
                 CornerStyle::Chamfer => format!("Chamfer · {:.1} mm", settings.size),
             },
         );

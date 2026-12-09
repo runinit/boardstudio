@@ -379,6 +379,14 @@ pub enum BodyOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         semantic: Option<FeatureSemantic>,
     },
+    /// Continuous 45-degree perimeter chamfer along each shell's outer top or bottom boundary.
+    PerimeterChamfer {
+        id: String,
+        size: f64,
+        top: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
 }
 
 impl BodyOp {
@@ -393,7 +401,8 @@ impl BodyOp {
             | BodyOp::SubtractCone { id, .. }
             | BodyOp::StepRabbet { id, .. }
             | BodyOp::ClipPlane { id, .. }
-            | BodyOp::CrossBore { id, .. } => id.as_str(),
+            | BodyOp::CrossBore { id, .. }
+            | BodyOp::PerimeterChamfer { id, .. } => id.as_str(),
         }
     }
 
@@ -567,6 +576,16 @@ impl BodyOp {
                 {
                     return Err(format!(
                         "op '{id}' cross-bore requires positive finite radius and depth"
+                    ));
+                }
+            }
+            BodyOp::PerimeterChamfer { id, size, .. } => {
+                if id.is_empty() {
+                    return Err("op id must not be empty".into());
+                }
+                if !size.is_finite() || *size <= 0.0 || *size > MAX_COORDINATE_MM {
+                    return Err(format!(
+                        "op '{id}' perimeter chamfer size must be finite and positive"
                     ));
                 }
             }

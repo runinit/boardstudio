@@ -4,10 +4,10 @@ use boardstudio_web_ui_model::{
 };
 use dioxus::prelude::{ReadableExt, Signal, WritableExt};
 
-pub const DEFAULT_PANEL_WIDTH: f64 = 360.0;
+pub const DEFAULT_PANEL_WIDTH: f64 = 396.0;
 pub const MAX_PANEL_WIDTH: f64 = 640.0;
 pub const DEFAULT_SHEET_HEIGHT: f64 = 400.0;
-const MIN_PANEL_WIDTH: f64 = 328.0;
+const MIN_PANEL_WIDTH: f64 = 361.0;
 const MIN_SHEET_HEIGHT: f64 = 224.0;
 
 /// Short viewports can lower the floor so the default still fits at 45dvh.

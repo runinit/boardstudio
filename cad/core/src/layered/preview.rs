@@ -1,4 +1,5 @@
 //! Direct preview of planar bands and trailing half-space cuts.
+mod chamfer;
 mod mesh;
 mod ops;
 mod ring;
@@ -99,28 +100,37 @@ pub fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, String> {
         return Ok(None);
     };
     for op in clips {
-        let BodyOp::ClipPlane {
-            id, origin, normal, ..
-        } = op
-        else {
-            return Ok(None);
-        };
-        match clip(
-            &mut triangles,
-            Point3::new(origin.x, origin.y, origin.z),
-            Vector3::new(normal.x, normal.y, normal.z),
-        ) {
-            Ok(changed) => {
-                if changed && !surface_components(&triangles, !input.body.allow_multi_shell) {
+        match op {
+            BodyOp::ClipPlane {
+                id, origin, normal, ..
+            } => {
+                match clip(
+                    &mut triangles,
+                    Point3::new(origin.x, origin.y, origin.z),
+                    Vector3::new(normal.x, normal.y, normal.z),
+                ) {
+                    Ok(changed) => {
+                        if changed && !surface_components(&triangles, !input.body.allow_multi_shell)
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    Err(ClipError::Ambiguous) => return Ok(None),
+                    Err(ClipError::Removed) => {
+                        return case_context(input, || {
+                            Err(format!("ClipPlane '{id}' removes entire solid"))
+                        });
+                    }
+                }
+            }
+            BodyOp::PerimeterChamfer { size, top, .. } => {
+                if chamfer::chamfer_triangles(&mut triangles, *size, *top).is_none()
+                    || !surface_components(&triangles, !input.body.allow_multi_shell)
+                {
                     return Ok(None);
                 }
             }
-            Err(ClipError::Ambiguous) => return Ok(None),
-            Err(ClipError::Removed) => {
-                return case_context(input, || {
-                    Err(format!("ClipPlane '{id}' removes entire solid"))
-                });
-            }
+            _ => return Ok(None),
         }
     }
     let pose = (!input.body.pose.is_identity()).then_some(input.body.pose);

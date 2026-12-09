@@ -312,8 +312,10 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
     } else {
         "pointer-events-none absolute inset-x-3 bottom-9 z-[6] flex max-w-[min(70%,420px)] flex-col items-start gap-1.5"
     };
+    let diagnostics_trigger = try_use_context::<crate::workspace::CaseDiagnosticsTrigger>();
     let show_generation_retry = generation_failed && generation_ready && !generation_busy;
     let has_error_blockers = !generation_ready && !generation_failed && !settings.errors.is_empty();
+    let extra_error_count = settings.errors.len().saturating_sub(2);
     let show_transient_overlay =
         show_generation_retry || has_error_blockers || preview.pending || preview.error.is_some();
     rsx! {
@@ -325,8 +327,21 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
                         Button { variant: ButtonVariant::Secondary, class: "pointer-events-auto shadow-sm", onclick: move |_| on_generate.call(()), "Retry generation" }
                     }
                     if has_error_blockers {
-                        for finding in settings.errors.iter() {
+                        for finding in settings.errors.iter().take(2) {
                             p { key: "{finding.id}", class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs text-destructive shadow-sm", role: "alert", "{finding.message}" }
+                        }
+                        if extra_error_count > 0 {
+                            Button {
+                                variant: ButtonVariant::Secondary,
+                                class: "pointer-events-auto shadow-sm",
+                                onclick: move |_| {
+                                    if let Some(trigger) = diagnostics_trigger {
+                                        let mut open = trigger.0;
+                                        open.set(true);
+                                    }
+                                },
+                                "+{extra_error_count} more errors · Inspect all ({settings.errors.len()})"
+                            }
                         }
                     }
                     if preview.pending {

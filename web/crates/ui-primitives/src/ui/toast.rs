@@ -9,22 +9,30 @@
 //!   appended, not `merge_classes`d;
 //! - every part carries a `data-slot` (theme contract section 9);
 //! - upstream's `show_toast` builds toasts with `document::eval` and a script outside the registry; here the
-//! -   primitive's provider and `use_toast()` drive them, and the item takes Card's look (filled card, soft shadow,
-//! -   no border) with upstream's container placement (`fixed`, bottom right);
+//! -   primitive's provider and `use_toast()` drive a lower-left stack using Arc UI's
+//! -   overlapping cards and hover/focus reveal (https://uiarc.dev/components/toast-stack);
 //! - ticket 008 uses one atomic status announcement; Escape stays with the surrounding workspace.
 
 use std::time::Duration;
 
 use dioxus::prelude::*;
-use dioxus_primitives::toast::{self, ToastProps};
+use dioxus_primitives::toast::{self, ToastProps, ToastType};
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
+
+use super::icons::{Check, CircleDot, TriangleAlert, X};
 
 pub use dioxus_primitives::toast::{ToastOptions, use_toast};
 
 #[component]
 fn StyledToast(props: ToastProps) -> Element {
+    let (kind, icon) = match props.toast_type {
+        ToastType::Success => ("Success", rsx! { Check {} }),
+        ToastType::Error => ("Error", rsx! { TriangleAlert {} }),
+        ToastType::Warning => ("Warning", rsx! { TriangleAlert {} }),
+        ToastType::Info => ("Info", rsx! { CircleDot {} }),
+    };
     let base = attributes!(div {
-        class: "pointer-events-auto relative flex w-full items-start gap-3 rounded-xl bg-card text-card-foreground shadow-lg p-4 pr-8 text-sm data-[type=error]:text-destructive",
+        class: "workbench-toast-card",
         "data-slot": "toast",
         role: "status",
         aria_atomic: "true",
@@ -43,13 +51,16 @@ fn StyledToast(props: ToastProps) -> Element {
             permanent: props.permanent,
             duration: props.duration,
             attributes: merged,
-            toast::ToastContent { role: "none", class: "flex flex-1 flex-col gap-1", "data-slot": "toast-content",
-                toast::ToastTitle { class: "font-medium leading-none", "data-slot": "toast-title" }
-                toast::ToastDescription { class: "text-muted-foreground", "data-slot": "toast-description" }
+            span { class: "workbench-toast-icon", "aria-hidden": "true", {icon} }
+            toast::ToastContent { role: "none", "data-slot": "toast-content",
+                span { class: "sr-only", "{kind}: " }
+                toast::ToastTitle { "data-slot": "toast-title" }
+                toast::ToastDescription { "data-slot": "toast-description" }
             }
             toast::ToastCloseButton {
-                class: "absolute top-3 right-3 rounded-sm p-1 opacity-70 hover:opacity-100 outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 "data-slot": "toast-close",
+                aria_label: "Dismiss notification",
+                X {}
             }
         }
     }
@@ -65,7 +76,7 @@ pub fn ToastProvider(
     children: Element,
 ) -> Element {
     let base = attributes!(div {
-        class: "fixed right-6 bottom-6 z-50 flex w-[400px] max-w-[calc(100vw-3rem)] flex-col gap-[15px] pointer-events-none [&_ol]:flex [&_ol]:flex-col [&_ol]:gap-[15px]",
+        class: "workbench-toast-stack",
         "data-slot": "toast-provider",
     });
     let merged = merge_attributes(vec![base, attributes]);

@@ -6,8 +6,8 @@ use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
     Board, ColumnLayout, EditCommand, EditOperation, EditPhase, EnclosureArchitecture,
     EnvelopeOrigin, EnvelopeSource, Follow, KeymapConfiguration, Layout, Material, Matrix,
-    MatrixAnchor, Mirror, Operation, OutlineFeature, OutlineSettings, Part, PartDefinition,
-    PartKind, Pose2, ProjectDoc, RowLayout, Side, Transform, Vec2,
+    MatrixAnchor, MatrixAssembly, MatrixCell, Mirror, Operation, OutlineFeature, OutlineSettings,
+    Part, PartDefinition, PartKind, Pose2, ProjectDoc, RowLayout, Side, Transform, Vec2,
 };
 use boardstudio_web_catalogue::catalogue::load_generator_definition;
 mod keymaps;
@@ -212,13 +212,12 @@ fn single_matrix(
     Ok(doc)
 }
 
-/// Flagship Split 42 default (Locked-In Decision #1): Cherish-style Floating-PCB
-/// Tab Gasket - PCB carrier, Poron strip, plated, outboard screws, 2.0 mm @ 15%
-/// preload - over a 2-piece framed case. Mirrors the Case inspector's
-/// Floating-PCB Gasket quick-preset; Core auto-places editable
-/// `BoardStudio:GasketTab` parts when it commits.
-fn floating_pcb_gasket() -> EnclosureArchitecture {
-    EnclosureArchitecture::floating_pcb_gasket_default()
+/// Flagship Split 42 default: Blossom-style Plate-Tab Gasket — Plate carrier,
+/// Poron strip, plated, outboard screws, 2.0 mm @ 15% preload — over a 2-piece
+/// framed case, keeping the PCBs clean of protruding `BoardStudio:GasketTab`
+/// parts by default.
+fn split42_gasket_default() -> EnclosureArchitecture {
+    EnclosureArchitecture::plate_tab_gasket_default()
 }
 
 /// Outboard shift of each Split 42 half from the pre-gasket layout: the
@@ -230,6 +229,33 @@ const SPLIT42_GASKET_HALF_SHIFT: f64 = 10.0;
 #[cfg(test)]
 fn split42(name: &str) -> ProjectDoc {
     try_split42(name).expect("build the Split 42 demo")
+}
+
+fn demo_diode_cells(rows: u32, columns: u32, diode_def_id: &str) -> Vec<MatrixCell> {
+    (0..rows)
+        .flat_map(|row| {
+            (0..columns).map(move |column| MatrixCell {
+                row,
+                column,
+                enabled: true,
+                deleted: false,
+                shift: None,
+                bend: None,
+                definition_id: None,
+                variant: None,
+                offset: None,
+                rotation: None,
+                assemblies: vec![MatrixAssembly {
+                    id: "diode".into(),
+                    definition_id: diode_def_id.to_owned(),
+                    offset: Vec2 { x: 0.0, y: -6.5 },
+                    rotation: None,
+                    side: Some(Side::Front),
+                }],
+                assemblies_local: None,
+            })
+        })
+        .collect()
 }
 
 fn try_split42(name: &str) -> Result<ProjectDoc, String> {
@@ -271,6 +297,7 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         col(-5.0), // col 4: pinky (Q/A/Z) -> -2.5
         col(0.0),  // col 5: outer pinky (TAB/ESC/LSHFT) -> -2.5
     ];
+    lm.cells = demo_diode_cells(3, 6, &diode_def_id);
     let (mut doc, _) = b.commit(EditOperation::SetMatrix {
         matrix: lm,
         definitions: None,
@@ -357,52 +384,14 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
             ..Default::default()
         },
     ];
-    let (mut doc, left_transforms) = b.commit(EditOperation::SetMatrix {
+    lt.cells = demo_diode_cells(1, 3, &diode_def_id);
+    let (mut doc, _) = b.commit(EditOperation::SetMatrix {
         matrix: lt,
         definitions: None,
     })?;
-    // Populate one diode per left-half switch plus a side reset switch below the MCU
-    // (all mirror automatically to the right half via the `right` MirroredPair).
-    let mut extra_part_ids = Vec::new();
-    let switch_poses: Vec<(Pose2, usize)> = doc
-        .parts
-        .iter()
-        .filter(|part| part.definition_id == doc.definitions[0].id)
-        .enumerate()
-        .map(|(index, part)| {
-            let pose = left_transforms
-                .iter()
-                .find(|t| t.id == part.id)
-                .map_or(part.pose, |t| t.pose);
-            (pose, index + 1)
-        })
-        .collect();
-    for (pose, index) in switch_poses {
-        let rad = pose.rotation.to_radians();
-        let dx = 6.5 * rad.sin();
-        let dy = -6.5 * rad.cos();
-        let id = format!("diode-left-{index}");
-        doc.parts.push(Part {
-            id: id.clone(),
-            reference: format!("D{index}"),
-            definition_id: diode_def_id.clone(),
-            pose: Pose2 {
-                at: Vec2 {
-                    x: pose.at.x + dx,
-                    y: pose.at.y + dy,
-                },
-                rotation: pose.rotation,
-            },
-            side: Side::Front,
-            keycap: None,
-            outline: None,
-            anchor: None,
-            locked: None,
-            generator_parameters: Default::default(),
-            properties: Default::default(),
-        });
-        extra_part_ids.push(id);
-    }
+    // Per-key diodes live on each cell's `assemblies` list (`MatrixAssembly { id: "diode", ... }`)
+    // so they follow key moves/rotations, swap cleanly per key, and mirror onto the right half.
+    // Add a side reset switch below the MCU (mirrored via the `right` MirroredPair).
     doc.parts.push(Part {
         id: "reset-left".into(),
         reference: "RST1".into(),
@@ -422,12 +411,11 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
         generator_parameters: Default::default(),
         properties: Default::default(),
     });
-    extra_part_ids.push("reset-left".into());
     if let Some(board) = doc.boards.iter_mut().find(|board| board.id == "demo-board") {
-        board.part_ids.extend(extra_part_ids.iter().cloned());
+        board.part_ids.push("reset-left".into());
     }
     if let Some(layout) = doc.layouts.iter_mut().find(|layout| layout.id == "left") {
-        layout.part_ids.extend(extra_part_ids);
+        layout.part_ids.push("reset-left".into());
     }
     doc.layouts.push(Layout {
         id: "right".into(),
@@ -460,15 +448,14 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
     let (_, transforms) = b.commit(EditOperation::ReplaceDocument {
         document: Box::new(doc),
     })?;
-    // Split 42 opens as the flagship Floating-PCB Tab Gasket: committing the
-    // preset through the engine auto-places editable `BoardStudio:GasketTab`
-    // parts on both halves and recomputes the outline around them.
+    // Split 42 opens as Plate-Tab Gasket so the PCBs have no protruding
+    // `BoardStudio:GasketTab` (`GT*`) parts or mounting holes by default.
     let (mut doc, _) = b.commit(EditOperation::ApplyMechanicalEdit {
         edit: Box::new(MechanicalEdit {
             target: MechanicalTarget::Board {
                 board_id: "demo-board".into(),
             },
-            change: MechanicalChange::SetArchitecture(Some(floating_pcb_gasket())),
+            change: MechanicalChange::SetArchitecture(Some(split42_gasket_default())),
             mounting_hole: None,
         }),
     })?;
@@ -547,7 +534,9 @@ fn try_stress_grid(name: &str, rows: u32, cols: u32) -> Result<ProjectDoc, Strin
             target: MechanicalTarget::Board {
                 board_id: "demo-board".into(),
             },
-            change: MechanicalChange::SetArchitecture(Some(floating_pcb_gasket())),
+            change: MechanicalChange::SetArchitecture(Some(
+                EnclosureArchitecture::floating_pcb_gasket_default(),
+            )),
             mounting_hole: None,
         }),
     })?;

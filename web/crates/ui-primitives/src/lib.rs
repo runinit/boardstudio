@@ -13,5 +13,5 @@ pub use dom::DomEventListener;
 pub mod inspector_primitives;
 pub mod keyboard;
 pub mod layer_dock;
-pub mod stage_toolbar;
+pub mod tool_dock;
 pub mod ui;

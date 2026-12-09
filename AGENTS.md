@@ -5,6 +5,7 @@
 - Commands: [README.md](README.md)
 - Standards (read during authoring & review): [CODING_STANDARDS.md](CODING_STANDARDS.md)
 - Architecture & decisions: [architecture](docs/architecture.md), [ADRs](docs/adr/README.md), [glossary](GLOSSARY.md)
+- **ADRs:** yes — `docs/adr/`
 - Product & UI: [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md)
 - Hardware: [component onboarding](docs/hardware/component-onboarding.md)
 
@@ -20,7 +21,7 @@
 
 ## Editing & Verification
 
-- **Code exploration:** Use `rg`/`fd` and targeted reads to locate symbols and trace call paths before edits.
+- **Code exploration (Gortex first):** For locating symbols, tracing call paths, and assessing blast radius, query Gortex first (`explore`/`search`/`read`/`relations` MCP tools, or `gortex call …` from a shell) and treat returned source as already read. Fall back to `rg`/`fd` and targeted native reads only for Git state, verification, or content Gortex cannot serve — and say so when you do. Every delegate/subagent brief must state this explicitly; a brief that prescribes only `git`/`rg`/read steps steers the child away from Gortex.
 - **CLI tools (`rg`, `fd`, `ast-grep`/`sg`, `sd`, `jq`, `yq`, `tokei`, `difft`, `twiggy`, `wasm-tools`, `cargo-nextest`):** Always use `rg` for content search and `fd` (or `rg --files`) for file discovery—never run `grep` or `find` in shell commands. Use `ast-grep` (`sg`) for structural AST search/codemods, `sd` instead of `sed`, `jq`/`yq` for JSON/YAML/TOML queries, `tokei` for LOC counts, `difft` for structural diffs, `twiggy`/`wasm-tools` for WASM size/section inspection, and `cargo nextest` for fast targeted Rust test runs (ensure `~/.cargo/bin` and `~/.local/bin` are on `PATH`). Never run unbounded or unpruned filesystem searches.
 - **Search roots apply to coordinators and delegates.** Never recursively search from `/` with any tool, including `find /`, `fd`, or `rg`. Traversal can hang on FUSE mounts even when piped to `head`. Search the relevant project directory. For Cargo dependency source, use the package’s `manifest_path` from `cargo metadata --locked --offline --format-version 1` and search that crate directory. Include the allowed search roots in delegate briefs. If a search hangs, identify and terminate that specific search process before retrying within a narrower root.
 - **Inventory & scripted edits:** Find all uses of a changed type/field by removing it and reading `cargo check`. For scripted edits, replace one exact unique string, assert match count, read the diff before testing, and WIP-commit before large rewrites. Never use `git stash`.

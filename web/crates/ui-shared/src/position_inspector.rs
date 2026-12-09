@@ -1,12 +1,11 @@
 //! Shared single-component X/Y position inspector used by PCB and Layout.
-use crate::inspector_fields::TextField;
+use crate::inspector_fields::NumericDraftField;
 use crate::runtime::Runtime;
 use crate::scoped_commit::use_scoped_commit;
 use crate::ui::{
     button::{Button, ButtonVariant},
     callout::{Callout, CalloutVariant},
     field::FieldError,
-    input::InputType,
 };
 use crate::use_owner_generation;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, ReadModel, Resolution};
@@ -186,8 +185,8 @@ pub fn PositionInspector() -> Element {
             if let Some(part) = selected {
                 p { class: "mx-4 text-muted-foreground", "{part.reference}" }
                 div { class: "flex flex-col gap-2 px-4", onkeydown: on_axis_key,
-                    TextField { id: "m1-position-x".to_owned(), label: "X (mm)".to_owned(), r#type: InputType::Number, value: x_text(), oninput: move |e: FormEvent| x_edit.set(Some((generation, e.value()))) }
-                    TextField { id: "m1-position-y".to_owned(), label: "Y (mm)".to_owned(), r#type: InputType::Number, value: y_text(), oninput: move |e: FormEvent| y_edit.set(Some((generation, e.value()))) }
+                    NumericDraftField { id: "m1-position-x".to_owned(), label: "X (mm)".to_owned(), value: x_text(), on_value_change: move |value| x_edit.set(Some((generation, value))) }
+                    NumericDraftField { id: "m1-position-y".to_owned(), label: "Y (mm)".to_owned(), value: y_text(), on_value_change: move |value| y_edit.set(Some((generation, value))) }
                     Button { variant: ButtonVariant::Secondary, class: "mt-1", onclick: move |_| submit_click(), "Apply position" }
                 }
                 if let Some(msg) = commit.error_for(&generation.to_string()) { FieldError { "{msg}" } }

@@ -177,8 +177,12 @@ pub(super) fn resolve_key_spec(
         spherical,
         wall_thickness: settings.wall_thickness,
         // Ticket 12: keycaps render half-frame parts at their evaluated
-        // board pose.
-        pose: crate::matrix::layout::evaluated_part_pose(doc, part),
+        // board pose, keeping upright orientation on North-facing switches.
+        pose: {
+            let mut pose = crate::matrix::layout::evaluated_part_pose(doc, part);
+            pose.rotation -= crate::matrix::evaluation::part_orientation_offset(doc, &part.id);
+            pose
+        },
         side: part.side.clone(),
         z: if part.side == Side::Front {
             board.thickness + base
@@ -307,4 +311,85 @@ fn mount_metrics(mount: KeycapMount) -> (f64, f64, f64) {
         KeycapMount::Alps => (8.0, 3.5),
     };
     (socket_depth, base, travel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn north_facing_preset_key_keeps_upright_keycap_pose() {
+        let matrix: Matrix = serde_json::from_value(serde_json::json!({
+            "id": "left-main",
+            "rows": 1,
+            "columns": 1,
+            "pitch": { "x": 19.05, "y": 19.05 },
+            "origin": { "x": 0.0, "y": 0.0 },
+            "rotation": 15.0,
+            "definitionId": "switch_mx",
+            "partIds": ["matrix/left-main/r0c0"],
+            "boardId": "b1",
+            "cells": [{
+                "deleted": false,
+                "row": 0,
+                "column": 0,
+                "enabled": true,
+                "rotation": 180.0,
+                "variant": "preset/mx-hotswap-rgb/north"
+            }]
+        }))
+        .unwrap();
+        let part: Part = serde_json::from_value(serde_json::json!({
+            "id": "matrix/left-main/r0c0",
+            "definitionId": "switch_mx",
+            "reference": "SW1",
+            "pose": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 195.0 },
+            "side": "front"
+        }))
+        .unwrap();
+        let def: PartDefinition = serde_json::from_value(serde_json::json!({
+            "id": "switch_mx",
+            "name": "MX Switch",
+            "kind": "switch",
+            "courtyard": [],
+            "pads": []
+        }))
+        .unwrap();
+        let board: Board = serde_json::from_value(serde_json::json!({
+            "id": "b1",
+            "name": "Board",
+            "thickness": 1.6,
+            "outlineIds": [],
+            "partIds": ["matrix/left-main/r0c0"],
+            "netIds": [],
+            "traces": [],
+            "vias": []
+        }))
+        .unwrap();
+        let mut doc = ProjectDoc::empty("test", "Test");
+        doc.definitions.push(def);
+        doc.matrices.push(matrix);
+        doc.parts.push(part.clone());
+        doc.boards.push(board.clone());
+        let config: KeycapConfiguration = serde_json::from_value(serde_json::json!({
+            "matrices": {
+                "left-main": { "profile": "cherry", "mount": "mx" }
+            }
+        }))
+        .unwrap();
+        let defaults = KeycapBoardSettings::default();
+        let ctx = SpecContext {
+            doc: &doc,
+            board: &board,
+            config: &config,
+            defaults: &defaults,
+            bindings: None,
+        };
+        let spec = resolve_key_spec(&ctx, &part).unwrap().unwrap();
+        assert!(
+            (spec.pose.rotation - 15.0).abs() < 1e-6,
+            "keycap should stay at layout angle 15°, got {}",
+            spec.pose.rotation
+        );
+    }
 }

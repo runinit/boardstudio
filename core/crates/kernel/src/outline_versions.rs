@@ -343,6 +343,62 @@ pub fn snapshot(doc: &ProjectDoc, board_id: &str, prefix: &str) -> Result<Outlin
     generated_snapshot(doc, &cache, board, prefix)
 }
 
+pub(crate) fn same_board_mirror_pair<'a>(
+    doc: &'a ProjectDoc,
+    board_id: &str,
+) -> Option<&'a boardstudio_model::mirrored_half::MirroredPair> {
+    use boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout;
+    doc.mirrored_pairs.iter().find(|pair| {
+        matches!(
+            (&pair.source, &pair.destination),
+            (SameBoardLayout(source), SameBoardLayout(dest))
+                if doc.layouts.iter().any(|l| l.id == *source && l.board_id == board_id)
+                    && doc.layouts.iter().any(|l| l.id == *dest && l.board_id == board_id)
+        )
+    })
+}
+
+pub(crate) fn axis_signed_distance(mapping: Pose2, point: Vec2) -> f64 {
+    let half_rad = (mapping.rotation * 0.5).to_radians();
+    let (nx, ny) = (half_rad.cos(), half_rad.sin());
+    let (mx, my) = (mapping.at.x * 0.5, mapping.at.y * 0.5);
+    (point.x - mx) * nx + (point.y - my) * ny
+}
+
+pub(crate) fn source_side_sign(
+    doc: &ProjectDoc,
+    pair: &boardstudio_model::mirrored_half::MirroredPair,
+) -> Option<f64> {
+    use boardstudio_model::mirrored_half::owns_part;
+    let (mut sum, mut count) = (0.0, 0usize);
+    for part in &doc.parts {
+        if owns_part(doc, &pair.source, &part.id) {
+            sum += axis_signed_distance(pair.mapping, part.pose.at);
+            count += 1;
+        }
+    }
+    (count > 0)
+        .then(|| sum / count as f64)
+        .filter(|v| v.abs() > 0.1)
+}
+
+pub(crate) fn points_axis_side(mapping: Pose2, points: &[Vec2]) -> Option<f64> {
+    if points.is_empty() {
+        return None;
+    }
+    let (mut min_d, mut max_d, mut sum) = (f64::INFINITY, f64::NEG_INFINITY, 0.0);
+    for &pt in points {
+        let d = axis_signed_distance(mapping, pt);
+        min_d = min_d.min(d);
+        max_d = max_d.max(d);
+        sum += d;
+    }
+    if min_d < -1.0 && max_d > 1.0 {
+        return None;
+    }
+    Some(sum / points.len() as f64)
+}
+
 pub fn generated_snapshot(
     doc: &ProjectDoc,
     cache: &geometry::OutlineCache,
@@ -392,14 +448,38 @@ pub fn generated_snapshot(
     if let Some(repair) = &mut settings.repair {
         repair.keep_gaps.clear();
     }
+    let expected_regions = composed
+        .source
+        .iter()
+        .filter(|contour| !contour.hole)
+        .count() as u32;
+    let source_contours = if expected_regions > 1
+        && let Some(pair) = same_board_mirror_pair(doc, &board.id)
+        && let Some(source_sign) = source_side_sign(doc, pair)
+    {
+        let has_source = composed.source.iter().any(|c| {
+            !c.hole
+                && points_axis_side(pair.mapping, &c.points)
+                    .is_some_and(|side| side * source_sign > 0.0)
+        });
+        if has_source {
+            composed
+                .source
+                .into_iter()
+                .filter(|c| {
+                    points_axis_side(pair.mapping, &c.points)
+                        .is_none_or(|side| side * source_sign >= 0.0)
+                })
+                .collect()
+        } else {
+            composed.source
+        }
+    } else {
+        composed.source
+    };
     Ok(OutlineSnapshot {
-        expected_regions: composed
-            .source
-            .iter()
-            .filter(|contour| !contour.hole)
-            .count() as u32,
-        features: composed
-            .source
+        expected_regions,
+        features: source_contours
             .into_iter()
             .enumerate()
             .map(|(index, contour)| {

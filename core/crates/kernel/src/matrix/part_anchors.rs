@@ -90,10 +90,12 @@ fn anchor_key_pose(doc: &ProjectDoc, anchor: &PartAnchor, layout_id: &str) -> Op
                     properties.get(super::OVERRIDE) == Some(&serde_json::json!(1))
                 })
         });
-    Some(match frozen {
+    let mut pose = match frozen {
         Some(member) => layout::evaluated_part_pose(doc, member),
         None => cell.pose,
-    })
+    };
+    pose.rotation -= evaluation::cell_orientation_offset(target, anchor.row, anchor.column);
+    Some(pose)
 }
 
 fn filtered(anchor: &PartAnchor, key: Pose2) -> Pose2 {

@@ -37,7 +37,11 @@ pub fn dimension_range(field: MechanicalDimension) -> (f64, Option<f64>, f64) {
         | ClosureSeatLeadDiameter
         | ClosureBearingThickness => (0.001, max, 0.1),
         HardwareQuantity => (1.0, Some(f64::from(u32::MAX)), 1.0),
-        GasketSupportLength => (5.0, max, 5.0),
+        GasketSupportLength => (
+            boardstudio_core_mechanical::mechanical::rules::MIN_GASKET_SUPPORT_LENGTH_MM,
+            max,
+            boardstudio_core_mechanical::mechanical::rules::GASKET_SUPPORT_LENGTH_STEP_MM,
+        ),
         GasketSupportWidth => (0.5, max, 0.5),
         OpeningBottomZ | OpeningPointX | OpeningPointY | BatteryPositionX | BatteryPositionY
         | BatteryCableExitX | BatteryCableExitY | MountPositionX | MountPositionY

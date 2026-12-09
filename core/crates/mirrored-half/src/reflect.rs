@@ -94,6 +94,7 @@ pub(crate) fn outline(
             id,
             part_ids,
             connections,
+            settings,
             ..
         } => {
             *id = mirrored_entity_id(mirror, "outline", id);
@@ -111,9 +112,104 @@ pub(crate) fn outline(
                         .and_then(|id| parts.get(id.as_str()).cloned());
                 }
             }
+            if let Some(repair) = &mut settings.repair {
+                for gap in &mut repair.keep_gaps {
+                    gap.id = mirrored_entity_id(mirror, "gap", &gap.id);
+                    for point in &mut gap.points {
+                        point.at = pair::forward(mirror.mapping, point.at);
+                        point.part_id = point
+                            .part_id
+                            .as_ref()
+                            .and_then(|id| parts.get(id.as_str()).cloned());
+                    }
+                }
+            }
         }
     }
     Some(projected)
+}
+
+fn reflect_snapshot(
+    mirror: &MirroredPair,
+    source: &crate::model::OutlineSnapshot,
+    parts: &std::collections::BTreeMap<&str, String>,
+) -> crate::model::OutlineSnapshot {
+    let mut target = source.clone();
+    target.features = source
+        .features
+        .iter()
+        .filter_map(|feature| outline(mirror, feature, parts))
+        .collect();
+    for bridge in &mut target.bridges {
+        bridge.id = mirrored_entity_id(mirror, "bridge", &bridge.id);
+        for pt in &mut bridge.points {
+            *pt = pair::forward(mirror.mapping, *pt);
+        }
+        bridge.points.reverse();
+        bridge.part_ids = bridge
+            .part_ids
+            .iter()
+            .filter_map(|id| parts.get(id.as_str()).cloned())
+            .collect();
+        bridge.matrix_ids = bridge
+            .matrix_ids
+            .iter()
+            .map(|id| mirrored_entity_id(mirror, "matrix", id))
+            .collect();
+    }
+    for gap in &mut target.protected_gaps {
+        gap.id = mirrored_entity_id(mirror, "gap", &gap.id);
+        for point in &mut gap.points {
+            point.at = pair::forward(mirror.mapping, point.at);
+            point.part_id = point
+                .part_id
+                .as_ref()
+                .and_then(|id| parts.get(id.as_str()).cloned());
+        }
+    }
+    target
+}
+
+pub(crate) fn board_outline(
+    mirror: &MirroredPair,
+    source: &crate::model::BoardOutline,
+    board_id: &str,
+    parts: &std::collections::BTreeMap<&str, String>,
+) -> crate::model::BoardOutline {
+    crate::model::BoardOutline {
+        board_id: board_id.to_owned(),
+        active_version_id: source
+            .active_version_id
+            .as_ref()
+            .map(|id| mirrored_entity_id(mirror, "outline-version", id)),
+        versions: source
+            .versions
+            .iter()
+            .map(|version| crate::model::OutlineVersion {
+                id: mirrored_entity_id(mirror, "outline-version", &version.id),
+                name: version.name.clone(),
+                source: crate::model::OutlineProvenance {
+                    revision: version.source.revision,
+                    version_id: version
+                        .source
+                        .version_id
+                        .as_ref()
+                        .map(|id| mirrored_entity_id(mirror, "outline-version", id)),
+                },
+                geometry: reflect_snapshot(mirror, &version.geometry, parts),
+                ownership: version.ownership,
+            })
+            .collect(),
+        generated_last_valid: source
+            .generated_last_valid
+            .as_ref()
+            .map(|snap| reflect_snapshot(mirror, snap, parts)),
+        retired_version_ids: source
+            .retired_version_ids
+            .iter()
+            .map(|id| mirrored_entity_id(mirror, "outline-version", id))
+            .collect(),
+    }
 }
 
 /// Reflects a source half's mechanical configuration onto the destination board.

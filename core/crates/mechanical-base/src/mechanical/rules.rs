@@ -10,6 +10,23 @@ use crate::model::*;
 pub const LEGACY_DFM_VERSION: &str = "2026-09-24";
 pub const JLC_DFM_VERSION: &str = "2026-11-jlc-v1";
 
+/// Minimum discrete gasket cut length (mm) for automatic placement and edits.
+pub const MIN_GASKET_SUPPORT_LENGTH_MM: f64 = 20.0;
+/// Fixed increment (mm) between standardized discrete gasket cut lengths.
+pub const GASKET_SUPPORT_LENGTH_STEP_MM: f64 = 10.0;
+/// Standardized discrete gasket cut lengths (mm) tried in descending order during auto-sizing.
+pub const STANDARD_GASKET_SUPPORT_LENGTHS_MM: [f64; 7] = [80.0, 70.0, 60.0, 50.0, 40.0, 30.0, 20.0];
+
+/// Whether a discrete gasket cut length meets the 20 mm minimum and 10 mm step standard.
+pub fn is_standard_gasket_support_length(length_mm: f64) -> bool {
+    length_mm.is_finite()
+        && length_mm + 1e-9 >= MIN_GASKET_SUPPORT_LENGTH_MM
+        && ((length_mm / GASKET_SUPPORT_LENGTH_STEP_MM).round() * GASKET_SUPPORT_LENGTH_STEP_MM
+            - length_mm)
+            .abs()
+            < 1e-6
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClosureInsertPreset {
     pub id: &'static str,

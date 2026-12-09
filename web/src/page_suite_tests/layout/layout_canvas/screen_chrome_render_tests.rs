@@ -179,9 +179,11 @@ fn bbox_height(root: &web_sys::Element, selector: &str) -> f64 {
 }
 
 /// Ticket 02 RED: one scene at two zoom levels keeps every technical
-/// label at 11 px on screen. It fails while labels use world units.
+/// label at 11 px (times `UI_SCALE`) on screen. It fails while labels use
+/// world units.
 #[wasm_bindgen_test]
 async fn labels_hold_eleven_px_across_zooms() {
+    let want = 11.0 * boardstudio_web_layout::screen_scale::UI_SCALE;
     let mut real_heights: Vec<Vec<f64>> = Vec::new();
     for view_width in [200.0, 100.0] {
         let root = mount_chrome(view_width).await;
@@ -192,8 +194,8 @@ async fn labels_hold_eleven_px_across_zooms() {
         ] {
             let px = on_screen(style_world_size(&root, selector), view_width);
             assert!(
-                (px - 11.0).abs() < 0.5,
-                "{selector} reads {px:.2} px on screen at view width {view_width}, want 11"
+                (px - want).abs() < 0.5,
+                "{selector} reads {px:.2} px on screen at view width {view_width}, want {want:.1}"
             );
         }
         real_heights.push(

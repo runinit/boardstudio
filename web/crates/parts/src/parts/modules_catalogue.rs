@@ -152,7 +152,7 @@ pub fn ModuleSourcePreview(module: ModuleEntry) -> Element {
     rsx! {
         section { class: "relative order-2 flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl bg-card shadow-sm", "aria-label": "Module source preview",
             header { style: "display: grid; gap: 4px; padding: 12px;",
-                h2 { style: "margin: 0; color: var(--foreground); font-size: 16px;", "{definition.name}" }
+                h2 { style: "margin: 0; color: var(--foreground); font-size: 1rem;", "{definition.name}" }
                 small { style: "color: var(--muted-foreground);", "VIK module · {definition.variant}" }
             }
             if board_path.is_empty() {

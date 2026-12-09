@@ -687,6 +687,23 @@ fn matrix_board_index(
         .unwrap_or(0))
 }
 
+fn companion_reference_prefix(
+    assembly: &crate::model::MatrixAssembly,
+    kinds: &BTreeMap<String, crate::model::PartKind>,
+) -> &'static str {
+    if assembly.id.eq_ignore_ascii_case("diode") || assembly.definition_id.contains("diode") {
+        return "D";
+    }
+    if assembly.id.eq_ignore_ascii_case("led") || assembly.definition_id.contains("led") {
+        return "LED";
+    }
+    match kinds.get(&assembly.definition_id) {
+        Some(crate::model::PartKind::Controller) => "U",
+        Some(crate::model::PartKind::Passive) => "D",
+        _ => "SW",
+    }
+}
+
 fn materialize_members(
     doc: &mut ProjectDoc,
     matrix: &mut Matrix,
@@ -700,6 +717,11 @@ fn materialize_members(
         .iter()
         .map(|cell| ((cell.row, cell.column), cell))
         .collect();
+    let definition_kinds: BTreeMap<String, crate::model::PartKind> = doc
+        .definitions
+        .iter()
+        .map(|def| (def.id.clone(), def.kind))
+        .collect();
     let mut part_index: BTreeMap<String, usize> = doc
         .parts
         .iter()
@@ -711,7 +733,7 @@ fn materialize_members(
         .iter()
         .map(|part| part.reference.clone())
         .collect();
-    let mut next_reference = 1usize;
+    let mut next_references = BTreeMap::<&'static str, usize>::new();
     for row in 0..matrix.rows {
         for column in 0..matrix.columns {
             let cell = cells.get(&(row, column)).copied();
@@ -732,6 +754,7 @@ fn materialize_members(
                 pose,
                 Side::Front,
                 cell.and_then(|cell| cell.variant.as_ref()),
+                "SW",
             )];
             if let Some(cell) = cell {
                 for assembly in &cell.assemblies {
@@ -742,10 +765,11 @@ fn materialize_members(
                         companion_pose(pose, assembly),
                         assembly.side.clone().unwrap_or(Side::Front),
                         None,
+                        companion_reference_prefix(assembly, &definition_kinds),
                     ));
                 }
             }
-            for (id, definition_id, pose, side, variant) in members {
+            for (id, definition_id, pose, side, variant, reference_prefix) in members {
                 if let Some(&index) = part_index.get(&id) {
                     if !old_ids.contains(&id) {
                         return Err(format!("Matrix member ID {id} is already owned"));
@@ -764,9 +788,10 @@ fn materialize_members(
                         properties.remove("variant");
                     }
                 } else {
+                    let next = next_references.entry(reference_prefix).or_insert(1);
                     let reference = loop {
-                        let candidate = format!("SW{next_reference}");
-                        next_reference += 1;
+                        let candidate = format!("{reference_prefix}{next}");
+                        *next += 1;
                         if references.insert(candidate.clone()) {
                             break candidate;
                         }

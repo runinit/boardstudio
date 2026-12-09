@@ -350,6 +350,29 @@ fn LayoutSvgViewport(
     }
 }
 
+pub(crate) fn upright_svg_text_transform(x: f64, y: f64) -> String {
+    format!("translate({x} {y}) scale(1,-1)")
+}
+
+pub(crate) fn contour_is_primary_side(
+    contour_hole: bool,
+    points: &[boardstudio_model::model::Vec2],
+    split_axis_x: Option<f64>,
+) -> bool {
+    if contour_hole || points.is_empty() {
+        return false;
+    }
+    let Some(axis_x) = split_axis_x else {
+        return true;
+    };
+    let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+    for pt in points {
+        min_x = min_x.min(pt.x);
+        max_x = max_x.max(pt.x);
+    }
+    ((min_x + max_x) * 0.5) < axis_x
+}
+
 fn render_scene_boards(
     input: &LayoutCanvasInputs<'_>,
     outline_inspector: Option<&OutlineInspectorData>,
@@ -362,14 +385,41 @@ fn render_scene_boards(
     let overlay = input.overlay;
     let svg = input.svg;
     let camera = input.camera;
+    let outline_pointer_down = input.pointer.outline_pointer_down;
+    let split_axis = split_focus::has_split(&input.snapshot.document)
+        .then(|| split_focus::split_axis_x(&input.snapshot.document))
+        .flatten();
+    let outline_selected = matches!(
+        input
+            .selection
+            .selected_tree_context
+            .as_ref()
+            .map(|s| &s.context),
+        Some(
+            TreeContext::Outline { board_id } | TreeContext::OutlineVersion { board_id, .. }
+        ) if *board_id == model.active_board_id
+    );
     let (view_x, view_y, width, height) =
         (camera.view_x, camera.view_y, camera.width, camera.height);
     rsx! {
         if !(layer_visibility.hidden)().contains("Board") {
             for contour in scene.board_contours.iter().filter(|b| b.board_id == model.active_board_id).flat_map(|b| &b.contours) {
-                polygon {
-                    points: boardstudio_web_ui_shared::svg_points::polygon_points_display(&contour.points),
-                    class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                if contour_is_primary_side(contour.hole, &contour.points, split_axis) {
+                    polygon {
+                        points: boardstudio_web_ui_shared::svg_points::polygon_points_display(&contour.points),
+                        class: if outline_selected {
+                            "cursor-pointer fill-geometry-fill stroke-primary stroke-[0.55]"
+                        } else {
+                            "cursor-pointer fill-geometry-fill stroke-geometry-board stroke-[0.3]"
+                        },
+                        "data-outline-selectable": "true",
+                        onpointerdown: move |ev| outline_pointer_down.call(ev),
+                    }
+                } else {
+                    polygon {
+                        points: boardstudio_web_ui_shared::svg_points::polygon_points_display(&contour.points),
+                        class: if contour.hole { "fill-canvas stroke-destructive stroke-[0.3]" } else { "fill-geometry-fill stroke-geometry-board stroke-[0.3]" },
+                    }
                 }
             }
         }

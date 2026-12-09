@@ -1,9 +1,10 @@
 //! Keymap vertical-slice workspace root and bounds helpers.
 use crate::keymap::KeymapView;
-use boardstudio_model::model::Contour;
+use boardstudio_model::model::{Contour, KeyBinding};
 use boardstudio_web_ui_shared::layout_camera::key_and_contour_bounds;
 
 use crate::{
+    binding::{Behavior, BindingLayerChoice, BindingMacroChoice, BindingTarget, choose_behavior},
     keycaps_workspace::use_clearance_assessment,
     keymap::{
         BindingProjectionSources, EncoderEditor, KeymapCanvas, KeymapNavigation, KeymapPanel,
@@ -26,19 +27,15 @@ use boardstudio_web_ui_shared::{
     canvas_surface::{
         CanvasGestureHost, WorkspaceCanvasInput, svg_canvas_viewport, use_workspace_canvas,
     },
-    panels::{PanelSide, WorkspacePanelTabs},
+    panels::{PanelSide, WorkspacePanelTabs, select_panel},
     pcb_wiring::SharedPcbWiring,
-    stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, stage_view_shelf,
-        use_stage_toolbar_state,
-    },
+    tool_dock::{DockDivider, DockIcon, DockMenu, DockMenuItem, ToolDock},
     viewport_3d::{
         assembly_viewer::AssemblyViewer3d,
         morph::{board_midplane_z, render_morphed_stage, use_stage_morph},
     },
     workbench_actions::{
-        design_consumer_view_mode_handler, design_key_select_handler, jump_to_inspector_selector,
-        toggle_footprints,
+        design_consumer_view_mode_handler, design_key_select_handler, toggle_footprints,
     },
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -172,86 +169,163 @@ fn KeymapWorkspaceBody(
     let on_toggle_footprints = toggle_footprints(store.layers);
     let footprints_visible =
         (store.layers.footprints)() && !(store.layers.hidden)().contains("Footprints");
-    let toolbar_state = use_stage_toolbar_state(!guide.active);
-    let active_group = toolbar_state.active();
     let active_layer_id = layer_id();
-    let toolbar_shelf_content = match active_group {
-        Some("layer") => {
-            if let Some(view) = view.as_ref() {
-                rsx! {
-                    div { class: "layout-toolbar-controls", role: "group", aria_label: "Keymap layers",
-                        for (index, layer) in view.layers.iter().enumerate() {
-                            {
-                                let id = layer.id.to_string();
-                                let label = format!("{index}: {}", layer.name);
-                                let pressed = id == active_layer_id;
-                                rsx! {
-                                    button {
-                                        key: "{id}",
-                                        r#type: "button",
-                                        class: "layout-toolbar-control",
-                                        aria_pressed: pressed,
-                                        onclick: move |_| on_layer.call(id.clone()),
-                                        "{label}"
-                                    }
+    let is_3d = assembly_3d();
+
+    // ToolDock flyouts mirroring the reference `TOOLBARS.keymap` lanes
+    // (Layer > | Tools > | View >). The Tools menu applies a tap behavior
+    // directly to the selected key instead of jumping to the inspector.
+    let selected_key_id = store.selection.read().part_ids.first().cloned();
+    let saved_layers = snapshot
+        .document
+        .keymap
+        .as_ref()
+        .map(|map| map.layers.as_slice())
+        .unwrap_or(&[]);
+    let selected_layer_index = saved_layers
+        .iter()
+        .position(|layer| layer.id == active_layer_id)
+        .unwrap_or(0);
+    let layer_choices: Rc<[BindingLayerChoice]> = Rc::from(
+        saved_layers
+            .iter()
+            .map(|layer| BindingLayerChoice {
+                id: layer.id.clone(),
+                name: layer.name.clone(),
+            })
+            .collect::<Vec<_>>(),
+    );
+    let macro_choices: Rc<[BindingMacroChoice]> = Rc::from(
+        snapshot
+            .document
+            .keymap
+            .as_ref()
+            .map_or(&[][..], |map| map.macros.as_slice())
+            .iter()
+            .map(|item| BindingMacroChoice {
+                id: item.id.clone(),
+                name: item.name.clone(),
+            })
+            .collect::<Vec<_>>(),
+    );
+    let selected_binding = selected_key_id.as_deref().map(|key_id| {
+        saved_layers
+            .get(selected_layer_index)
+            .and_then(|layer| layer.bindings.get(key_id))
+            .cloned()
+            .unwrap_or(if selected_layer_index > 0 {
+                KeyBinding::Transparent
+            } else {
+                KeyBinding::None
+            })
+    });
+    let binding_commit = binding_actions.on_commit;
+    let behavior_enabled = binding_actions.enabled;
+    let panels = store.panels;
+    let on_open_layers = use_callback(move |()| {
+        select_panel(panels, Some(PanelSide::Objects));
+    });
+    let keymap_dock = rsx! {
+        ToolDock { aria_label: "Keymap tools",
+            DockMenu { id: "layer", label: "Layer".to_owned(), icon: DockIcon::Grid,
+                if let Some(layers) = view.as_ref().map(|view| view.layers.as_slice()) {
+                    for (index, layer) in layers.iter().enumerate() {
+                        {
+                            let id = layer.id.to_string();
+                            let label = format!("{index}: {}", layer.name);
+                            let pressed = id == active_layer_id;
+                            rsx! {
+                                DockMenuItem {
+                                    key: "{id}",
+                                    label: label,
+                                    icon: Some(match index {
+                                        0 => DockIcon::Grid,
+                                        1 => DockIcon::Row,
+                                        2 => DockIcon::Column,
+                                        _ => DockIcon::Layers,
+                                    }),
+                                    checked: Some(pressed),
+                                    onclick: move |_| on_layer.call(id.clone()),
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                rsx! { span { class: "layout-toolbar-note", "No layers available" } }
-            }
-        }
-        Some("tools") => rsx! {
-            div { class: "layout-toolbar-controls", role: "group", aria_label: "Keymap tools",
-                for (name, selector, is_layers) in [
-                    ("Assign", "[aria-label='Selected binding'] :is(button, input, [data-slot='select-trigger']), [aria-label='Selected binding']", false),
-                    ("Encoders", "[aria-label='Encoder bindings'] :is(button, [data-slot='select-trigger'], summary), [aria-label='Encoder bindings']", false),
-                    ("Macros", "[aria-label='Macros & encoders'] [aria-label='Add macro']", true),
-                ] {
-                    button {
-                        key: "{name}",
-                        r#type: "button",
-                        class: "layout-toolbar-control",
-                        aria_label: name,
-                        onclick: move |_| {
-                            if is_layers {
-                                jump_to_inspector_selector(store, workspace, PanelSide::Objects, selector, false);
-                            } else {
-                                jump_to_inspector_selector(store, workspace, PanelSide::Inspector, selector, false);
-                            }
-                        },
-                        "{name}"
+                } else {
+                    DockMenuItem {
+                        label: "No layers available".to_owned(),
+                        disabled: true,
+                        onclick: move |_| {},
                     }
                 }
             }
-        },
-        Some("view") => stage_view_shelf(
-            "Keymap view",
-            assembly_3d(),
-            on_view_mode,
-            Some((footprints_visible, on_toggle_footprints)),
-        ),
-        _ => rsx! {},
+            DockDivider {}
+            DockMenu { id: "tools", label: "Tools".to_owned(), icon: DockIcon::Key,
+                for (behavior, label) in [
+                    (Behavior::KeyPress, "Tap"),
+                    (Behavior::ModTap, "Hold-Tap"),
+                    (Behavior::LayerTap, "Layer-Tap"),
+                    (Behavior::MomentaryLayer, "Momentary"),
+                ] {
+                    {
+                        let checked = selected_binding
+                            .as_ref()
+                            .map(|binding| Behavior::from_binding(binding) == behavior);
+                        let disabled = selected_key_id.is_none() || !behavior_enabled;
+                        let key_id = selected_key_id.clone();
+                        let current = selected_binding.clone();
+                        let layers = layer_choices.clone();
+                        let macros = macro_choices.clone();
+                        let layer_id_now = active_layer_id.clone();
+                        rsx! {
+                            DockMenuItem {
+                                key: "{label}",
+                                label: label.to_owned(),
+                                icon: Some(DockIcon::Key),
+                                checked,
+                                disabled: disabled,
+                                onclick: move |_| {
+                                    if let (Some(key_id), Some(current)) =
+                                        (key_id.clone(), current.clone())
+                                    {
+                                        binding_commit.call((
+                                            layer_id_now.clone(),
+                                            BindingTarget::Key { key_id },
+                                            choose_behavior(behavior, &current, &layers, &macros),
+                                        ));
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            DockDivider {}
+            DockMenu { id: "view", label: "View".to_owned(), icon: DockIcon::Eye,
+                DockMenuItem {
+                    label: "2D".to_owned(), icon: Some(DockIcon::Grid),
+                    checked: Some(!is_3d),
+                    onclick: move |_| on_view_mode.call(false),
+                }
+                DockMenuItem {
+                    label: "3D".to_owned(), icon: Some(DockIcon::Cube),
+                    checked: Some(is_3d),
+                    onclick: move |_| on_view_mode.call(true),
+                }
+                if !is_3d {
+                    DockMenuItem {
+                        label: "Footprints".to_owned(), icon: Some(DockIcon::Layers),
+                        checked: Some(footprints_visible),
+                        keep_open: true,
+                        onclick: move |_| on_toggle_footprints.call(()),
+                    }
+                }
+                DockMenuItem {
+                    label: "Layers…".to_owned(), icon: Some(DockIcon::Layers),
+                    onclick: move |_| on_open_layers.call(()),
+                }
+            }
+        }
     };
-    let (toolbar, toolbar_shelf, toolbar_shelf_open) = render_stage_toolbar(StageToolbarConfig {
-        group_id: None,
-        shelf_id: "m1-keymap-toolbar-shelf",
-        aria_label: "Keymap commands".to_owned(),
-        groups: vec![
-            StageToolbarGroup::new("layer", "m1-keymap-layer-trigger", "Layer"),
-            StageToolbarGroup::new("tools", "m1-keymap-tools-trigger", "Tools"),
-            StageToolbarGroup::new("view", "m1-keymap-view-trigger", "View"),
-        ],
-        active_group,
-        on_toggle: toolbar_state.on_toggle,
-        on_close: toolbar_state.on_close,
-        leading: None,
-        trailing: None,
-        shelf_content: toolbar_shelf_content,
-        visible: !guide.active,
-    });
     let firmware_export_enabled = view.as_ref().is_some_and(|view| !view.keys.is_empty())
         || binding_actions
             .encoder_projection
@@ -361,7 +435,8 @@ fn KeymapWorkspaceBody(
             on_select_key, on_view_mode,
             objects: objects_view,
             inspector: inspector_view,
-            toolbar, toolbar_shelf, toolbar_shelf_open, guide,
+            tool_dock: keymap_dock,
+            guide,
         }
     }
 }
@@ -381,9 +456,7 @@ fn KeymapStage2d(
     on_view_mode: EventHandler<bool>,
     objects: Element,
     inspector: Element,
-    toolbar: Element,
-    toolbar_shelf: Option<Element>,
-    toolbar_shelf_open: bool,
+    tool_dock: Element,
     guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
@@ -459,17 +532,16 @@ fn KeymapStage2d(
         },
     );
 
+    let _ = &canvas_setup.dock_state;
+
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Keymap,
             panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Keymap),
             objects: Some(objects),
             inspector: Some(inspector),
-            toolbar: Some(toolbar),
-            toolbar_shelf,
-            toolbar_shelf_open,
+            tool_dock: Some(tool_dock),
             canvas: canvas_view,
-            status: Some(canvas_setup.dock_state.render(None, Some(is_3d), Some(on_view_mode))),
             guide,
         }
     }

@@ -96,7 +96,7 @@ fn project_pair(
         }
     }
     if matches!(mirror.destination, MirrorDestination::SameBoardLayout(_)) {
-        extend_same_board_envelopes(&geometry.boards[board_index], &ids, &mut geometry.outline);
+        project_same_board_outlines(mirror, board_index, &ids, geometry);
     }
     project_keycap_settings(mirror, &matrices, &ids, geometry);
     project_matrices(
@@ -220,22 +220,147 @@ fn resolve_destination_board_id(
     }
 }
 
-fn extend_same_board_envelopes(
-    board: &Board,
-    ids: &BTreeMap<&str, String>,
-    outline: &mut [crate::model::OutlineFeature],
+fn extend_envelopes(
+    part_ids_map: &BTreeMap<&str, String>,
+    features: &mut [crate::model::OutlineFeature],
+    filter_ids: Option<&[String]>,
 ) {
-    for feature in outline {
-        if board.outline_ids.iter().any(|id| id == feature.id())
+    for feature in features {
+        if filter_ids.is_none_or(|ids| ids.iter().any(|id| id == feature.id()))
             && let crate::model::OutlineFeature::PartEnvelope { part_ids, .. } = feature
         {
             let additions: Vec<_> = part_ids
                 .iter()
-                .filter_map(|source_id| ids.get(source_id.as_str()))
+                .filter_map(|source_id| part_ids_map.get(source_id.as_str()))
                 .filter(|target_id| !part_ids.contains(target_id))
                 .cloned()
                 .collect();
             part_ids.extend(additions);
+        }
+    }
+}
+
+fn feature_axis_bounds(
+    mapping: crate::model::Pose2,
+    feature: &crate::model::OutlineFeature,
+) -> Option<(f64, f64)> {
+    use crate::model::OutlineFeature;
+    let half_rad = (mapping.rotation * 0.5).to_radians();
+    let (nx, ny) = (half_rad.cos(), half_rad.sin());
+    let (mx, my) = (mapping.at.x * 0.5, mapping.at.y * 0.5);
+    let signed_dist = |x: f64, y: f64| (x - mx) * nx + (y - my) * ny;
+    match feature {
+        OutlineFeature::Polygon {
+            anchor_part_id: None,
+            points,
+            ..
+        } if !points.is_empty() => {
+            let mut min_d = f64::INFINITY;
+            let mut max_d = f64::NEG_INFINITY;
+            for pt in points {
+                let d = signed_dist(pt.x, pt.y);
+                min_d = min_d.min(d);
+                max_d = max_d.max(d);
+            }
+            Some((min_d, max_d))
+        }
+        OutlineFeature::Rect {
+            anchor_part_id: None,
+            center,
+            size,
+            ..
+        } => {
+            let d = signed_dist(center.x, center.y);
+            let r = size.x.hypot(size.y) * 0.5;
+            Some((d - r, d + r))
+        }
+        _ => None,
+    }
+}
+
+fn mirror_feature_list(
+    mirror: &MirroredPair,
+    ids: &BTreeMap<&str, String>,
+    features: &mut Vec<crate::model::OutlineFeature>,
+    filter_ids: Option<&[String]>,
+) -> Vec<String> {
+    let mirror_prefix = format!("{}/{}/outline/", mirror.id.len(), mirror.id);
+    let existing_ids: BTreeSet<String> = features.iter().map(|f| f.id().to_owned()).collect();
+    let unmirrored_bounds: Vec<(String, Option<(f64, f64)>)> = features
+        .iter()
+        .filter(|f| filter_ids.is_none_or(|allowed| allowed.iter().any(|id| id == f.id())))
+        .filter(|f| !f.id().starts_with(&mirror_prefix))
+        .map(|f| (f.id().to_owned(), feature_axis_bounds(mirror.mapping, f)))
+        .collect();
+    let mut added_ids = Vec::new();
+    let mut additions = Vec::new();
+    for feature in features.iter() {
+        if filter_ids.is_some_and(|allowed| !allowed.iter().any(|id| id == feature.id())) {
+            continue;
+        }
+        if matches!(feature, crate::model::OutlineFeature::PartEnvelope { .. })
+            || feature.id().starts_with(&mirror_prefix)
+        {
+            continue;
+        }
+        let target_id = mirrored_entity_id(mirror, "outline", feature.id());
+        if existing_ids.contains(&target_id) {
+            continue;
+        }
+        if let Some((min_d, max_d)) = feature_axis_bounds(mirror.mapping, feature) {
+            if min_d < -1.0 && max_d > 1.0 {
+                continue;
+            }
+            let center = (min_d + max_d) * 0.5;
+            // Avoid duplicating features when an unmirrored opposite-side contour already exists.
+            let has_opposite_unmirrored = unmirrored_bounds.iter().any(|(other_id, bounds)| {
+                other_id != feature.id()
+                    && bounds.is_some_and(|(omin, omax)| {
+                        let ocenter = (omin + omax) * 0.5;
+                        center.abs() > 0.5 && ocenter * center < 0.0
+                    })
+            });
+            if has_opposite_unmirrored {
+                continue;
+            }
+        }
+        if let Some(projected) = crate::reflect::outline(mirror, feature, ids) {
+            added_ids.push(projected.id().to_owned());
+            additions.push(projected);
+        }
+    }
+    features.extend(additions);
+    added_ids
+}
+
+fn project_same_board_outlines(
+    mirror: &MirroredPair,
+    board_index: usize,
+    ids: &BTreeMap<&str, String>,
+    geometry: &mut ProjectDoc,
+) {
+    let board_id = geometry.boards[board_index].id.clone();
+    let board_outline_ids = geometry.boards[board_index].outline_ids.clone();
+    extend_envelopes(ids, &mut geometry.outline, Some(&board_outline_ids));
+    let added_top =
+        mirror_feature_list(mirror, ids, &mut geometry.outline, Some(&board_outline_ids));
+    for id in added_top {
+        if !geometry.boards[board_index].outline_ids.contains(&id) {
+            geometry.boards[board_index].outline_ids.push(id);
+        }
+    }
+    if let Some(board_outline) = geometry
+        .board_outlines
+        .iter_mut()
+        .find(|state| state.board_id == board_id)
+    {
+        for version in &mut board_outline.versions {
+            extend_envelopes(ids, &mut version.geometry.features, None);
+            mirror_feature_list(mirror, ids, &mut version.geometry.features, None);
+        }
+        if let Some(snapshot) = &mut board_outline.generated_last_valid {
+            extend_envelopes(ids, &mut snapshot.features, None);
+            mirror_feature_list(mirror, ids, &mut snapshot.features, None);
         }
     }
 }
@@ -367,6 +492,22 @@ fn project_second_board_extras(
                 geometry.outline.push(feature);
             }
         }
+    }
+    if let Some(source_outline) = canonical
+        .board_outlines
+        .iter()
+        .find(|item| item.board_id == source_board.id)
+        && !geometry
+            .board_outlines
+            .iter()
+            .any(|item| item.board_id == board_id)
+    {
+        geometry.board_outlines.push(crate::reflect::board_outline(
+            mirror,
+            source_outline,
+            board_id,
+            ids,
+        ));
     }
 }
 

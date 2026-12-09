@@ -374,7 +374,10 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
             value >= 1.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX),
             "Hardware quantity must be a positive whole number.",
         ),
-        GasketSupportLength => (value >= 5.0, "Cut length must be at least 5 mm."),
+        GasketSupportLength => (
+            crate::mechanical::rules::is_standard_gasket_support_length(value),
+            "Cut length must be at least 20 mm in 10 mm increments.",
+        ),
         GasketSupportWidth => (value >= 0.5, "Pad width must be at least 0.5 mm."),
         BatteryPositionX | BatteryPositionY | BatteryCableExitX | BatteryCableExitY => (
             coordinate_is_valid(value),
@@ -455,6 +458,18 @@ mod tests {
         assert!(validate_dimension(HardwareQuantity, 1.5).is_err());
         assert!(validate_dimension(HardwareQuantity, f64::from(u32::MAX) + 1.).is_err());
         assert!(validate_dimension(BottomFoamThickness, 0.).is_ok());
+        for bad_gasket_len in [0., 5., 10., 15., 19.9, 25., 32., f64::NAN] {
+            assert!(
+                validate_dimension(GasketSupportLength, bad_gasket_len).is_err(),
+                "expected {bad_gasket_len} to be rejected"
+            );
+        }
+        for good_gasket_len in [20., 30., 40., 80., 120.] {
+            assert!(
+                validate_dimension(GasketSupportLength, good_gasket_len).is_ok(),
+                "expected {good_gasket_len} to be accepted"
+            );
+        }
     }
 
     #[test]
