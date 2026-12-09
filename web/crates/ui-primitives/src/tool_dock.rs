@@ -6,6 +6,9 @@
 //! edges. Side edges rotate the dock ±90° while counter-rotating flyout menus
 //! so they stay upright and open toward the canvas.
 use crate::keyboard::stop_space_pan;
+use crate::ui::dropdown_menu::{
+    DropdownMenu, DropdownMenuContent, DropdownMenuItemView, DropdownMenuTrigger,
+};
 use dioxus::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, rc::Rc};
@@ -111,13 +114,12 @@ pub struct ToolDockContext {
 }
 
 impl ToolDockContext {
-    pub fn toggle_menu(&mut self, id: &'static str) {
-        let next = if *self.open_menu.peek() == Some(id) {
-            None
-        } else {
-            Some(id)
-        };
-        self.open_menu.set(next);
+    fn set_menu_open(&mut self, id: &'static str, open: bool) {
+        if open {
+            self.open_menu.set(Some(id));
+        } else if *self.open_menu.peek() == Some(id) {
+            self.close_menu();
+        }
     }
 
     pub fn close_menu(&mut self) {
@@ -204,28 +206,13 @@ pub fn DockMenu(
     let menu_aria = aria_label.unwrap_or_else(|| label.clone());
 
     rsx! {
-        div { class: "dock-select",
-            button {
-                r#type: "button",
+        DropdownMenu { class: "dock-select", open: Some(is_open),
+            on_open_change: move |open| ctx.set_menu_open(id, open),
+            DropdownMenuTrigger {
                 class: if icon_only { "dock-menu-btn dock-menu-icon-only" } else { "dock-menu-btn" },
                 "data-dock-menu": id,
                 aria_label: "{menu_aria}",
                 title: "{label}",
-                aria_haspopup: "menu",
-                aria_expanded: "{is_open}",
-                onkeydown: move |evt| {
-                    if evt.key() == Key::Escape && is_open {
-                        evt.prevent_default();
-                        evt.stop_propagation();
-                        ctx.close_menu();
-                        return;
-                    }
-                    stop_space_pan(evt);
-                },
-                onclick: move |evt| {
-                    evt.stop_propagation();
-                    ctx.toggle_menu(id);
-                },
                 {icon.render()}
                 if !icon_only {
                     span { class: "dock-label", "{label}" }
@@ -237,13 +224,10 @@ pub fn DockMenu(
                     path { d: "M5 0V5H0Z", fill: "currentColor" }
                 }
             }
-            div {
+            DropdownMenuContent {
                 class: "dock-flyout",
                 "data-dock-flyout": id,
-                role: "menu",
                 aria_label: "{menu_aria}",
-                hidden: !is_open,
-                inert: (!is_open).then_some(""),
                 {children}
             }
         }
@@ -260,27 +244,21 @@ pub fn DockMenuItem(
     #[props(default)] keep_open: bool,
     #[props(default)] disabled: bool,
     #[props(default)] title: Option<&'static str>,
-    onclick: EventHandler<MouseEvent>,
+    onclick: EventHandler<()>,
 ) -> Element {
-    let role = if checked.is_some() {
-        "menuitemradio"
-    } else {
-        "menuitem"
+    let role = match (checked, keep_open) {
+        (Some(_), true) => "menuitemcheckbox",
+        (Some(_), false) => "menuitemradio",
+        (None, _) => "menuitem",
     };
     rsx! {
-        button {
-            r#type: "button",
+        DropdownMenuItemView {
             role: role,
             aria_checked: checked.map(|v| if v { "true" } else { "false" }),
             disabled: disabled,
             title,
-            onclick: move |evt| {
-                evt.stop_propagation();
-                if !keep_open && let Some(mut ctx) = try_use_context::<ToolDockContext>() {
-                    ctx.close_menu();
-                }
-                onclick.call(evt);
-            },
+            keep_open,
+            on_activate: onclick,
             if let Some(icon) = icon {
                 {icon.render()}
             }

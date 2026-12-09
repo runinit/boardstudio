@@ -24,7 +24,6 @@ pub mod table;
 pub mod accordion;
 pub mod alert_dialog;
 pub mod checkbox;
-mod choice_popup;
 pub mod collapsible;
 pub mod combobox;
 pub mod dialog;

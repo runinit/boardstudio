@@ -23,7 +23,7 @@ use dioxus_primitives::dropdown_menu::{
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes, popover, use_controlled};
 use std::{cell::Cell, rc::Rc};
 
-use crate::dom;
+use crate::{dom, keyboard::stop_space_pan};
 
 #[derive(Clone, Copy)]
 struct MenuContext {
@@ -35,6 +35,7 @@ struct MenuContext {
     trigger: Signal<Option<dom::Element>>,
     content: Signal<Option<dom::Element>>,
     search: Signal<(String, f64)>,
+    tabbed_out: Signal<bool>,
 }
 
 fn menu_items(content: &dom::Element) -> Vec<dom::Element> {
@@ -79,13 +80,15 @@ fn item_name(item: &dom::Element) -> String {
         .to_lowercase()
 }
 
-fn navigate(ctx: MenuContext, event: KeyboardEvent) {
-    if event.key() == Key::Escape {
-        event.prevent_default();
-        event.stop_propagation();
-        ctx.set_open.call(false);
-    } else {
-        navigate_dom(ctx, event);
+fn navigate(mut ctx: MenuContext, event: KeyboardEvent) {
+    match event.key() {
+        Key::Escape => {
+            event.prevent_default();
+            event.stop_propagation();
+            ctx.set_open.call(false);
+        }
+        Key::Tab => ctx.tabbed_out.set(true),
+        _ => navigate_dom(ctx, event),
     }
 }
 
@@ -179,6 +182,7 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
         trigger: Signal::new(None),
         content: Signal::new(None),
         search: Signal::new((String::new(), 0.0)),
+        tabbed_out: Signal::new(false),
     });
     let previous_open = use_hook(|| Rc::new(Cell::new(false)));
     use_effect(move || {
@@ -196,11 +200,13 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
                     .as_ref()
                     .is_some_and(|active| dom::contains(&content, active))
             });
-            // Outside dismissal keeps the newly focused control.
-            if (inside || active == dom::body() || active.is_none())
+            let mut tabbed_out = ctx.tabbed_out;
+            // Tab and outside dismissal keep the newly focused control.
+            if !tabbed_out.take()
+                && (inside || active == dom::body() || active.is_none())
                 && let Some(trigger) = (ctx.trigger)()
             {
-                dom::focus(&trigger);
+                dom::focus_prevent_scroll(&trigger);
             }
         }
     });
@@ -219,10 +225,11 @@ pub fn DropdownMenu(props: DropdownMenuProps) -> Element {
                 None
             }
         });
+    let primitive_open = use_memo(move || Some(open()));
     rsx! {
         popover::PopoverRoot {
             id,
-            open: Some(open()),
+            open: ReadSignal::from(primitive_open),
             on_open_change: set_open,
             is_modal: false,
             attributes: merged,
@@ -248,7 +255,8 @@ pub fn DropdownMenuTrigger(props: DropdownMenuTriggerProps) -> Element {
         aria_controls: {
             if (ctx.open)() { (ctx.content)().map(|content| dom::id(&content)) } else { None }
         },
-        onclick: move |_| {
+        onclick: move |event: MouseEvent| {
+            event.stop_propagation();
             if !(ctx.disabled)() { ctx.set_open.call(!(ctx.open)()); }
         },
         onkeydown: move |event: KeyboardEvent| {
@@ -256,6 +264,7 @@ pub fn DropdownMenuTrigger(props: DropdownMenuTriggerProps) -> Element {
                 || event.key() == Key::Character(" ".to_string())) {
                 event.prevent_default();
                 event.stop_propagation();
+                stop_space_pan(event);
                 ctx.set_open.call(true);
             }
         },
@@ -276,7 +285,7 @@ pub fn DropdownMenuContent(props: DropdownMenuContentProps) -> Element {
     #[allow(unused_mut)] // DOM mount handlers update the context.
     let mut ctx: MenuContext = use_context();
     let base = attributes!(div {
-        class: "absolute top-full left-0 mt-1 z-50 p-1 min-w-[180px] rounded-md bg-card shadow-md h-fit transition-all duration-200 data-[state=closed]:opacity-0 data-[state=closed]:scale-95 data-[state=closed]:pointer-events-none data-[state=open]:opacity-100 data-[state=open]:scale-100",
+        class: "absolute top-full left-0 mt-1 z-50 p-1 min-w-[180px] rounded-md bg-card shadow-md h-fit",
         "data-slot": "dropdown-menu-content",
         role: "menu",
         // Dioxus 0.7 serializes inert=false as a present attribute, which still disables focus.
@@ -299,8 +308,9 @@ pub fn DropdownMenuContent(props: DropdownMenuContentProps) -> Element {
 /// only a thin value-capture closure with zero generic RSX/attribute codegen.
 #[component]
 pub fn DropdownMenuItemView(
-    index: ReadSignal<usize>,
+    #[props(default)] index: ReadSignal<usize>,
     #[props(default)] disabled: ReadSignal<bool>,
+    #[props(default)] keep_open: bool,
     on_activate: EventHandler<()>,
     #[props(extends = GlobalAttributes)] attributes: Vec<Attribute>,
     children: Element,
@@ -309,14 +319,18 @@ pub fn DropdownMenuItemView(
     let is_disabled = move || (ctx.disabled)() || disabled();
     let activate = move || {
         if (ctx.open)() && !is_disabled() {
+            if !keep_open {
+                ctx.set_open.call(false);
+            }
             on_activate.call(());
-            ctx.set_open.call(false);
         }
     };
-    let base = attributes!(div {
-        class: "flex gap-2 items-center w-full rounded-sm px-2 py-1.5 text-sm cursor-pointer outline-none transition-colors duration-200 text-popover-foreground hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg:not([class*='size-'])]:size-4",
+    let base = attributes!(button {
+        class: "flex gap-2 items-center w-full rounded-sm border-0 bg-transparent px-2 py-1.5 text-start text-sm cursor-pointer outline-none motion-safe:transition-colors text-popover-foreground hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 [&_svg:not([class*='size-'])]:size-4",
         "data-slot": "dropdown-menu-item",
         role: "menuitem",
+        r#type: "button",
+        disabled: is_disabled(),
         tabindex: "-1",
         "data-menu-index": index(),
         "data-disabled": is_disabled(),
@@ -325,17 +339,11 @@ pub fn DropdownMenuItemView(
             event.stop_propagation();
             activate();
         },
-        onkeydown: move |event: KeyboardEvent| {
-            if event.key() == Key::Enter || event.key() == Key::Character(" ".to_string()) {
-                event.prevent_default();
-                event.stop_propagation();
-                activate();
-            }
-        },
+        onkeydown: stop_space_pan,
     });
     let merged = merge_attributes(vec![base, attributes]);
     rsx! {
-        div { ..merged, {children} }
+        button { ..merged, {children} }
     }
 }
 
@@ -348,6 +356,7 @@ pub fn DropdownMenuItem<T: Clone + PartialEq + 'static>(
     DropdownMenuItemView(DropdownMenuItemViewProps {
         index: props.index,
         disabled: props.disabled,
+        keep_open: false,
         on_activate: EventHandler::new(move |()| on_select.call(value())),
         attributes: props.attributes,
         children: props.children,

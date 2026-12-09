@@ -503,19 +503,28 @@ class Smoke:
         if settings == "guide":
             self.button("Open full case settings")
         if settings != "build_open":
+            self.open_case_build_menu()
+
+    def open_case_build_menu(self):
+        trigger = '[data-dock-menu="build"]'
+        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')") != "true":
             self.button("Build")
+
+    def set_case_live_preview(self, enabled):
+        selector = '[aria-label="Live preview"], [data-dock-flyout="build"] [role="menuitemcheckbox"]'
+        state = """[...document.querySelectorAll(arguments[0])]
+            .find(el => el.checkVisibility() && !el.closest('[inert]')
+                && (el.getAttribute('aria-label') === 'Live preview'
+                    || el.textContent.trim() === 'Live preview'))?.getAttribute('aria-checked')"""
+        expected = str(enabled).lower()
+        checked = wait_for(lambda: self.evaluate(state, selector), "Live preview switch state")
+        if checked != expected:
+            self.click(selector, "Live preview")
+            wait_for(lambda: self.evaluate(state, selector) == expected, "Live preview switch updated")
 
     def prepare_collision(self):
         self.enter_case_settings()
-        selector = '[aria-label="Live preview"]'
-        checked = wait_for(lambda: self.evaluate(
-            "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),
-            "Live preview checkbox")
-        if checked == "true":
-            self.evaluate("document.querySelector('[aria-label=\"Live preview\"]')?.click()")
-            wait_for(lambda: self.evaluate(
-                "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')") == "false",
-                "Live preview disabled")
+        self.set_case_live_preview(False)
         before = self.project()
         if mechanical_mounts(before) != ["rigid"]:
             self.button("Rigid")
@@ -523,6 +532,7 @@ class Smoke:
                               and mechanical_mounts(project) == ["rigid"] else None),
                      "rigid mount save", 60)
         # Wait for readiness instead of treating an initially disabled button as no action.
+        self.open_case_build_menu()
         self.button("Update preview")
 
     def collision(self):
@@ -873,15 +883,7 @@ class Smoke:
         # After onboarding the app sits in Layout, not Case: enter through
         # the same waited entry helper the collision suite uses.
         self.enter_case_settings()
-        selector = '[aria-label="Live preview"]'
-        checked = wait_for(lambda: self.evaluate(
-            "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),
-            "Live preview checkbox")
-        if checked != "true":
-            self.click(selector)
-            wait_for(lambda: self.evaluate(
-                "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')") == "true",
-                "Live preview enabled")
+        self.set_case_live_preview(True)
         before = self.project()
         mount_button = "Gasket" if mount == "gasket" else "Rigid"
         if mechanical_mounts(before) != [mount]:
@@ -889,9 +891,8 @@ class Smoke:
             wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                               and mechanical_mounts(project) == [mount] else None),
                      f"{mount} mount save", 60)
+        self.open_case_build_menu()
         self.button("Update preview")
-        # Toggle the Build shelf closed so it does not cover the Edit gaskets/mounts toolbar controls.
-        self.button("Build")
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)

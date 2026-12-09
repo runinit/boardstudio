@@ -22,11 +22,9 @@ use dioxus_primitives::combobox::{
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
 use crate::{
+    choice_popup::use_choice_popup,
     dom,
-    ui::{
-        choice_popup::use_choice_popup,
-        icons::{Check, ChevronsUpDown},
-    },
+    ui::icons::{Check, ChevronsUpDown},
 };
 
 // Concrete over `String`: `dioxus_primitives::combobox` is instantiated exactly once.
@@ -120,7 +118,7 @@ pub fn Combobox(props: ComboboxProps) -> Element {
                 ChevronsUpDown { class: "pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" }
             }
             combobox::ComboboxList {
-                class: "absolute top-[calc(100%+0.25rem)] start-0 w-full z-50 p-1 rounded-md border border-border bg-card shadow-md max-h-[min(18.75rem,50dvh)] overflow-y-auto overscroll-contain",
+                class: "absolute top-[calc(100%+0.25rem)] start-0 w-full z-50 p-1 rounded-md bg-card shadow-md max-h-[min(18.75rem,50dvh)] overflow-y-auto overscroll-contain",
                 "data-slot": "combobox-list",
                 inert: (!open()).then_some(""),
                 aria_label: props.list_aria_label.clone(),

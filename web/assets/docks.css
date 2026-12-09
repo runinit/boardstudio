@@ -955,7 +955,15 @@ button.objects-tree-item {
   padding: 0 0.5rem;
 }
 
-:is([data-slot="select-content"], [data-slot="combobox-list"])[data-state="closed"] {
+[data-slot="select-trigger"] {
+  border: 1px solid var(--input);
+}
+
+:is([data-slot="select-content"], [data-slot="combobox-list"]) {
+  border: 1px solid var(--border);
+}
+
+:is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"])[data-state="closed"] {
   opacity: 0;
   pointer-events: none;
 }
@@ -966,10 +974,10 @@ button.objects-tree-item {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :is([data-slot="select-content"], [data-slot="combobox-list"]) {
+  :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"]) {
     transform-origin: center top;
   }
-  :is([data-slot="select-content"], [data-slot="combobox-list"])[data-state="open"] {
+  :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"])[data-state="open"] {
     opacity: 1;
     scale: 1;
     translate: 0 0;
@@ -978,13 +986,13 @@ button.objects-tree-item {
       translate 180ms cubic-bezier(.22, 1, .36, 1);
   }
   @starting-style {
-    :is([data-slot="select-content"], [data-slot="combobox-list"])[data-state="open"] {
+    :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"])[data-state="open"] {
       opacity: 0;
       scale: 0.98;
       translate: 0 -0.1875rem;
     }
   }
-  [data-slot="select-content"][data-state="closed"] {
+  :is([data-slot="select-content"], [data-slot="dropdown-menu-content"])[data-state="closed"] {
     scale: 0.98;
     translate: 0 -0.1875rem;
     transition: opacity 120ms ease-in, scale 120ms ease-in, translate 120ms ease-in;
@@ -3220,22 +3228,23 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
 }
 .tool-dock .dock-flyout {
   position: absolute;
+  inset: auto;
   z-index: 30;
   width: 11.25rem;
+  min-width: 0;
+  margin: 0;
   padding: 0.25rem;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   box-shadow: var(--theme-shadow-md);
 }
-.tool-dock .dock-flyout[hidden] {
-  display: none;
-}
 .tool-dock[data-edge="bottom"] .dock-flyout,
 .tool-dock:not([data-edge]) .dock-flyout {
   bottom: calc(100% + 0.5rem);
   left: 50%;
   transform: translateX(-50%);
+  transform-origin: center bottom;
 }
 .tool-dock[data-edge="top"] .dock-flyout {
   top: calc(100% + 0.5rem);

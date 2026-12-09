@@ -28,11 +28,9 @@ use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 pub use dioxus_primitives::select::SelectGroup;
 
 use crate::{
+    choice_popup::use_choice_popup,
     dom,
-    ui::{
-        choice_popup::use_choice_popup,
-        icons::{Check, ChevronDown},
-    },
+    ui::icons::{Check, ChevronDown},
 };
 
 #[derive(Clone, Copy)]
@@ -132,14 +130,14 @@ pub fn Select(props: SelectProps) -> Element {
             typeahead_timeout: props.typeahead_timeout,
             attributes: merged,
             select::SelectTrigger {
-                class: "w-full p-2 h-control inline-flex items-center justify-between gap-2 text-sm font-medium text-start rounded-md border border-input bg-field outline-none motion-safe:transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 enabled:hover:bg-accent enabled:hover:text-accent-foreground",
+                class: "w-full p-2 h-control inline-flex items-center justify-between gap-2 text-sm font-medium text-start rounded-md bg-field outline-none motion-safe:transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 enabled:hover:bg-accent enabled:hover:text-accent-foreground",
                 "data-slot": "select-trigger",
                 attributes: trigger_attributes,
                 select::SelectValue { class: "min-w-0 truncate data-[placeholder=true]:text-muted-foreground", "data-slot": "select-value" }
                 ChevronDown { class: "choice-chevron size-4 shrink-0 text-muted-foreground pointer-events-none" }
             }
             select::SelectList {
-                class: "absolute top-[calc(100%+0.25rem)] start-0 w-full z-50 p-1 rounded-md border border-border bg-card shadow-md max-h-[min(18.75rem,50dvh)] overflow-y-auto overscroll-contain",
+                class: "absolute top-[calc(100%+0.25rem)] start-0 w-full z-50 p-1 rounded-md bg-card shadow-md max-h-[min(18.75rem,50dvh)] overflow-y-auto overscroll-contain",
                 "data-slot": "select-content",
                 inert: (!open()).then_some(""),
                 attributes: list_attributes,

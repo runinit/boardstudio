@@ -7,6 +7,8 @@
 //! workspace crates so pure UI widgets compile near DAG depth 0 and never
 //! recompile on `core` or `runtime` edits.
 
+mod choice_popup;
+
 pub mod dom;
 pub use dom::DomEventListener;
 
