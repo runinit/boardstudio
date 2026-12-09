@@ -357,23 +357,154 @@ impl<'a> MechanicalResolver<'a> {
         ));
     }
 
+    /// Cuts switch-plate apertures for front-mounted non-switch components
+    /// (MCUs, encoders, tall connectors, explicit `clearance_volumes`) whose
+    /// physical envelope intersects or sits above the plate via a socket/stack.
+    pub fn cut_component_plate_openings(&mut self, part_volumes: &[(String, CaseOpening)]) {
+        if part_volumes.is_empty() {
+            return;
+        }
+        let Some(board) = self
+            .document
+            .boards
+            .iter()
+            .find(|board| board.id == self.config.board_id)
+        else {
+            return;
+        };
+        let definitions: std::collections::HashMap<&str, &PartDefinition> = self
+            .document
+            .definitions
+            .iter()
+            .map(|definition| (definition.id.as_str(), definition))
+            .collect();
+        let parts_by_id: std::collections::HashMap<&str, &Part> = self
+            .document
+            .parts
+            .iter()
+            .filter(|part| board.part_ids.contains(&part.id) && !part.is_visual_only())
+            .map(|part| (part.id.as_str(), part))
+            .collect();
+        let clearance = self.config.clearance.max(0.15);
+
+        for body_ir in self.result.case.bodies.iter_mut().filter(|entry| {
+            entry.body.id == "plate" || entry.body.effective_role() == BodyRole::Plate
+        }) {
+            let (plate_bottom, plate_top) = datums::plate_stock_range(&body_ir.body);
+            let plate_paths = crate::geometry2d::paths(&body_ir.contours);
+            for (part_id, volume) in part_volumes {
+                let Some(&part) = parts_by_id.get(part_id.as_str()) else {
+                    continue;
+                };
+                let Some(&definition) = definitions.get(part.definition_id.as_str()) else {
+                    continue;
+                };
+                if super::profiles::is_switch_position(part, definition)
+                    || !super::clearance::resolve_top_interfaces(part, definition).is_empty()
+                {
+                    continue;
+                }
+                let has_explicit_cutouts = self
+                    .config
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.definition_id == part.definition_id)
+                    .is_some_and(|profile| !profile.cutouts.is_empty());
+                if has_explicit_cutouts {
+                    continue;
+                }
+                let band = super::keepouts::component_band(part, definition);
+                let has_front_riser = band == super::keepouts::Band::PcbTop
+                    && (part
+                        .socket_kind()
+                        .or_else(|| definition.socket_kind())
+                        .is_some_and(|socket| socket.standoff_height_mm() > 0.0)
+                        || part.stacked_on().is_some());
+                let lower_z = if has_front_riser { 0.0 } else { volume.z };
+                if !(lower_z < plate_top - 1e-6 && volume.z + volume.height > plate_bottom + 1e-6) {
+                    continue;
+                }
+                let mut ccw = volume.points.clone();
+                if polygon_signed_area(&ccw) < 0.0 {
+                    ccw.reverse();
+                }
+                let Ok(rings) = crate::case::offset_polygon(&ccw, clearance, "plate") else {
+                    continue;
+                };
+                for ring in rings.into_iter().filter(|ring| ring.len() >= 3) {
+                    if crate::geometry::overlay(
+                        &plate_paths,
+                        &vec![crate::geometry2d::polygon_path(&ring)],
+                        crate::geometry::BooleanOverlayRule::Intersect,
+                    )
+                    .is_empty()
+                    {
+                        continue;
+                    }
+                    push_prism_cut(
+                        &mut body_ir.body,
+                        &format!("component-cutout:{part_id}"),
+                        ExactRing::from_polygon(&ring),
+                        CaseOpening {
+                            points: ring,
+                            z: plate_bottom,
+                            height: plate_top - plate_bottom,
+                        },
+                        Some(FeatureSemantic::AccessHole),
+                        Some(FeatureSemantic::AccessHole),
+                        LegacyCutDedup::SkipIfPresent,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Recomputes `result.plate_contours` by subtracting through-openings from
+    /// the compiled `plate` body so `mechanical_checks`, DFM, and FR4 export match CAD.
+    pub fn sync_plate_contours_from_openings(&mut self) -> Option<(f64, f64)> {
+        let plate = self.result.case.bodies.iter().find(|entry| {
+            entry.body.id == "plate" && entry.body.effective_role() == BodyRole::Plate
+        })?;
+        let mut resolved = plate.contours.clone();
+        let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
+        if let Some(openings) = &plate.body.openings {
+            let clips: Vec<Vec<crate::geometry2d::FloatPath>> = openings
+                .iter()
+                .filter(|o| o.z <= plate_bottom + 1e-6 && o.z + o.height >= plate_top - 1e-6)
+                .map(|o| {
+                    let path: crate::geometry2d::FloatPath =
+                        o.points.iter().map(|p| [p.x, p.y]).collect();
+                    vec![crate::geometry::ensure_ccw(&path)]
+                })
+                .collect();
+            if !clips.is_empty() {
+                let subject: Vec<crate::geometry2d::FloatPath> = resolved
+                    .iter()
+                    .map(|contour| {
+                        let path: crate::geometry2d::FloatPath =
+                            contour.points.iter().map(|p| [p.x, p.y]).collect();
+                        if contour.hole {
+                            crate::geometry::ensure_cw(&path)
+                        } else {
+                            crate::geometry::ensure_ccw(&path)
+                        }
+                    })
+                    .collect();
+                resolved =
+                    crate::geometry2d::shapes_ref_to_contours(&crate::geometry::overlay_non_zero(
+                        &subject,
+                        &clips,
+                        crate::geometry::BooleanOverlayRule::Difference,
+                    ));
+            }
+        }
+        self.result.plate_contours = resolved;
+        Some((plate_bottom, plate_top))
+    }
+
     pub fn finalize_plate(&mut self, component_volumes: &[(String, CaseOpening)]) {
         let (plate_bottom, plate_top, target_body_id) =
-            if let Some(plate) = self.result.case.bodies.iter().find(|entry| {
-                entry.body.id == "plate" && entry.body.effective_role() == BodyRole::Plate
-            }) {
-                let mut resolved = plate.contours.clone();
-                let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
-                // Subtract through-openings clipped into the plate (e.g. Sandwich manual/profile
-                // openings) so FR4 export and component interference stay in parity with CAD.
-                if let Some(openings) = &plate.body.openings {
-                    for opening in openings.iter().filter(|o| {
-                        o.z <= plate_bottom + 1e-6 && o.z + o.height >= plate_top - 1e-6
-                    }) {
-                        resolved = crate::geometry2d::subtract_polygon(&resolved, &opening.points);
-                    }
-                }
-                self.result.plate_contours = resolved;
+            if let Some((plate_bottom, plate_top)) = self.sync_plate_contours_from_openings() {
                 (plate_bottom, plate_top, "plate")
             } else if (matches!(
                 self.config.architecture,

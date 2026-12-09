@@ -11,15 +11,28 @@ pub enum CameraViewPreset {
     Top,
     Bottom,
     Isometric,
+    Front,
+    Side,
 }
 
 impl CameraViewPreset {
+    /// All presets in reference-design menu order.
+    pub const ALL: [Self; 5] = [
+        Self::Isometric,
+        Self::Top,
+        Self::Bottom,
+        Self::Front,
+        Self::Side,
+    ];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Top => "top",
             Self::Bottom => "bottom",
             Self::Isometric => "isometric",
+            Self::Front => "front",
+            Self::Side => "side",
         }
     }
 
@@ -29,7 +42,43 @@ impl CameraViewPreset {
             Self::Top => "Top",
             Self::Bottom => "Bottom",
             Self::Isometric => "Isometric",
+            Self::Front => "Front",
+            Self::Side => "Side",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CameraViewPreset;
+
+    #[test]
+    fn camera_view_presets_have_unique_str_and_label() {
+        let cases = [
+            (CameraViewPreset::Top, "top", "Top"),
+            (CameraViewPreset::Bottom, "bottom", "Bottom"),
+            (CameraViewPreset::Isometric, "isometric", "Isometric"),
+            (CameraViewPreset::Front, "front", "Front"),
+            (CameraViewPreset::Side, "side", "Side"),
+        ];
+        assert_eq!(
+            CameraViewPreset::ALL,
+            [
+                CameraViewPreset::Isometric,
+                CameraViewPreset::Top,
+                CameraViewPreset::Bottom,
+                CameraViewPreset::Front,
+                CameraViewPreset::Side,
+            ]
+        );
+        for (preset, expected_str, expected_label) in cases {
+            assert_eq!(preset.as_str(), expected_str);
+            assert_eq!(preset.label(), expected_label);
+        }
+        let mut strs: Vec<&str> = CameraViewPreset::ALL.iter().map(|p| p.as_str()).collect();
+        strs.sort_unstable();
+        strs.dedup();
+        assert_eq!(strs.len(), CameraViewPreset::ALL.len());
     }
 }
 

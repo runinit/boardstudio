@@ -129,10 +129,10 @@ fn widening_ghosts_the_narrow_keys_with_a_plus_note() {
         view.contains("+10.0 mm"),
         "the axis carries the widening delta: {view}"
     );
-    // Ticket 02: the note sits a fixed 14 px screen gap above the top
-    // key edge: 9.025 half key plus 3.5 world units at this zoom.
+    // The 110% UI scale makes the 14 px gap 15.4 px, or 3.85 world units
+    // above the top key edge at 9.025 for this viewport.
     assert!(
-        view.contains("translate(0 12.5"),
+        view.contains("translate(0 12.875)"),
         "the note sits on the axis above the keys: {view}"
     );
 }

@@ -287,7 +287,7 @@ pub(super) fn assignment_row(
             div { class: "min-w-0",
                 strong { class: "block truncate font-medium text-foreground", "{row.label}" }
                 if let Some(detail) = row.detail.as_deref() {
-                    small { class: "block truncate text-[10px] text-muted-foreground", "{detail}" }
+                    small { class: "block truncate text-[0.625rem] text-muted-foreground", "{detail}" }
                 }
             }
             SelectField::<String> {

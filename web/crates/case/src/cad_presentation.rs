@@ -9,7 +9,7 @@ pub(crate) use actions::CaseBuildReadinessCard;
 pub(crate) use actions::{CaseActions, CaseActionsSlot, CaseBuildOutputCard, compute_case_actions};
 pub use panel::CasePanel;
 pub use toolbar::CaseToolbar;
-pub(crate) use toolbar::use_case_toolbar_parts;
+pub(crate) use toolbar::use_case_tool_dock;
 
 use crate::case_generation_lifecycle::{
     AutomaticCaseGeneration, CaseGenerationOwner, CaseGeometryStatus, CaseSceneFidelity,
@@ -28,11 +28,7 @@ use boardstudio_web_ui_model::mechanical_export::{
 };
 use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
 use boardstudio_web_ui_shared::inspector_primitives::{
-    PanelAccordion, PanelSection, StatusBadge, StatusBadgeTone, SummaryCard,
-};
-use boardstudio_web_ui_shared::stage_toolbar::{
-    StageToolbarConfig, StageToolbarGroup, StageToolbarParts, render_stage_toolbar,
-    stage_choice_shelf, stage_separator, use_stage_toolbar_state,
+    PanelAccordion, PanelSection, StatusBadgeTone, SummaryCard,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},

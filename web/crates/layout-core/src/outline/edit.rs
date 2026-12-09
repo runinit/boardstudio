@@ -218,11 +218,49 @@ pub fn editable_perimeter(
             anchor,
         });
     }
-    let source = board_outline_scene(snapshot, board_id)?
-        .source_contours
-        .first()?;
+    let contours = &board_outline_scene(snapshot, board_id)?.source_contours;
+    let contour_index = boardstudio_web_ui_model::split_focus::split_axis_x(&snapshot.document)
+        .and_then(|axis| {
+            let source_on_left = snapshot
+                .document
+                .mirrored_pairs
+                .iter()
+                .find(|pair| {
+                    matches!(
+                        pair.destination,
+                        boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(_)
+                    )
+                })
+                .and_then(|pair| {
+                    let mut sum = 0.0;
+                    let mut count = 0usize;
+                    for part in &snapshot.document.parts {
+                        if boardstudio_model::mirrored_half::owns_part(
+                            &snapshot.document,
+                            &pair.source,
+                            &part.id,
+                        ) {
+                            sum += part.pose.at.x - axis;
+                            count += 1;
+                        }
+                    }
+                    (count > 0).then(|| sum / count as f64)
+                })
+                .unwrap_or(-1.0);
+            contours.iter().position(|c| {
+                !c.hole
+                    && !c.points.is_empty()
+                    && (c.points.iter().map(|p| p.x - axis).sum::<f64>() / c.points.len() as f64)
+                        * source_on_left
+                        > 0.0
+            })
+        })
+        .unwrap_or(0);
+    let source = contours.get(contour_index).or_else(|| contours.first())?;
     Some(EditablePerimeter {
-        target: OutlinePointTarget::Generated { contour: 0 },
+        target: OutlinePointTarget::Generated {
+            contour: contour_index as u32,
+        },
         points: source.points.clone(),
         canvas_points: source.points.clone(),
         anchor: None,
@@ -373,6 +411,9 @@ fn update(
         S::SetMaximumGapSpan(value) => linked_or_generated(C::SetMaximumGapSpan { value: *value }),
         S::SetCorners(corners) => Some(any_target(C::SetCorners { corners: *corners })),
         S::SetSize(size) => Some(any_target(C::SetSize { size: *size })),
+        S::SetProgressiveRadii(radii) => Some(any_target(C::SetProgressiveRadii {
+            radii: radii.clone(),
+        })),
         S::SetMinimumConnectionWidth(value) => {
             Some(any_target(C::SetMinimumConnectionWidth { value: *value }))
         }

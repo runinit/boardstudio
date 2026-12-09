@@ -713,3 +713,60 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         rails_assembly.diagnostics
     );
 }
+
+#[test]
+fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
+    let target = board_target();
+    let mut document = ProjectDoc::empty("reopt", "Reoptimize");
+    document
+        .outline
+        .push(rect("outline-0", 60.0, 40.0, 120.0, 80.0));
+    // Populate hotswap switches on the left two-thirds, leaving a clear flush bay on the right.
+    for row in 0..3 {
+        for col in 0..3 {
+            document.parts.push(part_at(
+                &format!("key-{row}-{col}"),
+                "mx",
+                20.0 + col as f64 * 19.05,
+                20.0 + row as f64 * 19.05,
+            ));
+        }
+    }
+    let part_ids = document.parts.iter().map(|p| p.id.clone()).collect();
+    document.boards.push(board("board", part_ids, 1.6));
+    document.boards[0].outline_ids = vec!["outline-0".into()];
+    document.definitions.push(mx());
+
+    let mut cfg = edit_configuration();
+    cfg.closure_mounts = Some(vec![]);
+    // Place the battery at a valid-but-deep spot under the hotswap sockets.
+    cfg.battery_height = 6.0;
+    cfg.battery = Some(MechanicalBattery {
+        at: Vec2 { x: 35.0, y: 35.0 },
+        cable_exit: Vec2 { x: 52.0, y: 35.0 },
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        preset: None,
+    });
+    document.mechanical = Some(cfg);
+
+    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    assert!(
+        placed.at.x > 70.0,
+        "auto-place should relocate from deep hotswap zone into the flush-under-PCB bay: {placed:?}"
+    );
+    let (after, _) = resolved(&document, &target);
+    let layer = after
+        .stack
+        .iter()
+        .find(|layer| layer.id == "battery")
+        .unwrap();
+    assert!(
+        (layer.z + layer.thickness - (-1.6)).abs() < 1e-6,
+        "relocated battery should sit flush under PCB (-1.6 mm), got {layer:?}"
+    );
+}

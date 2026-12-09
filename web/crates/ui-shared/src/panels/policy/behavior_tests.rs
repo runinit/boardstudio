@@ -3,12 +3,12 @@ use super::*;
 #[test]
 fn panel_width_clamps_to_shared_bounds_and_available_room() {
     for (requested, available, expected) in [
-        (100.0, 1000.0, 328.0),
-        (360.0, 1000.0, 360.0),
+        (100.0, 1000.0, 361.0),
+        (396.0, 1000.0, 396.0),
         (900.0, 1000.0, 640.0),
-        (450.0, 350.0, 350.0),
-        (450.0, 100.0, 328.0),
-        (f64::NAN, 1000.0, 328.0),
+        (450.0, 380.0, 380.0),
+        (450.0, 100.0, 361.0),
+        (f64::NAN, 1000.0, 361.0),
     ] {
         assert_eq!(clamp_panel_width(requested, available), expected);
     }
@@ -22,7 +22,7 @@ fn legacy_panel_storage_decodes_modes_and_clamps_widths() {
     );
     for (mode, width, expected_mode, expected_width) in [
         ("collapsed", 9000.0, PanelMode::Collapsed, Some(640.0)),
-        ("autohide", 10.0, PanelMode::Pinned, Some(328.0)),
+        ("autohide", 10.0, PanelMode::Pinned, Some(361.0)),
         ("pinned", 420.0, PanelMode::Pinned, Some(420.0)),
         ("junk", f64::NAN, PanelMode::Pinned, None),
     ] {

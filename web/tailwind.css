@@ -8,11 +8,6 @@
 @source "./src/**/*.rs";
 @source "./crates/**/*.rs";
 
-/* Keep every pending result scrollable, below header menus and above the footer action strip. */
-.workbench-notifications[data-slot=toast-provider] { z-index: 30; bottom: 4rem; max-height: 40dvh; overflow-y: auto; overscroll-behavior: contain; }
-.workbench-notifications[data-slot=toast-provider]:has(li) { pointer-events: auto; }
-.workbench-notifications ol { margin: 0; padding: 0; list-style: none; }
-
 /* Theme tokens (docs/plans/rust-ui-migration/theme-contract.md). Appearance is data-appearance on <html>, Theme is data-theme;
    Original is also the value before either attribute is set. Each Theme's dark block must repeat every token its own light block
    and the Original dark block set: `:root[data-appearance=dark]` outranks `[data-theme=shadcn]` and `[data-theme=aubergine]`, so
@@ -21,7 +16,7 @@
 
 /* Shared by both Themes: metrics (section 5) and aliases that follow other tokens. */
 :root {
-  --control-height: 40px; --control-compact: 36px; --control-touch: 44px;
+  --control-height: 2.5rem; --control-compact: 2.25rem; --control-touch: max(44px, 2.75rem);
   --popover: var(--card); --popover-foreground: var(--card-foreground);
   --sidenav: var(--card); --sidenav-foreground: var(--foreground);
   --sidenav-primary: var(--primary); --sidenav-primary-foreground: var(--primary-foreground);
@@ -50,10 +45,10 @@
   --choice-fill: #59678e; --choice-ink: #ffffff; --selection-edge: #3858d6; --hover-surface: #e8ebef;
   --border-strong: #75828f; --toolbar: #edf0f8; --toolbar-border: #c1cad6;
   --geometry-outline: #596C86; --geometry-fill: #ddebe5; --geometry-fill-muted: #e2e9f2; --geometry-key: #3858D6;
-  --geometry-part: #8E5AA5; --geometry-label: #182331; --geometry-body: #f7f9fc; --geometry-board: #397568;
+  --geometry-part: #8E5AA5; --geometry-anchor: #0369A1; --geometry-label: #182331; --geometry-body: #f7f9fc; --geometry-board: #397568;
   --grid-small: #d8e1e8; --grid-large: #b0c0cd;
   --keycap-face: #252A32; --keycap-ink: #EDF1F7; --keycap-rule: #7d8a99;
-  --radius: 10px; --icon-stroke: 1.5;
+  --radius: 0.625rem; --icon-stroke: 1.5;
   --theme-font-sans: 'Google Sans Flex', system-ui, sans-serif; --theme-font-display: 'Cal Sans', 'Google Sans Flex', sans-serif; --theme-font-mono: var(--theme-font-sans);
   --theme-shadow-xs: 0 1px 2px 0 rgb(24 35 49 / 6%);
   --theme-shadow-sm: 0 2px 8px rgb(24 35 49 / 8%);
@@ -79,7 +74,7 @@
   --choice-fill: #aebde4; --choice-ink: #172132; --selection-edge: #aebcff; --hover-surface: #3b414c;
   --border-strong: #929ca8; --toolbar: #2C323D; --toolbar-border: #454E5E;
   --geometry-outline: #8995A5; --geometry-fill: #18352d; --geometry-fill-muted: #223041; --geometry-key: #9AADFF;
-  --geometry-part: #B98CD1; --geometry-label: #EDF1F7; --geometry-body: #252A32; --geometry-board: #6AB99D;
+  --geometry-part: #B98CD1; --geometry-anchor: #38BDF8; --geometry-label: #EDF1F7; --geometry-body: #252A32; --geometry-board: #6AB99D;
   --grid-small: #252A32; --grid-large: #3A424E;
   --theme-shadow-sm: 0 2px 8px rgb(0 0 0 / 28%);
   --theme-shadow-md: 0 8px 28px rgb(0 0 0 / 38%);
@@ -111,7 +106,7 @@
   --choice-fill: #606069; --choice-ink: #ffffff; --selection-edge: #52525b; --hover-surface: #ededee;
   --border-strong: oklch(0.6 0 0); --toolbar: oklch(0.985 0 0); --toolbar-border: oklch(0.922 0 0);
   --geometry-outline: oklch(0.45 0 0); --geometry-fill: oklch(0.95 0.04 160); --geometry-fill-muted: oklch(0.95 0.01 250);
-  --geometry-key: oklch(0.55 0.2 260); --geometry-part: oklch(0.55 0.2 305); --geometry-label: oklch(0.145 0 0);
+  --geometry-key: oklch(0.55 0.2 260); --geometry-part: oklch(0.55 0.2 305); --geometry-anchor: #0369A1; --geometry-label: oklch(0.145 0 0);
   --geometry-body: oklch(0.99 0 0); --geometry-board: oklch(0.5 0.1 165);
   --grid-small: oklch(0.93 0 0); --grid-large: oklch(0.86 0 0);
   --keycap-face: oklch(0.25 0 0); --keycap-ink: oklch(0.985 0 0); --keycap-rule: oklch(0.56 0 0);
@@ -148,7 +143,7 @@
   --choice-fill: #bebec5; --choice-ink: #18181b; --selection-edge: #bcbcc4; --hover-surface: #38383d;
   --border-strong: oklch(0.6 0 0); --toolbar: oklch(0.25 0 0); --toolbar-border: oklch(1 0 0 / 15%);
   --geometry-outline: oklch(0.7 0 0); --geometry-fill: oklch(0.28 0.05 160); --geometry-fill-muted: oklch(0.26 0.02 250);
-  --geometry-key: oklch(0.75 0.14 260); --geometry-part: oklch(0.75 0.14 305); --geometry-label: oklch(0.985 0 0);
+  --geometry-key: oklch(0.75 0.14 260); --geometry-part: oklch(0.75 0.14 305); --geometry-anchor: #38BDF8; --geometry-label: oklch(0.985 0 0);
   --geometry-body: oklch(0.24 0 0); --geometry-board: oklch(0.72 0.12 165);
   --grid-small: oklch(0.22 0 0); --grid-large: oklch(0.32 0 0);
 }
@@ -189,7 +184,7 @@
   --choice-fill: #c7abc4; --choice-ink: #271f27; --selection-edge: #d6b5d3; --hover-surface: #403740;
   --border-strong: #aa9aa7; --toolbar: #352e35; --toolbar-border: #584b56;
   --geometry-outline: #8995A5; --geometry-fill: #18352d; --geometry-fill-muted: #223041; --geometry-key: #9AADFF;
-  --geometry-part: #B98CD1; --geometry-label: #f3ecf1; --geometry-body: #252A32; --geometry-board: #6AB99D;
+  --geometry-part: #B98CD1; --geometry-anchor: #38BDF8; --geometry-label: #f3ecf1; --geometry-body: #252A32; --geometry-board: #6AB99D;
   --grid-small: #302830; --grid-large: #514450;
   --theme-shadow-sm: 0 2px 8px rgb(0 0 0 / 28%);
   --theme-shadow-md: 0 8px 28px rgb(0 0 0 / 38%);
@@ -267,6 +262,7 @@
   --color-geometry-fill-muted: var(--geometry-fill-muted);
   --color-geometry-key: var(--geometry-key);
   --color-geometry-part: var(--geometry-part);
+  --color-geometry-anchor: var(--geometry-anchor);
   --color-geometry-label: var(--geometry-label);
   --color-geometry-body: var(--geometry-body);
   --color-geometry-board: var(--geometry-board);
@@ -288,10 +284,10 @@
   --spacing-control: var(--control-height);
   --spacing-control-compact: var(--control-compact);
   --spacing-control-touch: var(--control-touch);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 0.25rem);
+  --radius-md: calc(var(--radius) - 0.125rem);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 0.25rem);
 }
 
 /* Global text and scroll affordances follow the active Theme. */
@@ -301,12 +297,12 @@
 :is(input, textarea)::placeholder { color: var(--muted-foreground); opacity: 1; }
 [hidden] { display: none !important; }
 
-.project-card-actions [data-slot=tooltip-content] { left: auto; right: 0; translate: none; width: max-content; max-width: min(260px, calc(100vw - 48px)); white-space: normal; overflow-wrap: anywhere; }
+.project-card-actions [data-slot=tooltip-content] { left: auto; right: 0; translate: none; width: max-content; max-width: min(16.25rem, calc(100vw - 3rem)); white-space: normal; overflow-wrap: anywhere; }
 
 @media (max-width: 960px), (pointer: coarse) {
   :is([aria-label="Your keyboards"], [aria-label="Project menu"], [aria-label="Export package"], [aria-label="Project setup guide"]) [data-slot=button],
   :is([aria-label="Your keyboards"], [aria-label="Project menu"], [aria-label="Export package"], [aria-label="Project setup guide"]) :is([data-slot=input-group], [data-slot=input-group-control], [data-slot=checkbox], [data-slot=select-trigger], [data-slot=combobox-input], [data-slot=toggle-group-item]),
-  [data-slot=alert-dialog-actions] > button { min-width: 44px; min-height: 44px; }
+  [data-slot=alert-dialog-actions] > button { min-width: var(--control-touch); min-height: var(--control-touch); }
 }
 
 #library-project-delete [data-slot=alert-dialog-content],

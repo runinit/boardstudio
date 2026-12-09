@@ -425,7 +425,9 @@ fn compile_joints_ports_and_modules(
             &mut resolver.result.case.bodies,
             &mut resolver.result.diagnostics,
         );
+        resolver.cut_component_plate_openings(ctx.component_volumes);
     }
+    resolver.sync_plate_contours_from_openings();
     resolver.attach_module_case_geometry(modules);
     let lowering_findings = compilers::two_piece::lower_pending_exact_shells(
         &mut resolver.result.case.bodies,

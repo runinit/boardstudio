@@ -11,7 +11,11 @@ use crate::pcb_wiring::{
     PcbNetsPanel, PcbWiringInspector, PcbWiringSource, current_plan_for, resolve_selected_net,
 };
 use crate::runtime::Runtime;
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SnapshotToken};
+use boardstudio_application::{
+    AcceptedSnapshot, EditResolver, ReadModel, Resolution, Scope, SnapshotToken,
+};
+use boardstudio_core_mechanical_base::electrical::ElectricalMode;
+use boardstudio_model::model::{EditOperation, PartKind};
 use boardstudio_web_ui_model::{
     AppStore, PtrArc, Workspace,
     handoffs::LayoutPlacementBridge,
@@ -19,6 +23,7 @@ use boardstudio_web_ui_model::{
     state::{ActiveSelectionKind, Assembly3dMode, InstanceSelection, TreeCellAnchorSlot},
     tree::{LayoutSelectionKind, TreeContext},
     use_app_store,
+    wiring::PcbWiringResolution,
 };
 use boardstudio_web_ui_shared::{
     canvas_surface::{
@@ -37,12 +42,7 @@ use dioxus::prelude::*;
 use std::rc::Rc;
 
 #[component]
-pub fn PcbWorkspace(
-    #[props(default)] toolbar: Option<Element>,
-    #[props(default)] toolbar_shelf: Option<Element>,
-    #[props(default)] toolbar_shelf_open: bool,
-    #[props(default)] guide: ChromeGuideSlots,
-) -> Element {
+pub fn PcbWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let store = use_app_store();
     // Keep the canonical Layout preview warm across this workspace's 2D <-> 3D toggles.
     boardstudio_web_ui_shared::viewport_3d::sources::use_layout_preview_retention(store.runtime());
@@ -50,14 +50,7 @@ pub fn PcbWorkspace(
     let snapshot = store.accepted_snapshot();
     match (render_scope, snapshot) {
         (Some(render_scope), Some(snapshot)) => rsx! {
-            PcbWorkspaceBody {
-                render_scope,
-                snapshot,
-                toolbar,
-                toolbar_shelf,
-                toolbar_shelf_open,
-                guide,
-            }
+            PcbWorkspaceBody { render_scope, snapshot, guide }
         },
         _ => rsx! {},
     }
@@ -67,9 +60,6 @@ pub fn PcbWorkspace(
 fn PcbWorkspaceBody(
     render_scope: Scope,
     snapshot: AcceptedSnapshot,
-    toolbar: Option<Element>,
-    toolbar_shelf: Option<Element>,
-    toolbar_shelf_open: bool,
     guide: ChromeGuideSlots,
 ) -> Element {
     let store = use_app_store();
@@ -120,6 +110,116 @@ fn PcbWorkspaceBody(
     });
     let pcb_wiring_source = pcb_source(store, &model, layout_owner.scope.clone(), &snapshot);
     let resolution = wiring.current_resolution(&runtime, true);
+
+    // ToolDock flyout state: selection scope, wiring mode/resolve, layer
+    // visibility, and 2D/3D view. Mirrors the reference `TOOLBARS.pcb`
+    // lanes (Select > | Wiring > | Layers > | View >).
+    let mut selection_kind_dock = selection_kind;
+    let anchor_for_kind = tree_cell_anchor.clone();
+    let on_select_kind = use_callback(move |kind: LayoutSelectionKind| {
+        if (store.workspace)() != Workspace::Pcb {
+            return;
+        }
+        selection_kind_dock.set(kind);
+        anchor_for_kind.borrow_mut().take();
+    });
+
+    let wiring_pending = matches!(resolution, PcbWiringResolution::Pending { .. });
+    let wiring_plan_ready = matches!(resolution, PcbWiringResolution::Current { .. });
+    let current_mode = resolved_doc
+        .hardware
+        .as_ref()
+        .and_then(|hardware| {
+            hardware
+                .boards
+                .iter()
+                .find(|board| board.board_id == render_scope.board_id)
+        })
+        .map_or(ElectricalMode::Matrix, |board| board.mode);
+    let has_controller = resolved_doc
+        .boards
+        .iter()
+        .find(|board| board.id == render_scope.board_id)
+        .is_some_and(|board| {
+            board.part_ids.iter().any(|part_id| {
+                resolved_doc
+                    .parts
+                    .iter()
+                    .find(|part| part.id == *part_id)
+                    .and_then(|part| {
+                        resolved_doc
+                            .definitions
+                            .iter()
+                            .find(|definition| definition.id == part.definition_id)
+                    })
+                    .is_some_and(|definition| {
+                        matches!(&definition.kind, PartKind::Controller)
+                            || definition
+                                .generator
+                                .as_ref()
+                                .is_some_and(|generator| generator.source.contains("/mcu_"))
+                    })
+            })
+        });
+    let on_resolve_wiring = wiring.on_resolve;
+    let on_set_wiring_mode = use_callback({
+        let runtime = runtime.clone();
+        let workspace = store.workspace;
+        let instance_selection = store.instance_selection;
+        let owner = layout_owner.clone();
+        move |mode: ElectricalMode| {
+            if !selection::workspace_owner_is_current(&runtime, workspace, &owner, Workspace::Pcb)
+                || !instance_selection.is_current(&runtime.model())
+            {
+                return;
+            }
+            let Some(board_id) = owner.scope.as_ref().map(|scope| scope.board_id.clone()) else {
+                return;
+            };
+            if let Err(message) = runtime.commit(
+                "pcb-wiring-mode",
+                EditResolver::new("pcb-wiring-mode", move |accepted: &AcceptedSnapshot| {
+                    if !accepted
+                        .document
+                        .boards
+                        .iter()
+                        .any(|board| board.id == board_id)
+                    {
+                        return Resolution::Retire("The board was deleted.".into());
+                    }
+                    let current = accepted
+                        .document
+                        .hardware
+                        .as_ref()
+                        .and_then(|hardware| {
+                            hardware
+                                .boards
+                                .iter()
+                                .find(|board| board.board_id == board_id)
+                        })
+                        .map_or(ElectricalMode::Matrix, |board| board.mode);
+                    if current == mode {
+                        return Resolution::Unchanged;
+                    }
+                    Resolution::submit(
+                        vec![board_id.clone()],
+                        EditOperation::SetWiringMode {
+                            board_id: board_id.clone(),
+                            mode,
+                        },
+                    )
+                }),
+            ) {
+                runtime.report(message);
+            }
+        }
+    });
+
+    let mut hidden_layers = store.layers.hidden;
+    let hidden = hidden_layers();
+    let mut footprints = store.layers.footprints;
+    let footprints_visible = footprints() && !hidden.contains("Footprints");
+    let on_toggle_footprints = use_callback(move |()| footprints.set(!footprints()));
     let pcb_wiring_edit_board = on_pcb_wiring_edit_board_handler(
         runtime.clone(),
         adapter.clone(),
@@ -315,6 +415,101 @@ fn PcbWorkspaceBody(
         }
     });
 
+    let _ = &canvas_out.dock_state;
+    use boardstudio_web_ui_shared::tool_dock::{
+        DockDivider, DockIcon, DockMenu, DockMenuItem, ToolDock,
+    };
+    let pcb_dock = rsx! {
+        ToolDock { aria_label: "PCB tools",
+            DockMenu { id: "select", label: "Select".to_owned(), icon: DockIcon::Target,
+                for (kind, icon) in LayoutSelectionKind::ALL.into_iter().zip([
+                    DockIcon::Grid, DockIcon::Row, DockIcon::Column, DockIcon::Key, DockIcon::Part,
+                ]) {
+                    DockMenuItem {
+                        key: "{kind.label()}",
+                        label: kind.label().to_owned(),
+                        icon: Some(icon),
+                        checked: Some(selection_kind() == kind),
+                        onclick: move |_| on_select_kind.call(kind),
+                    }
+                }
+            }
+            DockDivider {}
+            DockMenu { id: "wiring", label: "Wiring".to_owned(), icon: DockIcon::Refresh,
+                DockMenuItem {
+                    icon: Some(DockIcon::Refresh),
+                    label: if wiring_pending { "Resolving…".to_owned() } else { "Auto-resolve".to_owned() },
+                    disabled: wiring_pending || !has_controller,
+                    onclick: move |_| on_resolve_wiring.call(()),
+                }
+                DockMenuItem {
+                    label: "Matrix".to_owned(), icon: Some(DockIcon::Grid),
+                    checked: Some(current_mode == ElectricalMode::Matrix),
+                    disabled: !wiring_plan_ready,
+                    onclick: move |_| on_set_wiring_mode.call(ElectricalMode::Matrix),
+                }
+                DockMenuItem {
+                    label: "Direct".to_owned(), icon: Some(DockIcon::Link),
+                    checked: Some(current_mode == ElectricalMode::Direct),
+                    disabled: !wiring_plan_ready,
+                    onclick: move |_| on_set_wiring_mode.call(ElectricalMode::Direct),
+                }
+            }
+            DockDivider {}
+            DockMenu { id: "layers", label: "Layers".to_owned(), icon: DockIcon::Layers,
+                for (id, label) in [
+                    ("F.Cu", "F.Cu"),
+                    ("B.Cu", "B.Cu"),
+                    ("Edge.Cuts", "Edge.Cuts"),
+                    ("Pads", "Pads"),
+                    ("Holes", "Holes"),
+                    ("Courtyards", "Courtyards"),
+                    ("References", "References"),
+                ] {
+                    {
+                        let shown = !hidden.contains(id);
+                        rsx! {
+                            DockMenuItem {
+                                key: "{id}",
+                                label: label.to_owned(),
+                                checked: Some(shown),
+                                keep_open: true,
+                                onclick: move |_| {
+                                    let mut next = hidden_layers.peek().clone();
+                                    if !next.insert(id.to_owned()) {
+                                        next.remove(id);
+                                    }
+                                    hidden_layers.set(next);
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            DockDivider {}
+            DockMenu { id: "view", label: "View".to_owned(), icon: DockIcon::Eye,
+                DockMenuItem {
+                    label: "2D".to_owned(), icon: Some(DockIcon::Grid),
+                    checked: Some(!is_3d),
+                    onclick: move |_| on_view_mode.call(false),
+                }
+                DockMenuItem {
+                    label: "3D".to_owned(), icon: Some(DockIcon::Cube),
+                    checked: Some(is_3d),
+                    onclick: move |_| on_view_mode.call(true),
+                }
+                if !is_3d {
+                    DockMenuItem {
+                        label: "Footprints".to_owned(), icon: Some(DockIcon::Layers),
+                        checked: Some(footprints_visible),
+                        keep_open: true,
+                        onclick: move |_| on_toggle_footprints.call(()),
+                    }
+                }
+            }
+        }
+    };
+
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Pcb,
@@ -322,11 +517,8 @@ fn PcbWorkspaceBody(
             objects: Some(objects),
             layers,
             inspector: Some(inspector),
-            toolbar,
-            toolbar_shelf,
-            toolbar_shelf_open,
+            tool_dock: Some(pcb_dock),
             canvas,
-            status: Some(canvas_out.dock_state.render(None, Some(is_3d), Some(on_view_mode))),
             guide,
         }
     }

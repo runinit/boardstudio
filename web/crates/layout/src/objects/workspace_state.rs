@@ -75,17 +75,6 @@ impl LayoutCommandMenu {
         }
     }
 
-    pub(crate) fn from_group_id(id: &str) -> Option<Self> {
-        match id {
-            "add" => Some(Self::Add),
-            "select" => Some(Self::Select),
-            "align" => Some(Self::Align),
-            "transform" => Some(Self::Transform),
-            "snap" => Some(Self::Snap),
-            "view" => Some(Self::View),
-            _ => None,
-        }
-    }
 }
 
 pub(crate) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {

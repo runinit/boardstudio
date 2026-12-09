@@ -255,7 +255,7 @@ pub fn KeycapsFitInspector(
                 div { class: "grid min-w-0 gap-2", "aria-label": "Clearance findings details",
                     for group in groups {
                         section { class: "grid min-w-0 gap-1.5", "aria-label": "{group.label}",
-                            h3 { class: "m-0 text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground", "{group.label}" }
+                            h3 { class: "m-0 text-[0.6875rem] font-bold uppercase tracking-[0.08em] text-muted-foreground", "{group.label}" }
                             ul { class: "m-0 grid list-none gap-1.5 p-0",
                                 for finding in group.findings {
                                     {

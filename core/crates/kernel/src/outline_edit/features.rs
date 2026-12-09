@@ -1,6 +1,52 @@
 //! Feature, connection and version lifecycle mutations for outline edits.
 use super::*;
 
+fn same_board_mirror_side(doc: &ProjectDoc, board_id: &str) -> Option<(Pose2, f64)> {
+    let pair = outline_versions::same_board_mirror_pair(doc, board_id)?;
+    let source_sign = outline_versions::source_side_sign(doc, pair)?;
+    Some((pair.mapping, source_sign))
+}
+
+fn drop_stale_same_board_mirror_sibling(
+    mirror_side: Option<(Pose2, f64)>,
+    features: &mut Vec<OutlineFeature>,
+    edited_id: &str,
+) {
+    let Some((mapping, source_sign)) = mirror_side else {
+        return;
+    };
+    let Some(edited_on_source) = features
+        .iter()
+        .find(|f| f.id() == edited_id)
+        .and_then(|f| match f {
+            OutlineFeature::Polygon { points, .. } => {
+                outline_versions::points_axis_side(mapping, points)
+            }
+            _ => None,
+        })
+        .map(|side| side * source_sign > 0.0)
+    else {
+        return;
+    };
+    if !edited_on_source {
+        return;
+    }
+    features.retain(|f| {
+        if f.id() == edited_id || !f.id().contains(":contour:") {
+            return true;
+        }
+        match f {
+            OutlineFeature::Polygon {
+                anchor_part_id: None,
+                points,
+                ..
+            } => outline_versions::points_axis_side(mapping, points)
+                .is_none_or(|side| side * source_sign >= 0.0),
+            _ => true,
+        }
+    });
+}
+
 pub(super) fn allocated_feature_id(doc: &ProjectDoc, seed: u64, requested: &str) -> String {
     let identities = persisted_identities(doc);
     if identities.iter().any(|id| id == requested) {
@@ -81,6 +127,7 @@ pub(super) fn set_feature(
             board_id,
             version_id,
         } => {
+            let mirror_side = same_board_mirror_side(doc, board_id);
             let version = version_mut(doc, board_id, version_id)?;
             let Some(current) = version
                 .geometry
@@ -94,6 +141,7 @@ pub(super) fn set_feature(
                 return Ok(vec![]);
             }
             *current = feature.clone();
+            drop_stale_same_board_mirror_sibling(mirror_side, &mut version.geometry.features, &id);
             Ok(vec![board_id.clone(), version_id.clone(), id])
         }
         OutlineEditTarget::Board { board_id } => {
@@ -248,6 +296,13 @@ pub(super) fn create_generated(
     }
     if !settings.size.is_finite() || !settings.bridge_width.is_finite() {
         return Err("The generated outline settings must be finite numbers".into());
+    }
+    if let Some(radii) = &settings.progressive_radii
+        && (radii.is_empty() || radii.len() > 8 || radii.iter().any(|r| !r.is_finite() || *r < 0.0))
+    {
+        return Err(
+            "The generated outline progressive radii must be finite nonnegative numbers".into(),
+        );
     }
     if let Some(repair) = &settings.repair
         && !(repair.maximum_gap_span.is_finite()
@@ -537,7 +592,21 @@ pub(super) fn edit_generated_perimeter(
     let version_id = unique_id("outline-version", edit.seed, &persisted_identities(doc));
     let prefix = format!("board:{board_id}:version:{version_id}");
     let mut geometry = outline_versions::snapshot(&super::resolved_doc(doc), board_id, &prefix)?;
-    let Some(feature) = geometry.features.get_mut(contour as usize) else {
+    let (target_index, target_points) = if (contour as usize) < geometry.features.len() {
+        (contour as usize, points.to_vec())
+    } else if let Some(pair) = outline_versions::same_board_mirror_pair(doc, board_id)
+        && !geometry.features.is_empty()
+    {
+        let mut reflected: Vec<Vec2> = points
+            .iter()
+            .map(|&p| boardstudio_model::mechanical::pair::inverse(pair.mapping, p))
+            .collect();
+        reflected.reverse();
+        (0, reflected)
+    } else {
+        return Err("The perimeter no longer exists".into());
+    };
+    let Some(feature) = geometry.features.get_mut(target_index) else {
         return Err("The perimeter no longer exists".into());
     };
     let operation = feature.operation();
@@ -545,7 +614,7 @@ pub(super) fn edit_generated_perimeter(
     *feature = OutlineFeature::Polygon {
         id,
         anchor_part_id: None,
-        points: points.to_vec(),
+        points: target_points,
         operation,
     };
     let provenance = active_version_id(doc, board_id);
@@ -600,10 +669,16 @@ pub(super) fn edit_feature_perimeter(
     };
     if source.ownership.is_fixed() {
         // A fixed edited outline is edited in place.
+        let mirror_side = same_board_mirror_side(doc, &board_id);
         let version = version_mut(doc, &board_id, &version_id)?;
         if !replace(&mut version.geometry.features)? {
             return Ok(vec![]);
         }
+        drop_stale_same_board_mirror_sibling(
+            mirror_side,
+            &mut version.geometry.features,
+            feature_id,
+        );
         return Ok(vec![board_id, version_id, feature_id.to_owned()]);
     }
     // Manual perimeter editing of a linked refinement creates a fixed edited copy and

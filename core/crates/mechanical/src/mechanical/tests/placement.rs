@@ -1030,3 +1030,104 @@ fn low_profile_tray_keeps_the_plate_captive_below_a_lower_rim() {
         assert!((3..=4).contains(&mounts.len()), "half {half}");
     }
 }
+
+#[test]
+fn automatic_battery_centers_inside_split_half_with_wall_clearance_and_prefers_controller_half() {
+    use crate::mechanical::placement::battery;
+
+    let left_half = rectangle(-100.0, -40.0, -20.0, 40.0);
+    let right_half = rectangle(20.0, -40.0, 100.0, 40.0);
+    let contours = [left_half.clone(), right_half.clone()];
+
+    // Symmetric split with MX switches on both halves and controller ONLY on the
+    // right half: must land comfortably inside the right half (near its controller
+    // and well clear of the inner gap edge at x = 20).
+    let mut parts = Vec::new();
+    for half_x in [-85.0, 35.0] {
+        for col in 0..3 {
+            for row in 0..3 {
+                parts.push(part_at(
+                    &format!("sw-{half_x}-{col}-{row}"),
+                    "mx",
+                    half_x + col as f64 * 19.05,
+                    -20.0 + row as f64 * 19.05,
+                ));
+            }
+        }
+    }
+    parts.push(part_at("mcu-right", "nano", 34.0, 15.0));
+    let mut doc = configured(parts, vec![mx(), nano()]);
+    doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    let config = doc.mechanical.as_ref().unwrap();
+    let map = occupy(&doc);
+    let placed = battery(config, &contours, None, &map).expect("battery fits in split half");
+    assert!(
+        placed.at.x > 20.0,
+        "battery must prefer the controller-bearing right half, got {:?}",
+        placed.at
+    );
+    let edge_clear = edge_distance(&right_half.points, placed.at);
+    let min_possible = placed.size.x.min(placed.size.y) / 2.0 + config.clearance.max(0.5);
+    assert!(
+        edge_clear >= min_possible + 2.5,
+        "battery must keep comfortable wall clearance rather than hugging the split gap: edge_clear={edge_clear}, min={min_possible}, at={:?}",
+        placed.at
+    );
+}
+
+#[test]
+fn battery_fit_finds_tight_centerline_slot_and_prefers_hotswap_over_pin_depth() {
+    use crate::mechanical::placement::{BatteryFit, battery_fit};
+
+    // Part A: 31.2 mm wide bay for a 30x20x6 cell with an obstacle at center.y=30
+    // so only the centerline x=15.6 fits away from y=30 (off the 1.25 mm step grid).
+    let narrow = [rectangle(0.0, 0.0, 31.2, 60.0)];
+    let config = configuration("board");
+    let mut map = KeepoutMap::from_configuration(&config);
+    map.add_volume(
+        "center-blocker",
+        KeepoutKind::ComponentBody,
+        &CaseOpening {
+            points: rectangle(10.0, 27.0, 21.0, 33.0).points,
+            z: -10.0,
+            height: 10.0,
+        },
+        &config,
+    );
+    let fit = BatteryFit {
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        near: None,
+    };
+    let placed = battery_fit(&config, &narrow, None, &map, &fit)
+        .expect("centerline injection must find the exact-fit 31.2 mm slot");
+    assert!((placed.at.x - 15.6).abs() < 1e-6, "got {:?}", placed.at);
+
+    // Part B: board covered with soldered pins (-4.1) on the closer left side and
+    // hotswap sockets (-3.6) on the right side: must choose the shallower hotswap ceiling.
+    let wide = [rectangle(0.0, 0.0, 120.0, 60.0)];
+    let mut mixed_map = KeepoutMap::from_configuration(&config);
+    mixed_map.add_with_z(
+        "solder-pins",
+        KeepoutKind::SwitchPin,
+        rectangle(0.0, 0.0, 75.0, 60.0).points,
+        (-4.1, -1.6),
+    );
+    mixed_map.add_with_z(
+        "hotswap-sockets",
+        KeepoutKind::HotswapSocket,
+        rectangle(75.0, 0.0, 120.0, 60.0).points,
+        (-3.6, -1.6),
+    );
+    let placed = battery_fit(&config, &wide, None, &mixed_map, &fit)
+        .expect("battery fits below hotswap sockets");
+    assert!(
+        placed.at.x > 75.0,
+        "must prefer shallower hotswap zone over deeper solder-pin zone: {:?}",
+        placed.at
+    );
+}

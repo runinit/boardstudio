@@ -199,7 +199,7 @@ pub(super) fn saved_projects_section(
                 EmptyDescription { "Start a new project, import a .boardstudio file, or open one of the demos above." }
             }
         } else if !query.trim().is_empty() {
-            p { class: "my-3.5 text-muted-foreground text-[13px]", "No keyboards match your search." }
+            p { class: "my-3.5 text-muted-foreground text-[0.8125rem]", "No keyboards match your search." }
         }
     }
 }

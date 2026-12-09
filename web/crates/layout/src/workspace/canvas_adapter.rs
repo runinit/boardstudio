@@ -81,6 +81,7 @@ pub(crate) struct CanvasAdapter {
 pub(crate) struct LayoutPointer {
     pub matrix_pointer_down: EventHandler<MatrixPointerDown>,
     pub part_pointer_down: EventHandler<PartPointerDown>,
+    pub outline_pointer_down: EventHandler<PointerEvent>,
 }
 
 enum LiveGesture {
@@ -301,9 +302,11 @@ pub(crate) fn build_canvas_pointer(input: CanvasPointerInput) -> LayoutPointer {
         range_ids: Rc::new(visible_ids),
     });
     let m = s.clone();
+    let o = s.clone();
     LayoutPointer {
         matrix_pointer_down: use_callback(move |r| m.on_down(CanvasHit::Matrix(r))),
         part_pointer_down: use_callback(move |r| s.on_down(CanvasHit::Part(r))),
+        outline_pointer_down: use_callback(move |ev| o.on_outline_down(ev)),
     }
 }
 
@@ -572,6 +575,45 @@ impl CanvasSurface {
         submit_sel(rt, ad, sc, context, eff, rng);
         self.sync_layout_target();
         Some(mode)
+    }
+
+    fn on_outline_down(&self, ev: PointerEvent) {
+        let ptr = PointerSample::from_event(&ev);
+        if ptr.button() != 0 {
+            return;
+        }
+        self.interaction.sync_control(ptr.ctrl_key());
+        if self.interaction.current().is_some()
+            || self.interaction.pan_armed()
+            || !owner_ok(&self.runtime, self.workspace, &self.owner)
+            || !self.scope_ok()
+            || !self.runtime.with_model(|m| m.gesture.is_none())
+            || self.try_splay_pick(&ev, true)
+        {
+            return;
+        }
+        prevent_and_focus(&ev, &self.svg);
+        let board_id = self.scope.board_id.clone();
+        if let Some(selected) = self.adapter.selected_context.peek().as_ref()
+            && selected.scope == self.scope
+            && matches!(
+                &selected.context,
+                TreeContext::Outline { board_id: cur }
+                | TreeContext::OutlineVersion { board_id: cur, .. }
+                    if *cur == board_id
+            )
+        {
+            return;
+        }
+        submit_sel(
+            &self.runtime,
+            &self.adapter,
+            &self.scope,
+            TreeContext::Outline { board_id },
+            SelectionMode::Replace,
+            Vec::new(),
+        );
+        self.sync_layout_target();
     }
 
     fn on_down(&self, hit: CanvasHit) {

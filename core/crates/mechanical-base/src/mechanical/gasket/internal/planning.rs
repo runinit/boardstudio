@@ -701,7 +701,11 @@ impl InternalGasket<'_> {
                         .map(|candidate| {
                             (
                                 candidate,
-                                if automatic { 5. } else { foam.length },
+                                if automatic {
+                                    crate::mechanical::rules::MIN_GASKET_SUPPORT_LENGTH_MM
+                                } else {
+                                    foam.length
+                                },
                                 Some("No clear support fits this count; reduce the count or adjust the gasket, openings or closures.".into()),
                             )
                         })
@@ -792,7 +796,7 @@ impl InternalGasket<'_> {
             .chain(linked)
             .collect();
         let lengths: Vec<f64> = if automatic {
-            vec![80., 60., 40., 30., 20., 15., 10., 8., 5.]
+            crate::mechanical::rules::STANDARD_GASKET_SUPPORT_LENGTHS_MM.to_vec()
         } else {
             vec![foam.length]
         };
@@ -800,12 +804,12 @@ impl InternalGasket<'_> {
         let budget =
             (!automatic_count).then_some(settings.support_count.saturating_sub(pinned.len()));
         let pinned_candidates: Vec<_> = pinned.iter().map(|(_, c)| c.clone()).collect();
-        let plan_with_margin = |margin: f64| {
+        let plan_with_margins = |margins: (f64, f64)| {
             placement::plan(
                 &region,
                 budget,
                 &lengths,
-                margin,
+                margins,
                 &pinned_candidates,
                 |c, length, planned| {
                     let pocket = self.pocket(c, length, foam.width);
@@ -848,26 +852,32 @@ impl InternalGasket<'_> {
             && let Some(spec) = self.magnetic_rail_spec()
         {
             // Reserve run end space for a magnetic rail when auto-sizing
-            // discrete gasket tabs, falling back if side coverage would drop.
+            // discrete gasket tabs, stepping down from both ends to one end
+            // before dropping rail reservation.
             let rail_margin = base_margin.max(
                 spec.min_segment_length_mm
                     + 2.0 * spec.min_wall_mm
                     + TAB_MARGIN
                     + 2.0 * self.env.clearance,
             );
-            let reserved = plan_with_margin(rail_margin);
-            let normals: Vec<Vec2> = pinned_candidates
-                .iter()
-                .chain(reserved.iter().map(|(c, _)| c))
-                .map(|c| c.normal)
-                .collect();
-            if has_balanced_perimeter_coverage(&normals) {
-                reserved
-            } else {
-                plan_with_margin(base_margin)
-            }
+            [
+                (rail_margin, rail_margin),
+                (base_margin, rail_margin),
+                (rail_margin, base_margin),
+            ]
+            .into_iter()
+            .map(plan_with_margins)
+            .find(|planned| {
+                let normals: Vec<Vec2> = pinned_candidates
+                    .iter()
+                    .chain(planned.iter().map(|(c, _)| c))
+                    .map(|c| c.normal)
+                    .collect();
+                has_balanced_perimeter_coverage(&normals)
+            })
+            .unwrap_or_else(|| plan_with_margins((base_margin, base_margin)))
         } else {
-            plan_with_margin(base_margin)
+            plan_with_margins((base_margin, base_margin))
         };
         let slots: Vec<usize> = if automatic_count {
             let mut taken: Vec<usize> = local

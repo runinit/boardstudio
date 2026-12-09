@@ -21,7 +21,13 @@ use dioxus_primitives::combobox::{
 };
 use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
-use crate::ui::icons::{Check, ChevronsUpDown};
+use crate::{
+    dom,
+    ui::{
+        choice_popup::use_choice_popup,
+        icons::{Check, ChevronsUpDown},
+    },
+};
 
 // Concrete over `String`: `dioxus_primitives::combobox` is instantiated exactly once.
 // Callers with other key types map `T <-> String` (see `SelectField`'s index keys).
@@ -64,6 +70,9 @@ pub struct ComboboxProps {
 
 #[component]
 pub fn Combobox(props: ComboboxProps) -> Element {
+    let (open, set_open, mut root) =
+        use_choice_popup(props.open, (props.default_open)(), props.on_open_change);
+    let primitive_open = use_memo(move || Some(open()));
     let (input_identity, root_attributes): (Vec<_>, Vec<_>) = props
         .attributes
         .into_iter()
@@ -80,7 +89,10 @@ pub fn Combobox(props: ComboboxProps) -> Element {
             attribute.namespace.is_none()
                 && matches!(attribute.name, "aria-invalid" | "aria-describedby")
         });
-    let base = attributes!(div { class: "relative inline-block w-full", "data-slot": "combobox" });
+    let base = attributes!(div {
+        class: "relative inline-block w-full", "data-slot": "combobox",
+        onmounted: move |event| root.set(dom::mounted_element(&event)),
+    });
     let merged = merge_attributes(vec![base, root_attributes]);
     rsx! {
         combobox::Combobox {
@@ -88,9 +100,8 @@ pub fn Combobox(props: ComboboxProps) -> Element {
             default_value: props.default_value,
             on_value_change: props.on_value_change,
             disabled: props.disabled,
-            open: props.open,
-            default_open: props.default_open,
-            on_open_change: props.on_open_change,
+            open: ReadSignal::from(primitive_open),
+            on_open_change: set_open,
             query: props.query,
             default_query: props.default_query,
             on_query_change: props.on_query_change,
@@ -109,8 +120,9 @@ pub fn Combobox(props: ComboboxProps) -> Element {
                 ChevronsUpDown { class: "pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" }
             }
             combobox::ComboboxList {
-                class: "absolute top-[calc(100%+4px)] left-0 min-w-full z-50 p-1 rounded-md bg-card shadow-md max-h-[300px] overflow-auto transition-all duration-200 origin-top data-[state=closed]:opacity-0 data-[state=closed]:scale-95 data-[state=closed]:pointer-events-none data-[state=open]:opacity-100 data-[state=open]:scale-100",
+                class: "absolute top-[calc(100%+0.25rem)] start-0 w-full z-50 p-1 rounded-md border border-border bg-card shadow-md max-h-[min(18.75rem,50dvh)] overflow-y-auto overscroll-contain",
                 "data-slot": "combobox-list",
+                inert: (!open()).then_some(""),
                 aria_label: props.list_aria_label.clone(),
                 {props.children}
             }

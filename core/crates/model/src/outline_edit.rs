@@ -52,6 +52,9 @@ pub enum OutlineChange {
     SetSize {
         size: f64,
     },
+    SetProgressiveRadii {
+        radii: Vec<f64>,
+    },
     SetBridgeWidth {
         bridge_width: f64,
     },

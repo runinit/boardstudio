@@ -526,7 +526,7 @@ fn GeneratorParameterField(
         return rsx! {
             div { class: "grid min-w-0 gap-1.5",
                 FieldLabel { "{label}" }
-                p { class: "m-0 min-w-0 break-all font-mono text-[11px] text-muted-foreground",
+                p { class: "m-0 min-w-0 break-all font-mono text-[0.6875rem] text-muted-foreground",
                     if current.is_empty() { "None attached" } else { "{current}" }
                 }
                 div { class: "flex flex-wrap items-center gap-2",
@@ -655,7 +655,7 @@ fn GeneratorParameterField(
                         div { class: "flex justify-end",
                             Button {
                                 variant: ButtonVariant::Ghost,
-                                class: "h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground",
+                                class: "h-6 px-2 text-[0.6875rem] text-muted-foreground hover:text-foreground",
                                 onclick: move |_| on_change.call(Value::String(String::new())),
                                 "Clear {label}"
                             }

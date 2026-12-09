@@ -732,7 +732,7 @@ impl Renderer {
 
     fn update_scene_bounds(&mut self) {
         let unbatched = self.scene.objects.iter().flat_map(|o| {
-            let base = o.base_transform;
+            let base = o.base_transform * o.template_transform;
             o.local_aabb.into_iter().flat_map(move |(min, max)| {
                 aabb_corners(min, max)
                     .into_iter()
@@ -889,94 +889,171 @@ impl Renderer {
         mut item: SceneObject,
         fingerprint: MeshFingerprint,
     ) -> RenderObject {
-        item.materialize_template_mesh();
-        let geometry = if let Some(raw) = &item.raw_mesh {
-            GpuMesh::from_raw(&self.gpu.context, raw)
-        } else {
-            GpuMesh::new(&self.gpu.context, &item.mesh)
-        };
         let print_layer = is_print_layer(&item.groups);
         let has_precomputed_edges = item.precomputed_edges.is_some();
-        let mut finite_shadow_vertices = true;
-        let (low, high) = if item.raw_mesh.is_some() && item.cached_fingerprint.is_some() {
-            // Cached board bodies, selection strokes, and print layers have finite
-            // generated vertices and no CAD lines; reuse the precomputed AABB.
-            let bounds = geometry.aabb();
-            (bounds.min(), bounds.max())
-        } else if let Some(raw) = &item.raw_mesh {
-            bounds_of(
-                raw.positions
-                    .iter()
-                    .copied()
-                    .map(Vec3::from)
-                    .chain(item.lines.iter().copied())
-                    .inspect(|point| {
-                        finite_shadow_vertices &=
-                            point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                    }),
+        let (
+            geometry,
+            local_aabb,
+            finite_shadow_vertices,
+            triangles,
+            edges_pending,
+            lines,
+            template_transform,
+            shared_template,
+        ) = if item.raw_mesh.is_none()
+            && let Some(inst) = item.template.as_ref().filter(|inst| {
+                !inst.has_instance_lines && is_positive_rigid_transform(inst.transform)
+            }) {
+            let tpl = Rc::clone(&inst.template);
+            let template_transform = inst.transform;
+            let (local_aabb, finite_shadow_vertices) = tpl.local_bounds();
+            let gpu_aabb = match local_aabb {
+                Some((low, high)) => AxisAlignedBoundingBox::new_with_positions(&[low, high]),
+                None => AxisAlignedBoundingBox::EMPTY,
+            };
+            let mut geometry = tpl.gpu_mesh(&self.gpu.context, gpu_aabb).clone();
+            let initial_world = item.base_transform * template_transform;
+            geometry.set_transformation(initial_world);
+            let tpl_tris = tpl.triangles_rc();
+            let edges_pending = if print_layer {
+                false
+            } else if has_precomputed_edges {
+                tpl.lines.is_empty()
+            } else {
+                !tpl_tris.is_empty() && tpl.lines.is_empty()
+            };
+            let triangles = RenderTriangles::Ready(Rc::clone(tpl_tris));
+            let lines = tpl
+                .gpu_lines(
+                    &self.gpu.context,
+                    &self.gpu.gl,
+                    &self.gpu.line_vertex_shader,
+                )
+                .map(|mut world_lines| {
+                    world_lines.transformation = initial_world;
+                    Gm::new(
+                        world_lines,
+                        SectionMaterial {
+                            physical: Renderer::line_material(&self.gpu.context),
+                            section: None,
+                            depth_only: false,
+                        },
+                    )
+                });
+            (
+                geometry,
+                local_aabb,
+                finite_shadow_vertices,
+                triangles,
+                edges_pending,
+                lines,
+                template_transform,
+                Some(tpl),
             )
-        } else if (print_layer || has_precomputed_edges) && item.cached_fingerprint.is_some() {
-            // Cached PCB print layers and board bodies have finite generated
-            // vertices and no CAD lines; reuse the bounds three-d just computed.
-            let bounds = geometry.aabb();
-            (bounds.min(), bounds.max())
         } else {
-            // AABB min/max can ignore NaN, so certify finiteness during the same walk.
-            bounds_of(
-                mesh_positions(&item.mesh)
-                    .iter()
-                    .chain(&item.lines)
-                    .copied()
-                    .inspect(|point| {
-                        finite_shadow_vertices &=
-                            point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
-                    }),
-            )
-        };
-        let local_aabb = low.x.is_finite().then_some((low, high));
-        // CAD lines already outline the object in every mode. Print layers
-        // and keycap ink have no feature outlines. Objects with analytic
-        // precomputed edges only need CPU triangles on ray-pick, not on upload.
-        let (triangles, edges_pending) = if let Some(raw) = &item.raw_mesh {
-            if print_layer {
+            item.materialize_template_mesh();
+            let geometry = if let Some(raw) = &item.raw_mesh {
+                GpuMesh::from_raw(&self.gpu.context, raw)
+            } else {
+                GpuMesh::new(&self.gpu.context, &item.mesh)
+            };
+            let mut finite_shadow_vertices = true;
+            let (low, high) = if item.raw_mesh.is_some() && item.cached_fingerprint.is_some() {
+                // Cached board bodies, selection strokes, and print layers have finite
+                // generated vertices and no CAD lines; reuse the precomputed AABB.
+                let bounds = geometry.aabb();
+                (bounds.min(), bounds.max())
+            } else if let Some(raw) = &item.raw_mesh {
+                bounds_of(
+                    raw.positions
+                        .iter()
+                        .copied()
+                        .map(Vec3::from)
+                        .chain(item.lines.iter().copied())
+                        .inspect(|point| {
+                            finite_shadow_vertices &=
+                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                        }),
+                )
+            } else if (print_layer || has_precomputed_edges) && item.cached_fingerprint.is_some() {
+                // Cached PCB print layers and board bodies have finite generated
+                // vertices and no CAD lines; reuse the bounds three-d just computed.
+                let bounds = geometry.aabb();
+                (bounds.min(), bounds.max())
+            } else {
+                // AABB min/max can ignore NaN, so certify finiteness during the same walk.
+                bounds_of(
+                    mesh_positions(&item.mesh)
+                        .iter()
+                        .chain(&item.lines)
+                        .copied()
+                        .inspect(|point| {
+                            finite_shadow_vertices &=
+                                point.x.is_finite() && point.y.is_finite() && point.z.is_finite();
+                        }),
+                )
+            };
+            let local_aabb = low.x.is_finite().then_some((low, high));
+            // CAD lines already outline the object in every mode. Print layers
+            // and keycap ink have no feature outlines. Objects with analytic
+            // precomputed edges only need CPU triangles on ray-pick, not on upload.
+            let (triangles, edges_pending) = if let Some(raw) = &item.raw_mesh {
+                if print_layer {
+                    (
+                        RenderTriangles::PickOnly(
+                            PickMesh::Raw(Rc::clone(raw)),
+                            Default::default(),
+                        ),
+                        false,
+                    )
+                } else if has_precomputed_edges {
+                    (
+                        RenderTriangles::PickOnly(
+                            PickMesh::Raw(Rc::clone(raw)),
+                            Default::default(),
+                        ),
+                        item.lines.is_empty(),
+                    )
+                } else {
+                    let triangles = raw_mesh_triangles(raw);
+                    let edges_pending = !triangles.is_empty() && item.lines.is_empty();
+                    (RenderTriangles::Ready(Rc::from(triangles)), edges_pending)
+                }
+            } else if print_layer {
                 (
-                    RenderTriangles::PickOnly(PickMesh::Raw(Rc::clone(raw)), Default::default()),
+                    RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
                     false,
                 )
             } else if has_precomputed_edges {
                 (
-                    RenderTriangles::PickOnly(PickMesh::Raw(Rc::clone(raw)), Default::default()),
+                    RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
                     item.lines.is_empty(),
                 )
             } else {
-                let triangles = raw_mesh_triangles(raw);
+                let triangles = mesh_triangles(&item.mesh);
                 let edges_pending = !triangles.is_empty() && item.lines.is_empty();
                 (RenderTriangles::Ready(Rc::from(triangles)), edges_pending)
-            }
-        } else if print_layer {
+            };
+            let lines = (!item.lines.is_empty()).then(|| {
+                make_world_lines(
+                    &self.gpu.context,
+                    &self.gpu.gl,
+                    &self.gpu.line_vertex_shader,
+                    &item.lines,
+                    AxisAlignedBoundingBox::new_with_positions(&item.lines),
+                )
+            });
             (
-                RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
-                false,
+                geometry,
+                local_aabb,
+                finite_shadow_vertices,
+                triangles,
+                edges_pending,
+                lines,
+                Mat4::identity(),
+                None,
             )
-        } else if has_precomputed_edges {
-            (
-                RenderTriangles::PickOnly(PickMesh::Cpu(item.mesh.clone()), Default::default()),
-                item.lines.is_empty(),
-            )
-        } else {
-            let triangles = mesh_triangles(&item.mesh);
-            let edges_pending = !triangles.is_empty() && item.lines.is_empty();
-            (RenderTriangles::Ready(Rc::from(triangles)), edges_pending)
         };
-        let lines = (!item.lines.is_empty()).then(|| {
-            make_world_lines(
-                &self.gpu.context,
-                &self.gpu.gl,
-                &self.gpu.line_vertex_shader,
-                &item.lines,
-                AxisAlignedBoundingBox::new_with_positions(&item.lines),
-            )
-        });
         let physical = solid_material(&self.gpu.context, &item);
         let base_color = physical.albedo;
         let material = SectionMaterial {
@@ -1004,6 +1081,8 @@ impl Renderer {
             precomputed_edges: item.precomputed_edges,
             object: Gm::new(geometry, material),
             base_transform: item.base_transform,
+            template_transform,
+            shared_template,
             pcb_placed: item.pcb_placed,
             pose: Mat4::identity(),
             handle_length: None,
@@ -1011,6 +1090,14 @@ impl Renderer {
             scene_order: 0,
         }
     }
+}
+
+fn is_positive_rigid_transform(transform: Mat4) -> bool {
+    let scale2 = transform.x.truncate().magnitude2();
+    (scale2 - 1.0).abs() <= 1e-4
+        && super::batching::is_rigid_or_uniform_scale(transform)
+        && transform.determinant() > 0.0
+        && transform.w == Vec4::new(transform.w.x, transform.w.y, transform.w.z, 1.0)
 }
 
 #[derive(Clone, Copy)]

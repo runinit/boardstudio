@@ -1,4 +1,5 @@
 use super::*;
+use boardstudio_web_ui_shared::inspector_fields::NumericField;
 
 pub(super) fn outline_primary_settings(
     view: &BoardInspectorView,
@@ -15,8 +16,10 @@ pub(super) fn outline_primary_settings(
         CornerStyle::Fillet => "Fillet radius",
         _ => "Chamfer size",
     };
-    let show_corner_size = settings.settings.corners != CornerStyle::Sharp;
+    let is_progressive = settings.settings.corners == CornerStyle::Progressive;
+    let show_corner_size = settings.settings.corners != CornerStyle::Sharp && !is_progressive;
     let show_margin = envelope_editable && settings.envelope_margin.is_some();
+    let progressive_radii = settings.settings.effective_progressive_radii();
     rsx! {
         if versions.has_generated || versions.active_version_id.is_some() {
             SubSection { title: "Corners".to_owned(),
@@ -28,9 +31,87 @@ pub(super) fn outline_primary_settings(
                     options: vec![
                         (CornerStyle::Sharp, "Sharp".to_owned()),
                         (CornerStyle::Fillet, "Fillet".to_owned()),
+                        (CornerStyle::Progressive, "Progressive".to_owned()),
                         (CornerStyle::Chamfer, "Chamfer".to_owned()),
                     ],
                     on_select: commit_setting(session.clone(), OutlineEdit::SetCorners),
+                }
+            }
+            if is_progressive {
+                SubSection { title: "Fillet radii (mm)".to_owned(),
+                    div { class: "grid min-w-0 gap-1.5",
+                        p { class: "od-hint m-0",
+                            "Tries each radius from largest to smallest until it fits each corner."
+                        }
+                        div { class: "outline-fillet-tiers",
+                            for (index, radius) in progressive_radii.iter().copied().enumerate() {
+                                div {
+                                    key: "progressive-tier-{index}",
+                                    class: "outline-fillet-tier",
+                                    NumericField {
+                                        label: format!("Tier {}", index + 1),
+                                        value: radius,
+                                        min: 0.0,
+                                        step: 0.1,
+                                        unit: "mm",
+                                        disabled_reason: (!enabled).then(|| "Editing is unavailable".to_owned()),
+                                        on_commit: {
+                                            let session = session.clone();
+                                            let mut radii = progressive_radii.clone();
+                                            move |value: f64| {
+                                                if let Some(slot) = radii.get_mut(index) {
+                                                    *slot = value;
+                                                    session.update(OutlineEdit::SetProgressiveRadii(radii.clone()));
+                                                }
+                                            }
+                                        },
+                                    }
+                                    if progressive_radii.len() > 1 {
+                                        Button {
+                                            variant: ButtonVariant::Ghost,
+                                            class: "outline-fillet-remove h-7 px-1.5 text-xs",
+                                            aria_label: format!("Remove fillet tier {}", index + 1),
+                                            disabled: !enabled,
+                                            onclick: {
+                                                let session = session.clone();
+                                                let mut radii = progressive_radii.clone();
+                                                move |_| {
+                                                    if radii.len() > 1 {
+                                                        radii.remove(index);
+                                                        session.update(OutlineEdit::SetProgressiveRadii(radii.clone()));
+                                                    }
+                                                }
+                                            },
+                                            "×"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if progressive_radii.len() < 6 {
+                            Button {
+                                variant: ButtonVariant::Secondary,
+                                class: "justify-self-start h-7 px-2 text-xs",
+                                aria_label: "Add progressive fillet tier".to_owned(),
+                                disabled: !enabled,
+                                onclick: {
+                                    let session = session.clone();
+                                    let mut radii = progressive_radii.clone();
+                                    move |_| {
+                                        let next = radii
+                                            .last()
+                                            .copied()
+                                            .map(|last| ((last * 0.5) * 2.0).round() * 0.5)
+                                            .unwrap_or(1.0)
+                                            .max(0.5);
+                                        radii.push(next);
+                                        session.update(OutlineEdit::SetProgressiveRadii(radii.clone()));
+                                    }
+                                },
+                                "+ Add tier"
+                            }
+                        }
+                    }
                 }
             }
             if show_corner_size || show_margin || envelope_editable {

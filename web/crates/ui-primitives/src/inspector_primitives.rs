@@ -34,7 +34,7 @@ pub fn StatusBadge(label: String, #[props(default)] tone: StatusBadgeTone) -> El
     }
 }
 
-/// Uppercase 11px inspector section heading (`<h2>`) with optional right-aligned [`StatusBadge`].
+/// Inspector section heading (`<h2>`) with optional right-aligned [`StatusBadge`].
 #[component]
 pub fn SectionHeading(
     title: String,
@@ -72,7 +72,7 @@ pub fn PanelSection(
 
 /// Top-level collapsible right-panel accordion (`<details class="od-panel-section od-panel-accordion">`).
 ///
-/// Uses the uppercase 11px `.od-section-title` header as `<summary>` with an optional
+/// Uses the shared `.od-section-title` header as `<summary>` with an optional
 /// [`StatusBadge`] and a right-aligned chevron that rotates 180deg when open, matching
 /// OpenDesign Workbench v2's `.case-settings-accordion` / `.pin-overrides` methodology.
 /// Set `lazy: true` to defer mounting heavy children until the accordion is first opened.
@@ -311,7 +311,7 @@ pub fn OptionTogglePills<T: Clone + PartialEq + 'static>(
                 button {
                     key: "{index}",
                     r#type: "button",
-                    class: "od-option-pill inline-flex h-[26px] max-w-full min-w-0 items-center truncate rounded-[5px] border border-border bg-transparent px-2 text-[11px] font-semibold leading-none text-muted-foreground disabled:pointer-events-none disabled:opacity-50 hover:bg-(--hover-surface) hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-transparent aria-pressed:bg-(--choice-fill) aria-pressed:text-(--choice-ink) aria-pressed:hover:bg-(--choice-fill) aria-pressed:hover:text-(--choice-ink)",
+                    class: "od-option-pill inline-flex h-[1.625rem] max-w-full min-w-0 items-center truncate rounded-[5px] border border-border bg-transparent px-2 text-[0.6875rem] font-semibold leading-none text-muted-foreground disabled:pointer-events-none disabled:opacity-50 hover:bg-(--hover-surface) hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-transparent aria-pressed:bg-(--choice-fill) aria-pressed:text-(--choice-ink) aria-pressed:hover:bg-(--choice-fill) aria-pressed:hover:text-(--choice-ink)",
                     aria_pressed: pressed,
                     disabled,
                     title: disabled_reason.clone(),

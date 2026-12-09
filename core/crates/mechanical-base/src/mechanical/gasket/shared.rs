@@ -412,7 +412,7 @@ pub fn fallback_gasket_layout() -> MechanicalGasketLayout {
         minimum_foam_thickness: None,
         preset_id: None,
         material: None,
-        length: 12.,
+        length: crate::mechanical::rules::MIN_GASKET_SUPPORT_LENGTH_MM,
         width: 3.,
         thickness: 2.,
         compression: 0.15,

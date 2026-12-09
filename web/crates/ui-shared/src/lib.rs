@@ -50,7 +50,7 @@ pub mod footprint_graphics;
 mod generator_preview_defaults;
 pub mod inspector_fields;
 pub use boardstudio_web_ui_primitives::{
-    inspector_primitives, keyboard, layer_dock, stage_toolbar,
+    inspector_primitives, keyboard, layer_dock, tool_dock,
 };
 pub mod layout_camera;
 pub mod local_pan_zoom;

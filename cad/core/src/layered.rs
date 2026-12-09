@@ -3,6 +3,7 @@ pub(super) mod bands;
 pub(crate) mod brep;
 mod brep3d;
 pub(crate) mod build;
+mod chamfer_geom;
 mod contours;
 mod feature;
 mod pcb;

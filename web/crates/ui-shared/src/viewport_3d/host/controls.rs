@@ -602,11 +602,13 @@ pub(crate) const fn viewport_command_action(command: Viewport3dCommand) -> Camer
         Viewport3dCommand::View(CameraViewPreset::Top) => |host| host.view("top"),
         Viewport3dCommand::View(CameraViewPreset::Bottom) => |host| host.view("bottom"),
         Viewport3dCommand::View(CameraViewPreset::Isometric) => |host| host.view("isometric"),
+        Viewport3dCommand::View(CameraViewPreset::Front) => |host| host.view("front"),
+        Viewport3dCommand::View(CameraViewPreset::Side) => |host| host.view("side"),
         Viewport3dCommand::SetPose(_) => |_| Ok(()),
     }
 }
 
-pub(crate) const CAMERA_VIEWS: [(&str, &str, Viewport3dCommand); 3] = [
+pub(crate) const CAMERA_VIEWS: [(&str, &str, Viewport3dCommand); 5] = [
     (
         "Top",
         "Top view",
@@ -621,6 +623,16 @@ pub(crate) const CAMERA_VIEWS: [(&str, &str, Viewport3dCommand); 3] = [
         "Isometric",
         "Isometric view",
         Viewport3dCommand::View(CameraViewPreset::Isometric),
+    ),
+    (
+        "Front",
+        "Front view",
+        Viewport3dCommand::View(CameraViewPreset::Front),
+    ),
+    (
+        "Side",
+        "Side view",
+        Viewport3dCommand::View(CameraViewPreset::Side),
     ),
 ];
 
@@ -702,6 +714,8 @@ fn viewer_control_icon(label: &str) -> Element {
         "Fit" => "M7 2H2v5M13 2h5v5M2 13v5h5M18 13v5h-5M6 6h8v8H6z",
         "Top" => "M3 5h14v11H3zM3 5l7-3 7 3M7 8h6",
         "Bottom" => "M3 4h14v11H3zM3 15l7 3 7-3M7 12h6",
+        "Front" => "M3 4h14v12H3zM3 10h14M7 7h6",
+        "Side" => "M4 3h12v14H4zM10 3v14M7 7h6",
         "Orbit" => "M16 6a7 7 0 1 0 1 7M16 2v4h-4M10 8v4M8 10h4",
         "Pan" => "M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3M5 7l-3 3 3 3M15 7l3 3-3 3",
         "Shaded" => "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8",
@@ -802,5 +816,29 @@ mod tests {
         bridge.unregister(token);
         assert_eq!(bridge.snapshot_camera_pose(), None);
         assert!(!bridge.restore_camera_pose([0.0, 0.0, 0.0, 0.5, 0.5, 100.0, 34.0]));
+    }
+
+    #[test]
+    fn camera_views_include_front_and_side_presets() {
+        assert_eq!(CAMERA_VIEWS.len(), CameraViewPreset::ALL.len());
+        for preset in CameraViewPreset::ALL {
+            assert!(
+                CAMERA_VIEWS
+                    .iter()
+                    .any(|(_, _, command)| *command == Viewport3dCommand::View(preset)),
+                "missing CAMERA_VIEWS entry for {}",
+                preset.as_str()
+            );
+            // Every preset must dispatch to a renderer view name.
+            let _action: CameraAction =
+                viewport_command_action(Viewport3dCommand::View(preset));
+        }
+        assert_eq!(
+            CAMERA_VIEWS
+                .iter()
+                .filter(|(name, _, _)| matches!(*name, "Front" | "Side"))
+                .count(),
+            2
+        );
     }
 }

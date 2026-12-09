@@ -1,6 +1,7 @@
 use boardstudio_model::model::{
-    BoardReference, Contour, KeycapBoardSettings, KeycapConfiguration, Matrix, Part,
-    PartDefinition, PartKind, PcbModel, PcbPreview, Pose2, ProjectDoc, Side, Transform, Vec2,
+    BoardReference, Contour, KeycapBoardSettings, KeycapConfiguration, KeycapMount, Matrix,
+    MechanicalSwitchFamily, Part, PartDefinition, PartKind, PcbModel, PcbPreview, Pose2,
+    ProjectDoc, Side, Transform, Vec2,
 };
 use boardstudio_web_host::renderer_host::{LegendDecal, SceneMeshEntry};
 use serde_json::{Value, json};
@@ -14,8 +15,11 @@ mod legend;
 
 use boardstudio_model::keycaps::{keycap_display_size, resolve_keycap_colors};
 pub(super) use keycap::PrismPlacement;
+#[cfg(test)]
+use keycap::procedural_keycap_shape;
 use keycap::{
-    procedural_keycap_color, procedural_keycap_shape, push_keycap_mesh, push_tapered_prism,
+    procedural_keycap_color, procedural_keycap_shape_for_mount, push_keycap_mesh,
+    push_tapered_prism,
 };
 pub(super) use legend::{cad_decal, legacy_key_bindings, procedural_legend};
 use legend::{key_role, legend_color, procedural_decal};
@@ -430,6 +434,42 @@ impl<'a> ProceduralLayout<'a> {
         let profile = key_settings
             .and_then(|s| s.profile)
             .or_else(|| matrix_settings.and_then(|s| s.profile));
+        let mount = key_settings
+            .and_then(|s| s.mount)
+            .or_else(|| matrix_settings.and_then(|s| s.mount))
+            .or_else(|| {
+                let family = definition
+                    .mechanical_profile
+                    .as_ref()
+                    .and_then(|p| p.switch_family)
+                    .or_else(|| {
+                        document
+                            .mechanical
+                            .as_ref()
+                            .and_then(|cfg| {
+                                cfg.profiles
+                                    .iter()
+                                    .find(|p| p.definition_id == definition.id)
+                            })
+                            .and_then(|p| p.switch_family)
+                    });
+                match family {
+                    Some(MechanicalSwitchFamily::ChocV1) => Some(KeycapMount::ChocV1),
+                    Some(MechanicalSwitchFamily::ChocV2) => Some(KeycapMount::ChocV2),
+                    Some(MechanicalSwitchFamily::Mx) => Some(KeycapMount::Mx),
+                    _ => None,
+                }
+            })
+            .or_else(|| {
+                let lower = definition.id.to_ascii_lowercase();
+                if lower.contains("choc_v2") || lower.contains("choc-v2") {
+                    Some(KeycapMount::ChocV2)
+                } else if lower.contains("choc") {
+                    Some(KeycapMount::ChocV1)
+                } else {
+                    None
+                }
+            });
         let row_index = part
             .id
             .split('/')
@@ -444,7 +484,7 @@ impl<'a> ProceduralLayout<'a> {
         let row = key_settings
             .and_then(|s| s.row)
             .unwrap_or_else(|| first_row.saturating_add(row_index).min(5));
-        let shape = procedural_keycap_shape(profile, row);
+        let shape = procedural_keycap_shape_for_mount(profile, mount, row);
         if !self
             .filter
             .skip_component_part_ids
@@ -484,11 +524,27 @@ impl<'a> ProceduralLayout<'a> {
             .map(|colors| colors.cap.as_str())
             .or(key_settings.and_then(|s| s.color.as_deref()))
             .unwrap_or(self.default_keycap_color);
+        let cap_placement = if let Some((matrix_id, row, column)) =
+            boardstudio_model::matrix::parse_matrix_key_id(&part.id)
+        {
+            let offset = matrix
+                .filter(|m| m.id == matrix_id)
+                .map(|m| boardstudio_model::matrix::cell_orientation_offset(m, row, column))
+                .unwrap_or_else(|| {
+                    boardstudio_model::matrix::doc_part_orientation_offset(document, &part.id)
+                });
+            PrismPlacement {
+                rotation_deg: placement.rotation_deg - offset,
+                ..placement
+            }
+        } else {
+            placement
+        };
         let mut mesh = (Vec::with_capacity(324), Vec::with_capacity(324));
         let top = push_keycap_mesh(
             &mut mesh.0,
             &mut mesh.1,
-            placement,
+            cap_placement,
             (bw, bd),
             (
                 z_base + dir * shape.base_lift,
@@ -508,7 +564,7 @@ impl<'a> ProceduralLayout<'a> {
                 legend.into_owned(),
                 ink.to_owned(),
                 &top,
-                placement,
+                cap_placement,
             ));
         }
         entries.push(cap);
@@ -1874,6 +1930,85 @@ mod tests {
             let owner = format!("{PROCEDURAL_KEYCAP_PREFIX}{part}");
             let decal = decals.iter().find(|decal| decal.owner_id == owner).unwrap();
             assert_eq!(decal.color, legend, "{part} legend");
+        }
+    }
+
+    #[test]
+    fn procedural_keycap_crown_clears_mx_step_switch_and_procedural_switch_top() {
+        use boardstudio_model::model::{KeycapConfiguration, KeycapKeySettings, KeycapProfile};
+        use boardstudio_web_runtime::test_support::TestDoc;
+
+        // `SW_Cherry_MX_PCB.stp` housing/stem reaches +11.67 mm above the PCB top face.
+        const MX_STEP_CROWN_MM: f32 = 11.67;
+        const BOARD_THICKNESS_MM: f64 = 1.6;
+        let z_top = (BOARD_THICKNESS_MM * 0.5) as f32;
+        let max_z = |entry: &SceneMeshEntry| {
+            entry
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|p| p[2])
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        let none = BTreeSet::new();
+
+        for profile in [
+            None,
+            Some(KeycapProfile::Cherry),
+            Some(KeycapProfile::Oem),
+            Some(KeycapProfile::Dcs),
+            Some(KeycapProfile::Dsa),
+            Some(KeycapProfile::Sa),
+            Some(KeycapProfile::HiPro),
+            Some(KeycapProfile::G20),
+        ] {
+            let doc = TestDoc::new("crown-clearance")
+                .board("board-1", &["sw1"])
+                .part("sw1", 0.0, 0.0)
+                .with(|doc| {
+                    let mut config = KeycapConfiguration::default();
+                    config.keys.insert(
+                        "sw1".into(),
+                        KeycapKeySettings {
+                            profile,
+                            ..Default::default()
+                        },
+                    );
+                    doc.keycaps = Some(config);
+                })
+                .build();
+            let (bodies, _) = procedural_layout_geometry(
+                &doc,
+                None,
+                &ProceduralLayoutFilter {
+                    board_id: "board-1",
+                    thickness: BOARD_THICKNESS_MM,
+                    theme: "light",
+                    transient: false,
+                    skip_component_part_ids: &none,
+                    skip_keycap_part_ids: &none,
+                },
+            );
+            let switch_max_z = bodies
+                .iter()
+                .find(|body| body.id == "sw1")
+                .map(max_z)
+                .expect("procedural switch body");
+            let cap = bodies
+                .iter()
+                .find(|body| body.id == format!("{PROCEDURAL_KEYCAP_PREFIX}sw1"))
+                .expect("procedural keycap body");
+            let cap_max_z = max_z(cap);
+            assert!(
+                cap_max_z > z_top + MX_STEP_CROWN_MM,
+                "MX keycap profile {profile:?} crown ({cap_max_z:.2}) must clear loaded STEP MX switch top ({:.2})",
+                z_top + MX_STEP_CROWN_MM
+            );
+            assert!(
+                cap_max_z > switch_max_z + 5.0,
+                "keycap crown ({cap_max_z:.2}) must clear procedural switch seat ({switch_max_z:.2})"
+            );
         }
     }
 }

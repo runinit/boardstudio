@@ -145,9 +145,9 @@ pub fn OutlineVersionInspector(outline: OutlineInspectorData) -> Element {
                         div { class: "flex items-center justify-between gap-2",
                             p { class: "od-hint",
                                 if outline.versions.active_version_id.is_some() {
-                                    "Fixed copy. Changes save as you edit."
+                                    "Drag points · Click edge + to add · Double-click or Del to remove."
                                 } else {
-                                    "First point change creates and activates a fixed copy."
+                                    "First point edit creates a fixed copy · Click edge + to add · Double-click to remove."
                                 }
                             }
                             Button {

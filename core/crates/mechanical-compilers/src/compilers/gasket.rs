@@ -76,13 +76,17 @@ impl ArchitectureCompiler for GasketCompiler {
         );
         if !is_magnetic_closure {
             for mount in ctx.config.active_closure_mounts() {
+                let keepout =
+                    mount.boss_diameter.unwrap_or(mount.hole_diameter) + 2.0 * ctx.config.clearance;
+                let needs_pcb_hole = ctx.contours.is_empty()
+                    || crate::mechanical::clearance::overlaps_pcb(mount.at, keepout, ctx.contours);
                 out.joints.push(closure_joint(
                     mount,
                     ctx.datums,
                     ctx.config.clearance,
                     "",
                     Vec::new(),
-                    true,
+                    needs_pcb_hole,
                 ));
             }
         }

@@ -35,14 +35,30 @@ pub fn nominal_part_height_mm(part: &Part, definition: &PartDefinition) -> Optio
     let top_interfaces = resolve_top_interfaces(part, definition);
     highest_top(top_interfaces.iter().map(|i| (i.z_bottom, i.height)))
         // The MCU body height excludes the plug and fit space in its USB port interface.
-        .or_else(|| crate::mechanical::ports::is_controller(definition).then_some(4.8))
         .or_else(|| {
-            highest_top(
-                definition
-                    .port_interfaces
-                    .iter()
-                    .map(|i| (i.z_bottom, i.height)),
-            )
+            (crate::mechanical::ports::is_controller(definition)
+                || definition.kind == PartKind::Controller)
+                .then_some(4.8)
+        })
+        .or_else(|| {
+            let ports = if !definition.port_interfaces.is_empty() {
+                std::borrow::Cow::Borrowed(definition.port_interfaces.as_slice())
+            } else {
+                std::borrow::Cow::Owned(crate::mechanical::ports::registry_port_interfaces(
+                    part, definition,
+                ))
+            };
+            highest_top(ports.iter().map(|i| (i.z_bottom, i.height)))
+        })
+        .or_else(|| {
+            let source = definition.generator.as_ref()?.source.as_str();
+            match source {
+                // EC11/EC12 rotary encoder body (6.5 mm) extends above MX/Choc switch plates.
+                "ceoloide/rotary_encoder_ec11_ec12" => Some(6.5),
+                // Horizontal JST-PH 2-pin shrouded header (S2B-PH-K) height is 4.5 mm.
+                "ceoloide/battery_connector_jst_ph_2" => Some(4.5),
+                _ => None,
+            }
         })
         .or_else(|| {
             let volumes = definition

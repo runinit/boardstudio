@@ -62,7 +62,7 @@ impl Vec3Buffer {
     }
 }
 
-pub(super) struct GpuMesh {
+struct GpuMeshData {
     context: three_d::core::Context,
     positions: Vec3Buffer,
     /// `None` when every normal equals `flat_normal`.
@@ -71,6 +71,11 @@ pub(super) struct GpuMesh {
     colors: Option<VertexBuffer<[u8; 4]>>,
     indices: TriangleBuffer,
     aabb: AxisAlignedBoundingBox,
+}
+
+#[derive(Clone)]
+pub(super) struct GpuMesh {
+    data: Rc<GpuMeshData>,
     transformation: Mat4,
 }
 
@@ -138,12 +143,19 @@ fn aabb_from_raw_positions(positions: &[[f32; 3]]) -> AxisAlignedBoundingBox {
 }
 
 impl GpuMesh {
+    fn from_data(data: GpuMeshData) -> Self {
+        Self {
+            data: Rc::new(data),
+            transformation: Mat4::identity(),
+        }
+    }
+
     pub(super) fn new(context: &three_d::core::Context, mesh: &CpuMesh) -> Self {
         let positions = mesh_positions(mesh);
         let colors = mesh.colors.as_deref();
         let (normals, flat) = split_normals(context, mesh.normals.as_deref());
         let colors = upload_colors(context, colors);
-        Self {
+        Self::from_data(GpuMeshData {
             context: context.clone(),
             positions: Vec3Buffer::Vec3(VertexBuffer::new_with_data(context, positions)),
             normals,
@@ -151,8 +163,7 @@ impl GpuMesh {
             colors,
             indices: triangle_buffer(context, mesh, positions.len()),
             aabb: AxisAlignedBoundingBox::new_with_positions(positions),
-            transformation: Mat4::identity(),
-        }
+        })
     }
 
     pub(super) fn from_raw(context: &three_d::core::Context, raw: &RawBoardMesh) -> Self {
@@ -187,7 +198,7 @@ impl GpuMesh {
             }
             None => aabb_from_raw_positions(&raw.positions),
         };
-        Self {
+        Self::from_data(GpuMeshData {
             context: context.clone(),
             positions: Vec3Buffer::Array(VertexBuffer::new_with_data(context, &raw.positions)),
             normals,
@@ -195,8 +206,7 @@ impl GpuMesh {
             colors,
             indices,
             aabb,
-            transformation: Mat4::identity(),
-        }
+        })
     }
 
     pub(super) fn from_parts(
@@ -209,7 +219,7 @@ impl GpuMesh {
     ) -> Self {
         let (normals, flat) = split_normals(context, normals);
         let colors = upload_colors(context, colors);
-        Self {
+        Self::from_data(GpuMeshData {
             context: context.clone(),
             positions: Vec3Buffer::Vec3(VertexBuffer::new_with_data(context, positions)),
             normals,
@@ -217,12 +227,36 @@ impl GpuMesh {
             colors,
             indices: triangle_buffer_from_u32(context, indices, positions.len()),
             aabb,
-            transformation: Mat4::identity(),
-        }
+        })
+    }
+
+    pub(super) fn from_template(
+        context: &three_d::core::Context,
+        positions: &[Vec3],
+        normals: Option<&[Vec3]>,
+        colors: Option<&[Srgba]>,
+        aabb: AxisAlignedBoundingBox,
+    ) -> Self {
+        let (normals, flat) = split_normals(context, normals);
+        let colors = upload_colors(context, colors);
+        Self::from_data(GpuMeshData {
+            context: context.clone(),
+            positions: Vec3Buffer::Vec3(VertexBuffer::new_with_data(context, positions)),
+            normals,
+            flat_normal: flat,
+            colors,
+            indices: TriangleBuffer::Unindexed {
+                number_of_vertices: positions.len() as u32,
+            },
+            aabb,
+        })
     }
 
     pub(super) fn set_indices(&mut self, indices: &[u32]) {
-        match &mut self.indices {
+        let Some(data) = Rc::get_mut(&mut self.data) else {
+            return;
+        };
+        match &mut data.indices {
             TriangleBuffer::IndexedU16(buffer) => {
                 let narrow = indices
                     .iter()
@@ -238,11 +272,13 @@ impl GpuMesh {
     }
 
     pub(super) fn set_aabb(&mut self, aabb: AxisAlignedBoundingBox) {
-        self.aabb = aabb;
+        if let Some(data) = Rc::get_mut(&mut self.data) {
+            data.aabb = aabb;
+        }
     }
 
     pub(super) fn has_colors(&self) -> bool {
-        self.colors.is_some()
+        self.data.colors.is_some()
     }
 
     pub(super) fn transformation(&self) -> Mat4 {
@@ -251,6 +287,11 @@ impl GpuMesh {
 
     pub(super) fn set_transformation(&mut self, transformation: Mat4) {
         self.transformation = transformation;
+    }
+
+    #[cfg(test)]
+    pub(super) fn shares_gpu_data_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
     }
 }
 
@@ -296,7 +337,7 @@ impl<'a> IntoIterator for &'a GpuMesh {
 
 impl Geometry for GpuMesh {
     fn aabb(&self) -> AxisAlignedBoundingBox {
-        self.aabb.transformed(self.transformation)
+        self.data.aabb.transformed(self.transformation)
     }
 
     fn animate(&mut self, _time: f32) {}
@@ -308,24 +349,24 @@ impl Geometry for GpuMesh {
         program.use_uniform_if_required("normalMatrix", inverse.transpose());
         program.use_uniform("viewProjection", viewer.projection() * viewer.view());
         program.use_uniform("modelMatrix", self.transformation);
-        program.use_uniform_if_required("flatNormal", self.flat_normal);
-        program.use_uniform_if_required("useFlatNormal", i32::from(self.normals.is_none()));
-        self.positions.use_attribute(program, "position");
-        if let Some(normals) = &self.normals
+        program.use_uniform_if_required("flatNormal", self.data.flat_normal);
+        program.use_uniform_if_required("useFlatNormal", i32::from(self.data.normals.is_none()));
+        self.data.positions.use_attribute(program, "position");
+        if let Some(normals) = &self.data.normals
             && program.requires_attribute("normal")
         {
             normals.use_attribute(program, "normal");
         }
-        if let Some(colors) = &self.colors
+        if let Some(colors) = &self.data.colors
             && program.requires_attribute("color")
         {
             program.use_vertex_attribute("color", colors);
         }
-        self.indices.draw(program, render_states, viewer);
+        self.data.indices.draw(program, render_states, viewer);
     }
 
     fn vertex_shader_source(&self) -> String {
-        let colors = if self.colors.is_some() {
+        let colors = if self.data.colors.is_some() {
             "#define USE_VERTEX_COLORS\n"
         } else {
             ""
@@ -334,7 +375,7 @@ impl Geometry for GpuMesh {
     }
 
     fn id(&self) -> GeometryId {
-        if self.colors.is_some() {
+        if self.data.colors.is_some() {
             SLIM_MESH_COLORED_GEOMETRY_ID
         } else {
             SLIM_MESH_GEOMETRY_ID
@@ -347,8 +388,13 @@ impl Geometry for GpuMesh {
         viewer: &dyn Viewer,
         lights: &[&dyn Light],
     ) {
-        let _ =
-            three_d::renderer::render_with_material(&self.context, viewer, &self, material, lights);
+        let _ = three_d::renderer::render_with_material(
+            &self.data.context,
+            viewer,
+            &self,
+            material,
+            lights,
+        );
     }
 
     fn render_with_effect(
@@ -360,7 +406,7 @@ impl Geometry for GpuMesh {
         depth_texture: Option<DepthTexture>,
     ) {
         let _ = three_d::renderer::render_with_effect(
-            &self.context,
+            &self.data.context,
             viewer,
             self,
             material,

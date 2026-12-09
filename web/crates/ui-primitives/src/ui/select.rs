@@ -8,12 +8,13 @@
 //! - rust-ui classes go on the primitive's parts through `merge_attributes`, so a caller's `class` is
 //!   appended, not `merge_classes`d;
 //! - every part carries a `data-slot` (theme contract section 9);
-//! - built-in trigger and floating-list borders removed, cards style (theme contract section 8); focus rings kept;
+//! - triggers use the theme field fill and app control height, with the Rust/UI border and chevron;
 //! - control height reads the shared theme-independent metric;
 //! - upstream's scroll arrows (`use_can_scroll_vertical`) are dropped: the list scrolls natively;
 //! - icons come from `crate::ui::icons` (ticket 004);
 //! - Field identity and ARIA go to the trigger; its label also names the listbox;
-//! - actual open-to-closed transitions restore trigger focus, including controlled closes;
+//! - outside clicks dismiss the menu. Focus returns to the trigger when it has
+//!   not already moved to another control;
 //! - Enter and Space open on keydown and prevent a second native click (ticket 006).
 //! - opening Space also stops the raw event before a host window pan listener (ticket 016).
 //!
@@ -26,31 +27,71 @@ use dioxus_primitives::{dioxus_attributes::attributes, merge_attributes};
 
 pub use dioxus_primitives::select::SelectGroup;
 
-use crate::ui::icons::{Check, ChevronDown};
+use crate::{
+    dom,
+    ui::{
+        choice_popup::use_choice_popup,
+        icons::{Check, ChevronDown},
+    },
+};
+
+#[derive(Clone, Copy)]
+struct SelectActivation(Callback<Option<String>>);
 
 // Concrete over `String`: `dioxus_primitives::select` is instantiated exactly once.
 // Callers with other key types map `T <-> String` (see `SelectField`'s index keys).
 #[component]
 pub fn Select(props: SelectProps) -> Element {
-    let (open, set_open) =
-        dioxus_primitives::use_controlled(props.open, (props.default_open)(), props.on_open_change);
-    let mut trigger: Signal<Option<std::rc::Rc<MountedData>>> = use_signal(|| None);
+    let (open, set_open, mut root) =
+        use_choice_popup(props.open, (props.default_open)(), props.on_open_change);
+    let primitive_open = use_memo(move || Some(open()));
+    let mut internal_value = use_signal(|| props.default_value);
+    let value = use_memo(move || {
+        props
+            .value
+            .map_or_else(|| internal_value(), |value| value())
+    });
+    let choose = use_callback(move |value: Option<String>| {
+        if open() && !(props.disabled)() {
+            // Close before calling the owner, which can replace the field or its options.
+            set_open.call(false);
+            internal_value.set(value.clone());
+            props.on_value_change.call(value);
+        }
+    });
+    use_context_provider(|| SelectActivation(choose));
+
+    let mut trigger = use_signal(|| None::<dom::Element>);
+    let mut tabbed_out = use_signal(|| false);
     let was_open = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     use_effect(move || {
         let is_open = open();
         if was_open.replace(is_open)
             && !is_open
+            && !tabbed_out.take()
             && let Some(trigger) = trigger()
         {
-            spawn(async move {
-                let _ = trigger.set_focus(true).await;
-            });
+            let active = dom::document_active_element();
+            if active.is_none()
+                || active == dom::body()
+                || root().is_some_and(|root| {
+                    active
+                        .as_ref()
+                        .is_some_and(|active| dom::contains(&root, active))
+                })
+            {
+                dom::focus_prevent_scroll(&trigger);
+            }
         }
     });
     let base = attributes!(div {
-        class: "relative w-fit", "data-slot": "select",
+        class: "relative min-w-0", "data-slot": "select",
+        onmounted: move |event| root.set(dom::mounted_element(&event)),
         onkeydown: move |event: KeyboardEvent| {
-            if !open() && !(props.disabled)()
+            if open() && event.key() == Key::Tab {
+                // Blur can close the list before the browser finishes moving focus.
+                tabbed_out.set(true);
+            } else if !open() && !(props.disabled)()
                 && (event.key() == Key::Enter || event.key() == Key::Character(" ".into()))
             {
                 set_open.call(true);
@@ -74,38 +115,33 @@ pub fn Select(props: SelectProps) -> Element {
         .collect::<Vec<_>>();
     let trigger_attributes = merge_attributes(vec![
         attributes!(button {
-            onmounted: move |event| trigger.set(Some(event.data()))
+            onmounted: move |event| trigger.set(dom::mounted_element(&event))
         }),
         trigger_attributes,
     ]);
     let merged = merge_attributes(vec![base, root_attributes]);
     rsx! {
         select::Select {
-            value: props.value,
-            default_value: props.default_value,
-            on_value_change: props.on_value_change,
+            value: Some(value.into()),
+            on_value_change: choose,
             disabled: props.disabled,
-            open: Some(open()),
-            // Restoring focus can blur an option retained by its exit animation.
-            on_open_change: move |next| {
-                if next != open() {
-                    set_open.call(next);
-                }
-            },
+            open: ReadSignal::from(primitive_open),
+            on_open_change: set_open,
             name: props.name,
             roving_loop: props.roving_loop,
             typeahead_timeout: props.typeahead_timeout,
             attributes: merged,
             select::SelectTrigger {
-                class: "w-full p-2 h-control inline-flex items-center justify-between gap-2 text-sm font-medium whitespace-nowrap rounded-md transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 [&_svg:not([class*='size-'])]:size-4 bg-field hover:bg-accent hover:text-accent-foreground [&_[data-placeholder=true]]:text-muted-foreground",
+                class: "w-full p-2 h-control inline-flex items-center justify-between gap-2 text-sm font-medium text-start rounded-md border border-input bg-field outline-none motion-safe:transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 enabled:hover:bg-accent enabled:hover:text-accent-foreground",
                 "data-slot": "select-trigger",
                 attributes: trigger_attributes,
-                select::SelectValue {}
-                ChevronDown { class: "text-muted-foreground" }
+                select::SelectValue { class: "min-w-0 truncate data-[placeholder=true]:text-muted-foreground", "data-slot": "select-value" }
+                ChevronDown { class: "choice-chevron size-4 shrink-0 text-muted-foreground pointer-events-none" }
             }
             select::SelectList {
-                class: "absolute top-[calc(100%+4px)] left-0 min-w-full z-50 p-1 rounded-md bg-card shadow-md max-h-[300px] overflow-auto transition-all duration-200 origin-top data-[state=closed]:opacity-0 data-[state=closed]:scale-95 data-[state=closed]:pointer-events-none data-[state=open]:opacity-100 data-[state=open]:scale-100",
+                class: "absolute top-[calc(100%+0.25rem)] start-0 w-full z-50 p-1 rounded-md border border-border bg-card shadow-md max-h-[min(18.75rem,50dvh)] overflow-y-auto overscroll-contain",
                 "data-slot": "select-content",
+                inert: (!open()).then_some(""),
                 attributes: list_attributes,
                 {props.children}
             }
@@ -124,9 +160,17 @@ pub fn SelectGroupLabel(props: SelectGroupLabelProps) -> Element {
 
 #[component]
 pub fn SelectOption(props: SelectOptionProps<String>) -> Element {
+    let activation = use_context::<SelectActivation>();
     let base = attributes!(div {
-        class: "group flex gap-2 items-center w-full rounded-sm px-2 py-1.5 text-sm cursor-pointer outline-none transition-colors duration-200 text-popover-foreground hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg:not([class*='size-'])]:size-4",
+        class: "group flex gap-2 items-center w-full rounded-sm px-2 py-1.5 text-sm cursor-pointer outline-none motion-safe:transition-colors text-card-foreground hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg:not([class*='size-'])]:size-4",
         "data-slot": "select-option",
+        onclick: move |event| {
+            // Pointer gestures already go through the primitive's press/release
+            // checks. A click from assistive technology has no pointer sequence.
+            if !dom::mouse_click_from_pointer(&event) && !(props.disabled)() {
+                activation.0.call(Some(props.value.cloned()));
+            }
+        },
     });
     let merged = merge_attributes(vec![base, props.attributes]);
     rsx! {
@@ -141,7 +185,7 @@ pub fn SelectOption(props: SelectOptionProps<String>) -> Element {
             attributes: merged,
             {props.children}
             select::SelectItemIndicator {
-                Check { class: "ml-auto size-4 text-muted-foreground" }
+                Check { class: "ms-auto size-4 shrink-0 text-muted-foreground" }
             }
         }
     }

@@ -8,7 +8,7 @@ use boardstudio_web_case::workspace::{
 };
 use boardstudio_web_layout::workspace::{
     EmptyBoardCanvas, GuideMatrixSetupPanel, LayoutRuntimeHandle, LayoutWorkspace,
-    use_layout_runtime_providers, use_pcb_toolbar_parts,
+    use_layout_runtime_providers,
 };
 use boardstudio_web_parts::{
     parts::ControllerSetupPicker,
@@ -623,14 +623,8 @@ fn WorkspaceRouter() -> Element {
 
 #[component]
 fn PcbRoute(guide: ChromeGuideSlots) -> Element {
-    let (toolbar, toolbar_shelf, toolbar_shelf_open) = use_pcb_toolbar_parts(!guide.active);
     rsx! {
-        PcbWorkspace {
-            toolbar: Some(toolbar),
-            toolbar_shelf,
-            toolbar_shelf_open,
-            guide,
-        }
+        PcbWorkspace { guide }
     }
 }
 

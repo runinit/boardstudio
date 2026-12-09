@@ -3,6 +3,7 @@
 use super::brep::{Point3, Region, Vector3};
 use boardstudio_contracts::BodyOp;
 
+pub(super) mod chamfer;
 pub(super) mod clip;
 pub(super) mod cross_bore;
 pub(super) mod geom;
@@ -40,6 +41,9 @@ pub(super) fn apply_op(region: Region, op: &BodyOp) -> Result<Region, String> {
             *radius,
             *depth,
         ),
+        BodyOp::PerimeterChamfer { id, size, top, .. } => {
+            chamfer::chamfer_region(region, id, *size, *top)
+        }
         _ => Err("unsupported non-3D op in brep3d".into()),
     }
 }

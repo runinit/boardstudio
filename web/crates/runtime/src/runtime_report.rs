@@ -84,7 +84,7 @@ pub(crate) fn persist_report(
     let durability_changed = dirty.contains(DirtySlices::DURABILITY);
     match durability {
         Durability::Saved { .. } if durability_changed => {
-            Some(RuntimeReport::status("Saved locally.").transient())
+            Some(RuntimeReport::status("Saved locally."))
         }
         Durability::Failed { reason, .. } if durability_changed => {
             Some(RuntimeReport::status(reason))

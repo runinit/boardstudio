@@ -194,9 +194,10 @@ provides expressive, calm geometric contrast for display titles:
 
 Font files are bundled locally for offline-first builds with `font-display: swap`;
 provenance and licenses are tracked in [the font record](web/assets/fonts/README.md).
-Body defaults are 14px / 1.5; controls and labels typically use 11–12px, and
-brief supporting metadata can use 10px while keeping values attached to their
-units and avoiding clipped labels under text enlargement.
+UI sizes use rem units at a 110% root font size. With a 16px browser default,
+body text measures 15.4px at a 1.5 line height. Controls and labels typically
+measure 12.1–13.2px, and supporting metadata can use 11px. Keep values attached
+to their units and allow labels to reflow under text enlargement.
 
 **The Measurement Rule.** Keep values and units together with `tabular-nums`,
 align measurements where practical, and keep precise values available alongside
@@ -262,9 +263,9 @@ Below `980px` the right panel becomes a **resizable, non-modal bottom sheet**
 (`min(45dvh, 400px)` default height, with a horizontal pointer- and
 keyboard-operable resize divider and no backdrop, scroll lock, or focus trap so
 the visible stage remains interactive and reserves space above the sheet):
-- At **`>= 600px` panel width**, the workspace's primary and secondary panes
+- At **`>= 660px` panel width**, the workspace's primary and secondary panes
   sit **side by side** in the sheet.
-- At **`< 600px` panel width**, use the workspace's segmented tabs from the
+- At **`< 660px` panel width**, use the workspace's segmented tabs from the
   six-workspace list above.
 - Inactive tab contents stay mounted (`hidden` + `inert`), preserving active
   draft owners. The Project Library and Export task screens do not display the

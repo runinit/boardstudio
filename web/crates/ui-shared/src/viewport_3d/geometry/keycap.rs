@@ -1,5 +1,5 @@
 use boardstudio_model::model::keycap_roof;
-use boardstudio_model::model::{KeycapProfile, Vec2};
+use boardstudio_model::model::{KeycapMount, KeycapProfile, Vec2};
 
 #[derive(Clone, Copy)]
 pub(in crate::viewport_3d) struct PrismPlacement {
@@ -84,10 +84,14 @@ pub(super) fn procedural_keycap_shape(
 ) -> ProceduralKeycapShape {
     let row_delta = f32::from(row) - 3.0;
     let row_abs = f32::from(row.abs_diff(3));
+    // Keep procedural keycap seat heights (`base_lift`) and profile heights
+    // aligned with `core::keycaps::spec::{mount_metrics, profile_geometry}` so
+    // fallback keycaps sit cleanly above loaded switch STEP bodies instead of
+    // being swallowed inside them.
     match profile {
         None => ProceduralKeycapShape {
-            height: 5.8,
-            base_lift: 3.2,
+            height: 8.0,
+            base_lift: 8.4,
             tilt_deg: 0.0,
             top_inset: 2.4,
             bevel_inset: 1.2,
@@ -95,8 +99,8 @@ pub(super) fn procedural_keycap_shape(
             spherical: true,
         },
         Some(KeycapProfile::Cherry) => ProceduralKeycapShape {
-            height: 6.2 + row_abs * 0.6,
-            base_lift: 3.2,
+            height: 8.0 + row_abs * 0.7,
+            base_lift: 8.4,
             tilt_deg: row_delta * 3.0,
             top_inset: 3.0,
             bevel_inset: 1.0,
@@ -104,8 +108,8 @@ pub(super) fn procedural_keycap_shape(
             spherical: false,
         },
         Some(KeycapProfile::Oem) => ProceduralKeycapShape {
-            height: 7.6 + row_abs * 0.7,
-            base_lift: 3.2,
+            height: 10.0 + row_abs * 0.8,
+            base_lift: 8.4,
             tilt_deg: row_delta * 4.0,
             top_inset: 3.2,
             bevel_inset: 1.0,
@@ -113,8 +117,8 @@ pub(super) fn procedural_keycap_shape(
             spherical: false,
         },
         Some(KeycapProfile::Dcs) => ProceduralKeycapShape {
-            height: 6.6 + row_abs * 0.55,
-            base_lift: 3.2,
+            height: 8.5 + row_abs * 0.6,
+            base_lift: 8.4,
             tilt_deg: row_delta * 3.5,
             top_inset: 3.2,
             bevel_inset: 0.9,
@@ -122,8 +126,8 @@ pub(super) fn procedural_keycap_shape(
             spherical: false,
         },
         Some(KeycapProfile::Dsa) => ProceduralKeycapShape {
-            height: 5.6,
-            base_lift: 3.2,
+            height: 7.5,
+            base_lift: 8.4,
             tilt_deg: 0.0,
             top_inset: 3.2,
             bevel_inset: 1.2,
@@ -131,26 +135,26 @@ pub(super) fn procedural_keycap_shape(
             spherical: true,
         },
         Some(KeycapProfile::Sa) => ProceduralKeycapShape {
-            height: 9.4 + row_abs * 0.85,
-            base_lift: 3.2,
+            height: 12.0 + row_abs,
+            base_lift: 8.4,
             tilt_deg: row_delta * 4.0,
             top_inset: 3.4,
             bevel_inset: 1.4,
-            dish_depth: 0.72,
+            dish_depth: 0.70,
             spherical: true,
         },
         Some(KeycapProfile::HiPro) => ProceduralKeycapShape {
-            height: 10.4 + row_abs * 0.9,
-            base_lift: 3.2,
+            height: 13.0 + row_abs,
+            base_lift: 8.4,
             tilt_deg: row_delta * 4.0,
             top_inset: 3.6,
             bevel_inset: 1.4,
-            dish_depth: 0.75,
+            dish_depth: 0.70,
             spherical: true,
         },
         Some(KeycapProfile::G20) => ProceduralKeycapShape {
-            height: 4.8,
-            base_lift: 3.2,
+            height: 6.5,
+            base_lift: 8.4,
             tilt_deg: 0.0,
             top_inset: 1.0,
             bevel_inset: 0.7,
@@ -158,15 +162,36 @@ pub(super) fn procedural_keycap_shape(
             spherical: false,
         },
         Some(KeycapProfile::Choc) => ProceduralKeycapShape {
-            height: 3.2,
-            base_lift: 1.8,
+            height: 4.2,
+            base_lift: 4.0,
             tilt_deg: 0.0,
             top_inset: 1.4,
             bevel_inset: 0.8,
-            dish_depth: 0.42,
+            dish_depth: 0.40,
             spherical: true,
         },
     }
+}
+
+pub(super) fn procedural_keycap_shape_for_mount(
+    profile: Option<KeycapProfile>,
+    mount: Option<KeycapMount>,
+    row: u8,
+) -> ProceduralKeycapShape {
+    let resolved_profile = match (profile, mount) {
+        (None, Some(KeycapMount::ChocV1 | KeycapMount::ChocV2)) => Some(KeycapProfile::Choc),
+        _ => profile,
+    };
+    let mut shape = procedural_keycap_shape(resolved_profile, row);
+    if let Some(mount) = mount {
+        shape.base_lift = match mount {
+            KeycapMount::Mx => 8.4,
+            KeycapMount::ChocV1 => 4.0,
+            KeycapMount::ChocV2 => 5.0,
+            KeycapMount::Alps => 8.0,
+        };
+    }
+    shape
 }
 
 pub(super) const KEYCAP_TOP_GRID: usize = 3;

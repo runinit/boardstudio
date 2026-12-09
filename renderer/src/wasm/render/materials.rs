@@ -340,11 +340,18 @@ pub(super) fn ensure_edges(
             )
         }
         None => {
-            let generated = edge_segments_from_triangles(item.triangles());
-            if generated.is_empty() {
-                return;
+            if let Some(tpl) = &item.shared_template {
+                let Some(instances) = tpl.gpu_edges(context, template, item.local_aabb) else {
+                    return;
+                };
+                instances
+            } else {
+                let generated = edge_segments_from_triangles(item.triangles());
+                if generated.is_empty() {
+                    return;
+                }
+                EdgeInstances::new(context, template, &generated, item.local_aabb)
             }
-            EdgeInstances::new(context, template, &generated, item.local_aabb)
         }
     };
     let edge_material = Renderer::line_material(context);
@@ -523,8 +530,8 @@ pub(super) fn make_world_lines(
         WorldLines {
             context: context.clone(),
             gl: gl.clone(),
-            positions: VertexBuffer::new_with_data(context, points),
-            normals: VertexBuffer::new_with_data(context, &normals),
+            positions: Rc::new(VertexBuffer::new_with_data(context, points)),
+            normals: Rc::new(VertexBuffer::new_with_data(context, &normals)),
             vertex_count: points.len() as u32,
             aabb,
             transformation: Mat4::identity(),

@@ -615,7 +615,7 @@ pub fn LayoutFindingsInspector(
                 span { "Layout findings" }
             }
             div { class: "flex items-baseline justify-between gap-2",
-                h2 { class: "m-0 text-[16px]! font-[650]", id: "m1-layout-findings-heading", tabindex: "-1", "Layout findings" }
+                h2 { class: "m-0 text-[1rem]! font-[650]", id: "m1-layout-findings-heading", tabindex: "-1", "Layout findings" }
                 Badge { variant: BadgeVariant::Secondary, "{finding_navigation::presented_findings(&findings, &document).len()}" }
             }
             if groups.is_empty() {

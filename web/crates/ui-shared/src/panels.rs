@@ -111,6 +111,7 @@ pub fn DockLayout(
     objects: Option<Element>,
     inspector: Option<Element>,
     #[props(default)] guide: Option<Element>,
+    #[props(default)] warnings: Option<Element>,
     #[props(default)] panel_tabs: WorkspacePanelTabs,
     #[props(default)] id_prefix: Option<&'static str>,
     #[props(default)] panel_label: Option<&'static str>,
@@ -148,8 +149,8 @@ pub fn DockLayout(
     let mut desk_observer = use_signal(|| None::<dom::ResizeObserver>);
     let (desk_width, desk_height) = desk_size().unwrap_or((viewport_width, viewport_height));
     let narrow = viewport_width < 980.0;
-    // The sheet spans the measured desk minus its two 8px insets.
-    let split = narrow && desk_width >= 616.0 && objects.is_some() && inspector.is_some();
+    // Allow 660px for the enlarged panes plus the sheet's two 8px insets.
+    let split = narrow && desk_width >= 676.0 && objects.is_some() && inspector.is_some();
     let mut last = use_signal(|| panel_tabs.default_side);
     let active = (state.active)();
     // Remember the last open tab for the expand button; the collapsed panel
@@ -410,6 +411,10 @@ pub fn DockLayout(
                                         TabsTrigger { id: "{prefix}-{slot.side.tab_value()}-tab", value: slot.side.tab_value(), index, disabled,
                                             aria_controls: "{prefix}-{slot.side.tab_value()}-content", "{slot.label}" }
                                     }
+                                    span { class: "workspace-seg-active-labels", "aria-hidden": "true",
+                                        span { "{first_tab.label}" }
+                                        span { "{second_tab.label}" }
+                                    }
                                 }
                             }
                             div { class: "workspace-panel-columns", "data-split": split, hidden: guide_active, inert: guide_active.then_some(""),
@@ -433,6 +438,7 @@ pub fn DockLayout(
                             div { class: "workspace-panel-guide", {guide} }
                         }
                     }
+                    {warnings}
                     if let Some(chrome) = &chrome {
                         {chrome.footer.clone()}
                     }
@@ -717,7 +723,12 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(labels, expected_labels);
+            assert_eq!(labels.get(..2), Some(expected_labels.as_slice()));
+            // The aria-hidden layer paints a second copy inside the sliding pill.
+            assert_eq!(labels.len(), 4);
+            for label in expected_labels {
+                assert!(labels[2..].contains(&label), "missing pill label {label}");
+            }
             assert!(has_index(&edits, "0"));
             assert!(!edits.iter().any(|edit| matches!(
                 edit,

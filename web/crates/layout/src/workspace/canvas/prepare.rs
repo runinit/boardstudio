@@ -2,7 +2,7 @@
 
 use crate::canvas_projection::{Projection, project, resolved_matrix_keycap};
 use crate::outline_snapping;
-use crate::screen_scale::px_to_world;
+use crate::screen_scale::{px_to_world, ui_px_to_world};
 use boardstudio_model::model::{
     Matrix, MatrixScene, Part, PartDefinition, PartKind, Pose2, ProjectDoc, SceneDelta, Transform,
     Vec2,
@@ -202,7 +202,7 @@ impl<'a> PreparedScene<'a> {
             .unwrap_or_default();
         let view_width_world = viewport.view_width_world;
         let surface_width_px = viewport.surface_width_px;
-        let px = |pixels: f64| px_to_world(pixels, view_width_world, surface_width_px);
+        let ui_px = |pixels: f64| ui_px_to_world(pixels, view_width_world, surface_width_px);
         let spacing_note_anchor = spacing_note.and_then(|(axis_x, delta_mm)| {
             compute_spacing_note_anchor(
                 &matrices,
@@ -210,10 +210,10 @@ impl<'a> PreparedScene<'a> {
                 &matrix_scenes,
                 axis_x,
                 delta_mm,
-                px(14.0),
+                ui_px(14.0),
             )
         });
-        let label_font = px(11.0);
+        let label_font = ui_px(11.0);
 
         Self {
             document,

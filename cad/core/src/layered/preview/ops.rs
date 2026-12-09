@@ -480,7 +480,9 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
                 };
                 (z_min, z_max, Operation::Cut(cutter))
             }
-            BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } => return None,
+            BodyOp::ClipPlane { .. }
+            | BodyOp::CrossBore { .. }
+            | BodyOp::PerimeterChamfer { .. } => return None,
         };
         features.push(FeatureOp {
             span: [*low, *high],

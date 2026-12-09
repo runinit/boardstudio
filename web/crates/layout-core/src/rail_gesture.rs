@@ -6,6 +6,7 @@ use crate::matrix_transform_operation::{
     gesture_value, nudge_value, placement_operation, solve_matrix_origin, solve_matrix_rotation,
 };
 use crate::outline_snapping::{Origin, snap_origin};
+use boardstudio_core_kernel::matrix::evaluation::part_orientation_offset;
 use boardstudio_core_kernel::matrix::layout::evaluated_part_pose;
 use boardstudio_model::model::{
     EditOperation, Matrix, MatrixSplayAffect, MatrixSplayChange, Mirror, PartAnchor,
@@ -232,7 +233,7 @@ pub fn anchor_key_base_rotation(document: &ProjectDoc, anchor: &PartAnchor) -> O
     );
     let member = document.parts.iter().find(|part| part.id == id)?;
     Some(if anchor.follow.rotation {
-        evaluated_part_pose(document, member).rotation
+        evaluated_part_pose(document, member).rotation - part_orientation_offset(document, &id)
     } else {
         0.0
     })

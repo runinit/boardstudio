@@ -162,6 +162,9 @@ pub fn CaseGuideFullSettingsPanel(
     rsx! { MechanicalSettings { on_show_finding } }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CaseDiagnosticsTrigger(pub Signal<bool>);
+
 #[component]
 pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_workspace_render");
@@ -186,6 +189,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let mut case_transient =
         use_signal(boardstudio_web_ui_shared::viewport_3d::TransientView::default);
     let mut diagnostics_open = use_signal(|| false);
+    use_context_provider(|| CaseDiagnosticsTrigger(diagnostics_open));
     let mut edit_mode = case_state.edit_mode();
     use_effect(use_reactive((&scope,), move |_| {
         let default = boardstudio_web_ui_shared::viewport_3d::TransientView::default();
@@ -420,12 +424,11 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     // Generation/export controls share the workspace-computed `CasePanel` action
     // state (no duplicate generation effects) and stay hidden while the
     // assembly is still resolving.
-    let (toolbar_view, toolbar_shelf, toolbar_shelf_open) =
-        crate::cad_presentation::use_case_toolbar_parts(
-            !instance_scope_pending && !guide.active,
-            case_actions.as_ref(),
-            &edit_groups,
-        );
+    let case_dock_view = crate::cad_presentation::use_case_tool_dock(
+        !instance_scope_pending && !guide.active,
+        case_actions.as_ref(),
+        &edit_groups,
+    );
     let has_generated_bodies = scene
         .as_ref()
         .is_some_and(|s| s.result.bodies.iter().any(|body| body.id != "pcb"));
@@ -477,17 +480,16 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         }
     };
 
+    let _ = status;
+
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Case,
             panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Case),
             objects: objects_view,
             inspector: inspector_view,
-            toolbar: Some(toolbar_view),
-            toolbar_shelf,
-            toolbar_shelf_open,
+            tool_dock: case_dock_view,
             canvas: canvas_view,
-            status,
             guide,
         }
     }
@@ -587,6 +589,33 @@ pub fn on_show_mechanical_finding_handler(
             Some("[data-case-finding='pair']")
         } else if target("battery") || code.starts_with("battery-") {
             Some("[data-case-finding='battery']")
+        } else if code == "closure-land"
+            || ((code.starts_with("process:mount-") || code == "mount-geometry")
+                && configuration.is_some_and(|config| {
+                    config
+                        .active_closure_mounts()
+                        .any(|mount| target(&mount.id))
+                }))
+        {
+            Some("[data-case-finding='closure']")
+        } else if code == "plate-mount-land"
+            || ((code.starts_with("process:mount-") || code == "mount-geometry")
+                && configuration
+                    .is_some_and(|config| config.mounts.iter().any(|mount| target(&mount.id))))
+        {
+            Some("[data-case-finding='suspension']")
+        } else if matches!(
+            code.split(':').next(),
+            Some(
+                "parting-seam"
+                    | "plate-mount-head-clearance"
+                    | "gasket-rigid-frame"
+                    | "gasket-travel"
+                    | "fr4-integrated-frame"
+                    | "gasket-layout"
+            )
+        ) {
+            Some("[aria-label='Construction']")
         } else if configuration.is_some_and(|config| {
             config.openings.iter().flatten().any(|opening| {
                 target(&opening.id) || opening.vertices.iter().any(|vertex| target(&vertex.id))

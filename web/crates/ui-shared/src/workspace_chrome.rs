@@ -1,11 +1,16 @@
 //! Reusable direct-rendered workspace chrome for every owning workspace.
 //!
 //! Each owning workspace renders `<WorkspaceChrome ... />` directly under its own
-//! providers with named child elements (`objects`, `inspector`, `toolbar`,
-//! `canvas`, `layers`, `status`, plus optional header/overlay slots).
+//! providers with named child elements (`objects`, `inspector`, `tool_dock`,
+//! `canvas`, `layers`, plus optional header/overlay slots).
 use crate::findings_inspector::{FindingNavigator, LayoutFindingsInspector};
 use crate::layer_dock::{LayerDockOutlet, has_docked_layers};
-use crate::panels::{DockLayout, InspectorPanel, ObjectsPanel, PanelSide, WorkspacePanelTabs};
+use crate::panels::{
+    DockLayout, InspectorPanel, ObjectsPanel, PanelSide, WorkspacePanelTabs, select_panel,
+};
+use crate::tool_dock::DockIcon;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use boardstudio_model::model::{Scope as FindingScope, Severity};
 use boardstudio_web_ui_model::{
     Workspace,
     finding_navigation::{LayoutFindingSource, layout_findings_for_display},
@@ -24,31 +29,8 @@ pub struct ChromeGuideSlots {
     pub empty_board: Option<Element>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ToolbarShelfAttrs {
-    class: &'static str,
-    hidden: bool,
-    inert: Option<&'static str>,
-    aria_hidden: Option<&'static str>,
-}
-
-fn stage_toolbar_visible(workspace: Workspace, guide_active: bool) -> bool {
+fn tool_dock_visible(workspace: Workspace, guide_active: bool) -> bool {
     workspace != Workspace::Export && !guide_active
-}
-
-/// Keep the shelf mounted so the trigger's `aria-controls` stays valid.
-/// A closed shelf is immediately hidden and inert, including after Escape.
-fn toolbar_shelf_attrs(open: bool) -> ToolbarShelfAttrs {
-    ToolbarShelfAttrs {
-        class: if open {
-            "toolbar-shelf is-open"
-        } else {
-            "toolbar-shelf"
-        },
-        hidden: !open,
-        inert: (!open).then_some(""),
-        aria_hidden: (!open).then_some("true"),
-    }
 }
 
 /// Where the Layout findings review renders. `DockLayout` hides the
@@ -78,18 +60,14 @@ pub fn WorkspaceChrome(
     #[props(default)] objects_footer: Option<Element>,
     #[props(default)] layers: Option<Element>,
     #[props(default)] inspector: Option<Element>,
-    #[props(default)] toolbar: Option<Element>,
-    #[props(default)] toolbar_shelf: Option<Element>,
-    #[props(default)] toolbar_shelf_open: bool,
+    #[props(default)] tool_dock: Option<Element>,
     canvas: Element,
     #[props(default)] canvas_overlay: Option<Element>,
-    #[props(default)] status: Option<Element>,
     #[props(default)] guide: ChromeGuideSlots,
     #[props(default)] panel_tabs: WorkspacePanelTabs,
 ) -> Element {
     let store = use_app_store();
     let navigator = try_use_context::<FindingNavigator>();
-    let runtime = store.runtime();
     let is_export = workspace == Workspace::Export;
     let objects_slot_meta = panel_tabs.slot_for(PanelSide::Objects);
     let inspector_slot_meta = panel_tabs.slot_for(PanelSide::Inspector);
@@ -213,18 +191,7 @@ pub fn WorkspaceChrome(
     };
     let panel_open = (store.panels.active)().is_some();
     let workspace_slug = workspace.as_str().to_ascii_lowercase();
-    let show_stage_toolbar = stage_toolbar_visible(workspace, guide.active);
-    let has_shelf = toolbar_shelf.is_some();
-    let shelf_attrs = toolbar_shelf_attrs(toolbar_shelf_open);
-    let mut shelf_from_pointer = use_signal(|| false);
-    use_effect(use_reactive((&toolbar_shelf_open,), move |(open,)| {
-        if !open && *shelf_from_pointer.peek() {
-            shelf_from_pointer.set(false);
-        }
-    }));
-    let pointer_reveal = toolbar_shelf_open && shelf_from_pointer();
-    let undo_rt = runtime.clone();
-    let redo_rt = runtime;
+    let show_tool_dock = tool_dock_visible(workspace, guide.active);
     let stage = rsx! {
         section {
             class: stage_class,
@@ -233,62 +200,6 @@ pub fn WorkspaceChrome(
             "data-workspace": workspace_slug,
             "data-panel-open": panel_open,
             aria_label: "{workspace} workspace",
-            if show_stage_toolbar {
-                header {
-                    class: "stage-toolbar",
-                    role: "region",
-                    aria_label: "{workspace} tools",
-                    "data-has-shelf": has_shelf,
-                    "data-shelf-open": has_shelf.then_some(toolbar_shelf_open),
-                    div { class: "toolbar-lanes",
-                        onclick: move |event: MouseEvent| {
-                            // Use the trigger's click so Enter, Space, and assistive clicks reveal immediately.
-                            if has_shelf && crate::dom::event_target(&event).is_some_and(|target| {
-                                crate::dom::closest(&target, ".layout-toolbar-trigger").is_some()
-                            }) {
-                                let from_pointer = crate::dom::mouse_click_from_pointer(&event);
-                                if *shelf_from_pointer.peek() != from_pointer {
-                                    shelf_from_pointer.set(from_pointer);
-                                }
-                            }
-                        },
-                        {toolbar}
-                    }
-                    div {
-                        class: "toolbar-history",
-                        role: "group",
-                        aria_label: "Edit history",
-                        button {
-                            r#type: "button",
-                            class: "toolbar-history-btn",
-                            aria_label: "Undo",
-                            title: "Undo (Ctrl/Cmd+Z)",
-                            onkeydown: crate::keyboard::stop_space_pan,
-                            onclick: move |_| { let _ = undo_rt.undo(); },
-                            crate::ui::icons::Undo2 { class: "size-[15px]" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "toolbar-history-btn",
-                            aria_label: "Redo",
-                            title: "Redo (Ctrl/Cmd+Shift+Z)",
-                            onkeydown: crate::keyboard::stop_space_pan,
-                            onclick: move |_| { let _ = redo_rt.redo(); },
-                            crate::ui::icons::Redo2 { class: "size-[15px]" }
-                        }
-                    }
-                    if let Some(shelf) = toolbar_shelf {
-                        div {
-                            class: shelf_attrs.class,
-                            hidden: shelf_attrs.hidden,
-                            inert: shelf_attrs.inert,
-                            "aria-hidden": shelf_attrs.aria_hidden,
-                            "data-shelf-pointer": pointer_reveal.then_some("true"),
-                            {shelf}
-                        }
-                    }
-                }
-            }
             if is_export {
                 {canvas_overlay}
                 {canvas}
@@ -301,11 +212,118 @@ pub fn WorkspaceChrome(
                     } else {
                         {canvas}
                         {guide.empty_board}
-                        {status}
+                        if show_tool_dock {
+                            {tool_dock}
+                        }
                     }
                 }
             }
         }
+    };
+    let mut warnings_open = use_signal(|| false);
+    let warnings_drawer = if is_export {
+        None
+    } else {
+        let findings = store
+            .accepted_snapshot()
+            .map(|snapshot| {
+                let preview = store.display_preview.read().clone();
+                layout_findings_for_display(
+                    &snapshot.scene.findings,
+                    preview.as_ref().map(|p| p.findings.as_slice()),
+                )
+            })
+            .unwrap_or_default();
+        let error_count = findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .count();
+        let warning_count = findings
+            .iter()
+            .filter(|f| f.severity == Severity::Warning)
+            .count();
+        let expanded = warnings_open();
+        let title = if warning_count == 1 {
+            "1 warning".to_owned()
+        } else {
+            format!("{warning_count} warnings")
+        };
+        let err_label = if error_count == 1 {
+            "1 error".to_owned()
+        } else {
+            format!("{error_count} errors")
+        };
+        let nav_for_review = navigator.clone();
+        let dot_class = match (error_count, warning_count) {
+            (0, 0) => "status-dot ok",
+            (0, _) => "status-dot",
+            _ => "status-dot error",
+        };
+        Some(rsx! {
+            section { class: "warnings-drawer", id: "warningsDrawer", aria_label: "Warnings",
+                button {
+                    r#type: "button",
+                    class: "warnings-head",
+                    id: "warningsBtn",
+                    aria_expanded: "{expanded}",
+                    aria_controls: "warningsBody",
+                    onclick: move |_| warnings_open.toggle(),
+                    i { class: "{dot_class}", "aria-hidden": "true" }
+                    span { "{title}" }
+                    span { class: "warnings-count", "{err_label}" }
+                    span { class: "warnings-chevron", "aria-hidden": "true",
+                        {DockIcon::ChevronRight.render()}
+                    }
+                }
+                div {
+                    class: "warnings-body",
+                    id: "warningsBody",
+                    hidden: !expanded,
+                    if findings.is_empty() {
+                        p { class: "text-xs text-muted-foreground m-0", "No active findings." }
+                    } else {
+                        ul { class: "warnings-list",
+                            for finding in findings.iter().take(4) {
+                                {
+                                    let (icon, severity_class) = match finding.severity {
+                                        Severity::Error => (DockIcon::Warning, "is-error"),
+                                        Severity::Warning => (DockIcon::Warning, ""),
+                                        Severity::Info => (DockIcon::Info, "is-info"),
+                                    };
+                                    let scope = match finding.scope {
+                                        FindingScope::Layout => "Layout",
+                                        FindingScope::Outline => "Board outline",
+                                        FindingScope::Pcb => "PCB",
+                                        FindingScope::Case => "Case",
+                                    };
+                                    rsx! {
+                                        li { key: "{finding.id}", class: "od-finding-row {severity_class}",
+                                            {icon.render()}
+                                            div {
+                                                strong { "{finding.message}" }
+                                                p { "{scope}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(mut nav) = nav_for_review {
+                            Button {
+                                variant: ButtonVariant::Outline,
+                                size: ButtonSize::Sm,
+                                class: "warnings-review",
+                                onclick: move |_| {
+                                    nav.findings_open.set(true);
+                                    select_panel(nav.panels, Some(PanelSide::Inspector));
+                                },
+                                "Review findings"
+                            }
+                        }
+                    }
+                }
+            }
+        })
     };
     rsx! {
         section { class: "flex min-h-0 flex-1 flex-col", "aria-label": "Keyboard editor",
@@ -316,6 +334,7 @@ pub fn WorkspaceChrome(
                     objects: objects_panel,
                     inspector: inspector_panel,
                     guide: guide_slot,
+                    warnings: warnings_drawer,
                     panel_tabs,
                     {stage}
                 }
@@ -326,17 +345,15 @@ pub fn WorkspaceChrome(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        FindingsPlacement, findings_placement, stage_toolbar_visible, toolbar_shelf_attrs,
-    };
+    use super::{FindingsPlacement, findings_placement, tool_dock_visible};
     use boardstudio_web_ui_model::Workspace;
 
     #[test]
-    fn stage_toolbar_hides_on_export_and_active_guide() {
-        assert!(!stage_toolbar_visible(Workspace::Export, false));
-        assert!(!stage_toolbar_visible(Workspace::Export, true));
-        assert!(!stage_toolbar_visible(Workspace::Layout, true));
-        assert!(!stage_toolbar_visible(Workspace::Case, true));
+    fn tool_dock_hides_on_export_and_active_guide() {
+        assert!(!tool_dock_visible(Workspace::Export, false));
+        assert!(!tool_dock_visible(Workspace::Export, true));
+        assert!(!tool_dock_visible(Workspace::Layout, true));
+        assert!(!tool_dock_visible(Workspace::Case, true));
 
         for workspace in [
             Workspace::Layout,
@@ -346,23 +363,8 @@ mod tests {
             Workspace::Case,
             Workspace::Parts,
         ] {
-            assert!(stage_toolbar_visible(workspace, false));
+            assert!(tool_dock_visible(workspace, false));
         }
-    }
-
-    #[test]
-    fn closed_toolbar_shelf_stays_mounted_but_inert_and_hidden_from_at() {
-        let closed = toolbar_shelf_attrs(false);
-        assert_eq!(closed.class, "toolbar-shelf");
-        assert!(closed.hidden);
-        assert_eq!(closed.inert, Some(""));
-        assert_eq!(closed.aria_hidden, Some("true"));
-
-        let open = toolbar_shelf_attrs(true);
-        assert_eq!(open.class, "toolbar-shelf is-open");
-        assert!(!open.hidden);
-        assert_eq!(open.inert, None);
-        assert_eq!(open.aria_hidden, None);
     }
 
     #[test]

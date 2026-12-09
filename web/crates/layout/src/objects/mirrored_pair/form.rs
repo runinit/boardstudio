@@ -127,7 +127,7 @@ pub fn MirroredPairForm(props: MirroredPairFormProps) -> Element {
             class: "pointer-events-auto relative box-border flex max-h-full w-[min(380px,100%)] flex-col gap-0 overflow-y-auto rounded-md border border-border-strong bg-card p-6 text-foreground shadow-md max-[760px]:w-[min(380px,calc(100%-8px))] max-[760px]:p-[18px]",
             aria_label: "New mirrored pair", onkeydown: stop_space_pan,
             header { class: "flex items-baseline justify-between gap-2 [&_h2]:m-0 [&_h2]:text-xl!", h2 { "Mirrored pair" } }
-            p { class: "mt-2.5 mb-5 text-[13px] leading-normal text-muted-foreground", "Linked key assemblies, diode settings and components. Substitute a component on either half when needed." }
+            p { class: "mt-2.5 mb-5 text-[0.8125rem] leading-normal text-muted-foreground", "Linked key assemblies, diode settings and components. Substitute a component on either half when needed." }
             form {
                 class: "grid gap-2",
                 onsubmit: move |e: FormEvent| {
@@ -153,7 +153,7 @@ pub fn MirroredPairForm(props: MirroredPairFormProps) -> Element {
                 MatrixAssemblyPicker { family: f.family, mounting: f.mounting, lighting: f.lighting, editable: props.projection.editable }
                 MatrixPreview { rows: rv, columns: cv }
                 NumericField { label: "Gap between key edges", unit: "mm", value: gap_mm.unwrap_or(0.0), min: 0.0, id: format!("layout-input-{sid}-gap"), aria_label: "Gap between key edges (mm)", disabled_reason: dis, on_commit: move |n: f64| text.write().2 = n.to_string() }
-                p { class: "mt-2.5 mb-5 border-t border-border pt-3.5 text-[13px] leading-normal text-muted-foreground", "Edit either half to update both. Unlink in the inspector for independent geometry." }
+                p { class: "mt-2.5 mb-5 border-t border-border pt-3.5 text-[0.8125rem] leading-normal text-muted-foreground", "Edit either half to update both. Unlink in the inspector for independent geometry." }
                 if let Some(error) = props.projection.error.clone() { Alert { variant: AlertVariant::Destructive, AlertDescription { "{error}" } } }
                 if let Some(status) = props.projection.status.clone() { div { role: "status", Callout { variant: CalloutVariant::Info, "{status}" } } }
                 footer { class: "flex justify-end gap-2",

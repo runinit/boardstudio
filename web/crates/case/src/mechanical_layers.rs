@@ -284,7 +284,7 @@ pub(crate) fn GasketSupportInspector(
                         {dimension(label, field, value, { let (id, anchors) = (support.id.clone(), anchors.clone()); move |value| send.send(MechanicalSettingsPatch::SetGasketSupportDimension { support_id: id.clone(), anchors: anchors.clone(), field, value }) })}
                     }
                 }
-                p { class: "text-muted-foreground text-sm", "Prefer 10 mm cuts; use 5 mm increments for a tighter fit." }
+                p { class: "text-muted-foreground text-sm", "Use 10 mm increments with a 20 mm minimum cut length." }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| on_select_layer.call("gaskets".to_owned()), "All gasket settings" }
                 FitIssues { findings, on_show_finding }
             }

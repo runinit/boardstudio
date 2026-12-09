@@ -150,15 +150,15 @@ pub struct MechanicalSettingsState {
     pub(crate) extract_profile: Option<MechanicalProfileExtractionPort>,
     pub(crate) scene: Option<MechanicalSceneData>,
     pub(crate) feedback: Signal<Rc<[MechanicalSettingsFeedback]>>,
-    pub(super) hole_error: Option<String>,
-    pub(super) retry_hole: EventHandler<()>,
+    pub(crate) hole_error: Option<String>,
+    pub(crate) retry_hole: EventHandler<()>,
     /// Mechanical resolution settled for the current snapshot (settings are
     /// ready). Necessary but not sufficient for [`Self::generation_ready`],
     /// which additionally requires admission, saved durability and idle
     /// generation. A transient `!saved` window must keep holding the
     /// retained same-scope scene rather than falling back to draft.
-    pub(super) resolution_settled: bool,
-    pub(super) hole: Option<Rc<PartDefinition>>,
+    pub(crate) resolution_settled: bool,
+    pub(crate) hole: Option<Rc<PartDefinition>>,
     pub(crate) on_select_layer: EventHandler<String>,
     pub(crate) on_show_finding: EventHandler<String>,
 }
