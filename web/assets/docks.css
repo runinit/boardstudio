@@ -963,7 +963,7 @@ button.objects-tree-item {
   border: 1px solid var(--border);
 }
 
-:is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"])[data-state="closed"] {
+:is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"])[data-state="closed"] {
   opacity: 0;
   pointer-events: none;
 }
@@ -974,28 +974,24 @@ button.objects-tree-item {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"]) {
+  :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"]) {
     transform-origin: center top;
   }
-  :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"])[data-state="open"] {
+  :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"])[data-state="open"] {
     opacity: 1;
     scale: 1;
-    translate: 0 0;
     transition: opacity 180ms cubic-bezier(.22, 1, .36, 1),
-      scale 180ms cubic-bezier(.22, 1, .36, 1),
-      translate 180ms cubic-bezier(.22, 1, .36, 1);
+      scale 180ms cubic-bezier(.22, 1, .36, 1);
   }
   @starting-style {
-    :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"])[data-state="open"] {
+    :is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"])[data-state="open"] {
       opacity: 0;
       scale: 0.98;
-      translate: 0 -0.1875rem;
     }
   }
-  :is([data-slot="select-content"], [data-slot="dropdown-menu-content"])[data-state="closed"] {
+  :is([data-slot="select-content"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"])[data-state="closed"] {
     scale: 0.98;
-    translate: 0 -0.1875rem;
-    transition: opacity 120ms ease-in, scale 120ms ease-in, translate 120ms ease-in;
+    transition: opacity 120ms ease-in, scale 120ms ease-in;
   }
   .choice-chevron {
     transition: rotate 180ms cubic-bezier(.22, 1, .36, 1);
@@ -1003,6 +999,30 @@ button.objects-tree-item {
   [data-slot="select-trigger"][aria-expanded="true"] .choice-chevron {
     rotate: 180deg;
   }
+}
+
+[data-slot="popover-content"]:is(.case-diagnostics-popover, .viewport-view-popover) {
+  width: min(var(--popover-width), calc(100vw - 2rem));
+  margin: 0;
+  padding: 0.75rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  translate: none;
+}
+
+[data-slot="popover-content"].case-diagnostics-popover {
+  --popover-width: 26.25rem;
+  inset: auto auto calc(100% + 0.5rem) 0;
+  max-height: min(60vh, 30rem);
+  transform-origin: left bottom;
+}
+
+[data-slot="popover-content"].viewport-view-popover {
+  --popover-width: 20rem;
+  inset: calc(100% + 0.5rem) auto auto 0;
+  max-height: min(60vh, max(0px, calc(100cqh - 5rem)));
+  transform-origin: left top;
 }
 
 .dock-pane [data-slot="tabs-list"] {
@@ -3126,7 +3146,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   border-radius: 0.875rem;
   box-shadow: var(--theme-shadow-md);
 }
-.tool-dock button {
+.tool-dock :is(.dock-grip, .dock-btn, .dock-menu-btn, [data-slot="dropdown-menu-item"]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3155,21 +3175,21 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   stroke-linejoin: round;
   pointer-events: none;
 }
-.tool-dock button:focus-visible {
+.tool-dock :is(.dock-grip, .dock-btn, .dock-menu-btn, [data-slot="dropdown-menu-item"]):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
-.tool-dock button:hover:not(:disabled):not([aria-pressed="true"]):not([aria-expanded="true"]):not(.dock-primary) {
+.tool-dock :is(.dock-grip, .dock-btn, .dock-menu-btn, [data-slot="dropdown-menu-item"]):hover:not(:disabled):not([aria-pressed="true"]):not([aria-expanded="true"]):not(.dock-primary) {
   background: var(--hover-surface);
   color: var(--foreground);
 }
-.tool-dock button[aria-pressed="true"],
-.tool-dock button.dock-primary {
+.tool-dock :is(.dock-grip, .dock-btn, .dock-menu-btn, [data-slot="dropdown-menu-item"])[aria-pressed="true"],
+.tool-dock :is(.dock-grip, .dock-btn, .dock-menu-btn, [data-slot="dropdown-menu-item"]).dock-primary {
   background: var(--primary);
   color: var(--primary-foreground);
   font-weight: 650;
 }
-.tool-dock button[aria-expanded="true"] {
+.tool-dock :is(.dock-grip, .dock-btn, .dock-menu-btn, [data-slot="dropdown-menu-item"])[aria-expanded="true"] {
   background: var(--selected);
   color: var(--selected-foreground);
 }
@@ -3233,6 +3253,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   width: 11.25rem;
   min-width: 0;
   margin: 0;
+  translate: none;
   padding: 0.25rem;
   background: var(--card);
   border: 1px solid var(--border);
@@ -3261,7 +3282,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   top: calc(50% + 2rem);
   transform: translateX(-50%) rotate(-90deg);
 }
-.tool-dock .dock-flyout button {
+.tool-dock .dock-flyout [data-slot="dropdown-menu-item"] {
   display: flex;
   width: 100%;
   justify-content: flex-start;
@@ -3276,20 +3297,30 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   text-align: left;
   white-space: normal;
 }
-.tool-dock .dock-flyout button:disabled {
+.tool-dock .dock-flyout [data-slot="dropdown-menu-item"]:disabled {
   opacity: .55;
   cursor: default;
 }
-.tool-dock .dock-flyout button:hover:not(:disabled) {
+.tool-dock .dock-flyout [data-slot="dropdown-menu-item"]:hover:not(:disabled) {
   background: var(--hover-surface);
   color: var(--foreground);
 }
-.tool-dock .dock-flyout button[aria-checked="true"] {
+.tool-dock .dock-flyout [data-slot="dropdown-menu-item"][aria-checked="true"] {
   background: var(--selected);
   color: var(--selected-foreground);
 }
-.tool-dock .dock-flyout button .grow {
+.tool-dock .dock-flyout [data-slot="dropdown-menu-item"] .grow {
   flex: 1;
+}
+.tool-dock .dock-form {
+  width: min(25rem, calc(100cqw - 2rem));
+  max-height: 55vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0.75rem;
+}
+.tool-dock .dock-form .layout-toolbar-control {
+  padding-inline: 0.5rem;
 }
 .tool-dock .tool-swatch {
   width: 0.75rem;

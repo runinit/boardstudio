@@ -9,6 +9,7 @@ use crate::keyboard::stop_space_pan;
 use crate::ui::dropdown_menu::{
     DropdownMenu, DropdownMenuContent, DropdownMenuItemView, DropdownMenuTrigger,
 };
+use crate::ui::popover::{Popover, PopoverContent, PopoverTrigger};
 use dioxus::prelude::*;
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, rc::Rc};
@@ -213,16 +214,7 @@ pub fn DockMenu(
                 "data-dock-menu": id,
                 aria_label: "{menu_aria}",
                 title: "{label}",
-                {icon.render()}
-                if !icon_only {
-                    span { class: "dock-label", "{label}" }
-                }
-                svg {
-                    class: "dock-caret",
-                    view_box: "0 0 5 5",
-                    "aria-hidden": "true",
-                    path { d: "M5 0V5H0Z", fill: "currentColor" }
-                }
+                {dock_menu_label(icon, &label, icon_only)}
             }
             DropdownMenuContent {
                 class: "dock-flyout",
@@ -230,6 +222,43 @@ pub fn DockMenu(
                 aria_label: "{menu_aria}",
                 {children}
             }
+        }
+    }
+}
+
+/// Dock flyout for a form or other interactive content.
+#[component]
+pub fn DockPopover(
+    id: &'static str,
+    label: &'static str,
+    icon: DockIcon,
+    children: Element,
+) -> Element {
+    let mut ctx = use_context::<ToolDockContext>();
+    rsx! {
+        Popover { class: "dock-select", is_modal: false, open: Some((ctx.open_menu)() == Some(id)),
+            on_open_change: move |open| ctx.set_menu_open(id, open),
+            PopoverTrigger { class: "dock-menu-btn", "data-dock-menu": id, aria_label: label, title: label,
+                {dock_menu_label(icon, label, false)}
+            }
+            PopoverContent { class: "dock-flyout dock-form", "data-dock-flyout": id,
+                {children}
+            }
+        }
+    }
+}
+
+fn dock_menu_label(icon: DockIcon, label: &str, icon_only: bool) -> Element {
+    rsx! {
+        {icon.render()}
+        if !icon_only {
+            span { class: "dock-label", "{label}" }
+        }
+        svg {
+            class: "dock-caret",
+            view_box: "0 0 5 5",
+            "aria-hidden": "true",
+            path { d: "M5 0V5H0Z", fill: "currentColor" }
         }
     }
 }

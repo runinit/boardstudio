@@ -1,6 +1,6 @@
 use super::{actions::use_case_actions, *};
 use boardstudio_web_ui_shared::tool_dock::{
-    DockButton, DockDivider, DockIcon, DockMenu, DockMenuItem, ToolDock,
+    DockButton, DockDivider, DockIcon, DockMenu, DockMenuItem, DockPopover, ToolDock,
 };
 
 fn use_transient_setter<T: Copy + PartialEq + 'static>(
@@ -82,69 +82,13 @@ fn CaseDisplayMenu(has_generated_bodies: bool) -> Element {
 /// subscriptions) and surfaces generate/update/cancel plus export scopes.
 #[component]
 fn CaseBuildMenu(actions: CaseActions) -> Element {
-    let on_generate = actions.on_generate;
-    let on_cancel = actions.on_cancel;
-    let on_export = actions.on_export;
-    let on_toggle = actions.on_toggle_live_preview;
-    let live_next = if actions.generation_enabled {
-        CheckboxState::Unchecked
-    } else {
-        CheckboxState::Checked
-    };
-    let generate_label = if actions.has_reusable_result {
-        "Regenerate"
-    } else {
-        "Generate"
-    };
-    let generate_disabled = !actions.generation_ready;
-    let update_disabled = !actions.generation_ready || actions.generation_busy;
-    let export_current = actions.export_current;
-    let export_options = actions.mechanical_exports;
+    let collision_checks = crate::case_collision::use_case_collision_controls();
     rsx! {
-        DockMenu { id: "build", label: "Build".to_owned(), icon: DockIcon::Play,
-            DockMenuItem {
-                label: "Live preview".to_owned(), icon: Some(DockIcon::Eye),
-                checked: Some(actions.generation_enabled),
-                keep_open: true,
-                onclick: move |_| on_toggle.call(live_next),
+        DockPopover { id: "build", label: "Build", icon: DockIcon::Play,
+            div { class: "flex flex-wrap items-center gap-2",
+                CaseBuildControls { actions, shelf: true }
             }
-            DockMenuItem {
-                label: "Update preview".to_owned(), icon: Some(DockIcon::Refresh),
-                disabled: update_disabled,
-                onclick: move |_| on_generate.call(()),
-            }
-            if actions.generation_busy {
-                DockMenuItem {
-                    label: "Cancel".to_owned(), icon: Some(DockIcon::X),
-                    onclick: move |_| on_cancel.call(()),
-                }
-            } else {
-                DockMenuItem {
-                    label: generate_label.to_owned(), icon: Some(DockIcon::Play),
-                    disabled: generate_disabled,
-                    onclick: move |_| on_generate.call(()),
-                }
-            }
-            if let Some(exports) = export_options {
-                for (scope, label) in [
-                    (MechanicalPackageScope::Jlc3dpStl, "JLC3DP STLs"),
-                    (MechanicalPackageScope::JlcCncStep, "JLCCNC STEPs"),
-                    (MechanicalPackageScope::Full, "Full package"),
-                ] {
-                    {
-                        let ready = exports.readiness(scope);
-                        rsx! {
-                            DockMenuItem {
-                                key: "{label}",
-                                label: label.to_owned(),
-                                disabled: !export_current || !ready.ready(),
-                                onclick: move |_| on_export.call(scope),
-                            }
-                        }
-                    }
-                }
-            }
-            crate::case_collision::CaseCollisionChecks {}
+            {collision_checks}
         }
     }
 }
@@ -335,18 +279,21 @@ fn CaseBuildControls(actions: CaseActions, #[props(default)] shelf: bool) -> Ele
         }
     };
     rsx! {
-        if shelf {
-            div { class: "lane-custom", {toggle} }
-            span { class: "layout-toolbar-sep", "aria-hidden": "true" }
-        } else {
-            {toggle}
-        }
+        {toggle}
         {toolbar_action_btn(
             "Update preview",
             !actions.generation_ready || actions.generation_busy,
             on_generate,
         )}
-        {toolbar_action_btn("Cancel", !actions.generation_busy, on_cancel)}
+        if !shelf || actions.generation_busy {
+            {toolbar_action_btn("Cancel", !actions.generation_busy, on_cancel)}
+        } else {
+            {toolbar_action_btn(
+                if actions.has_reusable_result { "Regenerate" } else { "Generate" },
+                !actions.generation_ready,
+                on_generate,
+            )}
+        }
         if let Some(exports) = actions.mechanical_exports {
             MechanicalExportButtons { exports, export_current: actions.export_current, on_export: actions.on_export }
         }

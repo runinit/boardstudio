@@ -507,7 +507,12 @@ class Smoke:
 
     def open_case_build_menu(self):
         trigger = '[data-dock-menu="build"]'
-        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')") != "true":
+        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) != "true":
+            self.button("Build")
+
+    def close_case_build_menu(self):
+        trigger = '[data-dock-menu="build"]'
+        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) == "true":
             self.button("Build")
 
     def set_case_live_preview(self, enabled):
@@ -540,6 +545,7 @@ class Smoke:
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
+        self.open_case_build_menu()
         self.button("Check collisions")
         layout = wait_for(lambda: self.evaluate(f"""(() => {{
             const panel = {FINDINGS};
@@ -555,7 +561,8 @@ class Smoke:
             panel.scrollTop = panel.scrollHeight;
             const scrolled = panel.scrollTop > 0;
             panel.scrollTop = 0;
-            return {{alerts, findings, scrolled, overflow: getComputedStyle(panel).overflowY,
+            const popover = panel.closest('[data-slot="popover-content"][data-dock-flyout="build"]');
+            return {{alerts, findings, scrolled, overflow: getComputedStyle(panel).overflowY, popover: popover && rect(popover),
                 visible: getComputedStyle(viewer).visibility === 'visible',
                 panel: rect(panel), viewer: rect(viewer), assembly: rect(assembly),
                 viewport: [innerWidth, innerHeight]}};
@@ -572,9 +579,18 @@ class Smoke:
                 and 0 <= viewer["left"] < viewer["right"] <= width
                 and 0 <= viewer["top"] < viewer["bottom"] <= height,
                 f"Case canvas was not visible inside the viewport: {viewer}")
-        require(viewer["bottom"] <= panel["top"] + 1 or panel["bottom"] <= viewer["top"] + 1
-                or viewer["right"] <= panel["left"] + 1 or panel["right"] <= viewer["left"] + 1,
-                f"Case findings overlap the canvas: {panel}, {viewer}")
+        popover = layout["popover"]
+        require(popover and 0 <= popover["left"] < popover["right"] <= width
+                and 0 <= popover["top"] < popover["bottom"] <= height,
+                f"Case Build popover exceeds the viewport: {popover}")
+        self.close_case_build_menu()
+        wait_for(lambda: self.evaluate("!document.querySelector('[data-dock-flyout=build]')"),
+                 "Case Build popover removed after close")
+        self.open_case_build_menu()
+        wait_for(lambda: self.evaluate(f"""(() => {{
+            const panel = {FINDINGS};
+            return !!panel?.checkVisibility() && panel.textContent.includes('PCB [pcb-reference]');
+        }})()"""), "collision results survive reopening Build")
         print("PASS Case viewer with overflowing collision findings", flush=True)
 
     def observe_case_live(self):
@@ -893,6 +909,7 @@ class Smoke:
                      f"{mount} mount save", 60)
         self.open_case_build_menu()
         self.button("Update preview")
+        self.close_case_build_menu()
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)

@@ -13,6 +13,18 @@ drag = importlib.import_module("run-drag-browser")
 
 
 class DragBrowserTests(unittest.TestCase):
+    def test_build_popover_toggles_only_when_requested_state_differs(self):
+        smoke = drag.Smoke(Mock())
+        smoke.evaluate = Mock(side_effect=["true", "false", "false", "true"])
+        smoke.button = Mock()
+        smoke.open_case_build_menu()
+        smoke.open_case_build_menu()
+        smoke.close_case_build_menu()
+        smoke.close_case_build_menu()
+        self.assertEqual(smoke.button.call_args_list, [call("Build"), call("Build")])
+        for probe in smoke.evaluate.call_args_list:
+            self.assertEqual(probe.args[1:], ('[data-dock-menu="build"]',))
+
     def test_collision_setup_waits_for_its_rigid_edit_before_generation(self):
         for settings in ("open", "guide", "closed"):
             with self.subTest(settings=settings):
@@ -117,7 +129,7 @@ class DragBrowserTests(unittest.TestCase):
                     probes.append("guide")
                 if settings != "build_open":
                     probes.append("false")
-                probes += ["false", "true", "false", True]
+                probes += ["false", "true", "false", "true", True]
                 smoke.evaluate = Mock(side_effect=probes)
                 smoke.prepare_case_live()
                 expected = []
@@ -127,7 +139,7 @@ class DragBrowserTests(unittest.TestCase):
                     expected.append("Open full case settings")
                 if settings != "build_open":
                     expected.append("Build")
-                expected += ["Live preview", "Gasket", "Build", "Update preview"]
+                expected += ["Live preview", "Gasket", "Build", "Update preview", "Build"]
                 self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
 

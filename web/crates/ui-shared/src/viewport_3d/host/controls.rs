@@ -3,11 +3,11 @@ use crate::inspector_fields::{SelectField, ToggleField};
 use crate::inspector_primitives::PanelAccordion;
 use crate::ui::{
     button::{Button as UiButton, ButtonSize as UiButtonSize, ButtonVariant as UiButtonVariant},
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     field::Field,
     input::InputType,
     input_group::{InputGroup, InputGroupInput},
     label::Label,
+    popover::{Popover, PopoverContent, PopoverTrigger},
     slider::Slider,
     toggle_group::{ToggleGroup, ToggleItem},
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
@@ -560,10 +560,10 @@ fn compact_view_controls(
 ) -> Element {
     rsx! {
         {camera_button(context.fit_label(), "Fit", context.fit_label(), camera, Viewport3dCommand::Fit)}
-        Collapsible { keep_mounted: true,
+        Popover { is_modal: false,
             Tooltip {
                 TooltipTrigger { as: move |attributes| rsx! {
-                        CollapsibleTrigger {
+                        PopoverTrigger {
                             aria_label: "View controls",
                             class: "{ICON_CONTROL} {VIEWER_ACTION_HOVER} size-control-compact justify-center aria-expanded:bg-[var(--choice-fill)] aria-expanded:text-[var(--choice-ink)] aria-expanded:hover:bg-[var(--choice-fill)] aria-expanded:hover:text-[var(--choice-ink)]",
                             attributes,
@@ -572,7 +572,7 @@ fn compact_view_controls(
                     } }
                 TooltipContent { "View controls" }
             }
-            CollapsibleContent { class: "absolute left-0 top-full z-50 mt-2 max-h-[min(60vh,max(0px,calc(100cqh-5rem)))] w-[min(320px,calc(100vw-32px))] overflow-auto rounded-md bg-card p-3 shadow-md data-[open=false]:hidden max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11 max-[960px]:[&_[data-slot=select-trigger]]:min-h-11",
+            PopoverContent { class: "viewport-view-popover max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11 max-[960px]:[&_[data-slot=select-trigger]]:min-h-11",
                 div { role: "group", "aria-label": format!("{} camera", context.name()),
                     for (_, label, command) in CAMERA_VIEWS {
                         UiButton { variant: UiButtonVariant::Ghost, class: VIEWER_ACTION_HOVER, onclick: move |_| camera.call(command), "{label}" }

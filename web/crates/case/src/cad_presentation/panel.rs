@@ -1,4 +1,5 @@
 use super::{actions::use_case_actions, auto_generation::*, *};
+use boardstudio_web_ui_shared::ui::popover::{Popover, PopoverContent, PopoverTrigger};
 
 #[component]
 pub fn CasePanel(#[props(default)] show_inline_controls: bool) -> Element {
@@ -312,7 +313,6 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
     } else {
         "pointer-events-none absolute inset-x-3 bottom-9 z-[6] flex max-w-[min(70%,420px)] flex-col items-start gap-1.5"
     };
-    let diagnostics_trigger = try_use_context::<crate::workspace::CaseDiagnosticsTrigger>();
     let show_generation_retry = generation_failed && generation_ready && !generation_busy;
     let has_error_blockers = !generation_ready && !generation_failed && !settings.errors.is_empty();
     let extra_error_count = settings.errors.len().saturating_sub(2);
@@ -331,16 +331,9 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
                             p { key: "{finding.id}", class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs text-destructive shadow-sm", role: "alert", "{finding.message}" }
                         }
                         if extra_error_count > 0 {
-                            Button {
-                                variant: ButtonVariant::Secondary,
-                                class: "pointer-events-auto shadow-sm",
-                                onclick: move |_| {
-                                    if let Some(trigger) = diagnostics_trigger {
-                                        let mut open = trigger.0;
-                                        open.set(true);
-                                    }
-                                },
-                                "+{extra_error_count} more errors · Inspect all ({settings.errors.len()})"
+                            CaseDiagnosticsPopover {
+                                key: "{settings.blocked_owner.as_ref().map(|owner| owner.scope.scope_epoch).unwrap_or_default()}",
+                                total: settings.errors.len(), additional: extra_error_count,
                             }
                         }
                     }
@@ -369,6 +362,37 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
                 div { class: "order-10 flex min-w-0 flex-none items-center overflow-x-auto border-t border-border bg-card px-3 py-1.5",
                     CaseToolbar {}
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn CaseDiagnosticsPopover(total: usize, additional: usize) -> Element {
+    let mut open = use_signal(|| false);
+    let heading_id =
+        use_hook(|| format!("case-diagnostics-{}", dioxus::core::current_scope_id().0));
+    let settings = try_use_context::<MechanicalSettingsSlot>();
+    let show_finding = use_callback(move |id: String| {
+        open.set(false);
+        if let Some(settings) = &settings {
+            settings.current().on_show_finding.call(id);
+        }
+    });
+    rsx! {
+        Popover { class: "pointer-events-auto", is_modal: false, open: Some(open()),
+            on_open_change: move |next| open.set(next),
+            PopoverTrigger { class: "shadow-sm",
+                "data-case-diagnostics-trigger": "",
+                "+{additional} more errors · Inspect all ({total})"
+            }
+            PopoverContent { class: "case-diagnostics-popover", aria_labelledby: "{heading_id}",
+                div { class: "mb-2 flex items-center justify-between gap-2",
+                    h3 { id: "{heading_id}", class: "m-0 text-sm font-semibold", "Mechanical diagnostics" }
+                    Button { variant: ButtonVariant::Ghost, size: boardstudio_web_ui_shared::ui::button::ButtonSize::Sm,
+                        onclick: move |_| open.set(false), "Close" }
+                }
+                crate::mechanical_settings::MechanicalDiagnosticsPopup { on_show_finding: show_finding }
             }
         }
     }

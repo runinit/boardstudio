@@ -46,8 +46,8 @@ impl CheckState {
     }
 }
 
-#[component]
-pub(crate) fn CaseCollisionChecks() -> Element {
+/// The toolbar owns the check even while Build's popover is closed.
+pub(crate) fn use_case_collision_controls() -> Element {
     let runtime = use_context::<Rc<Runtime>>();
     let store = use_app_store();
     // Targeted subscriptions replacing the blanket runtime-version read. The
@@ -63,16 +63,15 @@ pub(crate) fn CaseCollisionChecks() -> Element {
         .as_ref()
         .map(|s| s.0.clone());
     let _model_delivery_tick = (store.previews.model_delivery_tick)();
-    let Some(scene) = runtime
+    let input = runtime
         .cad_scene()
         .filter(|s| s.is_exact() && scope.as_ref().is_some_and(|scope| s.scope == *scope))
-    else {
-        return rsx! {};
-    };
-    let model_rows = preview
-        .as_ref()
-        .and_then(|p| runtime.native_model_delivery(p));
-    let input = CollisionCheckInput::new(scene, preview, model_rows);
+        .map(|scene| {
+            let model_rows = preview
+                .as_ref()
+                .and_then(|p| runtime.native_model_delivery(p));
+            CollisionCheckInput::new(scene, preview, model_rows)
+        });
     let mut state = use_signal(CheckState::default);
     let mut clearance = use_signal(|| 0.0_f64);
     let sequence = use_hook(|| Rc::new(Cell::new(0_u64)));
@@ -98,6 +97,9 @@ pub(crate) fn CaseCollisionChecks() -> Element {
             runtime.cancel_collision_checks();
         }
     });
+    let Some(input) = input else {
+        return rsx! {};
+    };
     let ready = runtime.collision_check_ready(&input);
     let threshold = Some(clearance());
     let mut start = {
@@ -134,7 +136,9 @@ pub(crate) fn CaseCollisionChecks() -> Element {
                     let latest = latest.clone();
                     let input = input.clone();
                     Rc::new(move || {
-                        alive.get() && sequence.get() == request && *latest.borrow() == input
+                        alive.get()
+                            && sequence.get() == request
+                            && latest.borrow().as_ref() == Some(&input)
                     })
                 };
                 let report: Option<CollisionCheckReport> = runtime
