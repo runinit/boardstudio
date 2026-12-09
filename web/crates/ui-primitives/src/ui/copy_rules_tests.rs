@@ -30,6 +30,7 @@ const COPIES: &[(&str, &str)] = &[
     ("slider", include_str!("slider.rs")),
     ("spinner", include_str!("spinner.rs")),
     ("stepper", include_str!("stepper.rs")),
+    ("switch", include_str!("switch.rs")),
     ("table", include_str!("table.rs")),
     ("tabs", include_str!("tabs.rs")),
     ("toast", include_str!("toast.rs")),

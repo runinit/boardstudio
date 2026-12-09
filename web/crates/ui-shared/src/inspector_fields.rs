@@ -11,6 +11,7 @@ use crate::ui::{
     },
     label::Label,
     select::{Select, SelectOption},
+    switch::Switch,
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -674,6 +675,18 @@ pub fn ToggleField(
             id, label, checked: if checked { CheckboxState::Checked } else { CheckboxState::Unchecked },
             disabled, aria_label, description: disabled_reason.or(description),
             on_checked_change: move |next: CheckboxState| on_commit.call(bool::from(next)),
+        }
+    }
+}
+
+/// A labeled switch for an immediately applied view setting.
+#[component]
+pub fn SwitchField(label: String, checked: bool, on_commit: EventHandler<bool>) -> Element {
+    let id = use_hook(|| format!("inspector-switch-{}", dioxus::core::current_scope_id().0));
+    rsx! {
+        Field { variant: FieldVariant::Horizontal,
+            FieldLabel { html_for: id.clone(), "{label}" }
+            Switch { id, checked: Some(checked), on_checked_change: on_commit }
         }
     }
 }
