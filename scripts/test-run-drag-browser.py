@@ -25,13 +25,14 @@ class DragBrowserTests(unittest.TestCase):
                 smoke.project = Mock(return_value=initial)
                 smoke.button = Mock(side_effect=lambda name: events.append(name))
                 # Entry probe (waited), re-probe after opening when closed,
-                # then the live-preview state polls.
+                # then opening Build, the live-preview state polls, and the
+                # closed menu after the separate Rigid action.
                 probes = [settings]
                 if settings == "closed":
                     probes.append("guide")
-                probes += ["true", None, "false"]
+                probes += ["false", "true", None, "false", "false"]
                 smoke.evaluate = Mock(side_effect=probes)
-                smoke.click = Mock(side_effect=lambda selector: events.append(selector))
+                smoke.click = Mock(side_effect=lambda selector, name=None: events.append(name or selector))
                 smoke.select_option = Mock(side_effect=lambda name, value: events.append((name, value)))
                 smoke.persisted_after = Mock(side_effect=[None, rigid])
                 smoke.prepare_collision()
@@ -40,7 +41,7 @@ class DragBrowserTests(unittest.TestCase):
                     expected.append("Open Case workspace")
                 if settings in ("closed", "guide"):
                     expected.append("Open full case settings")
-                expected += ["Build", "Rigid", "Update preview"]
+                expected += ["Build", "Live preview", "Rigid", "Build", "Update preview"]
                 self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
 
@@ -107,15 +108,16 @@ class DragBrowserTests(unittest.TestCase):
                 events = []
                 smoke.project = Mock(return_value=initial)
                 smoke.button = Mock(side_effect=lambda name: events.append(name))
-                smoke.click = Mock(side_effect=lambda selector: events.append(selector))
+                smoke.click = Mock(side_effect=lambda selector, name=None: events.append(name or selector))
                 smoke.select_option = Mock(side_effect=lambda name, value: events.append((name, value)))
                 smoke.persisted_after = Mock(side_effect=[None, gasket])
-                # settings probe, [re-probe after opening], live-preview state,
-                # then exact-ready polls.
+                # Re-open Build after the inspector edit dismisses it.
                 probes = [settings]
                 if settings == "closed":
                     probes.append("guide")
-                probes += ["false", "true", True]
+                if settings != "build_open":
+                    probes.append("false")
+                probes += ["false", "true", "false", True]
                 smoke.evaluate = Mock(side_effect=probes)
                 smoke.prepare_case_live()
                 expected = []
@@ -125,8 +127,7 @@ class DragBrowserTests(unittest.TestCase):
                     expected.append("Open full case settings")
                 if settings != "build_open":
                     expected.append("Build")
-                expected += ['[aria-label="Live preview"]',
-                             "Gasket", "Update preview", "Build"]
+                expected += ["Live preview", "Gasket", "Build", "Update preview"]
                 self.assertEqual(events, expected)
                 self.assertEqual(smoke.persisted_after.call_args_list, [call(3), call(3)])
 

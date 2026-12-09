@@ -787,22 +787,30 @@ fn case_tool_dock_menus_reflect_display_state_without_host_rerender() {
     );
     dom.provide_root_context(runtime.clone());
     dom.rebuild_to_vec();
-    for item in [
-        "Display",
-        "Build",
-        "Camera",
-        "Shaded",
-        "Wireframe",
-        "Hybrid",
-        "Hidden",
-        "Live preview",
-        "Update preview",
-        "Generate",
-        "Iso",
-        "Top",
-        "Bottom",
+    for label in ["Display", "Build", "Camera"] {
+        assert!(
+            contains_rendered_text(&dom, label),
+            "case dock shows {label}"
+        );
+    }
+    assert!(!contains_rendered_text(&dom, "Live preview"));
+    let (_, dock) =
+        component(&dom, dom.base_scope().root_node(), "ToolDock").expect("Case toolbar mounts");
+    let mut open_menu = dom
+        .runtime()
+        .consume_context::<boardstudio_web_ui_shared::tool_dock::ToolDockContext>(dock)
+        .expect("tool dock exposes its current flyout")
+        .open_menu;
+    for (id, items) in [
+        ("build", &["Live preview", "Update preview", "Generate"][..]),
+        ("camera", &["Iso", "Top", "Bottom"][..]),
+        ("display", &["Shaded", "Wireframe", "Hybrid", "Hidden"][..]),
     ] {
-        assert!(contains_rendered_text(&dom, item), "case dock shows {item}");
+        open_menu.set(Some(id));
+        flush_case(&mut dom);
+        for item in items {
+            assert!(contains_rendered_text(&dom, item), "{id} menu shows {item}");
+        }
     }
     // Assembly items stay gated on generated bodies, matching the old shelf.
     for item in ["Assembled", "Exploded", "Section"] {
