@@ -1542,6 +1542,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
 .od-panel-accordion > summary {
   list-style: none;
   cursor: pointer;
+  border-radius: 0.375rem;
   margin: 0;
   padding: 0.25rem 0;
   user-select: none;
@@ -1551,8 +1552,21 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   display: none;
 }
 
-.od-panel-accordion > summary:hover {
-  color: var(--foreground);
+@media (hover: hover) {
+  .od-panel-accordion > summary:hover {
+    background-color: var(--hover-surface);
+  }
+}
+
+.od-panel-accordion > summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .od-panel-accordion > summary {
+    min-block-size: var(--control-touch);
+  }
 }
 
 .od-accordion-meta {
@@ -2343,15 +2357,15 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   }
   .od-panel-accordion {
     --od-fold-time: 160ms;
-    --od-fold-ease: cubic-bezier(.4, 0, .72, .4);
-    --od-fold-spring: cubic-bezier(.25, .75, .34, 1.16);
   }
   .od-panel-accordion[open] {
-    --od-fold-time: 240ms;
-    --od-fold-ease: cubic-bezier(.22, 1, .36, 1);
+    --od-fold-time: 220ms;
+  }
+  .od-panel-accordion > summary {
+    transition: background-color 140ms ease-out;
   }
   .od-panel-accordion > summary .od-accordion-chevron {
-    transition: transform var(--od-fold-time) var(--od-fold-spring);
+    transition: transform var(--od-fold-time) cubic-bezier(.22, 1, .36, 1);
   }
   @supports selector(details::details-content) and (transition-behavior: allow-discrete) {
     .od-panel-accordion::details-content {
@@ -2359,8 +2373,8 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
       grid-template-rows: 0fr;
       opacity: 0;
       transition:
-        grid-template-rows var(--od-fold-time) var(--od-fold-ease),
-        opacity var(--od-fold-time) cubic-bezier(.22, 1, .36, 1),
+        grid-template-rows var(--od-fold-time) cubic-bezier(.22, 1, .36, 1),
+        opacity var(--od-fold-time) ease-out,
         content-visibility var(--od-fold-time) allow-discrete;
     }
     .od-panel-accordion[open]::details-content {
@@ -2372,15 +2386,16 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
       overflow: clip;
       overflow-clip-margin: 2px;
     }
-    .od-panel-accordion[open] > .od-accordion-reveal:has(:is([data-slot="select-content"], [data-slot="combobox-list"])) {
+    .od-panel-accordion:not([open]) > .od-accordion-reveal {
+      interactivity: inert;
+    }
+    .od-panel-accordion[open] > .od-accordion-reveal {
+      /* Clip the moving edge, then let focus rings and anchored menus escape. */
       overflow: visible;
+      transition: overflow 0s var(--od-fold-time) allow-discrete;
     }
-    .od-accordion-content {
-      transform: translateY(-0.25rem);
-      transition: transform var(--od-fold-time) var(--od-fold-spring);
-    }
-    .od-panel-accordion[open] .od-accordion-content {
-      transform: translateY(0);
+    .od-panel-accordion[open] > .od-accordion-reveal:has(:is([data-slot="select-content"], [data-slot="combobox-list"], [data-slot="popover-content"])[data-state="open"]) {
+      transition: none;
     }
   }
   .od-progress i {
@@ -3093,7 +3108,7 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   .project-card:hover {
     transform: none;
   }
-  .case-option-card, .project-card, .project-card-actions, .workspace-panel-track, .workspace-seg-indicator, .workspace-panel-column[data-panel-enter], .od-panel-accordion > summary .od-accordion-chevron, .od-panel-accordion::details-content, .od-accordion-content, .od-progress i, .panel-resize-handle::before, .od-choice-row :is(button, [data-slot="toggle-group-item"]), :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button, .od-pin-row [data-slot="toggle-group-item"], [data-slot="toggle-group"] [data-slot="toggle-group-item"], .workspace-panel-footer #m1-tab-Export[data-slot="button"], .od-stepper button, .objects-add-btn {
+  .case-option-card, .project-card, .project-card-actions, .workspace-panel-track, .workspace-seg-indicator, .workspace-panel-column[data-panel-enter], .od-progress i, .panel-resize-handle::before, .od-choice-row :is(button, [data-slot="toggle-group-item"]), :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button, .od-pin-row [data-slot="toggle-group-item"], [data-slot="toggle-group"] [data-slot="toggle-group-item"], .workspace-panel-footer #m1-tab-Export[data-slot="button"], .od-stepper button, .objects-add-btn {
     transition: none;
     animation: none;
   }
