@@ -13,6 +13,7 @@ const COPIES: &[(&str, &str)] = &[
     ("checkbox", include_str!("checkbox.rs")),
     ("collapsible", include_str!("collapsible.rs")),
     ("combobox", include_str!("combobox.rs")),
+    ("command", include_str!("command.rs")),
     ("dialog", include_str!("dialog.rs")),
     ("dropdown_menu", include_str!("dropdown_menu.rs")),
     ("empty", include_str!("empty.rs")),
