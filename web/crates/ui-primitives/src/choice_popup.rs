@@ -22,14 +22,19 @@ pub(super) fn use_choice_popup(
         use std::{cell::RefCell, rc::Rc};
         use wasm_bindgen::JsCast;
 
-        let listener = use_hook(|| Rc::new(RefCell::new(None::<dom::DomEventListener>)));
+        let listeners = use_hook(|| {
+            Rc::new(RefCell::new(
+                None::<(dom::DomEventListener, dom::DomEventListener)>,
+            ))
+        });
         use_effect(move || {
             // Capture click before app handlers can consume it. Waiting for click
             // keeps the menu in place during a pointer drag or touch scroll.
-            *listener.borrow_mut() = if open()
+            *listeners.borrow_mut() = if open()
                 && let Some(root) = root()
             {
-                dom::listen_document("click", true, move |event| {
+                let escape_root = root.clone();
+                let click = dom::listen_document("click", true, move |event| {
                     let outside = event
                         .target()
                         .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
@@ -37,7 +42,22 @@ pub(super) fn use_choice_popup(
                     if outside {
                         set_open.call(false);
                     }
-                })
+                });
+                // Consume Escape before an enclosing popover's document listener.
+                let escape = dom::listen_document("keydown", true, move |event| {
+                    if let Some(key) = event.dyn_ref::<web_sys::KeyboardEvent>()
+                        && key.key() == "Escape"
+                        && event
+                            .target()
+                            .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
+                            .is_some_and(|target| escape_root.as_web_sys().contains(Some(&target)))
+                    {
+                        event.prevent_default();
+                        event.stop_propagation();
+                        set_open.call(false);
+                    }
+                });
+                click.zip(escape)
             } else {
                 None
             };

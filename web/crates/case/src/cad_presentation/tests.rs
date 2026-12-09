@@ -871,11 +871,8 @@ fn panel_caps_error_blockers_at_two_and_exposes_inspect_all_button() {
     runtime.open_project(document).unwrap();
 
     #[component]
-    fn ErrorCapHost(trigger_cell: PtrRc<Cell<Option<Signal<bool>>>>) -> Element {
+    fn ErrorCapHost() -> Element {
         use_panel_host_contexts();
-        let diagnostics_open = use_signal(|| false);
-        trigger_cell.0.set(Some(diagnostics_open));
-        use_context_provider(|| crate::workspace::CaseDiagnosticsTrigger(diagnostics_open));
         let findings: Rc<[Finding]> = Rc::from(
             (0..5)
                 .map(|i| Finding {
@@ -925,13 +922,7 @@ fn panel_caps_error_blockers_at_two_and_exposes_inspect_all_button() {
         }
     }
 
-    let trigger_cell = PtrRc(Rc::new(Cell::new(None)));
-    let mut dom = VirtualDom::new_with_props(
-        ErrorCapHost,
-        ErrorCapHostProps {
-            trigger_cell: trigger_cell.clone(),
-        },
-    );
+    let mut dom = VirtualDom::new(ErrorCapHost);
     dom.provide_root_context(runtime);
     dom.rebuild_to_vec();
     let banners = overlay_banners(&dom, dom.base_scope().root_node());
