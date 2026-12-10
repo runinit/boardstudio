@@ -59,7 +59,8 @@ DRAG_SUITE = [*DRAG_SMOKE, "--suite", "drag"]
 COLLISION_SUITE = [*DRAG_SMOKE, "--suite", "collision"]
 CASE_LIVE_SUITE = [*DRAG_SMOKE, "--suite", "case-live"]
 CASE_PLACEMENT_SUITE = [*DRAG_SMOKE, "--suite", "case-placement"]
-CASE_LIVE_SUITES = [CASE_LIVE_SUITE, CASE_PLACEMENT_SUITE]
+CASE_GASKET_SUITE = [*DRAG_SMOKE, "--suite", "case-gasket-lifecycle"]
+CASE_LIVE_SUITES = [CASE_LIVE_SUITE, CASE_PLACEMENT_SUITE, CASE_GASKET_SUITE]
 CASE_LIVE_ENV = "BOARDSTUDIO_CASE_LIVE"
 # Paths whose changes automatically trigger `case-live` + `case-placement` in `browser`.
 CASE_LIVE_TRIGGER_PREFIXES = (
@@ -534,7 +535,8 @@ def _browser_lanes(commands, environment, cwd, state, keep_going):
             # Every drag suite gets an explicit lane: dropping case-live here
             # silently skipped the case-live tour on wide machines.
             lanes += [[([*command, "--suite", suite], directory, env)]
-                      for suite in ("drag", "collision", "case-live", "case-placement")]
+                      for suite in ("drag", "collision", "case-live", "case-placement",
+                                    "case-gasket-lifecycle")]
         elif not keep_going and command in (CAD_BROWSER, OFFLINE_SMOKE, *PROVIDER_CHECKS):
             if not support_checks:
                 lanes.append(support_checks)
