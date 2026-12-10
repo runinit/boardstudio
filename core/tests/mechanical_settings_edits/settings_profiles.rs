@@ -413,7 +413,8 @@ fn floating_pcb_gasket_switch_recomputes_the_outline_without_hole_projection() {
     }));
     assert!(affects_outline(&pcb_gasket));
     assert!(!requires_projection(&pcb_gasket));
-    // Plate-carried gaskets place no parts, so the outline cache is reused.
+    // Leaving PCB-carried gaskets removes auto-placed GT tabs, so any
+    // SetArchitecture can affect the outline.
     let plate_gasket = MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
@@ -422,6 +423,6 @@ fn floating_pcb_gasket_switch_recomputes_the_outline_without_hole_projection() {
         closure: None,
         two_piece: None,
     }));
-    assert!(!affects_outline(&plate_gasket));
+    assert!(affects_outline(&plate_gasket));
     assert!(!requires_projection(&plate_gasket));
 }
