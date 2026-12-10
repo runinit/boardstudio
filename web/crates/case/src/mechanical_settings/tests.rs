@@ -2373,13 +2373,16 @@ mod magnetic_rail_placement_case {
         let initial_selection = PlacementRailSelection::for_item(
             &PlacementItem::MagneticRail { rail: rail.clone() },
             Some((min_mm, max_mm, current_mm)),
+            None,
         )
         .expect("rail selection");
         assert_eq!(initial_selection.min_mm, Some(min_mm));
         assert_eq!(initial_selection.max_mm, Some(max_mm));
 
         // Out-of-range length clamps cleanly inside [min_mm, max_mm].
-        assert!(controller.set_rail_length(&rail_id, min_mm - 5.0));
+        controller
+            .set_rail_length(&rail_id, min_mm - 5.0)
+            .expect("set rail length");
         let shortened = match controller.candidate(&rail_id).unwrap().item {
             PlacementItem::MagneticRail { rail } => rail,
             _ => panic!("expected rail"),
@@ -2387,7 +2390,7 @@ mod magnetic_rail_placement_case {
         assert!((shortened.length - min_mm).abs() < 1e-6);
 
         // `fill_rail_run` restores the clear span up to max_mm.
-        assert!(controller.fill_rail_run(&rail_id));
+        controller.fill_rail_run(&rail_id).expect("fill rail run");
         let filled = match controller.candidate(&rail_id).unwrap().item {
             PlacementItem::MagneticRail { rail } => rail,
             _ => panic!("expected rail"),
@@ -2404,6 +2407,7 @@ mod magnetic_rail_placement_case {
                 rail: PlacementRailSelection::for_item(
                     &PlacementItem::MagneticRail { rail: filled },
                     controller.rail_length_bounds(&rail_id),
+                    controller.rail_length_error(&rail_id),
                 ),
                 gasket: None,
             }),
@@ -2437,7 +2441,7 @@ mod magnetic_rail_placement_case {
         }
 
         // `remove_rail` deletes the candidate from the session draft.
-        assert!(controller.remove_rail(&rail_id));
+        controller.remove_rail(&rail_id).expect("remove rail");
         assert!(controller.candidate(&rail_id).is_none());
     }
 
@@ -2553,4 +2557,238 @@ mod magnetic_rail_placement_case {
                 .any(|value| value == "placement-gasket-length")
         );
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
+    use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use boardstudio_model::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
+        MechanicalMount, Mount, MountKind, PlateMode, Vec2,
+    };
+    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
+    use std::cell::Cell;
+
+    fn render_gasket_inspector(
+        closure: CaseClosureSpec,
+        with_closure_mount: bool,
+    ) -> (VirtualDom, Vec<dioxus::core::Mutation>) {
+        let mut mech = boardstudio_web_runtime::test_support::default_mech_config("board");
+        mech.mount = MechanicalMount::Gasket;
+        mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: Some(GasketCompressionSpec::poron_default()),
+            closure: Some(closure),
+            two_piece: None,
+        });
+        if with_closure_mount {
+            mech.closure_mounts = Some(vec![Mount {
+                id: "magnet:outline-0:0".into(),
+                at: Vec2 { x: 20.0, y: 5.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 3.3,
+                boss_diameter: None,
+                height: None,
+            }]);
+        }
+        let document = boardstudio_web_runtime::test_support::TestDoc::new("inspector-closure")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(mech))
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(document).unwrap();
+
+        fn host() -> Element {
+            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+            use_hook(move || store.workspace.set(Workspace::Case));
+            let case_state = crate::workspace::use_case_workspace_state();
+            let on_finding = use_callback(|_: String| {});
+            let state = use_mechanical_settings(case_state, on_finding);
+            let slot = use_reactive_slot(state.clone());
+            use_context_provider(|| MechanicalSettingsSlot(slot));
+            use_context_provider(|| store.instance_selection);
+            boardstudio_web_ui_model::state::use_test_case_generation_state();
+            let actions = crate::cad_presentation::compute_case_actions(true);
+            let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
+            use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
+            let (Some(status), Some(source), Some(scene)) = (
+                state.status.clone(),
+                state.source.clone(),
+                state.scene.clone(),
+            ) else {
+                return rsx! {};
+            };
+            let config = source.configuration.clone().unwrap();
+            let identity = use_memo(use_reactive((&status.identity,), |(identity,)| identity));
+            let send = Sender {
+                identity: identity.into(),
+                sequence: status.request_sequence,
+                on_request: status.on_request,
+            };
+            let _ = Cell::new(false);
+            rsx! {
+                MechanicalSettings { basics_only: false }
+                OpeningsHardwareSection {
+                    config,
+                    auto_ports: source.auto_ports,
+                    mechanical_state: source.mechanical_state,
+                    hole_loaded: source.hole_loaded,
+                    closure_init_available: false,
+                    suggested: scene.suggested_mounts,
+                    suggested_suspension_mounts: scene.suggested_suspension_mounts,
+                    gasket_supports: scene.gasket_supports,
+                    fit_parts: scene.fit_parts,
+                    fit_parts_resolved: scene.fit_parts_resolved,
+                    hardware_mounts: scene.hardware_mounts,
+                    on_select_layer: state.on_select_layer,
+                    wireless_battery: None,
+                    editable: status.editable,
+                    send,
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(host);
+        dom.provide_root_context(runtime);
+        let edits = dom.rebuild_to_vec().edits;
+        (dom, edits)
+    }
+
+    // 1. Magnets: Downward travel min 0.05, Step height min 0.1, screw hardware hidden,
+    // closure mounts labeled "Magnet pockets" / "Magnet pocket 1" without screw-only fields.
+    let (magnets_dom, magnets_edits) = render_gasket_inspector(
+        CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        },
+        true,
+    );
+    let mins = attribute_values(&magnets_edits, "min");
+    assert!(
+        mins.iter().any(|m| m == "0.05"),
+        "missing 0.05 min: {mins:?}"
+    );
+    assert!(mins.iter().any(|m| m == "0.1"), "missing 0.1 min: {mins:?}");
+    assert!(contains_rendered_text(&magnets_dom, "Magnet pockets"));
+    assert!(contains_rendered_text(&magnets_dom, "Magnet pocket 1"));
+    assert!(!contains_rendered_text(&magnets_dom, "Closure screws"));
+    assert!(!contains_rendered_text(
+        &magnets_dom,
+        "Closure hardware · M2 × 0.4"
+    ));
+    assert!(!contains_rendered_text(&magnets_dom, "Mount type"));
+
+    // 2. MagneticRails: Step height min 0.1, screw hardware and closure MountSection both hidden.
+    let (rails_dom, rails_edits) =
+        render_gasket_inspector(CaseClosureSpec::default_magnetic_rails(), false);
+    let rail_mins = attribute_values(&rails_edits, "min");
+    assert!(
+        rail_mins.iter().any(|m| m == "0.1"),
+        "missing 0.1 min for MagneticRails: {rail_mins:?}"
+    );
+    assert!(!contains_rendered_text(&rails_dom, "Closure screws"));
+    assert!(!contains_rendered_text(&rails_dom, "Magnet pockets"));
+    assert!(!contains_rendered_text(
+        &rails_dom,
+        "Closure hardware · M2 × 0.4"
+    ));
+
+    // 3. Screws: Closure screws and Closure hardware remain visible.
+    let (screws_dom, _) =
+        render_gasket_inspector(CaseClosureSpec::Screws { hardware_id: None }, false);
+    assert!(contains_rendered_text(&screws_dom, "Closure screws"));
+    assert!(contains_rendered_text(
+        &screws_dom,
+        "Closure hardware · M2 × 0.4"
+    ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_apply() {
+    use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
+    use boardstudio_model::model::Vec2;
+    use std::cell::RefCell;
+
+    let mut mech = boardstudio_web_runtime::test_support::default_mech_config("board");
+    mech.mounts = vec![Mount {
+        id: "m1".into(),
+        at: Vec2 { x: 20.0, y: 20.0 },
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.5),
+        height: Some(3.0),
+    }];
+    let doc = boardstudio_web_runtime::test_support::TestDoc::new("dock-scope-mismatch")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .with(|doc| doc.mechanical = Some(mech))
+        .build();
+    let runtime = Runtime::new().unwrap();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+
+    fn dock_host() -> Element {
+        let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
+        let placement = use_placement_draft_controller();
+        use_context_provider(|| placement);
+        *slot.borrow_mut() = Some(placement);
+        rsx! { HardwarePlacementDockPanel {} }
+    }
+
+    let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
+    let mut dom = VirtualDom::new(dock_host);
+    dom.provide_root_context(runtime.clone());
+    dom.provide_root_context(slot.clone());
+    dom.rebuild_to_vec();
+
+    let placement = slot.borrow().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    placement
+        .enter_from_snapshot(&accepted, &scope, 1, None)
+        .expect("enter placement session");
+    dom.render_immediate_to_vec();
+
+    let wrong_scope = boardstudio_application::Scope {
+        board_id: "other-board".into(),
+        ..scope.clone()
+    };
+    dock_suggest(placement, &runtime, Some(&wrong_scope));
+    let suggest_err = placement.error().expect("suggest scope mismatch error");
+    let edits = dom.render_immediate_to_vec().edits;
+    assert!(contains_rendered_text(&dom, &suggest_err));
+    assert!(
+        attribute_values(&edits, "data-testid")
+            .iter()
+            .any(|id| id == "placement-error-banner")
+    );
+
+    placement.clear_error();
+    dom.render_immediate_to_vec();
+    dock_apply(placement, &runtime, Some(&wrong_scope), None, None, None);
+    let apply_err = placement.error().expect("apply scope mismatch error");
+    let edits = dom.render_immediate_to_vec().edits;
+    assert!(contains_rendered_text(&dom, &apply_err));
+    assert!(
+        attribute_values(&edits, "data-testid")
+            .iter()
+            .any(|id| id == "placement-error-banner")
+    );
+
+    placement.clear_error();
+    dock_suggest(placement, &runtime, None);
+    assert!(placement.error().is_some());
+    placement.clear_error();
+    dock_apply(placement, &runtime, None, None, None, None);
+    assert!(placement.error().is_some());
 }

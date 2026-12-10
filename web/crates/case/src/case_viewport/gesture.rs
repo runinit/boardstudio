@@ -29,7 +29,7 @@ use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementCandidate, PlacementItem,
+    PlacementCandidate, PlacementItem, PlacementObstacle, PlacementObstacleKind,
 };
 use boardstudio_model::model::{
     MechanicalBattery, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
@@ -71,11 +71,9 @@ pub(super) enum CaseGestureDraft {
 }
 
 impl CaseGestureDraft {
-    fn move_to(&mut self, point: Vec2) -> bool {
+    fn move_to(&mut self, point: Vec2) -> Result<(), String> {
         match self {
-            Self::Placement { .. } => {
-                return false;
-            }
+            Self::Placement { .. } => Err("No active legacy gesture draft.".to_owned()),
             Self::Gasket {
                 support_id,
                 before,
@@ -83,10 +81,9 @@ impl CaseGestureDraft {
                 tracks,
                 ..
             } => {
-                if let Some(next) = move_gasket_support(point, support_id, before, tracks) {
-                    *pending = next;
-                    return true;
-                }
+                let next = move_gasket_support(point, support_id, before, tracks)?;
+                *pending = next;
+                Ok(())
             }
             Self::Mount {
                 mount_id,
@@ -95,23 +92,29 @@ impl CaseGestureDraft {
                 constraints,
                 ..
             } => {
-                if let Some(next) = move_case_mount(point, mount_id, before, constraints) {
-                    *pending = next;
-                    return true;
-                }
+                let Some(next) = move_case_mount(point, mount_id, before, constraints) else {
+                    return Err(
+                        "Placement blocked by the case edge, openings, or another mount."
+                            .to_owned(),
+                    );
+                };
+                *pending = next;
+                Ok(())
             }
             Self::Battery {
                 before,
                 pending,
                 constraints,
             } => {
-                if let Some(next) = move_battery(point, before, constraints) {
-                    *pending = next;
-                    return true;
-                }
+                let Some(next) = move_battery(point, before, constraints) else {
+                    return Err(
+                        "Battery placement blocked by the case edge or openings.".to_owned()
+                    );
+                };
+                *pending = next;
+                Ok(())
             }
         }
-        false
     }
 }
 
@@ -301,6 +304,7 @@ fn handle_start(
             ViewerHandleTarget::Battery => {}
             ViewerHandleTarget::Gasket { support_id } => {
                 if let Some(before) = placement_drag_snapshot(placement, support_id) {
+                    placement.clear_error();
                     placement.select_item(Some(support_id.clone()));
                     ctx.selection.select_layer(
                         ctx.scene.scope.clone(),
@@ -329,6 +333,7 @@ fn handle_start(
                 mount_id,
             } => {
                 if let Some(before) = placement_drag_snapshot(placement, mount_id) {
+                    placement.clear_error();
                     placement.select_item(Some(mount_id.clone()));
                     {
                         let mut gesture = ctx.gesture.borrow_mut();
@@ -349,6 +354,7 @@ fn handle_start(
             }
             ViewerHandleTarget::MagneticRail { rail_id } => {
                 if let Some(before) = placement_drag_snapshot(placement, rail_id) {
+                    placement.clear_error();
                     placement.select_item(Some(rail_id.clone()));
                     {
                         let mut gesture = ctx.gesture.borrow_mut();
@@ -449,11 +455,15 @@ fn handle_move(
             .placement
             .filter(|controller| controller.is_active_for(&ctx.scene.scope))
     {
-        let moved = match mount_collection {
+        let move_result = match mount_collection {
             Some(collection) => placement.set_mount_position(&item_id, collection, point),
             None => placement.set_item_position(&item_id, point),
         };
-        let guidance = placement_drag_guidance(placement, &item_id, moved);
+        let guidance = placement_drag_guidance(
+            placement,
+            &item_id,
+            move_result.as_ref().err().map(String::as_str),
+        );
         ctx.message.set(Some(guidance));
         return;
     }
@@ -464,7 +474,8 @@ fn handle_move(
             preview: capture,
         } = &mut *gesture;
         draft.as_mut().map(|draft| {
-            let valid = draft.move_to(point);
+            let move_error = draft.move_to(point).err();
+            let valid = move_error.is_none();
             let (suspension, closure) = config_mounts(settings);
             let was_live = capture.is_some();
             let gate_ok = capture.as_ref().is_some_and(|capture| {
@@ -498,8 +509,8 @@ fn handle_move(
                     ..
                 } => (
                     gasket_handles(ctx.handles, pending, invalid.map(|()| support_id.as_str())),
-                    if !valid {
-                        "No valid gasket perimeter position here.".to_owned()
+                    if let Some(err) = move_error {
+                        err
                     } else if gate_ok {
                         guidance_text(references, &hits)
                     } else if ctx.live_preview {
@@ -520,8 +531,8 @@ fn handle_move(
                         pending,
                         invalid.map(|()| mount_id.as_str()),
                     ),
-                    if !valid {
-                        "Placement blocked by the case edge, openings, or another mount.".to_owned()
+                    if let Some(err) = move_error {
+                        err
                     } else if gate_ok {
                         guidance_text(references, &hits)
                     } else if ctx.live_preview {
@@ -533,12 +544,10 @@ fn handle_move(
                 ),
                 CaseGestureDraft::Battery { pending, .. } => (
                     battery_handles(ctx.handles, pending, invalid.is_some()),
-                    if valid {
+                    move_error.unwrap_or_else(|| {
                         "Release to save the battery position; fit is checked after placement."
                             .to_owned()
-                    } else {
-                        "Battery placement blocked by the case edge or openings.".to_owned()
-                    },
+                    }),
                 ),
                 CaseGestureDraft::Placement { .. } => (Vec::new(), String::new()),
             };
@@ -628,19 +637,16 @@ fn handle_end(
                 ctx.message.set(Some(selected_msg.to_owned()));
                 return;
             }
-            let moved = end_point.is_none_or(|pt| match mount_collection {
-                Some(collection) => placement.set_mount_position(&item_id, collection, pt),
-                None => placement.set_item_position(&item_id, pt),
-            });
-            let guidance = if moved {
-                placement_drag_end_guidance(placement, &item_id)
-            } else if matches!(
-                placement.candidate(&item_id).map(|c| c.item),
-                Some(PlacementItem::MagneticRail { .. })
-            ) {
-                "No valid straight perimeter run here.".to_owned()
-            } else {
-                "No valid gasket perimeter position here.".to_owned()
+            let move_result = match end_point {
+                Some(pt) => match mount_collection {
+                    Some(collection) => placement.set_mount_position(&item_id, collection, pt),
+                    None => placement.set_item_position(&item_id, pt),
+                },
+                None => Ok(()),
+            };
+            let guidance = match move_result {
+                Ok(()) => placement_drag_end_guidance(placement, &item_id),
+                Err(err) => err,
             };
             ctx.message.set(Some(guidance));
         } else {
@@ -667,8 +673,11 @@ fn handle_end(
                 (None, Some(_)) => false,
             }
     );
-    if !skip_gasket_click_move && point.is_some_and(|point| !current.move_to(world_xy(point))) {
-        ctx.message.set(Some("Blocked move was not saved.".into()));
+    if !skip_gasket_click_move
+        && let Some(point) = point
+        && let Err(err) = current.move_to(world_xy(point))
+    {
+        ctx.message.set(Some(err));
         return;
     }
     if let Some(patch) = draft_patch(current) {
@@ -829,31 +838,17 @@ fn placement_drag_snapshot(
 fn placement_drag_guidance(
     placement: PlacementDraftController,
     item_id: &str,
-    moved: bool,
+    move_error: Option<&str>,
 ) -> String {
-    if !moved {
-        return if matches!(
-            placement.candidate(item_id).map(|c| c.item),
-            Some(PlacementItem::MagneticRail { .. })
-        ) {
-            "No valid straight perimeter run here.".to_owned()
-        } else {
-            "No valid gasket perimeter position here.".to_owned()
-        };
+    if let Some(err) = move_error {
+        return err.to_owned();
     }
     match placement
         .evaluation_for(item_id)
         .and_then(|eval| eval.obstacles.first().cloned())
     {
         None => "Release to update placement draft.".to_owned(),
-        Some(obstacle) if !obstacle.near => format!(
-            "Overlaps {} by {:.1} mm \u{2014} release to update draft.",
-            obstacle.label, obstacle.deficit_mm
-        ),
-        Some(obstacle) => format!(
-            "Too close to {} ({:.1} mm clear) \u{2014} release to update draft.",
-            obstacle.label, -obstacle.deficit_mm
-        ),
+        Some(obstacle) => format_drag_obstacle(&obstacle, true),
     }
 }
 
@@ -863,13 +858,53 @@ fn placement_drag_end_guidance(placement: PlacementDraftController, item_id: &st
         .and_then(|eval| eval.obstacles.first().cloned())
     {
         None => "Draft position updated \u{2014} Apply to save.".to_owned(),
-        Some(obstacle) if !obstacle.near => format!(
-            "Draft updated (overlaps {} by {:.1} mm) \u{2014} adjust or Apply.",
-            obstacle.label, obstacle.deficit_mm
+        Some(obstacle) => format_drag_obstacle(&obstacle, false),
+    }
+}
+
+fn format_drag_obstacle(obstacle: &PlacementObstacle, during_drag: bool) -> String {
+    if obstacle.near {
+        return if during_drag {
+            format!(
+                "Too close to {} ({:.1} mm clear) \u{2014} release to update draft.",
+                obstacle.label, -obstacle.deficit_mm
+            )
+        } else {
+            format!(
+                "Draft updated ({:.1} mm clear of {}) \u{2014} Apply to save.",
+                -obstacle.deficit_mm, obstacle.label
+            )
+        };
+    }
+    let (drag_lead, end_issue) = match obstacle.kind {
+        PlacementObstacleKind::CaseExterior => (
+            format!(
+                "Outside case exterior by {:.1} mm",
+                obstacle.deficit_mm.abs()
+            ),
+            format!(
+                "outside case exterior by {:.1} mm",
+                obstacle.deficit_mm.abs()
+            ),
         ),
-        Some(obstacle) => format!(
-            "Draft updated ({:.1} mm clear of {}) \u{2014} Apply to save.",
-            -obstacle.deficit_mm, obstacle.label
+        PlacementObstacleKind::MagneticFit => (
+            format!("Fails {} ({:.1} mm)", obstacle.label, obstacle.deficit_mm),
+            format!("fails {} ({:.1} mm)", obstacle.label, obstacle.deficit_mm),
         ),
+        _ => (
+            format!(
+                "Overlaps {} by {:.1} mm",
+                obstacle.label, obstacle.deficit_mm
+            ),
+            format!(
+                "overlaps {} by {:.1} mm",
+                obstacle.label, obstacle.deficit_mm
+            ),
+        ),
+    };
+    if during_drag {
+        format!("{drag_lead} \u{2014} release to update draft.")
+    } else {
+        format!("Draft updated ({end_issue}) \u{2014} adjust or Apply.")
     }
 }

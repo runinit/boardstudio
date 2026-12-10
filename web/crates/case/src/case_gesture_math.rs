@@ -94,39 +94,50 @@ pub fn move_gasket_support(
     id: &str,
     supports: &[MechanicalGasketSupport],
     tracks: &[MechanicalGasketTrack],
-) -> Option<Vec<MechanicalGasketSupport>> {
-    let original = supports.iter().find(|support| support.id == id)?;
-    let moved = project_gasket(point, original, tracks)?;
+) -> Result<Vec<MechanicalGasketSupport>, String> {
+    const MIRROR_TRACK_ERROR: &str = "Mirrored partner has no matching perimeter track here — unlink this gasket to move it independently.";
+    if !point.is_finite() {
+        return Err("Gasket position must be finite.".to_owned());
+    }
+    let original = supports
+        .iter()
+        .find(|support| support.id == id)
+        .ok_or_else(|| "The selected gasket support is no longer available.".to_owned())?;
+    let moved = project_gasket(point, original, tracks)
+        .ok_or_else(|| "No valid gasket perimeter track for this support.".to_owned())?;
     let mut replacements = BTreeMap::from([(id.to_owned(), moved)]);
     if let Some(pair_id) = original.pair_id.as_ref()
         && let Some(axis) = original.mirror_axis
         && !original.unlinked
     {
-        let pair = supports.iter().find(|support| support.id == *pair_id)?;
+        let pair = supports
+            .iter()
+            .find(|support| support.id == *pair_id)
+            .ok_or_else(|| MIRROR_TRACK_ERROR.to_owned())?;
         if !pair.unlinked {
-            let moved = replacements.get(id)?;
+            let moved = replacements
+                .get(id)
+                .ok_or_else(|| "The selected gasket support is no longer available.".to_owned())?;
+            let target_x = 2.0 * axis - moved.at.x;
             let reflected = project_gasket(
                 Vec2 {
-                    x: 2.0 * axis - moved.at.x,
+                    x: target_x,
                     y: moved.at.y,
                 },
                 pair,
                 tracks,
-            )?;
-            if (reflected.at.x - (2.0 * axis - moved.at.x)).hypot(reflected.at.y - moved.at.y)
-                > 0.001
-            {
-                return None;
+            )
+            .ok_or_else(|| MIRROR_TRACK_ERROR.to_owned())?;
+            if (reflected.at.x - target_x).hypot(reflected.at.y - moved.at.y) > 0.001 {
+                return Err(MIRROR_TRACK_ERROR.to_owned());
             }
             replacements.insert(pair.id.clone(), reflected);
         }
     }
-    Some(
-        supports
-            .iter()
-            .map(|support| replacements.get(&support.id).unwrap_or(support).clone())
-            .collect(),
-    )
+    Ok(supports
+        .iter()
+        .map(|support| replacements.get(&support.id).unwrap_or(support).clone())
+        .collect())
 }
 
 /// Project one support onto its closest track segment.
@@ -726,5 +737,70 @@ mod tests {
             .expect("valid unlinked resize");
         assert_eq!(unlinked[0].length, 20.0);
         assert_eq!(unlinked[1].length, 30.0);
+    }
+
+    #[test]
+    fn move_gasket_support_reports_mirror_track_mismatch_and_allows_unlinked_move() {
+        let mut left = MechanicalGasketSupport {
+            id: "left:0".into(),
+            region_id: "left-region".into(),
+            outline_key: "outline-1".into(),
+            at: Vec2 { x: 25.0, y: 0.0 },
+            tangent: Vec2 { x: 1.0, y: 0.0 },
+            normal: Vec2 { x: 0.0, y: 1.0 },
+            anchor: 0.25,
+            length: 20.0,
+            width: 3.0,
+            z: 0.0,
+            thickness: 2.0,
+            placement: None,
+            fit_error: None,
+            pair_id: Some("right:0".into()),
+            mirror_axis: Some(50.0),
+            unlinked: false,
+        };
+        let mut right = MechanicalGasketSupport {
+            id: "right:0".into(),
+            region_id: "right-region".into(),
+            at: Vec2 { x: 75.0, y: 0.0 },
+            anchor: 0.75,
+            pair_id: Some("left:0".into()),
+            ..left.clone()
+        };
+        // Right track stops at x = 80, so moving left to x = 10 mirrors to x = 90 (off track).
+        let tracks = vec![
+            MechanicalGasketTrack {
+                region_id: "left-region".into(),
+                start: Vec2 { x: 0.0, y: 0.0 },
+                end: Vec2 { x: 40.0, y: 0.0 },
+                start_anchor: 0.0,
+                end_anchor: 1.0,
+            },
+            MechanicalGasketTrack {
+                region_id: "right-region".into(),
+                start: Vec2 { x: 60.0, y: 0.0 },
+                end: Vec2 { x: 80.0, y: 0.0 },
+                start_anchor: 0.0,
+                end_anchor: 1.0,
+            },
+        ];
+
+        let err = move_gasket_support(
+            Vec2 { x: 10.0, y: 0.0 },
+            "left:0",
+            &[left.clone(), right.clone()],
+            &tracks,
+        )
+        .expect_err("linked mirror mismatch must fail");
+        assert!(err.contains("Mirrored partner"), "{err}");
+        assert!(err.contains("unlink"), "{err}");
+
+        left.unlinked = true;
+        right.unlinked = true;
+        let unlinked =
+            move_gasket_support(Vec2 { x: 10.0, y: 0.0 }, "left:0", &[left, right], &tracks)
+                .expect("unlinked move succeeds independently");
+        assert!((unlinked[0].at.x - 10.0).abs() < 1e-6);
+        assert!((unlinked[1].at.x - 75.0).abs() < 1e-6);
     }
 }

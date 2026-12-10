@@ -21,6 +21,9 @@ use crate::shared_viewer::{TransientView, TransientViewSnapshot, Viewport3dContr
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::change::MechanicalTarget;
 use boardstudio_core_mechanical::mechanical::edit::{MechanicalEditDisposition, preview_edits};
+use boardstudio_core_mechanical::mechanical::gasket::{
+    current_straight_rail_run, straight_rail_runs,
+};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     MirrorPartner, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementEvaluator,
     PlacementItem, PlacementObstacleKind,
@@ -313,6 +316,7 @@ pub(crate) struct PlacementDraftController {
     session: Signal<Option<PlacementDraftSession>>,
     last_error: Signal<Option<String>>,
     length_error: Signal<Option<(String, String)>>,
+    rail_length_error: Signal<Option<(String, String)>>,
     mounting_hole: Signal<Option<Rc<PartDefinition>>>,
 }
 
@@ -320,11 +324,13 @@ pub(crate) fn use_placement_draft_controller() -> PlacementDraftController {
     let session = use_signal(|| None::<PlacementDraftSession>);
     let last_error = use_signal(|| None::<String>);
     let length_error = use_signal(|| None::<(String, String)>);
+    let rail_length_error = use_signal(|| None::<(String, String)>);
     let mounting_hole = use_signal(|| None::<Rc<PartDefinition>>);
     PlacementDraftController {
         session,
         last_error,
         length_error,
+        rail_length_error,
         mounting_hole,
     }
 }
@@ -381,9 +387,23 @@ impl PlacementDraftController {
             .map(|(_, message)| message.clone())
     }
 
+    #[must_use]
+    pub(crate) fn rail_length_error(&self, item_id: &str) -> Option<String> {
+        self.rail_length_error
+            .read()
+            .as_ref()
+            .filter(|(id, _)| id == item_id)
+            .map(|(_, message)| message.clone())
+    }
+
+    pub(crate) fn set_error(mut self, message: impl Into<String>) {
+        self.last_error.set(Some(message.into()));
+    }
+
     pub(crate) fn clear_error(mut self) {
         self.last_error.set(None);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
     }
 
     pub(crate) fn set_mounting_hole(mut self, hole: Option<Rc<PartDefinition>>) {
@@ -406,6 +426,7 @@ impl PlacementDraftController {
         let next = id.filter(|target| session.draft.get(target).is_some());
         if session.selected_id != next {
             self.length_error.set(None);
+            self.rail_length_error.set(None);
             self.last_error.set(None);
         }
         session.selected_id = next;
@@ -488,6 +509,7 @@ impl PlacementDraftController {
     ) -> Result<(), String> {
         self.last_error.set(None);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
             let msg = "No accepted project snapshot is open.".to_owned();
             self.last_error.set(Some(msg.clone()));
@@ -549,6 +571,7 @@ impl PlacementDraftController {
         self.session.set(Some(session));
         self.last_error.set(None);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         Ok(())
     }
 
@@ -567,6 +590,7 @@ impl PlacementDraftController {
         restore_view_and_mode(snapshot, transient.as_mut(), bridge, edit_mode.as_mut());
         self.last_error.set(None);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
     }
 
     /// Clear an out-of-scope or un-restored session without restoring view on the wrong scope.
@@ -574,6 +598,7 @@ impl PlacementDraftController {
         self.session.set(None);
         self.last_error.set(None);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
     }
 
     /// Check the active session against `accepted` and `scope`. Marks stale on
@@ -657,6 +682,7 @@ impl PlacementDraftController {
         session.re_evaluate();
         drop(guard);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         self.last_error.set(None);
         Ok(())
     }
@@ -666,6 +692,7 @@ impl PlacementDraftController {
         let mut guard = self.session.write();
         let Some(session) = guard.as_mut() else {
             let msg = "No active hardware placement session.".to_owned();
+            drop(guard);
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         };
@@ -673,11 +700,13 @@ impl PlacementDraftController {
             session.draft.get(item_id).map(|c| c.item.clone())
         else {
             let msg = "The selected gasket support is no longer available.".to_owned();
+            drop(guard);
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         };
         if support.unlinked {
             let msg = "The selected gasket support is already unlinked.".to_owned();
+            drop(guard);
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         }
@@ -712,28 +741,48 @@ impl PlacementDraftController {
         session.re_evaluate();
         drop(guard);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         self.last_error.set(None);
         Ok(())
     }
 
     /// Adjust one magnetic rail's length (clamped to its straight run) and pin it.
-    pub(crate) fn set_rail_length(mut self, item_id: &str, length_mm: f64) -> bool {
+    pub(crate) fn set_rail_length(mut self, item_id: &str, length_mm: f64) -> Result<(), String> {
         if !length_mm.is_finite() || length_mm <= 0.0 {
-            return false;
+            let msg = "Rail length must be a positive finite number.".to_owned();
+            self.rail_length_error
+                .set(Some((item_id.to_owned(), msg.clone())));
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         }
         let mut guard = self.session.write();
         let Some(session) = guard.as_mut() else {
-            return false;
+            let msg = "No active hardware placement session.".to_owned();
+            drop(guard);
+            self.rail_length_error
+                .set(Some((item_id.to_owned(), msg.clone())));
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         let Some(PlacementItem::MagneticRail { rail }) =
             session.draft.get(item_id).map(|c| c.item.clone())
         else {
-            return false;
+            let msg = "The selected magnetic rail is no longer available.".to_owned();
+            drop(guard);
+            self.rail_length_error
+                .set(Some((item_id.to_owned(), msg.clone())));
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         let (min_len, min_wall) = magnetic_rail_limits(&session.config);
         let Some(next) = resize_magnetic_rail(&rail, length_mm, &session.tracks, min_len, min_wall)
         else {
-            return false;
+            let msg = "No straight perimeter run matches this magnetic rail.".to_owned();
+            drop(guard);
+            self.rail_length_error
+                .set(Some((item_id.to_owned(), msg.clone())));
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         session
             .draft
@@ -741,23 +790,34 @@ impl PlacementDraftController {
         session.re_evaluate();
         drop(guard);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         self.last_error.set(None);
-        true
+        Ok(())
     }
 
     /// Expand one magnetic rail to fill the clear span along its straight run.
-    pub(crate) fn fill_rail_run(mut self, item_id: &str) -> bool {
+    pub(crate) fn fill_rail_run(mut self, item_id: &str) -> Result<(), String> {
         let mut guard = self.session.write();
         let Some(session) = guard.as_mut() else {
-            return false;
+            let msg = "No active hardware placement session.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         let Some(PlacementItem::MagneticRail { rail }) =
             session.draft.get(item_id).map(|c| c.item.clone())
         else {
-            return false;
+            let msg = "The selected magnetic rail is no longer available.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         let Some(next) = session.evaluator.fill_rail_run(&session.draft, &rail) else {
-            return false;
+            let msg = explain_fill_rail_run_failure(session, &rail);
+            drop(guard);
+            self.rail_length_error.set(None);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         session
             .draft
@@ -765,31 +825,45 @@ impl PlacementDraftController {
         session.re_evaluate();
         drop(guard);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         self.last_error.set(None);
-        true
+        Ok(())
     }
 
     /// Remove a magnetic rail from the draft (recording a suppressed anchor so Apply keeps it removed).
-    pub(crate) fn remove_rail(mut self, item_id: &str) -> bool {
+    pub(crate) fn remove_rail(mut self, item_id: &str) -> Result<(), String> {
         let mut guard = self.session.write();
         let Some(session) = guard.as_mut() else {
-            return false;
+            let msg = "No active hardware placement session.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         if !session
             .draft
             .get(item_id)
             .is_some_and(|c| matches!(c.item, PlacementItem::MagneticRail { .. }))
         {
-            return false;
+            let msg = "The selected magnetic rail is no longer available.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         }
         if !session.draft.remove(item_id) {
-            return false;
+            let msg = "Could not remove the selected magnetic rail.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         }
         if session.selected_id.as_deref() == Some(item_id) {
             session.selected_id = None;
         }
         session.re_evaluate();
-        true
+        drop(guard);
+        self.length_error.set(None);
+        self.rail_length_error.set(None);
+        self.last_error.set(None);
+        Ok(())
     }
 
     /// Valid `(min_mm, max_mm, current_mm)` rail length bounds on its straight run.
@@ -828,28 +902,40 @@ impl PlacementDraftController {
         id: &str,
         collection: Collection,
         point: Vec2,
-    ) -> bool {
+    ) -> Result<(), String> {
         if !point.is_finite() {
-            return false;
+            let msg = "Mount position must be finite.".to_owned();
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         }
         let mut guard = self.session.write();
         let Some(session) = guard.as_mut() else {
-            return false;
+            let msg = "No active hardware placement session.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
-        let point = if collection == Collection::Closure
-            && matches!(
-                session.config.architecture,
-                Some(EnclosureArchitecture::Gasket {
-                    closure: Some(CaseClosureSpec::Magnets { .. }),
-                    ..
-                })
-            ) {
-            session
-                .evaluator
-                .snap_magnet_site(id, point)
-                .unwrap_or(point)
-        } else {
-            point
+        if !session.draft.candidates.iter().any(|candidate| {
+            matches!(
+                &candidate.item,
+                PlacementItem::Mount {
+                    mount,
+                    collection: c,
+                } if mount.id == id && *c == collection
+            )
+        }) {
+            let msg = "The selected mount is no longer available.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
+        }
+        let point = match resolve_mount_target_point(session, id, collection, point) {
+            Ok(resolved) => resolved,
+            Err(msg) => {
+                drop(guard);
+                self.last_error.set(Some(msg.clone()));
+                return Err(msg);
+            }
         };
         let Some(slot) = session.draft.candidates.iter_mut().find(|candidate| {
             matches!(
@@ -860,7 +946,10 @@ impl PlacementDraftController {
                 } if mount.id == id && *c == collection
             )
         }) else {
-            return false;
+            let msg = "The selected mount is no longer available.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         if let PlacementItem::Mount { mount, .. } = &mut slot.item {
             mount.at = point;
@@ -869,42 +958,45 @@ impl PlacementDraftController {
         session.re_evaluate();
         drop(guard);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         self.last_error.set(None);
-        true
+        Ok(())
     }
 
     /// Move an item in the draft (pinning it) and re-evaluate synchronously.
     /// Gasket supports project onto their resolved `gasket_tracks` and mirror linked pairs.
-    pub(crate) fn set_item_position(mut self, id: &str, point: Vec2) -> bool {
+    pub(crate) fn set_item_position(mut self, id: &str, point: Vec2) -> Result<(), String> {
         if !point.is_finite() {
-            return false;
+            let msg = "Position must be finite.".to_owned();
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         }
         let mut guard = self.session.write();
         let Some(session) = guard.as_mut() else {
-            return false;
+            let msg = "No active hardware placement session.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         let Some(existing) = session.draft.get(id).map(|c| c.item.clone()) else {
-            return false;
+            let msg = "The selected hardware item is no longer available.".to_owned();
+            drop(guard);
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
         };
         match existing {
             PlacementItem::Mount {
                 mut mount,
                 collection,
             } => {
-                let point = if collection == Collection::Closure
-                    && matches!(
-                        session.config.architecture,
-                        Some(EnclosureArchitecture::Gasket {
-                            closure: Some(CaseClosureSpec::Magnets { .. }),
-                            ..
-                        })
-                    ) {
-                    session
-                        .evaluator
-                        .snap_magnet_site(&mount.id, point)
-                        .unwrap_or(point)
-                } else {
-                    point
+                let point = match resolve_mount_target_point(session, &mount.id, collection, point)
+                {
+                    Ok(resolved) => resolved,
+                    Err(msg) => {
+                        drop(guard);
+                        self.last_error.set(Some(msg.clone()));
+                        return Err(msg);
+                    }
                 };
                 mount.at = point;
                 session
@@ -921,11 +1013,15 @@ impl PlacementDraftController {
                         PlacementItem::Mount { .. } | PlacementItem::MagneticRail { .. } => None,
                     })
                     .collect();
-                let Some(next_supports) =
-                    move_gasket_support(point, id, &current_supports, &session.tracks)
-                else {
-                    return false;
-                };
+                let next_supports =
+                    match move_gasket_support(point, id, &current_supports, &session.tracks) {
+                        Ok(next) => next,
+                        Err(msg) => {
+                            drop(guard);
+                            self.last_error.set(Some(msg.clone()));
+                            return Err(msg);
+                        }
+                    };
                 if supports_equal_positions(&current_supports, &next_supports) {
                     // Still pin the explicitly interacted support even if snapped back to the same spot.
                     if let Some(unchanged) = current_supports.into_iter().find(|s| s.id == id) {
@@ -936,8 +1032,9 @@ impl PlacementDraftController {
                     session.re_evaluate();
                     drop(guard);
                     self.length_error.set(None);
+                    self.rail_length_error.set(None);
                     self.last_error.set(None);
-                    return true;
+                    return Ok(());
                 }
                 for next in next_supports {
                     let changed = current_supports
@@ -954,7 +1051,10 @@ impl PlacementDraftController {
             PlacementItem::MagneticRail { rail } => {
                 let (_, min_wall) = magnetic_rail_limits(&session.config);
                 let Some(next) = move_magnetic_rail(point, &rail, &session.tracks, min_wall) else {
-                    return false;
+                    let msg = "No valid straight perimeter run here.".to_owned();
+                    drop(guard);
+                    self.last_error.set(Some(msg.clone()));
+                    return Err(msg);
                 };
                 session
                     .draft
@@ -964,8 +1064,9 @@ impl PlacementDraftController {
         session.re_evaluate();
         drop(guard);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         self.last_error.set(None);
-        true
+        Ok(())
     }
 
     /// Restore a pre-drag candidate (item pose + pin bit) without closing the session.
@@ -989,35 +1090,62 @@ impl PlacementDraftController {
 
     /// Nudge the currently selected placement item by `(dx_mm, dy_mm)` and re-evaluate.
     /// Magnetic rails nudge along their perimeter track tangent.
-    pub(crate) fn nudge_selected(self, dx_mm: f64, dy_mm: f64) -> bool {
-        let Some((id, target)) = self.session.read().as_ref().and_then(|session| {
-            let id = session.selected_id.as_ref()?;
-            let candidate = session.draft.get(id)?;
-            let target = match &candidate.item {
+    pub(crate) fn nudge_selected(mut self, dx_mm: f64, dy_mm: f64) -> Result<(), String> {
+        let target_result: Result<(String, Vec2), String> = {
+            let guard = self.session.read();
+            let Some(session) = guard.as_ref() else {
+                drop(guard);
+                let msg = "No active hardware placement session.".to_owned();
+                self.last_error.set(Some(msg.clone()));
+                return Err(msg);
+            };
+            let Some(id) = session.selected_id.as_ref() else {
+                drop(guard);
+                let msg = "Select a hardware item before nudging.".to_owned();
+                self.last_error.set(Some(msg.clone()));
+                return Err(msg);
+            };
+            let Some(candidate) = session.draft.get(id) else {
+                drop(guard);
+                let msg = "The selected hardware item is no longer available.".to_owned();
+                self.last_error.set(Some(msg.clone()));
+                return Err(msg);
+            };
+            match &candidate.item {
                 PlacementItem::MagneticRail { rail } => {
                     let proj = dx_mm * rail.tangent.x + dy_mm * rail.tangent.y;
                     if proj.abs() <= 1e-9 {
-                        return None;
-                    }
-                    let step = dx_mm.hypot(dy_mm) * proj.signum();
-                    Vec2 {
-                        x: rail.at.x + rail.tangent.x * step,
-                        y: rail.at.y + rail.tangent.y * step,
+                        Err("Nudge magnetic rails along their perimeter edge.".to_owned())
+                    } else {
+                        let step = dx_mm.hypot(dy_mm) * proj.signum();
+                        Ok((
+                            id.clone(),
+                            Vec2 {
+                                x: rail.at.x + rail.tangent.x * step,
+                                y: rail.at.y + rail.tangent.y * step,
+                            },
+                        ))
                     }
                 }
                 _ => {
                     let current = candidate.item.at();
-                    Vec2 {
-                        x: current.x + dx_mm,
-                        y: current.y + dy_mm,
-                    }
+                    Ok((
+                        id.clone(),
+                        Vec2 {
+                            x: current.x + dx_mm,
+                            y: current.y + dy_mm,
+                        },
+                    ))
                 }
-            };
-            Some((id.clone(), target))
-        }) else {
-            return false;
+            }
         };
-        self.set_item_position(&id, target)
+        match target_result {
+            Ok((id, target)) => self.set_item_position(&id, target),
+            Err(msg) => {
+                self.last_error.set(Some(msg.clone()));
+                Err(msg)
+            }
+        }
     }
 
     /// Handle keyboard nudging (`0.1 mm` Arrow, `1.0 mm` Shift+Arrow) and `Escape`.
@@ -1042,10 +1170,10 @@ impl PlacementDraftController {
                 self.cancel(transient, bridge, edit_mode);
                 true
             }
-            "ArrowLeft" => self.nudge_selected(-step, 0.0),
-            "ArrowRight" => self.nudge_selected(step, 0.0),
-            "ArrowUp" => self.nudge_selected(0.0, step),
-            "ArrowDown" => self.nudge_selected(0.0, -step),
+            "ArrowLeft" => self.nudge_selected(-step, 0.0).is_ok(),
+            "ArrowRight" => self.nudge_selected(step, 0.0).is_ok(),
+            "ArrowUp" => self.nudge_selected(0.0, step).is_ok(),
+            "ArrowDown" => self.nudge_selected(0.0, -step).is_ok(),
             _ => false,
         }
     }
@@ -1059,6 +1187,7 @@ impl PlacementDraftController {
     ) -> Result<(), String> {
         self.last_error.set(None);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         let (assembly, _config) = resolved_mechanical_cached(accepted, scope)
             .map_err(|err| format_and_store_error(&mut self.last_error, err.to_string()))?;
         let captured = captured_case_inputs_cached(accepted, scope)
@@ -1139,6 +1268,7 @@ impl PlacementDraftController {
     ) -> Result<PlacementApplyOutcome, String> {
         self.last_error.set(None);
         self.length_error.set(None);
+        self.rail_length_error.set(None);
         let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
             let msg = "No accepted project snapshot is open.".to_owned();
             self.last_error.set(Some(msg.clone()));
@@ -1232,6 +1362,60 @@ impl PlacementDraftController {
             }
         }
     }
+}
+
+fn resolve_mount_target_point(
+    session: &PlacementDraftSession,
+    id: &str,
+    collection: Collection,
+    point: Vec2,
+) -> Result<Vec2, String> {
+    let is_discrete_magnet = collection == Collection::Closure
+        && matches!(
+            session.config.architecture,
+            Some(EnclosureArchitecture::Gasket {
+                closure: Some(CaseClosureSpec::Magnets { .. }),
+                ..
+            })
+        );
+    if !is_discrete_magnet {
+        return Ok(point);
+    }
+    session
+        .evaluator
+        .snap_magnet_site(id, point)
+        .ok_or_else(|| "No valid magnet perimeter site is available for this region.".to_owned())
+}
+
+fn explain_fill_rail_run_failure(
+    session: &PlacementDraftSession,
+    rail: &boardstudio_model::model::ResolvedMagneticRail,
+) -> String {
+    let runs = straight_rail_runs(&rail.region_id, &session.tracks);
+    let Some((run, _)) = current_straight_rail_run(rail, &runs) else {
+        return "No straight perimeter run matches this magnetic rail.".to_owned();
+    };
+    let (min_len, min_wall) = magnetic_rail_limits(&session.config);
+    let min_wall = min_wall.max(0.0);
+    let min_segment = min_len.max(rail.channel_width).max(0.1);
+    if run.span + 1e-9 < min_segment + 2.0 * min_wall {
+        return format!(
+            "Straight run ({:.1} mm) is too short for the {min_segment:.1} mm minimum rail plus {min_wall:.1} mm corner walls.",
+            run.span
+        );
+    }
+    if let Some(obstacle) = session
+        .evaluation_for(&rail.id)
+        .and_then(|eval| eval.obstacles.first())
+    {
+        return format!(
+            "No clear {min_segment:.1} mm span along this straight run — blocked by {} (ports, gaskets, or keepouts).",
+            obstacle.label
+        );
+    }
+    format!(
+        "No clear {min_segment:.1} mm span along this straight run — blocked by ports, gaskets, or keepouts."
+    )
 }
 
 fn magnetic_rail_limits(config: &MechanicalConfiguration) -> (f64, f64) {
@@ -1728,7 +1912,7 @@ mod tests {
         controller
             .enter_from_snapshot(&accepted_v2, &scope, 1, None)
             .expect("enter succeeds");
-        controller.set_item_position("m1", Vec2 { x: 25.0, y: 25.0 });
+        let _ = controller.set_item_position("m1", Vec2 { x: 25.0, y: 25.0 });
         assert!(!controller.is_stale());
 
         // External Undo reverts revision -> draft must become stale & block Apply.
@@ -1799,7 +1983,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        controller.set_item_position("m1", Vec2 { x: 30.0, y: 30.0 });
+        let _ = controller.set_item_position("m1", Vec2 { x: 30.0, y: 30.0 });
         assert!(transient_sig.read().translucent_assembly);
 
         assert!(controller.handle_keydown(
@@ -1983,7 +2167,9 @@ mod tests {
             .rail_length_bounds(&active_id)
             .expect("rail length bounds");
         assert!(max_len > min_len + 2.0);
-        assert!(controller.set_rail_length(&active_id, min_len));
+        controller
+            .set_rail_length(&active_id, min_len)
+            .expect("set rail length");
         let resized = controller.candidate(&active_id).unwrap();
         let PlacementItem::MagneticRail { rail: r_resized } = &resized.item else {
             panic!("expected rail");
@@ -2036,7 +2222,7 @@ mod tests {
         );
 
         // Fill run expands length back to clear span.
-        assert!(controller.fill_rail_run(&active_id));
+        controller.fill_rail_run(&active_id).expect("fill rail run");
         let PlacementItem::MagneticRail { rail: filled } =
             &controller.candidate(&active_id).unwrap().item
         else {
@@ -2045,7 +2231,7 @@ mod tests {
         assert!(filled.length > min_len + 1.0);
 
         // Remove rail suppresses it in draft & persists across single-Undo Apply.
-        assert!(controller.remove_rail(&removed_id));
+        controller.remove_rail(&removed_id).expect("remove rail");
         assert!(controller.candidate(&removed_id).is_none());
 
         // Regenerate unpinned keeps pinned active_id & keeps removed_id absent.
@@ -2217,8 +2403,10 @@ mod tests {
             .rail_length_bounds(&active_id)
             .expect("rail bounds");
         assert!(max_len > min_len + 2.0);
-        assert!(controller.set_rail_length(&active_id, min_len));
-        assert!(controller.fill_rail_run(&active_id));
+        controller
+            .set_rail_length(&active_id, min_len)
+            .expect("set rail length");
+        controller.fill_rail_run(&active_id).expect("fill rail run");
         let PlacementItem::MagneticRail { rail: filled } =
             &controller.candidate(&active_id).unwrap().item
         else {
@@ -2482,5 +2670,241 @@ mod tests {
             .find(|s| s.id == primary_id)
             .unwrap();
         assert!((reverted_primary.length - initial_len).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
+        use boardstudio_model::model::{GasketCarrier, GasketStyle, Mount, MountKind, PlateMode};
+
+        // 1. Rail length, perpendicular nudge, and fill_rail_run failure reasons.
+        let (_dom, slot) = mount_controller_dom();
+        let mut controller = slot.borrow().unwrap();
+
+        let runtime = new_native_runtime();
+        let mut short_doc = magnetic_rails_test_doc();
+        if let Some(EnclosureArchitecture::Gasket {
+            closure:
+                Some(CaseClosureSpec::MagneticRails {
+                    min_segment_length_mm,
+                    ..
+                }),
+            ..
+        }) = short_doc
+            .mechanical
+            .as_mut()
+            .and_then(|m| m.architecture.as_mut())
+        {
+            // Larger than the 80 mm vertical edge, smaller than the 180 mm horizontal edge.
+            *min_segment_length_mm = 90.0;
+        }
+        runtime.open_project(short_doc).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        controller
+            .enter_from_snapshot(&accepted, &scope, 1, None)
+            .expect("enter rail session");
+
+        let rails: Vec<_> = controller
+            .candidates()
+            .into_iter()
+            .filter_map(|c| match c.item {
+                PlacementItem::MagneticRail { rail } => Some(rail),
+                _ => None,
+            })
+            .collect();
+        let horiz = rails
+            .iter()
+            .find(|r| r.tangent.x.abs() > r.tangent.y.abs())
+            .expect("horizontal rail");
+
+        // Invalid rail length sets both rail_length_error and controller.error().
+        let len_err = controller
+            .set_rail_length(&horiz.id, 0.0)
+            .expect_err("zero rail length fails");
+        assert_eq!(controller.error().as_deref(), Some(len_err.as_str()));
+        assert_eq!(
+            controller.rail_length_error(&horiz.id).as_deref(),
+            Some(len_err.as_str())
+        );
+
+        // Perpendicular rail nudge sets an edge-guidance error and leaves handle_keydown false.
+        controller.select_item(Some(horiz.id.clone()));
+        assert!(!controller.handle_keydown("ArrowUp", false, None, None, None));
+        let nudge_err = controller.error().expect("perpendicular nudge error");
+        assert!(nudge_err.contains("perimeter edge"), "{nudge_err}");
+
+        // Along-edge nudge clears the prior error.
+        assert!(controller.handle_keydown("ArrowRight", false, None, None, None));
+        assert!(controller.error().is_none());
+
+        // Add a short-run rail on a track segment shorter than min_segment + 2*wall and test fill_rail_run.
+        let short_rail_id = horiz.id.clone();
+        controller.with_session(|_| ()).unwrap();
+        let short_track_id = "short-track";
+        {
+            let mut guard = controller.session.write();
+            let session = guard.as_mut().unwrap();
+            session.tracks.push(MechanicalGasketTrack {
+                region_id: short_track_id.into(),
+                start: Vec2 { x: 0.0, y: 0.0 },
+                end: Vec2 { x: 40.0, y: 0.0 },
+                start_anchor: 0.0,
+                end_anchor: 1.0,
+            });
+            let mut short_rail = horiz.clone();
+            short_rail.id = "short-rail".into();
+            short_rail.region_id = short_track_id.into();
+            short_rail.at = Vec2 { x: 20.0, y: 0.0 };
+            short_rail.channel_center = Vec2 { x: 20.0, y: 2.6 };
+            short_rail.length = 20.0;
+            session
+                .draft
+                .place(PlacementItem::MagneticRail { rail: short_rail });
+        }
+        let short_err = controller
+            .fill_rail_run("short-rail")
+            .expect_err("short run fill_rail_run fails");
+        assert!(short_err.contains("too short"), "{short_err}");
+        assert_eq!(controller.error().as_deref(), Some(short_err.as_str()));
+
+        // Blocked run fill_rail_run explains keepout/port/gasket obstruction.
+        {
+            let mut guard = controller.session.write();
+            let session = guard.as_mut().unwrap();
+            let mut blocker_rail = horiz.clone();
+            blocker_rail.id = "blocker-rail".into();
+            blocker_rail.length = 178.0;
+            session
+                .draft
+                .place(PlacementItem::MagneticRail { rail: blocker_rail });
+            session.re_evaluate();
+        }
+        let blocked_err = controller
+            .fill_rail_run(&short_rail_id)
+            .expect_err("fully obstructed run fill_rail_run fails");
+        assert!(blocked_err.contains("blocked by"), "{blocked_err}");
+        assert_eq!(controller.error().as_deref(), Some(blocked_err.as_str()));
+
+        // 2. Discrete magnet snapping failure never places at an unsnapped coordinate.
+        let mut mag_mech = default_mech_config("board");
+        mag_mech.mount = MechanicalMount::Gasket;
+        mag_mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mag_mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.15,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        });
+        mag_mech.closure_mounts = Some(vec![Mount {
+            id: "magnet:missing-region:0".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.2,
+            boss_diameter: None,
+            height: None,
+        }]);
+        let mag_doc = TestDoc::new("magnet-unsnapped-error")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(mag_mech))
+            .build();
+        let mag_rt = new_native_runtime();
+        mag_rt.open_project(mag_doc).unwrap();
+        let mag_scope = mag_rt.scope().unwrap();
+        let mag_accepted = mag_rt.model().accepted.unwrap();
+        controller
+            .enter_from_snapshot(&mag_accepted, &mag_scope, 1, None)
+            .expect("enter discrete magnet session");
+
+        let mount_err = controller
+            .set_mount_position(
+                "magnet:missing-region:0",
+                Collection::Closure,
+                Vec2 { x: 55.0, y: 45.0 },
+            )
+            .expect_err("missing magnet region must reject unsnapped placement");
+        assert!(mount_err.contains("magnet perimeter site"), "{mount_err}");
+        assert_eq!(controller.error().as_deref(), Some(mount_err.as_str()));
+        assert_eq!(
+            controller
+                .candidate("magnet:missing-region:0")
+                .unwrap()
+                .item
+                .at(),
+            Vec2 { x: 10.0, y: 10.0 }
+        );
+
+        let item_err = controller
+            .set_item_position("magnet:missing-region:0", Vec2 { x: 55.0, y: 45.0 })
+            .expect_err("set_item_position also rejects unsnapped magnet");
+        assert_eq!(item_err, mount_err);
+
+        // 3. Linked gasket mirror mismatch surfaces unlink message via set_item_position.
+        {
+            let mut guard = controller.session.write();
+            let session = guard.as_mut().unwrap();
+            session.tracks = vec![
+                MechanicalGasketTrack {
+                    region_id: "g-left".into(),
+                    start: Vec2 { x: 0.0, y: 0.0 },
+                    end: Vec2 { x: 40.0, y: 0.0 },
+                    start_anchor: 0.0,
+                    end_anchor: 1.0,
+                },
+                MechanicalGasketTrack {
+                    region_id: "g-right".into(),
+                    start: Vec2 { x: 60.0, y: 0.0 },
+                    end: Vec2 { x: 80.0, y: 0.0 },
+                    start_anchor: 0.0,
+                    end_anchor: 1.0,
+                },
+            ];
+            let left_support = MechanicalGasketSupport {
+                id: "g-left:0".into(),
+                region_id: "g-left".into(),
+                outline_key: "outer".into(),
+                at: Vec2 { x: 25.0, y: 0.0 },
+                tangent: Vec2 { x: 1.0, y: 0.0 },
+                normal: Vec2 { x: 0.0, y: 1.0 },
+                anchor: 0.5,
+                length: 20.0,
+                width: 3.0,
+                z: 0.0,
+                thickness: 1.5,
+                placement: None,
+                fit_error: None,
+                pair_id: Some("g-right:0".into()),
+                mirror_axis: Some(50.0),
+                unlinked: false,
+            };
+            let right_support = MechanicalGasketSupport {
+                id: "g-right:0".into(),
+                region_id: "g-right".into(),
+                at: Vec2 { x: 75.0, y: 0.0 },
+                pair_id: Some("g-left:0".into()),
+                ..left_support.clone()
+            };
+            session.draft.place(PlacementItem::GasketSupport {
+                support: left_support,
+            });
+            session.draft.place(PlacementItem::GasketSupport {
+                support: right_support,
+            });
+        }
+        let mirror_err = controller
+            .set_item_position("g-left:0", Vec2 { x: 10.0, y: 0.0 })
+            .expect_err("mirror track mismatch fails");
+        assert!(mirror_err.contains("Mirrored partner"), "{mirror_err}");
+        assert!(mirror_err.contains("unlink"), "{mirror_err}");
+        assert_eq!(controller.error().as_deref(), Some(mirror_err.as_str()));
     }
 }
