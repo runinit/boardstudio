@@ -21,6 +21,10 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
     PlacementEvaluation, PlacementGeometry, PlacementObstacle, PlacementObstacleKind,
     ScrewBoreGeometry, TadpolePinGeometry,
 };
+use boardstudio_core_mechanical::mechanical::live_interference::{
+    BLOCKER_MAGNET_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
+    BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, magnetic_fit_label,
+};
 use boardstudio_core_mechanical::mechanical::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
     evaluate_drag,
@@ -558,6 +562,9 @@ pub(crate) fn blocker_label(
         .and_then(|references| references.get(raw))
         .map_or(raw, String::as_str);
     match hit.kind {
+        LiveBlockerKind::CaseWall if raw == BLOCKER_MAGNET_SITE => {
+            "magnet perimeter site".to_owned()
+        }
         LiveBlockerKind::CaseWall => "case wall".to_owned(),
         LiveBlockerKind::Battery => "battery".to_owned(),
         LiveBlockerKind::HotswapSocket => format!("{id} socket"),
@@ -570,17 +577,70 @@ pub(crate) fn blocker_label(
         LiveBlockerKind::StepLip => "alignment step lip".to_owned(),
         LiveBlockerKind::Pcb => "PCB".to_owned(),
         LiveBlockerKind::CaseExterior => "case exterior".to_owned(),
-        LiveBlockerKind::MagneticFit => match raw {
-            "rail-length" => "minimum magnetic rail length",
-            "rail-run" => "straight perimeter run",
-            "pocket-floor" => "blind pocket floor",
-            "pocket-roof" => "blind pocket roof",
-            "rail-discs" => "magnetic disc array fit",
-            _ => "magnetic closure fit",
-        }
-        .to_owned(),
+        LiveBlockerKind::MagneticFit => magnetic_fit_label(raw).to_owned(),
         LiveBlockerKind::KeycapEnvelope => format!("{id} keycap"),
         LiveBlockerKind::Component => id.to_owned(),
+    }
+}
+
+/// Shared blocked-obstacle phrasing for the inspector, drag, and live guidance.
+pub(crate) fn format_blocked_obstacle(
+    kind: PlacementObstacleKind,
+    blocker_id: &str,
+    label: Option<&str>,
+    deficit_mm: f64,
+) -> String {
+    let depth = deficit_mm.abs();
+    match (kind, blocker_id) {
+        (PlacementObstacleKind::CaseExterior, _) => {
+            format!("Outside case exterior by {depth:.1} mm")
+        }
+        (PlacementObstacleKind::MagneticFit, BLOCKER_RAIL_LENGTH) => {
+            format!("Short of minimum rail length by {depth:.1} mm")
+        }
+        (PlacementObstacleKind::MagneticFit, BLOCKER_RAIL_RUN) => {
+            "Extends past straight perimeter run".to_owned()
+        }
+        (PlacementObstacleKind::MagneticFit, BLOCKER_POCKET_FLOOR) => {
+            format!("Breaks through pocket floor by {depth:.1} mm")
+        }
+        (PlacementObstacleKind::MagneticFit, BLOCKER_POCKET_ROOF) => {
+            format!("Breaks through pocket roof by {depth:.1} mm")
+        }
+        (PlacementObstacleKind::MagneticFit, BLOCKER_RAIL_DISCS) => {
+            "Too short for magnetic disc spacing".to_owned()
+        }
+        (PlacementObstacleKind::MagneticFit, _) => match label {
+            Some(label) => format!("Fails {label}"),
+            None => "Fails magnetic closure fit".to_owned(),
+        },
+        (PlacementObstacleKind::CaseWall, BLOCKER_MAGNET_SITE) => {
+            format!("Off magnet perimeter site by {depth:.1} mm")
+        }
+        _ => match label {
+            Some(label) => format!("Overlaps {label} by {depth:.1} mm"),
+            None => format!("Overlaps by {depth:.1} mm"),
+        },
+    }
+}
+
+pub(crate) fn placement_obstacle_kind(kind: LiveBlockerKind) -> PlacementObstacleKind {
+    match kind {
+        LiveBlockerKind::Switch => PlacementObstacleKind::Switch,
+        LiveBlockerKind::HotswapSocket => PlacementObstacleKind::HotswapSocket,
+        LiveBlockerKind::Component => PlacementObstacleKind::Component,
+        LiveBlockerKind::Stabilizer => PlacementObstacleKind::Stabilizer,
+        LiveBlockerKind::Battery => PlacementObstacleKind::Battery,
+        LiveBlockerKind::Port => PlacementObstacleKind::PortOpening,
+        LiveBlockerKind::CaseWall => PlacementObstacleKind::CaseWall,
+        LiveBlockerKind::SiblingMount => PlacementObstacleKind::SiblingMount,
+        LiveBlockerKind::SiblingGasket => PlacementObstacleKind::SiblingGasket,
+        LiveBlockerKind::SiblingMagneticRail => PlacementObstacleKind::SiblingMagneticRail,
+        LiveBlockerKind::StepLip => PlacementObstacleKind::StepLip,
+        LiveBlockerKind::Pcb => PlacementObstacleKind::Pcb,
+        LiveBlockerKind::CaseExterior => PlacementObstacleKind::CaseExterior,
+        LiveBlockerKind::MagneticFit => PlacementObstacleKind::MagneticFit,
+        LiveBlockerKind::KeycapEnvelope => PlacementObstacleKind::KeycapEnvelope,
     }
 }
 
@@ -607,9 +667,13 @@ pub(crate) fn guidance_text(
     match hits.first() {
         None => "Release to place.".to_owned(),
         Some(hit) if hit.deficit_mm > 0.0 => format!(
-            "Overlaps {} by {:.1} mm \u{2014} release to place anyway, or keep dragging.",
-            blocker_label(references, hit),
-            hit.deficit_mm
+            "{} \u{2014} release to place anyway, or keep dragging.",
+            format_blocked_obstacle(
+                placement_obstacle_kind(hit.kind),
+                &hit.blocker_id,
+                Some(&blocker_label(references, hit)),
+                hit.deficit_mm,
+            )
         ),
         Some(hit) => format!(
             "Too close to {} ({:.1} mm clear) \u{2014} release to place.",
@@ -2903,7 +2967,7 @@ mod tests {
             ("rail-run", "straight perimeter run"),
             ("pocket-floor", "blind pocket floor"),
             ("pocket-roof", "blind pocket roof"),
-            ("rail-discs", "magnetic disc array fit"),
+            (BLOCKER_RAIL_DISCS, magnetic_fit_label(BLOCKER_RAIL_DISCS)),
             ("magnetic-fit", "magnetic closure fit"),
         ] {
             let hit = LiveInterference {

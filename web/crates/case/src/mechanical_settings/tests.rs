@@ -2567,8 +2567,8 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
         CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
         MechanicalMount, Mount, MountKind, PlateMode, Vec2,
     };
+    use boardstudio_model::model::{MIN_CLOSURE_STEP_HEIGHT_MM, MIN_GASKET_DOWNWARD_TRAVEL_MM};
     use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
-    use std::cell::Cell;
 
     fn render_gasket_inspector(
         closure: CaseClosureSpec,
@@ -2631,7 +2631,6 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
                 sequence: status.request_sequence,
                 on_request: status.on_request,
             };
-            let _ = Cell::new(false);
             rsx! {
                 MechanicalSettings { basics_only: false }
                 OpeningsHardwareSection {
@@ -2674,10 +2673,35 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
     );
     let mins = attribute_values(&magnets_edits, "min");
     assert!(
-        mins.iter().any(|m| m == "0.05"),
-        "missing 0.05 min: {mins:?}"
+        mins.iter()
+            .any(|m| m == &MIN_GASKET_DOWNWARD_TRAVEL_MM.to_string()),
+        "missing {} min: {mins:?}",
+        MIN_GASKET_DOWNWARD_TRAVEL_MM
     );
-    assert!(mins.iter().any(|m| m == "0.1"), "missing 0.1 min: {mins:?}");
+    assert!(
+        mins.iter()
+            .any(|m| m == &MIN_CLOSURE_STEP_HEIGHT_MM.to_string()),
+        "missing {} min: {mins:?}",
+        MIN_CLOSURE_STEP_HEIGHT_MM
+    );
+    // Core accepts the exact inspector minimums.
+    let mut compression = GasketCompressionSpec::poron_default();
+    compression.downward_travel_mm = MIN_GASKET_DOWNWARD_TRAVEL_MM;
+    compression.validate().unwrap();
+    CaseClosureSpec::Magnets {
+        diameter_mm: 3.0,
+        depth_mm: 2.1,
+        step_height_mm: MIN_CLOSURE_STEP_HEIGHT_MM,
+        radial_clearance_mm: 0.15,
+        min_per_half: 4,
+    }
+    .validate()
+    .unwrap();
+    let mut rails = CaseClosureSpec::default_magnetic_rails();
+    if let CaseClosureSpec::MagneticRails { step_height_mm, .. } = &mut rails {
+        *step_height_mm = MIN_CLOSURE_STEP_HEIGHT_MM;
+    }
+    rails.validate().unwrap();
     assert!(contains_rendered_text(&magnets_dom, "Magnet pockets"));
     assert!(contains_rendered_text(&magnets_dom, "Magnet pocket 1"));
     assert!(!contains_rendered_text(&magnets_dom, "Closure screws"));
@@ -2692,8 +2716,18 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
         render_gasket_inspector(CaseClosureSpec::default_magnetic_rails(), false);
     let rail_mins = attribute_values(&rails_edits, "min");
     assert!(
-        rail_mins.iter().any(|m| m == "0.1"),
-        "missing 0.1 min for MagneticRails: {rail_mins:?}"
+        rail_mins
+            .iter()
+            .any(|m| m == &MIN_CLOSURE_STEP_HEIGHT_MM.to_string()),
+        "missing {} min for MagneticRails: {rail_mins:?}",
+        MIN_CLOSURE_STEP_HEIGHT_MM
+    );
+    assert!(
+        rail_mins
+            .iter()
+            .any(|m| m == &MIN_GASKET_DOWNWARD_TRAVEL_MM.to_string()),
+        "missing {} downward min for MagneticRails: {rail_mins:?}",
+        MIN_GASKET_DOWNWARD_TRAVEL_MM
     );
     assert!(!contains_rendered_text(&rails_dom, "Closure screws"));
     assert!(!contains_rendered_text(&rails_dom, "Magnet pockets"));

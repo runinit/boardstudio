@@ -6,8 +6,8 @@ use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoiceGrid};
 use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
     CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
-    MagneticRailEndCap, MagneticRailProfile, PlateMode, ResolvedMagneticRail,
-    min_magnetic_rail_disc_pitch_mm,
+    MIN_CLOSURE_STEP_HEIGHT_MM, MIN_GASKET_DOWNWARD_TRAVEL_MM, MagneticRailEndCap,
+    MagneticRailProfile, PlateMode, ResolvedMagneticRail, min_magnetic_rail_disc_pitch_mm,
 };
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, KeyValueRow, SubSection};
@@ -643,7 +643,7 @@ pub(crate) fn GasketSection(
                     label: "Downward travel",
                     unit: "mm",
                     value: spec.downward_travel_mm,
-                    min: 0.05,
+                    min: MIN_GASKET_DOWNWARD_TRAVEL_MM,
                     max: 2.0,
                     step: 0.05,
                     on_commit: compression_commit(send, &architecture, |spec, v| spec.downward_travel_mm = v),
@@ -704,7 +704,7 @@ fn MagnetClosureFields(
                     label: "Step height",
                     unit: "mm",
                     value: step_height_mm,
-                    min: 0.1,
+                    min: MIN_CLOSURE_STEP_HEIGHT_MM,
                     max: 10.0,
                     step: 0.1,
                     on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { step_height_mm, .. } = c { *step_height_mm = v }),
@@ -859,7 +859,7 @@ fn MagneticRailFields(
                     label: "Step height",
                     unit: "mm",
                     value: step_height_mm,
-                    min: 0.1,
+                    min: MIN_CLOSURE_STEP_HEIGHT_MM,
                     max: 10.0,
                     step: 0.1,
                     on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { step_height_mm, .. } = c { *step_height_mm = v }),

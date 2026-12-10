@@ -2549,4 +2549,186 @@ mod tests {
         assert!(end_msg.contains("magnet perimeter site"), "{end_msg}");
         assert!(!end_msg.contains("gasket perimeter position"), "{end_msg}");
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn legacy_drag_clears_failed_placement_enter_error() {
+        use crate::case_handles::ViewerHandleTarget;
+        use crate::mechanical_settings::use_mechanical_settings;
+        use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+        use boardstudio_model::model::MechanicalMount;
+        use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
+
+        // Seed scope for the failed enter (empty runtime has no accepted snapshot).
+        let seed_rt = new_native_runtime();
+        let seed_doc = TestDoc::new("legacy-seed")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .build();
+        seed_rt.open_project(seed_doc).unwrap();
+        let seed_scope = seed_rt.scope().unwrap();
+
+        let runtime = new_native_runtime();
+        let mut mech = default_mech_config("board");
+        mech.mount = MechanicalMount::Gasket;
+        mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        let document = TestDoc::new("legacy-drag-clears-error")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(mech))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let (assembly, _) =
+            resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
+        let support_id = assembly
+            .gasket_supports
+            .first()
+            .expect("gasket support")
+            .id
+            .clone();
+        let scene = Rc::new(CadScene {
+            scope: scope.clone(),
+            token: accepted.token,
+            snapshot: accepted.clone(),
+            result: Default::default(),
+            prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: accepted.document.revision,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(Rc::new((*assembly).clone())),
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from([]),
+        });
+
+        type Bag = (
+            PlacementDraftController,
+            MechanicalSettingsState,
+            Signal<Option<String>>,
+            Signal<Option<Vec<ViewerHandle>>>,
+            Signal<Option<Rc<LivePreviewBuffers>>>,
+            Signal<Option<LiveCallout>>,
+            Signal<Option<String>>,
+            CaseSelection,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+            use_hook(move || store.workspace.set(Workspace::Case));
+            let case_state = crate::workspace::use_case_workspace_state();
+            let on_finding = use_callback(|_: String| {});
+            let settings = use_mechanical_settings(case_state, on_finding);
+            let controller = use_placement_draft_controller();
+            let gesture_msg = use_signal(|| None::<String>);
+            let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
+            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
+            let live_callout = use_signal(|| None::<LiveCallout>);
+            let feedback_field = use_signal(|| None::<String>);
+            let selection = CaseSelection {
+                layer: use_signal(|| None),
+                display: use_signal(std::collections::BTreeMap::new),
+            };
+            *slot.borrow_mut() = Some((
+                controller,
+                settings,
+                gesture_msg,
+                handle_preview,
+                live_frame,
+                live_callout,
+                feedback_field,
+                selection,
+            ));
+            rsx! {}
+        }
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(runtime.clone());
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+        let (
+            controller,
+            settings,
+            gesture_msg,
+            handle_preview,
+            live_frame,
+            live_callout,
+            feedback_field,
+            selection,
+        ) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        // Failed enter on the empty seed runtime's counterpart: use a fresh empty runtime.
+        let empty_runtime = new_native_runtime();
+        let err = controller
+            .enter(&empty_runtime, &seed_scope, 1, None, None, None)
+            .expect_err("enter without accepted snapshot fails");
+        assert_eq!(controller.error().as_deref(), Some(err.as_str()));
+        assert_eq!(
+            resolve_placement_priority_message(None, controller.error()),
+            Some(err.clone())
+        );
+
+        let handle_id = format!("gasket-handle:{support_id}");
+        let handles = vec![ViewerHandle {
+            id: handle_id.clone(),
+            x: 10.0,
+            y: 10.0,
+            z: 1.0,
+            tangent_x: 1.0,
+            tangent_y: 0.0,
+            normal_x: 0.0,
+            normal_y: 1.0,
+            length: 8.0,
+            invalid: false,
+            target: ViewerHandleTarget::Gasket {
+                support_id: support_id.clone(),
+            },
+        }];
+        let gesture = Rc::new(RefCell::new(CaseDrag::default()));
+        let identity = ViewerIdentity {
+            scope: scope.clone(),
+            snapshot_token: accepted.token,
+            revision: accepted.document.revision,
+            renderer_sequence: 1,
+        };
+        let _ = Viewport3dQueries {
+            dispatch: Rc::new(|_| {}),
+            project_points: Rc::new(|_| Vec::new()),
+            canvas_css_size: Rc::new(|| (800.0, 600.0)),
+            pick_at_client: Rc::new(|_, _| None),
+            point_on_plane_at_client: Rc::new(|_, _, _| None),
+            camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
+        };
+        let make_ctx = || CaseGestureContext {
+            scene: &scene,
+            identity: &identity,
+            settings: Some(&settings),
+            handles: &handles,
+            gesture: &gesture,
+            preview: handle_preview,
+            live_frame,
+            callout: live_callout,
+            feedback_field,
+            message: gesture_msg,
+            selection,
+            runtime: &runtime,
+            live_preview: false,
+            placement: Some(controller),
+        };
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Start,
+            &handle_id,
+            Some([10.0, 10.0, 0.0]),
+        );
+        assert!(
+            controller.error().is_none(),
+            "legacy drag must clear stale placement error, got {:?}",
+            controller.error()
+        );
+        assert!(gesture_msg().is_some(), "legacy drag feedback surfaces");
+    }
 }

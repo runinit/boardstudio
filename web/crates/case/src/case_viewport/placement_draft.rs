@@ -814,8 +814,9 @@ impl PlacementDraftController {
         };
         let Some(next) = session.evaluator.fill_rail_run(&session.draft, &rail) else {
             let msg = explain_fill_rail_run_failure(session, &rail);
+            let id = rail.id.clone();
             drop(guard);
-            self.rail_length_error.set(None);
+            self.rail_length_error.set(Some((id, msg.clone())));
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         };
@@ -1170,10 +1171,15 @@ impl PlacementDraftController {
                 self.cancel(transient, bridge, edit_mode);
                 true
             }
-            "ArrowLeft" => self.nudge_selected(-step, 0.0).is_ok(),
-            "ArrowRight" => self.nudge_selected(step, 0.0).is_ok(),
-            "ArrowUp" => self.nudge_selected(0.0, step).is_ok(),
-            "ArrowDown" => self.nudge_selected(0.0, -step).is_ok(),
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" => {
+                let _ = match key {
+                    "ArrowLeft" => self.nudge_selected(-step, 0.0),
+                    "ArrowRight" => self.nudge_selected(step, 0.0),
+                    "ArrowUp" => self.nudge_selected(0.0, step),
+                    _ => self.nudge_selected(0.0, -step),
+                };
+                true
+            }
             _ => false,
         }
     }
@@ -1406,10 +1412,10 @@ fn explain_fill_rail_run_failure(
     }
     if let Some(obstacle) = session
         .evaluation_for(&rail.id)
-        .and_then(|eval| eval.obstacles.first())
+        .and_then(|eval| eval.obstacles.iter().find(|obstacle| !obstacle.near))
     {
         return format!(
-            "No clear {min_segment:.1} mm span along this straight run — blocked by {} (ports, gaskets, or keepouts).",
+            "No clear {min_segment:.1} mm span along this straight run — blocked by {}.",
             obstacle.label
         );
     }
@@ -2193,13 +2199,18 @@ mod tests {
         } else {
             ("ArrowUp", "ArrowRight")
         };
-        assert!(!controller.handle_keydown(
+        assert!(controller.handle_keydown(
             key_perp,
             false,
             Some(transient_sig),
             Some(&bridge),
             None
         ));
+        assert!(controller.error().is_some());
+        assert_eq!(
+            controller.candidate(&active_id).unwrap().item.at(),
+            before_nudge
+        );
         assert!(controller.handle_keydown(
             key_along,
             false,
@@ -2727,11 +2738,16 @@ mod tests {
             Some(len_err.as_str())
         );
 
-        // Perpendicular rail nudge sets an edge-guidance error and leaves handle_keydown false.
+        // Perpendicular rail nudge sets an edge-guidance error but still consumes the key.
         controller.select_item(Some(horiz.id.clone()));
-        assert!(!controller.handle_keydown("ArrowUp", false, None, None, None));
+        let before_perp = controller.candidate(&horiz.id).unwrap().item.at();
+        assert!(controller.handle_keydown("ArrowUp", false, None, None, None));
         let nudge_err = controller.error().expect("perpendicular nudge error");
         assert!(nudge_err.contains("perimeter edge"), "{nudge_err}");
+        assert_eq!(
+            controller.candidate(&horiz.id).unwrap().item.at(),
+            before_perp
+        );
 
         // Along-edge nudge clears the prior error.
         assert!(controller.handle_keydown("ArrowRight", false, None, None, None));
@@ -2766,6 +2782,10 @@ mod tests {
             .expect_err("short run fill_rail_run fails");
         assert!(short_err.contains("too short"), "{short_err}");
         assert_eq!(controller.error().as_deref(), Some(short_err.as_str()));
+        assert_eq!(
+            controller.rail_length_error("short-rail").as_deref(),
+            Some(short_err.as_str())
+        );
 
         // Blocked run fill_rail_run explains keepout/port/gasket obstruction.
         {
@@ -2779,11 +2799,48 @@ mod tests {
                 .place(PlacementItem::MagneticRail { rail: blocker_rail });
             session.re_evaluate();
         }
+        // Insert an amber near obstacle ahead of the real blockers; it must not be blamed.
+        {
+            let mut guard = controller.session.write();
+            let session = guard.as_mut().unwrap();
+            if let Some(eval) = session
+                .evaluations
+                .iter_mut()
+                .find(|eval| eval.item_id == short_rail_id)
+            {
+                eval.obstacles.insert(
+                    0,
+                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacle {
+                        blocker_id: "near-only".into(),
+                        kind: boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacleKind::Switch,
+                        label: "NEAR-LABEL-SHOULD-NOT-APPEAR".into(),
+                        deficit_mm: -0.2,
+                        near: true,
+                        marker_pose: boardstudio_core_mechanical::mechanical::MarkerPose {
+                            at: Vec2 { x: 0.0, y: 0.0 },
+                            z: 0.0,
+                        },
+                    },
+                );
+            }
+        }
         let blocked_err = controller
             .fill_rail_run(&short_rail_id)
             .expect_err("fully obstructed run fill_rail_run fails");
         assert!(blocked_err.contains("blocked by"), "{blocked_err}");
+        assert!(
+            !blocked_err.contains("NEAR-LABEL-SHOULD-NOT-APPEAR"),
+            "{blocked_err}"
+        );
+        assert!(
+            !blocked_err.contains("(ports, gaskets, or keepouts)"),
+            "{blocked_err}"
+        );
         assert_eq!(controller.error().as_deref(), Some(blocked_err.as_str()));
+        assert_eq!(
+            controller.rail_length_error(&short_rail_id).as_deref(),
+            Some(blocked_err.as_str())
+        );
 
         // 2. Discrete magnet snapping failure never places at an unsnapped coordinate.
         let mut mag_mech = default_mech_config("board");

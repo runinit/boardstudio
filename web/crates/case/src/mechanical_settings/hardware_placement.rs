@@ -89,31 +89,12 @@ impl PlacementBlockerRow {
         if !self.blocked {
             return format!("Inside clearance · {depth:.1} mm gap");
         }
-        match (self.kind, self.blocker_id.as_str()) {
-            (PlacementObstacleKind::CaseExterior, _) => {
-                format!("Outside case exterior by {depth:.1} mm")
-            }
-            (PlacementObstacleKind::MagneticFit, "rail-length") => {
-                format!("Short of minimum rail length by {depth:.1} mm")
-            }
-            (PlacementObstacleKind::MagneticFit, "rail-run") => {
-                "Extends past straight perimeter run".to_owned()
-            }
-            (PlacementObstacleKind::MagneticFit, "pocket-floor") => {
-                format!("Breaks through pocket floor by {depth:.1} mm")
-            }
-            (PlacementObstacleKind::MagneticFit, "pocket-roof") => {
-                format!("Breaks through pocket roof by {depth:.1} mm")
-            }
-            (PlacementObstacleKind::MagneticFit, "rail-discs") => {
-                "Too short for magnetic disc spacing".to_owned()
-            }
-            (PlacementObstacleKind::MagneticFit, _) => "Fails magnetic closure fit".to_owned(),
-            (PlacementObstacleKind::CaseWall, "magnet-site") => {
-                format!("Off magnet perimeter site by {depth:.1} mm")
-            }
-            _ => format!("Overlaps by {depth:.1} mm"),
-        }
+        crate::case_live_preview::format_blocked_obstacle(
+            self.kind,
+            &self.blocker_id,
+            None,
+            self.deficit_mm,
+        )
     }
 }
 
@@ -1263,6 +1244,79 @@ mod tests {
             ) {
                 assert!(!detail.contains("Overlaps"), "{detail}");
             }
+        }
+    }
+
+    #[test]
+    fn guidance_text_matches_blocker_row_detail_for_shared_kinds() {
+        use crate::case_live_preview::guidance_text;
+        use boardstudio_core_mechanical::mechanical::{LiveBlockerKind, LiveInterference};
+        for (kind, live_kind, blocker_id) in [
+            (
+                PlacementObstacleKind::CaseExterior,
+                LiveBlockerKind::CaseExterior,
+                "case-exterior",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                LiveBlockerKind::MagneticFit,
+                "rail-length",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                LiveBlockerKind::MagneticFit,
+                "rail-run",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                LiveBlockerKind::MagneticFit,
+                "rail-discs",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                LiveBlockerKind::MagneticFit,
+                "pocket-floor",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                LiveBlockerKind::MagneticFit,
+                "pocket-roof",
+            ),
+            (
+                PlacementObstacleKind::CaseWall,
+                LiveBlockerKind::CaseWall,
+                "magnet-site",
+            ),
+        ] {
+            let row = PlacementBlockerRow {
+                item_id: "item-1".into(),
+                half: PlacementHalf::Left,
+                kind,
+                blocker_id: blocker_id.into(),
+                location: "Magnetic rail at 10.0, 0.0".into(),
+                obstacle: "obstacle".into(),
+                deficit_mm: 1.5,
+                blocked: true,
+            };
+            let hit = LiveInterference {
+                target_id: "item-1".into(),
+                blocker_id: blocker_id.into(),
+                kind: live_kind,
+                deficit_mm: 1.5,
+                near: false,
+                marker_pose: MarkerPose {
+                    at: Vec2 { x: 0.0, y: 0.0 },
+                    z: 0.0,
+                },
+            };
+            assert_eq!(
+                guidance_text(None, &[hit]),
+                format!(
+                    "{} \u{2014} release to place anyway, or keep dragging.",
+                    row.detail()
+                ),
+                "{kind:?}/{blocker_id}"
+            );
         }
     }
 }

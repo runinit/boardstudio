@@ -110,10 +110,10 @@ pub fn move_gasket_support(
         && let Some(axis) = original.mirror_axis
         && !original.unlinked
     {
-        let pair = supports
-            .iter()
-            .find(|support| support.id == *pair_id)
-            .ok_or_else(|| MIRROR_TRACK_ERROR.to_owned())?;
+        let pair = supports.iter().find(|support| support.id == *pair_id).ok_or_else(|| {
+            "Mirrored partner gasket support is no longer available — unlink this gasket to move it independently."
+                .to_owned()
+        })?;
         if !pair.unlinked {
             let moved = replacements
                 .get(id)

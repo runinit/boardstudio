@@ -19,7 +19,8 @@ use crate::case_handles::{
 };
 use crate::case_live_preview::{
     CaseLiveCapture, LiveCallout, LiveDragKind, LivePending, build_case_live_frame, capture_live,
-    evaluate_live, guidance_text, is_case_pose_only_compatible, worst_callout,
+    evaluate_live, format_blocked_obstacle, guidance_text, is_case_pose_only_compatible,
+    worst_callout,
 };
 use crate::mechanical_settings::{
     self, MechanicalMountCollection as Collection, MechanicalSettingsPatchExt,
@@ -29,7 +30,7 @@ use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementCandidate, PlacementItem, PlacementObstacle, PlacementObstacleKind,
+    PlacementCandidate, PlacementItem, PlacementObstacle,
 };
 use boardstudio_model::model::{
     MechanicalBattery, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
@@ -385,6 +386,9 @@ fn handle_start(
     ) else {
         return;
     };
+    if let Some(placement) = ctx.placement {
+        placement.clear_error();
+    }
     // Capture once at Start; every frame carries the proxy set
     // (fingerprint-reused by the renderer) and poses it by id.
     let battery = matches!(draft, CaseGestureDraft::Battery { .. });
@@ -876,35 +880,125 @@ fn format_drag_obstacle(obstacle: &PlacementObstacle, during_drag: bool) -> Stri
             )
         };
     }
-    let (drag_lead, end_issue) = match obstacle.kind {
-        PlacementObstacleKind::CaseExterior => (
-            format!(
-                "Outside case exterior by {:.1} mm",
-                obstacle.deficit_mm.abs()
-            ),
-            format!(
-                "outside case exterior by {:.1} mm",
-                obstacle.deficit_mm.abs()
-            ),
-        ),
-        PlacementObstacleKind::MagneticFit => (
-            format!("Fails {} ({:.1} mm)", obstacle.label, obstacle.deficit_mm),
-            format!("fails {} ({:.1} mm)", obstacle.label, obstacle.deficit_mm),
-        ),
-        _ => (
-            format!(
-                "Overlaps {} by {:.1} mm",
-                obstacle.label, obstacle.deficit_mm
-            ),
-            format!(
-                "overlaps {} by {:.1} mm",
-                obstacle.label, obstacle.deficit_mm
-            ),
-        ),
-    };
+    let issue = format_blocked_obstacle(
+        obstacle.kind,
+        &obstacle.blocker_id,
+        Some(&obstacle.label),
+        obstacle.deficit_mm,
+    );
     if during_drag {
-        format!("{drag_lead} \u{2014} release to update draft.")
+        format!("{issue} \u{2014} release to update draft.")
     } else {
+        let mut end_issue = issue;
+        if let Some(first) = end_issue.get_mut(0..1) {
+            first.make_ascii_lowercase();
+        }
         format!("Draft updated ({end_issue}) \u{2014} adjust or Apply.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_core_mechanical::mechanical::MarkerPose;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacleKind;
+
+    fn obstacle(kind: PlacementObstacleKind, blocker_id: &str, label: &str) -> PlacementObstacle {
+        PlacementObstacle {
+            blocker_id: blocker_id.into(),
+            kind,
+            label: label.into(),
+            deficit_mm: 1.5,
+            near: false,
+            marker_pose: MarkerPose {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                z: 0.0,
+            },
+        }
+    }
+
+    #[test]
+    fn format_drag_obstacle_matches_blocker_detail_for_shared_kinds() {
+        for (obstacle, detail) in [
+            (
+                obstacle(
+                    PlacementObstacleKind::CaseExterior,
+                    "case-exterior",
+                    "case exterior",
+                ),
+                "Outside case exterior by 1.5 mm",
+            ),
+            (
+                obstacle(
+                    PlacementObstacleKind::MagneticFit,
+                    "rail-length",
+                    "minimum magnetic rail length",
+                ),
+                "Short of minimum rail length by 1.5 mm",
+            ),
+            (
+                obstacle(
+                    PlacementObstacleKind::MagneticFit,
+                    "rail-run",
+                    "straight perimeter run",
+                ),
+                "Extends past straight perimeter run",
+            ),
+            (
+                obstacle(
+                    PlacementObstacleKind::MagneticFit,
+                    "rail-discs",
+                    "circular disc pocket fit",
+                ),
+                "Too short for magnetic disc spacing",
+            ),
+            (
+                obstacle(
+                    PlacementObstacleKind::MagneticFit,
+                    "pocket-floor",
+                    "blind pocket floor",
+                ),
+                "Breaks through pocket floor by 1.5 mm",
+            ),
+            (
+                obstacle(
+                    PlacementObstacleKind::MagneticFit,
+                    "pocket-roof",
+                    "blind pocket roof",
+                ),
+                "Breaks through pocket roof by 1.5 mm",
+            ),
+            (
+                obstacle(
+                    PlacementObstacleKind::CaseWall,
+                    "magnet-site",
+                    "magnet perimeter site",
+                ),
+                "Off magnet perimeter site by 1.5 mm",
+            ),
+        ] {
+            assert_eq!(
+                format_drag_obstacle(&obstacle, true),
+                format!("{detail} \u{2014} release to update draft."),
+                "{:?}/{}",
+                obstacle.kind,
+                obstacle.blocker_id
+            );
+            let mut lower = detail.to_owned();
+            if let Some(first) = lower.get_mut(0..1) {
+                first.make_ascii_lowercase();
+            }
+            assert_eq!(
+                format_drag_obstacle(&obstacle, false),
+                format!("Draft updated ({lower}) \u{2014} adjust or Apply."),
+                "{:?}/{}",
+                obstacle.kind,
+                obstacle.blocker_id
+            );
+            // No stand-in numeric for rail-run / rail-discs.
+            if matches!(obstacle.blocker_id.as_str(), "rail-run" | "rail-discs") {
+                assert!(!format_drag_obstacle(&obstacle, true).contains("1.5"));
+            }
+        }
     }
 }
