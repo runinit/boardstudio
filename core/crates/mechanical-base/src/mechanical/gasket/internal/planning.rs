@@ -265,8 +265,10 @@ impl InternalGasket<'_> {
         }
     }
 
-    /// Why a saved closure mount matches no current candidate site,
-    /// diagnosed against the nearest available candidate. Read-only: matching
+    /// Why a saved closure mount matches no current candidate site. Every
+    /// candidate runs the matcher's checks in the matcher's order, and the
+    /// candidate that progressed furthest (ties: smaller normal error, then
+    /// smaller along-track offset) names the cause. Read-only: matching
     /// behavior is unchanged; only the error detail is new.
     fn saved_closure_mismatch_detail(
         &self,
@@ -275,61 +277,81 @@ impl InternalGasket<'_> {
         policy: &ClosureSitePolicy<'_>,
         land_half: f64,
     ) -> String {
-        if available.is_empty() {
-            return "no closure sites fit the current outline, openings, and clearance".into();
-        }
-        // Nearest by the same (normal, along) ordering the matcher minimizes.
-        let mut best: Option<(f64, f64, f64, &Candidate)> = None;
-        for c in available {
+        let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
+        let diagnose = |c: &Candidate| -> (u8, f64, f64, String) {
             let delta = sub(mount.at, (policy.center)(c));
             let normal_err = (delta.x * c.normal.x + delta.y * c.normal.y).abs();
             let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
-            let better = best.is_none_or(|(best_normal, best_along, _, _)| {
-                normal_err
-                    .total_cmp(&best_normal)
-                    .then_with(|| along.abs().total_cmp(&best_along))
-                    .is_lt()
-            });
-            if better {
-                best = Some((normal_err, along.abs(), along, c));
-            }
-        }
-        let Some((normal_err, along_abs, along, c)) = best else {
-            return "no closure sites fit the current outline, openings, and clearance".into();
-        };
-        if self.is_magnets() {
-            let from_ring = sub(mount.at, c.at);
-            let radial = from_ring.x * c.normal.x + from_ring.y * c.normal.y;
-            if radial <= 0. {
-                return "the mount lies inside the case ring instead of outboard of it".into();
-            }
-            let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
-            if normal_err > max_radial_shift {
-                return format!(
-                    "the mount is {normal_err:.1} mm off the magnet track (limit {max_radial_shift:.1} mm)"
+            let along_abs = along.abs();
+            let fail = |stage: u8, message: String| (stage, normal_err, along_abs, message);
+            if self.is_magnets() {
+                let from_ring = sub(mount.at, c.at);
+                if from_ring.x * c.normal.x + from_ring.y * c.normal.y <= 0. {
+                    return fail(
+                        0,
+                        "the mount lies inside the case ring instead of outboard of it".into(),
+                    );
+                }
+                if normal_err > max_radial_shift {
+                    return fail(
+                        1,
+                        format!(
+                            "the mount is {normal_err:.1} mm off the magnet track (limit {max_radial_shift:.1} mm)"
+                        ),
+                    );
+                }
+            } else if normal_err > 1e-2 {
+                return fail(
+                    1,
+                    format!("the mount is {normal_err:.2} mm off the closure track"),
                 );
             }
-        } else if normal_err > 1e-2 {
-            return format!("the mount is {normal_err:.2} mm off the closure track");
-        }
-        if along_abs > 0.51 {
-            return format!(
-                "the mount is {along_abs:.1} mm along the track from the nearest closure site"
-            );
-        }
-        let mut placed = c.clone();
-        placed.at = add(c.at, scale(c.tangent, along));
-        let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
-        if !contained(&land, self.outer) {
-            return "the closure land leaves the case outline at the nearest site".into();
-        }
-        if !(policy.wall_ok)(&placed) {
-            return "the magnet pocket leaves too little wall at the nearest site".into();
-        }
-        if !self.clears_keepouts(&land, Some(&mount.id)) {
-            return "the closure land overlaps a component keepout at the nearest site".into();
-        }
-        "the mount no longer aligns with any closure site on this region".into()
+            if along_abs > 0.51 {
+                return fail(
+                    2,
+                    format!(
+                        "the mount is {along_abs:.1} mm along the track from the nearest closure site"
+                    ),
+                );
+            }
+            let mut placed = c.clone();
+            placed.at = add(c.at, scale(c.tangent, along));
+            let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
+            if !contained(&land, self.outer) {
+                return fail(
+                    3,
+                    "the closure land leaves the case outline at the nearest site".into(),
+                );
+            }
+            if !(policy.wall_ok)(&placed) {
+                return fail(
+                    4,
+                    "the magnet pocket leaves too little wall at the nearest site".into(),
+                );
+            }
+            if !self.clears_keepouts(&land, Some(&mount.id)) {
+                return fail(
+                    5,
+                    "the closure land overlaps a component keepout at the nearest site".into(),
+                );
+            }
+            fail(
+                6,
+                "the mount no longer aligns with any closure site on this region".into(),
+            )
+        };
+        available
+            .iter()
+            .map(diagnose)
+            .max_by(|(sa, na, aa, _), (sb, nb, ab, _)| {
+                sa.cmp(sb)
+                    .then_with(|| nb.total_cmp(na))
+                    .then_with(|| ab.total_cmp(aa))
+            })
+            .map_or_else(
+                || "no closure sites fit the current outline, openings, and clearance".into(),
+                |(_, _, _, message)| message,
+            )
     }
 
     fn resolve_closure_region(
@@ -786,6 +808,10 @@ impl InternalGasket<'_> {
             .iter()
             .find(|s| s.id == support_id && s.placement != Some(GasketPlacement::Generated));
         let width = saved.and_then(|s| s.width).unwrap_or(foam.width);
+        // A placeholder at a fallback anchor or a support without usable
+        // dimensions occupies no real track span, so it must not reserve space
+        // in `chosen` and blame valid neighbors for overlapping it.
+        let mut occupies_track = true;
         let (candidate, length, mut fit_error) = if let Some(saved) = saved {
             let length = saved.length.unwrap_or(foam.length);
             // An invalid saved anchor degrades to an editable `fit_error` at a
@@ -811,6 +837,11 @@ impl InternalGasket<'_> {
                     }
                 }
             };
+            occupies_track = anchor_error.is_none()
+                && length.is_finite()
+                && width.is_finite()
+                && length > 0.
+                && width > 0.;
             let error = anchor_error.or_else(|| {
                 if saved.region_id != region.id || saved.outline_key != region.key {
                     Some("Outline changed; move this gasket to confirm its position.".to_string())
@@ -873,6 +904,7 @@ impl InternalGasket<'_> {
         };
         if !length.is_finite() || !width.is_finite() {
             fit_error = Some("Gasket dimensions must be finite.".into());
+            occupies_track = false;
         }
         result.gasket_supports.push(MechanicalGasketSupport {
             fit_error,
@@ -896,7 +928,9 @@ impl InternalGasket<'_> {
             mirror_axis: None,
             unlinked: saved.is_some_and(|s| s.unlinked),
         });
-        chosen.push((support_id, candidate, length, width));
+        if occupies_track {
+            chosen.push((support_id, candidate, length, width));
+        }
         Ok(())
     }
 
@@ -1260,7 +1294,10 @@ impl InternalGasket<'_> {
         if let Some(saved) = self.foam.supports.iter().find(|s| {
             s.placement != Some(GasketPlacement::Generated)
                 && !s.id.contains(":gasket-tab/")
-                && !chosen.iter().any(|(id, _, _, _)| *id == s.id)
+                && !result
+                    .gasket_supports
+                    .iter()
+                    .any(|support| support.id == s.id)
         }) {
             return Err(format!(
                 "Saved support {} cannot be discarded by a count or region change; remove it explicitly.",
@@ -1285,7 +1322,7 @@ impl InternalGasket<'_> {
 
     fn reconcile_mirrors(
         &self,
-        chosen: &mut [(String, Candidate, f64, f64)],
+        chosen: &mut Vec<PlacedSupport>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         // PCB tabs mirror as placed parts through the outline composer, so
@@ -1377,21 +1414,26 @@ impl InternalGasket<'_> {
                 apply_mirrored_placement(support, &candidate);
                 support.placement = master_support.placement.clone();
                 link_mirror_pair(&mut result.gasket_supports, master, follower, link.axis_x);
-                let Some(slot) = chosen
-                    .iter_mut()
-                    .find(|(id, _, _, _)| *id == follower_support.id)
-                else {
-                    return Err(format!(
-                        "Linked gasket support {} is missing",
-                        follower_support.id
-                    ));
-                };
-                *slot = (
+                // The follower occupies track space exactly when its master
+                // does: an invalid master placeholder reserves nothing.
+                let master_occupies = chosen.iter().any(|(id, ..)| *id == master_support.id);
+                let follower_slot = chosen
+                    .iter()
+                    .position(|(id, ..)| *id == follower_support.id);
+                let placed = (
                     follower_support.id.clone(),
                     candidate,
                     master_support.length,
                     master_support.width,
                 );
+                match (master_occupies, follower_slot) {
+                    (true, Some(index)) => chosen[index] = placed,
+                    (true, None) => chosen.push(placed),
+                    (false, Some(index)) => {
+                        chosen.remove(index);
+                    }
+                    (false, None) => {}
+                }
             }
         }
         for support in result
@@ -1399,10 +1441,12 @@ impl InternalGasket<'_> {
             .iter_mut()
             .filter(|support| support.pair_id.is_some() && support.mirror_axis.is_none())
         {
+            // Supports without a placement are invalid placeholders that
+            // already carry their own fit error.
             let Some((_, candidate, length, width)) =
                 chosen.iter().find(|(id, ..)| *id == support.id)
             else {
-                return Err("Linked gasket support is missing its placement.".into());
+                continue;
             };
             let pad = gasket_pad_footprint(
                 candidate.at,
@@ -1722,7 +1766,10 @@ mod tests {
         gasket
             .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut result)
             .unwrap();
-        assert_eq!(chosen.len(), 1);
+        assert!(
+            chosen.is_empty(),
+            "a fallback placeholder reserves no track"
+        );
         assert_eq!(result.gasket_supports.len(), 1);
         let support = &result.gasket_supports[0];
         assert_eq!(support.id, "board:0");
@@ -1782,6 +1829,53 @@ mod tests {
             gasket
                 .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut result)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_saved_anchor_placeholder_does_not_overlap_valid_supports() {
+        let mut harness = FitHarness::new();
+        let region = harness.region();
+        let saved = |id: &str, anchor: f64| MechanicalGasketAnchor {
+            length: Some(20.0),
+            width: Some(3.0),
+            placement: Some(GasketPlacement::User),
+            id: id.into(),
+            region_id: region.id.clone(),
+            outline_key: region.key.clone(),
+            anchor,
+            unlinked: false,
+        };
+        // `1.15` falls back to the same track position as the valid `0.15`.
+        harness.foam.supports = vec![saved("board:0", 0.15), saved("board:1", 1.15)];
+        let gasket = harness.gasket();
+        let mut result = empty_assembly(harness.document.revision, &[]);
+        let mut planned = Vec::new().into_iter();
+        let mut chosen = Vec::new();
+        for slot in [1, 0] {
+            gasket
+                .resolve_slot(&region, &mut planned, &mut chosen, slot, &mut result)
+                .unwrap();
+        }
+        let error = |id: &str| {
+            result
+                .gasket_supports
+                .iter()
+                .find(|support| support.id == id)
+                .and_then(|support| support.fit_error.clone())
+        };
+        assert!(error("board:1").is_some_and(|message| message.contains("anchor")));
+        assert_eq!(
+            error("board:0"),
+            None,
+            "no spurious overlap with the placeholder"
+        );
+        assert_eq!(
+            chosen
+                .iter()
+                .map(|(id, ..)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["board:0"]
         );
     }
 
@@ -1920,5 +2014,49 @@ mod tests {
                 )
                 .contains("too little wall")
         );
+    }
+
+    #[test]
+    fn saved_closure_mismatch_blames_the_furthest_progressing_candidate() {
+        let land_poly = |c: &Candidate, _: f64, _: f64| rectangle(c, 4.0, 2.0, 2.0);
+        let center = |c: &Candidate| c.at;
+        let wall_ok = |_: &Candidate| true;
+        let slot_offset = |_: &str| 0.0;
+        let policy = screw_policy(&land_poly, &center, &wall_ok, &slot_offset);
+        let shifted = |base: &Candidate, at: Vec2| Candidate { at, ..base.clone() };
+
+        // Screws: the nearest-normal candidate fails along-track, while the
+        // other clears every check up to the keepout.
+        let mut keepout = FitHarness::new();
+        keepout.add_keepout(rect_points(46.0, -2.0, 50.0, 2.0));
+        let site = keepout.candidate();
+        let available = vec![shifted(&site, Vec2 { x: 46.0, y: 0.005 }), site.clone()];
+        let detail = keepout.gasket().saved_closure_mismatch_detail(
+            &mount_at("closure:x", Vec2 { x: 48.0, y: 0.005 }),
+            &available,
+            &policy,
+            2.0,
+        );
+        assert!(detail.contains("keepout"), "{detail}");
+
+        // Magnets: the nearest-normal candidate sits on the wrong side of the
+        // mount, while the other only misses along the track.
+        let mut magnets = FitHarness::new();
+        magnets.closure_spec = Some(CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        });
+        let site = magnets.candidate();
+        let available = vec![shifted(&site, Vec2 { x: 49.0, y: -0.6 }), site.clone()];
+        let detail = magnets.gasket().saved_closure_mismatch_detail(
+            &mount_at("magnet:x", Vec2 { x: 49.0, y: -0.5 }),
+            &available,
+            &policy,
+            2.0,
+        );
+        assert!(detail.contains("along the track"), "{detail}");
     }
 }

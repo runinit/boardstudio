@@ -61,134 +61,16 @@ fn validate_gasket_spec(spec: GasketSpec<'_>) -> Result<(), String> {
             spec.style
         ));
     }
+    // Field-level closure, compression, and two-piece rules live with the model
+    // so the editor and the compiler reject exactly the same specs.
+    if let Some(closure) = spec.closure {
+        closure.validate()?;
+    }
     if let Some(compression) = spec.compression {
-        let finite_positive = [
-            compression.free_thickness_mm,
-            compression.max_compression_ratio,
-        ];
-        if finite_positive.iter().any(|v| !v.is_finite() || *v <= 0.)
-            || compression.max_compression_ratio >= 1.
-            || !compression.preload_ratio.is_finite()
-            || !(0. ..0.5).contains(&compression.preload_ratio)
-            || [
-                compression.downward_travel_mm,
-                compression.upward_travel_mm,
-                compression.tolerance_mm,
-                compression.lateral_clearance_mm,
-                compression.hard_stop_clearance_mm,
-            ]
-            .iter()
-            .any(|v| !v.is_finite() || *v < 0.)
-        {
-            return Err(
-                "Gasket compression needs a positive free thickness, a preload ratio in [0, 0.5), a max compression ratio in (0, 1), and finite nonnegative travel, tolerance, and clearances.".into(),
-            );
-        }
-        if compression.max_compression_ratio <= compression.preload_ratio {
-            return Err(
-                "Gasket max_compression_ratio must exceed preload_ratio or the pads bottom out before reaching travel.".into(),
-            );
-        }
+        compression.validate()?;
     }
-    match spec.closure {
-        Some(CaseClosureSpec::Magnets {
-            diameter_mm,
-            depth_mm,
-            step_height_mm,
-            radial_clearance_mm,
-            ..
-        }) => {
-            if ![diameter_mm, depth_mm, step_height_mm]
-                .iter()
-                .all(|v| v.is_finite() && **v > 0.)
-                || !radial_clearance_mm.is_finite()
-                || *radial_clearance_mm < 0.
-            {
-                return Err(
-                    "Magnetic closure needs positive finite magnet diameter, pocket depth, and step height plus a nonnegative radial clearance.".into(),
-                );
-            }
-        }
-        Some(CaseClosureSpec::MagneticRails {
-            strip_width_mm,
-            strip_depth_mm,
-            recess_clearance_mm,
-            min_wall_mm,
-            min_segment_length_mm,
-            step_height_mm,
-            radial_clearance_mm,
-            profile,
-        }) => {
-            if ![
-                strip_width_mm,
-                strip_depth_mm,
-                min_wall_mm,
-                min_segment_length_mm,
-                step_height_mm,
-            ]
-            .iter()
-            .all(|v| v.is_finite() && **v > 0.)
-                || ![recess_clearance_mm, radial_clearance_mm]
-                    .iter()
-                    .all(|v| v.is_finite() && **v >= 0.)
-            {
-                return Err(
-                    "Magnetic rail closure needs positive finite strip width, depth, minimum wall, minimum segment length, and step height plus nonnegative clearances.".into(),
-                );
-            }
-            let channel_width = *strip_width_mm + 2.0 * *recess_clearance_mm;
-            if *min_segment_length_mm + 1e-9 < channel_width {
-                return Err(
-                    "Magnetic rail minimum segment length must be at least the channel width."
-                        .into(),
-                );
-            }
-            if let MagneticRailProfile::DiscArray { spacing_mm } = profile {
-                let min_pitch = min_magnetic_rail_disc_pitch_mm(
-                    *strip_width_mm,
-                    *recess_clearance_mm,
-                    *min_wall_mm,
-                );
-                if !spacing_mm.is_finite() || *spacing_mm + 1e-9 < min_pitch {
-                    return Err(format!(
-                        "Disc-array magnetic rail pitch ({spacing_mm:.2} mm) must be at least {min_pitch:.2} mm (channel width + minimum wall)."
-                    ));
-                }
-            }
-        }
-        Some(CaseClosureSpec::Screws { .. } | CaseClosureSpec::Snap { .. }) | None => {}
-    }
-    if let Some(two_piece) = spec.two_piece
-        && (!two_piece.bezel_top_height.is_finite()
-            || !two_piece.bezel_margin.is_finite()
-            || two_piece.bezel_margin < 0.
-            || two_piece.parting_seam_z.is_some_and(|z| !z.is_finite())
-            || two_piece
-                .blocker
-                .as_ref()
-                .is_some_and(|blocker| !blocker.gap_mm.is_finite() || blocker.gap_mm < 0.))
-    {
-        return Err(
-            "The gasket two-piece spec needs a finite bezel top, a nonnegative bezel margin, a finite parting seam, and a nonnegative blocker gap.".into(),
-        );
-    }
-    Ok(())
-}
-
-fn require_positive(value: f64, label: &str) -> Result<(), String> {
-    if !value.is_finite() || value <= 0. {
-        return Err(format!(
-            "{label} must be finite and positive (got {value})."
-        ));
-    }
-    Ok(())
-}
-
-fn require_nonnegative(value: f64, label: &str) -> Result<(), String> {
-    if !value.is_finite() || value < 0. {
-        return Err(format!(
-            "{label} must be finite and nonnegative (got {value})."
-        ));
+    if let Some(two_piece) = spec.two_piece {
+        two_piece.validate()?;
     }
     Ok(())
 }
@@ -201,42 +83,42 @@ pub(super) fn validate(
     travel: f64,
 ) -> Result<(), String> {
     let hardware = &settings.hardware;
-    require_positive(settings.minimum_wall, "Internal gasket minimum_wall")?;
-    require_positive(foam.length, "Gasket layout length")?;
-    require_positive(foam.width, "Gasket layout width")?;
-    require_positive(foam.thickness, "Gasket layout thickness")?;
-    require_positive(hardware.head_diameter, "Closure hardware head_diameter")?;
-    require_positive(hardware.head_height, "Closure hardware head_height")?;
-    require_positive(hardware.hole_diameter, "Closure hardware hole_diameter")?;
-    require_positive(hardware.insert_diameter, "Closure hardware insert_diameter")?;
-    require_positive(hardware.seat_diameter, "Closure hardware seat_diameter")?;
-    require_positive(hardware.seat_depth, "Closure hardware seat_depth")?;
-    require_positive(hardware.engagement, "Closure hardware engagement")?;
-    require_positive(
+    require_finite_positive(settings.minimum_wall, "Internal gasket minimum_wall")?;
+    require_finite_positive(foam.length, "Gasket layout length")?;
+    require_finite_positive(foam.width, "Gasket layout width")?;
+    require_finite_positive(foam.thickness, "Gasket layout thickness")?;
+    require_finite_positive(hardware.head_diameter, "Closure hardware head_diameter")?;
+    require_finite_positive(hardware.head_height, "Closure hardware head_height")?;
+    require_finite_positive(hardware.hole_diameter, "Closure hardware hole_diameter")?;
+    require_finite_positive(hardware.insert_diameter, "Closure hardware insert_diameter")?;
+    require_finite_positive(hardware.seat_diameter, "Closure hardware seat_diameter")?;
+    require_finite_positive(hardware.seat_depth, "Closure hardware seat_depth")?;
+    require_finite_positive(hardware.engagement, "Closure hardware engagement")?;
+    require_finite_positive(
         hardware.bottoming_clearance,
         "Closure hardware bottoming_clearance",
     )?;
-    require_positive(hardware.roof, "Closure hardware roof")?;
-    require_positive(hardware.surround, "Closure hardware surround")?;
-    require_positive(hardware.thread_diameter, "Closure hardware thread_diameter")?;
-    require_positive(hardware.pitch, "Closure hardware pitch")?;
-    require_positive(hardware.insert_length, "Closure hardware insert_length")?;
-    require_positive(hardware.seat_lead_depth, "Closure hardware seat_lead_depth")?;
-    require_positive(
+    require_finite_positive(hardware.roof, "Closure hardware roof")?;
+    require_finite_positive(hardware.surround, "Closure hardware surround")?;
+    require_finite_positive(hardware.thread_diameter, "Closure hardware thread_diameter")?;
+    require_finite_positive(hardware.pitch, "Closure hardware pitch")?;
+    require_finite_positive(hardware.insert_length, "Closure hardware insert_length")?;
+    require_finite_positive(hardware.seat_lead_depth, "Closure hardware seat_lead_depth")?;
+    require_finite_positive(
         hardware.seat_lead_diameter,
         "Closure hardware seat_lead_diameter",
     )?;
-    require_positive(
+    require_finite_positive(
         hardware.bearing_thickness,
         "Closure hardware bearing_thickness",
     )?;
-    require_nonnegative(
+    require_finite_nonnegative(
         settings.support_clearance.unwrap_or(config.clearance),
         "Gasket support clearance",
     )?;
-    require_nonnegative(settings.tolerance, "Internal gasket tolerance")?;
-    require_nonnegative(hardware.thread_start, "Closure hardware thread_start")?;
-    require_nonnegative(hardware.tip_allowance, "Closure hardware tip_allowance")?;
+    require_finite_nonnegative(settings.tolerance, "Internal gasket tolerance")?;
+    require_finite_nonnegative(hardware.thread_start, "Closure hardware thread_start")?;
+    require_finite_nonnegative(hardware.tip_allowance, "Closure hardware tip_allowance")?;
     if !(2..=64).contains(&settings.support_count) {
         return Err(format!(
             "Internal gasket support_count ({}) must be within 2..=64.",
@@ -264,7 +146,7 @@ pub(super) fn validate(
     if hardware.id.is_empty() {
         return Err("Closure hardware id must not be empty.".into());
     }
-    if hardware.thread.is_empty() {
+    if hardware.thread.trim().is_empty() {
         return Err("Closure hardware thread designation must not be empty.".into());
     }
     if hardware.hole_diameter <= hardware.thread_diameter {
@@ -733,6 +615,11 @@ mod tests {
                 "thread designation",
             ),
             (
+                "thread_blank",
+                |s| s.settings.hardware.thread = "  ".into(),
+                "thread designation",
+            ),
+            (
                 "hole_vs_thread",
                 |s| s.settings.hardware.hole_diameter = 2.0,
                 "hole_diameter",
@@ -796,6 +683,61 @@ mod tests {
                 ),
                 Ok(()) => panic!("{name}: expected {field} error, got Ok"),
             }
+        }
+    }
+
+    #[test]
+    fn compiler_and_model_agree_on_closure_and_compression_specs() {
+        let travel = |downward_travel_mm| GasketCompressionSpec {
+            downward_travel_mm,
+            ..GasketCompressionSpec::poron_default()
+        };
+        let magnets = |step_height_mm| CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        };
+        let rails = |step: f64| {
+            let mut rails = CaseClosureSpec::default_magnetic_rails();
+            if let CaseClosureSpec::MagneticRails { step_height_mm, .. } = &mut rails {
+                *step_height_mm = step;
+            }
+            rails
+        };
+        let below_step = MIN_CLOSURE_STEP_HEIGHT_MM - 0.01;
+        let cases = [
+            (Some(travel(0.25)), None, true),
+            (Some(travel(0.0)), None, false),
+            (Some(travel(MIN_GASKET_DOWNWARD_TRAVEL_MM)), None, true),
+            (None, Some(magnets(3.0)), true),
+            (None, Some(magnets(below_step)), false),
+            (None, Some(rails(MIN_CLOSURE_STEP_HEIGHT_MM)), true),
+            (None, Some(rails(below_step)), false),
+        ];
+        for (compression, closure, valid) in cases {
+            let architecture = EnclosureArchitecture::Gasket {
+                style: GasketStyle::PoronStrip,
+                carrier: GasketCarrier::Plate,
+                plate_mode: PlateMode::Plated,
+                compression: compression.clone(),
+                closure: closure.clone(),
+                two_piece: None,
+            };
+            let gasket = GasketSpec {
+                compression: compression.as_ref(),
+                closure: closure.as_ref(),
+                ..spec()
+            };
+            let model = architecture.validate();
+            let compiler = validate_gasket_spec(gasket);
+            assert_eq!(model, compiler, "{compression:?} {closure:?}");
+            assert_eq!(
+                model.is_ok(),
+                valid,
+                "{compression:?} {closure:?}: {model:?}"
+            );
         }
     }
 }

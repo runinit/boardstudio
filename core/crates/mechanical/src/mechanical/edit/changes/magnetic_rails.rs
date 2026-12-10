@@ -29,13 +29,13 @@ fn validate_rail_anchors(rails: &[MagneticRailAnchor]) -> Result<(), String> {
         if !ids.insert(rail.id.as_str()) {
             return Err(format!("Duplicate magnetic rail id {:?}.", rail.id));
         }
-        if rail.region_id.is_empty() {
+        if rail.region_id.trim().is_empty() {
             return Err(format!(
                 "Magnetic rail {:?} needs a non-empty region association.",
                 rail.id
             ));
         }
-        if rail.outline_key.is_empty() {
+        if rail.outline_key.trim().is_empty() {
             return Err(format!(
                 "Magnetic rail {:?} needs a non-empty outline association.",
                 rail.id

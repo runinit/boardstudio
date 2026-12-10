@@ -149,9 +149,16 @@ pub(super) fn validate_gasket_support_anchors(
                 anchor.id, anchor.anchor
             ));
         }
-        if let Some(length) = anchor.length {
-            validate_dimension(MechanicalDimension::GasketSupportLength, length)
-                .map_err(|message| format!("Gasket support {:?} length: {message}", anchor.id))?;
+        // Saved placements may carry non-standard (legacy or imported) lengths; a
+        // position-only drag must not reject them. Standard cut lengths are enforced
+        // only when the length itself is edited (`validate_dimension`).
+        if let Some(length) = anchor.length
+            && (!length.is_finite() || length <= 0.0)
+        {
+            return Err(format!(
+                "Gasket support {:?} length: must be finite and positive.",
+                anchor.id
+            ));
         }
         if let Some(width) = anchor.width {
             validate_dimension(MechanicalDimension::GasketSupportWidth, width)

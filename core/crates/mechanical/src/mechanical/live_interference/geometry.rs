@@ -4,8 +4,10 @@ use super::lowering::{
     valid_band,
 };
 use super::types::{
-    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
-    MarkerPose, SUPPORT_END_GAP_MM, is_magnet_mount, magnetic_min_wall, mount_top,
+    BLOCKER_MAGNET_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
+    BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, DragTarget, LiveBlockerKind, LiveClearanceSnapshot,
+    LiveInterference, MAX_LIVE_HITS, MarkerPose, SUPPORT_END_GAP_MM, is_magnet_mount,
+    magnetic_min_wall, mount_top,
 };
 use crate::geometry2d::*;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
@@ -520,7 +522,7 @@ fn check_magnetic_fit(
         if !on_site {
             hits.push(magnetic_hit(
                 id,
-                "magnet-site",
+                BLOCKER_MAGNET_SITE,
                 LiveBlockerKind::CaseWall,
                 if best_deficit.is_finite() {
                     best_deficit.max(1e-3)
@@ -541,7 +543,7 @@ fn check_magnetic_fit(
     {
         hits.push(magnetic_hit(
             id,
-            "rail-length",
+            BLOCKER_RAIL_LENGTH,
             LiveBlockerKind::MagneticFit,
             (min_segment_length_mm - rail.length).max(RAIL_LENGTH_EPSILON),
             at,
@@ -566,18 +568,18 @@ fn check_magnetic_fit(
                 && (rail.disc_centers.is_empty()
                     || rail.disc_centers.iter().any(|at| !at.is_finite()))
             {
-                fit("rail-discs", rail.channel_width, shell.seam);
+                fit(BLOCKER_RAIL_DISCS, rail.channel_width, shell.seam);
             }
             if !rail_on_track(snapshot, rail, wall) {
-                fit("rail-run", wall, shell.seam);
+                fit(BLOCKER_RAIL_RUN, wall, shell.seam);
             }
             fit(
-                "pocket-floor",
+                BLOCKER_POCKET_FLOOR,
                 shell.floor + wall - rail.lower_z_band.0,
                 rail.lower_z_band.0,
             );
             fit(
-                "pocket-roof",
+                BLOCKER_POCKET_ROOF,
                 rail.upper_z_band.1 + wall - shell.roof,
                 rail.upper_z_band.1,
             );
@@ -588,12 +590,12 @@ fn check_magnetic_fit(
         DragTarget::Mount { mount, .. } => {
             magnet_pocket_geometry(snapshot, mount, "").and_then(|pocket| {
                 fit(
-                    "pocket-floor",
+                    BLOCKER_POCKET_FLOOR,
                     shell.floor + wall - pocket.lower_z_band.0,
                     pocket.lower_z_band.0,
                 );
                 fit(
-                    "pocket-roof",
+                    BLOCKER_POCKET_ROOF,
                     pocket.upper_z_band.1 + wall - shell.roof,
                     pocket.upper_z_band.1,
                 );

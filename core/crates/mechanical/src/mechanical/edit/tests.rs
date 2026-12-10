@@ -2934,25 +2934,37 @@ fn gasket_support_placement_validates_associations_and_dimensions() {
             "outline",
         ),
         (
-            "short length",
+            "zero length",
             vec![support_anchor(
                 "board:0",
                 "board",
                 "key",
                 0.25,
-                Some(12.0),
+                Some(0.0),
                 None,
             )],
             "length",
         ),
         (
-            "non-step length",
+            "negative length",
             vec![support_anchor(
                 "board:0",
                 "board",
                 "key",
                 0.25,
-                Some(25.0),
+                Some(-1.0),
+                None,
+            )],
+            "length",
+        ),
+        (
+            "non-finite length",
+            vec![support_anchor(
+                "board:0",
+                "board",
+                "key",
+                0.25,
+                Some(f64::NAN),
                 None,
             )],
             "length",
@@ -3011,6 +3023,41 @@ fn gasket_support_placement_validates_associations_and_dimensions() {
 }
 
 #[test]
+fn gasket_support_placement_keeps_saved_non_standard_lengths() {
+    for length in [12.0, 25.0] {
+        let saved = || support_anchor("board:0", "board", "key", 0.25, Some(length), Some(3.0));
+        let mut doc = gasket_document();
+        let mut moved = saved();
+        moved.anchor = 0.4;
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetGasketSupportPlacement {
+                support_id: "board:0".into(),
+                anchors: vec![moved],
+            },
+        )
+        .unwrap_or_else(|error| panic!("{length} mm position-only drag: {error}"));
+        let anchors = &stored(&doc).gasket_layout.as_ref().unwrap().supports;
+        assert_eq!(anchors[0].anchor, 0.4);
+        assert_eq!(anchors[0].length, Some(length), "the saved length survives");
+
+        let before = doc.clone();
+        let error = apply_change(
+            &mut doc,
+            MechanicalChange::SetGasketSupportDimension {
+                support_id: "board:0".into(),
+                anchors: vec![saved()],
+                field: MechanicalDimension::GasketSupportLength,
+                value: length,
+            },
+        )
+        .expect_err("editing the length still requires a standard cut length");
+        assert!(!error.is_empty());
+        assert_eq!(doc, before);
+    }
+}
+
+#[test]
 fn magnetic_rail_placement_errors_name_the_rail_and_field() {
     let invalid = |mutate: fn(&mut crate::model::MagneticRailAnchor)| {
         let mut anchor = rail("board:rail:0", 0.25);
@@ -3037,6 +3084,16 @@ fn magnetic_rail_placement_errors_name_the_rail_and_field() {
         (
             "empty outline",
             vec![invalid(|rail| rail.outline_key.clear())],
+            "outline",
+        ),
+        (
+            "blank region",
+            vec![invalid(|rail| rail.region_id = "   ".into())],
+            "region",
+        ),
+        (
+            "blank outline",
+            vec![invalid(|rail| rail.outline_key = " \t".into())],
             "outline",
         ),
         (
@@ -3090,7 +3147,7 @@ fn closure_thread_rejects_empty_designations() {
         Some(crate::mechanical::default_internal_gasket());
     apply_change(
         &mut doc,
-        MechanicalChange::SetClosureThread("M2.5 × 0.45".into()),
+        MechanicalChange::SetClosureThread("  M2.5 × 0.45 ".into()),
     )
     .unwrap();
     assert_eq!(

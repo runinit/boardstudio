@@ -18,6 +18,27 @@ pub(super) struct SnapshotKeepout {
 /// sorted worst-first by `deficit_mm`.
 pub const MAX_LIVE_HITS: usize = 8;
 
+/// Magnetic-closure blocker ids shared by the live evaluator, the placement
+/// draft, and UI attribution.
+pub const BLOCKER_RAIL_LENGTH: &str = "rail-length";
+pub const BLOCKER_RAIL_RUN: &str = "rail-run";
+pub const BLOCKER_RAIL_DISCS: &str = "rail-discs";
+pub const BLOCKER_POCKET_FLOOR: &str = "pocket-floor";
+pub const BLOCKER_POCKET_ROOF: &str = "pocket-roof";
+pub const BLOCKER_MAGNET_SITE: &str = "magnet-site";
+
+/// Human label for a `LiveBlockerKind::MagneticFit` blocker id.
+pub fn magnetic_fit_label(blocker_id: &str) -> &'static str {
+    match blocker_id {
+        BLOCKER_RAIL_LENGTH => "minimum magnetic rail length",
+        BLOCKER_RAIL_RUN => "straight perimeter run",
+        BLOCKER_RAIL_DISCS => "circular disc pocket fit",
+        BLOCKER_POCKET_FLOOR => "blind pocket floor",
+        BLOCKER_POCKET_ROOF => "blind pocket roof",
+        _ => "magnetic closure fit",
+    }
+}
+
 /// Support end gap; mirrors `gasket::internal::TAB_MARGIN`.
 pub(super) const SUPPORT_END_GAP_MM: f64 = 0.5;
 

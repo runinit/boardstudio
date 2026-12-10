@@ -22,8 +22,8 @@ use super::lowering::{
     valid_band,
 };
 use super::types::{
-    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MarkerPose,
-    is_magnet_mount, magnetic_min_wall, mount_top,
+    BLOCKER_MAGNET_SITE, DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference,
+    MarkerPose, is_magnet_mount, magnetic_fit_label, magnetic_min_wall, mount_top,
 };
 use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
@@ -1632,7 +1632,7 @@ impl PlacementEvaluator {
             LiveBlockerKind::CaseWall if hit.blocker_id == "case-hole" => {
                 (PlacementObstacleKind::CutoutHole, "cutout".into())
             }
-            LiveBlockerKind::CaseWall if hit.blocker_id == "magnet-site" => (
+            LiveBlockerKind::CaseWall if hit.blocker_id == BLOCKER_MAGNET_SITE => (
                 PlacementObstacleKind::CaseWall,
                 "magnet perimeter site".into(),
             ),
@@ -1646,15 +1646,7 @@ impl PlacementEvaluator {
             }
             LiveBlockerKind::MagneticFit => (
                 PlacementObstacleKind::MagneticFit,
-                match hit.blocker_id.as_str() {
-                    "rail-length" => "minimum magnetic rail length",
-                    "rail-run" => "straight perimeter run",
-                    "rail-discs" => "circular disc pocket fit",
-                    "pocket-floor" => "blind pocket floor",
-                    "pocket-roof" => "blind pocket roof",
-                    _ => "magnetic closure fit",
-                }
-                .into(),
+                magnetic_fit_label(&hit.blocker_id).into(),
             ),
             LiveBlockerKind::SiblingMount => {
                 let magnet = snapshot.mounts.iter().any(|(mount, collection)| {

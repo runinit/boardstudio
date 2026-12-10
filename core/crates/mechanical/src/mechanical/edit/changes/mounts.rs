@@ -96,7 +96,7 @@ fn try_apply_closure_hardware(
             if thread.trim().is_empty() {
                 return Err("The closure thread designation must not be empty.".into());
             }
-            closure_hardware_mut(configuration)?.thread = thread.clone();
+            closure_hardware_mut(configuration)?.thread = thread.trim().to_owned();
         }
         MechanicalChange::SetClosureScrewLengths(lengths) => {
             if lengths.is_empty()

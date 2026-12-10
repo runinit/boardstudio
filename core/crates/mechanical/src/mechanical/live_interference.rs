@@ -25,7 +25,9 @@ use geometry::evaluate;
 #[cfg(test)]
 use types::SnapshotKeepout;
 pub use types::{
-    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS, MarkerPose,
+    BLOCKER_MAGNET_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
+    BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, DragTarget, LiveBlockerKind, LiveClearanceSnapshot,
+    LiveInterference, MAX_LIVE_HITS, MarkerPose, magnetic_fit_label,
 };
 
 impl LiveClearanceSnapshot {

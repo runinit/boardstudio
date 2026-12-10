@@ -189,7 +189,7 @@ impl CaseClosureSpec {
             } => {
                 require_finite_positive(*diameter_mm, "Gasket magnetic closure diameter_mm")?;
                 require_finite_positive(*depth_mm, "Gasket magnetic closure depth_mm")?;
-                require_finite_positive(*step_height_mm, "Gasket magnetic closure step_height_mm")?;
+                require_closure_step_height(*step_height_mm, "Gasket magnetic closure")?;
                 require_finite_nonnegative(
                     *radial_clearance_mm,
                     "Gasket magnetic closure radial_clearance_mm",
@@ -222,7 +222,7 @@ impl CaseClosureSpec {
                     *min_segment_length_mm,
                     "Gasket magnetic rail min_segment_length_mm",
                 )?;
-                require_finite_positive(*step_height_mm, "Gasket magnetic rail step_height_mm")?;
+                require_closure_step_height(*step_height_mm, "Gasket magnetic rail")?;
                 require_finite_nonnegative(
                     *radial_clearance_mm,
                     "Gasket magnetic rail radial_clearance_mm",
@@ -586,14 +586,29 @@ impl ExteriorProfileSpec {
     }
 }
 
-fn require_finite_nonnegative(value: f64, label: &str) -> Result<(), String> {
+/// Smallest downward gasket travel that still yields a measurable compression
+/// window; below it the pads are effectively rigid mounts.
+pub const MIN_GASKET_DOWNWARD_TRAVEL_MM: f64 = 0.05;
+/// Smallest interlocking step-lip height a magnetic closure can register on.
+pub const MIN_CLOSURE_STEP_HEIGHT_MM: f64 = 0.1;
+
+fn require_closure_step_height(step_height_mm: f64, closure: &str) -> Result<(), String> {
+    if !step_height_mm.is_finite() || step_height_mm < MIN_CLOSURE_STEP_HEIGHT_MM {
+        return Err(format!(
+            "{closure} step_height_mm ({step_height_mm}) must be finite and at least {MIN_CLOSURE_STEP_HEIGHT_MM:.1} mm."
+        ));
+    }
+    Ok(())
+}
+
+pub fn require_finite_nonnegative(value: f64, label: &str) -> Result<(), String> {
     if !value.is_finite() || value < 0.0 {
         return Err(format!("{label} must be finite and nonnegative."));
     }
     Ok(())
 }
 
-fn require_finite_positive(value: f64, label: &str) -> Result<(), String> {
+pub fn require_finite_positive(value: f64, label: &str) -> Result<(), String> {
     if !value.is_finite() || value <= 0.0 {
         return Err(format!("{label} must be finite and positive."));
     }
@@ -665,7 +680,8 @@ impl GasketCompressionSpec {
             ));
         }
         if !self.max_compression_ratio.is_finite()
-            || !(0.0..1.0).contains(&self.max_compression_ratio)
+            || self.max_compression_ratio <= 0.0
+            || self.max_compression_ratio >= 1.0
         {
             return Err(format!(
                 "Gasket compression max_compression_ratio ({}) must be within (0, 1).",
@@ -678,10 +694,14 @@ impl GasketCompressionSpec {
                 self.max_compression_ratio, self.preload_ratio
             ));
         }
-        require_finite_nonnegative(
-            self.downward_travel_mm,
-            "Gasket compression downward_travel_mm",
-        )?;
+        if !self.downward_travel_mm.is_finite()
+            || self.downward_travel_mm < MIN_GASKET_DOWNWARD_TRAVEL_MM
+        {
+            return Err(format!(
+                "Gasket compression downward_travel_mm ({}) must be finite and at least {MIN_GASKET_DOWNWARD_TRAVEL_MM:.2} mm.",
+                self.downward_travel_mm
+            ));
+        }
         require_finite_nonnegative(self.upward_travel_mm, "Gasket compression upward_travel_mm")?;
         require_finite_nonnegative(self.tolerance_mm, "Gasket compression tolerance_mm")?;
         require_finite_nonnegative(
@@ -1894,5 +1914,51 @@ mod tests {
             .validate()
             .unwrap();
         GasketCompressionSpec::poron_default().validate().unwrap();
+    }
+
+    #[test]
+    fn gasket_travel_step_height_and_compression_ratio_boundaries() {
+        let travel = |downward_travel_mm| GasketCompressionSpec {
+            downward_travel_mm,
+            ..GasketCompressionSpec::poron_default()
+        };
+        for bad in [0.0, 0.04, f64::NAN] {
+            let message = travel(bad).validate().unwrap_err();
+            assert!(message.contains("downward_travel_mm"), "{bad}: {message}");
+            assert!(message.contains("0.05"), "{bad}: {message}");
+        }
+        travel(MIN_GASKET_DOWNWARD_TRAVEL_MM).validate().unwrap();
+
+        for closure in [
+            |step| magnets_case(3.0, 2.1, step, 0.15, 4),
+            |step| {
+                rails_case(
+                    3.0,
+                    2.1,
+                    0.10,
+                    1.0,
+                    15.0,
+                    step,
+                    0.20,
+                    MagneticRailProfile::default(),
+                )
+            },
+        ] {
+            let message = closure(0.09).validate().unwrap_err();
+            assert!(message.contains("step_height_mm"), "{message}");
+            assert!(message.contains("0.1 mm"), "{message}");
+            closure(MIN_CLOSURE_STEP_HEIGHT_MM).validate().unwrap();
+        }
+
+        let zero_ratio = GasketCompressionSpec {
+            preload_ratio: 0.0,
+            max_compression_ratio: 0.0,
+            ..GasketCompressionSpec::poron_default()
+        };
+        let message = zero_ratio.validate().unwrap_err();
+        assert!(
+            message.contains("max_compression_ratio") && message.contains("(0, 1)"),
+            "{message}"
+        );
     }
 }

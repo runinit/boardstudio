@@ -37,9 +37,12 @@ impl RailFitFailure {
     /// Lowercase cause phrase embedded in `fit_error` sentences.
     fn describe(&self) -> String {
         match self {
-            Self::TooShort { length, minimum } => {
-                format!("is {length:.1} mm long, below the {minimum:.1} mm minimum segment length")
-            }
+            Self::TooShort { length, minimum } if !length.is_finite() => format!(
+                "the rail length is not finite, below the {minimum:.1} mm minimum segment length"
+            ),
+            Self::TooShort { length, minimum } => format!(
+                "the rail is {length:.1} mm long, below the {minimum:.1} mm minimum segment length"
+            ),
             Self::OuterContainment => "the rail land leaves the case outline".into(),
             Self::RingOverlap => "the rail land crosses the board edge".into(),
             Self::PcbOutline => "the rail land overlaps the PCB outline".into(),
@@ -1452,5 +1455,19 @@ mod tests {
                 "{failure:?} names {noun}"
             );
         }
+        let short = |length| RailFitFailure::TooShort {
+            length,
+            minimum: 15.0,
+        };
+        assert_eq!(
+            short(10.0).describe(),
+            "the rail is 10.0 mm long, below the 15.0 mm minimum segment length"
+        );
+        let non_finite = short(f64::NAN).describe();
+        assert_eq!(
+            non_finite,
+            "the rail length is not finite, below the 15.0 mm minimum segment length"
+        );
+        assert!(!non_finite.contains("NaN") && !non_finite.contains("here (is "));
     }
 }
