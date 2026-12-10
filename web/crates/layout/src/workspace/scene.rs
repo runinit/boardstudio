@@ -174,7 +174,7 @@ fn render_layout_svg(
         input.zoom_surface_size,
     );
     let markers_draft = finding_marker_draft(input, focused_keycaps_finding, outline_inspector);
-    let snap_guides = snap_guide_overlay(input.snap_guide, width, input.zoom_surface_size);
+    let snap_guides = snap_guide_overlay(input.snap_guide, camera, input.zoom_surface_size);
     let live_hits = layout_live_hit_overlay(input, width);
 
     let world_bounds = camera.bounds;

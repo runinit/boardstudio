@@ -1,5 +1,9 @@
 ---
 status: accepted
+touches:
+  - core/crates/model/src/document_format.rs
+  - core/crates/model/src/model/enclosure.rs
+  - core/crates/model/src/model/mechanical.rs
 ---
 
 # Extensible enclosure IR, typed body roles, and document format v9

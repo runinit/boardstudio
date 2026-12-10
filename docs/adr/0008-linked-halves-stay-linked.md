@@ -1,5 +1,8 @@
 ---
 status: accepted
+touches:
+  - core/crates/mechanical/src/mechanical/edit/
+  - core/crates/model/src/mechanical/pair.rs
 ---
 
 # A mechanical pair keeps everything linked; exceptions are explicit

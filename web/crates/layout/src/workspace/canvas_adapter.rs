@@ -8,9 +8,7 @@ use crate::objects::{
     MatrixTransformController, MirroredPairMove, MirroredPairSession, ScopedTreeContext,
     TreeContext, context_for_cell, context_for_part, gesture_snap_inputs,
 };
-use crate::part_placement::plan::{
-    PlacementSnapResult, board_contours_for_board, snap_placement_with_contours,
-};
+use crate::part_placement::plan::{PlacementSnapResult, snap_placement_with_contours};
 use crate::part_placement::{
     ActivePartPlacement, PartPlacementSession, PlacementSnapOptions, placement_gap,
     pointer_release_commits,
@@ -22,7 +20,9 @@ use crate::workspace::pending_picks::{apply_pending_anchor_pick, apply_pending_s
 use crate::workspace::selection_handlers::layout_owner_is_current as owner_ok;
 use CanvasMode as Mode;
 use boardstudio_application::{
-    ReadModel, Scope, SelectionMode, interactions::SnapGuide, resolved_document,
+    ReadModel, Scope, SelectionMode,
+    interactions::{SnapGuide, board_contours_for},
+    resolved_document,
 };
 use boardstudio_model::model::{Position, Vec2};
 use boardstudio_web_layout_core::interaction::InteractionEffect;
@@ -709,7 +709,7 @@ impl CanvasAdapter {
             pitch,
         };
         let board_contours =
-            board_contours_for_board(&accepted.document, &accepted.scene, &active.owner.board_id);
+            board_contours_for(&accepted.document, &accepted.scene, &active.owner.board_id);
         snap_placement_with_contours(
             &active.snap_document,
             &active.owner.board_id,

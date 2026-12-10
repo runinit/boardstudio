@@ -1,5 +1,7 @@
 ---
 status: accepted
+touches:
+  - core/crates/kernel/src/matrix/layout/
 ---
 
 # Split halves share one stored gap and each half keeps its own frame

@@ -5,7 +5,7 @@ use crate::layout_camera;
 use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, ReadModel, Scope,
-    interactions::{SnapGuide, SnapGuideKind},
+    interactions::{SnapGuide, snap_guide_label},
 };
 use boardstudio_model::model::{Position, ProjectDoc, SceneDelta, Vec2};
 use boardstudio_web_ui_model::{
@@ -963,53 +963,13 @@ pub fn svg_canvas_viewport(
 /// collapsing redundant same-target multi-axis labels and deduplicating repeats.
 #[must_use]
 pub fn format_snap_guide_readout(guide: &SnapGuide) -> Option<String> {
-    if guide.lines.is_empty() {
-        let trimmed = guide.label.trim();
-        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
-    }
-    if let [first, second] = guide.lines.as_slice()
-        && ((first.kind == SnapGuideKind::EnvelopeGap && second.kind == SnapGuideKind::AlignmentY)
-            || (second.kind == SnapGuideKind::EnvelopeGap
-                && first.kind == SnapGuideKind::AlignmentY)
-            || (first.kind == SnapGuideKind::EnvelopeGap
-                && second.kind == SnapGuideKind::AlignmentX)
-            || (second.kind == SnapGuideKind::EnvelopeGap
-                && first.kind == SnapGuideKind::AlignmentX))
-    {
-        let gap_line = if first.kind == SnapGuideKind::EnvelopeGap {
-            first
-        } else {
-            second
-        };
-        let label = gap_line.label.trim();
-        if !label.is_empty() {
-            return Some(format!("{label} · edges aligned"));
-        }
-    }
-    let mut parts: Vec<String> = Vec::new();
-    for line in &guide.lines {
-        let label = line.label.trim();
-        if !label.is_empty() && !parts.iter().any(|existing| existing == label) {
-            parts.push(label.to_owned());
-        }
-    }
-    if parts.is_empty() {
-        let trimmed = guide.label.trim();
-        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
-    }
-    if let [first, second] = parts.as_slice()
-        && let (Some((p1, s1)), Some((p2, s2))) =
-            (first.split_once(" · "), second.split_once(" · "))
-        && p1 == p2
-    {
-        let merged = match (s1, s2) {
-            ("align X", "align Y") | ("align Y", "align X") => format!("{p1} · align X + Y"),
-            ("center X", "center Y") | ("center Y", "center X") => format!("{p1} · center X + Y"),
-            _ => format!("{p1} · {s1} · {s2}"),
-        };
-        return Some(merged);
-    }
-    Some(parts.join(" · "))
+    let label = snap_guide_label(&guide.lines);
+    let label = if label.is_empty() {
+        guide.label.trim()
+    } else {
+        label.as_str()
+    };
+    (!label.is_empty()).then(|| label.to_owned())
 }
 
 #[cfg(test)]

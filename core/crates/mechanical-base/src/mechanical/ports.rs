@@ -170,17 +170,9 @@ fn interface_spec<'a>(
     label: Cow<'a, str>,
     out: Vec2,
 ) -> PortSpec<'a> {
-    let mut at = interface.at;
-    if source(definition) == Some("trrs_pj320a") && interface.id == "trrs" {
-        at.x = if trrs_stagger(part, definition) {
-            1.15
-        } else {
-            0.0
-        };
-    }
     PortSpec {
         label,
-        at,
+        at: boardstudio_core_kernel::ports::live_anchor(part, definition, interface),
         out,
         width: interface.width,
         bottom: interface.z_bottom,
@@ -190,27 +182,12 @@ fn interface_spec<'a>(
     }
 }
 
-/// Whether the staggered reversible TRRS layout shifts the barrel center.
-fn trrs_stagger(part: &Part, definition: &PartDefinition) -> bool {
-    part.generator_flag(definition, "reversible", false)
-        && !part.generator_flag(definition, "symmetric", false)
-}
-
 /// Registry fallback for saved definitions that predate `port_interfaces`.
 pub(crate) fn registry_port_interfaces(
     part: &Part,
     definition: &PartDefinition,
 ) -> Vec<PortInterface> {
-    let Some(generator) = definition.generator.as_ref() else {
-        return Vec::new();
-    };
-    if let Some(overrides) = &part.generator_parameters {
-        let mut parameters = generator.parameters.clone();
-        parameters.extend(overrides.clone());
-        boardstudio_footprints::registry::port_interfaces(&generator.source, &parameters)
-    } else {
-        boardstudio_footprints::registry::port_interfaces(&generator.source, &generator.parameters)
-    }
+    boardstudio_core_kernel::ports::registry_interfaces(part, definition)
 }
 
 /// Supported access interfaces on this board, including disabled or currently

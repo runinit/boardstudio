@@ -1,8 +1,10 @@
 //! Application-owned part interaction geometry copied from the accepted editor policy.
+use boardstudio_core_engine::{EvaluatedPartIndex, ports};
 use boardstudio_model::model::{
-    Contour, Part, PartDefinition, PartKind, PortInterface, Pose2, Position, ProjectDoc, Side,
-    Vec2, polygon_signed_area,
+    Contour, OutlineFeature, Part, PartDefinition, PartKind, Pose2, Position, ProjectDoc,
+    SceneDelta, Side, Vec2, polygon_signed_area,
 };
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,33 +93,42 @@ struct LatchedCollinear {
     line: SnapGuideLine,
 }
 
+/// A captured angled board edge: the part slides along it and only the perpendicular
+/// offset is held, like a rotated collinear latch.
+#[derive(Clone, Debug, PartialEq)]
+struct LatchedAngled {
+    edge: LatchedCollinear,
+    port_flush: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MagneticSnapState {
     latched: Option<LatchedSnap>,
     x: AxisSnapState,
     y: AxisSnapState,
     collinear: [Option<LatchedCollinear>; 2],
+    angled: Option<LatchedAngled>,
 }
 
 impl MagneticSnapState {
     pub fn clear(&mut self) {
         self.latched = None;
-        self.x.clear();
-        self.y.clear();
-        self.collinear = [None, None];
+        self.clear_axes();
     }
 
+    /// Clears every latch except the coupled 2D point latch.
     fn clear_axes(&mut self) {
         self.x.clear();
         self.y.clear();
         self.collinear = [None, None];
+        self.angled = None;
     }
 }
 
 fn make_snap_guide(at: Vec2, lines: Vec<SnapGuideLine>) -> SnapGuide {
     let from = lines.first().map_or(at, |line| line.from);
     let to = lines.first().map_or(at, |line| line.to);
-    let label = combined_guide_label(&lines);
+    let label = snap_guide_label(&lines);
     SnapGuide {
         at,
         from,
@@ -127,28 +138,43 @@ fn make_snap_guide(at: Vec2, lines: Vec<SnapGuideLine>) -> SnapGuide {
     }
 }
 
-fn combined_guide_label(lines: &[SnapGuideLine]) -> String {
-    if let [first, second] = lines
-        && ((first.kind == SnapGuideKind::EnvelopeGap && second.kind == SnapGuideKind::AlignmentY)
-            || (second.kind == SnapGuideKind::EnvelopeGap
-                && first.kind == SnapGuideKind::AlignmentY)
-            || (first.kind == SnapGuideKind::EnvelopeGap
-                && second.kind == SnapGuideKind::AlignmentX)
-            || (second.kind == SnapGuideKind::EnvelopeGap
-                && first.kind == SnapGuideKind::AlignmentX))
-    {
-        let gap_line = if first.kind == SnapGuideKind::EnvelopeGap {
-            first
-        } else {
-            second
+/// One-line readout for a set of guide lines: an envelope gap paired with an alignment reads
+/// as "gap · edges aligned", repeated labels collapse, and two same-target axis labels merge
+/// into "align X + Y" / "center X + Y". Empty when no line carries a label.
+pub fn snap_guide_label(lines: &[SnapGuideLine]) -> String {
+    let is_alignment =
+        |kind: SnapGuideKind| matches!(kind, SnapGuideKind::AlignmentX | SnapGuideKind::AlignmentY);
+    if let [first, second] = lines {
+        let gap_line = match (first.kind, second.kind) {
+            (SnapGuideKind::EnvelopeGap, other) if is_alignment(other) => Some(first),
+            (other, SnapGuideKind::EnvelopeGap) if is_alignment(other) => Some(second),
+            _ => None,
         };
-        return format!("{} · edges aligned", gap_line.label);
+        if let Some(gap_line) = gap_line
+            && !gap_line.label.trim().is_empty()
+        {
+            return format!("{} · edges aligned", gap_line.label.trim());
+        }
     }
-    lines
-        .iter()
-        .map(|line| line.label.as_str())
-        .collect::<Vec<_>>()
-        .join(" · ")
+    let mut parts: Vec<&str> = Vec::new();
+    for line in lines {
+        let label = line.label.trim();
+        if !label.is_empty() && !parts.contains(&label) {
+            parts.push(label);
+        }
+    }
+    if let [first, second] = parts.as_slice()
+        && let (Some((p1, s1)), Some((p2, s2))) =
+            (first.split_once(" · "), second.split_once(" · "))
+        && p1 == p2
+    {
+        return match (s1, s2) {
+            ("align X", "align Y") | ("align Y", "align X") => format!("{p1} · align X + Y"),
+            ("center X", "center Y") | ("center Y", "center X") => format!("{p1} · center X + Y"),
+            _ => format!("{p1} · {s1} · {s2}"),
+        };
+    }
+    parts.join(" · ")
 }
 
 fn smoothstep_pull_weight(distance_px: f64) -> f64 {
@@ -466,6 +492,8 @@ struct PointCandidate {
 #[derive(Clone, Debug)]
 struct AngledCandidate {
     is_port_flush: bool,
+    /// Unit normal of the board edge; `delta` is `normal` times the signed perpendicular gap.
+    normal: Vec2,
     delta: Vec2,
     dist: f64,
     line: SnapGuideLine,
@@ -494,79 +522,72 @@ struct BoardEdgeSeg {
     normal: Vec2,
 }
 
-fn trrs_stagger(part: &Part, definition: &PartDefinition) -> bool {
-    part.generator_flag(definition, "reversible", false)
-        && !part.generator_flag(definition, "symmetric", false)
-}
-
+/// World port datums through the kernel resolver the envelope and validation also use.
 fn resolved_world_ports(part: &Part, definition: Option<&PartDefinition>) -> Vec<WorldPort> {
     let Some(definition) = definition else {
         return Vec::new();
     };
-    let interfaces: Vec<PortInterface> = if !definition.port_interfaces.is_empty() {
-        definition.port_interfaces.clone()
-    } else if let Some(generator) = definition.generator.as_ref() {
-        let mut parameters = generator.parameters.clone();
-        if let Some(overrides) = &part.generator_parameters {
-            parameters.extend(overrides.clone());
-        }
-        boardstudio_footprints::registry::port_interfaces(&generator.source, &parameters)
-    } else {
-        Vec::new()
-    };
-    let is_trrs = definition
-        .generator
-        .as_ref()
-        .and_then(|g| g.source.strip_prefix("ceoloide/"))
-        == Some("trrs_pj320a");
-    interfaces
+    ports::resolve_interfaces(part, definition)
         .into_iter()
-        .filter_map(|mut interface| {
-            if is_trrs && interface.id == "trrs" {
-                interface.at.x = if trrs_stagger(part, definition) {
-                    1.15
-                } else {
-                    0.0
-                };
-            }
-            if ![
-                interface.at.x,
-                interface.at.y,
-                interface.out.x,
-                interface.out.y,
-            ]
-            .into_iter()
-            .all(f64::is_finite)
-            {
-                return None;
-            }
-            let at = part_to_world(interface.at, &part.pose, &part.side);
-            let tip = part_to_world(
-                Vec2 {
-                    x: interface.at.x + interface.out.x,
-                    y: interface.at.y + interface.out.y,
-                },
-                &part.pose,
-                &part.side,
-            );
-            let raw_out = Vec2 {
-                x: tip.x - at.x,
-                y: tip.y - at.y,
-            };
-            let len = raw_out.x.hypot(raw_out.y);
-            if !len.is_finite() || len <= 1e-9 {
-                return None;
-            }
+        .filter_map(|interface| {
+            let datum = ports::datum_world(part.side.clone(), &part.pose, &interface)?;
             Some(WorldPort {
                 label: interface.label,
-                at,
-                out: Vec2 {
-                    x: raw_out.x / len,
-                    y: raw_out.y / len,
-                },
+                at: datum.at,
+                out: datum.out,
             })
         })
         .collect()
+}
+
+/// Shortest board-outline segment offered as a snap target. Fillets are drawn as runs of
+/// short chords; snapping to those would flip between neighbours near every corner.
+const MIN_BOARD_EDGE_MM: f64 = 1.0;
+
+/// The active board's outline contours from a scene, falling back to the legacy
+/// single-board `scene.contours` when `board_contours` has no entry.
+pub fn board_contours_for<'a>(
+    document: &ProjectDoc,
+    scene: &'a SceneDelta,
+    board_id: &str,
+) -> Option<&'a [Contour]> {
+    scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == board_id)
+        .map(|entry| entry.contours.as_slice())
+        .or_else(|| {
+            (document.boards.len() <= 1 && !scene.contours.is_empty())
+                .then_some(scene.contours.as_slice())
+        })
+}
+
+/// Whether the board's live outline is an automatic envelope wrapped around `part_id`. Its
+/// edges then sit wherever the part already is and regenerate on commit, so they are not
+/// snap targets. A fixed outline version freezes the edges and keeps them snappable.
+fn outline_follows_part(document: &ProjectDoc, board_id: &str, part_id: &str) -> bool {
+    if document
+        .board_outlines
+        .iter()
+        .any(|state| state.board_id == board_id && state.active_version_id.is_some())
+    {
+        return false;
+    }
+    let excluded = document
+        .parts
+        .iter()
+        .find(|part| part.id == part_id)
+        .and_then(|part| part.outline.as_ref())
+        .is_some_and(|outline| outline.excluded);
+    if excluded {
+        return false;
+    }
+    let board = document.boards.iter().find(|board| board.id == board_id);
+    document.outline.iter().any(|feature| {
+        matches!(feature, OutlineFeature::PartEnvelope { id, part_ids, .. }
+            if board.is_none_or(|board| board.outline_ids.contains(id))
+                && part_ids.iter().any(|id| id == part_id))
+    })
 }
 
 fn collect_board_edges(contours: Option<&[Contour]>) -> Vec<BoardEdgeSeg> {
@@ -590,7 +611,7 @@ fn collect_board_edges(contours: Option<&[Contour]>) -> Vec<BoardEdgeSeg> {
             let dx = b.x - a.x;
             let dy = b.y - a.y;
             let len = dx.hypot(dy);
-            if !len.is_finite() || len <= 1e-6 {
+            if !len.is_finite() || len < MIN_BOARD_EDGE_MM {
                 continue;
             }
             let tangent = Vec2 {
@@ -719,6 +740,7 @@ fn plan_port_and_board_edges(
                         &mut plan.angled,
                         AngledCandidate {
                             is_port_flush: true,
+                            normal: edge.normal,
                             delta: Vec2 {
                                 x: edge.normal.x * signed_perp,
                                 y: edge.normal.y * signed_perp,
@@ -837,6 +859,7 @@ fn plan_port_and_board_edges(
                     &mut plan.angled,
                     AngledCandidate {
                         is_port_flush: false,
+                        normal: edge.normal,
                         delta: Vec2 {
                             x: edge.normal.x * signed_perp,
                             y: edge.normal.y * signed_perp,
@@ -1175,6 +1198,7 @@ fn plan_collinear_rotated(
 
 fn plan_part_snap<'a>(
     document: &ProjectDoc,
+    board_id: &str,
     moving: &Part,
     tolerance: f64,
     gap: Option<f64>,
@@ -1182,6 +1206,27 @@ fn plan_part_snap<'a>(
     board_contours: Option<&[Contour]>,
 ) -> SnapPlan {
     let mut plan = SnapPlan::default();
+    // Board contours and the canvas live in evaluated board space, while gestures move
+    // stored half-frame poses. Plan on evaluated parts: the moving part shifts by its
+    // half offset (anchors would discard the dragged pose) and candidates take their full
+    // evaluated pose. Snap deltas are translation-only, so they apply to stored poses as is.
+    let index = EvaluatedPartIndex::build(document);
+    let moving = match index.part_half_offset(&moving.id) {
+        Some(offset) => Cow::Owned(Part {
+            pose: Pose2 {
+                at: Vec2 {
+                    x: moving.pose.at.x + offset.x,
+                    y: moving.pose.at.y + offset.y,
+                },
+                rotation: moving.pose.rotation,
+            },
+            ..moving.clone()
+        }),
+        None => Cow::Borrowed(moving),
+    };
+    let moving: &Part = &moving;
+    let board_contours =
+        board_contours.filter(|_| !outline_follows_part(document, board_id, &moving.id));
     let moving_poly = selection_outline(std::slice::from_ref(moving), &document.definitions);
     if moving_poly.is_empty() || tolerance < 0.0 {
         return plan;
@@ -1218,6 +1263,8 @@ fn plan_part_snap<'a>(
         if target.id == moving.id {
             continue;
         }
+        let target = index.evaluated_part(target);
+        let target: &Part = &target;
         let target_poly = selection_outline(std::slice::from_ref(target), &document.definitions);
         let Some(target_bounds) = bounds(&target_poly) else {
             continue;
@@ -1311,6 +1358,7 @@ pub fn snap_part_in_board_with_contours(
     let candidates = board_candidates(document, board_id)?;
     let plan = plan_part_snap(
         document,
+        board_id,
         moving,
         tolerance,
         gap,
@@ -1613,6 +1661,7 @@ pub fn normalize_drag_with_contours(
         };
         let plan = plan_part_snap(
             document,
+            board_id,
             &moving,
             SNAP_PULL_RADIUS_PX / pixels_per_world,
             gap,
@@ -1631,6 +1680,7 @@ pub fn normalize_drag_with_contours(
     } else {
         state.latched = None;
         state.collinear = [None, None];
+        state.angled = None;
         state.x.clear_geometry();
         state.y.clear_geometry();
         let (dx, _) = magnetic_snap_axis(
@@ -1706,7 +1756,7 @@ fn resolve_drag_snap(
             .is_some_and(|c| c.priority == AxisPriority::PortFlush);
     let has_port_angled = plan.angled.as_ref().is_some_and(|c| c.is_port_flush);
 
-    // 1. Existing 2D coupled latch (`Point` or angled `PortFlush` / `BoardEdge`).
+    // 1. Existing 2D coupled `Point` latch; any port-flush candidate overrides it.
     if let Some(latched) = state.latched.take() {
         let still_latched = screen_distance(raw_delta, latched.target.at, pixels_per_world)
             <= SNAP_RELEASE_RADIUS_PX;
@@ -1714,6 +1764,47 @@ fn resolve_drag_snap(
             let result = (latched.target.at, latched.target.guide.clone());
             state.latched = Some(latched);
             return result;
+        }
+    }
+
+    // 1b. Existing angled `PortFlush` / `BoardEdge` line latch: slide along the edge and
+    //     hold the perpendicular offset until the release radius. Only a port-flush
+    //     candidate preempts a plain board-edge latch.
+    if let Some(active) = state.angled.take() {
+        let normal = active.edge.normal;
+        let perp_err = active.edge.anchor_delta - dot(raw_delta, normal);
+        let port_preempts = !active.port_flush && (has_port_axis || has_port_angled);
+        if perp_err.abs() * pixels_per_world <= SNAP_RELEASE_RADIUS_PX && !port_preempts {
+            let line = plan
+                .angled
+                .as_ref()
+                .filter(|c| {
+                    c.is_port_flush == active.port_flush
+                        && dot(c.normal, normal) > 0.9999
+                        && (dot(raw_delta, normal) + dot(c.delta, normal)
+                            - active.edge.anchor_delta)
+                            .abs()
+                            < 1e-6
+                })
+                .map_or_else(|| active.edge.line.clone(), |c| c.line.clone());
+            let delta = Vec2 {
+                x: raw_delta.x + normal.x * perp_err,
+                y: raw_delta.y + normal.y * perp_err,
+            };
+            state.clear_axes();
+            state.angled = Some(LatchedAngled {
+                edge: LatchedCollinear {
+                    normal,
+                    anchor_delta: active.edge.anchor_delta,
+                    line: line.clone(),
+                },
+                port_flush: active.port_flush,
+            });
+            let guide_at = Vec2 {
+                x: origin_at.x + delta.x,
+                y: origin_at.y + delta.y,
+            };
+            return (delta, Some(make_snap_guide(guide_at, vec![line])));
         }
     }
 
@@ -1731,24 +1822,32 @@ fn resolve_drag_snap(
             !has_port_axis && plan.best_x.is_none() && plan.best_y.is_none()
         };
         if angled_wins {
-            let target_at = Vec2 {
-                x: raw_delta.x + angled.delta.x,
-                y: raw_delta.y + angled.delta.y,
+            let dist_px = angled.dist * pixels_per_world;
+            state.clear_axes();
+            let weight = if dist_px <= SNAP_CAPTURE_RADIUS_PX {
+                state.angled = Some(LatchedAngled {
+                    edge: LatchedCollinear {
+                        normal: angled.normal,
+                        anchor_delta: dot(raw_delta, angled.normal)
+                            + dot(angled.delta, angled.normal),
+                        line: angled.line.clone(),
+                    },
+                    port_flush: angled.is_port_flush,
+                });
+                1.0
+            } else {
+                smoothstep_pull_weight(dist_px)
             };
             let guide_at = Vec2 {
-                x: origin_at.x + target_at.x,
-                y: origin_at.y + target_at.y,
+                x: origin_at.x + raw_delta.x + angled.delta.x,
+                y: origin_at.y + raw_delta.y + angled.delta.y,
             };
-            state.clear_axes();
-            return magnetic_snap(
-                raw_delta,
-                Some(MagneticSnapTarget {
-                    at: target_at,
-                    guide: Some(make_snap_guide(guide_at, vec![angled.line.clone()])),
-                }),
-                grid,
-                pixels_per_world,
-                state,
+            return (
+                Vec2 {
+                    x: raw_delta.x + angled.delta.x * weight,
+                    y: raw_delta.y + angled.delta.y * weight,
+                },
+                Some(make_snap_guide(guide_at, vec![angled.line.clone()])),
             );
         }
     }
@@ -2475,5 +2574,241 @@ mod tests {
         );
         assert_eq!(p_after.x, 42.0);
         assert!(g_after.is_none());
+    }
+    fn rect_board(w: f64, h: f64) -> Vec<Contour> {
+        vec![Contour {
+            hole: false,
+            points: vec![
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: w, y: 0.0 },
+                Vec2 { x: w, y: h },
+                Vec2 { x: 0.0, y: h },
+            ],
+        }]
+    }
+
+    #[test]
+    fn rotated_port_flush_latches_and_slides_along_the_angled_edge() {
+        let switch_def: PartDefinition = serde_json::from_value(json!({
+            "id": "pwr",
+            "name": "Power Switch",
+            "kind": "passive",
+            "courtyard": rect_courtyard(6.0, 8.8),
+            "pads": [],
+            "portInterfaces": [{
+                "id": "power-switch",
+                "label": "Power switch",
+                "at": { "x": 2.845, "y": 0.0 },
+                "out": { "x": 1.0, "y": 0.0 },
+                "width": 7.0,
+                "zBottom": 0.0,
+                "height": 2.5,
+                "cornerRadius": 0.5
+            }]
+        }))
+        .unwrap();
+        // Edge B -> C has outward normal n = (cos 30°, sin 30°), matching the rotated port.
+        let theta = 30.0_f64.to_radians();
+        let n = Vec2 {
+            x: theta.cos(),
+            y: theta.sin(),
+        };
+        let t = Vec2 { x: -n.y, y: n.x };
+        let b = Vec2 { x: 100.0, y: 0.0 };
+        let c = Vec2 {
+            x: b.x + t.x * 80.0,
+            y: b.y + t.y * 80.0,
+        };
+        let contours = vec![Contour {
+            hole: false,
+            points: vec![Vec2 { x: 0.0, y: 0.0 }, b, c, Vec2 { x: 0.0, y: c.y }],
+        }];
+        let mid = Vec2 {
+            x: b.x + t.x * 40.0,
+            y: b.y + t.y * 40.0,
+        };
+        // Pose whose port datum sits exactly on the edge midpoint.
+        let flush = Vec2 {
+            x: mid.x - n.x * 2.845,
+            y: mid.y - n.y * 2.845,
+        };
+        let start = Vec2 {
+            x: flush.x - n.x * 20.0,
+            y: flush.y - n.y * 20.0,
+        };
+        let doc = make_doc(
+            vec![switch_def],
+            vec![make_part(
+                "pwr1",
+                "pwr",
+                start.x,
+                start.y,
+                30.0,
+                Side::Front,
+            )],
+        );
+        let at = |along: f64, off: f64| Vec2 {
+            x: flush.x + t.x * along - n.x * off,
+            y: flush.y + t.y * along - n.y * off,
+        };
+        let mut state = MagneticSnapState::default();
+
+        // Capture 2 mm inside the edge (2 px <= 3 px capture radius at 1 px/mm).
+        let (p1, g1) = drag_sample(
+            &doc,
+            "pwr1",
+            start,
+            at(0.0, 2.0),
+            false,
+            &mut state,
+            Some(&contours),
+        );
+        assert!((p1.x - flush.x).abs() < 1e-9 && (p1.y - flush.y).abs() < 1e-9);
+        assert_eq!(
+            g1.expect("port-flush guide").lines[0].kind,
+            SnapGuideKind::PortFlush
+        );
+
+        // 10 mm inside and 10 mm along: beyond the 8 px pull radius but inside the 14 px
+        // release radius, so the latch holds flush while the part slides along the edge.
+        let (p2, g2) = drag_sample(
+            &doc,
+            "pwr1",
+            start,
+            at(10.0, 10.0),
+            false,
+            &mut state,
+            Some(&contours),
+        );
+        let slid = at(10.0, 0.0);
+        assert!((p2.x - slid.x).abs() < 1e-9 && (p2.y - slid.y).abs() < 1e-9);
+        assert_eq!(
+            g2.expect("latched port-flush guide").lines[0].kind,
+            SnapGuideKind::PortFlush
+        );
+
+        // 15 mm inside releases the latch.
+        let raw = at(10.0, 15.0);
+        let (p3, g3) = drag_sample(&doc, "pwr1", start, raw, false, &mut state, Some(&contours));
+        assert!((p3.x - raw.x).abs() < 1e-9 && (p3.y - raw.y).abs() < 1e-9);
+        assert!(g3.is_none());
+    }
+
+    #[test]
+    fn live_envelope_around_the_moving_part_is_not_a_snap_target() {
+        let mut doc = make_doc(
+            vec![make_switch_def("sw", 18.0, 18.0)],
+            vec![make_part("moving", "sw", 11.0, 30.0, 0.0, Side::Front)],
+        );
+        doc.outline.push(
+            serde_json::from_value(json!({
+                "kind": "part-envelope",
+                "id": "env",
+                "partIds": ["moving"],
+                "margin": 2.0,
+                "operation": "add",
+            }))
+            .unwrap(),
+        );
+        doc.boards[0].outline_ids = vec!["env".into()];
+        let contours = rect_board(100.0, 60.0);
+        let moving = doc.parts[0].clone();
+        assert_eq!(
+            snap_part_in_board_with_contours(&doc, "main", &moving, 4.0, None, Some(&contours)),
+            None,
+            "the envelope regenerates around the dragged part, so its edges are not targets"
+        );
+
+        // A fixed outline version freezes the edges, which become targets again.
+        doc.board_outlines.push(
+            serde_json::from_value(json!({
+                "boardId": "main",
+                "activeVersionId": "v1",
+                "versions": [],
+            }))
+            .unwrap(),
+        );
+        let snap =
+            snap_part_in_board_with_contours(&doc, "main", &moving, 4.0, None, Some(&contours))
+                .expect("fixed outline edges stay snappable");
+        assert_eq!(snap.lines[0].kind, SnapGuideKind::BoardEdge);
+    }
+
+    #[test]
+    fn half_frame_parts_snap_to_board_edges_at_their_evaluated_pose() {
+        let mut doc = make_doc(
+            vec![make_switch_def("sw", 18.0, 18.0)],
+            vec![make_part("moving", "sw", 70.0, 30.0, 0.0, Side::Front)],
+        );
+        doc.layouts = serde_json::from_value(json!([
+            { "id": "left", "name": "Left", "boardId": "main", "matrixIds": [], "partIds": [] },
+            {
+                "id": "right", "name": "Right", "boardId": "main", "matrixIds": [],
+                "partIds": ["moving"],
+                "mirrorLink": { "sourceId": "left", "axisX": 0.0, "splitGap": 40.0 }
+            }
+        ]))
+        .unwrap();
+        let contours = rect_board(100.0, 60.0);
+        // Stored x = 70 evaluates to 90 (half offset +20): the right keycap edge is at 99.
+        let moving = doc.parts[0].clone();
+        let snap =
+            snap_part_in_board_with_contours(&doc, "main", &moving, 4.0, None, Some(&contours))
+                .expect("evaluated keycap edge snaps flush to x = 100");
+        assert!(
+            (snap.at.x - 71.0).abs() < 1e-9,
+            "delta applies to the stored pose"
+        );
+        assert_eq!(snap.lines[0].kind, SnapGuideKind::BoardEdge);
+        assert!(
+            (snap.lines[0].from.x - 100.0).abs() < 1e-9,
+            "guide is drawn in board space"
+        );
+    }
+
+    #[test]
+    fn board_edges_shorter_than_a_millimetre_are_not_snap_targets() {
+        let contours = vec![Contour {
+            hole: false,
+            points: vec![
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 100.0, y: 0.0 },
+                Vec2 { x: 100.0, y: 59.6 },
+                Vec2 { x: 99.6, y: 60.0 },
+                Vec2 { x: 0.0, y: 60.0 },
+            ],
+        }];
+        assert_eq!(collect_board_edges(Some(&contours)).len(), 4);
+    }
+
+    #[test]
+    fn snap_guide_label_merges_same_target_axes_and_drops_repeats() {
+        let line = |kind, label: &str| SnapGuideLine {
+            from: Vec2::default(),
+            to: Vec2::default(),
+            kind,
+            label: label.into(),
+        };
+        assert_eq!(
+            snap_guide_label(&[
+                line(SnapGuideKind::AlignmentX, "SW1 · align X"),
+                line(SnapGuideKind::AlignmentY, "SW1 · align Y"),
+            ]),
+            "SW1 · align X + Y"
+        );
+        assert_eq!(
+            snap_guide_label(&[
+                line(SnapGuideKind::PortFlush, "USB-C flush with board edge"),
+                line(SnapGuideKind::PortFlush, "USB-C flush with board edge"),
+            ]),
+            "USB-C flush with board edge"
+        );
+        assert_eq!(
+            snap_guide_label(&[
+                line(SnapGuideKind::EnvelopeGap, "SW2 · envelope gap 1.00 mm"),
+                line(SnapGuideKind::AlignmentY, "SW2 · align Y"),
+            ]),
+            "SW2 · envelope gap 1.00 mm · edges aligned"
+        );
     }
 }

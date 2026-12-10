@@ -479,7 +479,7 @@ fn same_board_mirrored_split_places_controller_into_source_layout_and_reflects_r
 
 #[test]
 fn contour_aware_placement_snaps_mcu_and_side_switch_flush_with_port_flush_guide() {
-    use boardstudio_application::interactions::SnapGuideKind;
+    use boardstudio_application::interactions::{SnapGuideKind, board_contours_for};
     use boardstudio_model::model::{BoardContours, Contour};
 
     let mut document = fixture();
@@ -547,7 +547,7 @@ fn contour_aware_placement_snaps_mcu_and_side_switch_flush_with_port_flush_guide
     }];
     snapshot.scene = std::sync::Arc::new(scene_val);
 
-    let board_contours = board_contours_for_board(&document, &snapshot.scene, "board-main");
+    let board_contours = board_contours_for(&document, &snapshot.scene, "board-main");
     assert_eq!(board_contours, Some(contours.as_slice()));
 
     // MCU placed near top board edge (y = 60.0) snaps USB-C port flush to y = 60.0.

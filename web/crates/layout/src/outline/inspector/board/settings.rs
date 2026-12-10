@@ -174,19 +174,22 @@ pub(super) fn outline_gap_repair(view: &BoardInspectorView) -> Option<Element> {
     let versions = &view.outline.versions;
     let settings = &view.outline.settings;
     let enabled = session.enabled;
+    // Keep gap only means something while automatic cleanup runs; "Maximum gap span",
+    // which drives this list, hides with it.
     if !(versions.has_generated || versions.active_version_id.is_some())
         || versions.active_version_id.is_some()
+        || !settings.repair.enabled
         || settings.gaps.is_empty()
     {
         return None;
     }
-    let board_is_mirrored = settings.board_is_mirrored;
+    let shares_mirrored_gaps = settings.shares_mirrored_gaps;
     Some(rsx! {
         div { class: "grid min-w-0 gap-2",
             p { class: "od-hint m-0",
                 "Keep gap preserves an intentional recess and follows its source components."
             }
-            if board_is_mirrored {
+            if shares_mirrored_gaps {
                 p { class: "od-hint m-0",
                     "{MIRRORED_GAP_HINT}"
                 }
@@ -245,8 +248,9 @@ pub(super) fn outline_gap_repair(view: &BoardInspectorView) -> Option<Element> {
 }
 
 /// Protected gaps whose detected gap is gone: the Gap repair list already
-/// covers every live gap with a Keep gap toggle, so only these orphans need a
-/// fallback remove control.
+/// covers every live gap with a Keep gap toggle (including keeps that still
+/// protect a re-detected gap through region overlap and so appear in its
+/// `protected_ids`), so only these orphans need a fallback remove control.
 pub(super) fn orphaned_keep_gaps<'a>(
     repair: &'a OutlineRepairSettings,
     gaps: &[OutlineGap],
@@ -254,7 +258,11 @@ pub(super) fn orphaned_keep_gaps<'a>(
     repair
         .keep_gaps
         .iter()
-        .filter(|kept| !gaps.iter().any(|gap| gap.id == kept.id))
+        .filter(|kept| {
+            !gaps
+                .iter()
+                .any(|gap| gap.id == kept.id || gap.protected_ids.contains(&kept.id))
+        })
         .collect()
 }
 
@@ -439,7 +447,7 @@ mod tests {
     struct FixtureProps {
         repair: OutlineRepairSettings,
         gaps: Vec<OutlineGap>,
-        board_is_mirrored: bool,
+        shares_mirrored_gaps: bool,
         gap_repair: bool,
     }
 
@@ -498,7 +506,7 @@ mod tests {
                     repair: props.repair.clone(),
                     envelope_margin: Some(2.0),
                     gaps: props.gaps.clone(),
-                    board_is_mirrored: props.board_is_mirrored,
+                    shares_mirrored_gaps: props.shares_mirrored_gaps,
                 },
             },
             draft_serial: use_signal(|| 0u64),
@@ -521,7 +529,7 @@ mod tests {
         FixtureProps {
             repair,
             gaps: vec![],
-            board_is_mirrored: false,
+            shares_mirrored_gaps: false,
             gap_repair: false,
         }
     }
@@ -590,6 +598,10 @@ mod tests {
         assert!(
             orphaned_keep_gaps(&settings, &[gap("gap-a", true), gap("stale", true)]).is_empty()
         );
+        // A keep that still protects a re-detected gap through overlap is live, not orphaned.
+        let mut redetected = gap("gap-b", true);
+        redetected.protected_ids = vec!["stale".into()];
+        assert!(orphaned_keep_gaps(&settings, &[gap("gap-a", true), redetected]).is_empty());
     }
 
     #[test]
@@ -599,7 +611,7 @@ mod tests {
         let rendered = rendered(FixtureProps {
             repair: settings,
             gaps: vec![gap("gap-a", true)],
-            board_is_mirrored: false,
+            shares_mirrored_gaps: false,
             gap_repair: false,
         });
         assert!(rendered.contains("Remove protected gap 1"));
@@ -611,10 +623,10 @@ mod tests {
 
     #[test]
     fn gap_repair_notes_the_shared_keep_on_mirrored_boards() {
-        let props = |board_is_mirrored: bool| FixtureProps {
+        let props = |shares_mirrored_gaps: bool| FixtureProps {
             repair: repair(true),
             gaps: vec![gap("gap-a", false)],
-            board_is_mirrored,
+            shares_mirrored_gaps,
             gap_repair: true,
         };
         let mirrored = rendered(props(true));
@@ -623,5 +635,16 @@ mod tests {
         let plain = rendered(props(false));
         assert!(plain.contains("Keep gap 1"));
         assert!(!plain.contains("both mirrored halves"));
+    }
+
+    #[test]
+    fn gap_repair_list_hides_while_automatic_cleanup_is_off() {
+        let rendered = rendered(FixtureProps {
+            repair: repair(false),
+            gaps: vec![gap("gap-a", false)],
+            shares_mirrored_gaps: false,
+            gap_repair: true,
+        });
+        assert!(!rendered.contains("Keep gap"));
     }
 }

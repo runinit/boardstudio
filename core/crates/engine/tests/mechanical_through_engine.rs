@@ -10,8 +10,8 @@ use boardstudio_core_engine::mechanical::{MechanicalChange, MechanicalEdit, Mech
 use boardstudio_core_engine::model::{
     Board, EditCommand, EditOperation, EditPhase, HardwareConfiguration, HardwareTopology,
     HardwareTransport, MechanicalConfiguration, MechanicalConstructionOwnership,
-    MechanicalFeatureKind, Mount, MountKind, Part, PartDefinition, PhysicalBoardInstance, Pose2,
-    ProjectDoc, Side, Vec2,
+    MechanicalFeatureKind, Mount, MountKind, Operation, OutlineFeature, Part, PartDefinition,
+    PhysicalBoardInstance, Pose2, ProjectDoc, Side, Vec2,
 };
 use boardstudio_core_engine::{CommittedScene, CoreEngine};
 use serde_json::json;
@@ -94,8 +94,18 @@ fn clearance_configuration(clearance: f64, mounts: Vec<Mount>) -> MechanicalConf
 fn document_with_reference(reference: &str, mount_count: usize) -> ProjectDoc {
     let mut document = ProjectDoc::empty("doc", "Doc");
     let mut host = board("board");
+    host.outline_ids = vec!["board-outline".into()];
     host.part_ids = vec!["authored".into()];
     document.boards.push(host);
+    document.outline.push(OutlineFeature::Rect {
+        id: "board-outline".into(),
+        center: Vec2 { x: 10.0, y: 10.0 },
+        size: Vec2 { x: 30.0, y: 30.0 },
+        radius: 0.0,
+        rotation: None,
+        anchor_part_id: None,
+        operation: Operation::Add,
+    });
     let definition = hole_template();
     document.definitions.push(definition.clone());
     document.parts.push(Part {

@@ -9,20 +9,37 @@ use boardstudio_model::mirrored_half::mirrored_entity_id;
 /// side with a reflected pose, so the local map collapses to an X reflection
 /// (mirroring `matrix` assembly offsets and anchored polygon points); only unanchored
 /// world points travel through the pair map.
+///
+/// Returns `false` when the anchor part has no mirrored counterpart: its part-local
+/// coordinates cannot become a world point without the source pose, so the caller
+/// drops the whole gap or connection instead of keeping a point near the origin.
 fn reflect_control_point(
     mapping: Pose2,
     point: &mut OutlineControlPoint,
     parts: &std::collections::BTreeMap<&str, String>,
-) {
-    if point.part_id.is_some() {
-        point.at.x = -point.at.x;
-    } else {
-        point.at = pair::forward(mapping, point.at);
+) -> bool {
+    match &point.part_id {
+        Some(id) => {
+            let Some(mirrored) = parts.get(id.as_str()) else {
+                return false;
+            };
+            point.part_id = Some(mirrored.clone());
+            point.at.x = -point.at.x;
+        }
+        None => point.at = pair::forward(mapping, point.at),
     }
-    point.part_id = point
-        .part_id
-        .as_ref()
-        .and_then(|id| parts.get(id.as_str()).cloned());
+    true
+}
+
+/// Reflects every point of one control polygon, or `false` if any anchor is orphaned.
+fn reflect_control_points(
+    mapping: Pose2,
+    points: &mut [OutlineControlPoint],
+    parts: &std::collections::BTreeMap<&str, String>,
+) -> bool {
+    points
+        .iter_mut()
+        .all(|point| reflect_control_point(mapping, point, parts))
 }
 
 pub(crate) fn matrix(mirror: &MirroredPair, source: &Matrix, board_id: &str) -> Matrix {
@@ -123,19 +140,15 @@ pub(crate) fn outline(
                 .iter()
                 .filter_map(|id| parts.get(id.as_str()).cloned())
                 .collect();
-            for connection in connections {
+            connections.retain_mut(|connection| {
                 connection.id = mirrored_entity_id(mirror, "connection", &connection.id);
-                for point in &mut connection.points {
-                    reflect_control_point(mirror.mapping, point, parts);
-                }
-            }
+                reflect_control_points(mirror.mapping, &mut connection.points, parts)
+            });
             if let Some(repair) = &mut settings.repair {
-                for gap in &mut repair.keep_gaps {
+                repair.keep_gaps.retain_mut(|gap| {
                     gap.id = mirrored_entity_id(mirror, "gap", &gap.id);
-                    for point in &mut gap.points {
-                        reflect_control_point(mirror.mapping, point, parts);
-                    }
-                }
+                    reflect_control_points(mirror.mapping, &mut gap.points, parts)
+                });
             }
         }
     }
@@ -170,12 +183,10 @@ fn reflect_snapshot(
             .map(|id| mirrored_entity_id(mirror, "matrix", id))
             .collect();
     }
-    for gap in &mut target.protected_gaps {
+    target.protected_gaps.retain_mut(|gap| {
         gap.id = mirrored_entity_id(mirror, "gap", &gap.id);
-        for point in &mut gap.points {
-            reflect_control_point(mirror.mapping, point, parts);
-        }
-    }
+        reflect_control_points(mirror.mapping, &mut gap.points, parts)
+    });
     target
 }
 
@@ -274,24 +285,29 @@ mod tests {
             at: Vec2 { x: 3.0, y: 4.0 },
             part_id: Some("p1".into()),
         };
-        reflect_control_point(mapping, &mut local, &parts);
+        assert!(reflect_control_point(mapping, &mut local, &parts));
         assert_eq!(local.at.x, -3.0);
         assert_eq!(local.at.y, 4.0);
         assert_eq!(local.part_id.as_deref(), Some("p1m"));
-        // Unknown parts drop their anchor but still reflect locally.
+        // An anchor without a mirrored part cannot reflect: its local coordinates must
+        // never be reinterpreted as a world point, so the caller drops the polygon.
         let mut orphan = OutlineControlPoint {
             at: Vec2 { x: 3.0, y: 4.0 },
             part_id: Some("ghost".into()),
         };
-        reflect_control_point(mapping, &mut orphan, &parts);
-        assert_eq!(orphan.at.x, -3.0);
-        assert_eq!(orphan.part_id, None);
+        assert!(!reflect_control_point(mapping, &mut orphan, &parts));
+        let anchored = OutlineControlPoint {
+            at: Vec2 { x: 3.0, y: 4.0 },
+            part_id: Some("p1".into()),
+        };
+        let mut polygon = vec![anchored, orphan];
+        assert!(!reflect_control_points(mapping, &mut polygon, &parts));
         // Unanchored world points travel through the pair map.
         let mut world = OutlineControlPoint {
             at: Vec2 { x: 3.0, y: 4.0 },
             part_id: None,
         };
-        reflect_control_point(mapping, &mut world, &parts);
+        assert!(reflect_control_point(mapping, &mut world, &parts));
         let expected = pair::forward(mapping, Vec2 { x: 3.0, y: 4.0 });
         assert_eq!(world.at.x, expected.x);
         assert_eq!(world.at.y, expected.y);

@@ -7,7 +7,7 @@ use crate::model::{
     OutlineConnection, OutlineControlPoint, OutlineFeature, OutlineSettings, Part, Pose2,
     ProjectDoc, Vec2,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type FeatureGeometry = Result<FeatureShape, String>;
 
@@ -365,32 +365,82 @@ fn split_envelope_across_axes(
 
 type MirrorPair<'a> = &'a boardstudio_model::mirrored_half::MirroredPair;
 
-/// Solves a pure same-board mirrored pair once on its source half and geometrically
-/// reflects the solved shapes and bridges across the pair mapping (restoring CCW
-/// winding), so the mirrored half is vertex-for-vertex identical to the source half.
-/// Returns `None` — falling back to independent per-half solves — unless the feature
-/// splits across exactly one fully linked pair with every included part owned by one
-/// of its two layouts. Only the source half's gaps are listed, so the Layout Inspector
-/// shows one gap-ignore row per gap and protecting a source gap automatically protects
-/// its reflected counterpart.
-fn pure_mirror_envelope(
+/// A same-board mirrored pair whose feature can be solved once on its source half.
+struct PureMirrorPlan<'a> {
+    pair: MirrorPair<'a>,
+    source_ids: Vec<String>,
+    source_connections: Vec<OutlineConnection>,
+    source_settings: OutlineSettings,
+}
+
+/// Maximum world drift (mm) between a reflected source footprint or port anchor and its
+/// mirrored destination before the pair stops counting as a pure reflection.
+const MIRROR_MATCH_MM: f64 = 0.002;
+
+/// Whether `destination` is the exact geometric reflection of `source`: the same
+/// definition and outline options, with the reflected envelope source and port datums
+/// landing on the destination's own. Mirrored parts keep their (unmirrored) definition
+/// and a reflected heading, so asymmetric courtyards or side-exiting ports fail this
+/// and the feature solves each half from its actual parts instead.
+fn reflects_exactly(
     doc: &ProjectDoc,
-    feature_id: &str,
+    pair: MirrorPair<'_>,
+    source: &Part,
+    destination: &Part,
+) -> bool {
+    use boardstudio_model::mechanical::pair as map;
+    if source.definition_id != destination.definition_id || source.outline != destination.outline {
+        return false;
+    }
+    let Some(definition) = doc
+        .definitions
+        .iter()
+        .find(|definition| definition.id == source.definition_id)
+    else {
+        return false;
+    };
+    let (Some((source_path, source_datums)), Some((target_path, target_datums))) = (
+        automatic::part_world_footprint(doc, source, definition),
+        automatic::part_world_footprint(doc, destination, definition),
+    ) else {
+        return false;
+    };
+    let near = |a: Vec2, b: Vec2, tolerance: f64| (a.x - b.x).hypot(a.y - b.y) <= tolerance;
+    source_path.len() == target_path.len()
+        && source_path.iter().all(|p| {
+            let reflected = map::forward(pair.mapping, Vec2 { x: p[0], y: p[1] });
+            target_path
+                .iter()
+                .any(|q| near(reflected, Vec2 { x: q[0], y: q[1] }, MIRROR_MATCH_MM))
+        })
+        && source_datums.len() == target_datums.len()
+        && source_datums.iter().all(|datum| {
+            let at = map::forward(pair.mapping, datum.at);
+            let out = map::forward_vector(pair.mapping, datum.out);
+            target_datums
+                .iter()
+                .any(|other| near(at, other.at, MIRROR_MATCH_MM) && near(out, other.out, 1e-6))
+        })
+}
+
+/// Plans a pure same-board mirror solve, or `None` (fall back to independent per-half
+/// solves) unless the feature splits across exactly one fully linked pair, every
+/// included part belongs to one of its two layouts, and each included destination part
+/// is the exact reflection of an included source part.
+fn pure_mirror_plan<'a>(
+    doc: &'a ProjectDoc,
     part_ids: &[String],
     connections: &[OutlineConnection],
-    margin: f64,
     settings: &OutlineSettings,
     axes: &[SplitAxis],
-) -> Option<FeatureGeometry> {
+) -> Option<PureMirrorPlan<'a>> {
     use boardstudio_model::mechanical::pair;
-    use boardstudio_model::mirrored_half::{
-        MirrorDestination, mirrored_entity_id, mirrored_part_id, owns_part,
-    };
+    use boardstudio_model::mirrored_half::{MirrorDestination, mirrored_part_id, owns_part};
 
     let [SplitAxis::Mirror { mapping }] = axes else {
         return None;
     };
-    let found = doc.mirrored_pairs.iter().find(|pair| {
+    let pair: MirrorPair = doc.mirrored_pairs.iter().find(|pair| {
         matches!(
             (&pair.source, &pair.destination),
             (
@@ -398,8 +448,7 @@ fn pure_mirror_envelope(
                 MirrorDestination::SameBoardLayout(_)
             )
         ) && pair.mapping == *mapping
-    });
-    let pair: MirrorPair = found?;
+    })?;
     if pair
         .overrides
         .iter()
@@ -417,8 +466,22 @@ fn pure_mirror_envelope(
             return None;
         }
     }
-    if source_ids.is_empty() || other_ids.is_empty() {
+    if source_ids.is_empty() || source_ids.len() != other_ids.len() {
         return None;
+    }
+    // A bijection of exact reflections: a destination-only part or an asymmetric
+    // footprint would otherwise be dropped or drawn on the wrong side.
+    let others: std::collections::BTreeSet<&str> = other_ids.iter().map(String::as_str).collect();
+    for id in &source_ids {
+        let destination_id = mirrored_part_id(doc, pair, id);
+        if !others.contains(destination_id.as_str()) {
+            return None;
+        }
+        let source = doc.parts.iter().find(|part| &part.id == id)?;
+        let destination = doc.parts.iter().find(|part| part.id == destination_id)?;
+        if !reflects_exactly(doc, pair, source, destination) {
+            return None;
+        }
     }
     let source_part = doc.parts.iter().find(|part| part.id == source_ids[0])?;
     let source_at = crate::matrix::layout::evaluated_part_pose(doc, source_part).at;
@@ -437,13 +500,10 @@ fn pure_mirror_envelope(
             let on_source = side_of(world) == source_side;
             if on_source {
                 sides.0 = true;
-            } else {
-                sides.1 = true;
-            }
-            if on_source {
                 points.push(control.clone());
                 continue;
             }
+            sides.1 = true;
             match &control.part_id {
                 None => points.push(OutlineControlPoint {
                     at: pair::inverse(pair.mapping, world),
@@ -483,30 +543,59 @@ fn pure_mirror_envelope(
             for control in &gap.points {
                 worlds.push(crate::outline_controls::point(doc, control).ok()?);
             }
-            let mirrored = worlds.iter().all(|world| side_of(*world) != source_side);
-            let spanning = worlds.iter().any(|world| side_of(*world) == source_side)
-                && !worlds.iter().all(|world| side_of(*world) == source_side);
-            if spanning {
-                return None;
-            }
-            if mirrored {
-                gap.points = worlds
-                    .iter()
-                    .map(|world| OutlineControlPoint {
-                        at: pair::inverse(pair.mapping, *world),
-                        part_id: None,
-                    })
-                    .collect();
+            let on_source = worlds
+                .iter()
+                .filter(|world| side_of(**world) == source_side);
+            match on_source.count() {
+                0 => {
+                    gap.points = worlds
+                        .iter()
+                        .map(|world| OutlineControlPoint {
+                            at: pair::inverse(pair.mapping, *world),
+                            part_id: None,
+                        })
+                        .collect();
+                }
+                count if count == worlds.len() => {}
+                _ => return None,
             }
         }
     }
+    Some(PureMirrorPlan {
+        pair,
+        source_ids,
+        source_connections,
+        source_settings,
+    })
+}
+
+/// Solves a pure same-board mirrored pair once on its source half and geometrically
+/// reflects the solved shapes and bridges across the pair mapping (restoring CCW
+/// winding), so the mirrored half is vertex-for-vertex identical to the source half.
+/// Returns `None` when [`pure_mirror_plan`] declines. Only the source half's gaps are
+/// listed, so the Layout Inspector shows one gap-ignore row per gap and protecting a
+/// source gap automatically protects its reflected counterpart.
+fn pure_mirror_envelope(
+    doc: &ProjectDoc,
+    feature_id: &str,
+    part_ids: &[String],
+    connections: &[OutlineConnection],
+    margin: f64,
+    settings: &OutlineSettings,
+    axes: &[SplitAxis],
+) -> Option<FeatureGeometry> {
+    use boardstudio_model::mechanical::pair;
+    use boardstudio_model::mirrored_half::{mirrored_entity_id, mirrored_part_id};
+
+    let plan = pure_mirror_plan(doc, part_ids, connections, settings, axes)?;
+    let pair = plan.pair;
     let half = match automatic::envelope(
         doc,
         Some(feature_id),
-        &source_ids,
+        &plan.source_ids,
         margin,
-        &source_settings,
-        &source_connections,
+        &plan.source_settings,
+        &plan.source_connections,
         None,
     ) {
         Ok(half) => half,
@@ -527,6 +616,9 @@ fn pure_mirror_envelope(
         shapes.push(mirrored);
     }
     let mut bridges = half.bridges.clone();
+    // Ordinals of already mirrored automatic bridges per mirrored part set, matching
+    // the per-half solve so the same connection keeps its id across the mode switch.
+    let mut mirrored_ordinals: BTreeMap<Vec<String>, usize> = BTreeMap::new();
     for bridge in &half.bridges {
         let mut points: Vec<Vec2> = bridge
             .points
@@ -534,15 +626,32 @@ fn pure_mirror_envelope(
             .map(|p| pair::forward(pair.mapping, *p))
             .collect();
         points.reverse();
+        let mirrored_part_ids: Vec<String> = bridge
+            .part_ids
+            .iter()
+            .map(|id| mirrored_part_id(doc, pair, id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        // Authored bridges keep a pair-scoped id distinct from the source bridge in the
+        // same scene (the per-half fallback does not reflect single authored
+        // connections). Automatic bridges reuse the solve-time identity so the
+        // untouched connections keep their ids when the fallback triggers.
+        let id = if bridge.authored || mirrored_part_ids.is_empty() {
+            mirrored_entity_id(pair, "bridge", &bridge.id)
+        } else {
+            let ordinal = mirrored_ordinals
+                .get(&mirrored_part_ids)
+                .copied()
+                .unwrap_or(0);
+            mirrored_ordinals.insert(mirrored_part_ids.clone(), ordinal + 1);
+            automatic::automatic_bridge_id(feature_id, &mirrored_part_ids, ordinal)
+        };
         bridges.push(crate::model::OutlineBridge {
-            id: mirrored_entity_id(pair, "bridge", &bridge.id),
+            id,
             width: bridge.width,
             points,
-            part_ids: bridge
-                .part_ids
-                .iter()
-                .map(|id| mirrored_part_id(doc, pair, id))
-                .collect(),
+            part_ids: mirrored_part_ids,
             matrix_ids: bridge
                 .matrix_ids
                 .iter()
@@ -557,6 +666,44 @@ fn pure_mirror_envelope(
         bridges,
         gaps: half.gaps,
     }))
+}
+
+/// Whether keeping a gap on `board_id` keeps it on both mirrored halves: a second-board
+/// pair projects the outline and its kept gaps onto the other board, and a same-board
+/// pair solves once on its source half when [`pure_mirror_plan`] accepts it. Legacy
+/// layout mirror links and per-half fallbacks list (and keep) each half's gaps alone.
+pub fn shares_mirrored_gaps(doc: &ProjectDoc, board_id: &str) -> bool {
+    use boardstudio_model::mirrored_half::MirrorDestination;
+    if doc.mirrored_pairs.is_empty() {
+        return false;
+    }
+    let second_board = doc.mirrored_pairs.iter().any(|pair| {
+        [&pair.source, &pair.destination].into_iter().any(
+            |location| matches!(location, MirrorDestination::SecondBoard(id) if id == board_id),
+        )
+    });
+    if second_board {
+        return true;
+    }
+    let Some(board) = doc.boards.iter().find(|board| board.id == board_id) else {
+        return false;
+    };
+    doc.outline.iter().any(|feature| {
+        let OutlineFeature::PartEnvelope {
+            id,
+            part_ids,
+            connections,
+            settings,
+            ..
+        } = feature
+        else {
+            return false;
+        };
+        board.outline_ids.contains(id)
+            && collect_split_axes(doc, part_ids, connections).is_ok_and(|axes| {
+                pure_mirror_plan(doc, part_ids, connections, settings, &axes).is_some()
+            })
+    })
 }
 
 /// The split coordinate of a part: the origin of the unanchored root of the matrix that owns

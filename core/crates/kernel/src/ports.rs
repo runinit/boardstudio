@@ -11,26 +11,18 @@ use boardstudio_contracts::PortInterface;
 
 /// Interfaces for one placement: the definition's declared `port_interfaces` first, else
 /// the footprints registry at the part's merged generator parameters (saved definitions
-/// predate the metadata). Mirrors mechanical-base port resolution, including the
-/// staggered-reversible TRRS barrel shift and `out` normalization; interfaces with a
-/// non-finite anchor or a degenerate exit direction are dropped.
+/// predate the metadata). Shares [`live_anchor`] and [`registry_interfaces`] with
+/// mechanical-base port resolution, so the staggered-reversible TRRS barrel shift and
+/// `out` normalization agree everywhere; interfaces with a non-finite anchor or a
+/// degenerate exit direction are dropped.
 pub fn resolve_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {
     let mut interfaces = if definition.port_interfaces.is_empty() {
         registry_interfaces(part, definition)
     } else {
         definition.port_interfaces.clone()
     };
-    let staggered_trrs = definition
-        .generator
-        .as_ref()
-        .and_then(|generator| generator.source.strip_prefix("ceoloide/"))
-        == Some("trrs_pj320a")
-        && part.generator_flag(definition, "reversible", false)
-        && !part.generator_flag(definition, "symmetric", false);
     for interface in &mut interfaces {
-        if staggered_trrs && interface.id == "trrs" {
-            interface.at.x = 1.15;
-        }
+        interface.at = live_anchor(part, definition, interface);
         let length = interface.out.x.hypot(interface.out.y);
         if length.is_finite() && length > 1e-9 {
             interface.out.x /= length;
@@ -49,7 +41,35 @@ pub fn resolve_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortI
     interfaces
 }
 
-fn registry_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {
+/// The interface anchor with live generator flags applied. The catalogue computes
+/// `port_interfaces` at default parameters, but the staggered reversible TRRS layout
+/// moves the barrel by half a pin pitch, so the part's merged flags win exactly as
+/// they do in the footprint renderer.
+pub fn live_anchor(part: &Part, definition: &PartDefinition, interface: &PortInterface) -> Vec2 {
+    let mut at = interface.at;
+    let trrs = definition
+        .generator
+        .as_ref()
+        .and_then(|generator| generator.source.strip_prefix("ceoloide/"))
+        == Some("trrs_pj320a");
+    if trrs && interface.id == "trrs" {
+        at.x = if trrs_stagger(part, definition) {
+            1.15
+        } else {
+            0.0
+        };
+    }
+    at
+}
+
+/// Whether the staggered reversible TRRS layout shifts the barrel center.
+pub fn trrs_stagger(part: &Part, definition: &PartDefinition) -> bool {
+    part.generator_flag(definition, "reversible", false)
+        && !part.generator_flag(definition, "symmetric", false)
+}
+
+/// Registry fallback for saved definitions that predate `port_interfaces`.
+pub fn registry_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {
     let Some(generator) = definition.generator.as_ref() else {
         return Vec::new();
     };

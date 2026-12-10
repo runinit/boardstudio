@@ -250,6 +250,17 @@ pub(super) fn check_part<'d>(
 
 /// Whether every part of the courtyard outside the outline lies port-forward of some
 /// port datum (the intended flush fit), leaving no overhang on any other side.
+///
+/// This intentionally tests against the full datum half-plane and ignores
+/// `PortInterface::width`: it mirrors
+/// `flush_port_envelope` (`core/crates/kernel/src/outline.rs`), which clips the entire
+/// expanded part envelope straight across at the datum plane via
+/// `ports::clip_shapes_to_datum` rather than carving a port-width notch. Wide-body
+/// edge-access footprints (`mcu_nice_nano`, `mcu_supermini_nrf52840`, `mcu_promicro`,
+/// `reset_switch_smd_side`, `trrs_pj320a`) have rectangular courtyards wider than
+/// `PortInterface::width` that extend past the datum across their full face.
+/// `PortInterface::width` scopes only `port_keepout` (gap repair line-of-sight) and
+/// case wall cutouts, never the flush-fit overhang test.
 fn port_face_overhang_only(
     doc: &ProjectDoc,
     part: &Part,
@@ -264,9 +275,21 @@ fn port_face_overhang_only(
         return false;
     }
     let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
+    // The flush outline edge is snapped to the document grid, so at off-grid or rotated
+    // poses it can sit a fraction of a micron inside the exact datum. Testing against a
+    // datum shifted inward by this tolerance keeps that body sliver from counting as
+    // non-port overhang.
+    const FLUSH_TOLERANCE_MM: f64 = 0.01;
     let datums: Vec<_> = interfaces
         .iter()
         .filter_map(|interface| ports::datum_world(part.side.clone(), &pose, interface))
+        .map(|datum| ports::PortDatum {
+            at: Vec2 {
+                x: datum.at.x - datum.out.x * FLUSH_TOLERANCE_MM,
+                y: datum.at.y - datum.out.y * FLUSH_TOLERANCE_MM,
+            },
+            out: datum.out,
+        })
         .collect();
     if datums.is_empty() {
         return false;
@@ -470,6 +493,26 @@ mod port_face_tests {
     }
 
     #[test]
+    fn grid_snapped_flush_edge_inside_the_datum_stays_non_blocking() {
+        let mut doc = port_doc(true);
+        // A flush edge snapped to the grid can land a fraction of a micron inside an
+        // off-grid datum; the full-width body sliver must not read as overhang. The
+        // datum sits 0.0007 mm past the grid edge at y = 2 (the pad top stays inside).
+        doc.definitions[0].port_interfaces[0].at.y = 2.0007;
+        let snapped = Material::new(&[rect(&[
+            [-20.0, -20.0],
+            [20.0, -20.0],
+            [20.0, 2.0],
+            [-20.0, 2.0],
+        ])]);
+        let findings = check_against(&doc, &snapped);
+        assert!(
+            body_errors(&findings).is_empty(),
+            "a sub-micron flush offset must not block, got {findings:?}"
+        );
+    }
+
+    #[test]
     fn non_port_overhang_still_blocks_with_port_interfaces() {
         let doc = port_doc(true);
         // Same flush top, but a side notch exposes the body away from the port face.
@@ -495,6 +538,51 @@ mod port_face_tests {
             [-20.0, 2.0],
         ])]);
         let findings = check_against(&doc, &flush);
+        assert_eq!(body_errors(&findings).len(), 1);
+    }
+
+    #[test]
+    fn catalogue_nice_nano_full_face_overhang_is_non_blocking_at_flush_datum() {
+        // Real bundled `generator:ceoloide/mcu_nice_nano` definition: its 18.4 mm-wide
+        // courtyard reaches y = 18.284 while the 10.0 mm USB-C port datum sits at
+        // y = 18.034, so a flush outline leaves full-face overhang well outside the
+        // port width by design.
+        let definition: PartDefinition = crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .find(|definition| definition.id == "generator:ceoloide/mcu_nice_nano")
+            .unwrap();
+        let part: Part = serde_json::from_value(serde_json::json!({
+            "id": "U1", "definitionId": "generator:ceoloide/mcu_nice_nano",
+            "reference": "U1", "side": "front",
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}
+        }))
+        .unwrap();
+        let mut doc = ProjectDoc::empty("doc", "Doc");
+        doc.definitions.push(definition);
+        doc.parts.push(part);
+        // Outline flush at the USB-C datum: the full-face courtyard sliver past it
+        // is the intended fit, not a fabrication blocker.
+        let flush = Material::new(&[rect(&[
+            [-20.0, -20.0],
+            [20.0, -20.0],
+            [20.0, 18.034],
+            [-20.0, 18.034],
+        ])]);
+        let findings = check_against(&doc, &flush);
+        assert!(
+            body_errors(&findings).is_empty(),
+            "flush full-face overhang must not block, got {findings:?}"
+        );
+        // Pull the board edge behind the datum: every pad (y <= 13.55) stays inside
+        // and supported, but the recessed body cut now blocks.
+        let recessed = Material::new(&[rect(&[
+            [-20.0, -20.0],
+            [20.0, -20.0],
+            [20.0, 15.0],
+            [-20.0, 15.0],
+        ])]);
+        let findings = check_against(&doc, &recessed);
         assert_eq!(body_errors(&findings).len(), 1);
     }
 }

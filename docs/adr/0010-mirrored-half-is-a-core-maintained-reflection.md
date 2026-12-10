@@ -1,5 +1,9 @@
 ---
 status: accepted
+touches:
+  - core/crates/mirrored-half/
+  - core/crates/model/src/mirrored_half.rs
+  - core/crates/kernel/src/geometry/features.rs
 ---
 
 # A mirrored half is a Core-maintained reflection

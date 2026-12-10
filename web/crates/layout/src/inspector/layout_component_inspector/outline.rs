@@ -2,7 +2,7 @@ use super::*;
 
 // Interpolated (dynamic) below so native VirtualDom assertions can observe
 // it: static template text never appears in the mutation log.
-const PORT_FLUSH_HINT: &str = "Its port edge stays flush with the board outline automatically; a custom part edge margin overrides that.";
+const PORT_FLUSH_HINT: &str = "Its port edge is held flush with the board outline when its pads and holes stay inside; a custom part edge margin overrides that.";
 
 pub(super) fn outline_controls(
     owner: &LayoutComponentInspectorOwner,
@@ -205,18 +205,18 @@ mod tests {
             has_port_interfaces: true,
         });
         assert!(board_margin.contains("Use board margin"));
-        for fragment in ["stays flush", "overrides that"] {
+        for fragment in ["held flush", "overrides that"] {
             assert!(board_margin.contains(fragment), "missing {fragment}");
         }
         let custom_margin = rendered(FixtureProps {
             margin: Some(1.5),
             has_port_interfaces: true,
         });
-        assert!(!custom_margin.contains("stays flush"));
+        assert!(!custom_margin.contains("held flush"));
         let no_ports = rendered(FixtureProps {
             margin: None,
             has_port_interfaces: false,
         });
-        assert!(!no_ports.contains("stays flush"));
+        assert!(!no_ports.contains("held flush"));
     }
 }

@@ -22,11 +22,12 @@ use boardstudio_core_kernel::{
     case, constraints, geometry, geometry2d, hardware, inputs, matrix, outline_controls,
     outline_versions,
 };
-pub use boardstudio_core_kernel::{generators, hash, outline_edit};
+pub use boardstudio_core_kernel::{generators, hash, outline_edit, ports};
 
 use geometry::{OutlineCache, outlines};
 pub use matrix::kernel as layout_kernel;
 use matrix::layout;
+pub use matrix::layout::EvaluatedPartIndex;
 pub use matrix::layout::evaluated_part_pose;
 pub use matrix::layout::half_offset;
 pub use matrix::layout::is_matrix_key;

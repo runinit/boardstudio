@@ -1,5 +1,8 @@
 ---
 status: accepted
+touches:
+  - core/crates/kernel/src/matrix/anchors.rs
+  - core/crates/kernel/src/matrix/part_anchors.rs
 ---
 
 # Parts anchor with the column vocabulary; mirrors share values through a mapped target

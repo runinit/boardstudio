@@ -21,7 +21,6 @@
 
 ## Editing & Verification
 
-- **Code exploration (Gortex first):** For locating symbols, tracing call paths, and assessing blast radius, query Gortex first (`explore`/`search`/`read`/`relations` MCP tools, or `gortex call …` from a shell) and treat returned source as already read. Fall back to `rg`/`fd` and targeted native reads only for Git state, verification, or content Gortex cannot serve — and say so when you do. Every delegate/subagent brief must state this explicitly; a brief that prescribes only `git`/`rg`/read steps steers the child away from Gortex.
 - **CLI tools (`rg`, `fd`, `ast-grep`/`sg`, `sd`, `jq`, `yq`, `tokei`, `difft`, `twiggy`, `wasm-tools`, `cargo-nextest`):** Always use `rg` for content search and `fd` (or `rg --files`) for file discovery—never run `grep` or `find` in shell commands. Use `ast-grep` (`sg`) for structural AST search/codemods, `sd` instead of `sed`, `jq`/`yq` for JSON/YAML/TOML queries, `tokei` for LOC counts, `difft` for structural diffs, `twiggy`/`wasm-tools` for WASM size/section inspection, and `cargo nextest` for fast targeted Rust test runs (ensure `~/.cargo/bin` and `~/.local/bin` are on `PATH`). Never run unbounded or unpruned filesystem searches.
 - **Search roots apply to coordinators and delegates.** Never recursively search from `/` with any tool, including `find /`, `fd`, or `rg`. Traversal can hang on FUSE mounts even when piped to `head`. Search the relevant project directory. For Cargo dependency source, use the package’s `manifest_path` from `cargo metadata --locked --offline --format-version 1` and search that crate directory. Include the allowed search roots in delegate briefs. If a search hangs, identify and terminate that specific search process before retrying within a narrower root.
 - **Inventory & scripted edits:** Find all uses of a changed type/field by removing it and reading `cargo check`. For scripted edits, replace one exact unique string, assert match count, read the diff before testing, and WIP-commit before large rewrites. Never use `git stash`.
@@ -37,31 +36,3 @@
 - Tickets & triage: [issue tracker](docs/agents/issue-tracker.md), [triage labels](docs/agents/triage-labels.md), [domain docs](docs/agents/domain.md).
 - Orchestration: [model routing](docs/agents/model-routing.md), [model lookup](docs/agents/model-lookup.md). Handle small/coupled (< ~5 files) work directly; for 2–3 disjoint crate tracks or > ~10-file sweeps in T3 Code, act as coordinator and spread lanes across providers per [model routing](docs/agents/model-routing.md) via `delegate_task` (`isolation: "worktree"`, `mode: "async"`), using Codex Sol (`gpt-6.2-sol`, `reasoningEffort: "high"`, `isolation: "shared"`) for read-only reviews.
 - Historical workflow documents are not operating instructions.
-
-<!-- gortex:communities:start -->
-## Community Skills
-
-| Area | Description | Explore |
-|------|-------------|---------|
-| Ui Shared Src 94 Dirs | 3578 symbols | `analyze(operation:"communities", id:"community-527")` |
-| Ui Shared Src 63 Dirs | 3298 symbols | `analyze(operation:"communities", id:"community-791")` |
-| Kernel Src 104 Dirs | 2116 symbols | `analyze(operation:"communities", id:"community-220")` |
-| Tests 65 Dirs | 2033 symbols | `analyze(operation:"communities", id:"community-123")` |
-| Wasm 13 Dirs | 1278 symbols | `analyze(operation:"communities", id:"community-358")` |
-| Src Matrix 64 Dirs | 1254 symbols | `analyze(operation:"communities", id:"community-1")` |
-| Scripts 4 Dirs | 1208 symbols | `analyze(operation:"communities", id:"community-390")` |
-| Src Ui 20 Dirs | 852 symbols | `analyze(operation:"communities", id:"community-460")` |
-| Src Workspace 18 Dirs | 737 symbols | `analyze(operation:"communities", id:"community-610")` |
-| Src Artifact 9 Dirs | 719 symbols | `analyze(operation:"communities", id:"community-160")` |
-| Src Mechanical 17 Dirs | 684 symbols | `analyze(operation:"communities", id:"community-170")` |
-| Generators Ceoloide 5 Dirs | 605 symbols | `analyze(operation:"communities", id:"community-312")` |
-| Crates Clone Gesture | 538 symbols | `analyze(operation:"communities", id:"community-815")` |
-| Src Collision Qualification 16 Dirs | 529 symbols | `analyze(operation:"communities", id:"community-45")` |
-| Src Layered 9 Dirs | 519 symbols | `analyze(operation:"communities", id:"community-24")` |
-| Case Src 11 Dirs | 460 symbols | `analyze(operation:"communities", id:"community-729")` |
-| Src Mechanical 18 Dirs | 459 symbols | `analyze(operation:"communities", id:"community-245")` |
-| Core Src 18 Dirs | 427 symbols | `analyze(operation:"communities", id:"community-31")` |
-| Mechanical Edit 11 Dirs | 404 symbols | `analyze(operation:"communities", id:"community-187")` |
-| Src Mechanical 10 Dirs Keepoutkind | 393 symbols | `analyze(operation:"communities", id:"community-211")` |
-
-<!-- gortex:communities:end -->

@@ -1,5 +1,8 @@
 ---
 status: accepted
+touches:
+  - core/crates/mechanical-base/
+  - core/crates/mechanical-compilers/
 ---
 
 # Build Case previews from incomplete boards and verify manufacturing exports

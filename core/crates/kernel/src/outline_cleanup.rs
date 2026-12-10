@@ -167,6 +167,24 @@ fn identity(prefix: &str, points: &[OutlineControlPoint]) -> String {
     format!("{prefix}:{hash:016x}")
 }
 
+/// Deterministic identity of one automatic bridge from its connected parts: the same
+/// FNV-1a 64-bit hash as [`identity`] over the sorted unique part ids plus the ordinal,
+/// in the `{feature}:bridge:{hash:016x}` namespace. The ordinal counts earlier automatic
+/// bridges joining the same part set in the same solve, so a pure-mirror envelope and
+/// an independent per-half solve assign the same id to the same connection and bridge
+/// ids stay stable across the mode switch. Gaps keep [`identity`]-based ids.
+pub(crate) fn automatic_bridge_id(feature: &str, part_ids: &[String], ordinal: usize) -> String {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in part_ids.join("|").bytes() {
+        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    for byte in (ordinal as u64).to_le_bytes() {
+        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("{feature}:bridge:{hash:016x}")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn bridge_metadata(
     doc: &ProjectDoc,
     feature: &str,
@@ -175,6 +193,7 @@ pub(super) fn bridge_metadata(
     path: &Path,
     ends: &[Vec2],
     envelopes: &[(&str, Shapes)],
+    existing: &[OutlineBridge],
 ) -> OutlineBridge {
     let indexed = index_envelopes(envelopes);
     let controls: Vec<_> = ends
@@ -200,10 +219,19 @@ pub(super) fn bridge_metadata(
         })
         .map(|matrix| matrix.id.clone())
         .collect();
+    let id = match authored {
+        Some(id) => format!("{feature}:bridge:{id}"),
+        None if !part_ids.is_empty() => {
+            let ordinal = existing
+                .iter()
+                .filter(|bridge| !bridge.authored && bridge.part_ids == part_ids)
+                .count();
+            automatic_bridge_id(feature, &part_ids, ordinal)
+        }
+        None => identity(&format!("{feature}:bridge"), &controls),
+    };
     OutlineBridge {
-        id: authored
-            .map(|id| format!("{feature}:bridge:{id}"))
-            .unwrap_or_else(|| identity(&format!("{feature}:bridge"), &controls)),
+        id,
         width,
         points: path
             .iter()
@@ -448,11 +476,9 @@ fn detect_mouths(
             if span < 0.05 || span > settings.maximum_gap_span {
                 continue;
             }
-            let pocket = pocket_indices(n, a, b);
-            if pocket.is_empty() {
-                continue;
-            }
-            let Some((depth, turn)) = pocket_metrics(ring, &pocket, ring[a], chord, span) else {
+            // Metrics walk the forward chain lazily: long-way-around candidates escape
+            // the chord bounds within a few vertices, so they never allocate a pocket.
+            let Some((depth, turn)) = pocket_metrics(ring, a, b, chord, span) else {
                 continue;
             };
             if depth < MIN_GAP_DEPTH_MM
@@ -462,6 +488,7 @@ fn detect_mouths(
             {
                 continue;
             }
+            let pocket = pocket_indices(n, a, b);
             let mut gap_ring = Path::with_capacity(pocket.len() + 2);
             gap_ring.push(ring[a]);
             gap_ring.extend(pocket.iter().map(|&i| ring[i]));
@@ -516,18 +543,27 @@ fn pocket_indices(n: usize, a: usize, b: usize) -> Vec<usize> {
     indices
 }
 
-/// `(depth, turn)` of a pocket, or `None` when a pocket vertex escapes the chord
-/// segment bounds (the long way around the ring rather than a true pocket).
+/// `(depth, turn)` of the forward pocket strictly between `start` and `end`, or `None`
+/// when it is empty or a pocket vertex escapes the chord segment bounds (the long way
+/// around the ring rather than a true pocket).
 fn pocket_metrics(
     ring: &Path,
-    pocket: &[usize],
-    a: [f64; 2],
+    start: usize,
+    end: usize,
     chord: [f64; 2],
     span: f64,
 ) -> Option<(f64, f64)> {
+    let n = ring.len();
+    let pocket = || {
+        std::iter::successors(Some((start + 1) % n), move |&i| Some((i + 1) % n))
+            .take_while(move |&i| i != end)
+    };
+    let a = ring[start];
     let unit = [chord[0] / span, chord[1] / span];
     let mut depth = 0.0_f64;
-    for &i in pocket {
+    let mut any = false;
+    for i in pocket() {
+        any = true;
         let v = sub(ring[i], a);
         let along = v[0] * unit[0] + v[1] * unit[1];
         if along < -0.05 || along > span + 0.05 {
@@ -535,9 +571,11 @@ fn pocket_metrics(
         }
         depth = depth.max((cross(chord, v) / span).abs());
     }
-    let n = ring.len();
+    if !any {
+        return None;
+    }
     let mut turn = 0.0;
-    for &i in pocket {
+    for i in pocket() {
         let u = sub(ring[i], ring[(i + n - 1) % n]);
         let v = sub(ring[(i + 1) % n], ring[i]);
         if u[0].hypot(u[1]) > 1e-6 && v[0].hypot(v[1]) > 1e-6 {
@@ -568,6 +606,25 @@ fn inside_any_raw(p: [f64; 2], raw_rings: &[(&Path, [f64; 4])]) -> bool {
     })
 }
 
+/// Whether `region` and `other` (with precomputed `other_bounds`) share area.
+fn overlaps(region: &Path, other: &Path, other_bounds: &[f64; 4]) -> bool {
+    let rb = path_bounds(region);
+    if rb[2] < other_bounds[0]
+        || other_bounds[2] < rb[0]
+        || rb[3] < other_bounds[1]
+        || other_bounds[3] < rb[1]
+    {
+        return false;
+    }
+    !vec![vec![region.clone()]]
+        .overlay(
+            &vec![vec![other.clone()]],
+            OverlayRule::Intersect,
+            FillRule::EvenOdd,
+        )
+        .is_empty()
+}
+
 /// Whether filling the gap would cover raw-boundary vertices outside its own mouth
 /// (another island nested in the pocket, or a fold of the same ring doubling back).
 /// The mouth's own endpoints and pocket vertices are exempt: they bound the region.
@@ -580,14 +637,22 @@ fn isolates_material(
     raw_rings: &[(&Path, [f64; 4])],
 ) -> bool {
     let pocket_set: std::collections::BTreeSet<usize> = pocket.iter().copied().collect();
-    raw_rings.iter().any(|(other, bounds)| {
+    let gap_bounds = path_bounds(gap_ring);
+    raw_rings.iter().any(|(other, other_bounds)| {
+        if other_bounds[2] < gap_bounds[0]
+            || gap_bounds[2] < other_bounds[0]
+            || other_bounds[3] < gap_bounds[1]
+            || gap_bounds[3] < other_bounds[1]
+        {
+            return false;
+        }
         let same = std::ptr::eq(*other, ring);
         other.iter().enumerate().any(|(i, &p)| {
             (!same || (i != start && i != end && !pocket_set.contains(&i)))
-                && p[0] >= bounds[0]
-                && p[0] <= bounds[2]
-                && p[1] >= bounds[1]
-                && p[1] <= bounds[3]
+                && p[0] >= gap_bounds[0]
+                && p[0] <= gap_bounds[2]
+                && p[1] >= gap_bounds[1]
+                && p[1] <= gap_bounds[3]
                 && path_contains(gap_ring, p)
         })
     })
@@ -825,7 +890,7 @@ fn mouth_gap_ring(ring: &Path, mouth: &GapMouth) -> Path {
 /// G1 tangent-continuous cubic bridge across the mouth (Cohesive + Round), sampled to
 /// chord-error tolerance. Handles shrink until the curve stays valid, simple and clear
 /// of raw geometry; falls back to a straight chord when it cannot.
-fn bezier_fill(ring: &Path, mouth: &GapMouth, raw_rings: &[(&Path, [f64; 4])]) -> Option<Path> {
+fn bezier_fill(ring: &Path, mouth: &GapMouth, raw_rings: &[(&Path, [f64; 4])]) -> Path {
     let a = ring[mouth.start];
     let b = ring[mouth.end];
     let pocket: Path = pocket_indices(ring.len(), mouth.start, mouth.end)
@@ -844,16 +909,45 @@ fn bezier_fill(ring: &Path, mouth: &GapMouth, raw_rings: &[(&Path, [f64; 4])]) -
         ];
         let mut bridge = vec![a];
         sample_cubic(a, c1, c2, b, MAX_CHORD_ERROR_MM, 0, &mut bridge);
-        if bridge_clear_of_raw(&bridge, raw_rings) {
+        if bridge_bulge_bounded(&bridge, a, b, mouth.span, &pocket)
+            && bridge_clear_of_raw(&bridge, raw_rings)
+        {
             let mut fill = bridge;
             fill.extend(pocket.iter().rev().copied());
             if fill.len() >= 3 && simple(&fill) && path_signed_area(&fill).abs() > 1e-6 {
-                return Some(fill);
+                return fill;
             }
         }
         handle *= 0.5;
     }
-    Some(mouth_gap_ring(ring, mouth))
+    mouth_gap_ring(ring, mouth)
+}
+
+/// Largest outward bulge past the mouth chord, as a fraction of the span, that a Round
+/// fill may add. Splayed mouths with diverging tangents otherwise balloon the curve
+/// into open space; handles shrink (or fall back to the chord) instead.
+const MAX_BRIDGE_BULGE_RATIO: f64 = 0.25;
+
+/// Whether every bridge sample stays within the allowed bulge on the side of the chord
+/// opposite the pocket.
+fn bridge_bulge_bounded(bridge: &Path, a: [f64; 2], b: [f64; 2], span: f64, pocket: &Path) -> bool {
+    if span <= 1e-9 {
+        return true;
+    }
+    let chord = sub(b, a);
+    let side = |p: [f64; 2]| cross(chord, sub(p, a)) / span;
+    // The pocket's deepest vertex fixes which side of the chord is inward.
+    let inward = pocket
+        .iter()
+        .map(|&p| side(p))
+        .max_by(|x, y| x.abs().total_cmp(&y.abs()))
+        .unwrap_or(0.0)
+        .signum();
+    if inward == 0.0 {
+        return true;
+    }
+    let limit = span * MAX_BRIDGE_BULGE_RATIO;
+    bridge.iter().all(|&p| -side(p) * inward <= limit)
 }
 
 /// Along-bridge distance (mm) from an endpoint inside which the tangent-departure
@@ -1018,10 +1112,7 @@ fn closed_candidates(
             {
                 let fills: Vec<Path> = cluster
                     .iter()
-                    .map(|&i| {
-                        bezier_fill(ring, &mouths[i], &raw_rings)
-                            .unwrap_or_else(|| mouth_gap_ring(ring, &mouths[i]))
-                    })
+                    .map(|&i| bezier_fill(ring, &mouths[i], &raw_rings))
                     .collect();
                 union_cluster_outer(&fills)
                     .map(|unioned| restitch_fill_to_base(&unioned, ring))
@@ -1053,6 +1144,7 @@ pub(super) fn repair(
     shapes: &mut Shapes,
     settings: &OutlineRepairSettings,
     envelopes: &[(&str, Shapes)],
+    port_keepouts: &[Path],
 ) -> Result<Vec<OutlineGap>, String> {
     let protected: Vec<Path> = settings
         .keep_gaps
@@ -1083,6 +1175,7 @@ pub(super) fn repair(
     *shapes = base;
     let indexed_envelopes = index_envelopes(envelopes);
     let protected_bounds: Vec<[f64; 4]> = protected.iter().map(path_bounds).collect();
+    let keepout_bounds: Vec<[f64; 4]> = port_keepouts.iter().map(path_bounds).collect();
     let mut gaps = Vec::with_capacity(candidates.len());
     let mut accepted_fills: Vec<Path> = Vec::new();
     for (path, fill, span) in candidates {
@@ -1091,31 +1184,11 @@ pub(super) fn repair(
             .map(|p| control_indexed(doc, *p, &indexed_envelopes))
             .collect();
         let id = identity(&format!("{feature}:gap"), &points);
-        let region = vec![vec![path.clone()]];
-        let region_bounds = path_bounds(&path);
         let protected_ids: Vec<_> = settings
             .keep_gaps
             .iter()
             .zip(protected.iter().zip(&protected_bounds))
-            .filter(|(gap, (p, pb))| {
-                if gap.id == id {
-                    return true;
-                }
-                if region_bounds[2] < pb[0]
-                    || pb[2] < region_bounds[0]
-                    || region_bounds[3] < pb[1]
-                    || pb[3] < region_bounds[1]
-                {
-                    return false;
-                }
-                !region
-                    .overlay(
-                        &vec![vec![(*p).clone()]],
-                        OverlayRule::Intersect,
-                        FillRule::EvenOdd,
-                    )
-                    .is_empty()
-            })
+            .filter(|(gap, (p, pb))| gap.id == id || overlaps(&path, p, pb))
             .map(|(gap, _)| gap.id.clone())
             .collect();
         let keep = !protected_ids.is_empty();
@@ -1127,6 +1200,18 @@ pub(super) fn repair(
             protected: keep,
             protected_ids,
         });
+        // A fill must never close the opening in front of a flush port. The whole mouth
+        // stays open: carving only the port-width strip out of the fill would leave thin
+        // slots beside it that no plate or case can be cut around.
+        let blocks_port = port_keepouts
+            .iter()
+            .zip(&keepout_bounds)
+            .any(|(keepout, kb)| overlaps(&fill, keepout, kb));
+        if blocks_port {
+            // Dropped outright rather than cut back out like a kept gap: every fill that
+            // reaches a keepout is dropped, so no other fill can cover the port either.
+            continue;
+        }
         if settings.enabled && !keep {
             accepted_fills.push(fill);
         } else {
@@ -1144,7 +1229,9 @@ pub(super) fn repair(
             let unfilled = rejected_shapes
                 .outline_fixed_scale(&cut_style, SCALE)
                 .unwrap_or(rejected_shapes);
-            fill_body = fill_body.overlay(&unfilled, OverlayRule::Difference, FillRule::EvenOdd);
+            // NonZero: accepted fills (and rejected regions) may overlap one another, and
+            // EvenOdd would turn every overlap into a hole and leave slivers in the union.
+            fill_body = fill_body.overlay(&unfilled, OverlayRule::Difference, FillRule::NonZero);
         }
         if !fill_body.is_empty() {
             *shapes = shapes.overlay(&fill_body, OverlayRule::Union, FillRule::NonZero);
@@ -1162,6 +1249,15 @@ pub(super) fn repair(
     if !protected.is_empty() {
         let to_cut: Shapes = protected.into_iter().map(|path| vec![path]).collect();
         *shapes = shapes.overlay(&to_cut, OverlayRule::Difference, FillRule::EvenOdd);
+    }
+    // Strip the detection frame's equal subdivision (and any overlay collinear points)
+    // so callers that finish corners directly never see sub-2 mm edges throttling
+    // their fillets. Canonical cleaning keeps the result mirror-covariant.
+    for ring in shapes.iter_mut().flatten() {
+        let cleaned = clean_ring(ring, DEDUP_TOL_MM);
+        if cleaned.len() >= 3 {
+            *ring = cleaned;
+        }
     }
     Ok(gaps)
 }
@@ -1220,6 +1316,7 @@ mod cohesive_tests {
             "edge",
             &mut shapes,
             &repair_settings(style, gap_join),
+            &[],
             &[],
         )
         .unwrap();
@@ -1288,7 +1385,7 @@ mod cohesive_tests {
             tan_in: [-1.0, 0.0],
             tan_out: [0.0, -1.0],
         };
-        let fill = bezier_fill(&ring, &mouth, &[(&ring, bounds)]).unwrap();
+        let fill = bezier_fill(&ring, &mouth, &[(&ring, bounds)]);
         let end = fill
             .iter()
             .position(|&p| (p[0] - ring[5][0]).hypot(p[1] - ring[5][1]) < 1e-9)
@@ -1408,6 +1505,48 @@ mod cohesive_tests {
     }
 
     #[test]
+    fn repair_without_fills_keeps_full_corner_fillets() {
+        let rect: Path = vec![[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        let (shapes, gaps) = repaired(&rect, OutlineCleanupStyle::Cohesive, OutlineGapJoin::Round);
+        assert!(gaps.is_empty());
+        assert_eq!(
+            shapes,
+            vec![vec![rect]],
+            "no detection subdivision may leak"
+        );
+        let settings = OutlineSettings {
+            corners: CornerStyle::Fillet,
+            size: 2.0,
+            ..Default::default()
+        };
+        let (_, reduced, _) = finish(shapes, &settings).unwrap();
+        assert_eq!(reduced, None, "2 mm fillets must fit the 30 mm edges");
+    }
+
+    #[test]
+    fn port_keepouts_keep_the_mouth_in_front_of_a_flush_port_open() {
+        // A port flush with the notch floor (y = 20) faces up into the notch.
+        let keepout: Path = vec![[18.0, 20.0], [22.0, 20.0], [22.0, 60.0], [18.0, 60.0]];
+        let doc = ProjectDoc::empty("case", "Case");
+        let mut shapes: Shapes = vec![vec![u_notch()]];
+        let settings = repair_settings(OutlineCleanupStyle::Cohesive, OutlineGapJoin::Bevel);
+        let gaps = repair(&doc, "edge", &mut shapes, &settings, &[], &[keepout]).unwrap();
+        assert!(!gaps.is_empty(), "the notch is still detected and listed");
+        let outer = &shapes[0][0];
+        for point in [[20.0, 25.0], [16.0, 25.0]] {
+            assert!(
+                !path_contains(outer, point),
+                "the whole mouth in front of the port stays open, with no slot beside it"
+            );
+        }
+        // A keepout elsewhere leaves the notch fill alone.
+        let far: Path = vec![[80.0, 20.0], [84.0, 20.0], [84.0, 60.0], [80.0, 60.0]];
+        let mut shapes: Shapes = vec![vec![u_notch()]];
+        repair(&doc, "edge", &mut shapes, &settings, &[], &[far]).unwrap();
+        assert!(path_contains(&shapes[0][0], [20.0, 25.0]));
+    }
+
+    #[test]
     fn stepped_preserves_open_stairs_but_fills_u_pockets() {
         let (shapes, gaps) = repaired(
             &stair_step(),
@@ -1416,10 +1555,12 @@ mod cohesive_tests {
         );
         // Rejected open steps are preserved structurally, never listed as gaps.
         assert!(gaps.is_empty(), "open steps list no gaps under stepped");
+        // ... and returned without the detection frame's 2 mm subdivision, which would
+        // otherwise throttle every corner fillet of callers that finish directly.
         assert_eq!(
             shapes,
-            canonical_base(&vec![vec![stair_step()]]),
-            "stepped must leave open stair-steps unfilled"
+            vec![vec![stair_step()]],
+            "stepped must leave open stair-steps unfilled and unsubdivided"
         );
         let (filled, _) = repaired(
             &u_notch(),

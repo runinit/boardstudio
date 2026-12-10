@@ -191,7 +191,6 @@ name = "boardstudio-application"
 version = "0.1.0"
 dependencies = [
  "boardstudio-core-engine",
- "boardstudio-footprints",
  "boardstudio-model",
  "serde_json",
 ]

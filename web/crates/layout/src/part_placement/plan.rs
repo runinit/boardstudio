@@ -6,7 +6,7 @@ use boardstudio_model::mechanical::pair as mirror_pair_math;
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
     Contour, EditOperation, OutlineFeature, Part, PartDefinition, PartKind, Pose2, ProjectDoc,
-    SceneDelta, Side, Vec2,
+    Side, Vec2,
 };
 use boardstudio_web_ui_model::state::LayoutSnapSettings;
 
@@ -201,24 +201,6 @@ pub fn placement_gap(settings: &LayoutSnapSettings) -> Option<f64> {
 pub struct PlacementSnapResult {
     pub at: Vec2,
     pub guide: Option<SnapGuide>,
-}
-
-/// Active board's outline contours from `SceneDelta` (falling back to legacy
-/// single-board `scene.contours` when `board_contours` has no entry).
-pub fn board_contours_for_board<'a>(
-    document: &ProjectDoc,
-    scene: &'a SceneDelta,
-    board_id: &str,
-) -> Option<&'a [Contour]> {
-    scene
-        .board_contours
-        .iter()
-        .find(|entry| entry.board_id == board_id)
-        .map(|entry| entry.contours.as_slice())
-        .or_else(|| {
-            (document.boards.len() <= 1 && !scene.contours.is_empty())
-                .then_some(scene.contours.as_slice())
-        })
 }
 
 pub fn snap_placement_at(

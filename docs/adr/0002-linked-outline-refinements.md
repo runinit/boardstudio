@@ -1,5 +1,9 @@
 ---
 status: accepted
+touches:
+  - core/crates/kernel/src/outline_versions.rs
+  - core/crates/kernel/src/outline_edit/
+  - core/crates/kernel/src/geometry/
 ---
 
 # Keep accepted outline refinements linked

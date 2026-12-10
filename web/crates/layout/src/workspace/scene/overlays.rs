@@ -312,11 +312,41 @@ struct SnapPill {
     label: String,
 }
 
+/// Visible world rectangle `(min_x, max_x, min_y, max_y)` of the live camera view. The
+/// scene draws world geometry inside `scale(1,-1)`, so world Y is the negated SVG Y.
+fn visible_world_rect(camera: &SceneBounds) -> (f64, f64, f64, f64) {
+    (
+        camera.view_x,
+        camera.view_x + camera.width,
+        -(camera.view_y + camera.height),
+        -camera.view_y,
+    )
+}
+
+/// Keeps a pill of `size` inside `view` with `inset` clearance, so a long guide line whose
+/// midpoint lies off-screen still shows its label at the nearest visible spot.
+fn clamp_pill_center(center: Vec2, size: Vec2, view: (f64, f64, f64, f64), inset: f64) -> Vec2 {
+    let (min_x, max_x, min_y, max_y) = view;
+    let clamp_axis = |value: f64, half: f64, lo: f64, hi: f64| {
+        let (lo, hi) = (lo + half + inset, hi - half - inset);
+        if lo <= hi {
+            value.clamp(lo, hi)
+        } else {
+            (lo + hi) * 0.5
+        }
+    };
+    Vec2 {
+        x: clamp_axis(center.x, size.x * 0.5, min_x, max_x),
+        y: clamp_axis(center.y, size.y * 0.5, min_y, max_y),
+    }
+}
+
 fn layout_snap_pills(
     guide: &SnapGuide,
     lines: &[SnapGuideLine],
     world_width: f64,
     surface_w: f64,
+    view: (f64, f64, f64, f64),
 ) -> Vec<SnapPill> {
     let px = |p: f64| ui_px_to_world(p, world_width, surface_w);
     let font_size = px(10.5);
@@ -348,17 +378,25 @@ fn layout_snap_pills(
         } else {
             guide.at
         };
-        let mut center = if dy.abs() > dx.abs() {
+        let mut center = clamp_pill_center(
+            if dy.abs() > dx.abs() {
+                Vec2 {
+                    x: base.x + pill_width * 0.5 + px(10.0),
+                    y: base.y,
+                }
+            } else {
+                Vec2 {
+                    x: base.x,
+                    y: base.y + pill_height * 0.5 + px(8.0),
+                }
+            },
             Vec2 {
-                x: base.x + pill_width * 0.5 + px(10.0),
-                y: base.y,
-            }
-        } else {
-            Vec2 {
-                x: base.x,
-                y: base.y + pill_height * 0.5 + px(8.0),
-            }
-        };
+                x: pill_width,
+                y: pill_height,
+            },
+            view,
+            margin,
+        );
         // Nudge downward (negative world Y inside scale(1,-1)) if overlapping a prior pill.
         for _ in 0..4 {
             let collides = pills.iter().any(|other| {
@@ -385,12 +423,13 @@ fn layout_snap_pills(
 
 pub(super) fn snap_guide_overlay(
     guide: Option<&SnapGuide>,
-    width: f64,
+    camera: &SceneBounds,
     zoom_surface_size: Signal<(f64, f64)>,
 ) -> Element {
     let Some(guide) = guide else {
         return rsx! {};
     };
+    let width = camera.width;
     let raw_surface_w = zoom_surface_size().0;
     let surface_w = if raw_surface_w > 1.0 {
         raw_surface_w
@@ -398,7 +437,7 @@ pub(super) fn snap_guide_overlay(
         1000.0
     };
     let lines = resolved_guide_lines(guide);
-    let pills = layout_snap_pills(guide, &lines, width, surface_w);
+    let pills = layout_snap_pills(guide, &lines, width, surface_w, visible_world_rect(camera));
     let font_size = ui_px_to_world(10.5, width, surface_w);
     let pill_rx = ui_px_to_world(4.0, width, surface_w);
     let pill_stroke = ui_px_to_world(0.9, width, surface_w);
@@ -868,5 +907,25 @@ pub(crate) fn use_outline_overlay(
         outline_snap_settings,
         canvas_grid,
         outline_overlay_key,
+    }
+}
+
+#[cfg(test)]
+mod snap_pill_tests {
+    use super::{Vec2, clamp_pill_center};
+
+    #[test]
+    fn snap_pills_stay_inside_the_visible_view() {
+        let view = (0.0, 100.0, -50.0, 50.0);
+        let size = Vec2 { x: 20.0, y: 4.0 };
+        // Midpoint of a long edge far off-screen to the right and above.
+        let clamped = clamp_pill_center(Vec2 { x: 400.0, y: 300.0 }, size, view, 1.0);
+        assert_eq!(clamped, Vec2 { x: 89.0, y: 47.0 });
+        // A pill already in view does not move.
+        let inside = Vec2 { x: 30.0, y: 0.0 };
+        assert_eq!(clamp_pill_center(inside, size, view, 1.0), inside);
+        // A view narrower than the pill centers it.
+        let narrow = clamp_pill_center(inside, size, (0.0, 10.0, -50.0, 50.0), 1.0);
+        assert_eq!(narrow.x, 5.0);
     }
 }

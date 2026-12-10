@@ -19,6 +19,7 @@ pub use board::{
 pub use compose::{
     ComposedOutline, OutlineCache, feature_source_contours, generated_source, retained_cutout,
 };
+pub use features::shares_mirrored_gaps;
 pub use projection::{
     BoardSceneGeometry, OutlineProjection, board_contours, board_outline_scenes,
     board_scene_geometry, outlines, outlines_with_board_reuse,

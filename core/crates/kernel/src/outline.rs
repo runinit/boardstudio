@@ -15,6 +15,7 @@ use crate::model::{
     RingSegment, Side, Vec2,
 };
 use boardstudio_contracts::{path_contains, path_signed_area};
+pub(super) use cleanup::automatic_bridge_id;
 pub(crate) use cleanup::clean_ring;
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
@@ -410,12 +411,13 @@ pub(super) fn envelope(
     }
     let feature = feature_id.unwrap_or("case-fallback");
     let mut clipper = OutlineClipper::default();
-    let (mut shapes, notices, envelopes) = union_part_envelopes(
+    let (mut shapes, notices, envelopes, port_keepouts) = union_part_envelopes(
         doc,
         &selected,
         &defs,
         feature_id,
         margin,
+        repair.edge_clearance,
         reuse,
         &mut clipper,
     )?;
@@ -446,7 +448,14 @@ pub(super) fn envelope(
         bridging.widen_necks(&mut shapes, repair.minimum_connection_width, selected.len())?;
     }
     let bridges = bridging.bridges;
-    let gaps = cleanup::repair(doc, feature, &mut shapes, &repair, &envelopes)?;
+    let gaps = cleanup::repair(
+        doc,
+        feature,
+        &mut shapes,
+        &repair,
+        &envelopes,
+        &port_keepouts,
+    )?;
     Ok(FeatureShape {
         shapes,
         notices,
@@ -455,16 +464,20 @@ pub(super) fn envelope(
     })
 }
 
-type PartEnvelopes<'a> = (Shapes, Vec<String>, Vec<(&'a str, Shapes)>);
+/// The union, missing-keycap notices, each part's envelope, and the no-fill strips in
+/// front of flushed ports.
+type PartEnvelopes<'a> = (Shapes, Vec<String>, Vec<(&'a str, Shapes)>, Vec<Path>);
 
 /// Expand every selected part's envelope and union them in selection order,
 /// returning the union, the missing-keycap notices and each part's envelope.
+#[allow(clippy::too_many_arguments)]
 fn union_part_envelopes<'a>(
     doc: &ProjectDoc,
     selected: &[&'a Part],
     defs: &BTreeMap<&String, &PartDefinition>,
     feature_id: Option<&str>,
     margin: f64,
+    edge_clearance: f64,
     mut reuse: Option<&mut EnvelopeReuse<'_>>,
     clipper: &mut OutlineClipper,
 ) -> Result<PartEnvelopes<'a>, String> {
@@ -488,6 +501,7 @@ fn union_part_envelopes<'a>(
     let mut notices = vec![];
     let mut fallback_definitions = BTreeSet::new();
     let mut envelopes = vec![];
+    let mut port_keepouts = vec![];
     // Ticket 12: envelopes read the evaluated board pose, so half-frame
     // parts outline where the canvas draws them.
     let pose_index = crate::matrix::layout::EvaluatedPartIndex::build(doc);
@@ -556,7 +570,15 @@ fn union_part_envelopes<'a>(
             reuse.as_deref_mut(),
             &mut quad_offsets,
         )?;
-        let expanded = flush_port_envelope(p, d, &pose, feature_id.is_some(), expanded);
+        let expanded = flush_port_envelope(
+            p,
+            d,
+            &pose,
+            feature_id.is_some(),
+            edge_clearance,
+            expanded,
+            &mut port_keepouts,
+        );
         if index >= reused_len {
             pending_batch.extend(expanded.iter().cloned());
             if index + 1 == prefix_len
@@ -587,7 +609,7 @@ fn union_part_envelopes<'a>(
         );
         snap_shapes(&mut shapes);
     }
-    Ok((shapes, notices, envelopes))
+    Ok((shapes, notices, envelopes, port_keepouts))
 }
 
 /// The validated local envelope of one part: its keycap rectangle, or else its
@@ -628,6 +650,33 @@ fn local_envelope(p: &Part, d: &PartDefinition, keycap_size: Option<Vec2>) -> Re
     Ok(local_path)
 }
 
+/// One part's world envelope source (keycap rectangle or courtyard, before margin) and
+/// its flush port datums at the evaluated board pose, as the automatic envelope sees
+/// them. `None` when the part has no valid envelope source.
+pub(crate) fn part_world_footprint(
+    doc: &ProjectDoc,
+    part: &Part,
+    definition: &PartDefinition,
+) -> Option<(Path, Vec<crate::ports::PortDatum>)> {
+    let keycap = if definition.kind == PartKind::Switch {
+        part.keycap.or(definition.keycap)
+    } else {
+        None
+    };
+    let mut path = local_envelope(part, definition, keycap).ok()?;
+    let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
+    let (sin, cos) = pose.rotation.to_radians().sin_cos();
+    for q in &mut path {
+        let [x, y] = *q;
+        *q = [pose.at.x + x * cos - y * sin, pose.at.y + x * sin + y * cos];
+    }
+    let datums = crate::ports::resolve_interfaces(part, definition)
+        .iter()
+        .filter_map(|interface| crate::ports::datum_world(part.side.clone(), &pose, interface))
+        .collect();
+    Some((path, datums))
+}
+
 /// Offset one world envelope by its margin, reusing the cached offset of an
 /// unmoved part or the last matching quad solution of a moved one.
 fn expand_part(
@@ -660,13 +709,18 @@ fn expand_part(
 /// PCB outline stops at the USB-C port, side-switch actuator or TRRS edge instead of
 /// wrapping margin past it. Full board margin survives on every non-port side. An
 /// explicit per-part `outline.margin` override keeps the unclipped envelope, and a
-/// datum that would exclude required pads or drills is skipped (never clip behind pads).
+/// datum that would exclude required pads or drills, or leave them closer to the cut
+/// than `edge_clearance`, is skipped (never clip behind pads). Every applied datum
+/// records its port-width strip in `keepouts` so later gap cleanup cannot fill the
+/// opening back in front of the port.
 fn flush_port_envelope(
     part: &Part,
     definition: &PartDefinition,
     pose: &Pose2,
     honor_margin_override: bool,
+    edge_clearance: f64,
     expanded: Shapes,
+    keepouts: &mut Vec<Path>,
 ) -> Shapes {
     if honor_margin_override
         && part
@@ -686,6 +740,17 @@ fn flush_port_envelope(
         let Some(datum) = crate::ports::datum_world(part.side.clone(), pose, interface) else {
             continue;
         };
+        let clearance = if edge_clearance.is_finite() {
+            edge_clearance.max(0.0)
+        } else {
+            0.0
+        };
+        if required.iter().any(|point| {
+            (point[0] - datum.at.x) * datum.out.x + (point[1] - datum.at.y) * datum.out.y
+                > 1e-9 - clearance
+        }) {
+            continue;
+        }
         let Some(candidate) = crate::ports::clip_shapes_to_datum(&clipped, &datum) else {
             continue;
         };
@@ -696,8 +761,32 @@ fn flush_port_envelope(
             continue;
         }
         clipped = candidate;
+        if interface.width.is_finite() && interface.width > 0.0 {
+            keepouts.push(port_keepout(&datum, interface.width));
+        }
     }
     clipped
+}
+
+/// Depth (mm) of the no-fill strip in front of a flushed port: the plug and cable need
+/// the whole line of sight, so any automatic fill anywhere along it would block them.
+const PORT_KEEPOUT_DEPTH_MM: f64 = 200.0;
+
+/// The CCW strip, one port width wide, from the flush datum outward.
+fn port_keepout(datum: &crate::ports::PortDatum, width: f64) -> Path {
+    let half = width / 2.0;
+    let tangent = [-datum.out.y, datum.out.x];
+    let at = [datum.at.x, datum.at.y];
+    let far = [
+        at[0] + datum.out.x * PORT_KEEPOUT_DEPTH_MM,
+        at[1] + datum.out.y * PORT_KEEPOUT_DEPTH_MM,
+    ];
+    vec![
+        [at[0] - tangent[0] * half, at[1] - tangent[1] * half],
+        [far[0] - tangent[0] * half, far[1] - tangent[1] * half],
+        [far[0] + tangent[0] * half, far[1] + tangent[1] * half],
+        [at[0] + tangent[0] * half, at[1] + tangent[1] * half],
+    ]
 }
 
 /// World-space points the port-flush clip must keep: pad corners, drill centers and
@@ -750,11 +839,14 @@ fn required_support_points(
         {
             continue;
         }
+        // Sixteen rim samples bound the chord sag below 2% of the radius, so a datum
+        // at any angle cannot cut a hole between samples unnoticed.
         let radius = hole.diameter / 2.0;
-        for (dx, dy) in [(radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)] {
+        for step in 0..16 {
+            let (sin, cos) = (f64::from(step) * std::f64::consts::TAU / 16.0).sin_cos();
             points.push(world(Vec2 {
-                x: hole.at.x + dx,
-                y: hole.at.y + dy,
+                x: hole.at.x + radius * cos,
+                y: hole.at.y + radius * sin,
             }));
         }
     }
@@ -782,7 +874,7 @@ struct Bridging<'a> {
 
 impl Bridging<'_> {
     fn record(&mut self, authored: Option<&str>, width: f64, path: &Path, ends: &[Vec2]) {
-        self.bridges.push(cleanup::bridge_metadata(
+        let bridge = cleanup::bridge_metadata(
             self.doc,
             self.feature,
             authored,
@@ -790,7 +882,9 @@ impl Bridging<'_> {
             path,
             ends,
             self.envelopes,
-        ));
+            &self.bridges,
+        );
+        self.bridges.push(bridge);
     }
 
     /// Authored paths join islands before the nearest automatic bridges are chosen.
@@ -1435,8 +1529,15 @@ mod validation_tests {
                 datum_extent(&expanded, &datum) > 1.0,
                 "{source}: the 3 mm margin must carry the envelope past the datum"
             );
-            let flushed =
-                flush_port_envelope(&part, &definition, &part.pose, true, expanded.clone());
+            let flushed = flush_port_envelope(
+                &part,
+                &definition,
+                &part.pose,
+                true,
+                0.0,
+                expanded.clone(),
+                &mut vec![],
+            );
             let flush = datum_extent(&flushed, &datum);
             assert!(
                 flush.abs() < 0.001,
@@ -1489,7 +1590,15 @@ mod validation_tests {
         assert!((datum.out.x + 1.0).abs() < 1e-9 && datum.out.y.abs() < 1e-9);
         assert!((datum.at.x + 2.845).abs() < 1e-9);
         let expanded = expanded_world_envelope(&part, &definition, 3.0);
-        let flushed = flush_port_envelope(&part, &definition, &part.pose, true, expanded);
+        let flushed = flush_port_envelope(
+            &part,
+            &definition,
+            &part.pose,
+            true,
+            0.0,
+            expanded,
+            &mut vec![],
+        );
         assert!(datum_extent(&flushed, &datum).abs() < 0.001);
         for point in required_support_points(&part, &definition, &part.pose) {
             assert!(shapes_contain(&flushed, point));
@@ -1507,12 +1616,28 @@ mod validation_tests {
             margin: Some(5.0),
             allow_body_overhang: false,
         });
-        let kept = flush_port_envelope(&part, &definition, &part.pose, true, expanded.clone());
+        let kept = flush_port_envelope(
+            &part,
+            &definition,
+            &part.pose,
+            true,
+            0.0,
+            expanded.clone(),
+            &mut vec![],
+        );
         assert_eq!(
             kept, expanded,
             "an explicit margin keeps the unclipped envelope"
         );
-        let reclipped = flush_port_envelope(&part, &definition, &part.pose, false, expanded);
+        let reclipped = flush_port_envelope(
+            &part,
+            &definition,
+            &part.pose,
+            false,
+            0.0,
+            expanded,
+            &mut vec![],
+        );
         let interfaces = crate::ports::resolve_interfaces(&part, &definition);
         let datum =
             crate::ports::datum_world(part.side.clone(), &part.pose, &interfaces[0]).unwrap();
@@ -1537,7 +1662,15 @@ mod validation_tests {
         });
         let part = port_test_part(source, Side::Front);
         let expanded = expanded_world_envelope(&part, &definition, 3.0);
-        let flushed = flush_port_envelope(&part, &definition, &part.pose, true, expanded.clone());
+        let flushed = flush_port_envelope(
+            &part,
+            &definition,
+            &part.pose,
+            true,
+            0.0,
+            expanded.clone(),
+            &mut vec![],
+        );
         assert_eq!(
             flushed, expanded,
             "the clip must never run behind required pads"

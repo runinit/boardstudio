@@ -151,16 +151,11 @@ impl Session {
             .filter(|(gesture, _)| gesture.pointer_id == pointer_id)?;
         g.pixels_per_world = pixels_per_world.or(g.pixels_per_world);
         g.alt = alt;
-        let board_contours = snapshot
-            .scene
-            .board_contours
-            .iter()
-            .find(|entry| entry.board_id == self.model.active_board_id)
-            .map(|entry| entry.contours.as_slice())
-            .or_else(|| {
-                (snapshot.document.boards.len() <= 1 && !snapshot.scene.contours.is_empty())
-                    .then_some(snapshot.scene.contours.as_slice())
-            });
+        let board_contours = crate::interactions::board_contours_for(
+            &snapshot.document,
+            &snapshot.scene,
+            &self.model.active_board_id,
+        );
         let (positions, guide) = normalize_drag_with_contours(
             &snapshot.document,
             &g.start,

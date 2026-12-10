@@ -14,7 +14,6 @@ use crate::{
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
-use boardstudio_model::mirrored_half::MirrorDestination;
 use boardstudio_model::model::{
     Contour, EditOperation, OutlineConnection, OutlineFeature, OutlineGap, OutlineRepairSettings,
     OutlineSettings, Part, ProjectDoc, Vec2,
@@ -115,44 +114,19 @@ pub struct OutlineSettingsData {
     /// The margin the envelope-tied controls edit: Generated's, or a linked refinement's own.
     pub envelope_margin: Option<f64>,
     pub gaps: Vec<OutlineGap>,
-    /// Whether the board has mirrored halves, so keeping one source-half gap
-    /// applies to both halves.
-    pub board_is_mirrored: bool,
+    /// Whether the outline solves mirrored halves together, so keeping one
+    /// source-half gap applies to both halves.
+    pub shares_mirrored_gaps: bool,
 }
 
-/// Whether `board_id` has mirrored halves: a layout-level stored-gap mirror
-/// link or a mirrored pair touching the board (either destination form).
-pub(crate) fn board_is_mirrored(document: &ProjectDoc, board_id: &str) -> bool {
-    if document.layouts.iter().any(|layout| {
-        layout.board_id == board_id
-            && (layout.mirror_link.is_some()
-                || document.layouts.iter().any(|other| {
-                    other
-                        .mirror_link
-                        .as_ref()
-                        .is_some_and(|link| link.source_id == layout.id)
-                }))
-    }) {
-        return true;
-    }
-    document.mirrored_pairs.iter().any(|pair| {
-        pair_destination_touches_board(document, &pair.source, board_id)
-            || pair_destination_touches_board(document, &pair.destination, board_id)
-    })
-}
-
-fn pair_destination_touches_board(
-    document: &ProjectDoc,
-    destination: &MirrorDestination,
-    board_id: &str,
-) -> bool {
-    match destination {
-        MirrorDestination::SecondBoard(id) => id == board_id,
-        MirrorDestination::SameBoardLayout(layout_id) => document
-            .layouts
-            .iter()
-            .any(|layout| layout.id == *layout_id && layout.board_id == board_id),
-    }
+/// Whether keeping one gap on `board_id` keeps it on both mirrored halves. Asks the
+/// kernel on the resolved document (derived halves materialized), so the hint follows
+/// the envelope mode that actually ran rather than the mere presence of a mirror.
+fn shares_mirrored_gaps(document: &ProjectDoc, board_id: &str) -> bool {
+    boardstudio_core_kernel::geometry::shares_mirrored_gaps(
+        &boardstudio_application::resolved_document(document),
+        board_id,
+    )
 }
 
 #[derive(Clone, PartialEq)]
@@ -453,7 +427,7 @@ pub fn project_outline_inspector(
             repair,
             envelope_margin,
             gaps: scene.map_or_else(Vec::new, |s| s.gaps.clone()),
-            board_is_mirrored: board_is_mirrored(&snapshot.document, &board_id),
+            shares_mirrored_gaps: shares_mirrored_gaps(&snapshot.document, &board_id),
         },
     })
 }
@@ -619,7 +593,7 @@ pub fn commit_outline_action(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boardstudio_model::mirrored_half::MirroredPair;
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
     use boardstudio_model::model::{Board, Layout, LayoutMirrorLink, Pose2};
 
     fn board(id: &str) -> Board {
@@ -678,13 +652,9 @@ mod tests {
     }
 
     #[test]
-    fn board_is_mirrored_covers_layout_links_and_pair_destinations() {
+    fn shared_gap_hint_follows_the_shared_mirror_solve_only() {
         let mut link = plain_document();
         link.layouts[0].mirror_link = Some(mirror_link("layout"));
-        let mut linked_source = plain_document();
-        linked_source
-            .layouts
-            .push(layout("mirror", "board", Some(mirror_link("layout"))));
         let mut same_board = plain_document();
         same_board.layouts.push(layout("mirror", "board", None));
         same_board.mirrored_pairs.push(pair(
@@ -706,26 +676,19 @@ mod tests {
             MirrorDestination::SecondBoard("other".into()),
             MirrorDestination::SecondBoard("mirror-board".into()),
         ));
-        let mut foreign_link = plain_document();
-        foreign_link.boards.push(board("other"));
-        foreign_link.layouts.push(layout(
-            "other-layout",
-            "other",
-            Some(mirror_link("other-layout")),
-        ));
 
         let cases = [
             ("plain", plain_document(), false),
-            ("layout link", link, true),
-            ("link source side", linked_source, true),
-            ("same-board pair", same_board, true),
+            // Legacy layout links solve and list each half's gaps separately.
+            ("layout link", link, false),
+            // No part envelope solved once on the source half.
+            ("same-board pair without a shared solve", same_board, false),
             ("second-board pair", second_board, true),
             ("pair elsewhere", elsewhere, false),
-            ("link elsewhere", foreign_link, false),
         ];
         for (name, document, expected) in cases {
             assert_eq!(
-                board_is_mirrored(&document, "board"),
+                shares_mirrored_gaps(&document, "board"),
                 expected,
                 "case: {name}"
             );

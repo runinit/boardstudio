@@ -1,5 +1,7 @@
 ---
 status: accepted
+touches:
+  - core/crates/kernel/src/matrix/layout/
 ---
 
 # Adaptive spacing keeps split outlines apart after every committed edit

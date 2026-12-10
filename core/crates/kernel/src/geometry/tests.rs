@@ -439,7 +439,18 @@ fn mirrored_pair_doc(mapping: Pose2, stagger: f64, splay: f64) -> ProjectDoc {
             generator_parameters: None,
         });
         let mirrored_at = pair::forward(mapping, at);
-        let mirrored_id = format!("mkey-{index}");
+        // The model derives mirrored part ids; outline mirroring resolves pairs through it.
+        let mirrored_id = boardstudio_model::mirrored_half::mirrored_entity_id(
+            &MirroredPair {
+                id: "pair".into(),
+                source: MirrorDestination::SameBoardLayout("left".into()),
+                destination: MirrorDestination::SameBoardLayout("right".into()),
+                mapping,
+                overrides: vec![],
+            },
+            "part",
+            &id,
+        );
         doc.parts.push(Part {
             anchor: None,
             id: mirrored_id.clone(),
@@ -557,7 +568,20 @@ fn same_board_mirror_is_vertex_exact_and_lists_source_gaps_once() {
         assert_eq!(solved.bridges.len() % 2, 0);
         let (source_bridges, mirrored_bridges) = solved.bridges.split_at(solved.bridges.len() / 2);
         for (left, right) in source_bridges.iter().zip(mirrored_bridges.iter()) {
-            assert!(right.id.starts_with("4/pair/bridge/"));
+            assert!(
+                right.id.starts_with("edge:bridge:"),
+                "mirrored automatic bridges reuse the solve-time identity, got {}",
+                right.id
+            );
+            assert_ne!(
+                right.id, left.id,
+                "mirrored bridge ids must differ from their source"
+            );
+            assert!(
+                right.part_ids.windows(2).all(|pair| pair[0] <= pair[1]),
+                "mirrored part ids must be sorted, got {:?}",
+                right.part_ids
+            );
             assert_eq!(left.points.len(), right.points.len());
             let mut reflected: Vec<Vec2> = left
                 .points
@@ -585,6 +609,121 @@ fn same_board_mirror_is_vertex_exact_and_lists_source_gaps_once() {
             }
         }
     }
+}
+
+#[test]
+fn mirrored_automatic_bridge_ids_survive_the_per_half_fallback() {
+    use boardstudio_model::mirrored_half::{MirrorOverride, PartOverride, mirrored_part_id};
+    for (mapping, stagger, splay) in [
+        (
+            Pose2 {
+                at: Vec2 { x: 200.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            6.0,
+            0.0,
+        ),
+        (
+            Pose2 {
+                at: Vec2 { x: 200.0, y: 0.0 },
+                rotation: 30.0,
+            },
+            6.0,
+            12.0,
+        ),
+    ] {
+        let doc = mirrored_pair_doc(mapping, stagger, splay);
+        assert!(shares_mirrored_gaps(&doc, "board"));
+        let pair = &doc.mirrored_pairs[0];
+        let mut wanted = [
+            mirrored_part_id(&doc, pair, "key-0"),
+            mirrored_part_id(&doc, pair, "key-2"),
+        ];
+        wanted.sort();
+        let wanted = wanted.to_vec();
+        let solved = feature_geometry(&doc, &doc.outline[0]).unwrap();
+        let mirrored_id = solved
+            .bridges
+            .iter()
+            .find(|bridge| !bridge.authored && bridge.part_ids == wanted)
+            .unwrap_or_else(|| {
+                panic!(
+                    "pure-mirror solve must bridge mirrored key-0/key-2, got {:?}",
+                    solved
+                        .bridges
+                        .iter()
+                        .map(|bridge| &bridge.part_ids)
+                        .collect::<Vec<_>>()
+                )
+            })
+            .id
+            .clone();
+        // Rotating the mirrored key-3 breaks the exact reflection and forces the
+        // per-half fallback; the untouched key-0/key-2 bridge keeps its id.
+        let mut skewed = doc.clone();
+        let index = skewed
+            .parts
+            .iter()
+            .position(|part| part.id.ends_with("/part/key-3"))
+            .unwrap();
+        skewed.parts[index].pose.rotation += 15.0;
+        assert!(!shares_mirrored_gaps(&skewed, "board"));
+        let per_half = feature_geometry(&skewed, &skewed.outline[0]).unwrap();
+        let kept = per_half
+            .bridges
+            .iter()
+            .find(|bridge| !bridge.authored && bridge.part_ids == wanted)
+            .unwrap();
+        assert_eq!(kept.id, mirrored_id);
+        // An override on key-3 forces the same fallback without moving any geometry
+        // at all; the untouched bridge keeps its id here too.
+        let mut overridden = doc.clone();
+        overridden.mirrored_pairs[0].overrides.push(PartOverride {
+            source_id: "key-3".into(),
+            state: MirrorOverride::Omitted,
+        });
+        assert!(!shares_mirrored_gaps(&overridden, "board"));
+        let per_half = feature_geometry(&overridden, &overridden.outline[0]).unwrap();
+        let kept = per_half
+            .bridges
+            .iter()
+            .find(|bridge| !bridge.authored && bridge.part_ids == wanted)
+            .unwrap();
+        assert_eq!(kept.id, mirrored_id);
+    }
+}
+
+#[test]
+fn inexact_mirror_halves_solve_per_half_and_do_not_share_gaps() {
+    let mapping = Pose2 {
+        at: Vec2 { x: 200.0, y: 0.0 },
+        rotation: 0.0,
+    };
+    let doc = mirrored_pair_doc(mapping, 6.0, 0.0);
+    assert!(shares_mirrored_gaps(&doc, "board"));
+    // Turning one destination part off its reflected heading means reflecting the
+    // source half would no longer draw that half's actual footprint.
+    let mut skewed = doc.clone();
+    let index = skewed
+        .parts
+        .iter()
+        .position(|part| part.id.ends_with("/part/key-0"))
+        .unwrap();
+    skewed.parts[index].pose.rotation += 15.0;
+    assert!(!shares_mirrored_gaps(&skewed, "board"));
+    let per_half = feature_geometry(&skewed, &skewed.outline[0]).unwrap();
+    let source_side =
+        crate::outline_versions::axis_signed_distance(mapping, skewed.parts[0].pose.at) < 0.0;
+    assert!(
+        per_half
+            .gaps
+            .iter()
+            .any(|gap| gap.points.iter().any(|control| {
+                let world = crate::outline_controls::point(&skewed, control).unwrap();
+                (crate::outline_versions::axis_signed_distance(mapping, world) < 0.0) != source_side
+            })),
+        "the per-half solve lists the destination half's own gaps"
+    );
 }
 
 #[test]

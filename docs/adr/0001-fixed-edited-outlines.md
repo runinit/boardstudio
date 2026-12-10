@@ -1,5 +1,8 @@
 ---
 status: accepted
+touches:
+  - core/crates/kernel/src/outline_versions.rs
+  - core/crates/kernel/src/outline_edit/
 ---
 
 # Keep edited board outlines fixed
