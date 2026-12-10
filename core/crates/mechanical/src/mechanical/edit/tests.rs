@@ -2883,4 +2883,426 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
     );
 }
 
+// ---- lane 1: gasket validation & fit attribution ----
+
+fn support_anchor(
+    id: &str,
+    region_id: &str,
+    outline_key: &str,
+    anchor: f64,
+    length: Option<f64>,
+    width: Option<f64>,
+) -> MechanicalGasketAnchor {
+    MechanicalGasketAnchor {
+        length,
+        width,
+        placement: None,
+        id: id.into(),
+        region_id: region_id.into(),
+        outline_key: outline_key.into(),
+        anchor,
+        unlinked: false,
+    }
+}
+
+fn gasket_document() -> ProjectDoc {
+    let mut doc = document();
+    let config = doc.mechanical.as_mut().unwrap();
+    config.mount = MechanicalMount::Gasket;
+    config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+    config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+    doc
+}
+
+#[test]
+fn gasket_support_placement_validates_associations_and_dimensions() {
+    let valid = || support_anchor("board:0", "board", "key", 0.25, Some(20.0), Some(3.0));
+    for (name, anchors, field) in [
+        (
+            "empty region",
+            vec![support_anchor("board:0", "", "key", 0.25, None, None)],
+            "region",
+        ),
+        (
+            "blank region",
+            vec![support_anchor("board:0", "   ", "key", 0.25, None, None)],
+            "region",
+        ),
+        (
+            "empty outline",
+            vec![support_anchor("board:0", "board", "", 0.25, None, None)],
+            "outline",
+        ),
+        (
+            "short length",
+            vec![support_anchor(
+                "board:0",
+                "board",
+                "key",
+                0.25,
+                Some(12.0),
+                None,
+            )],
+            "length",
+        ),
+        (
+            "non-step length",
+            vec![support_anchor(
+                "board:0",
+                "board",
+                "key",
+                0.25,
+                Some(25.0),
+                None,
+            )],
+            "length",
+        ),
+        (
+            "narrow width",
+            vec![support_anchor(
+                "board:0",
+                "board",
+                "key",
+                0.25,
+                None,
+                Some(0.2),
+            )],
+            "width",
+        ),
+        (
+            "anchor range",
+            vec![support_anchor("board:0", "board", "key", 1.5, None, None)],
+            "anchor",
+        ),
+        ("duplicate", vec![valid(), valid()], "Duplicate"),
+        (
+            "empty peer id",
+            vec![valid(), support_anchor("", "board", "key", 0.3, None, None)],
+            "must not be empty",
+        ),
+    ] {
+        let mut doc = gasket_document();
+        let before = doc.clone();
+        let error = apply_change(
+            &mut doc,
+            MechanicalChange::SetGasketSupportPlacement {
+                support_id: "board:0".into(),
+                anchors,
+            },
+        )
+        .expect_err(name);
+        assert!(error.contains(field), "{name}: {error:?} names {field}");
+        assert_eq!(doc, before, "{name} mutates nothing");
+    }
+    // A fully specified placement stores its resized dimensions.
+    let mut doc = gasket_document();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetGasketSupportPlacement {
+            support_id: "board:0".into(),
+            anchors: vec![valid()],
+        },
+    )
+    .unwrap();
+    let anchors = &stored(&doc).gasket_layout.as_ref().unwrap().supports;
+    assert_eq!(anchors.len(), 1);
+    assert_eq!(anchors[0].length, Some(20.0));
+    assert_eq!(anchors[0].width, Some(3.0));
+}
+
+#[test]
+fn magnetic_rail_placement_errors_name_the_rail_and_field() {
+    let invalid = |mutate: fn(&mut crate::model::MagneticRailAnchor)| {
+        let mut anchor = rail("board:rail:0", 0.25);
+        mutate(&mut anchor);
+        anchor
+    };
+    for (name, rails, field) in [
+        (
+            "empty",
+            vec![],
+            "At least one magnetic rail placement is required.",
+        ),
+        ("empty id", vec![invalid(|rail| rail.id.clear())], "rail id"),
+        (
+            "duplicate",
+            vec![rail("board:rail:0", 0.1), rail("board:rail:0", 0.2)],
+            "Duplicate",
+        ),
+        (
+            "empty region",
+            vec![invalid(|rail| rail.region_id.clear())],
+            "region",
+        ),
+        (
+            "empty outline",
+            vec![invalid(|rail| rail.outline_key.clear())],
+            "outline",
+        ),
+        (
+            "anchor range",
+            vec![invalid(|rail| rail.anchor = 1.5)],
+            "anchor",
+        ),
+        (
+            "anchor finite",
+            vec![invalid(|rail| rail.anchor = f64::NAN)],
+            "anchor",
+        ),
+        (
+            "length",
+            vec![invalid(|rail| rail.length = Some(0.0))],
+            "length",
+        ),
+    ] {
+        let mut doc = document();
+        use_magnetic_rails(doc.mechanical.as_mut().unwrap());
+        let before = doc.clone();
+        let error = apply_change(
+            &mut doc,
+            MechanicalChange::SetMagneticRailPlacement { rails },
+        )
+        .expect_err(name);
+        assert!(error.contains(field), "{name}: {error:?} names {field}");
+        assert_eq!(doc, before, "{name} mutates nothing");
+    }
+}
+
+#[test]
+fn closure_thread_rejects_empty_designations() {
+    let mut doc = document();
+    // Rejected before the hardware lookup, so no internal gasket is needed.
+    for thread in ["", "   "] {
+        assert!(
+            apply_change(&mut doc, MechanicalChange::SetClosureThread(thread.into())).is_err(),
+            "{thread:?} must error"
+        );
+    }
+    // Without hardware, a real designation still errors on the lookup.
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetClosureThread("M2 × 0.4".into())
+        )
+        .is_err()
+    );
+    doc.mechanical.as_mut().unwrap().internal_gasket =
+        Some(crate::mechanical::default_internal_gasket());
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetClosureThread("M2.5 × 0.45".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        stored(&doc)
+            .internal_gasket
+            .as_ref()
+            .unwrap()
+            .hardware
+            .thread,
+        "M2.5 × 0.45"
+    );
+}
+
+#[test]
+fn mount_positions_enforce_the_coordinate_limit() {
+    let limit = boardstudio_contracts::MAX_COORDINATE_MM;
+    let mount = |x: f64, y: f64| Mount {
+        id: "m".into(),
+        at: Vec2 { x, y },
+        kind: MountKind::Hole,
+        hole_diameter: 2.2,
+        boss_diameter: None,
+        height: None,
+    };
+    let mut doc = document();
+    let before = doc.clone();
+    let error = apply_change(
+        &mut doc,
+        MechanicalChange::SetMountCollection {
+            collection: MechanicalMountCollection::Suspension,
+            mounts: vec![mount(limit + 1.0, 0.0)],
+        },
+    )
+    .expect_err("over-limit collection");
+    assert!(error.contains("1,000,000"), "{error:?} names the limit");
+    assert_eq!(doc, before);
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetMountCollection {
+            collection: MechanicalMountCollection::Suspension,
+            mounts: vec![mount(limit, -limit)],
+        },
+    )
+    .unwrap();
+    for at in [
+        Vec2 {
+            x: limit + 1.0,
+            y: 0.0,
+        },
+        Vec2 {
+            x: 0.0,
+            y: f64::NAN,
+        },
+    ] {
+        assert!(
+            apply_change(
+                &mut doc,
+                MechanicalChange::SetMountPosition {
+                    collection: MechanicalMountCollection::Suspension,
+                    mount_id: "m".into(),
+                    at,
+                },
+            )
+            .is_err(),
+            "{at:?} must error"
+        );
+    }
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetMountPosition {
+            collection: MechanicalMountCollection::Suspension,
+            mount_id: "m".into(),
+            at: Vec2 { x: 1.0, y: 2.0 },
+        },
+    )
+    .unwrap();
+    assert_eq!(stored(&doc).mounts[0].at, Vec2 { x: 1.0, y: 2.0 });
+}
+
+#[test]
+fn closure_screws_stay_off_gasket_enclosures_without_internal_settings() {
+    // Magnetic rails without internal gasket settings still refuse screws.
+    let mut doc = document();
+    use_magnetic_rails(doc.mechanical.as_mut().unwrap());
+    assert!(stored(&doc).internal_gasket.is_none());
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::AddMount {
+                collection: MechanicalMountCollection::Closure,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetMountCollection {
+                collection: MechanicalMountCollection::Closure,
+                mounts: vec![stale_closure_mount("closure:x")],
+            },
+        )
+        .is_err()
+    );
+    // Suspension mounts stay available there.
+    apply_change(
+        &mut doc,
+        MechanicalChange::AddMount {
+            collection: MechanicalMountCollection::Suspension,
+        },
+    )
+    .unwrap();
+
+    // Discrete-magnet closures keep accepting adopted closure mounts.
+    let mut magnets = document();
+    let mut architecture = crate::model::EnclosureArchitecture::plate_tab_gasket_default();
+    if let crate::model::EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
+        *closure = Some(crate::model::CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        });
+    }
+    magnets.mechanical.as_mut().unwrap().architecture = Some(architecture);
+    apply_change(
+        &mut magnets,
+        MechanicalChange::SetMountCollection {
+            collection: MechanicalMountCollection::Closure,
+            mounts: vec![stale_closure_mount("magnet:outline-0:0")],
+        },
+    )
+    .unwrap();
+
+    // Suspension removal stays unavailable on deserialized architecture-gasket
+    // configurations even when the legacy mount field disagrees.
+    let mut legacy = document();
+    legacy.mechanical.as_mut().unwrap().architecture =
+        Some(crate::model::EnclosureArchitecture::plate_tab_gasket_default());
+    legacy.mechanical.as_mut().unwrap().mounts =
+        vec![stale_closure_mount("case-mechanical-mount-9")];
+    assert!(
+        apply_change(
+            &mut legacy,
+            MechanicalChange::RemoveMount {
+                collection: MechanicalMountCollection::Suspension,
+                mount_id: "case-mechanical-mount-9".into(),
+            },
+        )
+        .is_err()
+    );
+    let mut rigid = document();
+    rigid.mechanical.as_mut().unwrap().mounts =
+        vec![stale_closure_mount("case-mechanical-mount-9")];
+    apply_change(
+        &mut rigid,
+        MechanicalChange::RemoveMount {
+            collection: MechanicalMountCollection::Suspension,
+            mount_id: "case-mechanical-mount-9".into(),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn closure_insert_preset_clamps_to_the_shorter_insert() {
+    let mut doc = document();
+    doc.mechanical.as_mut().unwrap().internal_gasket =
+        Some(crate::mechanical::default_internal_gasket());
+    // Stretch the thread start and lead-in past a short insert.
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetDimension {
+            field: MechanicalDimension::ClosureThreadStart,
+            value: 4.5,
+        },
+    )
+    .unwrap();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetDimension {
+            field: MechanicalDimension::ClosureSeatLeadDepth,
+            value: 4.0,
+        },
+    )
+    .unwrap();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetClosureInsertPreset("m2-3".into()),
+    )
+    .unwrap();
+    let hardware = &stored(&doc).internal_gasket.as_ref().unwrap().hardware;
+    assert_eq!(hardware.insert_length, 3.0);
+    assert_eq!(hardware.thread_start, 2.5);
+    assert_eq!(hardware.engagement, 0.5);
+    assert!(hardware.seat_lead_depth < hardware.seat_depth);
+    assert_close(hardware.seat_lead_depth, 3.45);
+
+    // A same-size preset leaves healthy values alone.
+    let mut doc = document();
+    doc.mechanical.as_mut().unwrap().internal_gasket =
+        Some(crate::mechanical::default_internal_gasket());
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetClosureInsertPreset("m2-3".into()),
+    )
+    .unwrap();
+    let hardware = &stored(&doc).internal_gasket.as_ref().unwrap().hardware;
+    assert_eq!(hardware.thread_start, 0.2);
+    assert_eq!(hardware.seat_lead_depth, 0.25);
+    assert_eq!(hardware.engagement, 2.5);
+}
+
 mod reset_tests;

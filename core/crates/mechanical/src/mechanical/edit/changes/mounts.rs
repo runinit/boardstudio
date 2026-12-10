@@ -3,9 +3,10 @@ use super::super::identity::{IdentityFloor, identity_index_for, reserve_identity
 use super::super::processes::{critical_fit_mut, hardware_mut, resize_closure_insert};
 use super::super::validation::closure_hardware_mut;
 use super::super::validation::{
-    find_item_mut, mount_collection_mut, validate_dimension, validate_mounts,
+    coordinate_is_valid, find_item_mut, mount_collection_mut, validate_dimension, validate_mounts,
 };
 use super::types::{MOUNT_UNAVAILABLE, remove_item};
+use crate::mechanical::types::is_gasket_architecture;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{
     MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension,
@@ -92,6 +93,9 @@ fn try_apply_closure_hardware(
             hardware.fixed_length = *length;
         }
         MechanicalChange::SetClosureThread(thread) => {
+            if thread.trim().is_empty() {
+                return Err("The closure thread designation must not be empty.".into());
+            }
             closure_hardware_mut(configuration)?.thread = thread.clone();
         }
         MechanicalChange::SetClosureScrewLengths(lengths) => {
@@ -351,9 +355,10 @@ fn try_apply_mounts(
         }
         MechanicalChange::AddMount { collection } => {
             if *collection == MechanicalMountCollection::Closure
-                && configuration.internal_gasket.is_some()
+                && (configuration.internal_gasket.is_some()
+                    || is_gasket_architecture(configuration))
             {
-                return Err("Adding closure screws is unavailable with an internal gasket.".into());
+                return Err("Adding closure screws is unavailable for a gasket enclosure.".into());
             }
             // The old first-gap search skipped ids used by the whole document. Keeping
             // those collision exclusions as the high-water mark makes the next id
@@ -392,7 +397,7 @@ fn try_apply_mounts(
                     Some(EnclosureArchitecture::Gasket { .. })
                 )
             {
-                return Err("Adding closure screws is unavailable with an internal gasket.".into());
+                return Err("Adding closure screws is unavailable for a gasket enclosure.".into());
             }
             let height = configuration.plate_to_pcb
                 + configuration.pcb_thickness
@@ -447,7 +452,13 @@ fn try_apply_mounts(
                             ..
                         })
                     );
-                    if configuration.internal_gasket.is_some() && !discrete_magnets {
+                    // Screw closures cannot be written onto a gasket enclosure
+                    // (including magnetic rails without internal gasket
+                    // settings); only discrete-magnet closures accept new ids.
+                    if (configuration.internal_gasket.is_some()
+                        || is_gasket_architecture(configuration))
+                        && !discrete_magnets
+                    {
                         let existing = configuration
                             .closure_mounts
                             .iter()
@@ -459,7 +470,7 @@ fn try_apply_mounts(
                             .any(|mount| !existing.contains(mount.id.as_str()))
                         {
                             return Err(
-                                "Adding closure screws is unavailable with an internal gasket."
+                                "Adding closure screws is unavailable for a gasket enclosure."
                                     .into(),
                             );
                         }
@@ -509,8 +520,8 @@ fn try_apply_mounts(
             mount_id,
             at,
         } => {
-            if mount_id.is_empty() || !at.x.is_finite() || !at.y.is_finite() {
-                return Err("Mount positions must be finite values.".into());
+            if mount_id.is_empty() || !coordinate_is_valid(at.x) || !coordinate_is_valid(at.y) {
+                return Err("Mount positions must be finite and within ±1,000,000 mm.".into());
             }
             let mount = mount_mut(configuration, *collection, mount_id)?;
             mount.at = *at;
@@ -533,7 +544,7 @@ fn try_apply_mounts(
                 return Err(MOUNT_UNAVAILABLE.into());
             }
             if *collection == MechanicalMountCollection::Suspension
-                && configuration.mount == MechanicalMount::Gasket
+                && is_gasket_architecture(configuration)
             {
                 return Err("Suspension mounts are unavailable for a gasket mount.".into());
             }

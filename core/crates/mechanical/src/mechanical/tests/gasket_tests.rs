@@ -2289,3 +2289,73 @@ fn pair_projected_magnetic_rail_corner_bridge_sets_fit_error() {
         "corner-bridging projected rail must report fit_error: {projected:?}"
     );
 }
+
+#[test]
+fn invalid_saved_support_anchor_degrades_to_an_editable_fit_error() {
+    let (mut document, contours) = rectangle_gasket_fixture();
+    document.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: None,
+        two_piece: None,
+    });
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    assert!(
+        !assembly.generation_blocked,
+        "baseline resolves: {:?}",
+        assembly.diagnostics
+    );
+    let first = assembly
+        .gasket_supports
+        .iter()
+        .find(|support| support.id.ends_with(":0"))
+        .expect("slot-zero support")
+        .clone();
+    let config = document.mechanical.as_mut().unwrap();
+    let layout = config
+        .gasket_layout
+        .get_or_insert_with(crate::mechanical::default_gasket_layout);
+    layout.supports = vec![MechanicalGasketAnchor {
+        length: None,
+        width: None,
+        placement: Some(GasketPlacement::User),
+        id: first.id.clone(),
+        region_id: first.region_id.clone(),
+        outline_key: first.outline_key.clone(),
+        anchor: 1.5,
+        unlinked: false,
+    }];
+    let rerun = crate::mechanical::resolve(&document, &contours);
+    // The assembly keeps its resolved supports instead of failing with a
+    // single `mechanical:gasket-layout` error.
+    assert!(
+        !rerun
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:gasket-layout"),
+        "no fatal layout error: {:?}",
+        rerun.diagnostics
+    );
+    let degraded = rerun
+        .gasket_supports
+        .iter()
+        .find(|support| support.id == first.id)
+        .expect("saved support survives with a fit_error");
+    assert!(
+        degraded
+            .fit_error
+            .as_deref()
+            .is_some_and(|message| message.contains("anchor")),
+        "degraded fit_error names the anchor: {degraded:?}"
+    );
+    assert!(
+        rerun
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == format!("gasket-fit:{}", first.id)),
+        "fit_error surfaces as a diagnostic: {:?}",
+        rerun.diagnostics
+    );
+}

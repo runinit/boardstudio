@@ -1252,6 +1252,25 @@ fn magnetic_rail_reports_obstacles_and_blind_stock_shortfalls() {
 }
 
 #[test]
+fn disc_array_shortfall_labels_the_circular_disc_pocket_fit() {
+    let profile = MagneticRailProfile::DiscArray { spacing_mm: 6.0 };
+    let mut evaluator = evaluator(magnetic_snapshot(rail_spec(profile)), &empty_document());
+    let mut discs = test_rail("discs", v(30.0, 2.0), profile);
+    if let PlacementItem::MagneticRail { rail } = &mut discs {
+        rail.disc_centers.clear();
+    }
+    let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &discs);
+    let hit = evaluation
+        .obstacles
+        .iter()
+        .find(|o| o.blocker_id == "rail-discs")
+        .unwrap();
+    assert_eq!(hit.kind, PlacementObstacleKind::MagneticFit);
+    assert_eq!(hit.label, "circular disc pocket fit");
+    assert!(!hit.near);
+}
+
+#[test]
 fn projecting_a_disc_rail_reflects_the_basis_land_and_all_pockets() {
     let profile = MagneticRailProfile::DiscArray { spacing_mm: 5.0 };
     let mirror = MirrorPartner {

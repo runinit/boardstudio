@@ -176,6 +176,87 @@ impl CaseClosureSpec {
             profile: MagneticRailProfile::default(),
         }
     }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Screws { .. } => Ok(()),
+            Self::Magnets {
+                diameter_mm,
+                depth_mm,
+                step_height_mm,
+                radial_clearance_mm,
+                min_per_half,
+            } => {
+                require_finite_positive(*diameter_mm, "Gasket magnetic closure diameter_mm")?;
+                require_finite_positive(*depth_mm, "Gasket magnetic closure depth_mm")?;
+                require_finite_positive(*step_height_mm, "Gasket magnetic closure step_height_mm")?;
+                require_finite_nonnegative(
+                    *radial_clearance_mm,
+                    "Gasket magnetic closure radial_clearance_mm",
+                )?;
+                if *min_per_half < 1 {
+                    return Err(format!(
+                        "Gasket magnetic closure min_per_half must be at least 1 (got {min_per_half})."
+                    ));
+                }
+                Ok(())
+            }
+            Self::MagneticRails {
+                strip_width_mm,
+                strip_depth_mm,
+                recess_clearance_mm,
+                min_wall_mm,
+                min_segment_length_mm,
+                step_height_mm,
+                radial_clearance_mm,
+                profile,
+            } => {
+                require_finite_positive(*strip_width_mm, "Gasket magnetic rail strip_width_mm")?;
+                require_finite_positive(*strip_depth_mm, "Gasket magnetic rail strip_depth_mm")?;
+                require_finite_nonnegative(
+                    *recess_clearance_mm,
+                    "Gasket magnetic rail recess_clearance_mm",
+                )?;
+                require_finite_positive(*min_wall_mm, "Gasket magnetic rail min_wall_mm")?;
+                require_finite_positive(
+                    *min_segment_length_mm,
+                    "Gasket magnetic rail min_segment_length_mm",
+                )?;
+                require_finite_positive(*step_height_mm, "Gasket magnetic rail step_height_mm")?;
+                require_finite_nonnegative(
+                    *radial_clearance_mm,
+                    "Gasket magnetic rail radial_clearance_mm",
+                )?;
+                let channel_width = *strip_width_mm + 2.0 * *recess_clearance_mm;
+                if *min_segment_length_mm + 1e-9 < channel_width {
+                    return Err(format!(
+                        "Gasket magnetic rail min_segment_length_mm ({min_segment_length_mm:.2} mm) must be at least the channel width ({channel_width:.2} mm)."
+                    ));
+                }
+                if let MagneticRailProfile::DiscArray { spacing_mm } = profile {
+                    let min_pitch = min_magnetic_rail_disc_pitch_mm(
+                        *strip_width_mm,
+                        *recess_clearance_mm,
+                        *min_wall_mm,
+                    );
+                    if !spacing_mm.is_finite() || *spacing_mm + 1e-9 < min_pitch {
+                        return Err(format!(
+                            "Gasket magnetic rail disc spacing_mm ({spacing_mm:.2} mm) must be at least {min_pitch:.2} mm (channel width + minimum wall)."
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            Self::Snap {
+                clip_width_mm,
+                undercut_mm,
+            } => {
+                require_finite_positive(*clip_width_mm, "Gasket snap closure clip_width_mm")?;
+                require_finite_positive(*undercut_mm, "Gasket snap closure undercut_mm")?;
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Minimum center-to-center pitch between disc magnets in a disc-array rail (`channel_width + min_wall`).
@@ -571,6 +652,48 @@ impl GasketCompressionSpec {
             hard_stop_clearance_mm: 0.4,
         }
     }
+
+    pub fn validate(&self) -> Result<(), String> {
+        require_finite_positive(
+            self.free_thickness_mm,
+            "Gasket compression free_thickness_mm",
+        )?;
+        if !self.preload_ratio.is_finite() || !(0.0..0.5).contains(&self.preload_ratio) {
+            return Err(format!(
+                "Gasket compression preload_ratio ({}) must be within [0, 0.5).",
+                self.preload_ratio
+            ));
+        }
+        if !self.max_compression_ratio.is_finite()
+            || !(0.0..1.0).contains(&self.max_compression_ratio)
+        {
+            return Err(format!(
+                "Gasket compression max_compression_ratio ({}) must be within (0, 1).",
+                self.max_compression_ratio
+            ));
+        }
+        if self.max_compression_ratio <= self.preload_ratio {
+            return Err(format!(
+                "Gasket compression max_compression_ratio ({}) must exceed preload_ratio ({}) or the pads bottom out before reaching travel.",
+                self.max_compression_ratio, self.preload_ratio
+            ));
+        }
+        require_finite_nonnegative(
+            self.downward_travel_mm,
+            "Gasket compression downward_travel_mm",
+        )?;
+        require_finite_nonnegative(self.upward_travel_mm, "Gasket compression upward_travel_mm")?;
+        require_finite_nonnegative(self.tolerance_mm, "Gasket compression tolerance_mm")?;
+        require_finite_nonnegative(
+            self.lateral_clearance_mm,
+            "Gasket compression lateral_clearance_mm",
+        )?;
+        require_finite_nonnegative(
+            self.hard_stop_clearance_mm,
+            "Gasket compression hard_stop_clearance_mm",
+        )?;
+        Ok(())
+    }
 }
 
 impl EnclosureArchitecture {
@@ -642,7 +765,30 @@ impl EnclosureArchitecture {
             | Self::BottomMount { two_piece }
             | Self::IntegratedPlate { two_piece }
             | Self::TwoPiece { spec: two_piece } => two_piece.validate(),
-            Self::Gasket { two_piece, .. } => {
+            Self::Gasket {
+                style,
+                carrier,
+                plate_mode,
+                compression,
+                closure,
+                two_piece,
+            } => {
+                if !Self::gasket_style_supported_for_carrier(*style, *carrier) {
+                    return Err(format!(
+                        "Gasket style {style:?} is not supported for carrier {carrier:?}; PCB-carried gaskets use PoronStrip, GasketSock, or ORing."
+                    ));
+                }
+                if !Self::gasket_plate_mode_supported(*plate_mode, *carrier, *style) {
+                    return Err(format!(
+                        "Plate mode {plate_mode:?} is not supported for carrier {carrier:?} with gasket style {style:?}; plateless builds suspend the PCB itself or use the O-ring style."
+                    ));
+                }
+                if let Some(closure) = closure {
+                    closure.validate()?;
+                }
+                if let Some(compression) = compression {
+                    compression.validate()?;
+                }
                 if let Some(spec) = two_piece {
                     spec.validate()?;
                 }
@@ -1261,5 +1407,492 @@ mod tests {
             cfg.effective_closure_mounts(),
             Some(vec![make_mount("magnet:outline-0:0")])
         );
+    }
+
+    fn gasket_case(
+        style: GasketStyle,
+        carrier: GasketCarrier,
+        plate_mode: PlateMode,
+        closure: Option<CaseClosureSpec>,
+        compression: Option<GasketCompressionSpec>,
+    ) -> EnclosureArchitecture {
+        EnclosureArchitecture::Gasket {
+            style,
+            carrier,
+            plate_mode,
+            compression,
+            closure,
+            two_piece: None,
+        }
+    }
+
+    fn magnets_case(
+        diameter_mm: f64,
+        depth_mm: f64,
+        step_height_mm: f64,
+        radial_clearance_mm: f64,
+        min_per_half: u32,
+    ) -> CaseClosureSpec {
+        CaseClosureSpec::Magnets {
+            diameter_mm,
+            depth_mm,
+            step_height_mm,
+            radial_clearance_mm,
+            min_per_half,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rails_case(
+        strip_width_mm: f64,
+        strip_depth_mm: f64,
+        recess_clearance_mm: f64,
+        min_wall_mm: f64,
+        min_segment_length_mm: f64,
+        step_height_mm: f64,
+        radial_clearance_mm: f64,
+        profile: MagneticRailProfile,
+    ) -> CaseClosureSpec {
+        CaseClosureSpec::MagneticRails {
+            strip_width_mm,
+            strip_depth_mm,
+            recess_clearance_mm,
+            min_wall_mm,
+            min_segment_length_mm,
+            step_height_mm,
+            radial_clearance_mm,
+            profile,
+        }
+    }
+
+    fn compression_case(
+        free_thickness_mm: f64,
+        preload_ratio: f64,
+        max_compression_ratio: f64,
+        travel: f64,
+    ) -> GasketCompressionSpec {
+        GasketCompressionSpec {
+            free_thickness_mm,
+            preload_ratio,
+            downward_travel_mm: travel,
+            upward_travel_mm: travel,
+            tolerance_mm: 0.05,
+            max_compression_ratio,
+            lateral_clearance_mm: 0.5,
+            hard_stop_clearance_mm: 0.4,
+        }
+    }
+
+    #[test]
+    fn gasket_validate_checks_axes_closure_and_compression_with_field_errors() {
+        use GasketCarrier::{Pcb, Plate};
+        use GasketStyle::{LeafSpring, ORing, PoronStrip, Tadpole};
+        use PlateMode::{Plated, Plateless};
+        let bar = MagneticRailProfile::Bar {
+            end_cap: MagneticRailEndCap::Auto,
+        };
+        let valid_magnets = magnets_case(3.0, 2.1, 3.0, 0.15, 4);
+        let valid_rails = rails_case(3.0, 2.1, 0.10, 1.0, 15.0, 3.0, 0.20, bar);
+        let valid_snap = CaseClosureSpec::Snap {
+            clip_width_mm: 6.0,
+            undercut_mm: 0.6,
+        };
+        let valid_compression = compression_case(2.0, 0.15, 0.5, 0.25);
+        let cases: Vec<(&str, EnclosureArchitecture, Option<&str>)> = vec![
+            (
+                "plate tadpole",
+                gasket_case(Tadpole, Plate, Plated, None, None),
+                None,
+            ),
+            (
+                "pcb tadpole rejected",
+                gasket_case(Tadpole, Pcb, Plated, None, None),
+                Some("Tadpole"),
+            ),
+            (
+                "pcb leaf-spring rejected",
+                gasket_case(LeafSpring, Pcb, Plated, None, None),
+                Some("LeafSpring"),
+            ),
+            (
+                "plateless plate poron rejected",
+                gasket_case(PoronStrip, Plate, Plateless, None, None),
+                Some("Plateless"),
+            ),
+            (
+                "plateless plate o-ring",
+                gasket_case(ORing, Plate, Plateless, None, None),
+                None,
+            ),
+            (
+                "plateless pcb poron",
+                gasket_case(PoronStrip, Pcb, Plateless, None, None),
+                None,
+            ),
+            (
+                "magnets",
+                gasket_case(
+                    PoronStrip,
+                    Pcb,
+                    Plated,
+                    Some(valid_magnets.clone()),
+                    Some(valid_compression.clone()),
+                ),
+                None,
+            ),
+            (
+                "magnet diameter",
+                gasket_case(
+                    PoronStrip,
+                    Pcb,
+                    Plated,
+                    Some(magnets_case(0.0, 2.1, 3.0, 0.15, 4)),
+                    None,
+                ),
+                Some("diameter_mm"),
+            ),
+            (
+                "magnet depth",
+                gasket_case(
+                    PoronStrip,
+                    Pcb,
+                    Plated,
+                    Some(magnets_case(3.0, f64::NAN, 3.0, 0.15, 4)),
+                    None,
+                ),
+                Some("depth_mm"),
+            ),
+            (
+                "magnet step",
+                gasket_case(
+                    PoronStrip,
+                    Pcb,
+                    Plated,
+                    Some(magnets_case(3.0, 2.1, -1.0, 0.15, 4)),
+                    None,
+                ),
+                Some("step_height_mm"),
+            ),
+            (
+                "magnet clearance",
+                gasket_case(
+                    PoronStrip,
+                    Pcb,
+                    Plated,
+                    Some(magnets_case(3.0, 2.1, 3.0, -0.1, 4)),
+                    None,
+                ),
+                Some("radial_clearance_mm"),
+            ),
+            (
+                "magnet count",
+                gasket_case(
+                    PoronStrip,
+                    Pcb,
+                    Plated,
+                    Some(magnets_case(3.0, 2.1, 3.0, 0.15, 0)),
+                    None,
+                ),
+                Some("min_per_half"),
+            ),
+            (
+                "rails",
+                gasket_case(PoronStrip, Plate, Plated, Some(valid_rails.clone()), None),
+                None,
+            ),
+            (
+                "rail strip width",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(0.0, 2.1, 0.10, 1.0, 15.0, 3.0, 0.20, bar)),
+                    None,
+                ),
+                Some("strip_width_mm"),
+            ),
+            (
+                "rail strip depth",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(
+                        3.0,
+                        f64::INFINITY,
+                        0.10,
+                        1.0,
+                        15.0,
+                        3.0,
+                        0.20,
+                        bar,
+                    )),
+                    None,
+                ),
+                Some("strip_depth_mm"),
+            ),
+            (
+                "rail wall",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(3.0, 2.1, 0.10, 0.0, 15.0, 3.0, 0.20, bar)),
+                    None,
+                ),
+                Some("min_wall_mm"),
+            ),
+            (
+                "rail segment below channel",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(3.0, 2.1, 0.10, 1.0, 3.0, 3.0, 0.20, bar)),
+                    None,
+                ),
+                Some("min_segment_length_mm"),
+            ),
+            (
+                "rail step",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(3.0, 2.1, 0.10, 1.0, 15.0, 0.0, 0.20, bar)),
+                    None,
+                ),
+                Some("step_height_mm"),
+            ),
+            (
+                "rail recess",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(3.0, 2.1, -0.1, 1.0, 15.0, 3.0, 0.20, bar)),
+                    None,
+                ),
+                Some("recess_clearance_mm"),
+            ),
+            (
+                "rail radial",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(3.0, 2.1, 0.10, 1.0, 15.0, 3.0, f64::NAN, bar)),
+                    None,
+                ),
+                Some("radial_clearance_mm"),
+            ),
+            (
+                "rail disc pitch",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(
+                        3.0,
+                        2.1,
+                        0.10,
+                        1.0,
+                        15.0,
+                        3.0,
+                        0.20,
+                        MagneticRailProfile::DiscArray { spacing_mm: 3.0 },
+                    )),
+                    None,
+                ),
+                Some("spacing_mm"),
+            ),
+            (
+                "rail disc pitch valid",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(rails_case(
+                        3.0,
+                        2.1,
+                        0.10,
+                        1.0,
+                        15.0,
+                        3.0,
+                        0.20,
+                        MagneticRailProfile::DiscArray { spacing_mm: 6.0 },
+                    )),
+                    None,
+                ),
+                None,
+            ),
+            (
+                "snap",
+                gasket_case(PoronStrip, Plate, Plated, Some(valid_snap.clone()), None),
+                None,
+            ),
+            (
+                "snap clip",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(CaseClosureSpec::Snap {
+                        clip_width_mm: 0.0,
+                        undercut_mm: 0.6,
+                    }),
+                    None,
+                ),
+                Some("clip_width_mm"),
+            ),
+            (
+                "snap undercut",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    Some(CaseClosureSpec::Snap {
+                        clip_width_mm: 6.0,
+                        undercut_mm: f64::NAN,
+                    }),
+                    None,
+                ),
+                Some("undercut_mm"),
+            ),
+            (
+                "compression",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(valid_compression.clone()),
+                ),
+                None,
+            ),
+            (
+                "free thickness",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(compression_case(0.0, 0.15, 0.5, 0.25)),
+                ),
+                Some("free_thickness_mm"),
+            ),
+            (
+                "preload range",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(compression_case(2.0, 0.5, 0.6, 0.25)),
+                ),
+                Some("preload_ratio"),
+            ),
+            (
+                "preload negative",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(compression_case(2.0, -0.1, 0.5, 0.25)),
+                ),
+                Some("preload_ratio"),
+            ),
+            (
+                "max compression range",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(compression_case(2.0, 0.15, 1.0, 0.25)),
+                ),
+                Some("max_compression_ratio"),
+            ),
+            (
+                "max below preload",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(compression_case(2.0, 0.3, 0.3, 0.25)),
+                ),
+                Some("max_compression_ratio"),
+            ),
+            (
+                "travel",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(compression_case(2.0, 0.15, 0.5, -0.1)),
+                ),
+                Some("downward_travel_mm"),
+            ),
+            (
+                "tolerance",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(GasketCompressionSpec {
+                        tolerance_mm: f64::NAN,
+                        ..valid_compression.clone()
+                    }),
+                ),
+                Some("tolerance_mm"),
+            ),
+            (
+                "lateral clearance",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(GasketCompressionSpec {
+                        lateral_clearance_mm: -0.5,
+                        ..valid_compression.clone()
+                    }),
+                ),
+                Some("lateral_clearance_mm"),
+            ),
+            (
+                "hard-stop clearance",
+                gasket_case(
+                    PoronStrip,
+                    Plate,
+                    Plated,
+                    None,
+                    Some(GasketCompressionSpec {
+                        hard_stop_clearance_mm: -1.0,
+                        ..valid_compression
+                    }),
+                ),
+                Some("hard_stop_clearance_mm"),
+            ),
+        ];
+        for (name, architecture, expected) in cases {
+            match (architecture.validate(), expected) {
+                (Ok(()), None) => {}
+                (Err(message), Some(field)) => assert!(
+                    message.contains(field),
+                    "{name}: error {message:?} names {field}"
+                ),
+                (Ok(()), Some(field)) => panic!("{name}: expected {field} error, got Ok"),
+                (Err(message), None) => panic!("{name}: expected Ok, got {message:?}"),
+            }
+        }
+        CaseClosureSpec::default_magnetic_rails()
+            .validate()
+            .unwrap();
+        GasketCompressionSpec::poron_default().validate().unwrap();
     }
 }
