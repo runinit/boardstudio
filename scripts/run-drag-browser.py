@@ -1263,7 +1263,10 @@ class Smoke:
         regression in generation, reset, or Undo fails here instead of only
         surviving in a manual verification log.
         """
+        self.observe_case_live()
         self.prepare_case_live(mount="gasket")
+        self.case_canvas_rect()
+        wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
         self.button("Edit gaskets")
         wait_for(lambda: self.evaluate(
             f"!!document.querySelector('{PLACEMENT_PANEL}')"), "gasket placement panel", 30)
@@ -1297,6 +1300,12 @@ class Smoke:
         if self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"):
             self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
             self.placement_close_panel()
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Assembly settings'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Assembly settings")
+        if self.wall_thickness_value() is None:
+            self.click("summary", "Dimensions & clearances")
         wall_before = wait_for(lambda: self.wall_thickness_value(), "Wall thickness input", 30)
         edited_wall = round(wall_before + 0.1, 2)
         before_wall = self.project()
@@ -1309,6 +1318,10 @@ class Smoke:
         print("PASS Case wall change regenerated exact geometry", flush=True)
 
         before_reset = self.project()
+        if not self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => el.textContent.trim() === 'Reset case to defaults'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Construction")
         self.button("Reset case to defaults")
         reset = wait_for(lambda: self.persisted_after(before_reset["revision"]),
                          "case reset durable revision", 60)
