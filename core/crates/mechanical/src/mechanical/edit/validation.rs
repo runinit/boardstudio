@@ -124,13 +124,39 @@ pub(super) fn validate_gasket_support_anchors(
     anchors: &[MechanicalGasketAnchor],
 ) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
-    if anchors.iter().any(|anchor| {
-        anchor.id.is_empty()
-            || !ids.insert(&anchor.id)
-            || !anchor.anchor.is_finite()
-            || !(0.0..=1.0).contains(&anchor.anchor)
-    }) {
-        return Err("The gasket support placement is invalid.".into());
+    for anchor in anchors {
+        if anchor.id.is_empty() {
+            return Err("The gasket support id must not be empty.".into());
+        }
+        if !ids.insert(&anchor.id) {
+            return Err(format!("Duplicate gasket support id {:?}.", anchor.id));
+        }
+        if anchor.region_id.trim().is_empty() {
+            return Err(format!(
+                "Gasket support {:?} needs a non-empty region association.",
+                anchor.id
+            ));
+        }
+        if anchor.outline_key.trim().is_empty() {
+            return Err(format!(
+                "Gasket support {:?} needs a non-empty outline association.",
+                anchor.id
+            ));
+        }
+        if !anchor.anchor.is_finite() || !(0.0..=1.0).contains(&anchor.anchor) {
+            return Err(format!(
+                "Gasket support {:?} anchor ({}) must be within [0, 1].",
+                anchor.id, anchor.anchor
+            ));
+        }
+        if let Some(length) = anchor.length {
+            validate_dimension(MechanicalDimension::GasketSupportLength, length)
+                .map_err(|message| format!("Gasket support {:?} length: {message}", anchor.id))?;
+        }
+        if let Some(width) = anchor.width {
+            validate_dimension(MechanicalDimension::GasketSupportWidth, width)
+                .map_err(|message| format!("Gasket support {:?} width: {message}", anchor.id))?;
+        }
     }
     Ok(())
 }
@@ -141,8 +167,8 @@ pub(super) fn validate_mounts(mounts: &[Mount]) -> Result<(), String> {
         if mount.id.is_empty() || !ids.insert(mount.id.as_str()) {
             return Err("Mount IDs must be non-empty and unique.".into());
         }
-        if !mount.at.x.is_finite() || !mount.at.y.is_finite() {
-            return Err("Mount positions must be finite values.".into());
+        if !coordinate_is_valid(mount.at.x) || !coordinate_is_valid(mount.at.y) {
+            return Err("Mount positions must be finite and within ±1,000,000 mm.".into());
         }
         validate_mount_positive(mount.hole_diameter, "Hole diameter")?;
         if let Some(diameter) = mount.boss_diameter {
@@ -174,7 +200,7 @@ pub(super) fn validate_profile_openings(
     Ok(())
 }
 
-fn coordinate_is_valid(value: f64) -> bool {
+pub(super) fn coordinate_is_valid(value: f64) -> bool {
     value.is_finite() && value.abs() <= boardstudio_contracts::MAX_COORDINATE_MM
 }
 
@@ -354,6 +380,37 @@ pub(super) fn set_dimension(
     Ok(())
 }
 
+/// Human label for a `Closure*` dimension validation error. Called only
+/// for `Closure*` fields; any other field falls back to the generic label.
+fn closure_dimension_message(field: MechanicalDimension) -> &'static str {
+    use MechanicalDimension::*;
+    match field {
+        ClosureThreadDiameter => "Closure thread diameter must be finite and greater than zero.",
+        ClosurePitch => "Closure thread pitch must be finite and greater than zero.",
+        ClosureHeadDiameter => "Closure head diameter must be finite and greater than zero.",
+        ClosureHeadHeight => "Closure head height must be finite and greater than zero.",
+        ClosureHoleDiameter => "Closure hole diameter must be finite and greater than zero.",
+        ClosureInsertDiameter => "Closure insert diameter must be finite and greater than zero.",
+        ClosureInsertLength => "Closure insert length must be finite and greater than zero.",
+        ClosureSeatDiameter => "Closure seat diameter must be finite and greater than zero.",
+        ClosureSeatDepth => "Closure seat depth must be finite and greater than zero.",
+        ClosureEngagement => "Closure thread engagement must be finite and greater than zero.",
+        ClosureBottomingClearance => {
+            "Closure bottoming clearance must be finite and greater than zero."
+        }
+        ClosureRoof => "Closure roof thickness must be finite and greater than zero.",
+        ClosureSurround => "Closure surround thickness must be finite and greater than zero.",
+        ClosureSeatLeadDepth => "Closure seat lead-in depth must be finite and greater than zero.",
+        ClosureSeatLeadDiameter => {
+            "Closure seat lead-in diameter must be finite and greater than zero."
+        }
+        ClosureBearingThickness => {
+            "Closure bearing thickness must be finite and greater than zero."
+        }
+        _ => "Mechanical dimensions must be finite and greater than zero.",
+    }
+}
+
 pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Result<(), String> {
     use MechanicalDimension::*;
     let (valid, message) = match field {
@@ -391,14 +448,12 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
             coordinate_is_valid(value),
             "Mechanical coordinates must be finite and within ±1,000,000 mm.",
         ),
-        PlateThickness
-        | PcbThickness
-        | BottomThickness
-        | WallThickness
-        | MountHoleDiameter
-        | MountBossDiameter
-        | MountBossHeight
-        | ClosureThreadDiameter
+        PlateThickness | PcbThickness | BottomThickness | WallThickness | MountHoleDiameter
+        | MountBossDiameter | MountBossHeight => (
+            value > 0.0,
+            "Mechanical dimensions must be finite and greater than zero.",
+        ),
+        ClosureThreadDiameter
         | ClosurePitch
         | ClosureHeadDiameter
         | ClosureHeadHeight
@@ -413,10 +468,7 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
         | ClosureSurround
         | ClosureSeatLeadDepth
         | ClosureSeatLeadDiameter
-        | ClosureBearingThickness => (
-            value > 0.0,
-            "Mechanical dimensions must be finite and greater than zero.",
-        ),
+        | ClosureBearingThickness => (value > 0.0, closure_dimension_message(field)),
         _ => (
             value >= 0.0,
             "Mechanical dimensions must be finite and nonnegative.",
@@ -470,6 +522,39 @@ mod tests {
                 "expected {good_gasket_len} to be accepted"
             );
         }
+    }
+
+    #[test]
+    fn closure_dimensions_name_their_field() {
+        use MechanicalDimension::*;
+        for (field, label) in [
+            (ClosureThreadDiameter, "Closure thread diameter"),
+            (ClosurePitch, "Closure thread pitch"),
+            (ClosureHeadDiameter, "Closure head diameter"),
+            (ClosureHeadHeight, "Closure head height"),
+            (ClosureHoleDiameter, "Closure hole diameter"),
+            (ClosureInsertDiameter, "Closure insert diameter"),
+            (ClosureInsertLength, "Closure insert length"),
+            (ClosureSeatDiameter, "Closure seat diameter"),
+            (ClosureSeatDepth, "Closure seat depth"),
+            (ClosureEngagement, "Closure thread engagement"),
+            (ClosureBottomingClearance, "Closure bottoming clearance"),
+            (ClosureRoof, "Closure roof thickness"),
+            (ClosureSurround, "Closure surround thickness"),
+            (ClosureSeatLeadDepth, "Closure seat lead-in depth"),
+            (ClosureSeatLeadDiameter, "Closure seat lead-in diameter"),
+            (ClosureBearingThickness, "Closure bearing thickness"),
+        ] {
+            let error = validate_dimension(field, 0.0).expect_err("zero rejected");
+            assert!(error.contains(label), "{field:?}: {error:?} names {label}");
+            assert!(validate_dimension(field, 0.1).is_ok(), "{field:?} accepts");
+        }
+        // Non-closure positive fields keep the generic message.
+        let error = validate_dimension(PlateThickness, 0.0).expect_err("zero rejected");
+        assert!(
+            !error.contains("Closure"),
+            "generic message names no closure field: {error:?}"
+        );
     }
 
     #[test]

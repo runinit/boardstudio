@@ -19,6 +19,44 @@ pub(super) struct RailSpec {
     pub(super) pocket_depth: f64,
 }
 
+/// Exact reason a magnetic rail candidate fails [`InternalGasket::rail_fits`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum RailFitFailure {
+    TooShort { length: f64, minimum: f64 },
+    OuterContainment,
+    RingOverlap,
+    PcbOutline,
+    ORingChannel,
+    RemainingWall { remaining: f64, required: f64 },
+    Keepout,
+    ShellOpening,
+    SiblingOverlap,
+}
+
+impl RailFitFailure {
+    /// Lowercase cause phrase embedded in `fit_error` sentences.
+    fn describe(&self) -> String {
+        match self {
+            Self::TooShort { length, minimum } => {
+                format!("is {length:.1} mm long, below the {minimum:.1} mm minimum segment length")
+            }
+            Self::OuterContainment => "the rail land leaves the case outline".into(),
+            Self::RingOverlap => "the rail land crosses the board edge".into(),
+            Self::PcbOutline => "the rail land overlaps the PCB outline".into(),
+            Self::ORingChannel => "the rail land crosses an O-ring channel".into(),
+            Self::RemainingWall {
+                remaining,
+                required,
+            } => format!(
+                "the channel leaves {remaining:.2} mm of wall, below the {required:.2} mm minimum"
+            ),
+            Self::Keepout => "the rail land overlaps a component keepout".into(),
+            Self::ShellOpening => "the rail land overlaps a case opening".into(),
+            Self::SiblingOverlap => "the rail land overlaps another magnetic rail".into(),
+        }
+    }
+}
+
 impl InternalGasket<'_> {
     pub(super) fn magnetic_rail_spec(&self) -> Option<RailSpec> {
         match self.closure {
@@ -122,20 +160,52 @@ impl InternalGasket<'_> {
         o_ring_channels: &[Contour],
         owner: Option<&str>,
     ) -> bool {
+        self.rail_fit_reason(
+            region_index,
+            candidate,
+            length,
+            spec,
+            occupied_lands,
+            o_ring_channels,
+            owner,
+        )
+        .is_none()
+    }
+
+    /// Exact reason a rail candidate fails, or `None` when it fits. The
+    /// predicate order and arithmetic match [`Self::rail_fits`]; only the
+    /// verdict detail is new.
+    #[allow(clippy::too_many_arguments)]
+    fn rail_fit_reason(
+        &self,
+        region_index: usize,
+        candidate: &Candidate,
+        length: f64,
+        spec: &RailSpec,
+        occupied_lands: &[Vec<Vec2>],
+        o_ring_channels: &[Contour],
+        owner: Option<&str>,
+    ) -> Option<RailFitFailure> {
         if !length.is_finite() || length + 1e-9 < spec.min_segment_length_mm {
-            return false;
+            return Some(RailFitFailure::TooShort {
+                length,
+                minimum: spec.min_segment_length_mm,
+            });
         }
         let land = self.rail_land_poly(candidate, length, spec, 0.0);
         let outer_half = std::slice::from_ref(&self.outer[region_index]);
-        if !contained(&land, outer_half) || overlaps(&land, &self.rings[region_index].points) {
-            return false;
+        if !contained(&land, outer_half) {
+            return Some(RailFitFailure::OuterContainment);
+        }
+        if overlaps(&land, &self.rings[region_index].points) {
+            return Some(RailFitFailure::RingOverlap);
         }
         if self
             .base_rings
             .iter()
             .any(|ring| overlaps(&land, &ring.points))
         {
-            return false;
+            return Some(RailFitFailure::PcbOutline);
         }
         if !o_ring_channels.is_empty() {
             let inset_land = rectangle(
@@ -148,29 +218,32 @@ impl InternalGasket<'_> {
                 .iter()
                 .any(|channel| overlaps(&inset_land, &channel.points))
             {
-                return false;
+                return Some(RailFitFailure::ORingChannel);
             }
         }
         let channel = self.rail_channel_rect(candidate, length, spec);
-        if remaining_wall(&channel, self.outer) + 1e-9
-            < self.env.groove_inner_offset + spec.min_wall_mm
-        {
-            return false;
+        let remaining = remaining_wall(&channel, self.outer);
+        let required = self.env.groove_inner_offset + spec.min_wall_mm;
+        if remaining + 1e-9 < required {
+            return Some(RailFitFailure::RemainingWall {
+                remaining,
+                required,
+            });
         }
         if !self.clears_keepouts(&land, owner) {
-            return false;
+            return Some(RailFitFailure::Keepout);
         }
         if self
             .shell_openings
             .iter()
             .any(|opening| overlaps(&land, &opening.points))
         {
-            return false;
+            return Some(RailFitFailure::ShellOpening);
         }
         if occupied_lands.iter().any(|other| overlaps(&land, other)) {
-            return false;
+            return Some(RailFitFailure::SiblingOverlap);
         }
-        true
+        None
     }
 
     /// Step 1 of coordinated planning: resolve pair-linked and user-authored
@@ -251,21 +324,27 @@ impl InternalGasket<'_> {
                     rail.tangent,
                     rail.length,
                     spec.min_wall_mm,
-                ) || !self.rail_fits(
-                    region_index,
-                    &candidate,
-                    rail.length,
-                    &spec,
-                    &occupied_lands,
-                    &o_ring_channels,
-                    Some(&rail.id),
                 ) {
                     Some(
-                        "The reflected magnetic rail does not fit on this half; move it clear of corners, openings, and other rails."
+                        "The reflected magnetic rail does not fit on this half (the rail leaves its straight perimeter run); move it clear of corners, openings, and other rails."
                             .into(),
                     )
                 } else {
-                    None
+                    self.rail_fit_reason(
+                        region_index,
+                        &candidate,
+                        rail.length,
+                        &spec,
+                        &occupied_lands,
+                        &o_ring_channels,
+                        Some(&rail.id),
+                    )
+                    .map(|failure| {
+                        format!(
+                            "The reflected magnetic rail does not fit on this half ({}); move it clear of corners, openings, and other rails.",
+                            failure.describe()
+                        )
+                    })
                 };
             }
             if !inherited_error && rail.length.is_finite() && rail.length > 0.0 {
@@ -419,8 +498,13 @@ impl InternalGasket<'_> {
                 && disc_centers.is_empty()
             {
                 Some("Magnetic rail is too short to fit a circular disc pocket.".into())
-            } else if !on_single_run
-                || !self.rail_fits(
+            } else if !on_single_run {
+                Some(
+                    "Magnetic rail does not fit here (the rail leaves its straight perimeter run); shorten it or move it clear of corners, openings, and other rails."
+                        .into(),
+                )
+            } else {
+                self.rail_fit_reason(
                     region_index,
                     &candidate,
                     length,
@@ -429,13 +513,12 @@ impl InternalGasket<'_> {
                     &o_ring_channels,
                     Some(&anchor.id),
                 )
-            {
-                Some(
-                    "Magnetic rail does not fit here; shorten it or move it clear of corners, openings, and other rails."
-                        .into(),
-                )
-            } else {
-                None
+                .map(|failure| {
+                    format!(
+                        "Magnetic rail does not fit here ({}); shorten it or move it clear of corners, openings, and other rails.",
+                        failure.describe()
+                    )
+                })
             };
             if length.is_finite() && length > 0.0 {
                 occupied_lands.push(self.rail_land_poly(&candidate, length, &spec, 0.0));
@@ -1089,4 +1172,285 @@ fn rail_on_straight_run(runs: &[Run], at: Vec2, tangent: Vec2, length: f64, min_
         let s = d.x * t.x + d.y * t.y;
         s - half >= min_wall - 1e-6 && s + half <= run.span - min_wall + 1e-6
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::envelope::InternalEnvelope;
+    use super::super::placement;
+    use super::super::state::InternalGasket;
+    use super::super::tabs::PcbTab;
+    use super::*;
+    use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
+    use crate::mechanical::profiles::{default_gasket_layout, default_internal_gasket};
+    use crate::test_support::{self, configuration, rect_points};
+
+    /// Synthetic single-region gasket over a 100×60 ring in an 8 mm outer
+    /// case; the bottom-edge rail candidate at anchor 0.15 fits by default.
+    struct RailHarness {
+        document: ProjectDoc,
+        config: MechanicalConfiguration,
+        settings: InternalGasketConfiguration,
+        foam: MechanicalGasketLayout,
+        nominal: Vec<Contour>,
+        rings: Vec<Contour>,
+        base_rings: Vec<Contour>,
+        outer: Vec<Contour>,
+        top_opening: Vec<Contour>,
+        keepouts: KeepoutMap,
+        tabs: Vec<PcbTab>,
+        shell_openings: Vec<CaseOpening>,
+        env: InternalEnvelope,
+    }
+
+    impl RailHarness {
+        fn new() -> Self {
+            let config = configuration("board");
+            let keepouts = KeepoutMap::from_configuration(&config);
+            Self {
+                document: ProjectDoc::empty("doc", "Fixture"),
+                config,
+                settings: default_internal_gasket(),
+                foam: default_gasket_layout(),
+                nominal: Vec::new(),
+                rings: vec![test_support::rectangle(0.0, 0.0, 100.0, 60.0)],
+                base_rings: Vec::new(),
+                outer: vec![test_support::rectangle(-8.0, -8.0, 108.0, 68.0)],
+                top_opening: Vec::new(),
+                keepouts,
+                tabs: Vec::new(),
+                shell_openings: Vec::new(),
+                env: InternalEnvelope {
+                    compressed: 1.7,
+                    front: 4.0,
+                    o_ring_channel_offset: 0.0,
+                    rail_inner: 1.0,
+                    groove_inner_offset: 1.0,
+                    seam: 0.0,
+                    pad_inner: 2.0,
+                    contact: 1.8,
+                    floor_z: 0.0,
+                    bottom_z: 0.0,
+                    length: 0.0,
+                    boss_depth: 0.0,
+                    top_height: 0.0,
+                    boss_radius: 0.0,
+                    closure_radius: 3.0,
+                    cavity_offset: 0.0,
+                    outer_offset: 8.0,
+                    clearance: 0.3,
+                    carrier_bottom: 0.0,
+                    carrier_top: 0.0,
+                    parting: 0.0,
+                    wall: 0.0,
+                    travel_down: 0.0,
+                },
+            }
+        }
+
+        fn gasket(&self) -> InternalGasket<'_> {
+            InternalGasket {
+                document: &self.document,
+                config: &self.config,
+                settings: &self.settings,
+                style: GasketStyle::PoronStrip,
+                carrier: GasketCarrier::Plate,
+                plate_mode: PlateMode::Plated,
+                closure: None,
+                compression: None,
+                foam: &self.foam,
+                nominal: &self.nominal,
+                rings: &self.rings,
+                base_rings: &self.base_rings,
+                outer: &self.outer,
+                top_opening: &self.top_opening,
+                keepouts: &self.keepouts,
+                closures: Vec::new(),
+                user_rail_exclusions: Vec::new(),
+                suppressed_rail_ids: Vec::new(),
+                suppressed_rail_zones: Vec::new(),
+                pcb_tabs: &self.tabs,
+                shell_openings: &self.shell_openings,
+                env: &self.env,
+            }
+        }
+
+        fn candidate(&self) -> Candidate {
+            let region = Region {
+                id: "board".into(),
+                key: outline_key(&self.rings[0]),
+                tracks: placement::tracks(&self.rings[0], "board"),
+            };
+            on_track(&region, 0.15).expect("bottom-edge candidate")
+        }
+
+        fn add_keepout(&mut self, points: Vec<Vec2>) {
+            self.keepouts
+                .add_with_z("part", KeepoutKind::ComponentBody, points, (-2.0, 2.0));
+        }
+    }
+
+    fn rail_spec() -> RailSpec {
+        RailSpec {
+            strip_width_mm: 3.0,
+            recess_clearance_mm: 0.1,
+            min_wall_mm: 1.0,
+            min_segment_length_mm: 15.0,
+            profile: MagneticRailProfile::default(),
+            channel_width: 3.2,
+            pocket_depth: 2.1,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reason_of(
+        harness: &RailHarness,
+        candidate: &Candidate,
+        length: f64,
+        occupied: &[Vec<Vec2>],
+        o_ring: &[Contour],
+    ) -> Option<RailFitFailure> {
+        let gasket = harness.gasket();
+        let spec = rail_spec();
+        let reason = gasket.rail_fit_reason(0, candidate, length, &spec, occupied, o_ring, None);
+        assert_eq!(
+            gasket.rail_fits(0, candidate, length, &spec, occupied, o_ring, None),
+            reason.is_none(),
+            "bool wrapper matches the attributed reason"
+        );
+        reason
+    }
+
+    #[test]
+    fn rail_fit_base_candidate_fits() {
+        let harness = RailHarness::new();
+        let candidate = harness.candidate();
+        assert_eq!(reason_of(&harness, &candidate, 20.0, &[], &[]), None);
+    }
+
+    #[test]
+    fn rail_fit_attributes_each_failure() {
+        let base = RailHarness::new();
+        let candidate = base.candidate();
+        let empty: &[Contour] = &[];
+
+        assert!(
+            matches!(
+                reason_of(&base, &candidate, 10.0, &[], empty),
+                Some(RailFitFailure::TooShort { .. })
+            ),
+            "short rail reports TooShort"
+        );
+        assert!(
+            matches!(
+                reason_of(&base, &candidate, f64::NAN, &[], empty),
+                Some(RailFitFailure::TooShort { .. })
+            ),
+            "non-finite length reports TooShort"
+        );
+
+        let mut outer = RailHarness::new();
+        outer.outer = vec![test_support::rectangle(-8.0, -5.0, 108.0, 68.0)];
+        assert_eq!(
+            reason_of(&outer, &candidate, 20.0, &[], empty),
+            Some(RailFitFailure::OuterContainment)
+        );
+
+        // A candidate pushed inside the ring crosses the board edge while its
+        // land stays inside the case outline.
+        let inside = Candidate {
+            at: Vec2 { x: 48.0, y: 3.0 },
+            ..candidate.clone()
+        };
+        assert_eq!(
+            reason_of(&base, &inside, 20.0, &[], empty),
+            Some(RailFitFailure::RingOverlap)
+        );
+
+        let mut pcb = RailHarness::new();
+        pcb.base_rings = vec![test_support::rectangle(40.0, -6.0, 56.0, -2.0)];
+        assert_eq!(
+            reason_of(&pcb, &candidate, 20.0, &[], empty),
+            Some(RailFitFailure::PcbOutline)
+        );
+
+        let o_ring = vec![test_support::rectangle(40.0, -6.0, 56.0, -2.0)];
+        assert_eq!(
+            reason_of(&base, &candidate, 20.0, &[], &o_ring),
+            Some(RailFitFailure::ORingChannel)
+        );
+
+        // The outer wall 1.5 mm from the channel side clears containment but
+        // misses the 2.0 mm rail minimum wall.
+        let mut wall = RailHarness::new();
+        wall.outer = vec![test_support::rectangle(-8.0, -8.0, 59.5, 68.0)];
+        match reason_of(&wall, &candidate, 20.0, &[], empty) {
+            Some(RailFitFailure::RemainingWall {
+                remaining,
+                required,
+            }) => {
+                assert!((remaining - 1.5).abs() < 1e-6, "remaining {remaining}");
+                assert!((required - 2.0).abs() < 1e-9, "required {required}");
+            }
+            other => panic!("expected RemainingWall, got {other:?}"),
+        }
+
+        let mut keepout = RailHarness::new();
+        keepout.add_keepout(rect_points(40.0, -6.0, 56.0, -2.0));
+        assert_eq!(
+            reason_of(&keepout, &candidate, 20.0, &[], empty),
+            Some(RailFitFailure::Keepout)
+        );
+
+        let mut opening = RailHarness::new();
+        opening.shell_openings = vec![CaseOpening {
+            points: rect_points(40.0, -6.0, 56.0, -2.0),
+            z: 0.0,
+            height: 2.0,
+        }];
+        assert_eq!(
+            reason_of(&opening, &candidate, 20.0, &[], empty),
+            Some(RailFitFailure::ShellOpening)
+        );
+
+        let land = base
+            .gasket()
+            .rail_land_poly(&candidate, 20.0, &rail_spec(), 0.0);
+        assert_eq!(
+            reason_of(&base, &candidate, 20.0, &[land], empty),
+            Some(RailFitFailure::SiblingOverlap)
+        );
+    }
+
+    #[test]
+    fn rail_fit_descriptions_name_the_cause() {
+        for (failure, noun) in [
+            (
+                RailFitFailure::TooShort {
+                    length: 10.0,
+                    minimum: 15.0,
+                },
+                "minimum segment",
+            ),
+            (RailFitFailure::OuterContainment, "case outline"),
+            (RailFitFailure::RingOverlap, "board edge"),
+            (RailFitFailure::PcbOutline, "PCB"),
+            (RailFitFailure::ORingChannel, "O-ring"),
+            (
+                RailFitFailure::RemainingWall {
+                    remaining: 1.0,
+                    required: 2.0,
+                },
+                "wall",
+            ),
+            (RailFitFailure::Keepout, "keepout"),
+            (RailFitFailure::ShellOpening, "opening"),
+            (RailFitFailure::SiblingOverlap, "another magnetic rail"),
+        ] {
+            assert!(
+                failure.describe().contains(noun),
+                "{failure:?} names {noun}"
+            );
+        }
+    }
 }

@@ -193,8 +193,21 @@ pub(super) fn resize_closure_insert(
     hardware.seat_diameter = preset.insert_diameter - 0.4;
     hardware.seat_lead_diameter = preset.insert_diameter - 0.2;
     hardware.seat_depth = preset.insert_length + hardware.bottoming_clearance;
+    // A shorter insert must not strand the thread start past the insert end
+    // or the lead-in at/below the seat floor: clamp both so `engagement > 0`
+    // and `seat_lead_depth < seat_depth` remain valid.
+    if !hardware.thread_start.is_finite() || hardware.thread_start < 0.0 {
+        hardware.thread_start = 0.0;
+    }
+    let max_thread_start = (preset.insert_length - 0.5).max(0.0);
+    hardware.thread_start = hardware.thread_start.min(max_thread_start);
     hardware.engagement =
         (preset.insert_length - 0.5).min(preset.insert_length - hardware.thread_start);
+    if !hardware.seat_lead_depth.is_finite() || hardware.seat_lead_depth <= 0.0 {
+        hardware.seat_lead_depth = 0.25;
+    }
+    let max_lead_depth = (hardware.seat_depth - 0.05).max(0.05);
+    hardware.seat_lead_depth = hardware.seat_lead_depth.min(max_lead_depth);
     hardware.hole_diameter = preset.thread_diameter + 0.2;
     hardware.head_diameter = preset.thread_diameter * 2.0;
     hardware.head_height = preset.thread_diameter / 2.0;

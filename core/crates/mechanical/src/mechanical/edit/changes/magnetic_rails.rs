@@ -18,21 +18,49 @@ fn has_magnetic_rail_closure(configuration: &MechanicalConfiguration) -> bool {
 /// Rejects empty or duplicate identities, a missing outline association, a
 /// perimeter anchor outside `[0, 1]` and a non-positive or non-finite length.
 fn validate_rail_anchors(rails: &[MagneticRailAnchor]) -> Result<(), String> {
+    if rails.is_empty() {
+        return Err("At least one magnetic rail placement is required.".into());
+    }
     let mut ids = std::collections::HashSet::new();
-    let invalid = rails.is_empty()
-        || rails.iter().any(|rail| {
-            rail.id.is_empty()
-                || !ids.insert(rail.id.as_str())
-                || rail.region_id.is_empty()
-                || rail.outline_key.is_empty()
-                || !rail.anchor.is_finite()
-                || !(0.0..=1.0).contains(&rail.anchor)
-                || rail
-                    .length
-                    .is_some_and(|length| !length.is_finite() || length <= 0.0)
-        });
-    if invalid {
-        return Err("The magnetic rail placement is invalid.".into());
+    for rail in rails {
+        if rail.id.is_empty() {
+            return Err("The magnetic rail id must not be empty.".into());
+        }
+        if !ids.insert(rail.id.as_str()) {
+            return Err(format!("Duplicate magnetic rail id {:?}.", rail.id));
+        }
+        if rail.region_id.is_empty() {
+            return Err(format!(
+                "Magnetic rail {:?} needs a non-empty region association.",
+                rail.id
+            ));
+        }
+        if rail.outline_key.is_empty() {
+            return Err(format!(
+                "Magnetic rail {:?} needs a non-empty outline association.",
+                rail.id
+            ));
+        }
+        if !rail.anchor.is_finite() {
+            return Err(format!(
+                "Magnetic rail {:?} anchor must be finite (got {}).",
+                rail.id, rail.anchor
+            ));
+        }
+        if !(0.0..=1.0).contains(&rail.anchor) {
+            return Err(format!(
+                "Magnetic rail {:?} anchor ({}) must be within [0, 1].",
+                rail.id, rail.anchor
+            ));
+        }
+        if let Some(length) = rail.length
+            && (!length.is_finite() || length <= 0.0)
+        {
+            return Err(format!(
+                "Magnetic rail {:?} length ({length}) must be finite and positive.",
+                rail.id
+            ));
+        }
     }
     Ok(())
 }

@@ -1649,6 +1649,7 @@ impl PlacementEvaluator {
                 match hit.blocker_id.as_str() {
                     "rail-length" => "minimum magnetic rail length",
                     "rail-run" => "straight perimeter run",
+                    "rail-discs" => "circular disc pocket fit",
                     "pocket-floor" => "blind pocket floor",
                     "pocket-roof" => "blind pocket roof",
                     _ => "magnetic closure fit",
