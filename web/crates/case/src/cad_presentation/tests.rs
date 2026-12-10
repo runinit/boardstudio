@@ -746,6 +746,68 @@ fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
 }
 
 #[component]
+fn CameraBridgePreviewHost(
+    slices: PtrRc<Cell<Option<PreviewSlices>>>,
+    bridge_slot: PtrRc<Cell<Option<crate::shared_viewer::Viewport3dControlBridge>>>,
+) -> Element {
+    let bridge = boardstudio_web_ui_shared::viewport_3d::use_viewport_3d_bridge();
+    bridge_slot.0.set(Some(bridge.clone()));
+    use_context_provider(|| bridge);
+    rsx! {
+        PreviewHost { slices }
+    }
+}
+
+#[test]
+fn camera_revision_does_not_rebuild_the_case_viewport_stage() {
+    use crate::case_viewport::STAGE_BUILDS;
+
+    let runtime = new_native_runtime();
+    let document = TestDoc::new("case-camera-rev")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+        .build();
+    runtime.open_project(document).unwrap();
+    let snapshot = runtime.model().accepted.unwrap();
+    let scope = runtime.scope().unwrap();
+    let preview = test_preview(&snapshot, &scope, Vec::new());
+    let slices = PtrRc(Rc::new(Cell::new(None)));
+    let bridge_slot = PtrRc(Rc::new(Cell::new(None)));
+    let mut dom = VirtualDom::new_with_props(
+        CameraBridgePreviewHost,
+        CameraBridgePreviewHostProps {
+            slices: slices.clone(),
+            bridge_slot: bridge_slot.clone(),
+        },
+    );
+    dom.provide_root_context(runtime.clone());
+    dom.rebuild_to_vec();
+    runtime.unsubscribe();
+    let mut slices = slices.0.get().unwrap();
+    slices.native_case_preview.set(NativeCasePreviewSlice {
+        snapshot: Some(PtrRc(preview.clone())),
+        ..Default::default()
+    });
+    flush_case(&mut dom);
+    let built = STAGE_BUILDS.with(Cell::get);
+    assert!(built > 0, "the accepted preview mounts the case stage");
+
+    let bridge = bridge_slot
+        .0
+        .take()
+        .expect("the preview host allocates a stage bridge");
+    for _ in 0..8 {
+        bridge.bump_camera_revision();
+    }
+    flush_case(&mut dom);
+    assert_eq!(
+        STAGE_BUILDS.with(Cell::get),
+        built,
+        "camera revisions must re-render camera-tracking overlays only, never the stage"
+    );
+}
+
+#[component]
 fn ToolDockHost(
     host_renders: PtrRc<Cell<usize>>,
     transient_cell: PtrRc<Cell<Option<Signal<TransientView>>>>,

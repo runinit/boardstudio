@@ -105,6 +105,10 @@ impl RendererPageHost {
         Err("3D renderer is unavailable in this build".into())
     }
 
+    pub fn set_interactive(&self, _interactive: bool) -> Result<(), String> {
+        Ok(())
+    }
+
     pub fn orbit(&self, _x: f64, _y: f64) -> Result<(), String> {
         Err("3D renderer is unavailable in this build".into())
     }

@@ -54,6 +54,10 @@ impl Renderer {
     }
 
     pub(super) fn render_supersampled(&self) -> bool {
+        if !crate::aa_size::supersample_allowed(self.gpu.supersample_enabled, self.gpu.interactive)
+        {
+            return false;
+        }
         let Some(ss) = self
             .gpu
             .supersample

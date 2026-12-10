@@ -22,8 +22,8 @@ use crate::mechanical_settings::{
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{
     CaseDisplay, CaseViewerSource, CompanionHalfSource, ScopedDisplayChange, ScopedViewerSignal,
-    TransientView, TransientViewSnapshot, ViewerFocusRequest, ViewerHandle, ViewerIdentity,
-    ViewerSignalKind, Viewport3D, Viewport3dControlBridge, ViewportSource,
+    TransientView, ViewerFocusRequest, ViewerHandle, ViewerIdentity, ViewerSignalKind, Viewport3D,
+    Viewport3dControlBridge, ViewportSource,
 };
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::{Scope, SnapshotToken};
@@ -362,11 +362,12 @@ fn CaseViewportStage(
         });
     });
 
-    // Track resting transient view + camera pose while outside placement mode so
-    // toggling edit_mode restores pre-entry state accurately.
+    // Track resting transient view while outside placement mode so toggling
+    // edit_mode restores pre-entry state accurately. The camera pose is captured
+    // live on entry (`PlacementDraftController::enter`), so camera moves never
+    // re-render this stage.
     #[derive(Default)]
     struct PlacementSyncState {
-        resting_snapshot: Option<TransientViewSnapshot>,
         last_edit_mode: Option<usize>,
         last_placement_active: bool,
         last_scope: Option<Scope>,
@@ -375,10 +376,6 @@ fn CaseViewportStage(
     let sync_state = use_hook(|| Rc::new(RefCell::new(PlacementSyncState::default())));
     let snapshot_meta = (store.snapshot_meta)();
     let current_edit_mode = edit_mode();
-    let current_transient = *transient_signal.read();
-    let camera_rev = bridge
-        .as_ref()
-        .map(Viewport3dControlBridge::camera_revision);
     let placement_active_now = placement.is_active();
     let placement_scope_matches = placement.is_active_for(&scope);
 
@@ -395,26 +392,15 @@ fn CaseViewportStage(
             &placement_active_now,
             &placement_scope_matches,
             &snapshot_meta,
-            &current_transient,
-            &camera_rev,
         ),
         {
             let runtime = runtime.clone();
             let bridge = bridge.clone();
             let sync_state = sync_state.clone();
-            move |(
-                scope,
-                edit_val,
-                placement_active,
-                scope_matches,
-                _meta,
-                transient_val,
-                _camera_rev,
-            )| {
+            move |(scope, edit_val, placement_active, scope_matches, _meta)| {
                 let mut state = sync_state.borrow_mut();
                 let scope_switched = state.last_scope.as_ref().is_some_and(|prev| *prev != scope);
                 if scope_switched {
-                    state.resting_snapshot = None;
                     state.last_scope = Some(scope.clone());
                     if placement_active {
                         state.escape_listener = None;
@@ -485,7 +471,6 @@ fn CaseViewportStage(
                     && !placement_active
                     && let Some(group) = edit_val
                 {
-                    let captured = state.resting_snapshot;
                     drop(state);
                     if placement
                         .enter(
@@ -494,7 +479,9 @@ fn CaseViewportStage(
                             group,
                             Some(transient_signal),
                             bridge.as_ref(),
-                            captured,
+                            // Capture the live transient view + camera pose at
+                            // entry, not from an earlier render.
+                            None,
                         )
                         .is_ok()
                     {
@@ -534,18 +521,6 @@ fn CaseViewportStage(
                     if let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) {
                         let _ = placement.check_freshness(&accepted, &scope);
                     }
-                    return;
-                }
-
-                // Idle state: keep latest resting TransientView + camera pose ready.
-                if edit_val.is_none() {
-                    let camera_pose = bridge
-                        .as_ref()
-                        .and_then(Viewport3dControlBridge::snapshot_camera_pose);
-                    state.resting_snapshot = Some(TransientViewSnapshot {
-                        transient: transient_val,
-                        camera_pose,
-                    });
                 }
             }
         },
@@ -1127,10 +1102,12 @@ fn CaseLiveCalloutOverlay(callout: Signal<Option<LiveCallout>>) -> Element {
     let Some(bridge) = try_use_context::<crate::shared_viewer::Viewport3dControlBridge>() else {
         return rsx! {};
     };
-    let _camera_revision = bridge.camera_revision();
     let Some(callout) = callout() else {
         return rsx! {};
     };
+    // Only subscribe to the per-camera-frame revision when a callout is
+    // actually visible; otherwise orbit/pan frames re-render nothing.
+    let _camera_revision = bridge.camera_revision();
     if !bridge.is_active() {
         return rsx! {};
     }

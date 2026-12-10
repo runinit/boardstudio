@@ -289,7 +289,10 @@ fn apply_canvas_attrs(
     canvas: &HtmlCanvasElement,
     attrs: CanvasAttributes<'_>,
 ) -> Result<(), JsValue> {
-    canvas.set_attribute("style", "width:100%;height:100%;display:block")?;
+    canvas.set_attribute(
+        "style",
+        "width:100%;height:100%;display:block;touch-action:none",
+    )?;
     canvas.set_attribute("tabindex", "0")?;
     canvas.set_attribute("role", "img")?;
     canvas.set_attribute("aria-label", attrs.accessible_name)?;
@@ -435,6 +438,8 @@ impl RendererPageHost {
                 listeners: RefCell::new(Vec::new()),
                 dpr: RefCell::new(None),
                 last_css_size: Cell::new((0.0, 0.0)),
+                interactive: Cell::new(false),
+                coarse_pointer_synced: Cell::new(None),
                 last_display_state: RefCell::new(None),
             }),
             lease: 1,
@@ -456,6 +461,7 @@ impl RendererPageHost {
         canvas.submissions.set(0);
         canvas.scene_submissions.set(0);
         canvas.body_patches.set(0);
+        canvas.interactive.set(false);
         *canvas.status.borrow_mut() = status;
         let host = Self { canvas, lease };
         let c = &host.canvas;
@@ -480,6 +486,12 @@ impl RendererPageHost {
         } else {
             c.last_display_state.borrow_mut().take();
             c.call("resetView", &[]).map_err(js_error)?;
+        }
+        // A lease taken over mid-gesture must not leave the renderer stuck in
+        // interactive mode (which would permanently disable its SSAA pass).
+        if c.has_method("setInteractive") {
+            c.call("setInteractive", &[false.into()])
+                .map_err(js_error)?;
         }
         Ok(host)
     }

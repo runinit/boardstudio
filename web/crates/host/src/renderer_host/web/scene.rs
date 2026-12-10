@@ -165,6 +165,26 @@ impl RendererPageHost {
         self.canvas.save(1, js_state)
     }
 
+    /// Toggle the renderer's interactive-camera mode. While active the renderer
+    /// skips the 2x2 supersample pass, and returns to it on the settle frame
+    /// after the gesture ends. Redundant toggles are skipped; the desktop
+    /// `true -> false` transition schedules one crisp post-drag frame while
+    /// coarse-pointer devices let the camera move schedule it.
+    pub fn set_interactive(&self, interactive: bool) -> Result<(), String> {
+        if !self.active() || !self.canvas.has_method("setInteractive") {
+            return Ok(());
+        }
+        if self.canvas.interactive.get() == interactive {
+            return Ok(());
+        }
+        self.canvas.interactive.set(interactive);
+        self.call("setInteractive", &[interactive.into()])?;
+        if !interactive && !self.canvas.coarse_pointer() {
+            self.canvas.schedule().map_err(js_error)?;
+        }
+        Ok(())
+    }
+
     pub fn set_handles(&self, handles: serde_json::Value) -> Result<(), String> {
         let handles = json_to_js(&handles)?;
         self.call("setHandles", std::slice::from_ref(&handles))?;

@@ -7,6 +7,43 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Event, EventTarget, HtmlCanvasElement, ResizeObserver};
 
 impl Canvas {
+    /// Backing-buffer device-pixel ratio. Desktop keeps the exact HiDPI ratio;
+    /// coarse-pointer (touch/mobile) devices cap it so a 3x phone tile GPU does
+    /// not render 9x the pixels of the CSS viewport.
+    fn effective_dpr(raw_dpr: f64, coarse_pointer: bool) -> f64 {
+        if coarse_pointer {
+            raw_dpr.clamp(1.0, 1.5)
+        } else {
+            raw_dpr.max(1.0)
+        }
+    }
+
+    /// Whether the device's primary pointer is coarse (touch-first). Resolved
+    /// through a media query; browsers without it fall back to the fine path.
+    pub(super) fn coarse_pointer(&self) -> bool {
+        self.window
+            .match_media("(pointer: coarse)")
+            .ok()
+            .flatten()
+            .is_some_and(|query| query.matches())
+    }
+
+    /// Keep 2x2 SSAA disabled on coarse-pointer devices. Idempotent per renderer
+    /// object, and a no-op for older renderer builds without the method.
+    fn sync_supersample(&self, coarse_pointer: bool) {
+        if !self.has_method("setSupersampleEnabled") {
+            return;
+        }
+        if self.coarse_pointer_synced.get() == Some(coarse_pointer) {
+            return;
+        }
+        self.coarse_pointer_synced.set(Some(coarse_pointer));
+        let _ = self.call(
+            "setSupersampleEnabled",
+            &[JsValue::from_bool(!coarse_pointer)],
+        );
+    }
+
     pub(super) fn has_case_scene(&self, scene: CaseCanvasScene<'_>) -> bool {
         self.scene_key.borrow().is_some()
             && self
@@ -92,6 +129,7 @@ impl Canvas {
                 .borrow_mut()
                 .push(self.listen(target, event)?);
         }
+        self.sync_supersample(self.coarse_pointer());
         self.watch_dpr()
     }
 
@@ -183,7 +221,9 @@ impl Canvas {
             return Ok(());
         }
         let canvas = &self.element;
-        let dpr = self.window.device_pixel_ratio().max(1.0);
+        let coarse_pointer = self.coarse_pointer();
+        self.sync_supersample(coarse_pointer);
+        let dpr = Self::effective_dpr(self.window.device_pixel_ratio(), coarse_pointer);
         // Single forced-layout read: the client rect feeds both the backing
         // buffer size and the CSS size, instead of probing `client_width` /
         // `client_height` (a second synchronous layout) plus the rect.
@@ -276,6 +316,11 @@ impl Canvas {
         self.report(release_renderer(&self.renderer.replace(next)));
         self.scene_base_valid.set(true);
         self.lost.set(false);
+        // The fresh renderer starts with SSAA enabled and no interactive
+        // gesture, so resync both renderer-owned flags before resizing.
+        self.coarse_pointer_synced.set(None);
+        self.interactive.set(false);
+        self.sync_supersample(self.coarse_pointer());
         self.resize()?;
         if self.lost.get() {
             // The restored renderer failed its first redraw; it stays `frame-failed`.
@@ -326,6 +371,19 @@ mod tests {
     use wasm_bindgen_test::*;
 
     wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    fn effective_dpr_caps_only_coarse_pointer_devices() {
+        // Desktop preserves the exact HiDPI ratio (and never drops below 1x).
+        assert_eq!(Canvas::effective_dpr(1.0, false), 1.0);
+        assert_eq!(Canvas::effective_dpr(2.0, false), 2.0);
+        assert_eq!(Canvas::effective_dpr(3.0, false), 3.0);
+        assert_eq!(Canvas::effective_dpr(0.5, false), 1.0);
+        // Coarse pointers clamp into [1.0, 1.5].
+        assert_eq!(Canvas::effective_dpr(3.0, true), 1.5);
+        assert_eq!(Canvas::effective_dpr(1.25, true), 1.25);
+        assert_eq!(Canvas::effective_dpr(0.75, true), 1.0);
+    }
 
     #[wasm_bindgen_test]
     async fn context_restore_replays_the_same_prebuilt_buffer_from_the_saved_case_base() {

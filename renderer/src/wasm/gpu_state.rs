@@ -6,6 +6,12 @@ pub(super) struct GpuResources {
     pub(super) section_plane: Gm<Mesh, SectionMaterial>,
     pub(super) legend_program: Option<Program>,
     pub(super) supersample: Option<SupersamplePass>,
+    /// Whether the 2x2 supersample pass may allocate/run. Coarse-pointer
+    /// (mobile) hosts and the `setSupersampleEnabled` API turn it off.
+    pub(super) supersample_enabled: bool,
+    /// Set while a camera gesture is active; the supersample pass is skipped so
+    /// drag frames render straight to the native MSAA framebuffer.
+    pub(super) interactive: bool,
     pub(super) max_texture_size: Option<u32>,
     /// Cached vertex shader for `WorldLines`, built once so uploads never allocate a dummy mesh.
     pub(super) line_vertex_shader: String,
@@ -77,6 +83,8 @@ impl GpuResources {
                 section_plane,
                 legend_program: None,
                 supersample: None,
+                supersample_enabled: true,
+                interactive: false,
                 max_texture_size,
                 line_vertex_shader,
                 edge_template,
@@ -87,6 +95,10 @@ impl GpuResources {
     }
 
     pub(super) fn resize_supersample(&mut self, width: u32, height: u32) {
+        if !self.supersample_enabled {
+            self.supersample = None;
+            return;
+        }
         if self
             .supersample
             .as_mut()

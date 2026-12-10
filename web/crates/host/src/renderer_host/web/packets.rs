@@ -89,6 +89,13 @@ pub(super) struct Canvas {
     pub(super) listeners: RefCell<Vec<Listener>>,
     pub(super) dpr: RefCell<Option<Listener>>,
     pub(super) last_css_size: Cell<(f64, f64)>,
+    /// Last interactive-camera state sent to the renderer. The renderer drops
+    /// 2x2 SSAA while a camera gesture is active, so redundant toggles are
+    /// skipped and only the settle frame of `true -> false` schedules a redraw.
+    pub(super) interactive: Cell<bool>,
+    /// Last coarse-pointer state synced via `setSupersampleEnabled` (`None`
+    /// until the renderer method has been called for this renderer object).
+    pub(super) coarse_pointer_synced: Cell<Option<bool>>,
     /// Last display state accepted by the pooled renderer. A warm reattach
     /// whose incoming display state matches skips `resetView`'s state wipe
     /// and the redundant `setState`, so warm mounts cost zero state uploads.

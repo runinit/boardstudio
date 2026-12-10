@@ -852,6 +852,7 @@ fn use_renderer_updates(
                 cancel_superseded_pointer(
                     &interaction.pointer,
                     &interaction.canvas,
+                    interaction.host.borrow().as_ref(),
                     &interaction.owner,
                     handle_projection.as_ref(),
                     current,

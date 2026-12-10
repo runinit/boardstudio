@@ -175,6 +175,11 @@
   min-width: 0;
   min-height: 10rem;
   overflow: hidden;
+  /* Keep mobile browsers from hijacking orbit/pan/pinch drags as page scroll or
+   * zoom, which would otherwise fire `pointercancel` mid-gesture. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .viewport-3d-canvas-wrap > canvas,
@@ -188,6 +193,9 @@
   min-width: 0;
   min-height: 0;
   border: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* Stage 2D <-> 3D morph: WebGL2 clears transparent (`alpha = 0`), so the inert

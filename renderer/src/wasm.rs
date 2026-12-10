@@ -183,6 +183,26 @@ impl Renderer {
         self.gpu.resize_supersample(width, height);
     }
 
+    /// Enable or disable the 2x2 supersample pass. Coarse-pointer (mobile)
+    /// hosts disable it so phones never pay 4x pixels plus a fullscreen blit.
+    #[wasm_bindgen(js_name = setSupersampleEnabled)]
+    pub fn set_supersample_enabled(&mut self, enabled: bool) {
+        self.gpu.supersample_enabled = enabled;
+        if enabled {
+            self.gpu
+                .resize_supersample(self.camera_rig.width, self.camera_rig.height);
+        } else {
+            self.gpu.clear_supersample();
+        }
+    }
+
+    /// Toggle interactive-camera mode. While a camera gesture is active, frames
+    /// skip the supersample pass and render straight to the native MSAA buffer.
+    #[wasm_bindgen(js_name = setInteractive)]
+    pub fn set_interactive(&mut self, interactive: bool) {
+        self.gpu.interactive = interactive;
+    }
+
     #[wasm_bindgen(js_name = setScene)]
     pub fn set_scene(&mut self, value: JsValue) -> Result<bool, JsValue> {
         self.submit_scene(value, false)

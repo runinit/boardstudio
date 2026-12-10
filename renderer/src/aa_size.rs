@@ -3,6 +3,13 @@
 const MAX_SSAA_WIDTH: u32 = 1800;
 const MAX_SSAA_HEIGHT: u32 = 1400;
 
+/// Whether the 2x2 supersample pass may run for this frame. Coarse-pointer
+/// hosts disable it outright; active camera gestures skip it so drag frames
+/// render straight to the native MSAA screen framebuffer.
+pub(crate) fn supersample_allowed(enabled: bool, interactive: bool) -> bool {
+    enabled && !interactive
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct SupersampleSize {
     pub(crate) active: [u32; 2],
@@ -51,6 +58,17 @@ impl SupersampleSize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supersample_is_gated_by_enabled_and_interactive_flags() {
+        // Defaults: enabled and idle -> SSAA runs.
+        assert!(supersample_allowed(true, false));
+        // Disabled on coarse-pointer/older hosts -> never.
+        assert!(!supersample_allowed(false, false));
+        assert!(!supersample_allowed(false, true));
+        // Active camera drag -> always skip the offscreen pass.
+        assert!(!supersample_allowed(true, true));
+    }
 
     #[test]
     fn supersample_shrink_and_regrow_reuse_backing_and_scale_uvs() {
