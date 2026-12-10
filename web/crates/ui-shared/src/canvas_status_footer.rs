@@ -472,8 +472,19 @@ pub fn CanvasBottomDock(props: CanvasBottomDockProps) -> Element {
                         }
                     }
                 }
-                if let Some(guide) = props.snap_guide.as_deref() {
-                    span { class: "canvas-dock-snap", role: "status", "{guide}" }
+                if let Some(guide) = props
+                    .snap_guide
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|guide| !guide.is_empty())
+                {
+                    span { class: "ctrl-sep", aria_hidden: "true" }
+                    span {
+                        class: "canvas-dock-snap",
+                        role: "status",
+                        title: "{guide}",
+                        "{guide}"
+                    }
                 }
             }
             if has_right_controls {
@@ -758,5 +769,80 @@ mod dock_tests {
         assert!(!dock_zoom_collapsed(None));
         assert!(dock_zoom_collapsed(Some(StatusLane::Findings)));
         assert!(dock_zoom_collapsed(Some(StatusLane::Anchor)));
+    }
+
+    #[test]
+    fn snap_guide_footer_readout_renders_non_empty_and_hides_when_blank_or_none() {
+        use boardstudio_application::interactions::{SnapGuide, SnapGuideKind, SnapGuideLine};
+        use boardstudio_model::model::Vec2;
+
+        let guide = SnapGuide {
+            at: Vec2::default(),
+            from: Vec2::default(),
+            to: Vec2::default(),
+            label: "SW1 · align X · SW1 · align Y".into(),
+            lines: vec![
+                SnapGuideLine {
+                    from: Vec2::default(),
+                    to: Vec2 { x: 0.0, y: 10.0 },
+                    kind: SnapGuideKind::AlignmentX,
+                    label: "SW1 · align X".into(),
+                },
+                SnapGuideLine {
+                    from: Vec2::default(),
+                    to: Vec2 { x: 10.0, y: 0.0 },
+                    kind: SnapGuideKind::AlignmentY,
+                    label: "SW1 · align Y".into(),
+                },
+            ],
+        };
+        let text = crate::canvas_surface::format_snap_guide_readout(&guide);
+        assert_eq!(text.as_deref(), Some("SW1 · align X + Y"));
+
+        #[derive(Clone, Copy)]
+        struct DockProbe(Signal<Option<String>>);
+
+        #[derive(Clone, Default)]
+        struct ProbeSlot(std::rc::Rc<std::cell::RefCell<Option<Signal<Option<String>>>>>);
+
+        fn dock_host() -> Element {
+            let probe = use_context::<DockProbe>();
+            rsx! {
+                CanvasBottomDock {
+                    snap_guide: (probe.0)(),
+                }
+            }
+        }
+
+        fn dock_root() -> Element {
+            let slot = use_context::<ProbeSlot>();
+            let sig = use_signal(|| None::<String>);
+            *slot.0.borrow_mut() = Some(sig);
+            use_context_provider(|| DockProbe(sig));
+            rsx! { dock_host {} }
+        }
+
+        let slot = ProbeSlot::default();
+        let mut dom = VirtualDom::new(dock_root);
+        dom.provide_root_context(slot.clone());
+        let initial = format!("{:?}", dom.rebuild_to_vec());
+        assert!(!initial.contains("SW1 · align X + Y"));
+
+        let mut sig = slot.0.borrow().expect("signal initialized");
+        dom.in_runtime(|| sig.set(text));
+        let with_guide = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(with_guide.contains("SW1 · align X + Y"));
+
+        dom.in_runtime(|| sig.set(Some("   ".into())));
+        let blank_cleared = dom.render_immediate_to_vec();
+        let blank_rendered = format!("{blank_cleared:?}");
+        assert!(
+            blank_cleared.edits.iter().any(|edit| matches!(
+                edit,
+                dioxus::core::Mutation::Remove { .. } | dioxus::core::Mutation::ReplaceWith { .. }
+            )),
+            "expected blank snap guide to remove readout: {blank_rendered}"
+        );
+        assert!(!blank_rendered.contains("SW1 · align X + Y"));
     }
 }

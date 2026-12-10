@@ -11,7 +11,10 @@ use crate::screen_scale::ui_px_to_world;
 use crate::workspace::canvas::{SpacingGhost, snap_origins};
 use crate::workspace::canvas_adapter::matrix_snap_parameters;
 use crate::{anchor_badge, part_rail};
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope};
+use boardstudio_application::{
+    AcceptedSnapshot, ReadModel, Scope,
+    interactions::{SnapGuide, SnapGuideKind, SnapGuideLine},
+};
 use boardstudio_model::model::{ProjectDoc, Vec2};
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_model::Workspace;
@@ -196,6 +199,323 @@ pub(super) fn use_layout_rails(
         }
     } else {
         rsx! {}
+    }
+}
+
+struct SnapLineStyle {
+    kind_tag: &'static str,
+    line_class: &'static str,
+    marker_class: &'static str,
+    pill_box_class: &'static str,
+    pill_text_class: &'static str,
+    stroke_width: f64,
+    dash_array: String,
+    dot_radius: f64,
+    tick_half: f64,
+    point_ring_radius: Option<f64>,
+}
+
+fn snap_line_style(kind: SnapGuideKind, width: f64, surface_w: f64) -> SnapLineStyle {
+    let px = |p: f64| ui_px_to_world(p, width, surface_w);
+    match kind {
+        SnapGuideKind::PortFlush => SnapLineStyle {
+            kind_tag: "port-flush",
+            line_class: "pointer-events-none stroke-primary",
+            marker_class: "pointer-events-none fill-primary stroke-primary",
+            pill_box_class: "fill-primary stroke-primary-dark",
+            pill_text_class: "fill-primary-foreground font-sans font-semibold [font-variant-numeric:tabular-nums]",
+            stroke_width: px(1.8),
+            dash_array: format!("{} {}", px(5.5), px(2.5)),
+            dot_radius: px(2.2),
+            tick_half: px(4.5),
+            point_ring_radius: None,
+        },
+        SnapGuideKind::BoardEdge => SnapLineStyle {
+            kind_tag: "board-edge",
+            line_class: "pointer-events-none stroke-geometry-board",
+            marker_class: "pointer-events-none fill-geometry-board stroke-geometry-board",
+            pill_box_class: "fill-card stroke-geometry-board",
+            pill_text_class: "fill-foreground font-sans font-semibold [font-variant-numeric:tabular-nums]",
+            stroke_width: px(1.5),
+            dash_array: format!("{} {}", px(5.0), px(2.5)),
+            dot_radius: px(2.0),
+            tick_half: px(4.0),
+            point_ring_radius: None,
+        },
+        SnapGuideKind::EnvelopeGap => SnapLineStyle {
+            kind_tag: "envelope-gap",
+            line_class: "pointer-events-none stroke-warning",
+            marker_class: "pointer-events-none fill-warning stroke-warning",
+            pill_box_class: "fill-card stroke-warning",
+            pill_text_class: "fill-warning-dark font-sans font-semibold [font-variant-numeric:tabular-nums]",
+            stroke_width: px(1.4),
+            dash_array: format!("{} {}", px(2.5), px(2.0)),
+            dot_radius: px(1.8),
+            tick_half: px(5.0),
+            point_ring_radius: None,
+        },
+        SnapGuideKind::Point => SnapLineStyle {
+            kind_tag: "point",
+            line_class: "pointer-events-none stroke-primary",
+            marker_class: "pointer-events-none fill-primary stroke-primary",
+            pill_box_class: "fill-card stroke-primary",
+            pill_text_class: "fill-foreground font-sans font-medium [font-variant-numeric:tabular-nums]",
+            stroke_width: px(1.1),
+            dash_array: format!("{} {}", px(3.0), px(2.5)),
+            dot_radius: px(1.8),
+            tick_half: 0.0,
+            point_ring_radius: Some(px(3.6)),
+        },
+        SnapGuideKind::AlignmentX | SnapGuideKind::AlignmentY | SnapGuideKind::Collinear => {
+            let kind_tag = match kind {
+                SnapGuideKind::AlignmentX => "alignment-x",
+                SnapGuideKind::AlignmentY => "alignment-y",
+                SnapGuideKind::Collinear => "collinear",
+                _ => "alignment",
+            };
+            SnapLineStyle {
+                kind_tag,
+                line_class: "pointer-events-none stroke-geometry-anchor",
+                marker_class: "pointer-events-none fill-geometry-anchor stroke-geometry-anchor",
+                pill_box_class: "fill-card stroke-geometry-anchor",
+                pill_text_class: "fill-foreground font-sans font-medium [font-variant-numeric:tabular-nums]",
+                stroke_width: px(1.1),
+                dash_array: format!("{} {}", px(4.0), px(3.0)),
+                dot_radius: px(1.7),
+                tick_half: px(3.0),
+                point_ring_radius: None,
+            }
+        }
+    }
+}
+
+pub(super) fn resolved_guide_lines(guide: &SnapGuide) -> Vec<SnapGuideLine> {
+    if guide.lines.is_empty() {
+        vec![SnapGuideLine {
+            from: guide.from,
+            to: guide.to,
+            kind: SnapGuideKind::AlignmentX,
+            label: guide.label.clone(),
+        }]
+    } else {
+        guide.lines.clone()
+    }
+}
+
+struct SnapPill {
+    kind_tag: &'static str,
+    box_class: &'static str,
+    text_class: &'static str,
+    center: Vec2,
+    width: f64,
+    height: f64,
+    label: String,
+}
+
+fn layout_snap_pills(
+    guide: &SnapGuide,
+    lines: &[SnapGuideLine],
+    world_width: f64,
+    surface_w: f64,
+) -> Vec<SnapPill> {
+    let px = |p: f64| ui_px_to_world(p, world_width, surface_w);
+    let font_size = px(10.5);
+    let pad_x = px(6.0);
+    let pad_y = px(3.0);
+    let pill_height = font_size + pad_y * 2.0;
+    let margin = px(4.0);
+    let mut pills: Vec<SnapPill> = Vec::new();
+
+    for line in lines {
+        let raw_label = line.label.trim();
+        let label = if raw_label.is_empty() {
+            guide.label.trim()
+        } else {
+            raw_label
+        };
+        if label.is_empty() || pills.iter().any(|existing| existing.label == label) {
+            continue;
+        }
+        let style = snap_line_style(line.kind, world_width, surface_w);
+        let pill_width = (label.chars().count() as f64) * font_size * 0.56 + pad_x * 2.0;
+        let dx = line.to.x - line.from.x;
+        let dy = line.to.y - line.from.y;
+        let base = if dx.hypot(dy) > 1e-6 {
+            Vec2 {
+                x: (line.from.x + line.to.x) * 0.5,
+                y: (line.from.y + line.to.y) * 0.5,
+            }
+        } else {
+            guide.at
+        };
+        let mut center = if dy.abs() > dx.abs() {
+            Vec2 {
+                x: base.x + pill_width * 0.5 + px(10.0),
+                y: base.y,
+            }
+        } else {
+            Vec2 {
+                x: base.x,
+                y: base.y + pill_height * 0.5 + px(8.0),
+            }
+        };
+        // Nudge downward (negative world Y inside scale(1,-1)) if overlapping a prior pill.
+        for _ in 0..4 {
+            let collides = pills.iter().any(|other| {
+                (center.x - other.center.x).abs() < (pill_width + other.width) * 0.5 + margin
+                    && (center.y - other.center.y).abs() < pill_height + margin
+            });
+            if !collides {
+                break;
+            }
+            center.y -= pill_height + margin;
+        }
+        pills.push(SnapPill {
+            kind_tag: style.kind_tag,
+            box_class: style.pill_box_class,
+            text_class: style.pill_text_class,
+            center,
+            width: pill_width,
+            height: pill_height,
+            label: label.to_owned(),
+        });
+    }
+    pills
+}
+
+pub(super) fn snap_guide_overlay(
+    guide: Option<&SnapGuide>,
+    width: f64,
+    zoom_surface_size: Signal<(f64, f64)>,
+) -> Element {
+    let Some(guide) = guide else {
+        return rsx! {};
+    };
+    let raw_surface_w = zoom_surface_size().0;
+    let surface_w = if raw_surface_w > 1.0 {
+        raw_surface_w
+    } else {
+        1000.0
+    };
+    let lines = resolved_guide_lines(guide);
+    let pills = layout_snap_pills(guide, &lines, width, surface_w);
+    let font_size = ui_px_to_world(10.5, width, surface_w);
+    let pill_rx = ui_px_to_world(4.0, width, surface_w);
+    let pill_stroke = ui_px_to_world(0.9, width, surface_w);
+
+    rsx! {
+        g {
+            class: "pointer-events-none",
+            "aria-label": "Snap alignment guides",
+            "data-snap-guide": "active",
+            for (index, line) in lines.iter().enumerate() {
+                {
+                    let style = snap_line_style(line.kind, width, surface_w);
+                    let dx = line.to.x - line.from.x;
+                    let dy = line.to.y - line.from.y;
+                    let len = dx.hypot(dy);
+                    let ticks = (len > 1e-6 && style.tick_half > 0.0).then(|| {
+                        let nx = -dy / len;
+                        let ny = dx / len;
+                        let tx = nx * style.tick_half;
+                        let ty = ny * style.tick_half;
+                        (
+                            (line.from.x - tx, line.from.y - ty, line.from.x + tx, line.from.y + ty),
+                            (line.to.x - tx, line.to.y - ty, line.to.x + tx, line.to.y + ty),
+                        )
+                    });
+                    rsx! {
+                        g {
+                            key: "snap-line-{index}-{style.kind_tag}",
+                            class: "pointer-events-none",
+                            line {
+                                class: "{style.line_class}",
+                                "data-snap-guide-kind": "{style.kind_tag}",
+                                x1: "{line.from.x}",
+                                y1: "{line.from.y}",
+                                x2: "{line.to.x}",
+                                y2: "{line.to.y}",
+                                stroke_width: "{style.stroke_width}",
+                                stroke_dasharray: "{style.dash_array}",
+                            }
+                            if let Some(((ax1, ay1, ax2, ay2), (bx1, by1, bx2, by2))) = ticks {
+                                line {
+                                    class: "{style.line_class}",
+                                    "data-snap-guide-marker": "{style.kind_tag}",
+                                    x1: "{ax1}",
+                                    y1: "{ay1}",
+                                    x2: "{ax2}",
+                                    y2: "{ay2}",
+                                    stroke_width: "{style.stroke_width}",
+                                }
+                                line {
+                                    class: "{style.line_class}",
+                                    "data-snap-guide-marker": "{style.kind_tag}",
+                                    x1: "{bx1}",
+                                    y1: "{by1}",
+                                    x2: "{bx2}",
+                                    y2: "{by2}",
+                                    stroke_width: "{style.stroke_width}",
+                                }
+                            }
+                            if len > 1e-6 {
+                                circle {
+                                    class: "{style.marker_class}",
+                                    "data-snap-guide-marker": "{style.kind_tag}",
+                                    cx: "{line.from.x}",
+                                    cy: "{line.from.y}",
+                                    r: "{style.dot_radius}",
+                                }
+                            }
+                            circle {
+                                class: "{style.marker_class}",
+                                "data-snap-guide-marker": "{style.kind_tag}",
+                                cx: "{line.to.x}",
+                                cy: "{line.to.y}",
+                                r: "{style.dot_radius}",
+                            }
+                            if let Some(ring_r) = style.point_ring_radius {
+                                circle {
+                                    class: "pointer-events-none fill-none stroke-primary",
+                                    "data-snap-guide-marker": "point-ring",
+                                    cx: "{line.to.x}",
+                                    cy: "{line.to.y}",
+                                    r: "{ring_r}",
+                                    stroke_width: "{style.stroke_width}",
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (index, pill) in pills.iter().enumerate() {
+                g {
+                    key: "snap-pill-{index}-{pill.kind_tag}",
+                    class: "pointer-events-none",
+                    transform: "translate({pill.center.x} {pill.center.y})",
+                    "data-snap-guide-pill": "{pill.kind_tag}",
+                    rect {
+                        class: "{pill.box_class}",
+                        x: "{-pill.width * 0.5}",
+                        y: "{-pill.height * 0.5}",
+                        width: "{pill.width}",
+                        height: "{pill.height}",
+                        rx: "{pill_rx}",
+                        stroke_width: "{pill_stroke}",
+                    }
+                    text {
+                        class: "{pill.text_class}",
+                        transform: crate::workspace::scene::upright_svg_text_transform(0.0, 0.0),
+                        x: "0",
+                        y: "0",
+                        text_anchor: "middle",
+                        dominant_baseline: "central",
+                        style: "font-size:{font_size}px",
+                        "{pill.label}"
+                    }
+                }
+            }
+        }
     }
 }
 

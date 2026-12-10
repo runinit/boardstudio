@@ -31,7 +31,9 @@ use crate::workspace::selection_handlers::{
     LayoutDeleteState, layout_owner_is_current, tree_select_to_ui, use_command_toolbar_setup,
     use_layout_delete_action,
 };
-use boardstudio_application::{AcceptedSnapshot, ReadModel, Scope, SelectionMode};
+use boardstudio_application::{
+    AcceptedSnapshot, ReadModel, Scope, SelectionMode, interactions::SnapGuide,
+};
 use boardstudio_model::model::{ProjectDoc, Vec2};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
@@ -92,16 +94,28 @@ fn LayoutWorkspaceBody(
     let store = use_app_store();
     let _ = store.selection.read();
     let _ = store.display_preview.read();
-    let _ = store.snap_guide.read();
+    let session_snap_guide = store.snap_guide.read().clone();
 
     let bundle = use_context::<LayoutRuntimeHandle>().current();
+    let placing_part = bundle.part_placement.projection.is_some();
+    let placement_snap_guide = placing_part
+        .then(|| store.placement_snap_guide.read().clone())
+        .flatten();
+    let active_snap_guide = session_snap_guide.or(placement_snap_guide);
+    let mut placement_snap_guide_sig = store.placement_snap_guide;
+    use_effect(use_reactive((&placing_part,), move |(placing,)| {
+        if !placing && placement_snap_guide_sig.peek().is_some() {
+            placement_snap_guide_sig.set(None);
+        }
+    }));
     // Subscribe to camera only when a camera-dependent interactive overlay
-    // (outline editor, part placement, or matrix transform) is mounted;
-    // otherwise LayoutSvgViewport and the projected rail overlay track
-    // zoom/pan in narrow child scopes with zero workspace re-renders.
+    // (outline editor, part placement, matrix transform, or live snap guide)
+    // is mounted; otherwise LayoutSvgViewport and the projected rail overlay
+    // track zoom/pan in narrow child scopes with zero workspace re-renders.
     let needs_overlay_camera = bundle.outline_inspector.is_some()
-        || bundle.part_placement.projection.is_some()
-        || bundle.matrix_transform_inspector.is_active();
+        || placing_part
+        || bundle.matrix_transform_inspector.is_active()
+        || active_snap_guide.is_some();
     if needs_overlay_camera {
         let _ = store.camera.read();
     }
@@ -112,6 +126,9 @@ fn LayoutWorkspaceBody(
 
     use_drop(move || {
         layout_state.on_leave_layout();
+        if placement_snap_guide_sig.peek().is_some() {
+            placement_snap_guide_sig.set(None);
+        }
     });
 
     let boardstudio_web_ui_model::store::WorkspaceFrame {
@@ -173,6 +190,7 @@ fn LayoutWorkspaceBody(
         matrix_placement: bundle.matrix_placement.clone(),
         layout_state,
         live_delete,
+        placement_snap_guide: store.placement_snap_guide,
     });
     let handlers = use_canvas_surface(
         CanvasAdapter {
@@ -190,6 +208,7 @@ fn LayoutWorkspaceBody(
                 transform_inspector: Some(bundle.matrix_transform_inspector.clone()),
                 layout_target: Some(bundle.layout_target),
                 range_ids: Rc::new(visible_ids),
+                placement_snap_guide: store.placement_snap_guide,
             },
             navigation: canvas_navigation,
             placement: Some(PlacementSessions {
@@ -257,6 +276,7 @@ fn LayoutWorkspaceBody(
             }),
             canvas_aria_label: ctx.canvas_aria_label,
             visible: &visible,
+            snap_guide: active_snap_guide.as_ref(),
         },
         || {
             canvas_status_pills(
@@ -281,10 +301,10 @@ fn LayoutWorkspaceBody(
             detail: anchor_readout_text(&badge.label),
         }
     });
-    let dock =
-        canvas_out
-            .dock_state
-            .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode));
+    let dock = canvas_out
+        .dock_state
+        .with_snap_guide(active_snap_guide.as_ref())
+        .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode));
     let ctx = Rc::new(ctx);
     let inspector_data = LayoutInspectorData(ctx.clone());
     let has_selection_context =
@@ -793,6 +813,7 @@ struct LayoutKeyboardContext {
     matrix_placement: objects::MatrixPlacementSession,
     layout_state: LayoutWorkspaceState,
     live_delete: CopyValue<(LayoutDeleteState, bool)>,
+    placement_snap_guide: Signal<Option<SnapGuide>>,
 }
 
 fn canvas_has_delete_focus(event: &KeyboardEvent) -> bool {
@@ -831,6 +852,7 @@ fn build_layout_keyboard_handlers(
     let pending_splay = kbd.layout_state.pending_splay_origin_pick();
     let pending_anchor = kbd.layout_state.pending_anchor_pick();
     let live_delete = kbd.live_delete;
+    let mut placement_snap_guide = kbd.placement_snap_guide;
     let interaction = input.interaction();
     let keyboard = move |event: KeyboardEvent| {
         let key = event.key();
@@ -920,6 +942,9 @@ fn build_layout_keyboard_handlers(
             }
             (Some(CanvasMode::PlacingPart), _) => {
                 if let Some(active) = placement.projection.as_ref() {
+                    if placement_snap_guide.peek().is_some() {
+                        placement_snap_guide.set(None);
+                    }
                     if enter {
                         placement.on_commit.call(active.pending.at);
                     } else {
@@ -1689,5 +1714,198 @@ mod stage_chrome_tests {
             mode_count >= 3,
             "expected Orientation, Diode direction, and Key size ChoiceRows to set data-choice-style=\"mode\", got {mode_count}"
         );
+    }
+
+    #[test]
+    fn snap_guide_renders_single_and_dual_axis_svg_lines_and_clears_when_none() {
+        use boardstudio_application::interactions::{SnapGuide, SnapGuideKind, SnapGuideLine};
+        use dioxus::core::{AttributeValue, Mutation};
+
+        let runtime = open_runtime(switch_document("snap-svg", "Snap SVG", &["part"]));
+        let handles = FixtureHandles::default();
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((false, false));
+        dom.provide_root_context(handles.clone());
+        let initial = format!("{:?}", dom.rebuild_to_vec());
+        assert!(!initial.contains("data-snap-guide"));
+
+        let state = handles.0.borrow().expect("fixture handles captured");
+        let mut snap_guide = state.store.snap_guide;
+
+        // Single-axis alignment guide.
+        let single = SnapGuide {
+            at: Vec2 { x: 10.0, y: 5.0 },
+            from: Vec2 { x: 10.0, y: -12.0 },
+            to: Vec2 { x: 10.0, y: 20.0 },
+            label: "SW1 · align X".into(),
+            lines: vec![SnapGuideLine {
+                from: Vec2 { x: 10.0, y: -12.0 },
+                to: Vec2 { x: 10.0, y: 20.0 },
+                kind: SnapGuideKind::AlignmentX,
+                label: "SW1 · align X".into(),
+            }],
+        };
+        dom.in_runtime(|| snap_guide.set(Some(single)));
+        let single_mutations = dom.render_immediate_to_vec();
+        let single_rendered = format!("{single_mutations:?}");
+        assert!(
+            single_mutations.edits.iter().any(|edit| matches!(
+                edit,
+                Mutation::SetAttribute {
+                    name: "data-snap-guide-kind",
+                    value: AttributeValue::Text(v),
+                    ..
+                } if v == "alignment-x"
+            )),
+            "expected alignment-x SVG line: {single_rendered}"
+        );
+        assert!(single_rendered.contains("data-snap-guide-marker"));
+        assert!(single_rendered.contains("SW1 · align X"));
+
+        // Clear before rendering dual-axis so both axis lines are emitted in the same diff.
+        dom.in_runtime(|| snap_guide.set(None));
+        let single_cleared = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(!single_cleared.contains("data-snap-guide"));
+
+        // Dual-axis guide renders both axis lines, markers, and collapsed footer text.
+        let dual = SnapGuide {
+            at: Vec2 { x: 10.0, y: 5.0 },
+            from: Vec2 { x: 10.0, y: -12.0 },
+            to: Vec2 { x: 10.0, y: 20.0 },
+            label: "SW1 · align X · SW1 · align Y".into(),
+            lines: vec![
+                SnapGuideLine {
+                    from: Vec2 { x: 10.0, y: -12.0 },
+                    to: Vec2 { x: 10.0, y: 20.0 },
+                    kind: SnapGuideKind::AlignmentX,
+                    label: "SW1 · align X".into(),
+                },
+                SnapGuideLine {
+                    from: Vec2 { x: -8.0, y: 5.0 },
+                    to: Vec2 { x: 24.0, y: 5.0 },
+                    kind: SnapGuideKind::AlignmentY,
+                    label: "SW1 · align Y".into(),
+                },
+            ],
+        };
+        dom.in_runtime(|| snap_guide.set(Some(dual)));
+        let dual_mutations = dom.render_immediate_to_vec();
+        let dual_rendered = format!("{dual_mutations:?}");
+        let has_kind = |kind: &str| {
+            dual_mutations.edits.iter().any(|edit| {
+                matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name: "data-snap-guide-kind",
+                        value: AttributeValue::Text(v),
+                        ..
+                    } if v == kind
+                )
+            })
+        };
+        assert!(
+            has_kind("alignment-x"),
+            "missing alignment-x: {dual_rendered}"
+        );
+        assert!(
+            has_kind("alignment-y"),
+            "missing alignment-y: {dual_rendered}"
+        );
+        assert!(
+            dual_rendered.contains("SW1 · align X"),
+            "missing X pill label: {dual_rendered}"
+        );
+        assert!(
+            dual_rendered.contains("SW1 · align Y"),
+            "missing Y pill label: {dual_rendered}"
+        );
+
+        // Clearing snap_guide removes the SVG overlay immediately.
+        dom.in_runtime(|| snap_guide.set(None));
+        let cleared = dom.render_immediate_to_vec();
+        let cleared_rendered = format!("{cleared:?}");
+        assert!(
+            cleared
+                .edits
+                .iter()
+                .any(|edit| matches!(edit, Mutation::Remove { .. } | Mutation::ReplaceWith { .. })),
+            "expected snap guide DOM removal on clear: {cleared_rendered}"
+        );
+        assert!(
+            !cleared_rendered.contains("data-snap-guide"),
+            "snap guide must not re-render after clearing: {cleared_rendered}"
+        );
+
+        // placement_snap_guide must not render when part placement projection is inactive.
+        let mut placement_snap_guide = state.store.placement_snap_guide;
+        dom.in_runtime(|| {
+            placement_snap_guide.set(Some(SnapGuide {
+                at: Vec2::default(),
+                from: Vec2::default(),
+                to: Vec2 { x: 10.0, y: 0.0 },
+                label: "Stale placement".into(),
+                lines: vec![],
+            }));
+        });
+        let inactive_placement = format!("{:?}", dom.render_immediate_to_vec());
+        assert!(
+            !inactive_placement.contains("Stale placement"),
+            "placement guide must not render without an active placement projection: {inactive_placement}"
+        );
+    }
+
+    #[test]
+    fn port_flush_snap_guide_renders_distinct_marker_and_label() {
+        use boardstudio_application::interactions::{SnapGuide, SnapGuideKind, SnapGuideLine};
+        use dioxus::core::{AttributeValue, Mutation};
+
+        let runtime = open_runtime(switch_document(
+            "port-flush-svg",
+            "PortFlush SVG",
+            &["part"],
+        ));
+        let handles = FixtureHandles::default();
+        let mut dom = VirtualDom::new(layout_host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context((false, false));
+        dom.provide_root_context(handles.clone());
+        let _ = dom.rebuild_to_vec();
+
+        let state = handles.0.borrow().expect("fixture handles captured");
+        let mut snap_guide = state.store.snap_guide;
+        let port_flush = SnapGuide {
+            at: Vec2 { x: 50.0, y: 42.0 },
+            from: Vec2 { x: 0.0, y: 60.0 },
+            to: Vec2 { x: 100.0, y: 60.0 },
+            label: "USB-C flush with board edge".into(),
+            lines: vec![SnapGuideLine {
+                from: Vec2 { x: 0.0, y: 60.0 },
+                to: Vec2 { x: 100.0, y: 60.0 },
+                kind: SnapGuideKind::PortFlush,
+                label: "USB-C flush with board edge".into(),
+            }],
+        };
+        dom.in_runtime(|| snap_guide.set(Some(port_flush)));
+        let mutations = dom.render_immediate_to_vec();
+        let rendered = format!("{mutations:?}");
+        for (attr, expected) in [
+            ("data-snap-guide-kind", "port-flush"),
+            ("data-snap-guide-marker", "port-flush"),
+            ("data-snap-guide-pill", "port-flush"),
+        ] {
+            assert!(
+                mutations.edits.iter().any(|edit| matches!(
+                    edit,
+                    Mutation::SetAttribute {
+                        name,
+                        value: AttributeValue::Text(v),
+                        ..
+                    } if *name == attr && v == expected
+                )),
+                "missing {attr}={expected}: {rendered}"
+            );
+        }
+        assert!(rendered.contains("USB-C flush with board edge"));
     }
 }

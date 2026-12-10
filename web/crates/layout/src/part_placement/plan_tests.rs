@@ -1,7 +1,7 @@
 //! Native unit tests for the pure placement planning functions in `super::plan`.
 use super::plan::*;
 use super::test_support::*;
-use boardstudio_model::model::{EditOperation, OutlineFeature, PartKind, Vec2};
+use boardstudio_model::model::{EditOperation, OutlineFeature, PartDefinition, PartKind, Vec2};
 use boardstudio_web_ui_model::state::LayoutSnapSettings;
 
 fn test_layout(id: &str, matrix_id: &str) -> boardstudio_model::model::Layout {
@@ -475,4 +475,142 @@ fn same_board_mirrored_split_places_controller_into_source_layout_and_reflects_r
         }
         other => panic!("expected AddPart, got {other:?}"),
     }
+}
+
+#[test]
+fn contour_aware_placement_snaps_mcu_and_side_switch_flush_with_port_flush_guide() {
+    use boardstudio_application::interactions::SnapGuideKind;
+    use boardstudio_model::model::{BoardContours, Contour};
+
+    let mut document = fixture();
+    let mcu_def: PartDefinition = serde_json::from_value(serde_json::json!({
+        "id": "catalog:mcu-usbc",
+        "name": "MCU with USB-C",
+        "kind": "controller",
+        "courtyard": [
+            {"x": -9.0, "y": -16.5},
+            {"x": 9.0, "y": -16.5},
+            {"x": 9.0, "y": 16.5},
+            {"x": -9.0, "y": 16.5}
+        ],
+        "pads": [],
+        "portInterfaces": [{
+            "id": "usb-c",
+            "label": "USB-C",
+            "at": {"x": 0.0, "y": 16.5},
+            "out": {"x": 0.0, "y": 1.0},
+            "width": 9.0,
+            "zBottom": 0.0,
+            "height": 3.2,
+            "cornerRadius": 1.0
+        }]
+    }))
+    .unwrap();
+    let side_switch_def: PartDefinition = serde_json::from_value(serde_json::json!({
+        "id": "catalog:side-switch",
+        "name": "Power Switch",
+        "kind": "passive",
+        "courtyard": [
+            {"x": -3.0, "y": -4.4},
+            {"x": 3.0, "y": -4.4},
+            {"x": 3.0, "y": 4.4},
+            {"x": -3.0, "y": 4.4}
+        ],
+        "pads": [],
+        "portInterfaces": [{
+            "id": "power-switch",
+            "label": "Power switch",
+            "at": {"x": 2.845, "y": 0.0},
+            "out": {"x": 1.0, "y": 0.0},
+            "width": 7.0,
+            "zBottom": 0.0,
+            "height": 2.5,
+            "cornerRadius": 0.5
+        }]
+    }))
+    .unwrap();
+
+    let contours = vec![Contour {
+        hole: false,
+        points: vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 100.0, y: 0.0 },
+            Vec2 { x: 100.0, y: 60.0 },
+            Vec2 { x: 0.0, y: 60.0 },
+        ],
+    }];
+    let mut snapshot = accepted(document.clone(), 1);
+    let mut scene_val = (*snapshot.scene).clone();
+    scene_val.board_contours = vec![BoardContours {
+        board_id: "board-main".into(),
+        contours: contours.clone(),
+    }];
+    snapshot.scene = std::sync::Arc::new(scene_val);
+
+    let board_contours = board_contours_for_board(&document, &snapshot.scene, "board-main");
+    assert_eq!(board_contours, Some(contours.as_slice()));
+
+    // MCU placed near top board edge (y = 60.0) snaps USB-C port flush to y = 60.0.
+    let mcu_pending = controller_part(
+        mcu_def.clone(),
+        "mcu-1".into(),
+        "U1".into(),
+        Vec2::default(),
+    )
+    .expect("controller part");
+    let mcu_doc = document_with_pending_definition(&document, &mcu_def);
+    let mcu_snap = snap_placement_with_contours(
+        &mcu_doc,
+        "board-main",
+        &mcu_pending,
+        Vec2 { x: 50.0, y: 42.3 },
+        snap_options(0.25, true, false, None),
+        board_contours,
+    );
+    assert!((mcu_snap.at.y - (60.0 - 16.5)).abs() < 1e-6);
+    let mcu_guide = mcu_snap.guide.expect("MCU placement emits PortFlush guide");
+    assert_eq!(mcu_guide.lines[0].kind, SnapGuideKind::PortFlush);
+    assert!(mcu_guide.label.contains("USB-C flush with board edge"));
+
+    // Side-mounted switch placed near right board edge (x = 100.0) snaps flush to x = 100.0.
+    let sw_pending = component_part(
+        side_switch_def.clone(),
+        "sw-1".into(),
+        "J1".into(),
+        Vec2::default(),
+    );
+    let sw_doc = document_with_pending_definition(&document, &side_switch_def);
+    let sw_snap = snap_placement_with_contours(
+        &sw_doc,
+        "board-main",
+        &sw_pending,
+        Vec2 { x: 96.0, y: 30.0 },
+        snap_options(0.25, true, false, None),
+        board_contours,
+    );
+    assert!((sw_snap.at.x - (100.0 - 2.845)).abs() < 1e-6);
+    let sw_guide = sw_snap
+        .guide
+        .expect("Side switch placement emits PortFlush guide");
+    assert_eq!(sw_guide.lines[0].kind, SnapGuideKind::PortFlush);
+    assert!(
+        sw_guide
+            .label
+            .contains("Power switch flush with board edge")
+    );
+
+    // Free (Alt) placement bypasses geometry snap and omits any SnapGuide.
+    let free_snap = snap_placement_with_contours(
+        &mcu_doc,
+        "board-main",
+        &mcu_pending,
+        Vec2 { x: 50.0, y: 42.3 },
+        snap_options(0.25, true, true, None),
+        board_contours,
+    );
+    assert_eq!(free_snap.at, Vec2 { x: 50.0, y: 42.3 });
+    assert!(free_snap.guide.is_none());
+
+    // Keep unused mutable binding quiet if document isn't mutated further.
+    let _ = &mut document;
 }
