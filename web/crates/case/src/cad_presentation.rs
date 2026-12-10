@@ -21,7 +21,7 @@ use crate::runtime::{CadScene, MechanicalPackageScope, Runtime};
 use crate::shared_viewer::{CaseViewport, CaseViewportSource};
 use crate::viewport_camera::current_exact_case;
 use boardstudio_application::{AcceptedSnapshot, Durability, GenerationStatus, Lifecycle, Scope};
-use boardstudio_model::model::{Finding, MechanicalAssembly, Severity};
+use boardstudio_model::model::{MechanicalAssembly, Severity};
 use boardstudio_web_runtime::platform;
 use boardstudio_web_ui_model::mechanical_export::{
     MechanicalExportOptions, mechanical_export_options_if_cached,

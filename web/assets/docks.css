@@ -1014,6 +1014,7 @@ button.objects-tree-item {
 [data-slot="popover-content"].case-diagnostics-popover {
   --popover-width: 26.25rem;
   inset: auto auto calc(100% + 0.5rem) 0;
+  max-width: calc(100cqw - 1.5rem);
   max-height: min(60vh, 30rem);
   transform-origin: left bottom;
 }
@@ -2917,7 +2918,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
 /* Parts stage preview (2D, 3D, and Split panes) */
 .parts-preview {
   --parts-inset: clamp(0.75rem, 2.2vw, 1.5rem);
-  --parts-dock-space: 4rem;
   position: relative;
   display: flex;
   flex: 1;
@@ -2925,13 +2925,13 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   min-width: 0;
   min-height: 0;
   height: 100%;
-  padding-bottom: var(--parts-dock-space);
   overflow: hidden;
-  background: var(--card);
+  background: var(--canvas);
   container-type: inline-size;
 }
 
 .parts-preview-flow {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -2951,7 +2951,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   gap: 0.5rem;
   min-width: 0;
   padding: 0.5rem var(--parts-inset);
-  border-bottom: 1px solid var(--border);
 }
 
 .parts-stage-header h2 {
@@ -3025,6 +3024,9 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   flex-direction: column;
   isolation: isolate;
   overflow: hidden;
+}
+
+.parts-model-pane .parts-pane-drawing {
   background: var(--canvas);
 }
 

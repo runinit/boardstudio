@@ -97,10 +97,28 @@ fn CaseBuildMenu(actions: CaseActions) -> Element {
 /// reference design's Iso/Top/Bottom/Front/Side [`CameraViewPreset`]s.
 #[component]
 fn CaseCameraMenu() -> Element {
+    use boardstudio_web_ui_shared::viewport_3d::camera::{CameraDragTool, StageCameraDragTool};
+
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let camera_active = bridge.as_ref().is_some_and(|bridge| bridge.is_active());
+    let drag_tool = try_use_context::<StageCameraDragTool>().map(|stage| stage.tool);
     rsx! {
         DockMenu { id: "camera", label: "Camera".to_owned(), icon: DockIcon::Cube,
+            if let Some(mut drag_tool) = drag_tool {
+                for (label, mode, icon) in [
+                    ("Orbit", CameraDragTool::Orbit, DockIcon::Refresh),
+                    ("Pan", CameraDragTool::Pan, DockIcon::Pan),
+                ] {
+                    DockMenuItem {
+                        key: "{label}",
+                        label: label.to_owned(),
+                        icon: Some(icon),
+                        checked: Some(drag_tool() == mode),
+                        disabled: !camera_active,
+                        onclick: move |_| drag_tool.set(mode),
+                    }
+                }
+            }
             for (preset, short, icon) in [
                 (CameraViewPreset::Isometric, "Iso", DockIcon::Cube),
                 (CameraViewPreset::Top, "Top", DockIcon::AlignTop),

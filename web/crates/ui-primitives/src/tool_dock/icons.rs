@@ -41,6 +41,7 @@ pub enum DockIcon {
     Keycap,
     Play,
     Refresh,
+    Pan,
     Download,
     Crosshair,
     Explode,
@@ -182,6 +183,9 @@ impl DockIcon {
             },
             Self::Refresh => rsx! {
                 path { d: "M20 11a8 8 0 1 0-2 6m2-6V5m0 6h-6" }
+            },
+            Self::Pan => rsx! {
+                path { d: "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" }
             },
             Self::Download => rsx! {
                 path { d: "M12 3v12m0 0 4-4m-4 4-4-4M4 17v3h16v-3" }
