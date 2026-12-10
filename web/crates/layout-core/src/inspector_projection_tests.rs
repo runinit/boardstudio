@@ -484,6 +484,28 @@ fn standalone_component_projection_preserves_accepted_owner_and_metadata() {
 }
 
 #[test]
+fn component_projection_reports_declared_port_interfaces_for_flush_envelopes() {
+    use serde_json::json;
+
+    let (model, selected) = fixture();
+    let plain = layout_component_inspector_projection(&model, Some(&selected), 7)
+        .expect("fixture component projects");
+    assert!(!plain.placement.has_port_interfaces);
+
+    let mut ported = model.clone();
+    let document = Arc::make_mut(&mut ported.accepted.as_mut().expect("fixture snapshot").document);
+    document.definitions[0].port_interfaces = serde_json::from_value(json!([{
+        "id": "usb-c", "label": "USB-C",
+        "at": {"x": 0.0, "y": 16.5}, "out": {"x": 0.0, "y": 1.0},
+        "width": 9.0, "zBottom": 1.5, "height": 4.5, "cornerRadius": 1.2
+    }]))
+    .expect("port interface fixture");
+    let view = layout_component_inspector_projection(&ported, Some(&selected), 7)
+        .expect("ported component projects");
+    assert!(view.placement.has_port_interfaces);
+}
+
+#[test]
 fn component_projection_supports_group_position_selection_and_rejects_invalid_context() {
     let (mut model, selected) = fixture();
     model.selected_part_ids.push("source-part".into());

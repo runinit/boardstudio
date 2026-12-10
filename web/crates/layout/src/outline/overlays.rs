@@ -857,6 +857,7 @@ pub(super) fn OutlineDimension(
     minimum: f64,
     editable: bool,
     on_commit: EventHandler<f64>,
+    #[props(into, optional)] description: Option<String>,
 ) -> Element {
     rsx! {
         NumericField {
@@ -866,6 +867,7 @@ pub(super) fn OutlineDimension(
             unit: "mm",
             step: 0.1,
             disabled_reason: (!editable).then(|| "Editing is unavailable".to_owned()),
+            description,
             on_commit,
         }
     }

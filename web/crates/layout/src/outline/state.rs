@@ -14,9 +14,10 @@ use crate::{
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
+use boardstudio_model::mirrored_half::MirrorDestination;
 use boardstudio_model::model::{
     Contour, EditOperation, OutlineConnection, OutlineFeature, OutlineGap, OutlineRepairSettings,
-    OutlineSettings, Part, Vec2,
+    OutlineSettings, Part, ProjectDoc, Vec2,
 };
 use boardstudio_web_ui_model::Workspace;
 use boardstudio_web_ui_shared::dom;
@@ -114,6 +115,44 @@ pub struct OutlineSettingsData {
     /// The margin the envelope-tied controls edit: Generated's, or a linked refinement's own.
     pub envelope_margin: Option<f64>,
     pub gaps: Vec<OutlineGap>,
+    /// Whether the board has mirrored halves, so keeping one source-half gap
+    /// applies to both halves.
+    pub board_is_mirrored: bool,
+}
+
+/// Whether `board_id` has mirrored halves: a layout-level stored-gap mirror
+/// link or a mirrored pair touching the board (either destination form).
+pub(crate) fn board_is_mirrored(document: &ProjectDoc, board_id: &str) -> bool {
+    if document.layouts.iter().any(|layout| {
+        layout.board_id == board_id
+            && (layout.mirror_link.is_some()
+                || document.layouts.iter().any(|other| {
+                    other
+                        .mirror_link
+                        .as_ref()
+                        .is_some_and(|link| link.source_id == layout.id)
+                }))
+    }) {
+        return true;
+    }
+    document.mirrored_pairs.iter().any(|pair| {
+        pair_destination_touches_board(document, &pair.source, board_id)
+            || pair_destination_touches_board(document, &pair.destination, board_id)
+    })
+}
+
+fn pair_destination_touches_board(
+    document: &ProjectDoc,
+    destination: &MirrorDestination,
+    board_id: &str,
+) -> bool {
+    match destination {
+        MirrorDestination::SecondBoard(id) => id == board_id,
+        MirrorDestination::SameBoardLayout(layout_id) => document
+            .layouts
+            .iter()
+            .any(|layout| layout.id == *layout_id && layout.board_id == board_id),
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -414,6 +453,7 @@ pub fn project_outline_inspector(
             repair,
             envelope_margin,
             gaps: scene.map_or_else(Vec::new, |s| s.gaps.clone()),
+            board_is_mirrored: board_is_mirrored(&snapshot.document, &board_id),
         },
     })
 }
@@ -573,5 +613,122 @@ pub fn commit_outline_action(
         ver.version_name_failure = result.err();
     } else {
         record_outline_error(ui, &action, false, result.err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_model::mirrored_half::MirroredPair;
+    use boardstudio_model::model::{Board, Layout, LayoutMirrorLink, Pose2};
+
+    fn board(id: &str) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            outline_ids: vec![],
+            part_ids: vec![],
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        }
+    }
+
+    fn layout(id: &str, board_id: &str, mirror_link: Option<LayoutMirrorLink>) -> Layout {
+        Layout {
+            id: id.into(),
+            name: id.into(),
+            board_id: board_id.into(),
+            matrix_ids: vec![],
+            part_ids: vec![],
+            mirror_link,
+        }
+    }
+
+    fn mirror_link(source_id: &str) -> LayoutMirrorLink {
+        LayoutMirrorLink {
+            source_id: source_id.into(),
+            axis_x: 0.0,
+            split_gap: None,
+            spacing: None,
+            correspondences: vec![],
+            exceptions: vec![],
+        }
+    }
+
+    fn pair(source: MirrorDestination, destination: MirrorDestination) -> MirroredPair {
+        MirroredPair {
+            id: "pair".into(),
+            source,
+            destination,
+            mapping: Pose2 {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            overrides: vec![],
+        }
+    }
+
+    fn plain_document() -> ProjectDoc {
+        let mut document = ProjectDoc::empty("doc", "Doc");
+        document.boards.push(board("board"));
+        document.layouts.push(layout("layout", "board", None));
+        document
+    }
+
+    #[test]
+    fn board_is_mirrored_covers_layout_links_and_pair_destinations() {
+        let mut link = plain_document();
+        link.layouts[0].mirror_link = Some(mirror_link("layout"));
+        let mut linked_source = plain_document();
+        linked_source
+            .layouts
+            .push(layout("mirror", "board", Some(mirror_link("layout"))));
+        let mut same_board = plain_document();
+        same_board.layouts.push(layout("mirror", "board", None));
+        same_board.mirrored_pairs.push(pair(
+            MirrorDestination::SameBoardLayout("layout".into()),
+            MirrorDestination::SameBoardLayout("mirror".into()),
+        ));
+        let mut second_board = plain_document();
+        second_board.boards.push(board("mirror-board"));
+        second_board.mirrored_pairs.push(pair(
+            MirrorDestination::SecondBoard("board".into()),
+            MirrorDestination::SecondBoard("mirror-board".into()),
+        ));
+        let mut elsewhere = plain_document();
+        elsewhere.boards.push(board("other"));
+        elsewhere
+            .layouts
+            .push(layout("other-layout", "other", None));
+        elsewhere.mirrored_pairs.push(pair(
+            MirrorDestination::SecondBoard("other".into()),
+            MirrorDestination::SecondBoard("mirror-board".into()),
+        ));
+        let mut foreign_link = plain_document();
+        foreign_link.boards.push(board("other"));
+        foreign_link.layouts.push(layout(
+            "other-layout",
+            "other",
+            Some(mirror_link("other-layout")),
+        ));
+
+        let cases = [
+            ("plain", plain_document(), false),
+            ("layout link", link, true),
+            ("link source side", linked_source, true),
+            ("same-board pair", same_board, true),
+            ("second-board pair", second_board, true),
+            ("pair elsewhere", elsewhere, false),
+            ("link elsewhere", foreign_link, false),
+        ];
+        for (name, document, expected) in cases {
+            assert_eq!(
+                board_is_mirrored(&document, "board"),
+                expected,
+                "case: {name}"
+            );
+        }
     }
 }
