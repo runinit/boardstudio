@@ -41,6 +41,15 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
 
+fn resolve_placement_priority_message(
+    placement_session: Option<&PlacementDraftSession>,
+    placement_error: Option<String>,
+) -> Option<String> {
+    placement_session
+        .and_then(|session| session.stale.as_ref().map(|reason| reason.message.clone()))
+        .or(placement_error)
+}
+
 #[derive(Clone)]
 struct CaseKeycapsSource {
     scope: Scope,
@@ -499,6 +508,13 @@ fn CaseViewportStage(
                                 Some(edit_mode),
                             );
                         });
+                    } else {
+                        let mut sync_ref = sync_state.borrow_mut();
+                        sync_ref.last_edit_mode = None;
+                        sync_ref.last_placement_active = false;
+                        sync_ref.escape_listener = None;
+                        drop(sync_ref);
+                        edit_mode.set(None);
                     }
                     return;
                 }
@@ -892,6 +908,11 @@ fn CaseViewportStage(
         )
     };
     let gesture_message = (|| {
+        if let Some(priority) =
+            resolve_placement_priority_message(placement_session.as_ref(), placement.error())
+        {
+            return Some(priority);
+        }
         if let Some(field_id) = gesture_field()
             && let Some(entries) = mechanical_for_scene.map(|s| s.feedback.read())
             && let Some(feedback) = entries
@@ -909,15 +930,7 @@ fn CaseViewportStage(
                 ),
             };
         }
-        gesture_message().or_else(|| {
-            placement_session.as_ref().and_then(|session| {
-                session
-                    .stale
-                    .as_ref()
-                    .map(|reason| reason.message.clone())
-                    .or_else(|| placement.error())
-            })
-        })
+        gesture_message()
     })();
     // Case is 3D-only: the viewport always fills the 3D stage layer while
     // keycap feedback and collision findings stay non-overlapping siblings
@@ -1864,7 +1877,9 @@ mod tests {
             })
             .expect("resolved rail");
         let rail_id = rail.id.clone();
-        assert!(controller.set_rail_length(&rail_id, 20.0));
+        controller
+            .set_rail_length(&rail_id, 20.0)
+            .expect("set rail length");
         let start_rail = match controller.candidate(&rail_id).unwrap().item {
             PlacementItem::MagneticRail { rail } => rail,
             _ => panic!("expected rail"),
@@ -2200,5 +2215,338 @@ mod tests {
             Some("s1")
         );
         assert_eq!(picked_gasket_support_id("gasket:s1:tadpole"), Some("s1"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn failed_placement_enter_resets_edit_mode_and_surfaces_error() {
+        use crate::cad_presentation::test_support::contains_rendered_text;
+        use crate::shared_viewer::CaseDisplay;
+        use crate::{ResolvedAppearance, WorkspaceState, use_test_case_generation_state};
+        use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
+
+        // Build a synthetic displayed scene while keeping the runtime empty (no accepted
+        // project) so `MountedCanvas` renders the viewport overlay and `enter()` returns Err.
+        let seed_rt = new_native_runtime();
+        let seed_doc = TestDoc::new("seed-scene")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .build();
+        seed_rt.open_project(seed_doc).unwrap();
+        let seed_scope = seed_rt.scope().unwrap();
+        let seed_accepted = seed_rt.model().accepted.unwrap();
+        let (seed_asm, _) =
+            resolved_mechanical_cached(&seed_accepted, &seed_scope).expect("resolved mechanical");
+        let displayed_scene = Rc::new(CadScene {
+            scope: seed_scope.clone(),
+            token: seed_accepted.token,
+            snapshot: seed_accepted,
+            result: Default::default(),
+            prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: 1,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(Rc::new((*seed_asm).clone())),
+            fidelity: CaseSceneFidelity::Draft,
+            contours: Rc::from([]),
+        });
+
+        type Bag = (
+            PlacementDraftController,
+            crate::workspace::CaseWorkspaceState,
+            Signal<Option<String>>,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let scene_ctx = use_context::<Rc<CadScene>>();
+            let runtime = use_context::<Rc<Runtime>>();
+            let store = use_app_store_test_provider(runtime);
+            let workspace = use_signal(|| Workspace::Case);
+            use_context_provider(|| WorkspaceState(workspace));
+            use_context_provider(|| store.instance_selection);
+            let selected = use_signal(|| None);
+            let anchor = use_signal(|| None);
+            use_context_provider(|| SelectionAdapter::new(selected, anchor));
+            let appearance = use_memo(|| "dark");
+            use_context_provider(|| ResolvedAppearance(appearance));
+            use_test_case_generation_state();
+            let selection = CaseSelection {
+                layer: use_signal(|| None),
+                display: use_signal(std::collections::BTreeMap::new),
+            };
+            use_context_provider(|| selection);
+            let case_state = crate::workspace::use_case_workspace_state();
+            let placement = use_placement_draft_controller();
+            use_context_provider(|| placement);
+            let scope = use_context::<Scope>();
+            let drag_msg = use_signal(|| None::<String>);
+            *slot.borrow_mut() = Some((placement, case_state, drag_msg));
+            let _ = drag_msg;
+            rsx! {
+                CaseViewportStage {
+                    source: CaseViewportSource {
+                        scope,
+                        displayed_scene: Some(scene_ctx),
+                        exact_scene: None,
+                        preview: None,
+                    },
+                    keycaps_preview: None,
+                    model_rows: None,
+                    selected_layer: String::new(),
+                    display: CaseDisplay::default(),
+                    selected_reference: None,
+                }
+            }
+        }
+
+        // Runtime with NO accepted project causes placement.enter() to return Err.
+        let runtime = new_native_runtime();
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(seed_scope);
+        dom.provide_root_context(displayed_scene);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+
+        let (placement, case_state, _drag_msg) = *bag_slot.borrow().as_ref().unwrap();
+        let mut edit_mode = case_state.edit_mode();
+        assert_eq!(edit_mode(), None);
+
+        // Toggling Edit gaskets (0) fails enter() and must reset edit_mode back to None
+        // while keeping placement.error() visible even though placement_session is None.
+        edit_mode.set(Some(0));
+        run_queued_tasks(&mut dom);
+        dom.render_immediate_to_vec();
+        run_queued_tasks(&mut dom);
+        dom.render_immediate_to_vec();
+
+        assert_eq!(
+            edit_mode(),
+            None,
+            "failed enter() must unpress toolbar mode"
+        );
+        assert!(!placement.is_active());
+        let enter_err = placement.error().expect("enter() failure stored error");
+        assert!(
+            contains_rendered_text(&dom, &enter_err),
+            "viewport must render placement.error() even when session is None: {enter_err}"
+        );
+
+        // Stale and placement.error() both take priority over any older drag message.
+        assert_eq!(
+            resolve_placement_priority_message(None, Some(enter_err.clone())),
+            Some(enter_err)
+        );
+    }
+
+    #[test]
+    fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
+        use crate::case_handles::ViewerHandleTarget;
+        use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+        use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+        use boardstudio_model::model::{
+            CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, MechanicalMount,
+            Mount, MountKind, PlateMode,
+        };
+
+        let runtime = new_native_runtime();
+        let mut mech = default_mech_config("board");
+        mech.mount = MechanicalMount::Gasket;
+        mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: Some(CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.1,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.15,
+                min_per_half: 4,
+            }),
+            two_piece: None,
+        });
+        mech.closure_mounts = Some(vec![Mount {
+            id: "magnet:missing-region:0".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.2,
+            boss_diameter: None,
+            height: None,
+        }]);
+        let document = TestDoc::new("failed-mount-drag")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(mech))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let (assembly, _) =
+            resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
+        let scene = Rc::new(CadScene {
+            scope: scope.clone(),
+            token: accepted.token,
+            snapshot: accepted.clone(),
+            result: Default::default(),
+            prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: accepted.document.revision,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(Rc::new((*assembly).clone())),
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from([]),
+        });
+
+        type Bag = (
+            PlacementDraftController,
+            Signal<TransientView>,
+            Signal<Option<String>>,
+            Signal<Option<Vec<ViewerHandle>>>,
+            Signal<Option<Rc<LivePreviewBuffers>>>,
+            Signal<Option<LiveCallout>>,
+            Signal<Option<String>>,
+            CaseSelection,
+            Viewport3dControlBridge,
+            u64,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            let gesture_msg = use_signal(|| None::<String>);
+            let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
+            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
+            let live_callout = use_signal(|| None::<LiveCallout>);
+            let feedback_field = use_signal(|| None::<String>);
+            let selection = CaseSelection {
+                layer: use_signal(|| None),
+                display: use_signal(std::collections::BTreeMap::new),
+            };
+            let bridge = Viewport3dControlBridge::default();
+            let reg = bridge.register_viewport(Viewport3dQueries {
+                dispatch: Rc::new(|_| {}),
+                project_points: Rc::new(|_| Vec::new()),
+                canvas_css_size: Rc::new(|| (800.0, 600.0)),
+                pick_at_client: Rc::new(|_, _| None),
+                point_on_plane_at_client: Rc::new(|_, _, _| None),
+                camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
+            });
+            *slot.borrow_mut() = Some((
+                controller,
+                transient,
+                gesture_msg,
+                handle_preview,
+                live_frame,
+                live_callout,
+                feedback_field,
+                selection,
+                bridge,
+                reg,
+            ));
+            rsx! {}
+        }
+
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+        let (
+            controller,
+            transient_sig,
+            gesture_msg,
+            handle_preview,
+            live_frame,
+            live_callout,
+            feedback_field,
+            selection,
+            bridge,
+            _reg,
+        ) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        controller
+            .enter(
+                &runtime,
+                &scope,
+                1,
+                Some(transient_sig),
+                Some(&bridge),
+                None,
+            )
+            .unwrap();
+        let handles = vec![ViewerHandle {
+            id: "case-mount:closure/magnet:missing-region:0".into(),
+            x: 10.0,
+            y: 10.0,
+            z: 1.0,
+            tangent_x: 1.0,
+            tangent_y: 0.0,
+            normal_x: 0.0,
+            normal_y: 1.0,
+            length: 3.2,
+            invalid: false,
+            target: ViewerHandleTarget::Mount {
+                owner: Collection::Closure,
+                mount_id: "magnet:missing-region:0".into(),
+            },
+        }];
+        let gesture = Rc::new(RefCell::new(CaseDrag::default()));
+        let identity = ViewerIdentity {
+            scope: scope.clone(),
+            snapshot_token: accepted.token,
+            revision: accepted.document.revision,
+            renderer_sequence: 1,
+        };
+        let make_ctx = || CaseGestureContext {
+            scene: &scene,
+            identity: &identity,
+            settings: None,
+            handles: &handles,
+            gesture: &gesture,
+            preview: handle_preview,
+            live_frame,
+            callout: live_callout,
+            feedback_field,
+            message: gesture_msg,
+            selection,
+            runtime: &runtime,
+            live_preview: true,
+            placement: Some(controller),
+        };
+
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Start,
+            "case-mount:closure/magnet:missing-region:0",
+            Some([10.0, 10.0, 0.0]),
+        );
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Move,
+            "case-mount:closure/magnet:missing-region:0",
+            Some([30.0, 20.0, 0.0]),
+        );
+        let move_msg = gesture_msg().expect("move error message");
+        assert!(move_msg.contains("magnet perimeter site"), "{move_msg}");
+        assert!(
+            !move_msg.contains("gasket perimeter position"),
+            "{move_msg}"
+        );
+
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::End,
+            "case-mount:closure/magnet:missing-region:0",
+            Some([30.0, 20.0, 0.0]),
+        );
+        let end_msg = gesture_msg().expect("end error message");
+        assert!(end_msg.contains("magnet perimeter site"), "{end_msg}");
+        assert!(!end_msg.contains("gasket perimeter position"), "{end_msg}");
     }
 }

@@ -1,6 +1,6 @@
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoiceGrid};
 use super::*;
-use boardstudio_model::model::{BATTERY_PRESETS, Vec3};
+use boardstudio_model::model::{BATTERY_PRESETS, CaseClosureSpec, EnclosureArchitecture, Vec3};
 
 /// Hardware Placement review panel; bound to the scoped placement-draft controller in Pass XD.
 #[path = "hardware_placement.rs"]
@@ -237,6 +237,17 @@ pub(super) fn OpeningsHardwareSection(
 ) -> Element {
     let openings = config.openings.as_deref().unwrap_or_default();
     let is_gasket = boardstudio_core_mechanical::mechanical::types::is_gasket_architecture(&config);
+    let closure = match &config.architecture {
+        Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.as_ref(),
+        _ => None,
+    };
+    let is_magnets = matches!(closure, Some(CaseClosureSpec::Magnets { .. }));
+    let is_magnetic_rails = matches!(closure, Some(CaseClosureSpec::MagneticRails { .. }));
+    let closure_label = if is_magnets {
+        "Magnet pockets"
+    } else {
+        "Closure screws"
+    };
     rsx! {
         PanelAccordion { title: "Openings, battery & hardware".to_owned(), default_open: false,
             SubSection {
@@ -271,7 +282,17 @@ pub(super) fn OpeningsHardwareSection(
                 Button { variant: ButtonVariant::Secondary, disabled: !editable || !hole_loaded,
                     onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
             }
-            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.active_closure_mounts().cloned().collect(), allow_add: !is_gasket, editable, send }
+            if !is_magnetic_rails {
+                MountSection {
+                    collection: MechanicalMountCollection::Closure,
+                    label: closure_label,
+                    mounts: config.active_closure_mounts().cloned().collect(),
+                    allow_add: !is_gasket,
+                    magnet_pockets: is_magnets,
+                    editable,
+                    send,
+                }
+            }
             SubSection {
                 title: "Suggested mount locations".to_owned(),
                 badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
@@ -284,7 +305,9 @@ pub(super) fn OpeningsHardwareSection(
                     GasketSupportsBody { gasket_supports, on_select_layer, editable, send }
                 }
             }
-            if let Some(internal) = config.internal_gasket.as_ref() {
+            if let Some(internal) = config.internal_gasket.as_ref()
+                && !(is_magnets || is_magnetic_rails)
+            {
                 ClosureHardwareSection { hardware: internal.hardware.clone(), editable, send }
             }
             HardwareAndFitsSection {
@@ -525,6 +548,7 @@ fn MountSection(
     label: &'static str,
     mounts: Vec<Mount>,
     allow_add: bool,
+    #[props(default)] magnet_pockets: bool,
     editable: bool,
     send: Sender,
 ) -> Element {
@@ -539,16 +563,24 @@ fn MountSection(
             Fields { editable,
                 if mounts.is_empty() { Callout { "No {label.to_lowercase()} configured." } }
                 for (index, mount) in mounts.into_iter().enumerate() {
-                    ItemCard { key: "{mount.id}", title: format!("{} {}", mount_label(&mount.kind), index + 1),
-                        SelectField::<MountKind> { label: "Mount type", value: mount.kind.clone(),
-                            options: vec![(MountKind::Hole, "Hole".into()), (MountKind::Boss, "Boss".into())],
-                            on_commit: { let id = mount.id.clone(); move |kind| send.send(MechanicalSettingsPatch::SetMountKind { collection, mount_id: id.clone(), kind }) } }
+                    ItemCard {
+                        key: "{mount.id}",
+                        title: if magnet_pockets {
+                            format!("Magnet pocket {}", index + 1)
+                        } else {
+                            format!("{} {}", mount_label(&mount.kind), index + 1)
+                        },
+                        if !magnet_pockets {
+                            SelectField::<MountKind> { label: "Mount type", value: mount.kind.clone(),
+                                options: vec![(MountKind::Hole, "Hole".into()), (MountKind::Boss, "Boss".into())],
+                                on_commit: { let id = mount.id.clone(); move |kind| send.send(MechanicalSettingsPatch::SetMountKind { collection, mount_id: id.clone(), kind }) } }
+                        }
                         for (label, field, value, show) in [
                             ("Position X", MechanicalDimension::MountPositionX, mount.at.x, true),
                             ("Position Y", MechanicalDimension::MountPositionY, mount.at.y, true),
-                            ("Hole diameter", MechanicalDimension::MountHoleDiameter, mount.hole_diameter, true),
-                            ("Boss diameter", MechanicalDimension::MountBossDiameter, mount.boss_diameter.unwrap_or(5.0), true),
-                            ("Boss height", MechanicalDimension::MountBossHeight, mount.height.unwrap_or(5.0), mount.kind == MountKind::Boss),
+                            ("Hole diameter", MechanicalDimension::MountHoleDiameter, mount.hole_diameter, !magnet_pockets),
+                            ("Boss diameter", MechanicalDimension::MountBossDiameter, mount.boss_diameter.unwrap_or(5.0), !magnet_pockets),
+                            ("Boss height", MechanicalDimension::MountBossHeight, mount.height.unwrap_or(5.0), !magnet_pockets && mount.kind == MountKind::Boss),
                         ] {
                             if show { {dimension(label, field, value, { let id = mount.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetMountDimension { collection, mount_id: id.clone(), field, value }) })} }
                         }

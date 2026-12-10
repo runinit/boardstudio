@@ -465,6 +465,7 @@ fn HardwarePlacementDockPanel() -> Element {
                     rail: sections::hardware_placement::PlacementRailSelection::for_item(
                         &candidate.item,
                         placement.rail_length_bounds(id),
+                        placement.rail_length_error(id),
                     ),
                     gasket: sections::hardware_placement::PlacementGasketSelection::for_item(
                         &candidate.item,
@@ -494,6 +495,7 @@ fn HardwarePlacementDockPanel() -> Element {
             selected,
             diff,
             stale,
+            error: placement.error(),
         }
     });
     let Some(view) = view else {
@@ -562,27 +564,70 @@ fn HardwarePlacementDockPanel() -> Element {
                 let _ = placement.unlink_gasket_support(&id);
             },
             on_suggest: move |()| {
-                if let (Some(scope), Some(accepted)) = (
-                    scope_suggest.as_ref(),
-                    rt_suggest.with_model(|model| model.accepted.clone()),
-                ) && placement.is_active_for(scope)
-                {
-                    let _ = placement.regenerate_unpinned(&accepted, scope);
-                }
+                dock_suggest(placement, &rt_suggest, scope_suggest.as_ref());
             },
             on_apply: move |()| {
-                if let Some(scope) = scope_apply.as_ref()
-                    && !placement.is_active_for(scope)
-                {
-                    return;
-                }
-                let _ = placement.apply(&rt_apply, transient, bridge_apply.as_ref(), edit_mode);
+                dock_apply(
+                    placement,
+                    &rt_apply,
+                    scope_apply.as_ref(),
+                    transient,
+                    bridge_apply.as_ref(),
+                    edit_mode,
+                );
             },
             on_cancel: move |()| {
                 placement.cancel(transient, bridge.as_ref(), edit_mode);
             },
         }
     }
+}
+
+pub(super) fn dock_suggest(
+    placement: crate::case_viewport::PlacementDraftController,
+    runtime: &Runtime,
+    scope: Option<&Scope>,
+) {
+    let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
+        placement.set_error("No accepted project snapshot is open.");
+        return;
+    };
+    let Some(scope) = scope else {
+        placement.set_error(
+            "The active board or workspace scope is unavailable; reopen placement to suggest locations.",
+        );
+        return;
+    };
+    if !placement.is_active_for(scope) {
+        placement.set_error(
+            "The active board or workspace scope changed; reopen placement to suggest locations.",
+        );
+        return;
+    }
+    let _ = placement.regenerate_unpinned(&accepted, scope);
+}
+
+pub(super) fn dock_apply(
+    placement: crate::case_viewport::PlacementDraftController,
+    runtime: &Rc<Runtime>,
+    scope: Option<&Scope>,
+    transient: Option<Signal<crate::shared_viewer::TransientView>>,
+    bridge: Option<&crate::shared_viewer::Viewport3dControlBridge>,
+    edit_mode: Option<Signal<Option<usize>>>,
+) {
+    let Some(scope) = scope else {
+        placement.set_error(
+            "The active board or workspace scope is unavailable; reopen placement before applying.",
+        );
+        return;
+    };
+    if !placement.is_active_for(scope) {
+        placement.set_error(
+            "The active board or workspace scope changed; reopen placement before applying.",
+        );
+        return;
+    }
+    let _ = placement.apply(runtime, transient, bridge, edit_mode);
 }
 
 #[cfg(test)]

@@ -570,7 +570,15 @@ pub(crate) fn blocker_label(
         LiveBlockerKind::StepLip => "alignment step lip".to_owned(),
         LiveBlockerKind::Pcb => "PCB".to_owned(),
         LiveBlockerKind::CaseExterior => "case exterior".to_owned(),
-        LiveBlockerKind::MagneticFit => "magnetic closure fit".to_owned(),
+        LiveBlockerKind::MagneticFit => match raw {
+            "rail-length" => "minimum magnetic rail length",
+            "rail-run" => "straight perimeter run",
+            "pocket-floor" => "blind pocket floor",
+            "pocket-roof" => "blind pocket roof",
+            "rail-discs" => "magnetic disc array fit",
+            _ => "magnetic closure fit",
+        }
+        .to_owned(),
         LiveBlockerKind::KeycapEnvelope => format!("{id} keycap"),
         LiveBlockerKind::Component => id.to_owned(),
     }
@@ -2885,6 +2893,31 @@ mod tests {
         assert_eq!(cache.rebuild_calls, 0);
         for (a, b) in asym_frame1.proxies.iter().zip(&asym_frame2.proxies) {
             assert!(Rc::ptr_eq(&a.mesh.positions, &b.mesh.positions));
+        }
+    }
+
+    #[test]
+    fn blocker_label_distinguishes_magnetic_fit_kinds() {
+        for (blocker_id, expected) in [
+            ("rail-length", "minimum magnetic rail length"),
+            ("rail-run", "straight perimeter run"),
+            ("pocket-floor", "blind pocket floor"),
+            ("pocket-roof", "blind pocket roof"),
+            ("rail-discs", "magnetic disc array fit"),
+            ("magnetic-fit", "magnetic closure fit"),
+        ] {
+            let hit = LiveInterference {
+                target_id: "r1".into(),
+                blocker_id: blocker_id.into(),
+                kind: LiveBlockerKind::MagneticFit,
+                deficit_mm: 1.0,
+                near: false,
+                marker_pose: MarkerPose {
+                    at: Vec2::default(),
+                    z: 0.0,
+                },
+            };
+            assert_eq!(blocker_label(None, &hit), expected, "{blocker_id}");
         }
     }
 }

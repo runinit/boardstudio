@@ -5,7 +5,7 @@
 //! draft owner (the scoped draft controller) stays the only writer.
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
+    PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem, PlacementObstacleKind,
 };
 use boardstudio_core_mechanical::mechanical::rules::{
     GASKET_SUPPORT_LENGTH_STEP_MM, MIN_GASKET_SUPPORT_LENGTH_MM,
@@ -26,6 +26,7 @@ pub(crate) const POSITION_X_ID: &str = "placement-position-x";
 pub(crate) const SUGGEST_ID: &str = "placement-suggest-locations";
 pub(crate) const RAIL_LENGTH_ID: &str = "placement-rail-length";
 pub(crate) const GASKET_LENGTH_ID: &str = "placement-gasket-length";
+pub(crate) const ERROR_BANNER_ID: &str = "placement-error-banner";
 pub(crate) const KEYBOARD_HINT: &str = "Arrow keys: 0.1 mm · Shift+Arrow: 1 mm";
 const FINE_STEP_MM: f64 = 0.1;
 const COARSE_STEP_MM: f64 = 1.0;
@@ -60,6 +61,8 @@ impl PlacementHalf {
 pub struct PlacementBlockerRow {
     pub item_id: String,
     pub half: PlacementHalf,
+    pub kind: PlacementObstacleKind,
+    pub blocker_id: String,
     /// Item kind and draft position, e.g. `Closure screw at 12.0, 4.5`.
     pub location: String,
     /// Worst obstacle label, e.g. `USB-C opening`.
@@ -79,14 +82,37 @@ impl PlacementBlockerRow {
         )
     }
 
-    fn detail(&self) -> String {
+    pub fn detail(&self) -> String {
         // Same sign convention as `LiveInterference::deficit_mm`: overlap depth when blocked,
         // remaining gap inside the required clearance otherwise.
         let depth = self.deficit_mm.abs();
-        if self.blocked {
-            format!("Overlaps by {depth:.1} mm")
-        } else {
-            format!("Inside clearance · {depth:.1} mm gap")
+        if !self.blocked {
+            return format!("Inside clearance · {depth:.1} mm gap");
+        }
+        match (self.kind, self.blocker_id.as_str()) {
+            (PlacementObstacleKind::CaseExterior, _) => {
+                format!("Outside case exterior by {depth:.1} mm")
+            }
+            (PlacementObstacleKind::MagneticFit, "rail-length") => {
+                format!("Short of minimum rail length by {depth:.1} mm")
+            }
+            (PlacementObstacleKind::MagneticFit, "rail-run") => {
+                "Extends past straight perimeter run".to_owned()
+            }
+            (PlacementObstacleKind::MagneticFit, "pocket-floor") => {
+                format!("Breaks through pocket floor by {depth:.1} mm")
+            }
+            (PlacementObstacleKind::MagneticFit, "pocket-roof") => {
+                format!("Breaks through pocket roof by {depth:.1} mm")
+            }
+            (PlacementObstacleKind::MagneticFit, "rail-discs") => {
+                "Too short for magnetic disc spacing".to_owned()
+            }
+            (PlacementObstacleKind::MagneticFit, _) => "Fails magnetic closure fit".to_owned(),
+            (PlacementObstacleKind::CaseWall, "magnet-site") => {
+                format!("Off magnet perimeter site by {depth:.1} mm")
+            }
+            _ => format!("Overlaps by {depth:.1} mm"),
         }
     }
 }
@@ -139,6 +165,8 @@ pub fn placement_blocker_rows(
             Some(PlacementBlockerRow {
                 item_id: item.id().to_owned(),
                 half: half_of(item),
+                kind: worst.kind,
+                blocker_id: worst.blocker_id.clone(),
                 location: format!(
                     "{} at {:.1}, {:.1}",
                     item_kind(item, Some(evaluation)),
@@ -280,17 +308,22 @@ impl PlacementGasketSelection {
 }
 
 /// A selected magnetic rail's draft length and the bounds its run allows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlacementRailSelection {
     pub length_mm: f64,
     pub min_mm: Option<f64>,
     pub max_mm: Option<f64>,
+    pub length_error: Option<String>,
 }
 
 impl PlacementRailSelection {
     /// Rail controls for `item`, reading `(min_mm, max_mm, current_mm)` from the
     /// controller's `rail_length_bounds` tuple.
-    pub fn for_item(item: &PlacementItem, bounds: Option<(f64, f64, f64)>) -> Option<Self> {
+    pub fn for_item(
+        item: &PlacementItem,
+        bounds: Option<(f64, f64, f64)>,
+        length_error: Option<String>,
+    ) -> Option<Self> {
         let PlacementItem::MagneticRail { rail } = item else {
             return None;
         };
@@ -301,6 +334,7 @@ impl PlacementRailSelection {
             length_mm: rail.length,
             min_mm,
             max_mm,
+            length_error,
         })
     }
 }
@@ -340,6 +374,7 @@ pub struct HardwarePlacementView {
     pub selected: Option<PlacementSelection>,
     pub diff: PlacementDiffSummary,
     pub stale: Option<PlacementStaleReason>,
+    pub error: Option<String>,
 }
 
 impl HardwarePlacementView {
@@ -445,6 +480,11 @@ pub fn HardwarePlacementPanel(
                             }
                         }
                     }
+                }
+            }
+            if let Some(error) = view.error.as_deref() {
+                div { "data-testid": "{ERROR_BANNER_ID}", class: "min-w-0",
+                    Alert { variant: AlertVariant::Destructive, "{error}" }
                 }
             }
             PanelSection {
@@ -605,6 +645,7 @@ pub fn HardwarePlacementPanel(
                                 precision: 2,
                                 id: RAIL_LENGTH_ID,
                                 draft_owner: format!("placement:{}:length", selection.item_id),
+                                error: rail.length_error.clone(),
                                 on_commit: {
                                     let id = selection.item_id.clone();
                                     move |length| on_set_rail_length.call((id.clone(), length))
@@ -805,6 +846,8 @@ mod tests {
         let row = PlacementBlockerRow {
             item_id: "a".into(),
             half: PlacementHalf::Left,
+            kind: PlacementObstacleKind::Switch,
+            blocker_id: "sw1".into(),
             location: "Closure screw at 0.0, 0.0".into(),
             obstacle: "Switch".into(),
             deficit_mm: 0.2,
@@ -846,6 +889,8 @@ mod tests {
             blockers: Rc::from([PlacementBlockerRow {
                 item_id: "m1".into(),
                 half: PlacementHalf::Left,
+                kind: PlacementObstacleKind::PortOpening,
+                blocker_id: "usb".into(),
                 location: "Closure screw at 1.0, 2.0".into(),
                 obstacle: "USB-C opening".into(),
                 deficit_mm: 0.4,
@@ -865,6 +910,7 @@ mod tests {
                 removed: 0,
             },
             stale: Some(PlacementStaleReason::ConstructionChanged),
+            error: None,
         };
         rsx! {
             HardwarePlacementPanel {
@@ -947,17 +993,17 @@ mod tests {
     fn rail_selection_bounds_use_min_and_max_from_controller_triple() {
         let item = rail("r1", 0.0, 30.0).item;
         let selection =
-            PlacementRailSelection::for_item(&item, Some((15.0, 60.0, 30.0))).expect("rail");
+            PlacementRailSelection::for_item(&item, Some((15.0, 60.0, 30.0)), None).expect("rail");
         assert_eq!(
             (selection.length_mm, selection.min_mm, selection.max_mm),
             (30.0, Some(15.0), Some(60.0))
         );
         assert_eq!(
-            PlacementRailSelection::for_item(&item, None).map(|rail| rail.min_mm),
+            PlacementRailSelection::for_item(&item, None, None).map(|rail| rail.min_mm),
             Some(None)
         );
         assert_eq!(
-            PlacementRailSelection::for_item(&mount("m", 0.0, 0.0).item, None),
+            PlacementRailSelection::for_item(&mount("m", 0.0, 0.0).item, None, None),
             None
         );
     }
@@ -972,6 +1018,7 @@ mod tests {
                     length_mm: 30.0,
                     min_mm: Some(15.0),
                     max_mm: Some(60.0),
+                    length_error: None,
                 }),
                 gasket: None,
             }),
@@ -1095,5 +1142,127 @@ mod tests {
                 .iter()
                 .any(|value| value == "placement-gasket-unlink")
         );
+    }
+
+    #[test]
+    fn panel_renders_controller_error_alert_and_rail_length_error() {
+        fn error_panel_host() -> Element {
+            let view = HardwarePlacementView {
+                selected: Some(PlacementSelection {
+                    item_id: "r1".into(),
+                    at: Vec2 { x: 42.0, y: 0.0 },
+                    pinned: false,
+                    rail: Some(PlacementRailSelection {
+                        length_mm: 30.0,
+                        min_mm: Some(15.0),
+                        max_mm: Some(60.0),
+                        length_error: Some("Rail length must be positive.".to_owned()),
+                    }),
+                    gasket: None,
+                }),
+                error: Some("Scope changed; reopen placement.".to_owned()),
+                ..Default::default()
+            };
+            rsx! {
+                HardwarePlacementPanel {
+                    view,
+                    on_select: |_| {},
+                    on_set_position: |_| {},
+                    on_nudge: |_| {},
+                    on_toggle_pin: |_| {},
+                    on_suggest: |_| {},
+                    on_apply: |_| {},
+                    on_cancel: |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(error_panel_host);
+        let edits = dom.rebuild_to_vec().edits;
+        assert!(contains_rendered_text(
+            &dom,
+            "Scope changed; reopen placement."
+        ));
+        assert!(contains_rendered_text(
+            &dom,
+            "Rail length must be positive."
+        ));
+        assert!(
+            attribute_values(&edits, "data-testid")
+                .iter()
+                .any(|value| value == "placement-error-banner")
+        );
+    }
+
+    #[test]
+    fn blocker_row_detail_formats_magnetic_fit_and_case_exterior_without_overlap_copy() {
+        let make_row = |kind, blocker_id: &str, blocked| PlacementBlockerRow {
+            item_id: "item-1".into(),
+            half: PlacementHalf::Left,
+            kind,
+            blocker_id: blocker_id.into(),
+            location: "Magnetic rail at 10.0, 0.0".into(),
+            obstacle: "obstacle".into(),
+            deficit_mm: 1.5,
+            blocked,
+        };
+        for (kind, blocker_id, blocked, expected_fragment) in [
+            (
+                PlacementObstacleKind::CaseExterior,
+                "case-wall",
+                true,
+                "Outside case exterior by 1.5 mm",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                "rail-length",
+                true,
+                "Short of minimum rail length by 1.5 mm",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                "rail-run",
+                true,
+                "Extends past straight perimeter run",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                "pocket-floor",
+                true,
+                "Breaks through pocket floor by 1.5 mm",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                "pocket-roof",
+                true,
+                "Breaks through pocket roof by 1.5 mm",
+            ),
+            (
+                PlacementObstacleKind::MagneticFit,
+                "rail-discs",
+                true,
+                "Too short for magnetic disc spacing",
+            ),
+            (
+                PlacementObstacleKind::PortOpening,
+                "usb",
+                true,
+                "Overlaps by 1.5 mm",
+            ),
+            (
+                PlacementObstacleKind::Switch,
+                "sw1",
+                false,
+                "Inside clearance · 1.5 mm gap",
+            ),
+        ] {
+            let detail = make_row(kind, blocker_id, blocked).detail();
+            assert_eq!(detail, expected_fragment, "{kind:?}/{blocker_id}");
+            if matches!(
+                kind,
+                PlacementObstacleKind::CaseExterior | PlacementObstacleKind::MagneticFit
+            ) {
+                assert!(!detail.contains("Overlaps"), "{detail}");
+            }
+        }
     }
 }
