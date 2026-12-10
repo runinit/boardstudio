@@ -404,6 +404,370 @@ fn stagger_envelope_cache_keeps_only_stationary_offsets_and_one_ordered_prefix()
     }
 }
 
+fn mirrored_pair_doc(mapping: Pose2, stagger: f64, splay: f64) -> ProjectDoc {
+    use boardstudio_model::mechanical::pair;
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+
+    let mut doc = fixture(0);
+    doc.definitions[0].keycap = None;
+    let mut source_ids = vec![];
+    let mut mirrored_ids = vec![];
+    // Two widely spaced staggered columns: each half joins four islands with
+    // automatic bridges, leaving concave web notches for gap repair to list.
+    for (index, (x, y, rotation)) in [
+        (0.0, 0.0, splay),
+        (60.0, stagger, -splay),
+        (0.0, 2.0 * PITCH, -splay),
+        (60.0, 2.0 * PITCH + stagger, splay),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("key-{index}");
+        let at = Vec2 { x, y };
+        doc.parts.push(Part {
+            anchor: None,
+            id: id.clone(),
+            definition_id: "switch".into(),
+            reference: format!("SW{}", index + 1),
+            pose: Pose2 { at, rotation },
+            side: Side::Front,
+            locked: None,
+            keycap: None,
+            outline: None,
+            properties: None,
+            generator_parameters: None,
+        });
+        let mirrored_at = pair::forward(mapping, at);
+        let mirrored_id = format!("mkey-{index}");
+        doc.parts.push(Part {
+            anchor: None,
+            id: mirrored_id.clone(),
+            definition_id: "switch".into(),
+            reference: format!("SW{}M", index + 1),
+            pose: Pose2 {
+                at: mirrored_at,
+                rotation: pair::forward_angle(mapping, rotation),
+            },
+            side: Side::Front,
+            locked: None,
+            keycap: None,
+            outline: None,
+            properties: None,
+            generator_parameters: None,
+        });
+        source_ids.push(id);
+        mirrored_ids.push(mirrored_id);
+    }
+    doc.layouts = serde_json::from_value(serde_json::json!([
+        {"id":"left","name":"Left","boardId":"board","matrixIds":[],"partIds":source_ids},
+        {"id":"right","name":"Right","boardId":"board","matrixIds":[],"partIds":mirrored_ids}
+    ]))
+    .unwrap();
+    doc.mirrored_pairs = vec![MirroredPair {
+        id: "pair".into(),
+        source: MirrorDestination::SameBoardLayout("left".into()),
+        destination: MirrorDestination::SameBoardLayout("right".into()),
+        mapping,
+        overrides: vec![],
+    }];
+    let mut part_ids = source_ids;
+    part_ids.extend(mirrored_ids);
+    doc.boards.push(Board {
+        id: "board".into(),
+        name: "Board".into(),
+        outline_ids: vec!["edge".into()],
+        part_ids: part_ids.clone(),
+        net_ids: vec![],
+        thickness: 1.6,
+        traces: vec![],
+        vias: vec![],
+    });
+    doc.outline.push(OutlineFeature::PartEnvelope {
+        connections: vec![],
+        id: "edge".into(),
+        part_ids,
+        settings: Default::default(),
+        margin: 4.0,
+        operation: Operation::Add,
+    });
+    doc
+}
+
+/// Maximum deviation between `ring` and the pair-mapped `source` (reversed back to
+/// CCW). The solved half itself is grid-snapped, so the expectation snaps too.
+fn mirror_deviation(mapping: Pose2, source: &[[f64; 2]], ring: &[[f64; 2]]) -> f64 {
+    use boardstudio_model::mechanical::pair;
+    assert_eq!(source.len(), ring.len(), "halves must share vertex counts");
+    let snap = |v: f64| (v * 1000.0).round() / 1000.0;
+    let mut reflected: Vec<[f64; 2]> = source
+        .iter()
+        .map(|p| {
+            let mapped = pair::forward(mapping, Vec2 { x: p[0], y: p[1] });
+            [snap(mapped.x), snap(mapped.y)]
+        })
+        .collect();
+    reflected.reverse();
+    reflected
+        .iter()
+        .zip(ring.iter())
+        .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn same_board_mirror_is_vertex_exact_and_lists_source_gaps_once() {
+    use boardstudio_model::mechanical::pair;
+    for (mapping, stagger, splay) in [
+        (
+            Pose2 {
+                at: Vec2 { x: 200.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            6.0,
+            0.0,
+        ),
+        (
+            Pose2 {
+                at: Vec2 { x: 200.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            6.0,
+            12.0,
+        ),
+        (
+            Pose2 {
+                at: Vec2 { x: 200.0, y: 0.0 },
+                rotation: 30.0,
+            },
+            6.0,
+            12.0,
+        ),
+    ] {
+        let doc = mirrored_pair_doc(mapping, stagger, splay);
+        let solved = feature_geometry(&doc, &doc.outline[0]).unwrap();
+        assert_eq!(solved.shapes.len(), 2, "halves must not bridge");
+        let source = &solved.shapes[0][0];
+        let mirrored = &solved.shapes[1][0];
+        let deviation = mirror_deviation(mapping, source, mirrored);
+        assert!(
+            deviation < 1e-6,
+            "mirrored half must be vertex-exact ({deviation})"
+        );
+        assert_eq!(solved.bridges.len() % 2, 0);
+        let (source_bridges, mirrored_bridges) = solved.bridges.split_at(solved.bridges.len() / 2);
+        for (left, right) in source_bridges.iter().zip(mirrored_bridges.iter()) {
+            assert!(right.id.starts_with("4/pair/bridge/"));
+            assert_eq!(left.points.len(), right.points.len());
+            let mut reflected: Vec<Vec2> = left
+                .points
+                .iter()
+                .map(|p| pair::forward(mapping, *p))
+                .collect();
+            reflected.reverse();
+            for (a, b) in reflected.iter().zip(right.points.iter()) {
+                assert!((a.x - b.x).hypot(a.y - b.y) < 1e-6);
+            }
+        }
+        // Every listed gap resolves onto the source half: no duplicate mirrored rows.
+        assert!(!solved.gaps.is_empty(), "staggered halves must list gaps");
+        let source_at = doc.parts[0].pose.at;
+        let source_side = crate::outline_versions::axis_signed_distance(mapping, source_at) < 0.0;
+        for gap in &solved.gaps {
+            for control in &gap.points {
+                let world = crate::outline_controls::point(&doc, control).unwrap();
+                assert_eq!(
+                    crate::outline_versions::axis_signed_distance(mapping, world) < 0.0,
+                    source_side,
+                    "gap {} must resolve onto the source half",
+                    gap.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn mirrored_gap_protection_covers_both_halves() {
+    use boardstudio_model::mechanical::pair;
+    let mapping = Pose2 {
+        at: Vec2 { x: 200.0, y: 0.0 },
+        rotation: 0.0,
+    };
+    let mut doc = mirrored_pair_doc(mapping, 6.0, 12.0);
+    let area = |solved: &super::automatic::FeatureShape| -> f64 {
+        solved
+            .shapes
+            .iter()
+            .flatten()
+            .map(|ring| boardstudio_contracts::path_signed_area(ring).abs())
+            .sum()
+    };
+    let open = feature_geometry(&doc, &doc.outline[0]).unwrap();
+    assert!(!open.gaps.is_empty());
+    let gap = open.gaps[0].clone();
+    let OutlineFeature::PartEnvelope { settings, .. } = &mut doc.outline[0] else {
+        unreachable!();
+    };
+    settings.repair = Some(crate::model::OutlineRepairSettings {
+        keep_gaps: vec![crate::model::ProtectedOutlineGap {
+            id: gap.id.clone(),
+            points: gap.points.clone(),
+        }],
+        ..Default::default()
+    });
+    let kept = feature_geometry(&doc, &doc.outline[0]).unwrap();
+    assert_eq!(kept.gaps.len(), open.gaps.len());
+    assert!(
+        kept.gaps
+            .iter()
+            .any(|listed| listed.id == gap.id && listed.protected)
+    );
+    assert!(area(&kept) < area(&open), "kept gap must cut both halves");
+    assert_eq!(kept.shapes.len(), 2);
+    assert!(mirror_deviation(mapping, &kept.shapes[0][0], &kept.shapes[1][0]) < 1e-6);
+    // A protection authored on the mirrored half (world frame) still lands on the
+    // source gap through region matching, keeping both halves identical.
+    let mirrored_points: Vec<_> = gap
+        .points
+        .iter()
+        .map(|control| {
+            let world = crate::outline_controls::point(&doc, control).unwrap();
+            crate::model::OutlineControlPoint {
+                at: pair::forward(mapping, world),
+                part_id: None,
+            }
+        })
+        .collect();
+    let OutlineFeature::PartEnvelope { settings, .. } = &mut doc.outline[0] else {
+        unreachable!();
+    };
+    settings.repair = Some(crate::model::OutlineRepairSettings {
+        keep_gaps: vec![crate::model::ProtectedOutlineGap {
+            id: "mirrored-keep".into(),
+            points: mirrored_points,
+        }],
+        ..Default::default()
+    });
+    let relinked = feature_geometry(&doc, &doc.outline[0]).unwrap();
+    assert!(
+        relinked
+            .gaps
+            .iter()
+            .any(|listed| listed.id == gap.id && listed.protected),
+        "mirrored-side protection must reach the source gap"
+    );
+    assert!(mirror_deviation(mapping, &relinked.shapes[0][0], &relinked.shapes[1][0]) < 1e-6);
+}
+
+#[test]
+fn overridden_mirror_falls_back_to_independent_symmetric_halves() {
+    use boardstudio_model::mirrored_half::{MirrorOverride, PartOverride};
+    let mapping = Pose2 {
+        at: Vec2 { x: 200.0, y: 0.0 },
+        rotation: 30.0,
+    };
+    let mut doc = mirrored_pair_doc(mapping, 6.0, 12.0);
+    doc.mirrored_pairs[0].overrides.push(PartOverride {
+        source_id: "key-0".into(),
+        state: MirrorOverride::Omitted,
+    });
+    let solved = feature_geometry(&doc, &doc.outline[0]).unwrap();
+    assert_eq!(solved.shapes.len(), 2, "rotated halves must still split");
+    let areas: Vec<f64> = solved
+        .shapes
+        .iter()
+        .map(|shape| boardstudio_contracts::path_signed_area(&shape[0]).abs())
+        .collect();
+    assert!(
+        (areas[0] - areas[1]).abs() / areas[0] < 0.01,
+        "independent rotated halves must stay symmetric: {areas:?}"
+    );
+}
+
+#[test]
+fn second_board_halves_match_within_tolerance() {
+    use boardstudio_model::mechanical::pair;
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+    let mapping = Pose2 {
+        at: Vec2 { x: 200.0, y: 0.0 },
+        rotation: 0.0,
+    };
+    let mut canonical = mirrored_pair_doc(mapping, 6.0, 12.0);
+    canonical.boards.truncate(1);
+    canonical.boards[0].id = "source".into();
+    canonical.boards[0]
+        .part_ids
+        .retain(|id| id.starts_with("key-"));
+    canonical.boards.push(Board {
+        id: "destination".into(),
+        name: "Destination".into(),
+        outline_ids: vec![],
+        part_ids: vec![],
+        net_ids: vec![],
+        thickness: 1.6,
+        traces: vec![],
+        vias: vec![],
+    });
+    canonical.layouts.clear();
+    canonical.mirrored_pairs = vec![MirroredPair {
+        id: "pair".into(),
+        source: MirrorDestination::SecondBoard("source".into()),
+        destination: MirrorDestination::SecondBoard("destination".into()),
+        mapping,
+        overrides: vec![],
+    }];
+    canonical.parts.retain(|part| part.id.starts_with("key-"));
+    if let OutlineFeature::PartEnvelope { part_ids, .. } = &mut canonical.outline[0] {
+        part_ids.retain(|id| id.starts_with("key-"));
+    }
+    let resolved = boardstudio_core_mirrored_half::project_document(&canonical);
+    let geometry = resolved.geometry();
+    assert_eq!(geometry.boards.len(), 2);
+    let (cache, _, findings) = outlines(geometry, None, &[]);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.severity != crate::model::Severity::Error)
+    );
+    let scenes = board_outline_scenes(geometry, &cache);
+    assert_eq!(scenes.len(), 2);
+    let points = |scene: &crate::model::BoardOutlineScene| -> Vec<[f64; 2]> {
+        scene
+            .source_contours
+            .iter()
+            .filter(|contour| !contour.hole)
+            .flat_map(|contour| contour.points.iter().map(|p| [p.x, p.y]))
+            .collect()
+    };
+    let left = points(&scenes[0]);
+    let right: Vec<[f64; 2]> = points(&scenes[1])
+        .iter()
+        .map(|p| {
+            let back = pair::inverse(mapping, Vec2 { x: p[0], y: p[1] });
+            [back.x, back.y]
+        })
+        .collect();
+    assert_eq!(left.len(), right.len(), "halves must share vertex counts");
+    // Independent overlay solves order vertices differently, so match by
+    // nearest neighbor in both directions (Hausdorff distance).
+    let nearest = |from: &[[f64; 2]], to: &[[f64; 2]]| {
+        from.iter()
+            .map(|a| {
+                to.iter()
+                    .map(|b| (a[0] - b[0]).hypot(a[1] - b[1]))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max)
+    };
+    let deviation = nearest(&left, &right).max(nearest(&right, &left));
+    assert!(
+        deviation < 0.02,
+        "second-board halves must match ({deviation})"
+    );
+    assert_eq!(scenes[0].gaps.len(), scenes[1].gaps.len());
+}
+
 #[test]
 fn part_to_world_bit_order() {
     // Pinned bitwise: poses are persisted and hashed, so even a 1-ULP

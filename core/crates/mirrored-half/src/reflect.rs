@@ -1,8 +1,29 @@
 use boardstudio_model::mechanical::pair;
 
 use crate::MirroredPair;
-use crate::model::{Matrix, Mirror, Pose2};
+use crate::model::{Matrix, Mirror, OutlineControlPoint, Pose2};
 use boardstudio_model::mirrored_half::mirrored_entity_id;
+
+/// Reflects one outline control point onto the mirrored half. Points anchored to a
+/// part live in that part's local frame, and the mirrored part shares its source's
+/// side with a reflected pose, so the local map collapses to an X reflection
+/// (mirroring `matrix` assembly offsets and anchored polygon points); only unanchored
+/// world points travel through the pair map.
+fn reflect_control_point(
+    mapping: Pose2,
+    point: &mut OutlineControlPoint,
+    parts: &std::collections::BTreeMap<&str, String>,
+) {
+    if point.part_id.is_some() {
+        point.at.x = -point.at.x;
+    } else {
+        point.at = pair::forward(mapping, point.at);
+    }
+    point.part_id = point
+        .part_id
+        .as_ref()
+        .and_then(|id| parts.get(id.as_str()).cloned());
+}
 
 pub(crate) fn matrix(mirror: &MirroredPair, source: &Matrix, board_id: &str) -> Matrix {
     let mut target = source.clone();
@@ -105,22 +126,14 @@ pub(crate) fn outline(
             for connection in connections {
                 connection.id = mirrored_entity_id(mirror, "connection", &connection.id);
                 for point in &mut connection.points {
-                    point.at = pair::forward(mirror.mapping, point.at);
-                    point.part_id = point
-                        .part_id
-                        .as_ref()
-                        .and_then(|id| parts.get(id.as_str()).cloned());
+                    reflect_control_point(mirror.mapping, point, parts);
                 }
             }
             if let Some(repair) = &mut settings.repair {
                 for gap in &mut repair.keep_gaps {
                     gap.id = mirrored_entity_id(mirror, "gap", &gap.id);
                     for point in &mut gap.points {
-                        point.at = pair::forward(mirror.mapping, point.at);
-                        point.part_id = point
-                            .part_id
-                            .as_ref()
-                            .and_then(|id| parts.get(id.as_str()).cloned());
+                        reflect_control_point(mirror.mapping, point, parts);
                     }
                 }
             }
@@ -160,11 +173,7 @@ fn reflect_snapshot(
     for gap in &mut target.protected_gaps {
         gap.id = mirrored_entity_id(mirror, "gap", &gap.id);
         for point in &mut gap.points {
-            point.at = pair::forward(mirror.mapping, point.at);
-            point.part_id = point
-                .part_id
-                .as_ref()
-                .and_then(|id| parts.get(id.as_str()).cloned());
+            reflect_control_point(mirror.mapping, point, parts);
         }
     }
     target
@@ -244,4 +253,48 @@ pub(crate) fn mechanical(
         battery.cable_exit = pair::forward(mirror.mapping, battery.cable_exit);
     }
     target
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Vec2;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn control_points_reflect_part_local_or_world_by_anchoring() {
+        let mapping = Pose2 {
+            at: Vec2 { x: 200.0, y: 0.0 },
+            rotation: 0.0,
+        };
+        let parts: BTreeMap<&str, String> = BTreeMap::from([("p1", "p1m".to_owned())]);
+        // Part-anchored points live in the part's local frame: a local X reflection
+        // plus anchor relinking, never the world-space pair map.
+        let mut local = OutlineControlPoint {
+            at: Vec2 { x: 3.0, y: 4.0 },
+            part_id: Some("p1".into()),
+        };
+        reflect_control_point(mapping, &mut local, &parts);
+        assert_eq!(local.at.x, -3.0);
+        assert_eq!(local.at.y, 4.0);
+        assert_eq!(local.part_id.as_deref(), Some("p1m"));
+        // Unknown parts drop their anchor but still reflect locally.
+        let mut orphan = OutlineControlPoint {
+            at: Vec2 { x: 3.0, y: 4.0 },
+            part_id: Some("ghost".into()),
+        };
+        reflect_control_point(mapping, &mut orphan, &parts);
+        assert_eq!(orphan.at.x, -3.0);
+        assert_eq!(orphan.part_id, None);
+        // Unanchored world points travel through the pair map.
+        let mut world = OutlineControlPoint {
+            at: Vec2 { x: 3.0, y: 4.0 },
+            part_id: None,
+        };
+        reflect_control_point(mapping, &mut world, &parts);
+        let expected = pair::forward(mapping, Vec2 { x: 3.0, y: 4.0 });
+        assert_eq!(world.at.x, expected.x);
+        assert_eq!(world.at.y, expected.y);
+        assert_eq!(world.part_id, None);
+    }
 }

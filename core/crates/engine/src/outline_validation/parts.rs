@@ -162,7 +162,8 @@ pub(super) fn check_part<'d>(
         .filter(|path| missing(path, material, edge_clearance, clipper))
         .map(contour)
         .collect();
-    if !outside.is_empty() {
+    let support_complete = outside.is_empty();
+    if !support_complete {
         reporter.report(
             format!("support:{}", part.id),
             format!(
@@ -195,32 +196,41 @@ pub(super) fn check_part<'d>(
             .is_some_and(|outline| outline.allow_body_overhang);
         // Without pad/drill sources, the courtyard is the conservative required-support fallback.
         let blocker = !permitted;
-        reporter.report(
-            format!("body:{}", part.id),
-            if required.is_empty() && blocker {
-                format!(
-                    "{}: no pad/drill support geometry is available; the courtyard extends outside the outline",
-                    part.reference
-                )
-            } else {
-                format!(
-                    "{}: component body overhangs the outline{}",
-                    part.reference,
-                    if permitted {
-                        " (allowed)"
-                    } else {
-                        "; verify mechanical fit"
-                    }
-                )
-            },
-            Some(&part.id),
-            vec![contour(body)],
-            if blocker {
-                Severity::Error
-            } else {
-                Severity::Warning
-            },
-        );
+        // Edge-access parts (USB-C, side switches, TRRS) sit flush at the board edge:
+        // with every required pad and drill supported, body protrusion past a port
+        // datum is the intended fit, not a fabrication blocker.
+        let port_flush = blocker
+            && !required.is_empty()
+            && support_complete
+            && port_face_overhang_only(doc, part, definition, &body, material, clipper);
+        if !port_flush {
+            reporter.report(
+                format!("body:{}", part.id),
+                if required.is_empty() && blocker {
+                    format!(
+                        "{}: no pad/drill support geometry is available; the courtyard extends outside the outline",
+                        part.reference
+                    )
+                } else {
+                    format!(
+                        "{}: component body overhangs the outline{}",
+                        part.reference,
+                        if permitted {
+                            " (allowed)"
+                        } else {
+                            "; verify mechanical fit"
+                        }
+                    )
+                },
+                Some(&part.id),
+                vec![contour(body.clone())],
+                if blocker {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                },
+            );
+        }
     }
     if definition.kind == PartKind::Switch
         && let Some(size) = part.keycap.or(definition.keycap)
@@ -236,6 +246,53 @@ pub(super) fn check_part<'d>(
             );
         }
     }
+}
+
+/// Whether every part of the courtyard outside the outline lies port-forward of some
+/// port datum (the intended flush fit), leaving no overhang on any other side.
+fn port_face_overhang_only(
+    doc: &ProjectDoc,
+    part: &Part,
+    definition: &PartDefinition,
+    body: &Path,
+    material: &Material,
+    clipper: &mut geometry::OutlineClipper,
+) -> bool {
+    use boardstudio_core_kernel::ports;
+    let interfaces = ports::resolve_interfaces(part, definition);
+    if interfaces.is_empty() {
+        return false;
+    }
+    let pose = crate::matrix::layout::evaluated_part_pose(doc, part);
+    let datums: Vec<_> = interfaces
+        .iter()
+        .filter_map(|interface| ports::datum_world(part.side.clone(), &pose, interface))
+        .collect();
+    if datums.is_empty() {
+        return false;
+    }
+    let overhang = clipper.difference(body, &material.paths);
+    if overhang.is_empty() {
+        return false;
+    }
+    // Non-port overhang keeps the datum-side half-plane of every port; anything left
+    // protrudes away from all port faces.
+    let mut remaining = 0.0;
+    for shape in &overhang {
+        for ring in shape {
+            let mut kept = ring.clone();
+            for datum in &datums {
+                kept = ports::clip_path_to_datum(&kept, datum);
+                if kept.len() < 3 {
+                    break;
+                }
+            }
+            if kept.len() >= 3 {
+                remaining += path_signed_area(&kept).abs();
+            }
+        }
+    }
+    remaining <= 0.000_001
 }
 
 /// Generated bridges narrower than the configured minimum.
@@ -314,4 +371,130 @@ fn bottleneck_marker(pair: &[&Vec<Path>], width: f64) -> Option<Contour> {
         [b[0] + normal[0], b[1] + normal[1]],
         [a[0] + normal[0], a[1] + normal[1]],
     ]))
+}
+
+#[cfg(test)]
+mod port_face_tests {
+    use super::*;
+
+    /// A barrel-style edge-access part: the courtyard protrudes to y = 12 while the
+    /// port datum sits mid-body at y = 2, so a flush outline leaves port-forward
+    /// overhang by design. Pads sit at the origin, inside every test outline.
+    fn port_doc(with_interfaces: bool) -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("doc", "Doc");
+        let mut definition: PartDefinition = serde_json::from_value(serde_json::json!({
+            "id": "port-def", "name": "Port", "kind": "custom",
+            "courtyard": [
+                {"x": -9.0, "y": -9.0}, {"x": 9.0, "y": -9.0},
+                {"x": 9.0, "y": 12.0}, {"x": -9.0, "y": 12.0}
+            ],
+            "pads": [
+                {"id": "pad-1", "number": "1", "at": {"x": 0.0, "y": 0.0},
+                 "size": {"x": 4.0, "y": 4.0}, "shape": "rect"}
+            ],
+            "portInterfaces": [
+                {"id": "barrel", "label": "Barrel", "at": {"x": 0.0, "y": 2.0},
+                 "out": {"x": 0.0, "y": 1.0}, "width": 9.0, "zBottom": 0.0,
+                 "height": 4.5, "cornerRadius": 1.2}
+            ]
+        }))
+        .unwrap();
+        if !with_interfaces {
+            definition.port_interfaces.clear();
+        }
+        let part: Part = serde_json::from_value(serde_json::json!({
+            "id": "J1", "definitionId": "port-def", "reference": "J1", "side": "front",
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}
+        }))
+        .unwrap();
+        doc.definitions.push(definition);
+        doc.parts.push(part);
+        doc
+    }
+
+    fn rect(points: &[[f64; 2]]) -> Contour {
+        Contour {
+            points: points.iter().map(|&[x, y]| Vec2 { x, y }).collect(),
+            hole: false,
+        }
+    }
+
+    fn check_against(doc: &ProjectDoc, material: &Material) -> Vec<Finding> {
+        let mut definitions = DefinitionSupport::new(doc);
+        let mut clipper = geometry::OutlineClipper::default();
+        let mut findings = vec![];
+        let mut markers = vec![];
+        let mut reporter = OutlineReporter {
+            board_id: "board",
+            findings: &mut findings,
+            markers: &mut markers,
+        };
+        check_part(
+            doc,
+            &doc.parts[0],
+            material,
+            &mut definitions,
+            0.0,
+            &mut clipper,
+            &mut reporter,
+        );
+        findings
+    }
+
+    fn body_errors(findings: &[Finding]) -> Vec<&Finding> {
+        findings
+            .iter()
+            .filter(|finding| {
+                finding.severity == Severity::Error && finding.message.contains("overhangs")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn port_face_overhang_is_non_blocking_when_pads_are_supported() {
+        let doc = port_doc(true);
+        // Outline flush at the port datum: the barrel protrudes by design.
+        let flush = Material::new(&[rect(&[
+            [-20.0, -20.0],
+            [20.0, -20.0],
+            [20.0, 2.0],
+            [-20.0, 2.0],
+        ])]);
+        let findings = check_against(&doc, &flush);
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.severity != Severity::Error),
+            "port-face protrusion must not block, got {findings:?}"
+        );
+    }
+
+    #[test]
+    fn non_port_overhang_still_blocks_with_port_interfaces() {
+        let doc = port_doc(true);
+        // Same flush top, but a side notch exposes the body away from the port face.
+        let notched = Material::new(&[rect(&[
+            [-20.0, -20.0],
+            [20.0, -20.0],
+            [20.0, -9.0],
+            [5.0, -9.0],
+            [5.0, 2.0],
+            [-20.0, 2.0],
+        ])]);
+        let findings = check_against(&doc, &notched);
+        assert_eq!(body_errors(&findings).len(), 1);
+    }
+
+    #[test]
+    fn flush_overhang_blocks_without_port_interfaces() {
+        let doc = port_doc(false);
+        let flush = Material::new(&[rect(&[
+            [-20.0, -20.0],
+            [20.0, -20.0],
+            [20.0, 2.0],
+            [-20.0, 2.0],
+        ])]);
+        let findings = check_against(&doc, &flush);
+        assert_eq!(body_errors(&findings).len(), 1);
+    }
 }

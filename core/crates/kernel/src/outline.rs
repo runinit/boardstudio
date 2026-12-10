@@ -101,12 +101,27 @@ fn nearest(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     let t = ((v[0] * d[0] + v[1] * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0.0, 1.0);
     [a[0] + t * d[0], a[1] + t * d[1]]
 }
+fn bridge_endpoint_less(p: [f64; 2], n: [f64; 2], best: [[f64; 2]; 2]) -> bool {
+    // Canonical unordered endpoint order so near-tied bridge sites resolve
+    // identically regardless of shape/vertex iteration order or ring direction.
+    let mut candidate = [p, n];
+    candidate.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    let mut current = best;
+    current.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    candidate[0][0]
+        .total_cmp(&current[0][0])
+        .then_with(|| candidate[0][1].total_cmp(&current[0][1]))
+        .then_with(|| candidate[1][0].total_cmp(&current[1][0]))
+        .then_with(|| candidate[1][1].total_cmp(&current[1][1]))
+        .is_lt()
+}
+
 fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
     let bounds: Vec<[f64; 4]> = shapes.iter().map(|s| path_bounds(&s[0])).collect();
     let mut best = (f64::INFINITY, [0.0; 2], [0.0; 2]);
     for i in 0..shapes.len() {
         for j in i + 1..shapes.len() {
-            if bounds_min_distance(bounds[i], bounds[j]) >= best.0 {
+            if bounds_min_distance(bounds[i], bounds[j]) > best.0 + 1e-9 {
                 continue;
             }
             for (a, b) in [
@@ -123,8 +138,12 @@ fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
                     for (q, r) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
                         let n = nearest(p, *q, *r);
                         let distance = length(sub(n, p));
-                        if distance < best.0 {
+                        if distance < best.0 - 1e-9 {
                             best = (distance, p, n);
+                        } else if (distance - best.0).abs() <= 1e-9
+                            && bridge_endpoint_less(p, n, [best.1, best.2])
+                        {
+                            best = (best.0.min(distance), p, n);
                         }
                     }
                 }
@@ -486,6 +505,7 @@ fn union_part_envelopes<'a>(
             reuse.as_deref_mut(),
             &mut quad_offsets,
         )?;
+        let expanded = flush_port_envelope(p, d, &pose, feature_id.is_some(), expanded);
         if index >= reused_len {
             pending_batch.extend(expanded.iter().cloned());
             if index + 1 == prefix_len
@@ -583,6 +603,120 @@ fn expand_part(
         return Ok(expanded);
     }
     expand_envelope(path, margin)
+}
+
+/// Clips one part's expanded envelope flush at its edge-access port datums so the
+/// PCB outline stops at the USB-C port, side-switch actuator or TRRS edge instead of
+/// wrapping margin past it. Full board margin survives on every non-port side. An
+/// explicit per-part `outline.margin` override keeps the unclipped envelope, and a
+/// datum that would exclude required pads or drills is skipped (never clip behind pads).
+fn flush_port_envelope(
+    part: &Part,
+    definition: &PartDefinition,
+    pose: &Pose2,
+    honor_margin_override: bool,
+    expanded: Shapes,
+) -> Shapes {
+    if honor_margin_override
+        && part
+            .outline
+            .as_ref()
+            .is_some_and(|outline| outline.margin.is_some())
+    {
+        return expanded;
+    }
+    let interfaces = crate::ports::resolve_interfaces(part, definition);
+    if interfaces.is_empty() {
+        return expanded;
+    }
+    let required = required_support_points(part, definition, pose);
+    let mut clipped = expanded;
+    for interface in &interfaces {
+        let Some(datum) = crate::ports::datum_world(part.side.clone(), pose, interface) else {
+            continue;
+        };
+        let Some(candidate) = crate::ports::clip_shapes_to_datum(&clipped, &datum) else {
+            continue;
+        };
+        if required
+            .iter()
+            .any(|point| !shapes_contain(&candidate, *point))
+        {
+            continue;
+        }
+        clipped = candidate;
+    }
+    clipped
+}
+
+/// World-space points the port-flush clip must keep: pad corners, drill centers and
+/// PCB hole rims, transformed at the part's evaluated pose.
+fn required_support_points(
+    part: &Part,
+    definition: &PartDefinition,
+    pose: &Pose2,
+) -> Vec<[f64; 2]> {
+    let world = |local: Vec2| {
+        let world = crate::geometry::part_to_world(local, pose, part.side.clone());
+        [world.x, world.y]
+    };
+    let mut points = Vec::new();
+    for pad in &definition.pads {
+        if ![pad.at.x, pad.at.y, pad.size.x, pad.size.y]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            continue;
+        }
+        let rotation = pad.rotation.unwrap_or_default();
+        if !rotation.is_finite() {
+            continue;
+        }
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        let (hx, hy) = (pad.size.x / 2.0, pad.size.y / 2.0);
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            points.push(world(Vec2 {
+                x: pad.at.x + sx * hx * cos - sy * hy * sin,
+                y: pad.at.y + sx * hx * sin + sy * hy * cos,
+            }));
+        }
+        if pad
+            .drill
+            .is_some_and(|drill| drill.is_finite() && drill > 0.0)
+        {
+            points.push(world(pad.at));
+        }
+    }
+    for hole in definition
+        .mechanical_profile
+        .iter()
+        .flat_map(|profile| profile.pcb_holes.iter().flatten())
+    {
+        if ![hole.at.x, hole.at.y, hole.diameter]
+            .iter()
+            .all(|v| v.is_finite())
+            || hole.diameter <= 0.0
+        {
+            continue;
+        }
+        let radius = hole.diameter / 2.0;
+        for (dx, dy) in [(radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)] {
+            points.push(world(Vec2 {
+                x: hole.at.x + dx,
+                y: hole.at.y + dy,
+            }));
+        }
+    }
+    points
+}
+
+fn shapes_contain(shapes: &Shapes, point: [f64; 2]) -> bool {
+    shapes.iter().any(|shape| {
+        shape
+            .first()
+            .is_some_and(|outer| path_contains(outer, point))
+            && !shape.iter().skip(1).any(|hole| path_contains(hole, point))
+    })
 }
 
 /// Joins the unioned part islands and records each bridge's metadata against
@@ -988,7 +1122,9 @@ fn validate_finished_shapes(shapes: &Shapes) -> Result<(), String> {
 mod validation_tests {
     use super::*;
     use crate::geometry2d::MAX_PERSISTED_OUTLINE_POINTS;
-    use crate::model::{Board, ColumnLayout, Matrix, Part, Side};
+    use crate::model::{
+        Board, ColumnLayout, Matrix, Part, PartDefinition, PartOutline, Side, Vec2,
+    };
 
     #[test]
     fn fallback_encloses_bare_matrix_mcu_and_splayed_islands() {
@@ -1168,5 +1304,216 @@ mod validation_tests {
             assert_eq!(simple(&ring.to_vec()), *expected, "{label}");
         }
         assert!(persisted_simple(&vec![[0.0, 0.0]; MAX_PERSISTED_OUTLINE_POINTS + 1]).is_err());
+    }
+
+    fn catalogue_definition(id: &str) -> PartDefinition {
+        crate::generators::catalogue()
+            .unwrap()
+            .into_iter()
+            .find(|definition| definition.id == id)
+            .unwrap()
+    }
+
+    fn port_test_part(definition_id: &str, side: Side) -> Part {
+        serde_json::from_value(serde_json::json!({
+            "id": "port-part", "definitionId": definition_id, "reference": "J1",
+            "side": if side == Side::Back { "back" } else { "front" },
+            "pose": {"at": {"x": 0.0, "y": 0.0}, "rotation": 0.0}
+        }))
+        .unwrap()
+    }
+
+    /// World envelope expanded by `margin`, mirroring the `union_part_envelopes` pipeline.
+    fn expanded_world_envelope(part: &Part, definition: &PartDefinition, margin: f64) -> Shapes {
+        let mut path = local_envelope(part, definition, None).unwrap();
+        let pose = part.pose;
+        let (sin, cos) = pose.rotation.to_radians().sin_cos();
+        for q in &mut path {
+            let [x, y] = *q;
+            *q = [
+                snap(pose.at.x + x * cos - y * sin),
+                snap(pose.at.y + x * sin + y * cos),
+            ];
+        }
+        if path_signed_area(&path) < 0.0 {
+            path.reverse();
+        }
+        expand_envelope(&path, margin).unwrap()
+    }
+
+    fn datum_extent(shapes: &Shapes, datum: &crate::ports::PortDatum) -> f64 {
+        shapes
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|p| (p[0] - datum.at.x) * datum.out.x + (p[1] - datum.at.y) * datum.out.y)
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    fn shapes_bounds(shapes: &Shapes) -> [f64; 4] {
+        shapes.iter().flatten().flatten().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |[x0, y0, x1, y1], p| [x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1])],
+        )
+    }
+
+    #[test]
+    fn port_flush_envelopes_stop_at_the_port_face_for_edge_access_footprints() {
+        for source in [
+            "generator:ceoloide/mcu_nice_nano",
+            "generator:ceoloide/power_switch_smd_side",
+            "generator:ceoloide/reset_switch_smd_side",
+            "generator:ceoloide/trrs_pj320a",
+        ] {
+            let mut definition = catalogue_definition(source);
+            // Saved definitions predate port metadata; clear the declared copy so the
+            // registry fallback supplies the interfaces under test.
+            definition.port_interfaces.clear();
+            let part = port_test_part(source, Side::Front);
+            let interfaces = crate::ports::resolve_interfaces(&part, &definition);
+            assert_eq!(interfaces.len(), 1, "{source}: expected one registry port");
+            let datum =
+                crate::ports::datum_world(part.side.clone(), &part.pose, &interfaces[0]).unwrap();
+            let expanded = expanded_world_envelope(&part, &definition, 3.0);
+            assert!(
+                datum_extent(&expanded, &datum) > 1.0,
+                "{source}: the 3 mm margin must carry the envelope past the datum"
+            );
+            let flushed =
+                flush_port_envelope(&part, &definition, &part.pose, true, expanded.clone());
+            let flush = datum_extent(&flushed, &datum);
+            assert!(
+                flush.abs() < 0.001,
+                "{source}: envelope must stop flush at the datum, extent {flush}"
+            );
+            // Every non-port side keeps its full margin: only the port-facing bound moves.
+            let before = shapes_bounds(&expanded);
+            let after = shapes_bounds(&flushed);
+            for (outward, bounds) in [
+                (datum.out.x, [0usize, 2usize]),
+                (datum.out.y, [1usize, 3usize]),
+            ] {
+                let [lo, hi] = bounds;
+                if outward > 0.5 {
+                    assert!(
+                        (after[lo] - before[lo]).abs() < 0.001 && after[hi] < before[hi],
+                        "{source}: only the port-facing bound may move ({before:?} -> {after:?})"
+                    );
+                } else if outward < -0.5 {
+                    assert!(
+                        (after[hi] - before[hi]).abs() < 0.001 && after[lo] > before[lo],
+                        "{source}: only the port-facing bound may move ({before:?} -> {after:?})"
+                    );
+                } else {
+                    assert!(
+                        (after[lo] - before[lo]).abs() < 0.001
+                            && (after[hi] - before[hi]).abs() < 0.001,
+                        "{source}: non-port bounds must keep full margin ({before:?} -> {after:?})"
+                    );
+                }
+            }
+            for point in required_support_points(&part, &definition, &part.pose) {
+                assert!(
+                    shapes_contain(&flushed, point),
+                    "{source}: required support must stay enclosed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn port_flush_mirrors_datum_on_back_side_parts() {
+        let source = "generator:ceoloide/power_switch_smd_side";
+        let definition = catalogue_definition(source);
+        let part = port_test_part(source, Side::Back);
+        let interfaces = crate::ports::resolve_interfaces(&part, &definition);
+        let datum =
+            crate::ports::datum_world(part.side.clone(), &part.pose, &interfaces[0]).unwrap();
+        // The local +X exit mirrors to world -X on the back side.
+        assert!((datum.out.x + 1.0).abs() < 1e-9 && datum.out.y.abs() < 1e-9);
+        assert!((datum.at.x + 2.845).abs() < 1e-9);
+        let expanded = expanded_world_envelope(&part, &definition, 3.0);
+        let flushed = flush_port_envelope(&part, &definition, &part.pose, true, expanded);
+        assert!(datum_extent(&flushed, &datum).abs() < 0.001);
+        for point in required_support_points(&part, &definition, &part.pose) {
+            assert!(shapes_contain(&flushed, point));
+        }
+    }
+
+    #[test]
+    fn explicit_part_margin_override_skips_port_flush() {
+        let source = "generator:ceoloide/mcu_nice_nano";
+        let definition = catalogue_definition(source);
+        let mut part = port_test_part(source, Side::Front);
+        let expanded = expanded_world_envelope(&part, &definition, 3.0);
+        part.outline = Some(PartOutline {
+            excluded: false,
+            margin: Some(5.0),
+            allow_body_overhang: false,
+        });
+        let kept = flush_port_envelope(&part, &definition, &part.pose, true, expanded.clone());
+        assert_eq!(
+            kept, expanded,
+            "an explicit margin keeps the unclipped envelope"
+        );
+        let reclipped = flush_port_envelope(&part, &definition, &part.pose, false, expanded);
+        let interfaces = crate::ports::resolve_interfaces(&part, &definition);
+        let datum =
+            crate::ports::datum_world(part.side.clone(), &part.pose, &interfaces[0]).unwrap();
+        assert!(datum_extent(&reclipped, &datum).abs() < 0.001);
+    }
+
+    #[test]
+    fn port_flush_skips_datums_behind_required_pads() {
+        let source = "generator:ceoloide/mcu_nice_nano";
+        let mut definition = catalogue_definition(source);
+        definition.pads.push(boardstudio_contracts::Pad {
+            id: "beyond".into(),
+            number: "".into(),
+            at: Vec2 { x: 0.0, y: 30.0 },
+            size: Vec2 { x: 2.0, y: 2.0 },
+            shape: boardstudio_contracts::PadShape::Rect,
+            drill: None,
+            plated: None,
+            side: None,
+            rotation: None,
+            net_id: None,
+        });
+        let part = port_test_part(source, Side::Front);
+        let expanded = expanded_world_envelope(&part, &definition, 3.0);
+        let flushed = flush_port_envelope(&part, &definition, &part.pose, true, expanded.clone());
+        assert_eq!(
+            flushed, expanded,
+            "the clip must never run behind required pads"
+        );
+    }
+
+    #[test]
+    fn trrs_registry_shift_applies_to_reversible_placements() {
+        let source = "generator:ceoloide/trrs_pj320a";
+        let definition = catalogue_definition(source);
+        let plain = port_test_part(source, Side::Front);
+        let plain_interfaces = crate::ports::resolve_interfaces(&plain, &definition);
+        assert_eq!(plain_interfaces.len(), 1);
+        let mut staggered = port_test_part(source, Side::Front);
+        staggered.generator_parameters = Some(std::collections::BTreeMap::from([(
+            "reversible".to_owned(),
+            serde_json::json!(true),
+        )]));
+        let shifted = crate::ports::resolve_interfaces(&staggered, &definition);
+        assert_eq!(shifted.len(), 1);
+        assert!((shifted[0].at.x - 1.15).abs() < 1e-9);
+        staggered.generator_parameters = Some(std::collections::BTreeMap::from([
+            ("reversible".to_owned(), serde_json::json!(true)),
+            ("symmetric".to_owned(), serde_json::json!(true)),
+        ]));
+        let symmetric = crate::ports::resolve_interfaces(&staggered, &definition);
+        assert_eq!(symmetric.len(), 1);
+        assert!((symmetric[0].at.x - plain_interfaces[0].at.x).abs() < 1e-9);
     }
 }
