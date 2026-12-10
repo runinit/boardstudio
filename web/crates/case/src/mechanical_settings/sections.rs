@@ -68,6 +68,9 @@ pub(super) fn ConstructionSection(
             if source.mechanical_state == MechanicalState::Auto {
                 Callout { "Auto-generated defaults · edits save to project" }
             }
+            if source.mechanical_state == MechanicalState::Authored {
+                ResetToDefaultsAction { editable, send }
+            }
             Fields { editable,
                 architecture::ConstructionEditor {
                     config,
@@ -77,6 +80,20 @@ pub(super) fn ConstructionSection(
                     editable,
                 }
             }
+        }
+    }
+}
+
+/// One undoable reset of the active scope's case settings to automatic defaults.
+/// Rendered outside `Fields` and independent of preview state, so a blocked or
+/// failing case can always be returned to its defaults.
+#[component]
+pub(super) fn ResetToDefaultsAction(editable: bool, send: Sender) -> Element {
+    rsx! {
+        div { class: "grid gap-1",
+            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable,
+                onclick: move |_| send.send(MechanicalSettingsPatch::ResetToDefaults), "Reset case to defaults" }
+            p { class: "od-hint", "Restores automatic case settings for this board. PCB and layout stay unchanged; Undo brings your settings back." }
         }
     }
 }
