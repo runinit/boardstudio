@@ -408,6 +408,21 @@ fn build_shells(
     }
     let mut window = match &spec.blocker {
         Some(blocker) => blocker_windows(ctx, blocker, &cavity).map_err(geometry_error)?,
+        None if spec.bezel_overhang > 0.0 => {
+            let inset = inset_windows(&cavity, spec.bezel_overhang, "top-bezel-overhang")
+                .unwrap_or_else(|_| cavity.clone());
+            let keycap_clearance = blocker_windows(
+                ctx,
+                &BlockerSpec {
+                    gap_mm: 0.5,
+                    blocked_regions: Vec::new(),
+                },
+                &cavity,
+            )
+            .map_err(geometry_error)?;
+            profile_overlay(&inset, &keycap_clearance, BooleanOverlayRule::Union)
+                .map_err(geometry_error)?
+        }
         None => cavity.clone(),
     };
     if !precise {

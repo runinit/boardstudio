@@ -453,6 +453,7 @@ pub fn two_piece_spec(
     TwoPieceSpec {
         bezel_top_height: 8.0,
         bezel_margin,
+        bezel_overhang: 0.0,
         parting_seam_z: None,
         lip,
         blocker,

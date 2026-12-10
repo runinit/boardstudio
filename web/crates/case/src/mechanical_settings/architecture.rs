@@ -75,6 +75,7 @@ pub(crate) fn default_two_piece() -> TwoPieceSpec {
     TwoPieceSpec {
         bezel_top_height: 8.0,
         bezel_margin: 2.0,
+        bezel_overhang: 2.0,
         parting_seam_z: None,
         lip: None,
         blocker: None,
@@ -1001,6 +1002,17 @@ fn TwoPieceSection(
                 max: 10.0,
                 step: 0.1,
                 on_commit: two_piece_commit(send, &architecture, |spec, v| spec.bezel_margin = v),
+            }
+        }
+        if two_piece.blocker.is_none() {
+            NumericField {
+                label: "Bezel overhang",
+                unit: "mm",
+                value: two_piece.bezel_overhang,
+                min: 0.0,
+                max: 10.0,
+                step: 0.5,
+                on_commit: two_piece_commit(send, &architecture, |spec, v| spec.bezel_overhang = v),
             }
         }
         ToggleField {

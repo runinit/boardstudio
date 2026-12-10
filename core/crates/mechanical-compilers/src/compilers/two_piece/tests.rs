@@ -78,6 +78,7 @@ fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
     config.architecture = Some(EnclosureArchitecture::TopMount {
         two_piece: TwoPieceSpec {
             bezel_margin: 2.0,
+            bezel_overhang: 0.0,
             parting_seam_z: Some(3.0),
             ..spec()
         },

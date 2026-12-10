@@ -495,6 +495,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
             parting_seam_z: None,
             bezel_top_height: 12.0,
             bezel_margin: 1.0,
+            bezel_overhang: 0.0,
             lip: None,
             blocker: None,
         });
@@ -695,6 +696,7 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
                     parting_seam_z: Some(3.0),
                     bezel_top_height: 8.0,
                     bezel_margin: 1.0,
+                    bezel_overhang: 0.0,
                     lip: None,
                     blocker: None,
                 },

@@ -88,6 +88,7 @@ fn two_piece_document() -> ProjectDoc {
         spec: TwoPieceSpec {
             bezel_top_height: 8.0,
             bezel_margin: 2.0,
+            bezel_overhang: 0.0,
             parting_seam_z: None,
             lip: None,
             blocker: None,

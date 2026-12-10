@@ -709,6 +709,7 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
         spec: TwoPieceSpec {
             bezel_top_height: 8.0,
             bezel_margin: 2.0,
+            bezel_overhang: 0.0,
             parting_seam_z: None,
             lip: None,
             blocker: None,

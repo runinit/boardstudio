@@ -368,6 +368,8 @@ pub struct AlignmentLipSpec {
 pub struct TwoPieceSpec {
     pub bezel_top_height: f64,
     pub bezel_margin: f64,
+    #[serde(default)]
+    pub bezel_overhang: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parting_seam_z: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -626,6 +628,7 @@ impl TwoPieceSpec {
     pub fn validate(&self) -> Result<(), String> {
         require_finite_nonnegative(self.bezel_top_height, "Bezel top height")?;
         require_finite_nonnegative(self.bezel_margin, "Bezel margin")?;
+        require_finite_nonnegative(self.bezel_overhang, "Bezel overhang")?;
         if let Some(z) = self.parting_seam_z
             && !z.is_finite()
         {

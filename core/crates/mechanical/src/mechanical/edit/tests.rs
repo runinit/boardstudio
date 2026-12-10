@@ -2860,6 +2860,7 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
             two_piece: crate::model::TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 4.0,
+                bezel_overhang: 0.0,
                 parting_seam_z: None,
                 lip: None,
                 blocker: None,

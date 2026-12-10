@@ -425,6 +425,7 @@ mod tests {
             spec: TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 4.0,
+                bezel_overhang: 0.0,
                 parting_seam_z: None,
                 lip: None,
                 blocker: None,

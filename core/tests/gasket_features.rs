@@ -2067,6 +2067,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
         two_piece: TwoPieceSpec {
             bezel_top_height: 8.0,
             bezel_margin: 4.0,
+            bezel_overhang: 0.0,
             parting_seam_z: None,
             lip: None,
             blocker: None,

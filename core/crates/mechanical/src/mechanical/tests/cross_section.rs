@@ -143,6 +143,7 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
     let two_piece = TwoPieceSpec {
         bezel_top_height: 8.0,
         bezel_margin: 1.5,
+        bezel_overhang: 0.0,
         parting_seam_z: Some(3.0),
         lip: None,
         blocker: None,

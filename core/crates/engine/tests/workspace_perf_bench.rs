@@ -71,6 +71,7 @@ fn document(name: &str, top_mount: bool) -> ProjectDoc {
             two_piece: TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 2.0,
+                bezel_overhang: 0.0,
                 parting_seam_z: Some(3.0),
                 lip: None,
                 blocker: None,

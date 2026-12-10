@@ -731,6 +731,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
         Some(TwoPieceSpec {
             bezel_top_height: 8.5,
             bezel_margin: 2.0,
+            bezel_overhang: 0.0,
             parting_seam_z: Some(5.0),
             lip: None,
             blocker: None,
@@ -783,6 +784,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
             Some(TwoPieceSpec {
                 bezel_top_height: 8.5,
                 bezel_margin: 2.0,
+                bezel_overhang: 0.0,
                 parting_seam_z: Some(seam),
                 lip: None,
                 blocker: None,
@@ -820,6 +822,7 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
         Some(TwoPieceSpec {
             bezel_top_height: 8.5,
             bezel_margin: 4.0,
+            bezel_overhang: 0.0,
             parting_seam_z: None,
             lip: None,
             blocker: Some(BlockerSpec {
@@ -864,6 +867,7 @@ fn gasket_alignment_lip_lowers_to_stepped_exact_shells() {
         Some(TwoPieceSpec {
             bezel_top_height: 8.5,
             bezel_margin: 2.0,
+            bezel_overhang: 0.0,
             parting_seam_z: None,
             lip: Some(AlignmentLipSpec {
                 width: 1.0,

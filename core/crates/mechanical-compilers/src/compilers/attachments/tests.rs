@@ -439,6 +439,7 @@ fn two_piece_with_lip_and_integrated_plate_compose_cleanly_with_attachments() {
             spec: TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 3.0,
+                bezel_overhang: 0.0,
                 parting_seam_z: Some(3.5),
                 lip: Some(AlignmentLipSpec {
                     width: 1.0,
@@ -453,6 +454,7 @@ fn two_piece_with_lip_and_integrated_plate_compose_cleanly_with_attachments() {
             two_piece: TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 3.0,
+                bezel_overhang: 0.0,
                 parting_seam_z: Some(3.5),
                 lip: None,
                 blocker: None,

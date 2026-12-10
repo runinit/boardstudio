@@ -648,6 +648,7 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
         spec: TwoPieceSpec {
             bezel_top_height: 8.5,
             bezel_margin: 3.0,
+            bezel_overhang: 0.0,
             parting_seam_z: Some(0.0),
             lip: Some(AlignmentLipSpec {
                 width: 1.2,
