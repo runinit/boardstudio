@@ -13,6 +13,8 @@ use crate::mechanical::inputs;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 
+pub(super) type PlacedSupport = (String, Candidate, f64, f64);
+
 pub(super) fn magnet_pocket_dims(closure: Option<&CaseClosureSpec>) -> Option<(f64, f64, u32)> {
     match closure {
         Some(CaseClosureSpec::Magnets {
@@ -150,6 +152,7 @@ pub(super) fn magnet_closure_sites_for_regions(
 /// filtering, saved-mount matching, keepout filtering, slot filling) and
 /// differ only in land geometry, site counts, and diagnostic labels.
 struct ClosureSitePolicy<'a> {
+    slot_offset: &'a dyn Fn(&str) -> f64,
     prefix_kind: &'static str,
     land_half: f64,
     hole_diameter: f64,
@@ -393,7 +396,8 @@ impl InternalGasket<'_> {
             {
                 next_slot += 1;
             }
-            let target = (next_slot % closure_count) as f64 / closure_count as f64;
+            let target = ((next_slot % closure_count) as f64 + (policy.slot_offset)(&id))
+                / closure_count as f64;
             let candidate = placement
                 .select(
                     available.iter().map(|(candidate, _)| candidate),
@@ -484,6 +488,7 @@ impl InternalGasket<'_> {
     pub(super) fn resolve_closures(
         &mut self,
         caps: &[Vec<Vec2>],
+        slot_offset: &dyn Fn(&str) -> f64,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         if self.is_magnetic_rails() {
@@ -497,6 +502,7 @@ impl InternalGasket<'_> {
             };
             let land_half = self.magnet_land_half();
             let policy = ClosureSitePolicy {
+                slot_offset,
                 prefix_kind: "magnet",
                 land_half,
                 hole_diameter: pocket_diameter,
@@ -516,6 +522,7 @@ impl InternalGasket<'_> {
         } else {
             let env = self.env;
             let policy = ClosureSitePolicy {
+                slot_offset,
                 prefix_kind: "closure",
                 land_half: env.closure_radius,
                 hole_diameter: self.settings.hardware.hole_diameter,
@@ -641,7 +648,7 @@ impl InternalGasket<'_> {
         &self,
         region: &Region,
         planned: &mut std::vec::IntoIter<(Candidate, f64)>,
-        chosen: &mut Vec<(String, Candidate, f64, f64)>,
+        chosen: &mut Vec<PlacedSupport>,
         slot: usize,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
@@ -744,7 +751,7 @@ impl InternalGasket<'_> {
     fn plan_region(
         &self,
         index: usize,
-        chosen: &mut Vec<(String, Candidate, f64, f64)>,
+        chosen: &mut Vec<PlacedSupport>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let foam = self.foam;
@@ -926,10 +933,7 @@ impl InternalGasket<'_> {
     /// Suspension points for a PCB-carried gasket come straight from the
     /// resolved or synthesized tabs: each contact pad becomes one support, and
     /// pair-projected plate-tab supports do not apply (tabs mirror as parts).
-    fn plan_pcb_tabs(
-        &self,
-        result: &mut MechanicalAssembly,
-    ) -> Result<Vec<(String, Candidate, f64, f64)>, String> {
+    fn plan_pcb_tabs(&self, result: &mut MechanicalAssembly) -> Result<Vec<PlacedSupport>, String> {
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
             result.gasket_tracks.extend(placement::tracks(ring, &id));
@@ -995,17 +999,29 @@ impl InternalGasket<'_> {
         Ok(chosen)
     }
 
-    pub(super) fn plan_supports(
+    pub(super) fn resolve_support_layout(
         &self,
-        projected: Vec<MechanicalGasketSupport>,
+        projected: &[MechanicalGasketSupport],
         result: &mut MechanicalAssembly,
-    ) -> Result<Vec<(String, Candidate, f64, f64)>, String> {
+    ) -> Result<Vec<PlacedSupport>, String> {
+        let mut chosen = self.plan_supports(projected, result)?;
+        self.reconcile_mirrors(&mut chosen, result)?;
+        self.plan_auto_magnetic_rails(&chosen, result)?;
+        self.validate_layout(&chosen, result);
+        Ok(chosen)
+    }
+
+    fn plan_supports(
+        &self,
+        projected: &[MechanicalGasketSupport],
+        result: &mut MechanicalAssembly,
+    ) -> Result<Vec<PlacedSupport>, String> {
         if self.carrier == GasketCarrier::Pcb {
             let _ = projected;
             return self.plan_pcb_tabs(result);
         }
         let mut chosen = Vec::new();
-        for mut support in projected {
+        for mut support in projected.iter().cloned() {
             // PCB-tab supports belong to GasketCarrier::Pcb; ignore them when
             // resolving Plate tabs so switching Pcb -> Plate never traps saved
             // PCB-tab supports in an unrecoverable error.
@@ -1110,7 +1126,7 @@ impl InternalGasket<'_> {
         Ok(chosen)
     }
 
-    pub(super) fn reconcile_mirrors(
+    fn reconcile_mirrors(
         &self,
         chosen: &mut [(String, Candidate, f64, f64)],
         result: &mut MechanicalAssembly,

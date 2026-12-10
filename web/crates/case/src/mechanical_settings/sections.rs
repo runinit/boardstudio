@@ -93,7 +93,7 @@ pub(super) fn ResetToDefaultsAction(editable: bool, send: Sender) -> Element {
         div { class: "grid gap-1",
             Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable,
                 onclick: move |_| send.send(MechanicalSettingsPatch::ResetToDefaults), "Reset case to defaults" }
-            p { class: "od-hint", "Restores automatic case settings for this board. PCB and layout stay unchanged; Undo brings your settings back." }
+            p { class: "od-hint", "Undo restores your previous case settings." }
         }
     }
 }
@@ -236,12 +236,7 @@ pub(super) fn OpeningsHardwareSection(
     send: Sender,
 ) -> Element {
     let openings = config.openings.as_deref().unwrap_or_default();
-    let is_gasket = config.mount == MechanicalMount::Gasket
-        || matches!(
-            config.architecture,
-            Some(boardstudio_model::model::EnclosureArchitecture::Gasket { .. })
-        )
-        || config.internal_gasket.is_some();
+    let is_gasket = boardstudio_core_mechanical::mechanical::types::is_gasket_architecture(&config);
     rsx! {
         PanelAccordion { title: "Openings, battery & hardware".to_owned(), default_open: false,
             SubSection {
@@ -282,7 +277,7 @@ pub(super) fn OpeningsHardwareSection(
                 badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
                 SuggestedMountsBody { suggested, internal_gasket: is_gasket, editable, send }
             }
-            if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
+            if is_gasket {
                 SubSection {
                     title: "Gasket supports".to_owned(),
                     badge: gasket_supports.len().to_string(),

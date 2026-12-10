@@ -113,6 +113,15 @@ async fn cached_fetch(
         }
     }
 
+    // The build cache is empty for this asset. A stable worker or WASM URL
+    // in the browser's HTTP cache may still refer to the previous release.
+    let request = if runtime_cacheable && request.method() == "GET" {
+        let options = RequestInit::new();
+        options.set_cache(RequestCache::Reload);
+        Request::new_with_request_and_init(&request, &options)?
+    } else {
+        request
+    };
     let response = JsFuture::from(global().fetch_with_request(&request)).await?;
     if runtime_cacheable
         && request.method() == "GET"

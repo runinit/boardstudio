@@ -413,20 +413,24 @@ pub(super) fn reset_to_defaults(
                 .iter_mut()
                 .find(|instance| instance.id == *instance_id)
                 .ok_or("The selected physical instance is unavailable")?;
-            let Some(stored) = instance.mechanical.as_ref() else {
-                return Ok(Vec::new());
-            };
-            if paired && *stored == defaults {
+            let stored = instance.mechanical.as_ref();
+            let legacy = instance.construction_ownership == MechanicalConstructionOwnership::Legacy;
+            if stored.is_none() && !legacy || paired && stored == Some(&defaults) {
                 return Ok(Vec::new());
             }
             // Removed opening and vertex identities stay reserved, exactly as on
             // disable, so a later addition never reuses one.
-            let reservation = identity_reservation_of(stored);
-            instance.mechanical_identity_reservation =
-                Some(match instance.mechanical_identity_reservation {
-                    Some(existing) => existing.merged(reservation),
-                    None => reservation,
-                });
+            if let Some(stored) = stored {
+                let reservation = identity_reservation_of(stored);
+                instance.mechanical_identity_reservation =
+                    Some(match instance.mechanical_identity_reservation {
+                        Some(existing) => existing.merged(reservation),
+                        None => reservation,
+                    });
+            }
+            if !paired {
+                instance.construction_ownership = MechanicalConstructionOwnership::Local;
+            }
             instance.mechanical = paired.then(|| defaults.clone());
             if !paired && effective_inputs_inner(doc, board_contours, target, false).is_err() {
                 persist(doc, target, defaults)?;
@@ -451,20 +455,27 @@ fn preserve_legacy_shared_source(doc: &mut ProjectDoc, instance_id: &str) -> Res
     if hardware.shared_construction.is_some() {
         return Ok(());
     }
-    let Some(source) = hardware
+    let Some(source_index) = hardware
         .instances
         .iter()
-        .find(|instance| instance.mechanical.is_some())
-        .filter(|instance| instance.id == instance_id)
+        .position(|entry| entry.mechanical.is_some())
     else {
         return Ok(());
     };
+    // An earlier inheriting half can also take over as implicit source if
+    // the reset must persist explicit defaults for an outline-less board.
+    if !hardware.instances[..=source_index]
+        .iter()
+        .any(|entry| entry.id == instance_id)
+    {
+        return Ok(());
+    }
     let inherited = hardware.instances.iter().any(|instance| {
         instance.id != instance_id
             && instance.construction_ownership == MechanicalConstructionOwnership::Legacy
     });
     if inherited {
-        hardware.shared_construction = source.mechanical.clone();
+        hardware.shared_construction = hardware.instances[source_index].mechanical.clone();
     }
     Ok(())
 }

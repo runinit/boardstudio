@@ -2405,6 +2405,7 @@ mod magnetic_rail_placement_case {
                     &PlacementItem::MagneticRail { rail: filled },
                     controller.rail_length_bounds(&rail_id),
                 ),
+                gasket: None,
             }),
             ..Default::default()
         };
@@ -2438,5 +2439,118 @@ mod magnetic_rail_placement_case {
         // `remove_rail` deletes the candidate from the session draft.
         assert!(controller.remove_rail(&rail_id));
         assert!(controller.candidate(&rail_id).is_none());
+    }
+
+    #[test]
+    fn gasket_controller_length_edit_unlink_and_validation_bind_to_panel() {
+        use super::sections::hardware_placement::{
+            HardwarePlacementPanel, HardwarePlacementView, PlacementGasketSelection,
+            PlacementSelection,
+        };
+        use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+        use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
+        use std::cell::RefCell;
+
+        let (runtime, _config, assembly) = rail_case_fixture(
+            "gasket-controller-panel",
+            CaseClosureSpec::default_magnetic_rails(),
+        );
+        assert!(!assembly.gasket_supports.is_empty());
+        let scope = runtime.scope().unwrap();
+
+        fn controller_host() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
+            *slot.borrow_mut() = Some(use_placement_draft_controller());
+            rsx! {}
+        }
+
+        let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(controller_host);
+        dom.provide_root_context(slot.clone());
+        dom.rebuild_to_vec();
+        let controller = (*slot.borrow()).unwrap();
+
+        controller
+            .enter(&runtime, &scope, 0, None, None, None)
+            .expect("enter gasket placement");
+        let support = controller
+            .candidates()
+            .into_iter()
+            .find_map(|candidate| match candidate.item {
+                PlacementItem::GasketSupport { support } => Some(support),
+                _ => None,
+            })
+            .expect("seeded gasket support");
+        let support_id = support.id.clone();
+
+        // Invalid length is rejected without modifying draft or pinning, and stores a per-item error.
+        assert!(
+            controller
+                .set_gasket_support_length(&support_id, 25.0)
+                .is_err()
+        );
+        assert!(controller.gasket_length_error(&support_id).is_some());
+        let untouched = match controller.candidate(&support_id).unwrap().item {
+            PlacementItem::GasketSupport { support } => support,
+            _ => panic!("expected gasket support"),
+        };
+        assert!((untouched.length - support.length).abs() < 1e-6);
+
+        // Valid length updates support, clears error, and binds cleanly to HardwarePlacementPanel.
+        let target_len = if (support.length - 40.0).abs() > 1e-6 {
+            40.0
+        } else {
+            20.0
+        };
+        controller
+            .set_gasket_support_length(&support_id, target_len)
+            .expect("valid cut length");
+        assert!(controller.gasket_length_error(&support_id).is_none());
+        let updated = controller.candidate(&support_id).unwrap();
+        assert!(updated.pinned);
+        let PlacementItem::GasketSupport { support: resized } = &updated.item else {
+            panic!("expected gasket support");
+        };
+        assert!((resized.length - target_len).abs() < 1e-6);
+
+        let view = HardwarePlacementView {
+            selected: Some(PlacementSelection {
+                item_id: support_id.clone(),
+                at: resized.at,
+                pinned: updated.pinned,
+                rail: None,
+                gasket: PlacementGasketSelection::for_item(
+                    &updated.item,
+                    false,
+                    controller.gasket_length_error(&support_id),
+                ),
+            }),
+            ..Default::default()
+        };
+        let mut panel_dom = VirtualDom::new_with_props(
+            |view: HardwarePlacementView| {
+                rsx! {
+                    HardwarePlacementPanel {
+                        view,
+                        on_select: |_| {},
+                        on_set_position: |_| {},
+                        on_nudge: |_| {},
+                        on_toggle_pin: |_| {},
+                        on_suggest: |_| {},
+                        on_apply: |_| {},
+                        on_cancel: |_| {},
+                    }
+                }
+            },
+            view,
+        );
+        let edits = panel_dom.rebuild_to_vec().edits;
+        assert!(contains_rendered_text(&panel_dom, "Cut length"));
+        let test_ids = attribute_values(&edits, "data-testid");
+        assert!(
+            test_ids
+                .iter()
+                .any(|value| value == "placement-gasket-length")
+        );
     }
 }

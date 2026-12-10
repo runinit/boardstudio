@@ -27,6 +27,7 @@ navigator.serviceWorker.register("/boardstudio/service-worker.js", {scope: "/boa
 </script>
 """
 ASSET = "shell asset"
+RUNTIME_ASSET = "assets/mechanical-worker/generation.txt"
 ADOPT_ASYNC = """
 const [message, done] = arguments;
 (async () => {
@@ -58,6 +59,9 @@ def stage(directory: Path, build, asset=ASSET) -> None:
     site.mkdir(parents=True, exist_ok=True)
     (site / "index.html").write_text(INDEX)
     (site / "app.txt").write_text(asset)
+    runtime = site / RUNTIME_ASSET
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    runtime.write_text(asset)
     build.embed_offline_worker(site)
 
 
@@ -82,7 +86,7 @@ def handler_for(directory: Path, network: Network):
             super().do_GET()
 
         def end_headers(self):
-            cacheable = urlsplit(self.path).path == SCOPE + "app.txt"
+            cacheable = urlsplit(self.path).path in (SCOPE + "app.txt", SCOPE + RUNTIME_ASSET)
             browser_tools.send_isolation_headers(self, resource=False, no_store=not cacheable)
             if cacheable:
                 self.send_header("Cache-Control", "public, max-age=3600")
@@ -137,6 +141,14 @@ def smoke(browser, url, directory, network, build, names):
             f"install did not precache the shell: {first}")
     print("PASS install precaches the shell", flush=True)
 
+    def fetch_runtime():
+        return browser.execute_async("""
+            const [url, done] = arguments;
+            fetch(url).then(r => r.text()).then(done, error => done(String(error)));
+            """, SCOPE + RUNTIME_ASSET)
+
+    require(fetch_runtime() == ASSET, "the original on-demand worker asset must load")
+    wait_for(lambda: SCOPE + RUNTIME_ASSET in cache_state(browser)["urls"], "on-demand caching")
     network.offline = True
     try:
         mark = len(network.requests)
@@ -194,6 +206,8 @@ def smoke(browser, url, directory, network, build, names):
     wait_for(accepted, "the sole window to be allowed to adopt")
     wait_for(lambda: cache_state(browser)["names"] == new_names, "old caches to be cleaned after adoption")
     print("PASS Update Now adopts the waiting worker and prunes the old cache", flush=True)
+    require(fetch_runtime() == updated_asset, "updated worker served stale on-demand bytes")
+    print("PASS the new release loads fresh on-demand mechanical assets", flush=True)
 
 
 def run():

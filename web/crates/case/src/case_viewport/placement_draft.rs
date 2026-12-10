@@ -12,8 +12,8 @@
 #![allow(dead_code)]
 
 use crate::case_gesture_math::{
-    move_gasket_support, move_magnetic_rail, rail_length_bounds, resize_magnetic_rail,
-    supports_equal_positions,
+    move_gasket_support, move_magnetic_rail, rail_length_bounds, resize_gasket_support,
+    resize_magnetic_rail, supports_equal_positions, validate_gasket_support_length,
 };
 use crate::mechanical_settings::MechanicalMountCollection as Collection;
 use crate::runtime::Runtime;
@@ -312,16 +312,19 @@ impl PlacementDraftSession {
 pub(crate) struct PlacementDraftController {
     session: Signal<Option<PlacementDraftSession>>,
     last_error: Signal<Option<String>>,
+    length_error: Signal<Option<(String, String)>>,
     mounting_hole: Signal<Option<Rc<PartDefinition>>>,
 }
 
 pub(crate) fn use_placement_draft_controller() -> PlacementDraftController {
     let session = use_signal(|| None::<PlacementDraftSession>);
     let last_error = use_signal(|| None::<String>);
+    let length_error = use_signal(|| None::<(String, String)>);
     let mounting_hole = use_signal(|| None::<Rc<PartDefinition>>);
     PlacementDraftController {
         session,
         last_error,
+        length_error,
         mounting_hole,
     }
 }
@@ -369,8 +372,18 @@ impl PlacementDraftController {
         self.last_error.read().clone()
     }
 
+    #[must_use]
+    pub(crate) fn gasket_length_error(&self, item_id: &str) -> Option<String> {
+        self.length_error
+            .read()
+            .as_ref()
+            .filter(|(id, _)| id == item_id)
+            .map(|(_, message)| message.clone())
+    }
+
     pub(crate) fn clear_error(mut self) {
         self.last_error.set(None);
+        self.length_error.set(None);
     }
 
     pub(crate) fn set_mounting_hole(mut self, hole: Option<Rc<PartDefinition>>) {
@@ -390,7 +403,12 @@ impl PlacementDraftController {
         let Some(session) = guard.as_mut() else {
             return;
         };
-        session.selected_id = id.filter(|target| session.draft.get(target).is_some());
+        let next = id.filter(|target| session.draft.get(target).is_some());
+        if session.selected_id != next {
+            self.length_error.set(None);
+            self.last_error.set(None);
+        }
+        session.selected_id = next;
     }
 
     #[must_use]
@@ -469,6 +487,7 @@ impl PlacementDraftController {
         captured_snapshot: Option<TransientViewSnapshot>,
     ) -> Result<(), String> {
         self.last_error.set(None);
+        self.length_error.set(None);
         let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
             let msg = "No accepted project snapshot is open.".to_owned();
             self.last_error.set(Some(msg.clone()));
@@ -529,6 +548,7 @@ impl PlacementDraftController {
         );
         self.session.set(Some(session));
         self.last_error.set(None);
+        self.length_error.set(None);
         Ok(())
     }
 
@@ -546,12 +566,14 @@ impl PlacementDraftController {
             .and_then(|session| session.view_snapshot);
         restore_view_and_mode(snapshot, transient.as_mut(), bridge, edit_mode.as_mut());
         self.last_error.set(None);
+        self.length_error.set(None);
     }
 
     /// Clear an out-of-scope or un-restored session without restoring view on the wrong scope.
     pub(crate) fn clear_silent(mut self) {
         self.session.set(None);
         self.last_error.set(None);
+        self.length_error.set(None);
     }
 
     /// Check the active session against `accepted` and `scope`. Marks stale on
@@ -566,6 +588,132 @@ impl PlacementDraftController {
         let reason = evaluate_freshness(session, accepted, scope);
         session.stale = reason.clone();
         reason
+    }
+
+    /// Resize one gasket support to a discrete cut length (min 20 mm, 10 mm step),
+    /// mirroring its linked pair when linked, and pin it in the draft.
+    pub(crate) fn set_gasket_support_length(
+        mut self,
+        item_id: &str,
+        length_mm: f64,
+    ) -> Result<(), String> {
+        let valid_len = match validate_gasket_support_length(length_mm) {
+            Ok(len) => len,
+            Err(msg) => {
+                self.length_error
+                    .set(Some((item_id.to_owned(), msg.clone())));
+                self.last_error.set(Some(msg.clone()));
+                return Err(msg);
+            }
+        };
+        let mut guard = self.session.write();
+        let Some(session) = guard.as_mut() else {
+            let msg = "No active hardware placement session.".to_owned();
+            self.length_error
+                .set(Some((item_id.to_owned(), msg.clone())));
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
+        };
+        if !session
+            .draft
+            .get(item_id)
+            .is_some_and(|c| matches!(c.item, PlacementItem::GasketSupport { .. }))
+        {
+            let msg = "The selected gasket support is no longer available.".to_owned();
+            self.length_error
+                .set(Some((item_id.to_owned(), msg.clone())));
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
+        }
+        let current_supports: Vec<MechanicalGasketSupport> = session
+            .draft
+            .candidates
+            .iter()
+            .filter_map(|candidate| match &candidate.item {
+                PlacementItem::GasketSupport { support } => Some(support.clone()),
+                PlacementItem::Mount { .. } | PlacementItem::MagneticRail { .. } => None,
+            })
+            .collect();
+        let next_supports = match resize_gasket_support(valid_len, item_id, &current_supports) {
+            Ok(supports) => supports,
+            Err(msg) => {
+                self.length_error
+                    .set(Some((item_id.to_owned(), msg.clone())));
+                self.last_error.set(Some(msg.clone()));
+                return Err(msg);
+            }
+        };
+        for next in next_supports {
+            let changed = current_supports
+                .iter()
+                .find(|old| old.id == next.id)
+                .is_none_or(|old| (old.length - next.length).abs() > 1e-9);
+            if changed || next.id == item_id {
+                session
+                    .draft
+                    .place(PlacementItem::GasketSupport { support: next });
+            }
+        }
+        session.re_evaluate();
+        drop(guard);
+        self.length_error.set(None);
+        self.last_error.set(None);
+        Ok(())
+    }
+
+    /// Unlink a gasket support from its mirrored pair inside the active draft.
+    pub(crate) fn unlink_gasket_support(mut self, item_id: &str) -> Result<(), String> {
+        let mut guard = self.session.write();
+        let Some(session) = guard.as_mut() else {
+            let msg = "No active hardware placement session.".to_owned();
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
+        };
+        let Some(PlacementItem::GasketSupport { support }) =
+            session.draft.get(item_id).map(|c| c.item.clone())
+        else {
+            let msg = "The selected gasket support is no longer available.".to_owned();
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
+        };
+        if support.unlinked {
+            let msg = "The selected gasket support is already unlinked.".to_owned();
+            self.last_error.set(Some(msg.clone()));
+            return Err(msg);
+        }
+        let mut updated = support.clone();
+        updated.unlinked = true;
+        session
+            .draft
+            .place(PlacementItem::GasketSupport { support: updated });
+        let siblings: Vec<MechanicalGasketSupport> = session
+            .draft
+            .candidates
+            .iter()
+            .filter_map(|c| match &c.item {
+                PlacementItem::GasketSupport { support: sibling }
+                    if sibling.id != support.id
+                        && !sibling.unlinked
+                        && (support.pair_id.as_deref() == Some(sibling.id.as_str())
+                            || sibling.pair_id.as_deref() == Some(support.id.as_str())) =>
+                {
+                    let mut next = sibling.clone();
+                    next.unlinked = true;
+                    Some(next)
+                }
+                _ => None,
+            })
+            .collect();
+        for sibling in siblings {
+            session
+                .draft
+                .place(PlacementItem::GasketSupport { support: sibling });
+        }
+        session.re_evaluate();
+        drop(guard);
+        self.length_error.set(None);
+        self.last_error.set(None);
+        Ok(())
     }
 
     /// Adjust one magnetic rail's length (clamped to its straight run) and pin it.
@@ -591,6 +739,9 @@ impl PlacementDraftController {
             .draft
             .place(PlacementItem::MagneticRail { rail: next });
         session.re_evaluate();
+        drop(guard);
+        self.length_error.set(None);
+        self.last_error.set(None);
         true
     }
 
@@ -612,6 +763,9 @@ impl PlacementDraftController {
             .draft
             .place(PlacementItem::MagneticRail { rail: next });
         session.re_evaluate();
+        drop(guard);
+        self.length_error.set(None);
+        self.last_error.set(None);
         true
     }
 
@@ -713,6 +867,9 @@ impl PlacementDraftController {
             slot.pinned = true;
         }
         session.re_evaluate();
+        drop(guard);
+        self.length_error.set(None);
+        self.last_error.set(None);
         true
     }
 
@@ -777,6 +934,9 @@ impl PlacementDraftController {
                             .place(PlacementItem::GasketSupport { support: unchanged });
                     }
                     session.re_evaluate();
+                    drop(guard);
+                    self.length_error.set(None);
+                    self.last_error.set(None);
                     return true;
                 }
                 for next in next_supports {
@@ -802,6 +962,9 @@ impl PlacementDraftController {
             }
         }
         session.re_evaluate();
+        drop(guard);
+        self.length_error.set(None);
+        self.last_error.set(None);
         true
     }
 
@@ -895,6 +1058,7 @@ impl PlacementDraftController {
         scope: &Scope,
     ) -> Result<(), String> {
         self.last_error.set(None);
+        self.length_error.set(None);
         let (assembly, _config) = resolved_mechanical_cached(accepted, scope)
             .map_err(|err| format_and_store_error(&mut self.last_error, err.to_string()))?;
         let captured = captured_case_inputs_cached(accepted, scope)
@@ -974,6 +1138,7 @@ impl PlacementDraftController {
         mut edit_mode: Option<Signal<Option<usize>>>,
     ) -> Result<PlacementApplyOutcome, String> {
         self.last_error.set(None);
+        self.length_error.set(None);
         let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
             let msg = "No accepted project snapshot is open.".to_owned();
             self.last_error.set(Some(msg.clone()));
@@ -2125,5 +2290,197 @@ mod tests {
             })
             .collect();
         assert_eq!(closure_ids, vec![fallback_mount.id]);
+    }
+
+    #[test]
+    fn gasket_length_edit_preserves_mirror_link_validates_and_commits_single_undo() {
+        use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
+        type Bag = (
+            PlacementDraftController,
+            Signal<TransientView>,
+            Viewport3dControlBridge,
+            u64,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            let (bridge, _cmds, reg) = mock_bridge_with_pose([1.0, 2.0, 40.0, 0.0, 0.0, 1.0, 1.0]);
+            *slot.borrow_mut() = Some((controller, transient, bridge, reg));
+            rsx! {}
+        }
+
+        let mut mech = default_mech_config("board");
+        mech.mount = MechanicalMount::Gasket;
+        mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: None,
+            two_piece: None,
+        });
+        let doc = TestDoc::new("gasket-length-controller")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(mech))
+            .build();
+
+        let runtime = new_native_runtime();
+        runtime.open_project(doc).unwrap();
+        let scope = runtime.scope().unwrap();
+        let initial_rev = runtime.model().accepted.as_ref().unwrap().document.revision;
+
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+        let (controller, transient_sig, bridge, _reg) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        controller
+            .enter(
+                &runtime,
+                &scope,
+                0,
+                Some(transient_sig),
+                Some(&bridge),
+                None,
+            )
+            .expect("enter Edit gaskets");
+
+        let mut supports: Vec<_> = controller
+            .candidates()
+            .into_iter()
+            .filter_map(|c| match c.item {
+                PlacementItem::GasketSupport { support } => Some(support),
+                _ => None,
+            })
+            .collect();
+        assert!(!supports.is_empty());
+
+        // Wire a linked pair inside the draft if the rectangular fixture starts unlinked.
+        let primary_id = supports[0].id.clone();
+        let initial_len = supports[0].length;
+        let pair_id = supports
+            .iter()
+            .find(|s| s.id != primary_id)
+            .map(|s| s.id.clone());
+        if let Some(pid) = pair_id.as_ref() {
+            let axis = 70.0;
+            supports[0].pair_id = Some(pid.clone());
+            supports[0].mirror_axis = Some(axis);
+            if let Some(partner) = supports.iter_mut().find(|s| s.id == *pid) {
+                partner.pair_id = Some(primary_id.clone());
+                partner.mirror_axis = Some(axis);
+            }
+            for s in supports.iter().take(2) {
+                assert!(controller.restore_candidate(PlacementCandidate {
+                    item: PlacementItem::GasketSupport { support: s.clone() },
+                    pinned: false,
+                }));
+            }
+        }
+
+        // Invalid lengths are safely rejected without mutating draft or pinning.
+        for bad in [f64::NAN, f64::INFINITY, -10.0, 0.0, 10.0, 15.0, 25.0, 1e9] {
+            assert!(
+                controller
+                    .set_gasket_support_length(&primary_id, bad)
+                    .is_err(),
+                "expected {bad} mm to fail validation"
+            );
+            assert!(controller.gasket_length_error(&primary_id).is_some());
+            assert!(!controller.candidate(&primary_id).unwrap().pinned);
+        }
+
+        // Valid edit updates primary + linked partner, updates evaluation geometry, and clears error.
+        let next_len = if (initial_len - 20.0).abs() > 1e-6 {
+            20.0
+        } else {
+            30.0
+        };
+        controller
+            .set_gasket_support_length(&primary_id, next_len)
+            .expect("valid cut length");
+        assert!(controller.gasket_length_error(&primary_id).is_none());
+        let updated = controller.candidate(&primary_id).unwrap();
+        assert!(updated.pinned);
+        let PlacementItem::GasketSupport { support: s1 } = &updated.item else {
+            panic!("expected gasket support");
+        };
+        assert!((s1.length - next_len).abs() < 1e-6);
+        let eval_geom = controller
+            .evaluation_for(&primary_id)
+            .and_then(|e| e.geometry);
+        match eval_geom {
+            Some(boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementGeometry::GasketSolid(solid)) => {
+                assert!((solid.length - next_len).abs() < 1e-6);
+            }
+            other => panic!("expected GasketSolid geometry, got {other:?}"),
+        }
+        if let Some(pid) = pair_id.as_ref() {
+            let partner_cand = controller.candidate(pid).unwrap();
+            let PlacementItem::GasketSupport { support: s2 } = &partner_cand.item else {
+                panic!("expected partner gasket support");
+            };
+            assert!(
+                (s2.length - next_len).abs() < 1e-6,
+                "linked partner must resize with primary"
+            );
+        }
+
+        // Unlinking inside the active session isolates subsequent length edits.
+        if let Some(pid) = pair_id.as_ref() {
+            controller
+                .unlink_gasket_support(&primary_id)
+                .expect("unlink inside placement session");
+            let solo_len = next_len + 10.0;
+            controller
+                .set_gasket_support_length(&primary_id, solo_len)
+                .expect("valid solo cut length");
+            let PlacementItem::GasketSupport { support: s1_solo } =
+                &controller.candidate(&primary_id).unwrap().item
+            else {
+                panic!("expected primary support");
+            };
+            let PlacementItem::GasketSupport { support: s2_after } =
+                &controller.candidate(pid).unwrap().item
+            else {
+                panic!("expected partner support");
+            };
+            assert!((s1_solo.length - solo_len).abs() < 1e-6);
+            assert!((s2_after.length - next_len).abs() < 1e-6);
+        }
+
+        // Apply commits in one revision, and single Undo reverts all gasket changes.
+        let outcome = controller
+            .apply(&runtime, Some(transient_sig), Some(&bridge), None)
+            .expect("apply gasket length edits");
+        assert!(matches!(outcome, PlacementApplyOutcome::Applied(_)));
+        let after_apply = runtime.model().accepted.clone().unwrap();
+        assert_eq!(after_apply.document.revision, initial_rev + 1);
+        let (resolved_after, _) = resolved_mechanical_cached(&after_apply, &scope).unwrap();
+        let saved_primary = resolved_after
+            .gasket_supports
+            .iter()
+            .find(|s| s.id == primary_id)
+            .unwrap();
+        let expected_after = if pair_id.is_some() {
+            next_len + 10.0
+        } else {
+            next_len
+        };
+        assert!((saved_primary.length - expected_after).abs() < 1e-6);
+
+        let undone = runtime.undo().expect("single undo succeeds");
+        let (resolved_undone, _) = resolved_mechanical_cached(&undone, &scope).unwrap();
+        let reverted_primary = resolved_undone
+            .gasket_supports
+            .iter()
+            .find(|s| s.id == primary_id)
+            .unwrap();
+        assert!((reverted_primary.length - initial_len).abs() < 1e-6);
     }
 }
