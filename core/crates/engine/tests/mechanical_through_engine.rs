@@ -114,12 +114,14 @@ fn document_with_reference(reference: &str, mount_count: usize) -> ProjectDoc {
         properties: None,
         generator_parameters: None,
     });
+    // Mounts sit inside the authored part's fallback PCB envelope so they
+    // are transferable PCB closures, not Case-only outboard closures.
     let mounts = (0..mount_count)
         .map(|index| Mount {
             id: "mount".into(),
             at: Vec2 {
-                x: index as f64 + 10.0,
-                y: 20.0,
+                x: index as f64,
+                y: 0.0,
             },
             kind: MountKind::Hole,
             hole_diameter: 2.2,
