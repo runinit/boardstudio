@@ -795,6 +795,15 @@ mod tests {
         assert!(err.contains("Mirrored partner"), "{err}");
         assert!(err.contains("unlink"), "{err}");
 
+        let missing_err = move_gasket_support(
+            Vec2 { x: 10.0, y: 0.0 },
+            "left:0",
+            std::slice::from_ref(&left),
+            &tracks,
+        )
+        .expect_err("missing mirror partner must fail");
+        assert!(missing_err.contains("no longer available"), "{missing_err}");
+
         left.unlinked = true;
         right.unlinked = true;
         let unlinked =

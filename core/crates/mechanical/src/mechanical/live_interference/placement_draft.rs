@@ -22,8 +22,8 @@ use super::lowering::{
     valid_band,
 };
 use super::types::{
-    BLOCKER_MAGNET_SITE, DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference,
-    MarkerPose, is_magnet_mount, magnetic_fit_label, magnetic_min_wall, mount_top,
+    BLOCKER_CASE_HOLE, DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference,
+    MarkerPose, case_wall_label, is_magnet_mount, magnetic_fit_label, magnetic_min_wall, mount_top,
 };
 use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
@@ -1027,6 +1027,36 @@ struct OwnerLabel {
     port: Option<String>,
 }
 
+/// Shared `LiveBlockerKind` -> `PlacementObstacleKind` mapping used by both
+/// draft attribution and live viewport guidance.
+pub fn live_blocker_obstacle_kind(
+    kind: LiveBlockerKind,
+    blocker_id: &str,
+    is_controller: bool,
+) -> PlacementObstacleKind {
+    match kind {
+        LiveBlockerKind::Switch => PlacementObstacleKind::Switch,
+        LiveBlockerKind::HotswapSocket => PlacementObstacleKind::HotswapSocket,
+        LiveBlockerKind::Component if is_controller => PlacementObstacleKind::Controller,
+        LiveBlockerKind::Component => PlacementObstacleKind::Component,
+        LiveBlockerKind::Stabilizer => PlacementObstacleKind::Stabilizer,
+        LiveBlockerKind::Battery => PlacementObstacleKind::Battery,
+        LiveBlockerKind::Port => PlacementObstacleKind::PortOpening,
+        LiveBlockerKind::CaseWall if blocker_id == BLOCKER_CASE_HOLE => {
+            PlacementObstacleKind::CutoutHole
+        }
+        LiveBlockerKind::CaseWall => PlacementObstacleKind::CaseWall,
+        LiveBlockerKind::CaseExterior => PlacementObstacleKind::CaseExterior,
+        LiveBlockerKind::Pcb => PlacementObstacleKind::Pcb,
+        LiveBlockerKind::StepLip => PlacementObstacleKind::StepLip,
+        LiveBlockerKind::MagneticFit => PlacementObstacleKind::MagneticFit,
+        LiveBlockerKind::SiblingMount => PlacementObstacleKind::SiblingMount,
+        LiveBlockerKind::SiblingMagneticRail => PlacementObstacleKind::SiblingMagneticRail,
+        LiveBlockerKind::SiblingGasket => PlacementObstacleKind::SiblingGasket,
+        LiveBlockerKind::KeycapEnvelope => PlacementObstacleKind::KeycapEnvelope,
+    }
+}
+
 impl ObstacleLabels {
     fn from_document(document: &ProjectDoc, config: &MechanicalConfiguration) -> Self {
         let mut owners: BTreeMap<String, OwnerLabel> = BTreeMap::new();
@@ -1606,79 +1636,59 @@ impl PlacementEvaluator {
                 .and_then(|owner| owner.name.clone())
                 .unwrap_or_else(|| fallback.to_owned())
         };
-        let (kind, label) = match hit.kind {
+        let is_controller = owner.is_some_and(|owner| owner.controller);
+        let kind = live_blocker_obstacle_kind(hit.kind, &hit.blocker_id, is_controller);
+        let label = match hit.kind {
             LiveBlockerKind::Switch => {
-                Self::switch_attribution(snapshot, board_id, item, &hit.blocker_id)
+                Self::switch_attribution(snapshot, board_id, item, &hit.blocker_id).1
             }
-            LiveBlockerKind::HotswapSocket => (
-                PlacementObstacleKind::HotswapSocket,
-                "hotswap socket".into(),
-            ),
+            LiveBlockerKind::HotswapSocket => "hotswap socket".into(),
             LiveBlockerKind::Component => {
-                if owner.is_some_and(|owner| owner.controller) {
-                    (PlacementObstacleKind::Controller, "controller".into())
+                if is_controller {
+                    "controller".into()
                 } else {
-                    (PlacementObstacleKind::Component, named("component"))
+                    named("component")
                 }
             }
-            LiveBlockerKind::Stabilizer => (PlacementObstacleKind::Stabilizer, "stabilizer".into()),
-            LiveBlockerKind::Battery => (PlacementObstacleKind::Battery, "battery".into()),
-            LiveBlockerKind::Port => (
-                PlacementObstacleKind::PortOpening,
-                owner
-                    .and_then(|owner| owner.port.clone())
-                    .unwrap_or_else(|| "port opening".into()),
-            ),
-            LiveBlockerKind::CaseWall if hit.blocker_id == "case-hole" => {
-                (PlacementObstacleKind::CutoutHole, "cutout".into())
-            }
-            LiveBlockerKind::CaseWall if hit.blocker_id == BLOCKER_MAGNET_SITE => (
-                PlacementObstacleKind::CaseWall,
-                "magnet perimeter site".into(),
-            ),
-            LiveBlockerKind::CaseWall => (PlacementObstacleKind::CaseWall, "case wall".into()),
-            LiveBlockerKind::CaseExterior => {
-                (PlacementObstacleKind::CaseExterior, "case exterior".into())
-            }
-            LiveBlockerKind::Pcb => (PlacementObstacleKind::Pcb, "PCB".into()),
-            LiveBlockerKind::StepLip => {
-                (PlacementObstacleKind::StepLip, "alignment step lip".into())
-            }
-            LiveBlockerKind::MagneticFit => (
-                PlacementObstacleKind::MagneticFit,
-                magnetic_fit_label(&hit.blocker_id).into(),
-            ),
+            LiveBlockerKind::Stabilizer => "stabilizer".into(),
+            LiveBlockerKind::Battery => "battery".into(),
+            LiveBlockerKind::Port => owner
+                .and_then(|owner| owner.port.clone())
+                .unwrap_or_else(|| "port opening".into()),
+            LiveBlockerKind::CaseWall => case_wall_label(&hit.blocker_id).into(),
+            LiveBlockerKind::CaseExterior => "case exterior".into(),
+            LiveBlockerKind::Pcb => "PCB".into(),
+            LiveBlockerKind::StepLip => "alignment step lip".into(),
+            LiveBlockerKind::MagneticFit => magnetic_fit_label(&hit.blocker_id).into(),
             LiveBlockerKind::SiblingMount => {
                 let magnet = snapshot.mounts.iter().any(|(mount, collection)| {
                     mount.id == hit.blocker_id && is_magnet_mount(snapshot, *collection)
                 });
-                (
-                    PlacementObstacleKind::SiblingMount,
-                    if magnet {
-                        "magnet pocket"
-                    } else {
-                        "screw mount"
-                    }
-                    .into(),
-                )
-            }
-            LiveBlockerKind::SiblingMagneticRail => (
-                PlacementObstacleKind::SiblingMagneticRail,
-                "magnetic rail".into(),
-            ),
-            LiveBlockerKind::SiblingGasket => (
-                PlacementObstacleKind::SiblingGasket,
-                if hit.blocker_id == "gasket-track" {
-                    "gasket track"
+                if magnet {
+                    "magnet pocket"
                 } else {
-                    "gasket support"
+                    "screw mount"
                 }
-                .into(),
-            ),
-            LiveBlockerKind::KeycapEnvelope => {
-                (PlacementObstacleKind::KeycapEnvelope, "keycap".into())
+                .into()
             }
+            LiveBlockerKind::SiblingMagneticRail => "magnetic rail".into(),
+            LiveBlockerKind::SiblingGasket => if hit.blocker_id == "gasket-track" {
+                "gasket track"
+            } else {
+                "gasket support"
+            }
+            .into(),
+            LiveBlockerKind::KeycapEnvelope => "keycap".into(),
         };
+        let (kind, label) = (
+            match hit.kind {
+                LiveBlockerKind::Switch => {
+                    Self::switch_attribution(snapshot, board_id, item, &hit.blocker_id).0
+                }
+                _ => kind,
+            },
+            label,
+        );
         PlacementObstacle {
             blocker_id: hit.blocker_id,
             kind,

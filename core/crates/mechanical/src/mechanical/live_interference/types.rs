@@ -26,6 +26,7 @@ pub const BLOCKER_RAIL_DISCS: &str = "rail-discs";
 pub const BLOCKER_POCKET_FLOOR: &str = "pocket-floor";
 pub const BLOCKER_POCKET_ROOF: &str = "pocket-roof";
 pub const BLOCKER_MAGNET_SITE: &str = "magnet-site";
+pub const BLOCKER_CASE_HOLE: &str = "case-hole";
 
 /// Human label for a `LiveBlockerKind::MagneticFit` blocker id.
 pub fn magnetic_fit_label(blocker_id: &str) -> &'static str {
@@ -36,6 +37,15 @@ pub fn magnetic_fit_label(blocker_id: &str) -> &'static str {
         BLOCKER_POCKET_FLOOR => "blind pocket floor",
         BLOCKER_POCKET_ROOF => "blind pocket roof",
         _ => "magnetic closure fit",
+    }
+}
+
+/// Human label for a `LiveBlockerKind::CaseWall` blocker id.
+pub fn case_wall_label(blocker_id: &str) -> &'static str {
+    match blocker_id {
+        BLOCKER_CASE_HOLE => "cutout",
+        BLOCKER_MAGNET_SITE => "magnet perimeter site",
+        _ => "case wall",
     }
 }
 

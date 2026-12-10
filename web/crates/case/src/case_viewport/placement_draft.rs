@@ -1410,10 +1410,15 @@ fn explain_fill_rail_run_failure(
             run.span
         );
     }
-    if let Some(obstacle) = session
-        .evaluation_for(&rail.id)
-        .and_then(|eval| eval.obstacles.iter().find(|obstacle| !obstacle.near))
-    {
+    if let Some(obstacle) = session.evaluation_for(&rail.id).and_then(|eval| {
+        eval.obstacles.iter().find(|obstacle| {
+            !obstacle.near
+                && !matches!(
+                    obstacle.kind,
+                    PlacementObstacleKind::MagneticFit | PlacementObstacleKind::CaseExterior
+                )
+        })
+    }) {
         return format!(
             "No clear {min_segment:.1} mm span along this straight run — blocked by {}.",
             obstacle.label
@@ -2799,7 +2804,8 @@ mod tests {
                 .place(PlacementItem::MagneticRail { rail: blocker_rail });
             session.re_evaluate();
         }
-        // Insert an amber near obstacle ahead of the real blockers; it must not be blamed.
+        // Insert an amber near obstacle and a self-fit MagneticFit obstacle ahead of the real blockers;
+        // neither may be blamed as the run obstruction.
         {
             let mut guard = controller.session.write();
             let session = guard.as_mut().unwrap();
@@ -2808,6 +2814,20 @@ mod tests {
                 .iter_mut()
                 .find(|eval| eval.item_id == short_rail_id)
             {
+                eval.obstacles.insert(
+                    0,
+                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacle {
+                        blocker_id: "rail-length".into(),
+                        kind: boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacleKind::MagneticFit,
+                        label: "SELF-FIT-LABEL-SHOULD-NOT-APPEAR".into(),
+                        deficit_mm: 2.0,
+                        near: false,
+                        marker_pose: boardstudio_core_mechanical::mechanical::MarkerPose {
+                            at: Vec2 { x: 0.0, y: 0.0 },
+                            z: 0.0,
+                        },
+                    },
+                );
                 eval.obstacles.insert(
                     0,
                     boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementObstacle {
@@ -2829,7 +2849,8 @@ mod tests {
             .expect_err("fully obstructed run fill_rail_run fails");
         assert!(blocked_err.contains("blocked by"), "{blocked_err}");
         assert!(
-            !blocked_err.contains("NEAR-LABEL-SHOULD-NOT-APPEAR"),
+            !blocked_err.contains("NEAR-LABEL-SHOULD-NOT-APPEAR")
+                && !blocked_err.contains("SELF-FIT-LABEL-SHOULD-NOT-APPEAR"),
             "{blocked_err}"
         );
         assert!(

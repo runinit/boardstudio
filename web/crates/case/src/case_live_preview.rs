@@ -19,11 +19,11 @@ use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection a
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     GasketSolidGeometry, MagnetPocketGeometry, MagneticRailGeometry, PlacementCandidate,
     PlacementEvaluation, PlacementGeometry, PlacementObstacle, PlacementObstacleKind,
-    ScrewBoreGeometry, TadpolePinGeometry,
+    ScrewBoreGeometry, TadpolePinGeometry, live_blocker_obstacle_kind,
 };
 use boardstudio_core_mechanical::mechanical::live_interference::{
     BLOCKER_MAGNET_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
-    BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, magnetic_fit_label,
+    BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, case_wall_label, magnetic_fit_label,
 };
 use boardstudio_core_mechanical::mechanical::{
     DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
@@ -562,10 +562,7 @@ pub(crate) fn blocker_label(
         .and_then(|references| references.get(raw))
         .map_or(raw, String::as_str);
     match hit.kind {
-        LiveBlockerKind::CaseWall if raw == BLOCKER_MAGNET_SITE => {
-            "magnet perimeter site".to_owned()
-        }
-        LiveBlockerKind::CaseWall => "case wall".to_owned(),
+        LiveBlockerKind::CaseWall => case_wall_label(raw).to_owned(),
         LiveBlockerKind::Battery => "battery".to_owned(),
         LiveBlockerKind::HotswapSocket => format!("{id} socket"),
         LiveBlockerKind::Switch => format!("{id} switch"),
@@ -624,26 +621,6 @@ pub(crate) fn format_blocked_obstacle(
     }
 }
 
-pub(crate) fn placement_obstacle_kind(kind: LiveBlockerKind) -> PlacementObstacleKind {
-    match kind {
-        LiveBlockerKind::Switch => PlacementObstacleKind::Switch,
-        LiveBlockerKind::HotswapSocket => PlacementObstacleKind::HotswapSocket,
-        LiveBlockerKind::Component => PlacementObstacleKind::Component,
-        LiveBlockerKind::Stabilizer => PlacementObstacleKind::Stabilizer,
-        LiveBlockerKind::Battery => PlacementObstacleKind::Battery,
-        LiveBlockerKind::Port => PlacementObstacleKind::PortOpening,
-        LiveBlockerKind::CaseWall => PlacementObstacleKind::CaseWall,
-        LiveBlockerKind::SiblingMount => PlacementObstacleKind::SiblingMount,
-        LiveBlockerKind::SiblingGasket => PlacementObstacleKind::SiblingGasket,
-        LiveBlockerKind::SiblingMagneticRail => PlacementObstacleKind::SiblingMagneticRail,
-        LiveBlockerKind::StepLip => PlacementObstacleKind::StepLip,
-        LiveBlockerKind::Pcb => PlacementObstacleKind::Pcb,
-        LiveBlockerKind::CaseExterior => PlacementObstacleKind::CaseExterior,
-        LiveBlockerKind::MagneticFit => PlacementObstacleKind::MagneticFit,
-        LiveBlockerKind::KeycapEnvelope => PlacementObstacleKind::KeycapEnvelope,
-    }
-}
-
 /// Terse viewport callout for the worst hit: `⚠ -0.8 mm · SW12 socket` (red)
 /// or `0.2 mm clear · case wall` (amber). One decimal only — the live deficit
 /// is a closest-approach estimate, never labelled exact.
@@ -669,7 +646,7 @@ pub(crate) fn guidance_text(
         Some(hit) if hit.deficit_mm > 0.0 => format!(
             "{} \u{2014} release to place anyway, or keep dragging.",
             format_blocked_obstacle(
-                placement_obstacle_kind(hit.kind),
+                live_blocker_obstacle_kind(hit.kind, hit.blocker_id.trim(), false),
                 &hit.blocker_id,
                 Some(&blocker_label(references, hit)),
                 hit.deficit_mm,

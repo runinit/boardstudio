@@ -15,6 +15,13 @@ use crate::model::*;
 
 pub(super) type PlacedSupport = (String, Candidate, f64, f64);
 
+struct ClosureMismatch {
+    stage: u8,
+    normal_err: f64,
+    along_abs: f64,
+    detail: String,
+}
+
 pub(super) fn magnet_pocket_dims(closure: Option<&CaseClosureSpec>) -> Option<(f64, f64, u32)> {
     match closure {
         Some(CaseClosureSpec::Magnets {
@@ -265,11 +272,88 @@ impl InternalGasket<'_> {
         }
     }
 
+    /// Evaluates one candidate closure site against a saved mount through all
+    /// matcher stages in order. Returns `Ok((normal_err, along_abs, placed))`
+    /// when every check passes, or `Err(ClosureMismatch)` naming the first
+    /// failing stage.
+    fn evaluate_closure_candidate(
+        &self,
+        mount: &Mount,
+        c: &Candidate,
+        policy: &ClosureSitePolicy<'_>,
+        land_half: f64,
+    ) -> Result<(f64, f64, Candidate), ClosureMismatch> {
+        let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
+        let delta = sub(mount.at, (policy.center)(c));
+        let normal_err = (delta.x * c.normal.x + delta.y * c.normal.y).abs();
+        let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
+        let along_abs = along.abs();
+        let fail = |stage: u8, detail: String| {
+            Err(ClosureMismatch {
+                stage,
+                normal_err,
+                along_abs,
+                detail,
+            })
+        };
+        if self.is_magnets() {
+            let from_ring = sub(mount.at, c.at);
+            if from_ring.x * c.normal.x + from_ring.y * c.normal.y <= 0. {
+                return fail(
+                    0,
+                    "the mount lies inside the case ring instead of outboard of it".into(),
+                );
+            }
+            if normal_err > max_radial_shift {
+                return fail(
+                    1,
+                    format!(
+                        "the mount is {normal_err:.1} mm off the magnet track (limit {max_radial_shift:.1} mm)"
+                    ),
+                );
+            }
+        } else if normal_err > 1e-2 {
+            return fail(
+                1,
+                format!("the mount is {normal_err:.2} mm off the closure track"),
+            );
+        }
+        if along_abs > 0.51 {
+            return fail(
+                2,
+                format!(
+                    "the mount is {along_abs:.1} mm along the track from the nearest closure site"
+                ),
+            );
+        }
+        let mut placed = c.clone();
+        placed.at = add(c.at, scale(c.tangent, along));
+        let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
+        if !contained(&land, self.outer) {
+            return fail(
+                3,
+                "the closure land leaves the case outline at the nearest site".into(),
+            );
+        }
+        if !(policy.wall_ok)(&placed) {
+            return fail(
+                4,
+                "the magnet pocket leaves too little wall at the nearest site".into(),
+            );
+        }
+        if !self.clears_keepouts(&land, Some(&mount.id)) {
+            return fail(
+                5,
+                "the closure land overlaps a component keepout at the nearest site".into(),
+            );
+        }
+        Ok((normal_err, along_abs, placed))
+    }
+
     /// Why a saved closure mount matches no current candidate site. Every
-    /// candidate runs the matcher's checks in the matcher's order, and the
-    /// candidate that progressed furthest (ties: smaller normal error, then
-    /// smaller along-track offset) names the cause. Read-only: matching
-    /// behavior is unchanged; only the error detail is new.
+    /// candidate runs [`Self::evaluate_closure_candidate`], and the candidate
+    /// that progressed furthest (ties: smaller normal error, then smaller
+    /// along-track offset) names the cause.
     fn saved_closure_mismatch_detail(
         &self,
         mount: &Mount,
@@ -277,80 +361,29 @@ impl InternalGasket<'_> {
         policy: &ClosureSitePolicy<'_>,
         land_half: f64,
     ) -> String {
-        let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
-        let diagnose = |c: &Candidate| -> (u8, f64, f64, String) {
-            let delta = sub(mount.at, (policy.center)(c));
-            let normal_err = (delta.x * c.normal.x + delta.y * c.normal.y).abs();
-            let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
-            let along_abs = along.abs();
-            let fail = |stage: u8, message: String| (stage, normal_err, along_abs, message);
-            if self.is_magnets() {
-                let from_ring = sub(mount.at, c.at);
-                if from_ring.x * c.normal.x + from_ring.y * c.normal.y <= 0. {
-                    return fail(
-                        0,
-                        "the mount lies inside the case ring instead of outboard of it".into(),
-                    );
-                }
-                if normal_err > max_radial_shift {
-                    return fail(
-                        1,
-                        format!(
-                            "the mount is {normal_err:.1} mm off the magnet track (limit {max_radial_shift:.1} mm)"
-                        ),
-                    );
-                }
-            } else if normal_err > 1e-2 {
-                return fail(
-                    1,
-                    format!("the mount is {normal_err:.2} mm off the closure track"),
-                );
-            }
-            if along_abs > 0.51 {
-                return fail(
-                    2,
-                    format!(
-                        "the mount is {along_abs:.1} mm along the track from the nearest closure site"
-                    ),
-                );
-            }
-            let mut placed = c.clone();
-            placed.at = add(c.at, scale(c.tangent, along));
-            let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
-            if !contained(&land, self.outer) {
-                return fail(
-                    3,
-                    "the closure land leaves the case outline at the nearest site".into(),
-                );
-            }
-            if !(policy.wall_ok)(&placed) {
-                return fail(
-                    4,
-                    "the magnet pocket leaves too little wall at the nearest site".into(),
-                );
-            }
-            if !self.clears_keepouts(&land, Some(&mount.id)) {
-                return fail(
-                    5,
-                    "the closure land overlaps a component keepout at the nearest site".into(),
-                );
-            }
-            fail(
-                6,
-                "the mount no longer aligns with any closure site on this region".into(),
-            )
-        };
         available
             .iter()
-            .map(diagnose)
-            .max_by(|(sa, na, aa, _), (sb, nb, ab, _)| {
-                sa.cmp(sb)
-                    .then_with(|| nb.total_cmp(na))
-                    .then_with(|| ab.total_cmp(aa))
+            .map(
+                |c| match self.evaluate_closure_candidate(mount, c, policy, land_half) {
+                    Err(failure) => failure,
+                    Ok((normal_err, along_abs, _)) => ClosureMismatch {
+                        stage: 6,
+                        normal_err,
+                        along_abs,
+                        detail: "the mount no longer aligns with any closure site on this region"
+                            .into(),
+                    },
+                },
+            )
+            .max_by(|a, b| {
+                a.stage
+                    .cmp(&b.stage)
+                    .then_with(|| b.normal_err.total_cmp(&a.normal_err))
+                    .then_with(|| b.along_abs.total_cmp(&a.along_abs))
             })
             .map_or_else(
                 || "no closure sites fit the current outline, openings, and clearance".into(),
-                |(_, _, _, message)| message,
+                |m| m.detail,
             )
     }
 
@@ -399,28 +432,11 @@ impl InternalGasket<'_> {
         let mut fixed_in_region = 0usize;
         for mount in &saved_for_region {
             let candidate = if self.is_magnets() {
-                let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
                 available
                     .iter()
                     .filter_map(|c| {
-                        let from_ring = sub(mount.at, c.at);
-                        let radial = from_ring.x * c.normal.x + from_ring.y * c.normal.y;
-                        if radial <= 0. {
-                            return None;
-                        }
-                        let delta = sub(mount.at, (policy.center)(c));
-                        let normal_err = (delta.x * c.normal.x + delta.y * c.normal.y).abs();
-                        let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
-                        if normal_err > max_radial_shift || along.abs() > 0.51 {
-                            return None;
-                        }
-                        let mut placed = c.clone();
-                        placed.at = add(c.at, scale(c.tangent, along));
-                        let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
-                        (contained(&land, self.outer)
-                            && (policy.wall_ok)(&placed)
-                            && self.clears_keepouts(&land, Some(&mount.id)))
-                        .then_some((normal_err, along.abs(), placed))
+                        self.evaluate_closure_candidate(mount, c, policy, land_half)
+                            .ok()
                     })
                     .min_by(|(na, aa, _), (nb, ab, _)| {
                         na.total_cmp(nb).then_with(|| aa.total_cmp(ab))
@@ -430,22 +446,11 @@ impl InternalGasket<'_> {
                 available
                     .iter()
                     .filter_map(|c| {
-                        let delta = sub(mount.at, (policy.center)(c));
-                        let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
-                        if (delta.x * c.normal.x + delta.y * c.normal.y).abs() > 1e-2
-                            || along.abs() > 0.51
-                        {
-                            return None;
-                        }
-                        let mut placed = c.clone();
-                        placed.at = add(c.at, scale(c.tangent, along));
-                        let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
-                        (contained(&land, self.outer)
-                            && (policy.wall_ok)(&placed)
-                            && self.clears_keepouts(&land, Some(&mount.id)))
-                        .then_some(placed)
+                        self.evaluate_closure_candidate(mount, c, policy, land_half)
+                            .ok()
                     })
                     .next()
+                    .map(|(_, _, placed)| placed)
             }
             .ok_or_else(|| {
                 let detail =
@@ -867,10 +872,10 @@ impl InternalGasket<'_> {
             });
             (c, length, error)
         } else {
-            planned
-                .next()
-                .map(|(c, length)| (c, length, None))
-                .or_else(|| {
+            match planned.next() {
+                Some((c, length)) => (c, length, None),
+                None => {
+                    occupies_track = false;
                     let occupied: Vec<_> = result
                         .gasket_supports
                         .iter()
@@ -899,8 +904,9 @@ impl InternalGasket<'_> {
                                 Some("No clear support fits this count; reduce the count or adjust the gasket, openings or closures.".into()),
                             )
                         })
-                })
-                .ok_or_else(|| format!("No gasket support position fits {support_id}"))?
+                        .ok_or_else(|| format!("No gasket support position fits {support_id}"))?
+                }
+            }
         };
         if !length.is_finite() || !width.is_finite() {
             fit_error = Some("Gasket dimensions must be finite.".into());
