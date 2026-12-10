@@ -17,3 +17,4 @@ pub use boardstudio_model::document_format;
 pub mod outline_controls;
 pub mod outline_edit;
 pub mod outline_versions;
+pub mod ports;
