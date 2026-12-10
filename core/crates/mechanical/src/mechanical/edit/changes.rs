@@ -161,6 +161,7 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         // lifecycle (whose normalization arm is unreachable but kept normalizing).
         MechanicalChange::Enable
         | MechanicalChange::Disable
+        | MechanicalChange::ResetToDefaults
         | MechanicalChange::InitializeClosures
         | MechanicalChange::AddMount { .. }
         | MechanicalChange::AddSuggestedClosureMounts(_)

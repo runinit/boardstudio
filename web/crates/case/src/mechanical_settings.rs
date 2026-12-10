@@ -86,6 +86,7 @@ use controls::{
 };
 use sections::{
     ConstructionSection, DimensionsSection, OpeningsHardwareSection, ProcessManufacturingSection,
+    ResetToDefaultsAction,
 };
 
 #[cfg(test)]
@@ -285,6 +286,9 @@ fn MechanicalSettingsBody(
                     Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable, onclick: move |_| send.send(MechanicalSettingsPatch::Enable), "Configure mechanical stack" }
                 } else {
                     Callout { "Place a component or add a board outline to build the case." }
+                }
+                if source.mechanical_state == MechanicalState::Authored {
+                    ResetToDefaultsAction { editable, send }
                 }
             }
         };

@@ -35,7 +35,7 @@ pub use identity::{IdentityFloor, MechanicalIdentityLedger};
 pub use ownership::reconcile_physical_topology;
 use ownership::{
     disable, enable, initialize_closures, link_mirror_pair, remove_physical_instance,
-    unlink_mirror_pair,
+    reset_to_defaults, unlink_mirror_pair,
 };
 use projection::{dedup_changed, target_board_id};
 pub use types::MechanicalEditDisposition;
@@ -442,6 +442,9 @@ fn apply_staged(
     match &edit.change {
         MechanicalChange::Enable => enable(doc, board_contours, &edit.target, &board_id, edit),
         MechanicalChange::Disable => disable(doc, board_contours, &edit.target, &board_id, edit),
+        MechanicalChange::ResetToDefaults => {
+            reset_to_defaults(doc, board_contours, &edit.target, &board_id, edit)
+        }
         MechanicalChange::InitializeClosures => {
             initialize_closures(doc, board_contours, &edit.target, &board_id, edit)
         }

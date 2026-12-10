@@ -111,6 +111,10 @@ pub enum MechanicalChange {
     Enable,
     InitializeClosures,
     Disable,
+    /// Returns the target's stored case settings to the automatic defaults.
+    /// Only the active scope's own configuration resets; PCB/layout data, other
+    /// boards, sibling halves and pair- or legacy-shared construction stay.
+    ResetToDefaults,
     SetBatteryEnabled(bool),
     /// Sizes the battery from a preset and refits it near its current spot;
     /// `None` keeps the size as a custom one.
