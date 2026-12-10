@@ -340,6 +340,7 @@ fn MechanicalSettingsBody(
         return rsx! {
             GasketSupportInspector {
                 support: support.clone(),
+                pcb_tab: config.architecture.as_ref().is_some_and(|architecture| architecture.uses_pcb_gasket_tabs()),
                 supports: scene.gasket_supports.clone(),
                 editable,
                 banner,
@@ -465,6 +466,15 @@ fn HardwarePlacementDockPanel() -> Element {
                         &candidate.item,
                         placement.rail_length_bounds(id),
                     ),
+                    gasket: sections::hardware_placement::PlacementGasketSelection::for_item(
+                        &candidate.item,
+                        session
+                            .config
+                            .architecture
+                            .as_ref()
+                            .is_some_and(|a| a.uses_pcb_gasket_tabs()),
+                        placement.gasket_length_error(id),
+                    ),
                 }
             })
         });
@@ -498,16 +508,28 @@ fn HardwarePlacementDockPanel() -> Element {
     let live_scope = try_use_context::<MechanicalSettingsSlot>()
         .and_then(|slot| slot.current().status)
         .map(|status| status.identity.scope);
+    let case_selection = try_use_context::<CaseSelection>();
     let rt_suggest = runtime.clone();
     let rt_apply = runtime.clone();
     let bridge_apply = bridge.clone();
+    let scope_select = live_scope.clone();
     let scope_suggest = live_scope.clone();
     let scope_apply = live_scope;
     rsx! {
         sections::hardware_placement::HardwarePlacementPanel {
             view,
             on_select: move |id: String| {
-                placement.select_item(Some(id));
+                placement.select_item(Some(id.clone()));
+                if let (Some(selection), Some(scope)) = (case_selection, scope_select.as_ref())
+                    && placement.candidate(&id).is_some_and(|candidate| {
+                        matches!(
+                            candidate.item,
+                            boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::GasketSupport { .. }
+                        )
+                    })
+                {
+                    selection.select_layer(scope.clone(), format!("gasket:{id}:lower"));
+                }
             },
             on_set_position: move |(id, point): (String, boardstudio_model::model::Vec2)| {
                 let _ = placement.set_item_position(&id, point);
@@ -532,6 +554,12 @@ fn HardwarePlacementDockPanel() -> Element {
             },
             on_remove_rail: move |id: String| {
                 let _ = placement.remove_rail(&id);
+            },
+            on_set_gasket_length: move |(id, length): (String, f64)| {
+                let _ = placement.set_gasket_support_length(&id, length);
+            },
+            on_unlink_gasket: move |id: String| {
+                let _ = placement.unlink_gasket_support(&id);
             },
             on_suggest: move |()| {
                 if let (Some(scope), Some(accepted)) = (

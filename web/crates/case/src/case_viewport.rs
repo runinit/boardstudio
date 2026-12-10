@@ -27,17 +27,16 @@ use crate::shared_viewer::{
 };
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::{Scope, SnapshotToken};
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
 use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_web_runtime::captured_case::{
     captured_case_inputs_cached, resolved_mechanical_cached,
 };
 use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
 use boardstudio_web_ui_shared::dom::{DomEventListener, on_escape_key};
-use boardstudio_web_ui_shared::inspector_primitives::PanelAccordion;
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertDescription, AlertVariant},
     button::{Button, ButtonVariant},
-    item::{Item, ItemSize},
 };
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
@@ -120,7 +119,7 @@ fn use_case_keycaps(
         }
     }));
     let resolved = resolved.read();
-    let (findings, input, resolve_error) = match resolved.as_ref() {
+    let (input, resolve_error) = match resolved.as_ref() {
         Some(Ok(fit)) => {
             let blocked = fit.specs.is_empty()
                 || fit
@@ -139,10 +138,10 @@ fn use_case_keycaps(
                         specs: fit.specs.clone(),
                     })
             };
-            (fit.findings.as_slice(), input, None)
+            (input, None)
         }
-        Some(Err(error)) => (&[][..], None, Some(error.clone())),
-        None => (&[][..], None, None),
+        Some(Err(error)) => (None, Some(error.clone())),
+        None => (None, None),
     };
     let keycaps =
         boardstudio_web_ui_shared::viewport_3d::sources::use_keycaps_cad_preview(runtime, input);
@@ -156,13 +155,6 @@ fn use_case_keycaps(
                 Button { variant: ButtonVariant::Secondary,
                     class: "max-[960px]:min-h-11 [@media(pointer:coarse)]:min-h-11",
                     onclick: move |_| { retry += 1; keycaps_retry.call(()); }, "Retry keycaps" }
-            }
-        }
-        if !findings.is_empty() {
-            div { class: "flex-none max-h-[min(25vh,180px)] overflow-auto overscroll-contain",
-                PanelAccordion { title: format!("Keycap clearance · {} findings", findings.len()), default_open: true,
-                    for finding in findings { Item { size: ItemSize::Sm, key: "{finding.id}", p { "{finding.message}" } } }
-                }
             }
         }
     };
@@ -826,7 +818,25 @@ fn CaseViewportStage(
                     .as_ref()
                     .filter(|scene| is_layer(scene, &id))
                 {
-                    live_ref.selection.select_layer(scene.scope.clone(), id);
+                    live_ref
+                        .selection
+                        .select_layer(scene.scope.clone(), id.clone());
+                    if placement.is_active_for(&scene.scope)
+                        && let Some(support_id) = picked_gasket_support_id(&id)
+                    {
+                        placement.select_item(Some(support_id.to_owned()));
+                    }
+                } else if let Some(scene) = live_ref.displayed_scene.as_ref()
+                    && placement.is_active_for(&scene.scope)
+                    && let Some(support_id) = picked_gasket_support_id(&id)
+                    && placement.candidate(support_id).is_some_and(|candidate| {
+                        matches!(candidate.item, PlacementItem::GasketSupport { .. })
+                    })
+                {
+                    placement.select_item(Some(support_id.to_owned()));
+                    live_ref
+                        .selection
+                        .select_layer(scene.scope.clone(), format!("gasket:{support_id}:lower"));
                 }
             }
             ViewerSignalKind::HandleGesture {
@@ -870,13 +880,17 @@ fn CaseViewportStage(
         }
     });
     let mechanical_for_scene = exact_scene.as_ref().and(mechanical_settings.as_ref());
-    let toolbar_extra = case_edit_extra(
-        &selected_layer,
-        mechanical_for_scene,
-        edit_mode(),
-        runtime.clone(),
-        exact_scene.clone(),
-    );
+    let toolbar_extra = if placement_session.is_some() {
+        None
+    } else {
+        case_edit_extra(
+            &selected_layer,
+            mechanical_for_scene,
+            edit_mode(),
+            runtime.clone(),
+            exact_scene.clone(),
+        )
+    };
     let gesture_message = (|| {
         if let Some(field_id) = gesture_field()
             && let Some(entries) = mechanical_for_scene.map(|s| s.feedback.read())
@@ -1170,6 +1184,21 @@ fn select_native_preview_model(
     true
 }
 
+fn picked_gasket_support_id(id: &str) -> Option<&str> {
+    mechanical_settings::gasket_support_id(id)
+        .or_else(|| {
+            id.strip_prefix("live-proxy:gasket:").map(|rest| {
+                rest.strip_suffix(":upper")
+                    .or_else(|| rest.strip_suffix(":stem"))
+                    .unwrap_or(rest)
+            })
+        })
+        .or_else(|| {
+            let (support_id, side) = id.strip_prefix("gasket:")?.rsplit_once(':')?;
+            matches!(side, "tadpole" | "tadpole-stem" | "tadpole-upper").then_some(support_id)
+        })
+}
+
 fn is_layer(scene: &CadScene, id: &str) -> bool {
     id == "pcb"
         || scene.result.bodies.iter().any(|body| body.id == id)
@@ -1204,18 +1233,30 @@ fn case_edit_extra(
     let unlink = selected_support.zip(settings).zip(gasket_supports).map(
         |((support, settings), supports)| {
             let settings = settings.clone();
-            let anchors = supports
-                .iter()
-                .filter(|candidate| {
-                    candidate.id == support.id
-                        || candidate.pair_id.as_deref() == Some(support.id.as_str())
-                })
-                .map(mechanical_settings::MechanicalGasketSupportRow::saved_anchor)
-                .collect();
-            let patch = mechanical_settings::MechanicalSettingsPatch::SetGasketSupportUnlinked {
-                support_id: support.id.clone(),
-                pair_id: support.pair_id.clone(),
-                anchors,
+            let physical_member = settings
+                .identity()
+                .and_then(|owner| owner.scope.instance_id.as_ref())
+                .filter(|_| support.mirror_axis.is_none() && support.pair_id.is_some());
+            let patch = if let Some(instance_id) = physical_member {
+                mechanical_settings::MechanicalSettingsPatch::MakeFeatureLocal {
+                    feature_id: support.id.clone(),
+                    instance_id: instance_id.clone(),
+                }
+            } else {
+                let anchors = supports
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.id == support.id
+                            || support.pair_id.as_deref() == Some(candidate.id.as_str())
+                            || candidate.pair_id.as_deref() == Some(support.id.as_str())
+                    })
+                    .map(mechanical_settings::MechanicalGasketSupportRow::saved_anchor)
+                    .collect();
+                mechanical_settings::MechanicalSettingsPatch::SetGasketSupportUnlinked {
+                    support_id: support.id.clone(),
+                    pair_id: support.pair_id.clone(),
+                    anchors,
+                }
             };
             let field_id = patch.field_id();
             let feedback = settings
@@ -1238,7 +1279,8 @@ fn case_edit_extra(
                 .status
                 .as_ref()
                 .is_none_or(|status| !status.editable)
-                || unlinked;
+                || unlinked
+                || support.pair_id.is_none();
             let on_click = move |_| {
                 // Read-only projection without cloning the whole `ReadModel`.
                 let current = runtime.with_model(|model| {
@@ -1919,5 +1961,244 @@ mod tests {
         let restored = controller.candidate(&rail_id).unwrap().item.at();
         assert!((restored.x - moved.x).abs() < 1e-6);
         assert!((restored.y - moved.y).abs() < 1e-6);
+    }
+
+    #[test]
+    fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() {
+        use crate::case_handles::ViewerHandleTarget;
+        use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
+        use boardstudio_model::model::{
+            EnclosureArchitecture, GasketCarrier, GasketStyle, MechanicalMount, PlateMode,
+        };
+
+        let runtime = new_native_runtime();
+        let mut mech = default_mech_config("board");
+        mech.mount = MechanicalMount::Gasket;
+        mech.internal_gasket =
+            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mech.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: None,
+            two_piece: None,
+        });
+        let document = TestDoc::new("case-gasket-handle-edit")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 80.0 })
+            .with(|doc| doc.mechanical = Some(mech))
+            .build();
+        runtime.open_project(document).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let (assembly, _) =
+            resolved_mechanical_cached(&accepted, &scope).expect("resolved mechanical");
+        let scene = Rc::new(CadScene {
+            scope: scope.clone(),
+            token: accepted.token,
+            snapshot: accepted.clone(),
+            result: Default::default(),
+            prepared: Rc::new(boardstudio_model::model::PreparedCaseAssemblyIR {
+                revision: accepted.document.revision,
+                bodies: vec![],
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(Rc::new((*assembly).clone())),
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from([]),
+        });
+
+        type Bag = (
+            PlacementDraftController,
+            Signal<TransientView>,
+            Signal<Option<String>>,
+            Signal<Option<Vec<ViewerHandle>>>,
+            Signal<Option<Rc<LivePreviewBuffers>>>,
+            Signal<Option<LiveCallout>>,
+            Signal<Option<String>>,
+            CaseSelection,
+            Viewport3dControlBridge,
+            u64,
+        );
+        fn app() -> Element {
+            let slot = use_context::<Rc<RefCell<Option<Bag>>>>();
+            let controller = use_placement_draft_controller();
+            let transient = use_signal(TransientView::default);
+            let gesture_msg = use_signal(|| None::<String>);
+            let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
+            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
+            let live_callout = use_signal(|| None::<LiveCallout>);
+            let feedback_field = use_signal(|| None::<String>);
+            let selection = CaseSelection {
+                layer: use_signal(|| None),
+                display: use_signal(std::collections::BTreeMap::new),
+            };
+            let bridge = Viewport3dControlBridge::default();
+            let reg = bridge.register_viewport(Viewport3dQueries {
+                dispatch: Rc::new(|_| {}),
+                project_points: Rc::new(|_| Vec::new()),
+                canvas_css_size: Rc::new(|| (800.0, 600.0)),
+                pick_at_client: Rc::new(|_, _| None),
+                point_on_plane_at_client: Rc::new(|_, _, _| None),
+                camera_pose: Rc::new(|| Some([0.0, 0.0, 40.0, 0.0, 0.0, 1.0, 1.0])),
+            });
+            *slot.borrow_mut() = Some((
+                controller,
+                transient,
+                gesture_msg,
+                handle_preview,
+                live_frame,
+                live_callout,
+                feedback_field,
+                selection,
+                bridge,
+                reg,
+            ));
+            rsx! {}
+        }
+
+        let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(bag_slot.clone());
+        dom.rebuild_to_vec();
+        let (
+            controller,
+            transient_sig,
+            gesture_msg,
+            handle_preview,
+            live_frame,
+            live_callout,
+            feedback_field,
+            selection,
+            bridge,
+            _reg,
+        ) = bag_slot.borrow().as_ref().unwrap().clone();
+
+        controller
+            .enter(
+                &runtime,
+                &scope,
+                0,
+                Some(transient_sig),
+                Some(&bridge),
+                None,
+            )
+            .unwrap();
+
+        let support = controller
+            .candidates()
+            .into_iter()
+            .find_map(|c| match c.item {
+                PlacementItem::GasketSupport { support } => Some(support),
+                _ => None,
+            })
+            .expect("resolved gasket support");
+        let support_id = support.id.clone();
+        let handle_id = format!("gasket-handle:{support_id}");
+        let handles = vec![ViewerHandle {
+            id: handle_id.clone(),
+            x: support.at.x as f32,
+            y: support.at.y as f32,
+            z: 9.0,
+            tangent_x: support.tangent.x as f32,
+            tangent_y: support.tangent.y as f32,
+            normal_x: support.normal.x as f32,
+            normal_y: support.normal.y as f32,
+            length: support.length as f32,
+            invalid: false,
+            target: ViewerHandleTarget::Gasket {
+                support_id: support_id.clone(),
+            },
+        }];
+        let gesture = Rc::new(RefCell::new(CaseDrag::default()));
+        let identity = ViewerIdentity {
+            scope: scope.clone(),
+            snapshot_token: accepted.token,
+            revision: accepted.document.revision,
+            renderer_sequence: 1,
+        };
+        let make_ctx = || CaseGestureContext {
+            scene: &scene,
+            identity: &identity,
+            settings: None,
+            handles: &handles,
+            gesture: &gesture,
+            preview: handle_preview,
+            live_frame,
+            callout: live_callout,
+            feedback_field,
+            message: gesture_msg,
+            selection,
+            runtime: &runtime,
+            live_preview: true,
+            placement: Some(controller),
+        };
+
+        // Pure click (Start -> End at an off-center handle point without Move) selects the
+        // gasket handle without jumping its center or pinning it.
+        let click_pt = [
+            (support.at.x + support.tangent.x * 8.0) as f32,
+            (support.at.y + support.tangent.y * 8.0) as f32,
+            9.0,
+        ];
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Start,
+            &handle_id,
+            Some(click_pt),
+        );
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::End,
+            &handle_id,
+            Some(click_pt),
+        );
+        assert_eq!(
+            controller.selected_id().as_deref(),
+            Some(support_id.as_str())
+        );
+        assert_eq!(
+            selection.layer_id(&scope),
+            format!("gasket:{support_id}:lower")
+        );
+        let after_click = controller.candidate(&support_id).unwrap();
+        assert!(!after_click.pinned);
+        assert!((after_click.item.at().x - support.at.x).abs() < 1e-6);
+        assert!((after_click.item.at().y - support.at.y).abs() < 1e-6);
+
+        // Resizing the selected gasket support updates both projected 3D handle length and live proxy.
+        let target_len = if (support.length - 40.0).abs() > 1e-6 {
+            40.0
+        } else {
+            20.0
+        };
+        controller
+            .set_gasket_support_length(&support_id, target_len)
+            .expect("valid length update");
+        let projected_handles = controller
+            .with_session(|session| {
+                crate::case_handles::project_placement_handles(
+                    &scene,
+                    &session.draft,
+                    &session.evaluations,
+                    &session.config,
+                )
+            })
+            .unwrap();
+        let updated_handle = projected_handles
+            .iter()
+            .find(|h| h.id == handle_id)
+            .expect("updated gasket handle");
+        assert!((f64::from(updated_handle.length) - target_len).abs() < 1e-4);
+
+        // Picked ID helper resolves compiled, live-proxy, and tadpole gasket IDs.
+        assert_eq!(picked_gasket_support_id("gasket:s1:lower"), Some("s1"));
+        assert_eq!(
+            picked_gasket_support_id("live-proxy:gasket:s1:upper"),
+            Some("s1")
+        );
+        assert_eq!(picked_gasket_support_id("gasket:s1:tadpole"), Some("s1"));
     }
 }

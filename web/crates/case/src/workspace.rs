@@ -183,6 +183,13 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let scope = scope_slice.or_else(|| runtime.scope());
     let mut case_transient =
         use_signal(boardstudio_web_ui_shared::viewport_3d::TransientView::default);
+    use boardstudio_web_ui_shared::viewport_3d::camera::{CameraDragTool, StageCameraDragTool};
+    let mut drag_tool = use_signal(CameraDragTool::default);
+    let drag_tool_in_dock = use_memo(use_reactive((&guide.active,), |(active,)| !active));
+    use_context_provider(|| StageCameraDragTool {
+        tool: drag_tool,
+        in_dock: drag_tool_in_dock.into(),
+    });
     let mut edit_mode = case_state.edit_mode();
     use_effect(use_reactive((&scope,), move |_| {
         let default = boardstudio_web_ui_shared::viewport_3d::TransientView::default();
@@ -191,6 +198,9 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         }
         if edit_mode.peek().is_some() {
             edit_mode.set(None);
+        }
+        if *drag_tool.peek() != CameraDragTool::default() {
+            drag_tool.set(CameraDragTool::default());
         }
     }));
     use_context_provider(|| crate::cad_presentation::CaseTransientView(case_transient));

@@ -449,6 +449,7 @@ pub(super) fn gasket_handles(
             handle.tangent_y = support.tangent.y as f32;
             handle.normal_x = support.normal.x as f32;
             handle.normal_y = support.normal.y as f32;
+            handle.length = support.length as f32;
             handle.invalid = invalid == Some(support.id.as_str()) || support.fit_error.is_some();
         }
     }
@@ -570,6 +571,7 @@ mod tests {
         support.at = Vec2 { x: 5.0, y: 8.0 };
         support.tangent = Vec2 { x: 0.0, y: 1.0 };
         support.normal = Vec2 { x: -1.0, y: 0.0 };
+        support.length = 40.0;
         let preview = gasket_handles(std::slice::from_ref(&handle), &[support], Some("s1"));
         assert_eq!(
             preview,
@@ -580,6 +582,7 @@ mod tests {
                 tangent_y: 1.0,
                 normal_x: -1.0,
                 normal_y: 0.0,
+                length: 40.0,
                 invalid: true,
                 ..handle
             }]

@@ -3,6 +3,7 @@ use super::super::validation::{
     upsert_item, validate_dimension, validate_gasket_anchor_selection,
     validate_gasket_support_anchors,
 };
+use crate::mechanical::types::is_gasket_architecture;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalDimension};
 
@@ -13,7 +14,7 @@ fn upsert_gasket_anchors(
     mutate: impl Fn(&mut MechanicalGasketAnchor),
     changed: &mut Vec<String>,
 ) -> Result<(), String> {
-    if configuration.mount != MechanicalMount::Gasket {
+    if !is_gasket_architecture(configuration) {
         return Err("The current configuration no longer contains gasket supports.".into());
     }
     let layout = configuration
@@ -104,16 +105,12 @@ pub(super) fn try_apply(
             )?;
         }
         MechanicalChange::ResetGasketPlacement => {
-            if configuration.mount != MechanicalMount::Gasket
-                || configuration.internal_gasket.is_none()
-            {
+            if !is_gasket_architecture(configuration) {
                 return Err("The current configuration no longer contains gasket supports.".into());
             }
-            configuration
-                .gasket_layout
-                .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout)
-                .supports
-                .clear();
+            if let Some(layout) = &mut configuration.gasket_layout {
+                layout.supports.clear();
+            }
         }
         _ => return Ok(None),
     };

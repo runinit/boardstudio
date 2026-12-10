@@ -373,6 +373,7 @@ pub(super) fn generate(
         GasketCarrier::Plate if !pcb_rings.is_empty() => &pcb_rings,
         GasketCarrier::Plate => &rings,
     };
+    let automatic;
     let mut gasket = InternalGasket {
         document,
         config,
@@ -397,7 +398,7 @@ pub(super) fn generate(
         shell_openings: &openings,
         env: &env,
     };
-    gasket.resolve_closures(&caps, result)?;
+    gasket.resolve_closures(&caps, &|_| 0., result)?;
     let pair_features = pair_gasket_features(document, config, accepted_contours, resolve_author)?;
     gasket.plan_user_magnetic_rails(
         pair_features.magnetic_rails,
@@ -405,10 +406,30 @@ pub(super) fn generate(
         pair_features.remote_linked_rail_ids,
         result,
     )?;
-    let mut chosen = gasket.plan_supports(pair_features.gasket_supports, result)?;
-    gasket.reconcile_mirrors(&mut chosen, result)?;
-    gasket.plan_auto_magnetic_rails(&chosen, result)?;
-    gasket.validate_layout(&chosen, result);
+    let projected = &pair_features.gasket_supports;
+    let chosen = if gasket.is_magnetic_rails() || gasket.carrier == GasketCarrier::Pcb {
+        gasket.resolve_support_layout(projected, result)?
+    } else if foam.supports.is_empty() && projected.is_empty() {
+        gasket.plan_automatic_layout(&caps, result)?
+    } else {
+        // Choose closure sites against the automatic suspension before applying
+        // anchors. A pad edited at a recovered site must see the same screws in
+        // the live draft and the exact build, including when it collides.
+        automatic = MechanicalGasketLayout {
+            supports: Vec::new(),
+            ..foam.clone()
+        };
+        gasket.foam = &automatic;
+        let mut trial = crate::mechanical::profiles::empty_assembly(result.revision, &[]);
+        if gasket.plan_automatic_layout(&caps, &mut trial).is_ok()
+            && !trial.generation_blocked
+            && !trial.suggested_mounts.is_empty()
+        {
+            result.suggested_mounts = trial.suggested_mounts;
+        }
+        gasket.foam = foam;
+        gasket.resolve_support_layout(projected, result)?
+    };
     if result.generation_blocked {
         return Ok(());
     }
@@ -417,4 +438,50 @@ pub(super) fn generate(
     // body; staging only clears foam overlap here.
     motion::clear_foam(config, settings, result)?;
     Ok(())
+}
+
+impl InternalGasket<'_> {
+    fn plan_automatic_layout(
+        &mut self,
+        caps: &[Vec<Vec2>],
+        result: &mut MechanicalAssembly,
+    ) -> Result<Vec<planning::PlacedSupport>, String> {
+        let prior_findings = result.diagnostics.len();
+        let already_blocked = result.generation_blocked;
+        let chosen = self.resolve_support_layout(&[], result)?;
+        let affected: std::collections::BTreeSet<_> = result.diagnostics[prior_findings..]
+            .iter()
+            .filter_map(|finding| finding.id.strip_prefix("gasket-coverage:"))
+            .collect();
+        if !affected.is_empty()
+            && !already_blocked
+            && result
+                .gasket_supports
+                .iter()
+                .all(|support| support.fit_error.is_none())
+        {
+            // A first-choice automatic closure can occupy the only opposing run.
+            // Redistribute the same hardware on affected halves only. A collision
+            // with an authored support stays actionable in the live placement editor.
+            let primary_closures = self.closures.clone();
+            for offset in [0.5, 0.25, 0.75] {
+                let mut trial = crate::mechanical::profiles::empty_assembly(result.revision, &[]);
+                let shift = |id: &str| if affected.contains(id) { offset } else { 0. };
+                if self.resolve_closures(caps, &shift, &mut trial).is_ok()
+                    && let Ok(supports) = self.resolve_support_layout(&[], &mut trial)
+                    && !trial.generation_blocked
+                {
+                    result.gasket_tracks = trial.gasket_tracks;
+                    result.gasket_supports = trial.gasket_supports;
+                    result.suggested_mounts = trial.suggested_mounts;
+                    result.diagnostics.truncate(prior_findings);
+                    result.diagnostics.extend(trial.diagnostics);
+                    result.generation_blocked = false;
+                    return Ok(supports);
+                }
+            }
+            self.closures = primary_closures;
+        }
+        Ok(chosen)
+    }
 }

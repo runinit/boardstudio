@@ -895,13 +895,29 @@ impl PlacementDraft {
             {
                 continue;
             }
+            // Physical pairs own their linked anchors outside the local
+            // configuration. Materialize the visible member before editing it.
+            if let MechanicalTarget::Instance { instance_id } = target
+                && support.unlinked
+                && base.supports().any(|old| {
+                    old.id == support.id
+                        && !old.unlinked
+                        && old.pair_id.is_some()
+                        && old.mirror_axis.is_none()
+                })
+            {
+                edits.push(edit(MechanicalChange::MakeFeatureLocal {
+                    feature_id: support.id.clone(),
+                    instance_id: instance_id.clone(),
+                }));
+            }
             let mut anchors = vec![anchor(support)];
             emitted.push(&support.id);
             if !support.unlinked
-                && let Some(partner) = support
-                    .pair_id
-                    .as_deref()
-                    .and_then(|id| self.supports().find(|other| other.id == id))
+                && let Some(partner) = support.pair_id.as_deref().and_then(|id| {
+                    self.supports()
+                        .find(|other| other.id == id && other.id != support.id)
+                })
             {
                 anchors.push(anchor(partner));
                 emitted.push(&partner.id);

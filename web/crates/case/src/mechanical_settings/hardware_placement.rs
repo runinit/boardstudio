@@ -7,7 +7,10 @@ use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
 };
-use boardstudio_model::model::Vec2;
+use boardstudio_core_mechanical::mechanical::rules::{
+    GASKET_SUPPORT_LENGTH_STEP_MM, MIN_GASKET_SUPPORT_LENGTH_MM,
+};
+use boardstudio_model::model::{MAX_COORDINATE_MM, Vec2};
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
 use boardstudio_web_ui_shared::inspector_primitives::{FindingCard, PanelSection, SubSection};
@@ -22,6 +25,7 @@ use std::rc::Rc;
 pub(crate) const POSITION_X_ID: &str = "placement-position-x";
 pub(crate) const SUGGEST_ID: &str = "placement-suggest-locations";
 pub(crate) const RAIL_LENGTH_ID: &str = "placement-rail-length";
+pub(crate) const GASKET_LENGTH_ID: &str = "placement-gasket-length";
 pub(crate) const KEYBOARD_HINT: &str = "Arrow keys: 0.1 mm · Shift+Arrow: 1 mm";
 const FINE_STEP_MM: f64 = 0.1;
 const COARSE_STEP_MM: f64 = 1.0;
@@ -166,12 +170,20 @@ impl PlacementDiffSummary {
                 None => summary.added += 1,
                 Some(previous) => {
                     let (a, b) = (previous.item.at(), candidate.item.at());
-                    let resized = match (rail_length(&previous.item), rail_length(&candidate.item))
+                    let resized = match (item_length(&previous.item), item_length(&candidate.item))
                     {
                         (Some(before), Some(after)) => (before - after).abs() > MOVE_EPSILON_MM,
                         _ => false,
                     };
-                    if resized || (a.x - b.x).hypot(a.y - b.y) > MOVE_EPSILON_MM {
+                    let unlinked_changed = matches!(
+                        (&previous.item, &candidate.item),
+                        (
+                            PlacementItem::GasketSupport { support: before },
+                            PlacementItem::GasketSupport { support: after },
+                        ) if before.unlinked != after.unlinked
+                    );
+                    if resized || unlinked_changed || (a.x - b.x).hypot(a.y - b.y) > MOVE_EPSILON_MM
+                    {
                         summary.moved += 1;
                     } else {
                         summary.kept += 1;
@@ -192,10 +204,11 @@ impl PlacementDiffSummary {
     }
 }
 
-fn rail_length(item: &PlacementItem) -> Option<f64> {
+fn item_length(item: &PlacementItem) -> Option<f64> {
     match item {
         PlacementItem::MagneticRail { rail } => Some(rail.length),
-        PlacementItem::Mount { .. } | PlacementItem::GasketSupport { .. } => None,
+        PlacementItem::GasketSupport { support } => Some(support.length),
+        PlacementItem::Mount { .. } => None,
     }
 }
 
@@ -229,6 +242,41 @@ pub struct PlacementSelection {
     pub pinned: bool,
     /// Length controls when the selection is a magnetic rail.
     pub rail: Option<PlacementRailSelection>,
+    /// Cut-length and link controls when the selection is a gasket support.
+    pub gasket: Option<PlacementGasketSelection>,
+}
+
+/// A selected gasket support's draft cut length, step/min rules, and link status.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacementGasketSelection {
+    pub pcb_tab: bool,
+    pub length_mm: f64,
+    pub min_mm: f64,
+    pub step_mm: f64,
+    pub unlinked: bool,
+    pub has_pair: bool,
+    pub length_error: Option<String>,
+}
+
+impl PlacementGasketSelection {
+    pub fn for_item(
+        item: &PlacementItem,
+        pcb_tab: bool,
+        length_error: Option<String>,
+    ) -> Option<Self> {
+        let PlacementItem::GasketSupport { support } = item else {
+            return None;
+        };
+        Some(Self {
+            pcb_tab,
+            length_mm: support.length,
+            min_mm: MIN_GASKET_SUPPORT_LENGTH_MM,
+            step_mm: GASKET_SUPPORT_LENGTH_STEP_MM,
+            unlinked: support.unlinked,
+            has_pair: support.pair_id.is_some(),
+            length_error,
+        })
+    }
 }
 
 /// A selected magnetic rail's draft length and the bounds its run allows.
@@ -353,6 +401,8 @@ pub fn HardwarePlacementPanel(
     #[props(default)] on_set_rail_length: EventHandler<(String, f64)>,
     #[props(default)] on_fill_rail_run: EventHandler<String>,
     #[props(default)] on_remove_rail: EventHandler<String>,
+    #[props(default)] on_set_gasket_length: EventHandler<(String, f64)>,
+    #[props(default)] on_unlink_gasket: EventHandler<String>,
     on_suggest: EventHandler<()>,
     on_apply: EventHandler<()>,
     on_cancel: EventHandler<()>,
@@ -495,6 +545,52 @@ pub fn HardwarePlacementPanel(
                             }
                         }
                         p { class: "m-0 text-xs text-muted-foreground", "{KEYBOARD_HINT}" }
+                    }
+                    if let Some(gasket) = selection.gasket {
+                        SubSection { title: "Gasket".to_owned(),
+                            if gasket.pcb_tab {
+                                p { class: "m-0 text-xs text-muted-foreground", "The PCB tab footprint sets this contact length to {gasket.length_mm:.2} mm." }
+                            } else {
+                                div { "data-testid": "{GASKET_LENGTH_ID}", class: "min-w-0",
+                                    NumericField {
+                                        label: "Cut length".to_owned(),
+                                        unit: "mm",
+                                        value: gasket.length_mm,
+                                        min: Some(gasket.min_mm),
+                                        max: Some(MAX_COORDINATE_MM),
+                                        step: Some(gasket.step_mm),
+                                        precision: 2,
+                                        id: GASKET_LENGTH_ID,
+                                        draft_owner: format!("placement:{}:length", selection.item_id),
+                                        error: gasket.length_error.clone(),
+                                        description: Some("Use 10 mm increments with a 20 mm minimum cut length.".to_owned()),
+                                        on_commit: {
+                                            let id = selection.item_id.clone();
+                                            move |length| on_set_gasket_length.call((id.clone(), length))
+                                        },
+                                    }
+                                }
+                                p { class: "m-0 text-xs text-muted-foreground",
+                                    if gasket.unlinked {
+                                        "This gasket is unlinked from its pair."
+                                    } else if gasket.has_pair {
+                                        "Linked to its mirrored pair; matching supports resize together."
+                                    } else {
+                                        "Per-support cut length."
+                                    }
+                                }
+                            }
+                            if gasket.has_pair && !gasket.unlinked {
+                                Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm,
+                                    attributes: testid("placement-gasket-unlink"),
+                                    onclick: {
+                                        let id = selection.item_id.clone();
+                                        move |_| on_unlink_gasket.call(id.clone())
+                                    },
+                                    "Unlink from pair"
+                                }
+                            }
+                        }
                     }
                     if let Some(rail) = selection.rail {
                         SubSection { title: "Rail".to_owned(),
@@ -760,6 +856,7 @@ mod tests {
                 at: Vec2 { x: 1.0, y: 2.0 },
                 pinned: true,
                 rail: None,
+                gasket: None,
             }),
             diff: PlacementDiffSummary {
                 added: 1,
@@ -876,6 +973,7 @@ mod tests {
                     min_mm: Some(15.0),
                     max_mm: Some(60.0),
                 }),
+                gasket: None,
             }),
             ..Default::default()
         };
@@ -909,5 +1007,93 @@ mod tests {
         ] {
             assert!(test_ids.iter().any(|value| value == id), "missing {id}");
         }
+    }
+
+    fn gasket_support(id: &str, length: f64, unlinked: bool) -> PlacementCandidate {
+        PlacementCandidate {
+            item: PlacementItem::GasketSupport {
+                support: boardstudio_model::model::MechanicalGasketSupport {
+                    id: id.into(),
+                    region_id: "region:0".into(),
+                    outline_key: "outer:0".into(),
+                    anchor: 0.25,
+                    at: Vec2 { x: 20.0, y: 0.0 },
+                    tangent: Vec2 { x: 1.0, y: 0.0 },
+                    normal: Vec2 { x: 0.0, y: 1.0 },
+                    length,
+                    width: 3.0,
+                    z: 0.0,
+                    thickness: 1.5,
+                    placement: None,
+                    fit_error: None,
+                    pair_id: Some("g2".into()),
+                    mirror_axis: Some(50.0),
+                    unlinked,
+                },
+            },
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn gasket_length_and_unlink_edits_count_as_moved() {
+        let base = draft(vec![gasket_support("g1", 30.0, false)]);
+        let resized = draft(vec![gasket_support("g1", 40.0, false)]);
+        let unlinked = draft(vec![gasket_support("g1", 30.0, true)]);
+        assert_eq!(PlacementDiffSummary::between(&base, &resized).moved, 1);
+        assert_eq!(PlacementDiffSummary::between(&base, &unlinked).moved, 1);
+        assert_eq!(PlacementDiffSummary::between(&base, &base).kept, 1);
+    }
+
+    #[test]
+    fn gasket_selection_renders_length_error_and_unlink_action() {
+        fn gasket_panel_host() -> Element {
+            let item = gasket_support("g1", 30.0, false).item;
+            let view = HardwarePlacementView {
+                selected: Some(PlacementSelection {
+                    item_id: "g1".into(),
+                    at: Vec2 { x: 20.0, y: 0.0 },
+                    pinned: true,
+                    rail: None,
+                    gasket: PlacementGasketSelection::for_item(
+                        &item,
+                        false,
+                        Some("Cut length must be at least 20 mm in 10 mm increments.".to_owned()),
+                    ),
+                }),
+                ..Default::default()
+            };
+            rsx! {
+                HardwarePlacementPanel {
+                    view,
+                    on_select: |_| {},
+                    on_set_position: |_| {},
+                    on_nudge: |_| {},
+                    on_toggle_pin: |_| {},
+                    on_suggest: |_| {},
+                    on_apply: |_| {},
+                    on_cancel: |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(gasket_panel_host);
+        let edits = dom.rebuild_to_vec().edits;
+        assert!(contains_rendered_text(&dom, "Cut length"));
+        assert!(contains_rendered_text(
+            &dom,
+            "Cut length must be at least 20 mm in 10 mm increments."
+        ));
+        assert!(contains_rendered_text(&dom, "Unlink from pair"));
+        let test_ids = attribute_values(&edits, "data-testid");
+        assert!(
+            test_ids
+                .iter()
+                .any(|value| value == "placement-gasket-length")
+        );
+        assert!(
+            test_ids
+                .iter()
+                .any(|value| value == "placement-gasket-unlink")
+        );
     }
 }

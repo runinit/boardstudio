@@ -271,6 +271,62 @@ fn triangular_and_concave_l_shaped_outlines_generate_gaskets_without_four_side_e
     }
 }
 
+#[test]
+fn stepped_outline_fits_balanced_gaskets_between_automatic_closures() {
+    let (mut doc, _) = rectangle_gasket_fixture();
+    let mut config = crate::mechanical::profiles::default_configuration(&doc, "board").unwrap();
+    config.mount = MechanicalMount::Gasket;
+    config.architecture = Some(EnclosureArchitecture::plate_tab_gasket_default());
+    doc.mechanical = Some(config);
+    let contour = Contour {
+        hole: false,
+        points: [
+            (0., 0.),
+            (102., 0.),
+            (102., 20.),
+            (68., 20.),
+            (68., 40.),
+            (34., 40.),
+            (34., 60.),
+            (0., 60.),
+        ]
+        .map(|(x, y)| Vec2 { x, y })
+        .to_vec(),
+    };
+    let assembly = crate::mechanical::resolve(&doc, std::slice::from_ref(&contour));
+    assert_prepares(&assembly);
+    assert_eq!(assembly.suggested_mounts.len(), 4);
+    let normals: Vec<_> = assembly.gasket_supports.iter().map(|s| s.normal).collect();
+    assert!(has_balanced_perimeter_coverage(&normals));
+
+    // Pin each generated pad at the location the editor showed. The compiler
+    // must keep the recovered screw layout and reproduce each accepted pad.
+    for support in &assembly.gasket_supports {
+        let mut layout = crate::mechanical::profiles::default_gasket_layout();
+        layout.supports.push(MechanicalGasketAnchor {
+            id: support.id.clone(),
+            region_id: support.region_id.clone(),
+            outline_key: support.outline_key.clone(),
+            anchor: support.anchor,
+            length: Some(support.length),
+            width: Some(support.width),
+            unlinked: support.unlinked,
+            placement: Some(GasketPlacement::User),
+        });
+        doc.mechanical.as_mut().unwrap().gasket_layout = Some(layout);
+        let pinned = crate::mechanical::resolve(&doc, std::slice::from_ref(&contour));
+        assert_prepares(&pinned);
+        assert_eq!(pinned.suggested_mounts, assembly.suggested_mounts);
+        let regenerated = pinned
+            .gasket_supports
+            .iter()
+            .find(|s| s.id == support.id)
+            .unwrap();
+        assert_eq!(regenerated.length, support.length);
+        assert!((regenerated.anchor - support.anchor).abs() < 1e-6);
+    }
+}
+
 fn cherish_compression() -> GasketCompressionSpec {
     GasketCompressionSpec {
         free_thickness_mm: 2.0,

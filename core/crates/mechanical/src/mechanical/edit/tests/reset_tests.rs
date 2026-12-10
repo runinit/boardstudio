@@ -133,8 +133,18 @@ fn resetting_the_implicit_legacy_source_keeps_inheriting_halves_unchanged() {
         doc.hardware.as_ref().unwrap().shared_construction,
         Some(source)
     );
-    assert!(instance_entry(&doc, "left").mechanical.is_none());
-    assert!(instance_config(&doc, "left").mounts.is_empty());
+    assert_eq!(
+        ownership(&doc, "left"),
+        MechanicalConstructionOwnership::Local
+    );
+    assert_ne!(instance_config(&doc, "left").opening_allowance, Some(0.9));
+    let left_after = instance_config(&doc, "left");
+    let right = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+    assert_eq!(reset(&mut doc, right), vec!["right"]);
+    assert_ne!(instance_config(&doc, "right").opening_allowance, Some(0.9));
+    assert_eq!(instance_config(&doc, "left"), left_after);
 }
 
 #[test]

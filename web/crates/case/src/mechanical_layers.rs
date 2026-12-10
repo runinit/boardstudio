@@ -241,6 +241,7 @@ fn FitIssues(findings: Rc<[Finding]>, on_show_finding: EventHandler<String>) -> 
 #[component]
 pub(crate) fn GasketSupportInspector(
     support: MechanicalGasketSupportRow,
+    pcb_tab: bool,
     supports: Rc<[MechanicalGasketSupportRow]>,
     editable: bool,
     banner: Element,
@@ -255,7 +256,8 @@ pub(crate) fn GasketSupportInspector(
         .filter(|candidate| {
             candidate.id == support.id
                 || (!support.unlinked
-                    && support.pair_id.as_deref() == Some(candidate.id.as_str())
+                    && (support.pair_id.as_deref() == Some(candidate.id.as_str())
+                        || candidate.pair_id.as_deref() == Some(support.id.as_str()))
                     && !candidate.unlinked)
         })
         .map(MechanicalGasketSupportRow::saved_anchor)
@@ -272,19 +274,27 @@ pub(crate) fn GasketSupportInspector(
             if support.is_previous {
                 div { role: "status", Callout { "Showing previous generated geometry. Gasket measurements cannot be edited until the current assembly resolves." } }
             } else {
-                p { class: "text-muted-foreground text-sm", if support.unlinked { "This gasket is unlinked from its pair." } else { "This support is linked to its mirrored pair. Matching upper and lower pads resize together." } }
+                if support.unlinked {
+                    p { class: "text-muted-foreground text-sm", "This gasket is unlinked from its pair." }
+                } else if support.pair_id.is_some() {
+                    p { class: "text-muted-foreground text-sm", "Matching supports in this pair resize together." }
+                }
                 if let Some(error) = support.fit_error.as_deref() {
                     Alert { variant: AlertVariant::Destructive, "{error} Preview and export stay blocked until it fits." }
                 } else {
                     p { class: "text-muted-foreground text-sm", "Fits at this position." }
                 }
                 {banner}
-                Fields { editable,
-                    for (label, field, value) in [("Cut length", MechanicalDimension::GasketSupportLength, support.length), ("Pad width", MechanicalDimension::GasketSupportWidth, support.width)] {
-                        {dimension(label, field, value, { let (id, anchors) = (support.id.clone(), anchors.clone()); move |value| send.send(MechanicalSettingsPatch::SetGasketSupportDimension { support_id: id.clone(), anchors: anchors.clone(), field, value }) })}
+                if pcb_tab {
+                    p { class: "text-muted-foreground text-sm", "The PCB tab footprint sets this contact to {support.length:.2} × {support.width:.2} mm." }
+                } else {
+                    Fields { editable,
+                        for (label, field, value) in [("Cut length", MechanicalDimension::GasketSupportLength, support.length), ("Pad width", MechanicalDimension::GasketSupportWidth, support.width)] {
+                            {dimension(label, field, value, { let (id, anchors) = (support.id.clone(), anchors.clone()); move |value| send.send(MechanicalSettingsPatch::SetGasketSupportDimension { support_id: id.clone(), anchors: anchors.clone(), field, value }) })}
+                        }
                     }
+                    p { class: "text-muted-foreground text-sm", "Use 10 mm increments with a 20 mm minimum cut length." }
                 }
-                p { class: "text-muted-foreground text-sm", "Use 10 mm increments with a 20 mm minimum cut length." }
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| on_select_layer.call("gaskets".to_owned()), "All gasket settings" }
                 FitIssues { findings, on_show_finding }
             }
