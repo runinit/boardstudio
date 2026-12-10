@@ -110,7 +110,7 @@ fn build_planning_rings_and_tabs(
                 vec![config.board_id.clone()],
             ));
         }
-        synthesize_pcb_tabs(rings, keepouts, openings)
+        synthesize_pcb_tabs(document, &config.board_id, rings, keepouts, openings)
     } else {
         discovered
     };

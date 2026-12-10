@@ -276,12 +276,46 @@ pub const TAB_WIDTH_MM: f64 = 14.0;
 pub const TAB_PROTRUSION_MM: f64 = 4.0;
 pub const TAB_ROOT_OVERLAP_MM: f64 = 1.0;
 pub const TABS_PER_EDGE: usize = 2;
+/// Synthesized PCB tab contact pad inside the shared canonical tab solid.
+pub const SYNTH_TAB_PAD_LENGTH_MM: f64 = 12.0;
+pub const SYNTH_TAB_PAD_WIDTH_MM: f64 = 3.0;
+/// Footprint generator source carrying [`MountingTabInterface`] metadata (mirrors
+/// the kernel's private `GASKET_TAB_SOURCE`, which this crate cannot import).
+pub const GASKET_TAB_SOURCE: &str = "boardstudio/gasket_tab";
+/// Part property marking gasket tabs placed automatically by architecture switching.
+pub const AUTO_PLACED_GASKET_TAB_PROP: &str = "boardstudio.autoPlacedGasketTab";
+
+pub fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {
+    !definition.mounting_tabs.is_empty()
+        || definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
+}
+
+pub fn is_auto_placed_gasket_tab(part: &Part) -> bool {
+    part.properties
+        .as_ref()
+        .and_then(|props| props.get(AUTO_PLACED_GASKET_TAB_PROP))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
 
 /// One canonical tab site on a PCB edge.
+#[derive(Clone, Debug, PartialEq)]
 pub struct TabSite {
     pub at: Vec2,
     pub outward: Vec2,
     pub tangent: Vec2,
+    pub edge_slot: usize,
+    pub nominal_fraction: f64,
+    pub site_slot: usize,
+}
+
+/// Deterministic, stable part ID for an auto-placed canonical gasket tab.
+pub fn canonical_tab_part_id(region: &str, site: &TabSite) -> String {
+    let percent = (site.nominal_fraction.clamp(0.0, 1.0) * 100.0).round() as u32;
+    format!("gasket-tab/{region}/e{}/f{percent}", site.edge_slot)
 }
 
 /// Tab solid polygon for a site (root overlap inside the board included).
@@ -310,9 +344,116 @@ pub fn canonical_tab_sites(
     rings: &[Contour],
     fits: &impl Fn(&[Vec2]) -> bool,
 ) -> Vec<(usize, TabSite)> {
+    canonical_tab_sites_inner(rings, |_| false, |_| Vec::new(), fits)
+}
+
+/// Mapping `(source_ring, dest_ring, pair.mapping)` for every
+/// `SameBoardLayout` mirror pair whose endpoints resolve on `board_id`.
+pub fn same_board_mirror_rings(
+    document: &ProjectDoc,
+    board_id: &str,
+    rings: &[Contour],
+) -> Vec<(usize, usize, Pose2)> {
+    let region_ids: Vec<String> = rings
+        .iter()
+        .enumerate()
+        .map(|(index, ring)| region_id(document, board_id, ring, index))
+        .collect();
+    let board_layout = |layout_id: &str| {
+        document
+            .layouts
+            .iter()
+            .any(|layout| layout.id == layout_id && layout.board_id == board_id)
+    };
+    let mut pairs = Vec::new();
+    for pair in &document.mirrored_pairs {
+        let (
+            boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(src_id),
+            boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(dst_id),
+        ) = (&pair.source, &pair.destination)
+        else {
+            continue;
+        };
+        if !board_layout(src_id) || !board_layout(dst_id) {
+            continue;
+        }
+        let Some(src_idx) = region_ids.iter().position(|id| id == src_id) else {
+            continue;
+        };
+        // In a canonical (unprojected) document the destination layout can carry
+        // zero parts before projection, so fall back to geometric reflection.
+        let dst_idx = region_ids.iter().position(|id| id == dst_id).or_else(|| {
+            let reflected: Vec<Vec2> = rings[src_idx]
+                .points
+                .iter()
+                .map(|&point| boardstudio_model::mechanical::pair::forward(pair.mapping, point))
+                .collect();
+            (0..rings.len()).find(|&idx| idx != src_idx && overlaps(&reflected, &rings[idx].points))
+        });
+        if let Some(dst_idx) = dst_idx {
+            pairs.push((src_idx, dst_idx, pair.mapping));
+        }
+    }
+    pairs
+}
+
+/// Canonical tab sites for `board_id`, skipping `SameBoardLayout` destination
+/// rings and verifying both the source tab solid and its `pair::forward`
+/// reflection against `fits`.
+pub fn canonical_tab_sites_for_board(
+    document: &ProjectDoc,
+    board_id: &str,
+    rings: &[Contour],
+    fits: &impl Fn(&[Vec2]) -> bool,
+) -> Vec<(usize, TabSite)> {
+    let region_ids: Vec<String> = rings
+        .iter()
+        .enumerate()
+        .map(|(index, ring)| region_id(document, board_id, ring, index))
+        .collect();
+    let mirror_rings = same_board_mirror_rings(document, board_id, rings);
+    let mut skip_regions = std::collections::BTreeSet::new();
+    for &(_, dst_idx, _) in &mirror_rings {
+        skip_regions.insert(dst_idx);
+    }
+    for pair in &document.mirrored_pairs {
+        if let boardstudio_model::mirrored_half::MirrorDestination::SameBoardLayout(dst_id) =
+            &pair.destination
+            && document
+                .layouts
+                .iter()
+                .any(|layout| layout.id == *dst_id && layout.board_id == board_id)
+            && let Some(idx) = region_ids.iter().position(|id| id == dst_id)
+        {
+            skip_regions.insert(idx);
+        }
+    }
+    canonical_tab_sites_inner(
+        rings,
+        |region| skip_regions.contains(&region),
+        |region| {
+            mirror_rings
+                .iter()
+                .filter(|&&(src_idx, _, _)| src_idx == region)
+                .map(|&(_, _, mapping)| mapping)
+                .collect()
+        },
+        fits,
+    )
+}
+
+fn canonical_tab_sites_inner(
+    rings: &[Contour],
+    skip_region: impl Fn(usize) -> bool,
+    ring_mirrors: impl Fn(usize) -> Vec<Pose2>,
+    fits: &impl Fn(&[Vec2]) -> bool,
+) -> Vec<(usize, TabSite)> {
     let mut sites = Vec::new();
     let mut solids: Vec<Vec<Vec2>> = Vec::new();
     for (region, ring) in rings.iter().enumerate() {
+        if skip_region(region) {
+            continue;
+        }
         let mut frames = Vec::new();
         for (index, a) in ring.points.iter().enumerate() {
             let b = ring.points[(index + 1) % ring.points.len()];
@@ -363,7 +504,9 @@ pub fn canonical_tab_sites(
         if let Some(second) = opposing {
             edges.push(second);
         }
-        for edge in edges {
+        let mirrors = ring_mirrors(region);
+        let mut site_slot = 0usize;
+        for (edge_slot, edge) in edges.into_iter().enumerate() {
             let (a, tangent, outward, length) = frames[edge];
             let fractions: Vec<f64> = if length >= 2. * (TAB_WIDTH_MM + 2.) {
                 (1..=TABS_PER_EDGE)
@@ -383,9 +526,23 @@ pub fn canonical_tab_sites(
                         at,
                         outward,
                         tangent,
+                        edge_slot,
+                        nominal_fraction: fraction,
+                        site_slot,
                     };
                     let solid = tab_solid(&site);
-                    if fits(&solid) && !solids.iter().any(|other| overlaps(&solid, other)) {
+                    let clear_source =
+                        fits(&solid) && !solids.iter().any(|other| overlaps(&solid, other));
+                    let clear_mirrors = clear_source
+                        && mirrors.iter().all(|&mapping| {
+                            let reflected: Vec<Vec2> = solid
+                                .iter()
+                                .map(|&p| boardstudio_model::mechanical::pair::forward(mapping, p))
+                                .collect();
+                            fits(&reflected)
+                                && !solids.iter().any(|other| overlaps(&reflected, other))
+                        });
+                    if clear_mirrors {
                         placed = Some(at);
                         break;
                     }
@@ -396,13 +553,181 @@ pub fn canonical_tab_sites(
                     at,
                     outward,
                     tangent,
+                    edge_slot,
+                    nominal_fraction: fraction,
+                    site_slot,
                 };
-                solids.push(tab_solid(&site));
+                let solid = tab_solid(&site);
+                for &mapping in &mirrors {
+                    solids.push(
+                        solid
+                            .iter()
+                            .map(|&p| boardstudio_model::mechanical::pair::forward(mapping, p))
+                            .collect(),
+                    );
+                }
+                solids.push(solid);
                 sites.push((region, site));
+                site_slot += 1;
             }
         }
     }
     sites
+}
+
+pub fn resolved_gasket_tab_interfaces(
+    definition: &PartDefinition,
+    part: &Part,
+) -> Result<Vec<MountingTabInterface>, String> {
+    let mut resolved = definition.clone();
+    if let (Some(generator), Some(overrides)) = (
+        resolved.generator.as_mut(),
+        part.generator_parameters.as_ref(),
+    ) {
+        generator.parameters.extend(overrides.clone());
+    }
+    let interfaces = if resolved
+        .generator
+        .as_ref()
+        .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
+    {
+        crate::generators::normalize_definition(resolved)
+            .map_err(|message| format!("{}: {message}", part.reference))?
+            .mounting_tabs
+    } else {
+        resolved.mounting_tabs
+    };
+    if interfaces.is_empty() {
+        return Err(format!("{}: invalid gasket tab parameters", part.reference));
+    }
+    Ok(interfaces)
+}
+
+/// Root point inside the PCB edge for a world-space contact pad and outward normal.
+pub fn tab_pad_root(pad: &[Vec2], outward: Vec2) -> Option<Vec2> {
+    if pad.len() < 3 {
+        return None;
+    }
+    let centroid = scale(
+        pad.iter()
+            .fold(Vec2::default(), |sum, point| add(sum, *point)),
+        1. / pad.len() as f64,
+    );
+    Some(add(centroid, scale(outward, -SYNTH_TAB_PAD_WIDTH_MM)))
+}
+
+/// Ring indices on `board_id` that already contain at least one placed
+/// `BoardStudio:GasketTab` root.
+pub fn placed_tab_regions(
+    document: &ProjectDoc,
+    board_id: &str,
+    rings: &[Contour],
+) -> std::collections::BTreeSet<usize> {
+    let mut regions = std::collections::BTreeSet::new();
+    let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
+        return regions;
+    };
+    let members: std::collections::BTreeSet<&str> =
+        board.part_ids.iter().map(String::as_str).collect();
+    let definitions: std::collections::BTreeMap<&str, &PartDefinition> = document
+        .definitions
+        .iter()
+        .filter(|definition| is_gasket_tab_definition(definition))
+        .map(|definition| (definition.id.as_str(), definition))
+        .collect();
+    if definitions.is_empty() {
+        return regions;
+    }
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
+    for part in document
+        .parts
+        .iter()
+        .filter(|part| members.contains(part.id.as_str()) && !part.is_visual_only())
+    {
+        let Some(definition) = definitions.get(part.definition_id.as_str()) else {
+            continue;
+        };
+        let Ok(interfaces) = resolved_gasket_tab_interfaces(definition, part) else {
+            continue;
+        };
+        let pose = poses.evaluated_part_pose(part);
+        let world = |point| crate::geometry::part_to_world(point, &pose, part.side.clone());
+        for interface in &interfaces {
+            let outward = crate::geometry::part_to_world(
+                interface.outward_normal,
+                &Pose2 {
+                    at: Vec2::default(),
+                    rotation: pose.rotation,
+                },
+                part.side.clone(),
+            );
+            for zone in &interface.contact_pads {
+                let pad: Vec<Vec2> = zone.points.iter().map(|point| world(*point)).collect();
+                let Some(root) = tab_pad_root(&pad, outward) else {
+                    continue;
+                };
+                if let Some(region) = rings
+                    .iter()
+                    .position(|ring| inside_outline(root, std::slice::from_ref(ring)))
+                {
+                    regions.insert(region);
+                }
+            }
+        }
+    }
+    regions
+}
+
+fn unwrap_mirrored_part_id(part_id: &str) -> &str {
+    if let Some((len_str, after_len)) = part_id.split_once('/')
+        && let Ok(pair_len) = len_str.parse::<usize>()
+        && let Some(after_pair) = after_len.get(pair_len..)
+        && let Some(inner) = after_pair.strip_prefix("/part/")
+    {
+        return inner;
+    }
+    part_id
+}
+
+/// Returns `true` when `id` encodes a PCB-carried gasket tab support
+/// (`{region}:{part_id}:{local_id}[:pad-{n}]` or `{region}:synth:{r}:{s}`),
+/// including mirrored-prefix part IDs (`5/right/part/gasket-tab/...`) and
+/// custom hand-placed tab part IDs, and `false` for plate-carried supports
+/// (`{region}:{slot}`).
+pub fn is_pcb_tab_support_id(id: &str) -> bool {
+    let Some((region, rest)) = id.split_once(':') else {
+        return false;
+    };
+    if region.is_empty() || rest.is_empty() {
+        return false;
+    }
+    if let Some(synth_rest) = rest.strip_prefix("synth:") {
+        let Some((r, s)) = synth_rest.split_once(':') else {
+            return false;
+        };
+        return !r.is_empty()
+            && !s.is_empty()
+            && r.bytes().all(|b| b.is_ascii_digit())
+            && s.bytes().all(|b| b.is_ascii_digit());
+    }
+    let body = match rest.rsplit_once(':') {
+        Some((prefix, suffix))
+            if suffix.strip_prefix("pad-").is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            }) =>
+        {
+            prefix
+        }
+        _ => rest,
+    };
+    let Some((part_id, local_id)) = body.rsplit_once(':') else {
+        return false;
+    };
+    if part_id.is_empty() || local_id.is_empty() {
+        return false;
+    }
+    let canonical = unwrap_mirrored_part_id(part_id);
+    canonical.starts_with("gasket-tab/") || canonical != part_id || !part_id.is_empty()
 }
 
 pub fn fallback_gasket_layout() -> MechanicalGasketLayout {

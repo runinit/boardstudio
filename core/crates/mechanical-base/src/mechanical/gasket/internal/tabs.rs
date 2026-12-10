@@ -1,7 +1,7 @@
 use super::super::shared::*;
-use super::constants::*;
-use crate::geometry2d::{add, distance, inside_outline, overlaps, points_bounds, scale, sub};
+use crate::geometry2d::{add, distance, inside_outline, scale, sub};
 use crate::mechanical::keepouts::KeepoutMap;
+use crate::mechanical::outline_prep::tab_solid_clears_obstacles;
 use crate::mechanical::profiles::transform_part_points;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
@@ -293,10 +293,6 @@ pub(super) struct PcbTab {
     pub(super) synthesized: bool,
 }
 
-/// Footprint generator source carrying [`MountingTabInterface`] metadata (mirrors
-/// the kernel's private `GASKET_TAB_SOURCE`, which this crate cannot import).
-const GASKET_TAB_SOURCE: &str = "boardstudio/gasket_tab";
-
 /// Chord an [`ExactRing`] (tab solids carry tip/root arc segments) into a polygon.
 fn tessellate_ring(ring: &ExactRing) -> Vec<Vec2> {
     use std::f64::consts::TAU;
@@ -378,14 +374,6 @@ fn edge_candidate(ring: &Contour, point: Vec2) -> Option<Candidate> {
     best.map(|(_, candidate)| candidate)
 }
 
-fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {
-    !definition.mounting_tabs.is_empty()
-        || definition
-            .generator
-            .as_ref()
-            .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
-}
-
 /// Resolve every placed `BoardStudio:GasketTab` tab on a board into world-space
 /// suspension points, mirroring the outline composer's pose handling.
 pub(super) fn placed_pcb_tabs(
@@ -418,28 +406,7 @@ pub(super) fn placed_pcb_tabs(
         let Some(definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };
-        // Definition parameters plus per-part overrides, exactly as rendered.
-        let mut resolved = (*definition).clone();
-        if let (Some(generator), Some(overrides)) = (
-            resolved.generator.as_mut(),
-            part.generator_parameters.as_ref(),
-        ) {
-            generator.parameters.extend(overrides.clone());
-        }
-        let interfaces = if resolved
-            .generator
-            .as_ref()
-            .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
-        {
-            crate::generators::normalize_definition(resolved)
-                .map_err(|message| format!("{}: {message}", part.reference))?
-                .mounting_tabs
-        } else {
-            resolved.mounting_tabs.clone()
-        };
-        if interfaces.is_empty() {
-            return Err(format!("{}: invalid gasket tab parameters", part.reference));
-        }
+        let interfaces = resolved_gasket_tab_interfaces(definition, part)?;
         let pose = poses.evaluated_part_pose(part);
         let world = |point| crate::geometry::part_to_world(point, &pose, part.side.clone());
         for interface in &interfaces {
@@ -469,16 +436,14 @@ pub(super) fn placed_pcb_tabs(
             let tab_outline = tessellate_ring(&solid);
             for (pad_index, zone) in interface.contact_pads.iter().enumerate() {
                 let pad: Vec<Vec2> = zone.points.iter().map(|point| world(*point)).collect();
-                if pad.len() < 3 {
+                let Some(root) = tab_pad_root(&pad, outward) else {
                     continue;
-                }
+                };
                 let centroid = scale(
                     pad.iter()
                         .fold(Vec2::default(), |sum, point| add(sum, *point)),
                     1. / pad.len() as f64,
                 );
-                // The tab root sits just inside the PCB edge along the inward normal.
-                let root = add(centroid, scale(outward, -SYNTH_TAB_PAD_WIDTH_MM));
                 let Some(region) = rings
                     .iter()
                     .position(|ring| inside_outline(root, std::slice::from_ref(ring)))
@@ -525,42 +490,335 @@ pub(super) fn placed_pcb_tabs(
     Ok(tabs)
 }
 
+fn reflect_tab_site(site: &TabSite, mapping: Pose2) -> TabSite {
+    TabSite {
+        at: boardstudio_model::mechanical::pair::forward(mapping, site.at),
+        outward: boardstudio_model::mechanical::pair::forward_vector(mapping, site.outward),
+        // Negate the reflected tangent so `(tangent, outward)` keeps CCW orientation.
+        tangent: scale(
+            boardstudio_model::mechanical::pair::forward_vector(mapping, site.tangent),
+            -1.0,
+        ),
+        edge_slot: site.edge_slot,
+        nominal_fraction: site.nominal_fraction,
+        site_slot: site.site_slot,
+    }
+}
+
+fn synthesized_pcb_tab(rings: &[Contour], region: usize, site: &TabSite) -> Option<PcbTab> {
+    let candidate = edge_candidate(&rings[region], site.at)?;
+    Some(PcbTab {
+        tab_id: format!("synth:{region}:{}", site.site_slot),
+        part_id: None,
+        region,
+        candidate,
+        length: SYNTH_TAB_PAD_LENGTH_MM,
+        width: SYNTH_TAB_PAD_WIDTH_MM,
+        tab_outline: tab_solid(site),
+        synthesized: true,
+    })
+}
+
 /// Canonical per-ring tab placements used when a board carries no placed tab
 /// parts yet: the shared canonical sites, nudged to clear switches,
 /// components, and port openings so compilation always succeeds cleanly. (The
 /// contact pad sits inside the tab solid, so checking the solid covers both.)
+///
+/// Built on top of [`canonical_tab_sites_for_board`] and
+/// [`tab_solid_clears_obstacles`], reflecting `SameBoardLayout` source sites
+/// via `pair::forward` so synthesized preview tabs match auto-placed tabs on
+/// both halves.
 pub(super) fn synthesize_pcb_tabs(
+    document: &ProjectDoc,
+    board_id: &str,
     rings: &[Contour],
     keepouts: &KeepoutMap,
     openings: &[CaseOpening],
 ) -> Vec<PcbTab> {
-    canonical_tab_sites(rings, &|solid| {
-        let bounds = points_bounds(solid);
-        if keepouts
-            .entries()
-            .iter()
-            .any(|entry| entry.overlaps(solid, bounds))
-        {
-            return false;
+    let mirror_rings = same_board_mirror_rings(document, board_id, rings);
+    let sites = canonical_tab_sites_for_board(document, board_id, rings, &|solid| {
+        tab_solid_clears_obstacles(solid, keepouts, openings)
+    });
+    let mut tabs = Vec::with_capacity(sites.len() * (1 + usize::from(!mirror_rings.is_empty())));
+    for (region, site) in sites {
+        if let Some(tab) = synthesized_pcb_tab(rings, region, &site) {
+            tabs.push(tab);
         }
-        !openings
+        for &(src_idx, dst_idx, mapping) in &mirror_rings {
+            if src_idx == region {
+                let reflected = reflect_tab_site(&site, mapping);
+                if let Some(tab) = synthesized_pcb_tab(rings, dst_idx, &reflected) {
+                    tabs.push(tab);
+                }
+            }
+        }
+    }
+    tabs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mechanical::outline_prep::pcb_tab_obstacles;
+    use crate::test_support::{
+        board, catalogue_definition, configuration, definition, part_at, part_full, rect_points,
+        rectangle,
+    };
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+
+    fn mirrored_split_fixture() -> (ProjectDoc, MechanicalConfiguration, Vec<Contour>, Pose2) {
+        let mut switch = definition("switch", "switch", None);
+        switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        let mut doc = ProjectDoc::empty("doc", "MirroredSplit");
+        doc.boards.push(board("board", vec!["sw-left".into()], 1.6));
+        doc.parts = vec![part_at("sw-left", "switch", 30.0, 20.0)];
+        doc.definitions = vec![switch];
+        let mapping = Pose2 {
+            at: Vec2 { x: 140.0, y: 0.0 },
+            rotation: 0.0,
+        };
+        doc.layouts = vec![
+            Layout {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                part_ids: vec!["sw-left".into()],
+                matrix_ids: vec![],
+                mirror_link: None,
+            },
+            Layout {
+                id: "right".into(),
+                name: "Right".into(),
+                board_id: "board".into(),
+                part_ids: vec![],
+                matrix_ids: vec![],
+                mirror_link: None,
+            },
+        ];
+        doc.mirrored_pairs.push(MirroredPair {
+            id: "pair".into(),
+            source: MirrorDestination::SameBoardLayout("left".into()),
+            destination: MirrorDestination::SameBoardLayout("right".into()),
+            mapping,
+            overrides: vec![],
+        });
+        let mut config = configuration("board");
+        config.architecture = Some(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Pcb,
+            plate_mode: PlateMode::Plated,
+            compression: None,
+            closure: None,
+            two_piece: None,
+        });
+        doc.mechanical = Some(config.clone());
+        let contours = vec![
+            rectangle(0.0, 0.0, 60.0, 40.0),
+            rectangle(80.0, 0.0, 140.0, 40.0),
+        ];
+        (doc, config, contours, mapping)
+    }
+
+    fn assert_vec2_close(actual: Vec2, expected: Vec2, label: &str) {
+        assert!(
+            distance(actual, expected) < 1e-9,
+            "{label}: expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    #[test]
+    fn unified_obstacle_equality_between_synthesize_and_canonical_sites_on_mirrored_halves() {
+        let (mut doc, mut config, rings, mapping) = mirrored_split_fixture();
+        // Add an opening on the left top edge so canonical nudging is exercised.
+        config.openings = Some(vec![MechanicalOpening {
+            id: "usb-left".into(),
+            vertices: rect_points(38.0, 38.0, 42.0, 44.0)
+                .into_iter()
+                .enumerate()
+                .map(|(i, point)| MechanicalOpeningVertex {
+                    id: format!("v{i}"),
+                    point,
+                })
+                .collect(),
+            z: -1.0,
+            height: 4.0,
+            next_vertex_identity: 4,
+        }]);
+        doc.mechanical = Some(config.clone());
+
+        let projected = boardstudio_core_kernel::outline_edit::resolved_doc(&doc);
+        let resolved_doc = projected.as_ref();
+        let obstacles = pcb_tab_obstacles(resolved_doc, &config, &rings);
+        let canonical = canonical_tab_sites_for_board(resolved_doc, "board", &rings, &|solid| {
+            obstacles.clears(solid)
+        });
+        assert_eq!(canonical.len(), 4, "destination ring is skipped");
+        assert!(canonical.iter().all(|(region, _)| *region == 0));
+
+        let synthesized = synthesize_pcb_tabs(
+            resolved_doc,
+            "board",
+            &rings,
+            &obstacles.keepouts,
+            &obstacles.openings,
+        );
+        assert_eq!(synthesized.len(), 8, "4 tabs per half");
+
+        let left_synth: Vec<_> = synthesized.iter().filter(|tab| tab.region == 0).collect();
+        let right_synth: Vec<_> = synthesized.iter().filter(|tab| tab.region == 1).collect();
+        assert_eq!(left_synth.len(), 4);
+        assert_eq!(right_synth.len(), 4);
+
+        for (index, (_, site)) in canonical.iter().enumerate() {
+            assert_vec2_close(
+                left_synth[index].candidate.at,
+                site.at,
+                "source synthesized tab == canonical site",
+            );
+            let reflected_at = boardstudio_model::mechanical::pair::forward(mapping, site.at);
+            assert_vec2_close(
+                right_synth[index].candidate.at,
+                reflected_at,
+                "mirrored synthesized tab == pair::forward(canonical site)",
+            );
+            assert_eq!(
+                left_synth[index].tab_outline.len(),
+                right_synth[index].tab_outline.len()
+            );
+        }
+
+        // Verify deterministic canonical_tab_part_id & auto-placed marker helpers.
+        let part_ids: Vec<_> = canonical
             .iter()
-            .any(|opening| overlaps(solid, &opening.points))
-    })
-    .into_iter()
-    .enumerate()
-    .filter_map(|(slot, (region, site))| {
-        let candidate = edge_candidate(&rings[region], site.at)?;
-        Some(PcbTab {
-            tab_id: format!("synth:{region}:{slot}"),
-            part_id: None,
-            region,
-            candidate,
-            length: SYNTH_TAB_PAD_LENGTH_MM,
-            width: SYNTH_TAB_PAD_WIDTH_MM,
-            tab_outline: tab_solid(&site),
-            synthesized: true,
-        })
-    })
-    .collect()
+            .map(|(_, site)| canonical_tab_part_id("left", site))
+            .collect();
+        assert_eq!(
+            part_ids,
+            [
+                "gasket-tab/left/e0/f33",
+                "gasket-tab/left/e0/f67",
+                "gasket-tab/left/e1/f33",
+                "gasket-tab/left/e1/f67",
+            ]
+        );
+        let mut marked = part_at("tab", "def", 0.0, 0.0);
+        assert!(!is_auto_placed_gasket_tab(&marked));
+        marked.properties = Some(
+            [(
+                AUTO_PLACED_GASKET_TAB_PROP.to_string(),
+                serde_json::Value::Bool(true),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert!(is_auto_placed_gasket_tab(&marked));
+    }
+
+    #[test]
+    fn mirrored_synthesis_reflection_with_asymmetric_obstacle_nudges_both_halves_consistently() {
+        let (mut doc, mut config, rings, mapping) = mirrored_split_fixture();
+        // Nominal 1/3 top-edge site on left is x=40.0 (solid x=33..47), which
+        // reflects to x=100.0 (solid x=93..107) on the right half.
+        // Place an asymmetric obstacle ONLY on the right half at x=93.5..95.0,
+        // blocking offset 0.0 on right while leaving offset +0.06 (left x=36.4,
+        // right x=103.6, solid x=96.6..110.6) clear on both halves.
+        config.openings = Some(vec![MechanicalOpening {
+            id: "asym-right".into(),
+            vertices: rect_points(93.5, 39.0, 95.0, 44.0)
+                .into_iter()
+                .enumerate()
+                .map(|(i, point)| MechanicalOpeningVertex {
+                    id: format!("v{i}"),
+                    point,
+                })
+                .collect(),
+            z: -1.0,
+            height: 4.0,
+            next_vertex_identity: 4,
+        }]);
+        doc.mechanical = Some(config.clone());
+
+        let obstacles = pcb_tab_obstacles(&doc, &config, &rings);
+        let canonical =
+            canonical_tab_sites_for_board(&doc, "board", &rings, &|solid| obstacles.clears(solid));
+        let synthesized = synthesize_pcb_tabs(
+            &doc,
+            "board",
+            &rings,
+            &obstacles.keepouts,
+            &obstacles.openings,
+        );
+
+        let left_tabs: Vec<_> = synthesized.iter().filter(|tab| tab.region == 0).collect();
+        let right_tabs: Vec<_> = synthesized.iter().filter(|tab| tab.region == 1).collect();
+        assert_eq!(left_tabs.len(), 4);
+        assert_eq!(right_tabs.len(), 4);
+
+        // Even though the left half was unblocked at x=40.0, the asymmetric
+        // obstacle on the right half nudged BOTH source and reflected tabs to
+        // fraction 1/3 + 0.06 (x=36.4 on left, x=103.6 on right).
+        let nudged_left = left_tabs[0];
+        let nudged_right = right_tabs[0];
+        assert!(
+            (nudged_left.candidate.at.x - 36.4).abs() < 1e-6,
+            "left tab nudged from 40.0 to 36.4, got {:?}",
+            nudged_left.candidate.at
+        );
+        assert_vec2_close(
+            nudged_right.candidate.at,
+            boardstudio_model::mechanical::pair::forward(mapping, nudged_left.candidate.at),
+            "right tab reflects nudged left tab",
+        );
+        assert!(obstacles.clears(&nudged_left.tab_outline));
+        assert!(obstacles.clears(&nudged_right.tab_outline));
+        // Canonical part ID remains stable at nominal fraction despite the nudge.
+        assert_eq!(
+            canonical_tab_part_id("left", &canonical[0].1),
+            "gasket-tab/left/e0/f33"
+        );
+    }
+
+    #[test]
+    fn placed_tab_regions_detects_per_ring_roots_and_ignores_visual_only() {
+        let (mut doc, _config, rings, _mapping) = mirrored_split_fixture();
+        let tab_def = catalogue_definition("boardstudio/gasket_tab");
+        assert!(is_gasket_tab_definition(&tab_def));
+        let tab_def_id = tab_def.id.clone();
+        doc.definitions.push(tab_def);
+
+        // Place a tab on ring 0 top edge (outward +Y => rotation 0) and a
+        // visual-only tab on ring 1 (must not count as placed).
+        let placed = part_full("tab-0", &tab_def_id, "GT1", 30.0, 40.0, 0.0, Side::Front);
+        let mut visual_only =
+            part_full("tab-vis", &tab_def_id, "GT2", 110.0, 40.0, 0.0, Side::Front);
+        visual_only.properties = Some(
+            [("visualOnly".to_string(), serde_json::Value::Bool(true))]
+                .into_iter()
+                .collect(),
+        );
+        doc.parts.push(placed);
+        doc.parts.push(visual_only);
+        doc.boards[0].part_ids.push("tab-0".into());
+        doc.boards[0].part_ids.push("tab-vis".into());
+
+        assert_eq!(
+            placed_tab_regions(&doc, "board", &rings),
+            std::collections::BTreeSet::from([0])
+        );
+
+        doc.parts.push(part_full(
+            "tab-1",
+            &tab_def_id,
+            "GT3",
+            110.0,
+            40.0,
+            0.0,
+            Side::Front,
+        ));
+        doc.boards[0].part_ids.push("tab-1".into());
+        assert_eq!(
+            placed_tab_regions(&doc, "board", &rings),
+            std::collections::BTreeSet::from([0, 1])
+        );
+    }
 }

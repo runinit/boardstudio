@@ -75,11 +75,7 @@ pub fn gasket_board_outline<'a>(
     accepted: Option<(&'a CaseOutlineProjection, &'a [Contour])>,
 ) -> Result<Option<GasketBoardOutline<'a>>, String> {
     let tabbed = document.definitions.iter().any(|definition| {
-        (!definition.mounting_tabs.is_empty()
-            || definition
-                .generator
-                .as_ref()
-                .is_some_and(|g| g.source == "boardstudio/gasket_tab"))
+        super::gasket::is_gasket_tab_definition(definition)
             && document.parts.iter().any(|part| {
                 part.definition_id == definition.id
                     && board.part_ids.contains(&part.id)
@@ -250,5 +246,68 @@ pub fn build_keepouts(
         modules: module_resolution,
         auto_openings,
         floor_z,
+    }
+}
+
+/// Unified obstacle snapshot (`KeepoutMap` + all case/port openings) shared
+/// between synthesized PCB gasket tabs and Slice 2 auto-placement.
+pub struct PcbTabObstacles {
+    pub keepouts: KeepoutMap,
+    pub openings: Vec<CaseOpening>,
+}
+
+impl PcbTabObstacles {
+    pub fn clears(&self, solid: &[Vec2]) -> bool {
+        tab_solid_clears_obstacles(solid, &self.keepouts, &self.openings)
+    }
+}
+
+/// Returns `true` when a gasket-tab solid clears both `keepouts` and `openings`.
+pub fn tab_solid_clears_obstacles(
+    solid: &[Vec2],
+    keepouts: &KeepoutMap,
+    openings: &[CaseOpening],
+) -> bool {
+    if keepouts.overlaps_excluding_owner(solid, None) {
+        return false;
+    }
+    !openings
+        .iter()
+        .any(|opening| crate::geometry2d::overlaps(solid, &opening.points))
+}
+
+/// Builds the compiler-identical obstacle snapshot (`KeepoutMap` + authored,
+/// profile, module, and automatic port openings) for PCB gasket-tab placement.
+pub fn pcb_tab_obstacles(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+) -> PcbTabObstacles {
+    let stage = resolve_profiles(document, config);
+    let config = stage.as_ref().map_or(config, |stage| &stage.config);
+    let mut openings: Vec<CaseOpening> = config
+        .openings
+        .iter()
+        .flatten()
+        .map(MechanicalOpening::as_case_opening)
+        .collect();
+    let Some(board) = document.boards.iter().find(|b| b.id == config.board_id) else {
+        return PcbTabObstacles {
+            keepouts: KeepoutMap::from_configuration(config),
+            openings,
+        };
+    };
+    let mut resolver = MechanicalResolver {
+        document,
+        config,
+        result: empty_assembly(document.revision, contours),
+    };
+    let frame = resolver.resolve_frame_contours(contours);
+    let geometry = build_keepouts(&mut resolver, board, contours, &frame);
+    openings.extend(geometry.part_geometry.profile_openings);
+    openings.extend(geometry.auto_openings.into_iter().map(|port| port.opening));
+    PcbTabObstacles {
+        keepouts: geometry.keepouts,
+        openings,
     }
 }

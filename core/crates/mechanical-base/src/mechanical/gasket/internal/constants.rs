@@ -26,9 +26,6 @@ pub(super) const O_RING_INTERFERENCE_MM: f64 = 0.3;
 pub(super) const MAGNET_POCKET_ALLOWANCE_MM: f64 = 0.1;
 // Minimum solid wall around a magnet pocket and blind roof over one.
 pub(super) const MAGNET_MIN_WALL_MM: f64 = 1.0;
-// Synthesized PCB tab contact pad inside the shared canonical tab solid.
-pub(super) const SYNTH_TAB_PAD_LENGTH_MM: f64 = 12.0;
-pub(super) const SYNTH_TAB_PAD_WIDTH_MM: f64 = 3.0;
 // Floor hard-stop boss footprint diameter.
 pub(super) const HARD_STOP_DIAMETER_MM: f64 = 6.0;
 

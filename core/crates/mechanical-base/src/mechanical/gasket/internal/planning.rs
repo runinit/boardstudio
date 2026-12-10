@@ -984,7 +984,7 @@ impl InternalGasket<'_> {
             .filter(|s| {
                 s.region_id == id
                     && s.placement != Some(GasketPlacement::Generated)
-                    && !s.id.contains(":gasket-tab/")
+                    && !is_pcb_tab_support_id(&s.id)
             })
             .filter(|s| !slot_of(&s.id).is_some_and(|slot| linked_slots.contains(&slot)))
             .filter_map(|s| on_track(&region, s.anchor).map(|c| (s, c)))
@@ -1222,7 +1222,7 @@ impl InternalGasket<'_> {
             // PCB-tab supports belong to GasketCarrier::Pcb; ignore them when
             // resolving Plate tabs so switching Pcb -> Plate never traps saved
             // PCB-tab supports in an unrecoverable error.
-            if support.id.contains(":gasket-tab/") {
+            if is_pcb_tab_support_id(&support.id) {
                 continue;
             }
             // Pinned pair placements participate in planning from the start,
@@ -1299,7 +1299,7 @@ impl InternalGasket<'_> {
         }
         if let Some(saved) = self.foam.supports.iter().find(|s| {
             s.placement != Some(GasketPlacement::Generated)
-                && !s.id.contains(":gasket-tab/")
+                && !is_pcb_tab_support_id(&s.id)
                 && !result
                     .gasket_supports
                     .iter()
@@ -2064,5 +2064,85 @@ mod tests {
             2.0,
         );
         assert!(detail.contains("along the track"), "{detail}");
+    }
+
+    #[test]
+    fn is_pcb_tab_support_id_parses_canonical_mirrored_and_custom_tab_ids() {
+        let cases = [
+            ("board:0", false),
+            ("left:3", false),
+            ("right/left:0", false),
+            ("outline-0:1", false),
+            ("region", false),
+            ("", false),
+            ("board:", false),
+            ("board::tab", false),
+            ("board:custom", false),
+            ("board:gasket-tab/1:tab", true),
+            ("left:gasket-tab/left/e0/f33:tab", true),
+            ("right:5/right/part/gasket-tab/left/e0/f33:tab", true),
+            ("right:4/pair/part/custom-tab:tab", true),
+            ("board:tab-bottom:tab", true),
+            ("board:tab-bottom:left:pad-0", true),
+            ("board:custom-tab:0", true),
+            ("board:synth:0:2", true),
+        ];
+        for (id, expected) in cases {
+            assert_eq!(is_pcb_tab_support_id(id), expected, "id = {id:?}");
+        }
+    }
+
+    #[test]
+    fn plate_transition_ignores_mirrored_prefix_and_custom_saved_pcb_tab_supports() {
+        let mut harness = FitHarness::new();
+        let region = harness.region();
+        let saved_tab = |id: &str, anchor: f64| MechanicalGasketAnchor {
+            length: Some(12.0),
+            width: Some(3.0),
+            placement: Some(GasketPlacement::User),
+            id: id.into(),
+            region_id: region.id.clone(),
+            outline_key: region.key.clone(),
+            anchor,
+            unlinked: false,
+        };
+        harness.foam.supports = vec![
+            saved_tab("board:gasket-tab/left/e0/f33:tab", 0.10),
+            saved_tab("board:5/right/part/gasket-tab/left/e0/f33:tab", 0.25),
+            saved_tab("board:custom-hand-tab:tab", 0.40),
+            saved_tab("board:custom-hand-tab:left:pad-0", 0.60),
+        ];
+        let projected_tab = MechanicalGasketSupport {
+            id: "board:5/right/part/gasket-tab/left/e0/f33:tab".into(),
+            region_id: region.id.clone(),
+            outline_key: region.key.clone(),
+            anchor: 0.25,
+            at: Vec2 { x: 50.0, y: 0.0 },
+            tangent: Vec2 { x: 1.0, y: 0.0 },
+            normal: Vec2 { x: 0.0, y: -1.0 },
+            length: 12.0,
+            width: 3.0,
+            z: 1.8,
+            thickness: 1.7,
+            placement: Some(GasketPlacement::User),
+            fit_error: None,
+            pair_id: Some("pair".into()),
+            mirror_axis: None,
+            unlinked: false,
+        };
+        let gasket = harness.gasket();
+        let mut result = empty_assembly(harness.document.revision, &[]);
+        let chosen = gasket
+            .resolve_support_layout(&[projected_tab], &mut result)
+            .expect("Pcb -> Plate transition must ignore saved and projected PCB-tab supports");
+        assert!(!chosen.is_empty());
+        assert!(
+            result
+                .gasket_supports
+                .iter()
+                .all(|support| !is_pcb_tab_support_id(&support.id)),
+            "plate supports must exclude all PCB-tab supports: {:?}",
+            result.gasket_supports
+        );
     }
 }
