@@ -116,14 +116,63 @@ fn bridge_endpoint_less(p: [f64; 2], n: [f64; 2], best: [[f64; 2]; 2]) -> bool {
         .is_lt()
 }
 
+fn polygon_centroid(ring: &Path) -> [f64; 2] {
+    let mut area2 = 0.0;
+    let mut cx = 0.0;
+    let mut cy = 0.0;
+    for (p, q) in ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .take(ring.len())
+    {
+        let cross = p[0] * q[1] - q[0] * p[1];
+        area2 += cross;
+        cx += (p[0] + q[0]) * cross;
+        cy += (p[1] + q[1]) * cross;
+    }
+    if area2.abs() > 1e-12 {
+        [cx / (3.0 * area2), cy / (3.0 * area2)]
+    } else if !ring.is_empty() {
+        let inv = 1.0 / ring.len() as f64;
+        [
+            ring.iter().map(|p| p[0]).sum::<f64>() * inv,
+            ring.iter().map(|p| p[1]).sum::<f64>() * inv,
+        ]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+fn bridge_tie_less(
+    p: [f64; 2],
+    n: [f64; 2],
+    pair_center: [f64; 2],
+    best: &([f64; 2], [f64; 2], f64),
+) -> bool {
+    let mid = [(p[0] + n[0]) * 0.5, (p[1] + n[1]) * 0.5];
+    let center_dist = length(sub(mid, pair_center));
+    if center_dist < best.2 - 1e-9 {
+        return true;
+    }
+    if (center_dist - best.2).abs() <= 1e-9 {
+        return bridge_endpoint_less(p, n, [best.0, best.1]);
+    }
+    false
+}
+
 fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
     let bounds: Vec<[f64; 4]> = shapes.iter().map(|s| path_bounds(&s[0])).collect();
-    let mut best = (f64::INFINITY, [0.0; 2], [0.0; 2]);
+    let centroids: Vec<[f64; 2]> = shapes.iter().map(|s| polygon_centroid(&s[0])).collect();
+    let mut best = (f64::INFINITY, [0.0; 2], [0.0; 2], f64::INFINITY);
     for i in 0..shapes.len() {
         for j in i + 1..shapes.len() {
             if bounds_min_distance(bounds[i], bounds[j]) > best.0 + 1e-9 {
                 continue;
             }
+            let pair_center = [
+                (centroids[i][0] + centroids[j][0]) * 0.5,
+                (centroids[i][1] + centroids[j][1]) * 0.5,
+            ];
             for (a, b) in [
                 (&shapes[i][0], &shapes[j][0]),
                 (&shapes[j][0], &shapes[i][0]),
@@ -138,19 +187,21 @@ fn bridge(shapes: &Shapes, width: f64) -> (Path, [[f64; 2]; 2]) {
                     for (q, r) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
                         let n = nearest(p, *q, *r);
                         let distance = length(sub(n, p));
+                        let mid = [(p[0] + n[0]) * 0.5, (p[1] + n[1]) * 0.5];
+                        let center_dist = length(sub(mid, pair_center));
                         if distance < best.0 - 1e-9 {
-                            best = (distance, p, n);
+                            best = (distance, p, n, center_dist);
                         } else if (distance - best.0).abs() <= 1e-9
-                            && bridge_endpoint_less(p, n, [best.1, best.2])
+                            && bridge_tie_less(p, n, pair_center, &(best.1, best.2, best.3))
                         {
-                            best = (best.0.min(distance), p, n);
+                            best = (best.0.min(distance), p, n, center_dist);
                         }
                     }
                 }
             }
         }
     }
-    let (distance, a, b) = best;
+    let (distance, a, b, _) = best;
     if distance < 1e-9 {
         // A point contact still needs a web with positive area.
         return (

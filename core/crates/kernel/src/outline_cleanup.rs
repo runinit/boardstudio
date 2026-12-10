@@ -426,13 +426,17 @@ fn detect_mouths(
     settings: &OutlineRepairSettings,
 ) -> Vec<GapMouth> {
     let n = ring.len();
-    if n < 4 || path_signed_area(ring).abs() < 1e-9 {
+    let ring_area = path_signed_area(ring);
+    if n < 4 || ring_area.abs() < 1e-9 {
         return vec![];
     }
-    let mut mouths = vec![];
+    let ring_sign = ring_area.signum();
+    // Collect the largest-span valid mouth per start vertex `a`, then filter to maximal
+    // (non-dominated) mouths by pocket containment so the resulting mouth set is invariant
+    // under ring reversal and mirror reflection.
+    let mut candidates: Vec<(usize, usize, usize, f64, f64, f64)> = vec![];
     for a in 0..n {
-        let mut best: Option<(f64, usize, f64, f64)> = None;
-        for k in 2..n {
+        for k in (2..n).rev() {
             let b = (a + k) % n;
             if (ring[b][0] - ring[a][0]).abs() > settings.maximum_gap_span
                 || (ring[b][1] - ring[a][1]).abs() > settings.maximum_gap_span
@@ -452,7 +456,9 @@ fn detect_mouths(
                 continue;
             };
             if depth < MIN_GAP_DEPTH_MM
-                || (turn < ENCLOSED_TURN_RAD && depth > settings.maximum_gap_span / 2.0)
+                || (turn < ENCLOSED_TURN_RAD
+                    && (span > settings.maximum_gap_span * (turn / 2.0).sin() + 1e-6
+                        || depth > settings.maximum_gap_span / 2.0))
             {
                 continue;
             }
@@ -460,14 +466,11 @@ fn detect_mouths(
             gap_ring.push(ring[a]);
             gap_ring.extend(pocket.iter().map(|&i| ring[i]));
             gap_ring.push(ring[b]);
-            let area = path_signed_area(&gap_ring).abs();
-            if area < MIN_GAP_AREA_MM2 {
-                continue;
-            }
-            // Largest area wins: the full mouth (staircase landings, U-notch lips)
-            // outranks diagonal sub-mouths, so clusters union to a flat fill instead
-            // of a residual V where symmetric diagonals cross.
-            if best.is_some_and(|(best_area, ..)| area <= best_area) {
+            // An exterior concave pocket lies on the outside of `ring` and therefore winds
+            // opposite to `ring` itself; chains wrapping the long way around the body share
+            // `ring`'s sign and must be rejected.
+            let gap_signed_area = path_signed_area(&gap_ring);
+            if gap_signed_area * ring_sign >= -MIN_GAP_AREA_MM2 {
                 continue;
             }
             if !chord_outside(ring[a], ring[b], span, raw_rings) {
@@ -479,22 +482,27 @@ fn detect_mouths(
             if isolates_material(&gap_ring, ring, a, b, &pocket, raw_rings) {
                 continue;
             }
-            best = Some((area, b, depth, turn));
-        }
-        if let Some((_, b, depth, turn)) = best {
-            let chord = sub(ring[b], ring[a]);
-            mouths.push(GapMouth {
-                span: chord[0].hypot(chord[1]),
-                depth,
-                raw_turn_rad: turn,
-                start: a,
-                end: b,
-                tan_in: raw_tangent(ring, a, false),
-                tan_out: raw_tangent(ring, b, true),
-            });
+            candidates.push((a, b, k, span, depth, turn));
+            break;
         }
     }
-    mouths
+    candidates
+        .iter()
+        .filter(|&&(a1, _, k1, ..)| {
+            !candidates
+                .iter()
+                .any(|&(a2, _, k2, ..)| k2 > k1 && ((a1 + n - a2) % n) + k1 <= k2)
+        })
+        .map(|&(a, b, _, span, depth, turn)| GapMouth {
+            span,
+            depth,
+            raw_turn_rad: turn,
+            start: a,
+            end: b,
+            tan_in: raw_tangent(ring, a, false),
+            tan_out: raw_tangent(ring, b, true),
+        })
+        .collect()
 }
 
 /// Forward pocket vertex indices from `a` to `b`, exclusive of both endpoints.
@@ -838,7 +846,7 @@ fn bezier_fill(ring: &Path, mouth: &GapMouth, raw_rings: &[(&Path, [f64; 4])]) -
         sample_cubic(a, c1, c2, b, MAX_CHORD_ERROR_MM, 0, &mut bridge);
         if bridge_clear_of_raw(&bridge, raw_rings) {
             let mut fill = bridge;
-            fill.extend(pocket.iter().copied());
+            fill.extend(pocket.iter().rev().copied());
             if fill.len() >= 3 && simple(&fill) && path_signed_area(&fill).abs() > 1e-6 {
                 return Some(fill);
             }
