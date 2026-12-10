@@ -44,11 +44,7 @@ pub fn Select(props: SelectProps) -> Element {
         use_choice_popup(props.open, (props.default_open)(), props.on_open_change);
     let primitive_open = use_memo(move || Some(open()));
     let mut internal_value = use_signal(|| props.default_value);
-    let value = use_memo(move || {
-        props
-            .value
-            .map_or_else(|| internal_value(), |value| value())
-    });
+    let value = use_memo(move || props.value.map_or_else(&*internal_value, |value| value()));
     let choose = use_callback(move |value: Option<String>| {
         if open() && !(props.disabled)() {
             // Close before calling the owner, which can replace the field or its options.

@@ -22,4 +22,3 @@ pub(in crate::objects) fn glyph(tool: T, quick: bool, deg: f64, stroke: &str) ->
         (T::Origin, _) => rsx! {},
     }
 }
-
