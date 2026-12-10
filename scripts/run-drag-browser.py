@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import os
 from pathlib import Path
 import re
@@ -440,7 +441,13 @@ class Smoke:
         require(without_revision(undone) == without_revision(before), "3D drag Undo changed saved content")
 
     def drag(self):
-        self.button("Fit board")
+        # The ToolDock redesign dropped Layout's bottom-dock Fit board control;
+        # use it when a workspace still offers it, otherwise the opening camera
+        # already frames the board for the drag checks.
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => (el.getAttribute('aria-label') || el.textContent.trim()) === 'Fit board'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Fit board")
         self.scope("Part")
         part_id = self.evaluate("document.querySelector(arguments[0]).dataset.partId", PART)
         matrix_id = part_id.removeprefix("matrix/").rsplit("/", 1)[0]
@@ -448,13 +455,22 @@ class Smoke:
         self.scope("Column")
         before = self.project()
         scene = self.evaluate(SCENE)
-        self.gesture("Stagger cancel", '[aria-label="Drag to stagger"]', scene, cancel=True)
+        self.button("Stagger")
+        self.gesture("Stagger cancel", HIT_AREA, scene, cancel=True)
         wait_for(lambda: self.evaluate(SCENE) == scene, "Escape restoring the scene")
         self.saved()
         require(self.project() == before, "Stagger cancel wrote an IndexedDB revision")
         print("PASS Stagger cancel", flush=True)
-        self.commit_and_undo("Ctrl Offset handle", '[aria-label="Drag to offset column"]',
-                             matrix_id, "columnLayout", ctrl=True)
+        self.button("Offset")
+        self.commit_and_undo("Column Offset tool", HIT_AREA,
+                             matrix_id, "columnCells")
+        # The ToolDock redesign dropped Layout's 2D/3D footer toggle; exercise
+        # the 3D segment only where a workspace still offers the switch.
+        if not self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => (el.getAttribute('aria-label') || el.textContent.trim()) === '3D'
+                    && el.getClientRects().length && !el.disabled)"""):
+            print("SKIP Layout 3D handle rail (no 3D view toggle in this chrome)", flush=True)
+            return
         before_3d = self.project()
         self.observe_3d_drag()
         self.button("3D")
@@ -1963,9 +1979,26 @@ def p95(values):
 
 
 def verify_edit(name, field, before, after):
-    require({key: value for key, value in before.items() if key != field}
-            == {key: value for key, value in after.items() if key != field},
+    excluded = "cells" if field == "columnCells" else field
+    require({key: value for key, value in before.items() if key != excluded}
+            == {key: value for key, value in after.items() if key != excluded},
             f"{name}: changed unrelated fields in the saved matrix")
+    if field == "columnCells":
+        # The Offset tool in Column scope writes one uniform per-cell offset
+        # for every cell in the dragged column; `columnLayout` is not used.
+        require({key: value for key, value in before.items() if key != "cells"}
+                == {key: value for key, value in after.items() if key != "cells"},
+                f"{name}: changed fields besides cells in the saved matrix")
+        def cell_offsets(matrix):
+            return {(cell["row"], cell["column"]): cell.get("offset") for cell in matrix.get("cells", [])}
+        left, right = cell_offsets(before), cell_offsets(after)
+        changed = {cell for cell in left.keys() | right.keys() if left.get(cell) != right.get(cell)}
+        require(changed and all(column == 1 for _, column in changed),
+                f"{name}: expected only column 1 cell offsets to change, got {changed}")
+        offsets = {json.dumps(right[cell], sort_keys=True) for cell in changed}
+        require(len(offsets) == 1 and all(right[cell] for cell in changed),
+                f"{name}: column cell offsets are not one uniform offset: {[right[c] for c in changed]}")
+        return
     if field == "cells":
         def cell_offsets(matrix):
             return {(cell["row"], cell["column"]): cell["offset"] for cell in matrix.get(field, [])
