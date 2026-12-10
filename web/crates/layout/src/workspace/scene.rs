@@ -26,7 +26,8 @@ mod stage_tests;
 pub(crate) use inputs::LayoutCanvasInputs;
 use live_hits::layout_live_hit_overlay;
 use overlays::{
-    finding_marker_draft, placement_preview, scene_placement_previews, use_layout_rails,
+    finding_marker_draft, placement_preview, scene_placement_previews, snap_guide_overlay,
+    use_layout_rails,
 };
 use stage_3d::{LayoutMorphProps, use_layout_assembly, use_projected_rail};
 
@@ -173,6 +174,7 @@ fn render_layout_svg(
         input.zoom_surface_size,
     );
     let markers_draft = finding_marker_draft(input, focused_keycaps_finding, outline_inspector);
+    let snap_guides = snap_guide_overlay(input.snap_guide, width, input.zoom_surface_size);
     let live_hits = layout_live_hit_overlay(input, width);
 
     let world_bounds = camera.bounds;
@@ -243,6 +245,7 @@ fn render_layout_svg(
                     on_part_pointer_down: input.pointer.part_pointer_down,
                 }
                 {place_preview}
+                {snap_guides}
                 {markers_draft}
                 {live_hits}
             }

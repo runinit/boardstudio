@@ -200,6 +200,8 @@ mod reactive {
         pub is_previewing: Memo<bool>,
         pub has_gesture: Memo<bool>,
         pub snap_guide: Signal<Option<SnapGuide>>,
+        /// Transient snap guide for active catalogue part placement preview (cleared on scope/commit/cancel).
+        pub placement_snap_guide: Signal<Option<SnapGuide>>,
         pub scope: Signal<Option<Scope>>,
         pub selection: Signal<SelectionSlice>,
         pub camera: Signal<CameraState>,
@@ -396,6 +398,7 @@ mod reactive {
             let display_preview = use_signal(move || initial_preview);
             let is_previewing = use_memo(move || display_preview.read().is_some());
             let snap_guide = use_signal(move || initial_snap_guide);
+            let placement_snap_guide = use_signal(|| None);
             let scope = use_signal(move || initial_scope);
             let selection = use_signal(move || initial_selection);
             let camera = use_signal(move || initial_camera);
@@ -425,6 +428,7 @@ mod reactive {
                 is_previewing,
                 has_gesture,
                 snap_guide,
+                placement_snap_guide,
                 scope,
                 selection,
                 camera,
@@ -602,6 +606,7 @@ mod reactive {
 
             if let Some(scope) = next_scope {
                 set_if_changed(self.scope, scope);
+                set_if_changed(self.placement_snap_guide, None);
             }
             if let Some((doc_bundle, scene_bundle, selection, camera, durability, interaction)) =
                 session_updates

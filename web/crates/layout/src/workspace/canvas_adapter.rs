@@ -8,9 +8,12 @@ use crate::objects::{
     MatrixTransformController, MirroredPairMove, MirroredPairSession, ScopedTreeContext,
     TreeContext, context_for_cell, context_for_part, gesture_snap_inputs,
 };
+use crate::part_placement::plan::{
+    PlacementSnapResult, board_contours_for_board, snap_placement_with_contours,
+};
 use crate::part_placement::{
     ActivePartPlacement, PartPlacementSession, PlacementSnapOptions, placement_gap,
-    pointer_release_commits, snap_placement_at,
+    pointer_release_commits,
 };
 use crate::runtime::Runtime;
 use crate::workspace::canvas::{MatrixPointerDown, PartPointerDown};
@@ -18,7 +21,9 @@ use crate::workspace::input::LayoutInput;
 use crate::workspace::pending_picks::{apply_pending_anchor_pick, apply_pending_splay_origin_pick};
 use crate::workspace::selection_handlers::layout_owner_is_current as owner_ok;
 use CanvasMode as Mode;
-use boardstudio_application::{ReadModel, Scope, SelectionMode, resolved_document};
+use boardstudio_application::{
+    ReadModel, Scope, SelectionMode, interactions::SnapGuide, resolved_document,
+};
 use boardstudio_model::model::{Position, Vec2};
 use boardstudio_web_layout_core::interaction::InteractionEffect;
 use boardstudio_web_ui_model::{
@@ -61,6 +66,7 @@ pub(crate) struct CanvasSurface {
     pub transform_inspector: Option<MatrixTransformController>,
     pub layout_target: Option<Signal<Option<String>>>,
     pub range_ids: Rc<Vec<String>>,
+    pub placement_snap_guide: Signal<Option<SnapGuide>>,
 }
 
 #[derive(Clone)]
@@ -244,6 +250,7 @@ pub(crate) fn make_canvas_gesture_host(host: CanvasGestureHostInput) -> CanvasGe
                         transform_inspector: None,
                         layout_target,
                         range_ids: Rc::default(),
+                        placement_snap_guide: store.placement_snap_guide,
                     },
                     navigation: navigation.clone(),
                     placement: None,
@@ -300,6 +307,7 @@ pub(crate) fn build_canvas_pointer(input: CanvasPointerInput) -> LayoutPointer {
         transform_inspector: Some(transform_inspector),
         layout_target,
         range_ids: Rc::new(visible_ids),
+        placement_snap_guide: store.placement_snap_guide,
     });
     let m = s.clone();
     let o = s.clone();
@@ -682,12 +690,15 @@ impl CanvasSurface {
 }
 
 impl CanvasAdapter {
-    fn snap_part(&self, active: &ActivePartPlacement, pt: Vec2, free: bool) -> Vec2 {
+    fn snap_part(&self, active: &ActivePartPlacement, pt: Vec2, free: bool) -> PlacementSnapResult {
         let s = &self.surface;
         let model = s.runtime.model();
-        if model.accepted.is_none() {
-            return pt;
-        }
+        let Some(accepted) = model.accepted.as_ref() else {
+            return PlacementSnapResult {
+                at: pt,
+                guide: None,
+            };
+        };
         let cfg = s.layout_state.snap_settings().read().clone();
         let pitch = matrix_snap_parameters(&model, &active.owner.scope, &s.adapter, None).0;
         let opts = PlacementSnapOptions {
@@ -697,12 +708,15 @@ impl CanvasAdapter {
             free,
             pitch,
         };
-        snap_placement_at(
+        let board_contours =
+            board_contours_for_board(&accepted.document, &accepted.scene, &active.owner.board_id);
+        snap_placement_with_contours(
             &active.snap_document,
             &active.owner.board_id,
             &active.pending,
             pt,
             opts,
+            board_contours,
         )
     }
 
@@ -742,11 +756,13 @@ impl CanvasAdapter {
             Mode::PlacingPart => {
                 if let (Some(a), Some(pt)) = (&pl.part.projection, s.world_pt(ptr)) {
                     let m = &pl.part;
-                    (if commit { m.on_commit } else { m.on_move }).call(self.snap_part(
-                        a,
-                        pt,
-                        ptr.alt_key(),
-                    ));
+                    let snapped = self.snap_part(a, pt, ptr.alt_key());
+                    let next_guide = (!commit).then_some(snapped.guide).flatten();
+                    if *s.placement_snap_guide.peek() != next_guide {
+                        let mut sig = s.placement_snap_guide;
+                        sig.set(next_guide);
+                    }
+                    (if commit { m.on_commit } else { m.on_move }).call(snapped.at);
                 }
             }
             _ => {}

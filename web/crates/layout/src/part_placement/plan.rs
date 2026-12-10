@@ -1,10 +1,12 @@
 //! Pure placement planning: part construction, snap policy and atomic document
 //! proposals. Compiles natively so its unit tests run under `cargo test`; the browser
 //! hook in `super::hook` is the only part that touches the canvas DOM.
+use boardstudio_application::interactions::SnapGuide;
 use boardstudio_model::mechanical::pair as mirror_pair_math;
 use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
 use boardstudio_model::model::{
-    EditOperation, OutlineFeature, Part, PartDefinition, PartKind, Pose2, ProjectDoc, Side, Vec2,
+    Contour, EditOperation, OutlineFeature, Part, PartDefinition, PartKind, Pose2, ProjectDoc,
+    SceneDelta, Side, Vec2,
 };
 use boardstudio_web_ui_model::state::LayoutSnapSettings;
 
@@ -195,6 +197,30 @@ pub fn placement_gap(settings: &LayoutSnapSettings) -> Option<f64> {
     crate::objects::gesture_snap_inputs(settings, None, None).gap
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacementSnapResult {
+    pub at: Vec2,
+    pub guide: Option<SnapGuide>,
+}
+
+/// Active board's outline contours from `SceneDelta` (falling back to legacy
+/// single-board `scene.contours` when `board_contours` has no entry).
+pub fn board_contours_for_board<'a>(
+    document: &ProjectDoc,
+    scene: &'a SceneDelta,
+    board_id: &str,
+) -> Option<&'a [Contour]> {
+    scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == board_id)
+        .map(|entry| entry.contours.as_slice())
+        .or_else(|| {
+            (document.boards.len() <= 1 && !scene.contours.is_empty())
+                .then_some(scene.contours.as_slice())
+        })
+}
+
 pub fn snap_placement_at(
     document: &ProjectDoc,
     board_id: &str,
@@ -202,25 +228,48 @@ pub fn snap_placement_at(
     at: Vec2,
     options: PlacementSnapOptions,
 ) -> Vec2 {
+    snap_placement_with_contours(document, board_id, pending, at, options, None).at
+}
+
+pub fn snap_placement_with_contours(
+    document: &ProjectDoc,
+    board_id: &str,
+    pending: &PendingPart,
+    at: Vec2,
+    options: PlacementSnapOptions,
+    board_contours: Option<&[Contour]>,
+) -> PlacementSnapResult {
     if options.free {
-        return at;
+        return PlacementSnapResult { at, guide: None };
     }
     // Ticket 08 decision 1: snap units are the selected pitch x the snap fraction;
     // 19.05 mm applies only when no matrix is selected.
     let grid = grid_snap_point(at, options.snap_fraction, options.pitch);
     if !options.geometry_snap {
-        return grid;
+        return PlacementSnapResult {
+            at: grid,
+            guide: None,
+        };
     }
     let mut moving = pending.part.clone();
     moving.pose.at = at;
-    boardstudio_application::interactions::snap_part_in_board(
+    match boardstudio_application::interactions::snap_part_in_board_with_contours(
         document,
         board_id,
         &moving,
         2.0,
         options.gap,
-    )
-    .map_or(grid, |guide| guide.at)
+        board_contours,
+    ) {
+        Some(guide) => PlacementSnapResult {
+            at: guide.at,
+            guide: Some(guide),
+        },
+        None => PlacementSnapResult {
+            at: grid,
+            guide: None,
+        },
+    }
 }
 
 pub fn placement_operation(
