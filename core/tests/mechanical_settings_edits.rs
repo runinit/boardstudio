@@ -120,7 +120,7 @@ fn mx_generator() -> PartGenerator {
 
 fn anchor(id: &str, anchor: f64) -> MechanicalGasketAnchor {
     MechanicalGasketAnchor {
-        length: Some(12.0),
+        length: Some(30.0),
         width: Some(3.0),
         placement: Some(GasketPlacement::User),
         id: id.into(),
