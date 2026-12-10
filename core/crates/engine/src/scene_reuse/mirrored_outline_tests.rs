@@ -206,7 +206,11 @@ fn mirrored_companion_placement_recomposes_even_without_outline_classification()
 }
 
 #[test]
-fn mirrored_wall_with_new_closure_geometry_recomposes() {
+fn mirrored_wall_with_outboard_closures_projects_no_pcb_holes() {
+    // The fixture's suggested closures sit on the case rim outside the PCB
+    // outline, so they are Case-only outboard closures: initializing them
+    // must not project floating PCB drills, and the mirrored outline inputs
+    // are unchanged, so outline reuse stays allowed.
     let mut doc = fixture();
     let config = doc.mechanical.as_mut().unwrap();
     config.closure_mounts = None;
@@ -218,16 +222,29 @@ fn mirrored_wall_with_new_closure_geometry_recomposes() {
         .unwrap();
     let (mut warm, mut full, opened) = independent_open(&doc);
     let cmd = command(opened.document.revision, wall(2.6, Some(Box::new(hole))));
-    assert!(!guard(&warm, &cmd));
+    assert!(guard(&warm, &cmd));
     let after = compare_commit(&mut warm, &mut full, cmd);
+    let mechanical = after.document.mechanical.as_ref().unwrap();
+    assert_eq!(mechanical.wall_thickness, 2.6);
     assert!(
-        after
+        mechanical
+            .closure_mounts
+            .as_ref()
+            .is_some_and(|mounts| !mounts.is_empty()),
+        "closure initialization should persist the suggested mounts"
+    );
+    assert!(
+        !after
             .document
             .parts
             .iter()
-            .any(|part| part.id.starts_with("case-closure/"))
+            .any(|part| part.id.starts_with("case-closure/")),
+        "outboard closures must not project PCB holes"
     );
-    assert!(after.document.definitions.len() > opened.document.definitions.len());
+    assert_eq!(
+        after.document.definitions.len(),
+        opened.document.definitions.len()
+    );
 }
 
 #[test]

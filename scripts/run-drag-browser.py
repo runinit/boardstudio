@@ -153,6 +153,15 @@ class Smoke:
         x, y = self.point(selector, name, scroll=True)
         input_actions(self.browser, "pointer", move(x, y), DOWN, UP)
 
+    def project_menu_undo(self):
+        """Undo through Project → Undo; there is no standalone Undo button."""
+        self.click('[aria-label="Project"]')
+        self.click('[role="menuitem"]', "Undo")
+        wait_for(lambda: self.evaluate(
+            "[...document.querySelectorAll('[role=\"menuitem\"]')]"
+            ".every(el => !el.getClientRects().length)"),
+            "Project menu close after Undo", 10)
+
     def select_option(self, name, option):
         self.button(name)
         self.click(f'[role="listbox"][aria-label="{name}"] [role="option"]', option)
@@ -310,7 +319,7 @@ class Smoke:
         verify_edit(name, field, original, changed)
         require(self.evaluate(SCENE) != scene, f"{name}: saved edit did not reach the scene")
         print(f"PASS {name}", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), f"{name} durable Undo")
         require(without_revision(undone) == without_revision(before), f"{name}: Undo changed saved project content")
         wait_for(lambda: self.evaluate(SCENE) == scene, f"{name} Undo restoring the scene")
@@ -426,7 +435,7 @@ class Smoke:
                 and result["count"] == count + 1,
                 f"Expected one canonical handoff to the moved, pickable cap: {result}")
         print("PASS 3D live drag, retained pick and canonical handoff", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), "3D drag durable Undo")
         require(without_revision(undone) == without_revision(before), "3D drag Undo changed saved content")
 
@@ -1070,7 +1079,7 @@ class Smoke:
                 and after_anchors[support_id] != before_anchors.get(support_id),
                 f"saved anchor for {support_id} did not move: {before_anchors} -> {after_anchors}")
         print("PASS Case live gasket release, canonical handoff and saved anchor", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), "gasket drag durable Undo", 60)
         require(without_revision(undone) == without_revision(before),
                 "gasket live drag Undo changed saved content")
@@ -1119,7 +1128,7 @@ class Smoke:
                     el.textContent.includes('Exact case geometry ready.'))"""),
                 "exact geometry after mount save", 120)
             print("PASS Case live mount highlight and placement Apply", flush=True)
-            self.button("Undo")
+            self.project_menu_undo()
             undone = wait_for(lambda: self.persisted_after(after["revision"]), "mount drag durable Undo", 60)
             require(without_revision(undone) == without_revision(before),
                     "mount live drag Undo changed saved content")
@@ -1434,7 +1443,7 @@ class Smoke:
                 f"expected persisted rail {selected_rail_id} length ~ {clean_delta}, got {applied_anchors}")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry after magnetic Apply", 120)
         print("PASS Case magnetic single-revision Apply", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(applied["revision"]),
                           "magnetic Apply durable Undo", 60)
         require(without_revision(undone) == without_revision(apply_base),
@@ -1643,8 +1652,8 @@ class Smoke:
                 f"ArrowRight nudge was not a real 0.1 mm step: {x_before} -> {x_keyed}")
         require(self.project()["revision"] == revision_before_drag,
                 "keyboard nudging committed before Apply")
-        nudge_xy = self.point(PLACEMENT_NUDGE_RIGHT)
-        input_actions(self.browser, "pointer", move(*nudge_xy), DOWN, UP)
+        # The nudge pad can sit below the inspector fold; click() scrolls it into view.
+        self.click(PLACEMENT_NUDGE_RIGHT)
         x_nudged = wait_for(lambda: (val if (val := selected_x()) is not None
                                      and abs(val - x_keyed) > 1e-4 else None),
                             "X coordinate after nudge-button step", 10)
@@ -1710,7 +1719,7 @@ class Smoke:
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after construction change", 120)
         self.placement_open()
-        self.button("Undo")
+        self.project_menu_undo()
         wait_for(lambda: self.evaluate("document.querySelector(arguments[0])",
                                        PLACEMENT_PANEL),
                  "placement panel surviving the construction Undo", 30)
@@ -1770,7 +1779,7 @@ class Smoke:
                     el.textContent.includes('Exact case geometry ready.'))"""),
                 "exact geometry after placement Apply", 120)
             print("PASS Case placement single-revision Apply", flush=True)
-            self.button("Undo")
+            self.project_menu_undo()
             undone = wait_for(lambda: self.persisted_after(applied["revision"]),
                               "placement Apply durable Undo", 60)
             require(without_revision(undone) == without_revision(apply_base),
