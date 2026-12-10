@@ -1,5 +1,9 @@
 use super::*;
 
+// Interpolated (dynamic) below so native VirtualDom assertions can observe
+// it: static template text never appears in the mutation log.
+const PORT_FLUSH_HINT: &str = "Its port edge stays flush with the board outline automatically; a custom part edge margin overrides that.";
+
 pub(super) fn outline_controls(
     owner: &LayoutComponentInspectorOwner,
     placement: &ComponentPosition,
@@ -97,6 +101,11 @@ pub(super) fn outline_controls(
                             },
                         }
                     }
+                    if placement.has_port_interfaces && outline.margin.is_none() {
+                        p { class: "od-hint m-0",
+                            "{PORT_FLUSH_HINT}"
+                        }
+                    }
                 }
                 CheckboxField {
                     inline: true,
@@ -120,5 +129,94 @@ pub(super) fn outline_controls(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_application::{SessionEpoch, SnapshotToken};
+
+    fn owner() -> LayoutComponentInspectorOwner {
+        LayoutComponentInspectorOwner {
+            scope: Scope {
+                session_epoch: SessionEpoch(1),
+                scope_epoch: 0,
+                document_id: "doc".into(),
+                board_id: "board".into(),
+                instance_id: None,
+            },
+            snapshot_token: SnapshotToken(1),
+            revision: 1,
+            context_generation: 1,
+            part_id: "part".into(),
+            selected_part_ids: vec!["part".into()],
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct FixtureProps {
+        margin: Option<f64>,
+        has_port_interfaces: bool,
+    }
+
+    #[component]
+    fn fixture(props: FixtureProps) -> Element {
+        let owner = owner();
+        let placement = ComponentPosition {
+            position: Vec2 { x: 1.0, y: 2.0 },
+            outline: PartOutline {
+                excluded: false,
+                margin: props.margin,
+                allow_body_overhang: false,
+            },
+            has_port_interfaces: props.has_port_interfaces,
+        };
+        let identity: ComponentInspectorDraftOwner = (
+            owner.scope.clone(),
+            owner.context_generation,
+            owner.part_id.clone(),
+            owner.selected_part_ids.clone(),
+        );
+        let display = props.margin.map(|v| v.to_string()).unwrap_or_default();
+        outline_controls(
+            &owner,
+            &placement,
+            false,
+            EventHandler::new(|_| {}),
+            use_signal(|| None::<String>),
+            MarginDraft {
+                signal: use_signal(|| None::<ComponentInspectorDraftEntry>),
+                identity: &identity,
+                display: &display,
+            },
+        )
+    }
+
+    fn rendered(props: FixtureProps) -> String {
+        let mut dom = VirtualDom::new_with_props(fixture, props);
+        format!("{:?}", dom.rebuild_to_vec())
+    }
+
+    #[test]
+    fn port_flush_hint_shows_only_on_board_margin_with_port_interfaces() {
+        let board_margin = rendered(FixtureProps {
+            margin: None,
+            has_port_interfaces: true,
+        });
+        assert!(board_margin.contains("Use board margin"));
+        for fragment in ["stays flush", "overrides that"] {
+            assert!(board_margin.contains(fragment), "missing {fragment}");
+        }
+        let custom_margin = rendered(FixtureProps {
+            margin: Some(1.5),
+            has_port_interfaces: true,
+        });
+        assert!(!custom_margin.contains("stays flush"));
+        let no_ports = rendered(FixtureProps {
+            margin: None,
+            has_port_interfaces: false,
+        });
+        assert!(!no_ports.contains("stays flush"));
     }
 }

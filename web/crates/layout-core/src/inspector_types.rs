@@ -29,6 +29,10 @@ pub struct ComponentHeader {
 pub struct ComponentPosition {
     pub position: Vec2,
     pub outline: PartOutline,
+    /// Whether the part's definition (or its footprint registry entry) declares
+    /// edge-access port interfaces, so the automatic envelope holds its port
+    /// edge flush with the board outline while it uses the board margin.
+    pub has_port_interfaces: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

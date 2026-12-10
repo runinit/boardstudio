@@ -174,6 +174,12 @@ pub fn layout_component_inspector_projection(
                 part.pose.at
             },
             outline: part.outline.clone().unwrap_or_else(PartOutline::default),
+            // Declared interfaces win; saved definitions predate the metadata
+            // and fall back to the footprints registry at merged parameters.
+            has_port_interfaces: !boardstudio_core_kernel::ports::resolve_interfaces(
+                part, definition,
+            )
+            .is_empty(),
         },
         layout_binding: inspector::ComponentLayoutBinding {
             layout_id: active_layout.map(|layout| layout.id.clone()),
