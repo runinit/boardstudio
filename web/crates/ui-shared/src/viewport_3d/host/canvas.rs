@@ -60,7 +60,10 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
     let host = use_hook(|| Rc::new(RefCell::new(None::<Rc<RendererPageHost>>)));
     let canvas = use_hook(|| Rc::new(RefCell::new(None::<crate::dom::Element>)));
     let pointer = use_hook(|| Rc::new(RefCell::new(None::<PointerOwner>)));
-    let drag_tool = use_signal(crate::viewport_3d::camera::CameraDragTool::default);
+    let local_drag_tool = use_signal(crate::viewport_3d::camera::CameraDragTool::default);
+    let stage_drag_tool = try_use_context::<crate::viewport_3d::camera::StageCameraDragTool>()
+        .filter(|_| props.connect_stage_bridge);
+    let drag_tool = stage_drag_tool.map_or(local_drag_tool, |stage| stage.tool);
     let space_held = use_hook(|| Rc::new(Cell::new(false)));
     let _space_listeners =
         use_hook(|| Rc::new(RendererPageHost::space_pan_listeners(space_held.clone())));
@@ -184,6 +187,7 @@ pub(super) fn MountedCanvas(props: ViewportCanvas) -> Element {
             status,
             camera,
             drag_tool,
+            drag_tool_in_dock: stage_drag_tool.is_some_and(|stage| (stage.in_dock)()),
             select_layer,
             change_display,
             hide_inline_toolbar: props.hide_inline_toolbar,

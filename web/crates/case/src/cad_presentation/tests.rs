@@ -246,11 +246,12 @@ struct StatusLine {
 fn status_line(dom: &VirtualDom, node: &VNode) -> Option<StatusLine> {
     find_in_vnode(dom, node, node.template.roots, &mut |n, tag, attrs, _| {
         let class = element_attr(n, attrs, "class").unwrap_or_default();
-        (tag == "p" && class.contains("order-[9]")).then(|| StatusLine {
+        let mode = element_attr(n, attrs, "data-cad-preview-mode");
+        (tag == "p" && mode.is_some()).then(|| StatusLine {
             class,
             role: element_attr(n, attrs, "role"),
             live: element_attr(n, attrs, "aria-live"),
-            mode: element_attr(n, attrs, "data-cad-preview-mode"),
+            mode,
         })
     })
 }
@@ -570,15 +571,15 @@ fn pending_preview_toggle_keeps_transient_status_in_the_absolute_overlay() {
     assert_eq!(
         baseline
             .iter()
-            .filter(|marker| marker.contains("order-[9]"))
+            .filter(|marker| marker.contains("sr-only"))
             .count(),
         1,
-        "only the persistent status line stays in flow: {baseline:?}"
+        "only assistive status copy remains alongside the viewport: {baseline:?}"
     );
     let status = status_line(&dom, root).expect("persistent status line");
     assert!(
-        status.class.contains("h-7"),
-        "fixed single-line height: {}",
+        status.class.contains("sr-only"),
+        "status must not reserve a visible strip: {}",
         status.class
     );
     assert_eq!(status.role.as_deref(), Some("status"));
@@ -631,29 +632,28 @@ fn pending_preview_toggle_keeps_transient_status_in_the_absolute_overlay() {
     assert_eq!(flex_flow_markers(&baseline), flex_flow_markers(&restored));
     assert_eq!(find(&dom, "CaseViewport"), Some(viewport.clone()));
 
-    // Preview errors keep `role="alert"` and the retry action in the overlay.
+    // The issue trigger stays available while its detail and retry action wait for the popover.
     let reason = "The PCB source no longer matches its saved digest.";
     slices.native_case_preview.set(NativeCasePreviewSlice {
         snapshot: Some(PtrRc(preview)),
         error: Some(reason.into()),
         ..Default::default()
     });
-    assert!(publishes_text(&mut dom, reason));
+    assert!(publishes_text(&mut dom, "1 error"));
     let root = dom.base_scope().root_node();
     let banners = overlay_banners(&dom, root);
     assert!(
-        banners.iter().any(|banner| {
-            banner.tag == "p"
-                && banner.role.as_deref() == Some("alert")
-                && banner.texts.iter().any(|text| text == reason)
-        }),
-        "error keeps role=alert in the overlay: {banners:?}"
+        banners
+            .iter()
+            .all(|banner| banner.role.as_deref() != Some("alert")),
+        "closed popover must not mount inline alerts: {banners:?}"
     );
     assert!(
         banners
             .iter()
-            .any(|banner| banner.texts.iter().any(|text| text == "Retry PCB preview")),
-        "error keeps its retry action in the overlay: {banners:?}"
+            .any(|banner| banner.tag == "button"
+                && banner.texts.iter().any(|text| text == "1 error")),
+        "preview failure must expose the persistent popover trigger: {banners:?}"
     );
     let errored = flow_markers(&dom, root).expect("case assembly section");
     assert_eq!(flex_flow_markers(&baseline), flex_flow_markers(&errored));
@@ -696,7 +696,7 @@ fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
         error: Some(reason.into()),
         ..Default::default()
     });
-    assert!(publishes_text(&mut dom, reason));
+    assert!(publishes_text(&mut dom, "1 error"));
 
     slices.native_case_preview.set(NativeCasePreviewSlice {
         snapshot: Some(PtrRc(preview.clone())),
@@ -860,7 +860,7 @@ fn case_tool_dock_menus_reflect_display_state_without_host_rerender() {
 }
 
 #[test]
-fn panel_caps_error_blockers_at_two_and_exposes_inspect_all_button() {
+fn panel_groups_mechanical_blockers_in_one_persistent_popover() {
     use boardstudio_model::model::{Finding, Scope as FindingScope, Severity};
 
     let runtime = new_native_runtime();
@@ -932,14 +932,14 @@ fn panel_caps_error_blockers_at_two_and_exposes_inspect_all_button() {
         .collect();
     assert_eq!(
         alerts.len(),
-        2,
-        "overlay alerts must be capped at 2: {banners:?}"
+        0,
+        "closed popover must not mount inline alerts: {banners:?}"
     );
     assert!(
         banners
             .iter()
-            .any(|b| b.tag == "button" && b.texts.iter().any(|t| t.contains("Inspect all (5)"))),
-        "expected Inspect all summary button: {banners:?}"
+            .any(|b| b.tag == "button" && b.texts.iter().any(|t| t == "5 errors")),
+        "expected one summary for all five errors: {banners:?}"
     );
 }
 

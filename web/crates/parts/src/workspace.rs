@@ -547,6 +547,8 @@ mod tests {
 
     #[test]
     fn parts_layers_menu_exposes_preview_layers_in_2d_and_split() {
+        use boardstudio_web_ui_shared::tool_dock::{DockEdge, ToolDockContext};
+
         fn host() -> Element {
             let layers = use_signal(|| StageLayersSnapshot {
                 definition_id: "mx".to_owned(),
@@ -557,17 +559,27 @@ mod tests {
                 }],
             });
             let visibility = use_signal(Visibility::default);
+            let open_menu = use_signal(|| Some("layers"));
+            let edge = use_signal(|| DockEdge::Bottom);
+            use_context_provider(|| ToolDockContext { open_menu, edge });
             rsx! {
-                ToolDock { aria_label: "Parts tools",
-                    PartsLayersMenu {
-                        mode: PartsViewMode::Split,
-                        stage_layers: PartsStageViewLayers { layers, visibility },
-                    }
+                PartsLayersMenu {
+                    mode: PartsViewMode::Split,
+                    stage_layers: PartsStageViewLayers { layers, visibility },
                 }
             }
         }
         let mut dom = VirtualDom::new(host);
         dom.rebuild_to_vec();
+        for _ in 0..4 {
+            dom.render_immediate_to_vec();
+            let mut work = std::pin::pin!(dom.wait_for_work());
+            let _ = std::future::Future::poll(
+                work.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            );
+        }
+        dom.render_immediate_to_vec();
         let mut labels = Vec::new();
         let mut roles = Vec::new();
         let mut checked = Vec::new();
@@ -582,7 +594,7 @@ mod tests {
             &mut checked,
         );
         assert!(labels.iter().any(|label| label == "Layers"));
-        assert!(roles.iter().any(|role| role == "menuitemradio"));
+        assert!(roles.iter().any(|role| role == "menuitemcheckbox"));
         assert!(checked.iter().any(|state| state == "true"));
     }
 

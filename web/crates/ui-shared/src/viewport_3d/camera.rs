@@ -1,8 +1,17 @@
+use dioxus::prelude::{ReadSignal, Signal};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CameraDragTool {
     #[default]
     Orbit,
     Pan,
+}
+
+/// The workbench stage and its dock share the selected drag gesture.
+#[derive(Clone, Copy)]
+pub struct StageCameraDragTool {
+    pub tool: Signal<CameraDragTool>,
+    pub in_dock: ReadSignal<bool>,
 }
 
 pub(super) fn wheel_zoom(delta: f64) -> f64 {

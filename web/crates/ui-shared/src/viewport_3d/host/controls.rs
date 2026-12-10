@@ -231,6 +231,7 @@ pub(crate) fn ViewerChrome(
     status: Signal<String>,
     camera: EventHandler<Viewport3dCommand>,
     drag_tool: Signal<CameraDragTool>,
+    #[props(default)] drag_tool_in_dock: bool,
     select_layer: EventHandler<String>,
     change_display: EventHandler<CaseDisplay>,
     #[props(default)] hide_inline_toolbar: bool,
@@ -390,7 +391,9 @@ pub(crate) fn ViewerChrome(
                 }
                 {children}
                 {stage_overlay}
-                CameraDragControls { drag_tool }
+                if !drag_tool_in_dock {
+                    CameraDragControls { drag_tool }
+                }
                 if let Some(message) = overlay.gesture_message.as_deref() {
                     p { class: "pointer-events-none absolute top-14 left-3 z-[3] m-0 max-w-[calc(100%-24px)] rounded-sm border border-border bg-card px-2 py-1.5 text-foreground", role: "status", "aria-label": "Case edit guidance", "{message}" }
                 }
@@ -830,8 +833,7 @@ mod tests {
                 preset.as_str()
             );
             // Every preset must dispatch to a renderer view name.
-            let _action: CameraAction =
-                viewport_command_action(Viewport3dCommand::View(preset));
+            let _action: CameraAction = viewport_command_action(Viewport3dCommand::View(preset));
         }
         assert_eq!(
             CAMERA_VIEWS

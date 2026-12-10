@@ -69,6 +69,24 @@ pub(super) fn dock_stage(
     let grid_pattern_id = format!("parts-drafting-grid-{}", dioxus::core::current_scope_id().0);
     rsx! {
         section { class: "parts-preview", "aria-label": "Parts footprint preview",
+            if content_2d.is_some() {
+                svg {
+                    class: "parts-drafting-grid",
+                    width: "100%",
+                    height: "100%",
+                    "aria-hidden": "true",
+                    defs {
+                        pattern {
+                            id: "{grid_pattern_id}",
+                            width: "20",
+                            height: "20",
+                            pattern_units: "userSpaceOnUse",
+                            circle { cx: "1", cy: "1", r: "1" }
+                        }
+                    }
+                    rect { width: "100%", height: "100%", fill: "url(#{grid_pattern_id})" }
+                }
+            }
             div { class: "parts-preview-flow",
                 header { class: "parts-stage-header",
                     h2 { "{heading}" }
@@ -103,22 +121,6 @@ pub(super) fn dock_stage(
                                 }
                             }
                             div { class: "parts-pane-drawing",
-                                svg {
-                                    class: "parts-drafting-grid",
-                                    width: "100%",
-                                    height: "100%",
-                                    "aria-hidden": "true",
-                                    defs {
-                                        pattern {
-                                            id: "{grid_pattern_id}",
-                                            width: "20",
-                                            height: "20",
-                                            pattern_units: "userSpaceOnUse",
-                                            circle { cx: "1", cy: "1", r: "1" }
-                                        }
-                                    }
-                                    rect { width: "100%", height: "100%", fill: "url(#{grid_pattern_id})" }
-                                }
                                 div { id: "stage-2d", class: "parts-pane-surface", "data-stage-mode": "2d",
                                     {content_2d}
                                 }

@@ -73,7 +73,7 @@ impl PartialEq for CasePanelBodyActions {
 struct CasePanelSettings {
     blocked_owner: Option<ScopedOwner>,
     assembly: Option<(ScopedOwner, PtrRc<MechanicalAssembly>)>,
-    errors: Rc<[Finding]>,
+    error_count: usize,
 }
 
 #[cfg(test)]
@@ -156,13 +156,12 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
                         .and_then(|scene| scene.assembly.as_ref()),
                 )
                 .map(|(owner, assembly)| (owner.clone(), PtrRc(assembly.clone()))),
-            errors: settings.scene.as_ref().map_or_else(Rc::default, |scene| {
+            error_count: settings.scene.as_ref().map_or(0, |scene| {
                 scene
                     .findings
                     .iter()
                     .filter(|finding| finding.severity == Severity::Error)
-                    .cloned()
-                    .collect()
+                    .count()
             }),
         }
     });
@@ -314,34 +313,35 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
         "pointer-events-none absolute inset-x-3 bottom-9 z-[6] flex max-w-[min(70%,420px)] flex-col items-start gap-1.5"
     };
     let show_generation_retry = generation_failed && generation_ready && !generation_busy;
-    let has_error_blockers = !generation_ready && !generation_failed && !settings.errors.is_empty();
-    let extra_error_count = settings.errors.len().saturating_sub(2);
-    let show_transient_overlay =
-        show_generation_retry || has_error_blockers || preview.pending || preview.error.is_some();
+    let mechanical_errors = if generation_ready {
+        0
+    } else {
+        settings.error_count
+    };
+    let preview_error = preview.error.filter(|_| !preview.pending);
+    let show_transient_overlay = show_generation_retry
+        || mechanical_errors > 0
+        || preview.pending
+        || preview_error.is_some()
+        || generation_busy;
     rsx! {
         section { class: "relative flex h-full min-h-0 flex-1 flex-col gap-0 overflow-hidden bg-canvas p-0 [&_h2]:m-0 [&_p]:m-0", "aria-label": "Case assembly",
-            p { class: "order-[9] m-0 h-7 flex-none truncate px-3 leading-7 text-xs text-muted-foreground", role: "status", "aria-live": "polite", "data-cad-preview-mode": preview_mode, title: "{title}", "{title}" }
+            p { class: "sr-only", role: "status", "aria-live": "polite", "data-cad-preview-mode": preview_mode, "{title}" }
             if show_transient_overlay {
                 div { class: "{overlay_class}",
                     if show_generation_retry {
                         Button { variant: ButtonVariant::Secondary, class: "pointer-events-auto shadow-sm", onclick: move |_| on_generate.call(()), "Retry generation" }
                     }
-                    if has_error_blockers {
-                        for finding in settings.errors.iter().take(2) {
-                            p { key: "{finding.id}", class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs text-destructive shadow-sm", role: "alert", "{finding.message}" }
-                        }
-                        if extra_error_count > 0 {
-                            CaseDiagnosticsPopover {
-                                key: "{settings.blocked_owner.as_ref().map(|owner| owner.scope.scope_epoch).unwrap_or_default()}",
-                                total: settings.errors.len(), additional: extra_error_count,
-                            }
+                    if mechanical_errors > 0 || preview_error.is_some() {
+                        CaseDiagnosticsPopover {
+                            key: "{settings.blocked_owner.as_ref().map(|owner| owner.scope.scope_epoch).unwrap_or_default()}",
+                            mechanical_errors, preview_error, retry_preview,
                         }
                     }
                     if preview.pending {
                         p { class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs leading-[1.35] text-muted-foreground shadow-sm", role: "status", "aria-live": "polite", "Preparing the accepted PCB preview…" }
-                    } else if let Some(error) = preview.error {
-                        p { class: "pointer-events-auto m-0 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs leading-[1.35] text-destructive shadow-sm", role: "alert", "{error}" }
-                        Button { variant: ButtonVariant::Secondary, class: "pointer-events-auto shadow-sm", onclick: move |_| retry_preview.call(()), "Retry PCB preview" }
+                    } else if generation_busy {
+                        p { class: "rounded-md bg-card px-2.5 py-1.5 text-xs text-muted-foreground shadow-sm", aria_hidden: "true", "{title}" }
                     }
                 }
             }
@@ -368,7 +368,13 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
 }
 
 #[component]
-fn CaseDiagnosticsPopover(total: usize, additional: usize) -> Element {
+fn CaseDiagnosticsPopover(
+    mechanical_errors: usize,
+    preview_error: Option<String>,
+    retry_preview: EventHandler<()>,
+) -> Element {
+    use boardstudio_web_ui_shared::ui::icons::TriangleAlert;
+
     let mut open = use_signal(|| false);
     let heading_id =
         use_hook(|| format!("case-diagnostics-{}", dioxus::core::current_scope_id().0));
@@ -379,20 +385,34 @@ fn CaseDiagnosticsPopover(total: usize, additional: usize) -> Element {
             settings.current().on_show_finding.call(id);
         }
     });
+    let count = mechanical_errors + usize::from(preview_error.is_some());
+    let label = if count == 1 {
+        "1 error".to_owned()
+    } else {
+        format!("{count} errors")
+    };
     rsx! {
         Popover { class: "pointer-events-auto", is_modal: false, open: Some(open()),
             on_open_change: move |next| open.set(next),
-            PopoverTrigger { class: "shadow-sm",
+            PopoverTrigger { class: "border border-border bg-card text-destructive shadow-sm [@media(pointer:coarse)]:min-h-control-touch",
                 "data-case-diagnostics-trigger": "",
-                "+{additional} more errors · Inspect all ({total})"
+                TriangleAlert { class: "size-4" }
+                span { aria_live: "polite", "{label}" }
             }
             PopoverContent { class: "case-diagnostics-popover", aria_labelledby: "{heading_id}",
                 div { class: "mb-2 flex items-center justify-between gap-2",
-                    h3 { id: "{heading_id}", class: "m-0 text-sm font-semibold", "Mechanical diagnostics" }
+                    h3 { id: "{heading_id}", class: "m-0 text-sm font-semibold", "Case diagnostics" }
                     Button { variant: ButtonVariant::Ghost, size: boardstudio_web_ui_shared::ui::button::ButtonSize::Sm,
                         onclick: move |_| open.set(false), "Close" }
                 }
-                crate::mechanical_settings::MechanicalDiagnosticsPopup { on_show_finding: show_finding }
+                if let Some(error) = preview_error {
+                    p { class: "mb-2 text-sm text-destructive", role: "alert", "{error}" }
+                    Button { variant: ButtonVariant::Secondary,
+                        onclick: move |_| retry_preview.call(()), "Retry PCB preview" }
+                }
+                if mechanical_errors > 0 {
+                    crate::mechanical_settings::MechanicalDiagnosticsPopup { on_show_finding: show_finding }
+                }
             }
         }
     }

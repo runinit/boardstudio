@@ -92,7 +92,9 @@ pub fn project(
         .iter(&doc.parts)
         .map(|(p, def)| {
             let s = doc.keycaps.as_ref().and_then(|k| k.keys.get(&p.id));
-            let pose = transforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
+            let mut pose = transforms.get(p.id.as_str()).copied().unwrap_or(p.pose);
+            // Switch orientation rotates the footprint, not the keycap legend.
+            pose.rotation -= boardstudio_model::matrix::doc_part_orientation_offset(doc, &p.id);
             let title = binding_title_for(
                 hardware_bindings,
                 &p.id,
@@ -175,8 +177,8 @@ mod tests {
     use dioxus::prelude::*;
     use std::sync::Arc;
 
-    const MATRIX_KEY: &str = "matrix/left/0";
-    const MATRIX_COMPONENT: &str = "matrix/left/0/diode";
+    const MATRIX_KEY: &str = "matrix/left/r0c0";
+    const MATRIX_COMPONENT: &str = "matrix/left/r0c0/diode";
 
     fn split_board() -> (AcceptedSnapshot, Scope) {
         let mut doc = TestDoc::new("p")
@@ -313,6 +315,25 @@ mod tests {
         }
         assert!(project(&snap, None, "left", "base").is_none());
         assert!(keycaps_scene::project(&snap, &scope, "right").is_none());
+    }
+
+    #[test]
+    fn north_facing_switch_preserves_keymap_legend_orientation() {
+        let (mut snap, scope) = split_board();
+        let expected = snap.scene.transforms[0].pose;
+        let matrix = &mut Arc::make_mut(&mut snap.document).matrices[0];
+        matrix.cells.push(
+            serde_json::from_value(serde_json::json!({
+                "row": 0, "column": 0, "enabled": true, "rotation": 180.0,
+                "variant": "preset/choc/north"
+            }))
+            .unwrap(),
+        );
+        Arc::make_mut(&mut snap.scene).transforms[0].pose.rotation += 180.0;
+
+        let view = project(&snap, Some(&scope), "left", "base").unwrap();
+        assert_eq!(view.keys[0].id.as_ref(), MATRIX_KEY);
+        assert_eq!(view.keys[0].pose, expected);
     }
 
     #[test]
