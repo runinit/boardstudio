@@ -1,5 +1,5 @@
 use super::*;
-use crate::interactions::{DragSnapOptions, MagneticSnapState, normalize_drag};
+use crate::interactions::{DragSnapOptions, MagneticSnapState, normalize_drag_with_contours};
 
 #[derive(Clone, Debug)]
 pub(super) struct Gesture {
@@ -151,7 +151,17 @@ impl Session {
             .filter(|(gesture, _)| gesture.pointer_id == pointer_id)?;
         g.pixels_per_world = pixels_per_world.or(g.pixels_per_world);
         g.alt = alt;
-        let (positions, guide) = normalize_drag(
+        let board_contours = snapshot
+            .scene
+            .board_contours
+            .iter()
+            .find(|entry| entry.board_id == self.model.active_board_id)
+            .map(|entry| entry.contours.as_slice())
+            .or_else(|| {
+                (snapshot.document.boards.len() <= 1 && !snapshot.scene.contours.is_empty())
+                    .then_some(snapshot.scene.contours.as_slice())
+            });
+        let (positions, guide) = normalize_drag_with_contours(
             &snapshot.document,
             &g.start,
             positions,
@@ -166,6 +176,7 @@ impl Session {
                 pixels_per_world: g.pixels_per_world,
                 state: &mut g.snap_state,
             },
+            board_contours,
         );
         self.model.snap_guide = guide;
         g.changed = positions != g.start;
