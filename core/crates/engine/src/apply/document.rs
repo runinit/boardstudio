@@ -240,6 +240,23 @@ fn apply_replace_document(
     prepared.scripts.clear();
     layout::resolve(&mut prepared)?;
     generators::document_error(&prepared)?;
+    // Decision 2: generator-parameter edits arrive as whole-document
+    // replacements; the ones touching an auto-placed tab take ownership of it.
+    for accepted_part in &accepted.parts {
+        let Some(prepared_part) = prepared
+            .parts
+            .iter_mut()
+            .find(|part| part.id == accepted_part.id)
+        else {
+            continue;
+        };
+        if accepted_part.generator_parameters != prepared_part.generator_parameters
+            && crate::mechanical::gasket::shared::is_auto_placed_gasket_tab(accepted_part)
+            && crate::mechanical::gasket::shared::is_auto_placed_gasket_tab(prepared_part)
+        {
+            super::promote_auto_gasket_tab(prepared_part);
+        }
+    }
     *doc = prepared;
     // A wholesale replacement can add or remove a physical member without the
     // typed pair operations. Reconcile ownership against the accepted state so

@@ -113,8 +113,8 @@ pub(super) fn apply_change(
 /// processes without moving generated holes, while geometry edits move holes
 /// without touching processes. One table answers both so the two
 /// classifications cannot drift apart. (Outline-cache invalidation follows the
-/// projection arm with one exception - floating-PCB `SetArchitecture`
-/// auto-places outline-relevant gasket-tab parts - handled in `affects_outline`.)
+/// projection arm with one exception - `SetArchitecture` transitions place or
+/// remove outline-relevant gasket-tab parts - handled in `affects_outline`.)
 ///
 /// Only the clearance dimension changes a generated closure-hole diameter, so
 /// it is the one `SetDimension` field that projects; battery, opening and
@@ -227,12 +227,9 @@ pub fn requires_projection(change: &MechanicalChange) -> bool {
 }
 
 pub fn affects_outline(change: &MechanicalChange) -> bool {
-    requires_projection(change)
-        || matches!(
-            change,
-            MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
-                carrier: GasketCarrier::Pcb,
-                ..
-            }))
-        )
+    // Any architecture edit can place (entering PCB gasket) or remove
+    // (leaving it, Decision 1) outline-relevant gasket-tab parts. The
+    // direction needs the before-configuration, which this classifier does
+    // not see, so every `SetArchitecture` invalidates the outline cache.
+    requires_projection(change) || matches!(change, MechanicalChange::SetArchitecture(_))
 }

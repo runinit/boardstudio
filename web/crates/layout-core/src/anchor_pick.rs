@@ -114,6 +114,7 @@ fn retargeted_matrix_anchor(current: &MatrixAnchor, target: &PickTarget) -> Matr
 /// A fresh part anchor at `target` with full Follow.
 fn fresh_part_anchor(target: &PickTarget, follow: Follow) -> PartAnchor {
     PartAnchor {
+        edge: None,
         matrix_id: target.matrix_id.clone(),
         row: target.row,
         column: target.column,
@@ -893,6 +894,7 @@ mod tests {
                         splay: 0.0,
                         offset: boardstudio_model::model::Vec2 { x: 0.0, y: 0.0 },
                         rotation: 0.0,
+                        edge: None,
                     },
                 },
                 "Core carries the stored values, so the op ships zeroes"
@@ -1070,6 +1072,7 @@ mod tests {
                 splay: 0.0,
                 offset: Vec2::default(),
                 rotation: 0.0,
+                edge: None,
             }),
         });
         doc

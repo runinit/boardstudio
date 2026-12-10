@@ -31,10 +31,12 @@
 
 use super::splay::rotate;
 use super::{evaluation, layout, member_id};
-use crate::geometry2d::{add, sub};
+use crate::geometry2d::{add, inside_outline, point_segment_distance, sub};
 use crate::model::{
-    Follow, MirroredItemKind, Part, PartAnchor, PartAnchorValueChange, Pose2, ProjectDoc, Vec2,
+    Contour, EdgeAnchor, Follow, MirroredItemKind, Part, PartAnchor, PartAnchorValueChange, Pose2,
+    ProjectDoc, Vec2,
 };
+use std::cell::Cell;
 
 fn zero() -> Vec2 {
     Vec2::default()
@@ -115,8 +117,15 @@ fn filtered(anchor: &PartAnchor, key: Pose2) -> Pose2 {
 /// The derived board-space pose of an anchored part, or `None` when detached
 /// (or unresolvable). Members and companions never derive: their poses belong
 /// to the matrix refresh.
+///
+/// Slice 2 edge anchors resolve first: the pose derives from the named board
+/// edge, falling back to the stored pose (via this `None`) when the edge is
+/// gone or the root would leave its PCB body.
 pub fn evaluate(doc: &ProjectDoc, part: &Part) -> Option<Pose2> {
     let anchor = part.anchor.as_ref()?;
+    if anchor.is_edge() {
+        return evaluate_edge(doc, part, anchor);
+    }
     if layout::is_member_or_companion(doc, &part.id) {
         return None;
     }
@@ -173,6 +182,7 @@ fn solve_for_pose(anchor: &PartAnchor, key: Pose2, board: Pose2) -> PartAnchor {
         splay: 0.0,
         offset: zero(),
         rotation: board.rotation - base.rotation,
+        edge: anchor.edge.clone(),
     }
 }
 
@@ -218,6 +228,9 @@ pub fn validate_target(
     part: &Part,
     anchor: &PartAnchor,
 ) -> Result<(String, Pose2), String> {
+    if anchor.is_edge() {
+        return validate_edge_target(doc, part, anchor);
+    }
     let part_id = part.id.as_str();
     ensure_anchorable(doc, part)?;
     let layout_id = part_layout_id(doc, part_id)
@@ -293,6 +306,7 @@ fn mirror_values(values: &PartAnchor, is_controller: bool) -> PartAnchor {
             y: values.offset.y,
         },
         rotation: -values.rotation + if is_controller { 0.0 } else { 180.0 },
+        edge: values.edge.clone(),
     }
 }
 
@@ -338,6 +352,11 @@ pub fn map_anchor_for_mirror(
     partner_layout_id: &str,
     is_controller: bool,
 ) -> Option<PartAnchor> {
+    // Edge anchors mirror through mirrored pairs (the projector reflects the
+    // edge fingerprint), never through legacy layout correspondences.
+    if anchor.is_edge() {
+        return None;
+    }
     let matrix_id = counterpart_matrix_id(doc, &anchor.matrix_id, partner_layout_id)?;
     let mut mapped = mirror_values(anchor, is_controller);
     mapped.matrix_id = matrix_id;
@@ -432,6 +451,11 @@ pub fn set_follow(
         .ok_or_else(|| format!("Part {part_id} has no anchor"))?
         .clone();
     ensure_anchorable(doc, &part)?;
+    if existing.is_edge() {
+        return Err(format!(
+            "Part {part_id} follows a board edge; Follow is column vocabulary and does not apply to edge anchors"
+        ));
+    }
     let layout_id = part_layout_id(doc, part_id)
         .ok_or_else(|| format!("Part {part_id} is not on a layout and cannot anchor"))?;
     let key = anchor_key_pose(doc, &existing, &layout_id).ok_or_else(|| {
@@ -482,6 +506,11 @@ pub fn set_value(
         .ok_or_else(|| format!("Part {part_id} has no anchor"))?
         .clone();
     ensure_unlocked_independent(doc, &part)?;
+    if existing.is_edge() {
+        return Err(format!(
+            "Part {part_id} is edge-anchored; drag it to re-anchor along its edge or detach it first"
+        ));
+    }
     let mut anchor = existing;
     match change {
         PartAnchorValueChange::Spread(value) => anchor.spread = *value,
@@ -510,6 +539,11 @@ fn write_anchor_source(
     part_id: &str,
     authority_anchor: &PartAnchor,
 ) -> Result<Vec<String>, String> {
+    if authority_anchor.is_edge() {
+        return Err(format!(
+            "Part {part_id} follows a board edge, which legacy layout links cannot mirror; use a mirrored pair"
+        ));
+    }
     let Some((_, record)) = layout::part_correspondence(doc, part_id) else {
         let Some(part) = doc.parts.iter_mut().find(|part| part.id == part_id) else {
             return Err(format!("Unknown part {part_id}"));
@@ -601,6 +635,9 @@ pub fn move_anchored(
         .as_ref()
         .ok_or_else(|| format!("Part {part_id} has no anchor"))?
         .clone();
+    if anchor.is_edge() {
+        return move_edge_anchored(doc, part_id, board_at);
+    }
     let layout_id = part_layout_id(doc, part_id)
         .ok_or_else(|| format!("Part {part_id} is not on a layout and cannot anchor"))?;
     let key = anchor_key_pose(doc, &anchor, &layout_id).ok_or_else(|| {
@@ -700,12 +737,443 @@ pub fn drop_anchor(doc: &ProjectDoc, layout_id: &str, board: Pose2) -> Option<Pa
                     splay: 0.0,
                     offset: zero(),
                     rotation: 0.0,
+                    edge: None,
                 };
                 best = Some((solve_for_pose(&anchor, pose, board), distance));
             }
         }
     }
     best.map(|(anchor, _)| anchor)
+}
+
+// --- Slice 2 edge anchors ---------------------------------------------------
+//
+// An edge-anchored gasket tab derives its pose from a board-edge segment of
+// the resolved base outline (pre-tab, so the tab's own solid never feeds its
+// edge): the owning ring/region, the edge segment matching the placement-time
+// (`reference`, `outward`, `edge_length`) fingerprint, and `fraction` along
+// it, with rotation derived from the edge's own outward normal. Outline
+// edits, split-gap changes and `PartEnvelope` margin changes move the tab
+// with its edge; a missing edge (or a root leaving its PCB body) falls back
+// to the stored pose and the outline/tab validators report the existing
+// clear diagnostic instead of silently relocating the tab.
+//
+// The outline resolution inside evaluation is guarded: outline composition
+// itself evaluates tab poses, so a nested edge evaluation holds the stored
+// pose instead of resolving again.
+
+/// The outward of a candidate edge must agree with the anchor fingerprint at
+/// least this well (dot product against a unit outward), so a tab never jumps
+/// to a perpendicular or opposite edge.
+const EDGE_OUTWARD_MIN_DOT: f64 = 0.5;
+/// The anchored edge may move this far from its placement reference (margin
+/// and vertex edits) before the anchor no longer matches it.
+const EDGE_MATCH_RADIUS_MM: f64 = 5.0;
+/// Collinear-run merge budget: `cross <= budget * (len_a + len_b)`. Merges
+/// grid-snap kinks on composed outlines while keeping real corners.
+const EDGE_MERGE_CROSS_PER_MM: f64 = 0.05;
+/// Root probe depth inside the edge, mirroring the canonical tab root overlap.
+const EDGE_ROOT_OVERLAP_MM: f64 = 1.0;
+
+thread_local! {
+    static EDGE_OUTLINE_GUARD: Cell<bool> = const { Cell::new(false) };
+}
+
+struct EdgeOutlineGuard;
+
+impl EdgeOutlineGuard {
+    fn enter() -> Option<Self> {
+        EDGE_OUTLINE_GUARD.with(|flag| {
+            if flag.get() {
+                None
+            } else {
+                flag.set(true);
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for EdgeOutlineGuard {
+    fn drop(&mut self) {
+        EDGE_OUTLINE_GUARD.with(|flag| flag.set(false));
+    }
+}
+
+/// One merged, counter-clockwise-normalized outer-ring edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingEdge {
+    pub a: Vec2,
+    pub b: Vec2,
+    pub tangent: Vec2,
+    pub outward: Vec2,
+    pub length: f64,
+}
+
+fn collinear(a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let abx = b.x - a.x;
+    let aby = b.y - a.y;
+    let bcx = c.x - b.x;
+    let bcy = c.y - b.y;
+    if abx * bcx + aby * bcy <= 0.0 {
+        return false;
+    }
+    let cross = (abx * bcy - aby * bcx).abs();
+    cross <= EDGE_MERGE_CROSS_PER_MM * (abx.hypot(aby) + bcx.hypot(bcy))
+}
+
+/// Merged outer-ring edges: counter-clockwise-normalized (matching the shared
+/// canonical tab frames, whose outward is `(tangent.y, -tangent.x)`) with
+/// collinear runs folded, so a vertex inserted on the tab's edge does not
+/// change its identity.
+pub fn merged_ring_edges(points: &[Vec2]) -> Vec<RingEdge> {
+    let mut pts: Vec<Vec2> = points.to_vec();
+    if pts.len() >= 2 && pts.first() == pts.last() {
+        pts.pop();
+    }
+    if pts.len() < 3 {
+        return Vec::new();
+    }
+    if boardstudio_contracts::polygon_signed_area(&pts) < 0.0 {
+        pts.reverse();
+    }
+    let n = pts.len();
+    // Rotate to a true corner so collinear runs never wrap around index 0.
+    let Some(start) = (0..n).find(|&i| !collinear(pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]))
+    else {
+        return Vec::new();
+    };
+    if start != 0 {
+        pts.rotate_left(start);
+    }
+    let mut edges = Vec::new();
+    let mut run = 0usize;
+    for i in 1..n {
+        let next = if i + 1 < n { pts[i + 1] } else { pts[0] };
+        if collinear(pts[run], pts[i], next) {
+            continue;
+        }
+        push_ring_edge(&mut edges, pts[run], pts[i]);
+        run = i;
+    }
+    push_ring_edge(&mut edges, pts[run], pts[0]);
+    edges
+}
+
+fn push_ring_edge(edges: &mut Vec<RingEdge>, a: Vec2, b: Vec2) {
+    let length = (b.x - a.x).hypot(b.y - a.y);
+    if length <= 1e-9 {
+        return;
+    }
+    let tangent = Vec2 {
+        x: (b.x - a.x) / length,
+        y: (b.y - a.y) / length,
+    };
+    edges.push(RingEdge {
+        a,
+        b,
+        tangent,
+        outward: Vec2 {
+            x: tangent.y,
+            y: -tangent.x,
+        },
+        length,
+    });
+}
+
+/// Footprint-local +Y (tab outward) must map to the edge outward:
+/// `part_to_world` sends (0, 1) to (-sin θ, cos θ).
+fn edge_outward_rotation(outward: Vec2) -> f64 {
+    (-outward.x)
+        .atan2(outward.y)
+        .to_degrees()
+        .rem_euclid(360.0)
+}
+
+fn edge_values_valid(edge: &EdgeAnchor) -> bool {
+    edge.fraction.is_finite()
+        && (0.0..=1.0).contains(&edge.fraction)
+        && edge.reference.is_finite()
+        && edge.outward.is_finite()
+        && edge.outward.x.hypot(edge.outward.y) > 1e-9
+        && edge.edge_length.is_finite()
+        && edge.edge_length > 1e-9
+}
+
+/// Index of the `region` ring: `outline-{i}` parses to the ring index, a
+/// layout id resolves to the first ring containing one of its parts (mirroring
+/// the shared `region_id` attribution).
+fn region_ring_index(
+    doc: &ProjectDoc,
+    board_id: &str,
+    rings: &[&Contour],
+    region: &str,
+) -> Option<usize> {
+    if let Some(rest) = region.strip_prefix("outline-") {
+        return rest
+            .parse::<usize>()
+            .ok()
+            .filter(|index| *index < rings.len());
+    }
+    let layout = doc
+        .layouts
+        .iter()
+        .find(|layout| layout.id == region && layout.board_id == board_id)?;
+    let poses = layout::EvaluatedPartIndex::build(doc);
+    rings.iter().position(|ring| {
+        doc.parts.iter().any(|part| {
+            (layout.part_ids.contains(&part.id)
+                || layout
+                    .matrix_ids
+                    .iter()
+                    .any(|id| part.id.starts_with(&format!("matrix/{id}/"))))
+                && inside_outline(
+                    poses.evaluated_part_pose(part).at,
+                    std::slice::from_ref(*ring),
+                )
+        })
+    })
+}
+
+/// Rings with the `region` ring first: the anchor prefers its owning ring and
+/// falls back to the remaining rings geometrically (a mirrored copy whose
+/// region predates projection still matches its own ring).
+fn order_rings_for_region<'r>(
+    doc: &ProjectDoc,
+    board_id: &str,
+    rings: &[&'r Contour],
+    region: &str,
+) -> Vec<&'r Contour> {
+    let mut ordered: Vec<&Contour> = rings.to_vec();
+    if let Some(index) = region_ring_index(doc, board_id, rings, region) {
+        ordered.swap(0, index);
+    }
+    ordered
+}
+
+/// The pose of `edge` on `contours` (base outline, pre-tab), or `None` when no
+/// ring carries a matching edge or the root would not overlap exactly one PCB
+/// body. Pure over the given contours: no outline resolution of its own.
+fn edge_pose_on_contours(
+    doc: &ProjectDoc,
+    board_id: &str,
+    edge: &EdgeAnchor,
+    contours: &[Contour],
+) -> Option<Pose2> {
+    let rings: Vec<&Contour> = contours
+        .iter()
+        .filter(|contour| !contour.hole && contour.points.len() >= 3)
+        .collect();
+    if rings.is_empty() {
+        return None;
+    }
+    let norm = edge.outward.x.hypot(edge.outward.y);
+    let mut best: Option<(f64, Vec2, Vec2)> = None;
+    // Region-first order with a strict nearest comparison keeps the owning
+    // ring on ties while still matching mirrored copies geometrically.
+    for ring in order_rings_for_region(doc, board_id, &rings, &edge.region) {
+        for candidate in merged_ring_edges(&ring.points) {
+            // Length fingerprint: the same edge keeps its length across
+            // margin/vertex edits while a removed edge's neighbors differ.
+            if (candidate.length - edge.edge_length).abs() > 1.0 + 0.5 * edge.edge_length {
+                continue;
+            }
+            let dot = (candidate.outward.x * edge.outward.x
+                + candidate.outward.y * edge.outward.y)
+                / norm;
+            if dot <= EDGE_OUTWARD_MIN_DOT {
+                continue;
+            }
+            let dist = point_segment_distance(edge.reference, candidate.a, candidate.b);
+            if dist > EDGE_MATCH_RADIUS_MM {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(best_dist, _, _)| dist < *best_dist) {
+                let at = Vec2 {
+                    x: candidate.a.x + candidate.tangent.x * edge.fraction * candidate.length,
+                    y: candidate.a.y + candidate.tangent.y * edge.fraction * candidate.length,
+                };
+                best = Some((dist, at, candidate.outward));
+            }
+        }
+    }
+    let (_, at, outward) = best?;
+    let root = Vec2 {
+        x: at.x - outward.x * EDGE_ROOT_OVERLAP_MM,
+        y: at.y - outward.y * EDGE_ROOT_OVERLAP_MM,
+    };
+    let bodies = rings
+        .iter()
+        .filter(|ring| inside_outline(root, std::slice::from_ref(*ring)))
+        .count();
+    if bodies != 1 || !inside_outline(root, contours) {
+        return None;
+    }
+    Some(Pose2 {
+        at,
+        rotation: edge_outward_rotation(outward),
+    })
+}
+
+fn evaluate_edge(doc: &ProjectDoc, part: &Part, anchor: &PartAnchor) -> Option<Pose2> {
+    let edge = anchor.edge.as_ref()?;
+    if layout::is_member_or_companion(doc, &part.id) {
+        return None;
+    }
+    // A separately driven part keeps its solver-owned pose: constraints win
+    // over the anchor, like they win over a column anchor.
+    if !doc.constraints.is_empty()
+        && doc
+            .constraint_driving_part(&part.id)
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        return None;
+    }
+    if !edge_values_valid(edge) {
+        return None;
+    }
+    // Base contours only: the tab's own solid must never feed its edge, and
+    // the guard holds nested tab evaluations on their stored poses.
+    let _guard = EdgeOutlineGuard::enter()?;
+    let resolved = crate::geometry::resolve_board_outline_direct(doc, &edge.board_id).ok()?;
+    edge_pose_on_contours(doc, &edge.board_id, edge, &resolved.base_board_contours)
+}
+
+/// Resolve an [`EdgeAnchor`] for `at` on `rings`: the nearest merged edge to
+/// `at` (gated on `outward_hint` agreement when one is given), with `fraction`
+/// projected from `at`. Placement passes its site outward; drag re-anchoring
+/// passes none so a drop can switch edges; evaluation replays the fingerprint
+/// instead.
+pub fn edge_anchor_on_rings(
+    board_id: &str,
+    region: &str,
+    rings: &[Contour],
+    at: Vec2,
+    outward_hint: Option<Vec2>,
+) -> Option<EdgeAnchor> {
+    let mut best: Option<(f64, RingEdge)> = None;
+    for ring in rings.iter().filter(|contour| !contour.hole) {
+        for candidate in merged_ring_edges(&ring.points) {
+            if let Some(hint) = outward_hint {
+                let norm = hint.x.hypot(hint.y);
+                if norm <= 1e-9 {
+                    return None;
+                }
+                let dot =
+                    (candidate.outward.x * hint.x + candidate.outward.y * hint.y) / norm;
+                if dot <= EDGE_OUTWARD_MIN_DOT {
+                    continue;
+                }
+            }
+            let dist = point_segment_distance(at, candidate.a, candidate.b);
+            if best.as_ref().is_none_or(|(best_dist, _)| dist < *best_dist) {
+                best = Some((dist, candidate));
+            }
+        }
+    }
+    let (_, edge) = best?;
+    let along = ((at.x - edge.a.x) * edge.tangent.x + (at.y - edge.a.y) * edge.tangent.y)
+        / edge.length;
+    Some(EdgeAnchor {
+        board_id: board_id.to_owned(),
+        region: region.to_owned(),
+        fraction: along.clamp(0.0, 1.0),
+        reference: at,
+        outward: edge.outward,
+        edge_length: edge.length,
+    })
+}
+
+fn validate_edge_target(
+    doc: &ProjectDoc,
+    part: &Part,
+    anchor: &PartAnchor,
+) -> Result<(String, Pose2), String> {
+    let part_id = part.id.as_str();
+    let Some(edge) = anchor.edge.as_ref() else {
+        return Err(format!("Part {part_id} has no edge anchor"));
+    };
+    ensure_anchorable(doc, part)?;
+    if !doc.boards.iter().any(|board| board.id == edge.board_id) {
+        return Err(format!(
+            "Part {part_id} edge anchor board {} is missing",
+            edge.board_id
+        ));
+    }
+    let outline_index = edge
+        .region
+        .strip_prefix("outline-")
+        .filter(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|rest| rest.parse::<usize>().ok());
+    if outline_index.is_none()
+        && !doc
+            .layouts
+            .iter()
+            .any(|layout| layout.id == edge.region && layout.board_id == edge.board_id)
+    {
+        return Err(format!(
+            "Part {part_id} edge anchor region {} is missing",
+            edge.region
+        ));
+    }
+    if !edge_values_valid(edge) {
+        return Err(format!(
+            "Part {part_id} edge anchor needs a finite fraction, reference, nonzero outward and positive edge length"
+        ));
+    }
+    // Edge anchors name no key and need no homed layout (board-only tabs
+    // anchor to `outline-{i}` regions), so the layout slot reports the homed
+    // layout when one exists and the region otherwise; callers ignore it.
+    let owner = part_layout_id(doc, part_id).unwrap_or_else(|| edge.region.clone());
+    Ok((owner, part.pose))
+}
+
+/// Drag an edge-anchored tab: re-anchor to the nearest edge/fraction of the
+/// drop point (Decision 3a) instead of re-solving column values. A drop whose
+/// root would leave its single owning body refuses with the same guidance the
+/// tab validators report.
+fn move_edge_anchored(
+    doc: &mut ProjectDoc,
+    part_id: &str,
+    board_at: Vec2,
+) -> Result<Vec<String>, String> {
+    let part = anchor_owner(doc, part_id)?;
+    let anchor = part
+        .anchor
+        .as_ref()
+        .ok_or_else(|| format!("Part {part_id} has no anchor"))?
+        .clone();
+    let Some(edge) = anchor.edge.clone() else {
+        return Err(format!("Part {part_id} has no edge anchor"));
+    };
+    let guard = EdgeOutlineGuard::enter().ok_or_else(|| {
+        format!("Part {part_id} cannot re-anchor while the outline is resolving")
+    })?;
+    let resolved = crate::geometry::resolve_board_outline_direct(doc, &edge.board_id)
+        .map_err(|message| format!("Part {part_id} cannot re-anchor: {message}"))?;
+    let next = edge_anchor_on_rings(
+        &edge.board_id,
+        &edge.region,
+        &resolved.base_board_contours,
+        board_at,
+        None,
+    )
+    .ok_or_else(|| format!("Part {part_id} needs a nondegenerate PCB edge near its drop"))?;
+    if edge_pose_on_contours(doc, &edge.board_id, &next, &resolved.base_board_contours).is_none() {
+        return Err(format!(
+            "Gasket tab {part_id} must overlap exactly one PCB body; move it so its root overlaps the board edge."
+        ));
+    }
+    let mut updated = anchor;
+    updated.edge = Some(next);
+    let changed = write_anchor(doc, part_id, &updated)?;
+    // The write refreshed the stored pose while nested evaluation was
+    // guarded; refresh again unguarded so storage tracks the new edge.
+    drop(guard);
+    refresh_stored_pose(doc, part_id);
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -893,6 +1361,7 @@ mod tests {
             splay: 10.0,
             offset: Vec2 { x: 2.0, y: -4.0 },
             rotation: 12.0,
+            edge: None,
         };
         let controller_mapped = map_anchor_for_mirror(&doc, &anchor, "right", true).unwrap();
         assert_eq!(controller_mapped.matrix_id, "right_m");
@@ -924,6 +1393,7 @@ mod tests {
             splay: 0.0,
             offset: Vec2::default(),
             rotation: 15.0,
+            edge: None,
         };
         set_anchor(&mut doc, "u_left", &initial).unwrap();
         let before_left = layout::evaluated_part_pose(&doc, &doc.parts[2]);
@@ -975,5 +1445,273 @@ mod tests {
         assert!(doc.parts[2].anchor.is_none());
         assert!((doc.parts[2].pose.at.x - 18.0).abs() < 1e-9);
         assert!((doc.parts[2].pose.at.y - 30.0).abs() < 1e-9);
+    }
+
+    fn polygon(id: &str, points: Vec<Vec2>) -> OutlineFeature {
+        OutlineFeature::Polygon {
+            anchor_part_id: None,
+            id: id.into(),
+            points,
+            operation: Operation::Add,
+        }
+    }
+
+    fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
+        vec![
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ]
+    }
+
+    fn edge_anchor(fraction: f64, reference: Vec2, outward: Vec2, edge_length: f64) -> PartAnchor {
+        PartAnchor {
+            edge: Some(EdgeAnchor {
+                board_id: "board".into(),
+                region: "outline-0".into(),
+                fraction,
+                reference,
+                outward,
+                edge_length,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// One board with a 60 × 40 rectangular outline and an edge-anchored tab
+    /// mid-way along its bottom edge.
+    fn edge_doc() -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("edge", "Edge");
+        let mut board = board("board", vec!["tab"]);
+        board.outline_ids = vec!["outline".into()];
+        doc.boards.push(board);
+        doc.outline
+            .push(polygon("outline", rect_points(0.0, 0.0, 60.0, 40.0)));
+        let mut tab = part("tab", "tabdef", 30.0, 0.0);
+        tab.pose.rotation = 180.0;
+        tab.anchor = Some(edge_anchor(
+            0.5,
+            Vec2 { x: 30.0, y: 0.0 },
+            Vec2 { x: 0.0, y: -1.0 },
+            60.0,
+        ));
+        doc.parts = vec![tab];
+        doc
+    }
+
+    #[test]
+    fn edge_anchor_derives_pose_from_current_edge() {
+        let doc = edge_doc();
+        let pose = layout::evaluated_part_pose(&doc, &doc.parts[0]);
+        assert!((pose.at.x - 30.0).abs() < 1e-9, "{pose:?}");
+        assert!((pose.at.y - 0.0).abs() < 1e-9, "{pose:?}");
+        assert!((pose.rotation - 180.0).abs() < 1e-9, "{pose:?}");
+        // The indexed path agrees with the free function.
+        let index = layout::EvaluatedPartIndex::build(&doc);
+        assert_eq!(index.evaluated_part_pose(&doc.parts[0]), pose);
+    }
+
+    #[test]
+    fn edge_anchor_follows_outline_vertex_edits() {
+        let mut doc = edge_doc();
+        let OutlineFeature::Polygon { points, .. } = &mut doc.outline[0] else {
+            panic!("expected a polygon outline");
+        };
+        points[1] = Vec2 { x: 80.0, y: 0.0 };
+        let pose = layout::evaluated_part_pose(&doc, &doc.parts[0]);
+        // The bottom edge grew 60 → 80; the tab stays mid-edge.
+        assert!((pose.at.x - 40.0).abs() < 1e-9, "{pose:?}");
+        assert!((pose.at.y - 0.0).abs() < 1e-9, "{pose:?}");
+        assert!((pose.rotation - 180.0).abs() < 1e-9, "{pose:?}");
+    }
+
+    #[test]
+    fn edge_anchor_falls_back_to_stored_pose_when_edge_disappears() {
+        let mut doc = edge_doc();
+        // The bottom edge moves 20 mm up: outside the match radius, and the
+        // remaining edges fail the outward check.
+        doc.outline[0] = polygon("outline", rect_points(0.0, 20.0, 60.0, 40.0));
+        assert!(evaluate(&doc, &doc.parts[0].clone()).is_none());
+        let pose = layout::evaluated_part_pose(&doc, &doc.parts[0]);
+        assert_eq!(pose.at, Vec2 { x: 30.0, y: 0.0 });
+    }
+
+    #[test]
+    fn edge_anchor_resolves_slanted_edges() {
+        let mut doc = edge_doc();
+        doc.outline[0] = polygon(
+            "outline",
+            vec![
+                Vec2 { x: 0.0, y: 10.0 },
+                Vec2 { x: 60.0, y: 0.0 },
+                Vec2 { x: 60.0, y: 40.0 },
+                Vec2 { x: 0.0, y: 40.0 },
+            ],
+        );
+        // Bottom edge (0,10) → (60,0): length √(60² + 10²), outward tilted.
+        let length = 60.0f64.hypot(10.0);
+        let outward = Vec2 {
+            x: -10.0 / length,
+            y: -60.0 / length,
+        };
+        doc.parts[0].anchor = Some(edge_anchor(0.5, Vec2 { x: 30.0, y: 5.0 }, outward, length));
+        doc.parts[0].pose = Pose2 {
+            at: Vec2 { x: 30.0, y: 5.0 },
+            rotation: 0.0,
+        };
+        let pose = layout::evaluated_part_pose(&doc, &doc.parts[0]);
+        assert!((pose.at.x - 30.0).abs() < 1e-9, "{pose:?}");
+        assert!((pose.at.y - 5.0).abs() < 1e-9, "{pose:?}");
+        let expected = (-outward.x).atan2(outward.y).to_degrees().rem_euclid(360.0);
+        assert!((pose.rotation - expected).abs() < 1e-9, "{pose:?}");
+    }
+
+    #[test]
+    fn merged_ring_edges_folds_collinear_runs_and_normalizes_winding() {
+        // Clockwise rect with a collinear split on the bottom edge.
+        let points = vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 0.0, y: 40.0 },
+            Vec2 { x: 60.0, y: 40.0 },
+            Vec2 { x: 60.0, y: 0.0 },
+            Vec2 { x: 30.0, y: 0.0 },
+        ];
+        let edges = merged_ring_edges(&points);
+        assert_eq!(edges.len(), 4);
+        let bottom = edges
+            .iter()
+            .find(|edge| edge.outward.y < -0.9)
+            .unwrap();
+        assert!((bottom.length - 60.0).abs() < 1e-9);
+        assert!((bottom.a.x - 0.0).abs() < 1e-9);
+        assert!((bottom.b.x - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn move_edge_anchored_reanchors_to_nearest_edge() {
+        let mut doc = edge_doc();
+        // Drop on the right edge: the tab re-anchors there, re-oriented.
+        let changed = move_anchored(&mut doc, "tab", Vec2 { x: 60.0, y: 20.0 }).unwrap();
+        assert_eq!(changed, vec!["tab"]);
+        let edge = doc.parts[0].anchor.as_ref().unwrap().edge.clone().unwrap();
+        assert!((edge.fraction - 0.5).abs() < 1e-9);
+        assert!((edge.outward.x - 1.0).abs() < 1e-9);
+        assert!((edge.outward.y - 0.0).abs() < 1e-9);
+        let pose = layout::evaluated_part_pose(&doc, &doc.parts[0]);
+        assert!((pose.at.x - 60.0).abs() < 1e-9, "{pose:?}");
+        assert!((pose.at.y - 20.0).abs() < 1e-9, "{pose:?}");
+        assert!((pose.rotation - 270.0).abs() < 1e-9, "{pose:?}");
+        // Storage tracks the new edge (no stale pose after the drag).
+        assert!((doc.parts[0].pose.at.x - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn move_edge_anchored_refuses_a_root_leaving_its_body() {
+        let mut doc = edge_doc();
+        // A cutout just inside the bottom edge: a tab dropped above it would
+        // root in the void instead of PCB material.
+        doc.outline.push(OutlineFeature::Polygon {
+            anchor_part_id: None,
+            id: "cut".into(),
+            points: rect_points(20.0, 0.5, 40.0, 5.0),
+            operation: Operation::Subtract,
+        });
+        doc.boards[0].outline_ids.push("cut".into());
+        let err = move_anchored(&mut doc, "tab", Vec2 { x: 30.0, y: 0.0 }).unwrap_err();
+        assert!(
+            err.contains("must overlap exactly one PCB body"),
+            "unexpected refusal: {err}"
+        );
+    }
+
+    #[test]
+    fn edge_anchor_column_value_edits_refuse_and_detach_works() {
+        let mut doc = edge_doc();
+        let follow_err = set_follow(
+            &mut doc,
+            "tab",
+            &Follow {
+                x: false,
+                y: true,
+                rotation: true,
+            },
+        )
+        .unwrap_err();
+        assert!(follow_err.contains("Follow"), "{follow_err}");
+        let value_err = set_value(&mut doc, "tab", &PartAnchorValueChange::Spread(3.0)).unwrap_err();
+        assert!(value_err.contains("edge-anchored"), "{value_err}");
+        detach(&mut doc, "tab").unwrap();
+        assert!(doc.parts[0].anchor.is_none());
+        assert!((doc.parts[0].pose.at.x - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn validate_edge_target_checks_board_region_and_values() {
+        let doc = edge_doc();
+        let anchor = doc.parts[0].anchor.clone().unwrap();
+        validate_target(&doc, &doc.parts[0], &anchor).unwrap();
+        let mut bad_board = anchor.clone();
+        bad_board.edge.as_mut().unwrap().board_id = "missing".into();
+        assert!(validate_target(&doc, &doc.parts[0], &bad_board).is_err());
+        let mut bad_region = anchor.clone();
+        bad_region.edge.as_mut().unwrap().region = "outline-9".into();
+        // `outline-9` parses, so admission passes; evaluation finds no ring.
+        validate_target(&doc, &doc.parts[0], &bad_region).unwrap();
+        bad_region.edge.as_mut().unwrap().region = "nope".into();
+        assert!(validate_target(&doc, &doc.parts[0], &bad_region).is_err());
+        let mut bad_values = anchor.clone();
+        bad_values.edge.as_mut().unwrap().fraction = f64::NAN;
+        assert!(validate_target(&doc, &doc.parts[0], &bad_values).is_err());
+    }
+
+    #[test]
+    fn outline_resolution_with_edge_tabs_terminates_on_stored_poses() {
+        // The tab is an envelope member, so outline resolution evaluates its
+        // pose; the guard holds it on the stored pose instead of recursing.
+        let mut doc = ProjectDoc::empty("envelope", "Envelope");
+        let mut board = board("board", vec!["tab"]);
+        board.outline_ids = vec!["envelope".into()];
+        doc.boards.push(board);
+        doc.outline.push(OutlineFeature::PartEnvelope {
+            connections: vec![],
+            settings: OutlineSettings::default(),
+            id: "envelope".into(),
+            part_ids: vec!["tab".into()],
+            margin: 2.0,
+            operation: Operation::Add,
+        });
+        let definition: PartDefinition = serde_json::from_value(serde_json::json!({
+            "id": "tabdef", "name": "Tab", "kind": "custom",
+            "courtyard": [
+                {"x": -7.0, "y": -2.5}, {"x": 7.0, "y": -2.5},
+                {"x": 7.0, "y": 2.5}, {"x": -7.0, "y": 2.5}
+            ],
+            "pads": []
+        }))
+        .unwrap();
+        doc.definitions.push(definition);
+        let mut tab = part("tab", "tabdef", 30.0, 0.0);
+        tab.anchor = Some(edge_anchor(
+            0.5,
+            Vec2 { x: 30.0, y: -4.5 },
+            Vec2 { x: 0.0, y: -1.0 },
+            18.0,
+        ));
+        doc.parts = vec![tab];
+        let resolved = crate::geometry::resolve_board_outline_direct(&doc, "board").unwrap();
+        assert!(!resolved.base_board_contours.is_empty());
+        // The tab evaluates on the envelope edge, then follows a margin edit.
+        let before = layout::evaluated_part_pose(&doc, &doc.parts[0]);
+        let OutlineFeature::PartEnvelope { margin, .. } = &mut doc.outline[0] else {
+            panic!("expected an envelope outline");
+        };
+        *margin = 4.0;
+        let after = layout::evaluated_part_pose(&doc, &doc.parts[0]);
+        assert!((before.at.x - after.at.x).abs() < 1e-6, "{before:?} {after:?}");
+        assert!(
+            (after.at.y - before.at.y + 2.0).abs() < 1e-6,
+            "{before:?} {after:?}"
+        );
     }
 }

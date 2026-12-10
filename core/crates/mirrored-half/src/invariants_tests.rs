@@ -810,3 +810,45 @@ fn board_outline_versions_project_across_both_same_board_and_second_board_pairs(
     assert!(right.iter().any(|pt| (pt.x - 40.0).abs() < 1e-6));
     assert!(right.iter().any(|pt| (pt.x - 10.0).abs() < 1e-6));
 }
+
+#[test]
+fn edge_anchor_projects_onto_the_mirrored_ring() {
+    use crate::model::{EdgeAnchor, PartAnchor};
+    let mut doc = same_board_fixture();
+    doc.parts[0].anchor = Some(PartAnchor {
+        edge: Some(EdgeAnchor {
+            board_id: "source".into(),
+            region: "left".into(),
+            fraction: 0.25,
+            reference: Vec2 { x: 2.0, y: 5.0 },
+            outward: Vec2 { x: 0.6, y: 0.8 },
+            edge_length: 60.0,
+        }),
+        ..Default::default()
+    });
+    let projected = project_document(&doc);
+    let derived = projected
+        .geometry()
+        .parts
+        .iter()
+        .find(|part| part.id != "authored")
+        .expect("linked mirror target projected");
+    // The anchor survives projection (column anchors without an owned matrix
+    // are dropped instead) with its fingerprint reflected through the pair
+    // map — slanted outwards included — and the region following the
+    // destination layout.
+    let edge = derived
+        .anchor
+        .as_ref()
+        .expect("derived tab keeps its edge anchor")
+        .edge
+        .as_ref()
+        .expect("derived anchor keeps its edge arm");
+    assert_eq!(edge.region, "right");
+    assert!((edge.reference.x - 8.0).abs() < 1e-9, "{edge:?}");
+    assert!((edge.reference.y - 5.0).abs() < 1e-9, "{edge:?}");
+    assert!((edge.outward.x + 0.6).abs() < 1e-9, "{edge:?}");
+    assert!((edge.outward.y - 0.8).abs() < 1e-9, "{edge:?}");
+    assert!((edge.fraction - 0.75).abs() < 1e-12, "{edge:?}");
+    assert_eq!(edge.edge_length, 60.0);
+}

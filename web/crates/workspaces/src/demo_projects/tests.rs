@@ -1647,3 +1647,121 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
         assert!(has_bottom, "{name} missing bottom PerimeterChamfer");
     }
 }
+
+#[test]
+fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
+    use boardstudio_model::model::{ExportTarget, PrepareExportRequest};
+    use std::collections::BTreeMap;
+
+    let mut engine = CoreEngine::new();
+    let doc = split42("Split 42");
+    engine.open(doc).expect("open Split 42");
+    let updated = engine
+        .commit_edit(EditCommand {
+            base_revision: 0,
+            transaction_id: "preset-pcb-gasket".into(),
+            target_ids: Vec::new(),
+            phase: EditPhase::Commit,
+            operation: EditOperation::ApplyMechanicalEdit {
+                edit: Box::new(MechanicalEdit {
+                    target: MechanicalTarget::Board {
+                        board_id: "demo-board".into(),
+                    },
+                    change: MechanicalChange::SetArchitecture(Some(
+                        EnclosureArchitecture::floating_pcb_gasket_default(),
+                    )),
+                    mounting_hole: None,
+                }),
+            },
+        })
+        .expect("pcb gasket commits");
+    // Four canonical source tabs, eight across the mirror projection.
+    let canonical = updated
+        .document
+        .parts
+        .iter()
+        .filter(|part| part.id.starts_with("gasket-tab/"))
+        .count();
+    assert_eq!(canonical, 4);
+    let projected = boardstudio_core::project_document(&updated.document);
+    let projected_tabs = projected
+        .geometry()
+        .parts
+        .iter()
+        .filter(|part| {
+            part.id.starts_with("gasket-tab/") || part.id.contains("/part/gasket-tab/")
+        })
+        .count();
+    assert_eq!(projected_tabs, 8);
+    // The KiCad board carries one footprint per tab; like every read-only
+    // consumer the export runs on the projected document.
+    let export_doc = projected.geometry().clone();
+    let contours = updated
+        .scene
+        .board_contours
+        .iter()
+        .find(|entry| entry.board_id == "demo-board")
+        .map(|entry| entry.contours.clone())
+        .unwrap_or_default();
+    let plan = boardstudio_core::artifact::kicad::prepare_export(PrepareExportRequest {
+        snapshot_token: "test".into(),
+        expected_revision: export_doc.revision,
+        document: export_doc.clone(),
+        target: ExportTarget::Board {
+            board_id: "demo-board".into(),
+        },
+        contours: contours.clone(),
+        model_paths: BTreeMap::new(),
+    })
+    .expect("kicad plan");
+    let planned_tabs = plan
+        .jobs
+        .iter()
+        .filter(|job| job.part.reference.starts_with("GT"))
+        .count();
+    assert_eq!(planned_tabs, 8, "the export plan carries eight tab jobs");
+    // 3D model files are irrelevant here; stub each missing model path the
+    // renderer reports until the export succeeds.
+    let mut model_paths = BTreeMap::new();
+    let exported = loop {
+        match boardstudio_core::artifact::export_pcb(PrepareExportRequest {
+            snapshot_token: "test".into(),
+            expected_revision: export_doc.revision,
+            document: export_doc.clone(),
+            target: ExportTarget::Board {
+                board_id: "demo-board".into(),
+            },
+            contours: contours.clone(),
+            model_paths: model_paths.clone(),
+        }) {
+            Ok(exported) => break exported,
+            Err(error) => {
+                let missing = error
+                    .message
+                    .rsplit_once(": ")
+                    .map(|(_, path)| path.to_owned())
+                    .expect("model path in message");
+                assert!(
+                    model_paths.len() < 50,
+                    "too many missing models: {missing}"
+                );
+                assert!(
+                    model_paths.insert(missing, "models/test-dummy.stp".into()).is_none(),
+                    "export keeps failing: {}",
+                    error.message
+                );
+            }
+        }
+    };
+    let board_file = exported
+        .files
+        .iter()
+        .find(|file| file.filename.ends_with(".kicad_pcb"))
+        .expect("board file");
+    let gt_refs = board_file
+        .content
+        .matches("(property \"Reference\" \"GT")
+        .count();
+    assert_eq!(gt_refs, 8, "eight GT footprints in the export");
+}
+

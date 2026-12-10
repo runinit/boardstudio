@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{Board, Matrix, Part, ProjectDoc};
+use crate::model::{Board, EdgeAnchor, Matrix, Part, ProjectDoc};
 use crate::{MirrorDestination, MirrorOverride, MirroredPair};
 use boardstudio_model::mirrored_half::{
     members, mirrored_entity_id, mirrored_part_id, owns_matrix,
@@ -613,6 +613,35 @@ fn project_modules(
     }
 }
 
+/// Reflects an edge-anchor fingerprint through the pair map: the reference
+/// point travels with translation, the outward with rotation only, the
+/// fraction flips (the pair map is orientation-reversing for every rotation,
+/// like `pair::reflect_opening`'s winding reversal, so the mirrored point
+/// sits at `1 - fraction` along the mirrored edge), and the region follows
+/// the destination when it names the source side. `outline-{i}` regions and
+/// second-board layouts keep their names; evaluation matches them
+/// geometrically against the reflected fingerprint.
+fn reflect_edge_anchor(mirror: &MirroredPair, edge: &mut EdgeAnchor) {
+    use boardstudio_model::mechanical::pair;
+    edge.reference = pair::forward(mirror.mapping, edge.reference);
+    edge.outward = pair::forward_vector(mirror.mapping, edge.outward);
+    edge.fraction = 1.0 - edge.fraction;
+    match (&mirror.source, &mirror.destination) {
+        (
+            MirrorDestination::SameBoardLayout(source),
+            MirrorDestination::SameBoardLayout(destination),
+        ) if edge.region == *source => {
+            edge.region = destination.clone();
+        }
+        (MirrorDestination::SecondBoard(source), MirrorDestination::SecondBoard(destination))
+            if edge.board_id == *source =>
+        {
+            edge.board_id = destination.clone();
+        }
+        _ => {}
+    }
+}
+
 fn project_part(
     doc: &ProjectDoc,
     mirror: &MirroredPair,
@@ -628,7 +657,13 @@ fn project_part(
     let mut part = source?.clone();
     part.id = mirrored_part_id(doc, mirror, &part.id);
     if let Some(anchor) = &mut part.anchor {
-        if doc
+        if let Some(edge) = anchor.edge.as_mut() {
+            // Slice 2: the edge anchor lives on the source part and the
+            // derived copy evaluates on the mirrored ring, so the fingerprint
+            // travels through the pair map (slanted edges included) and the
+            // region follows the destination layout when it names the source.
+            reflect_edge_anchor(mirror, edge);
+        } else if doc
             .matrices
             .iter()
             .any(|matrix| matrix.id == anchor.matrix_id && owns_matrix(doc, &mirror.source, matrix))

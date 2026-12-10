@@ -608,6 +608,7 @@ pub fn part_anchor_pick_resolver(
                         splay: 0.0,
                         offset: Vec2::default(),
                         rotation: 0.0,
+                        edge: None,
                     },
                 },
                 vec![part_id.clone()],

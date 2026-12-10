@@ -1512,6 +1512,7 @@ mod stage_chrome_tests {
             stagger: 0.0,
             splay: 0.0,
             follow: Follow::default(),
+            edge: None,
         });
 
         let runtime = open_runtime(doc);

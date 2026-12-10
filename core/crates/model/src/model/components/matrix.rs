@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 /// Stagger and Splay carry in the anchor frame, then Offset and Rotation
 /// apply for the part alone. `matrix_id` names the anchor key's matrix, which
 /// must live in the part's own layout.
+///
+/// Slice 2 adds the optional [`EdgeAnchor`] arm for PCB gasket tabs: while
+/// `edge` is `Some`, the column fields above are inert and evaluation derives
+/// the pose from the named board edge instead. The arm is `#[serde(default)]`
+/// with no `deny_unknown_fields` on this struct, so documents saved before it
+/// (and old binaries reading new documents) keep working with no
+/// `formatVersion` bump.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PartAnchor {
@@ -19,6 +26,37 @@ pub struct PartAnchor {
     pub splay: f64,
     pub offset: Vec2,
     pub rotation: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<EdgeAnchor>,
+}
+
+impl PartAnchor {
+    /// Whether the anchor derives its pose from a board edge (Slice 2) rather
+    /// than the column vocabulary (ticket 13).
+    pub fn is_edge(&self) -> bool {
+        self.edge.is_some()
+    }
+}
+
+/// Slice 2: an edge-relative anchor for an auto-placed PCB gasket tab.
+///
+/// The tab sits at `fraction` along the board-edge segment matching
+/// (`reference`, `outward`, `edge_length`) on the `region` ring of `board_id`,
+/// with its rotation derived from the edge's own outward normal, so outline
+/// edits, split-gap changes and `PartEnvelope` margin changes move the tab
+/// with its edge. `reference`/`outward`/`edge_length` are the placement-time
+/// fingerprint: evaluation re-resolves the current edge geometrically (nearest
+/// segment to `reference` with a compatible outward on the region ring), and
+/// falls back to the stored pose when the edge is gone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EdgeAnchor {
+    pub board_id: String,
+    pub region: String,
+    pub fraction: f64,
+    pub reference: Vec2,
+    pub outward: Vec2,
+    pub edge_length: f64,
 }
 
 /// Ticket 13: one typed edit to an anchored part's carried or local values.

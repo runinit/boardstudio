@@ -305,6 +305,7 @@ dependencies = [
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical-base",
  "boardstudio-core-mechanical-compilers",
+ "boardstudio-core-mirrored-half",
  "boardstudio-model",
  "serde",
  "serde_json",

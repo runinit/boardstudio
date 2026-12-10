@@ -394,6 +394,7 @@ impl InternalGasket<'_> {
         closures: &mut Vec<(String, Candidate)>,
         prefix: &str,
         policy: &ClosureSitePolicy<'_>,
+        gap_scale: f64,
     ) -> Result<(), String> {
         let ring = &self.rings[index];
         let id = region_id(self.document, &self.config.board_id, ring, index);
@@ -487,14 +488,38 @@ impl InternalGasket<'_> {
         } else {
             1.
         };
+        let tab_pockets: Vec<(Vec<Vec2>, (Vec2, Vec2))> = self
+            .pcb_tabs
+            .iter()
+            .map(|tab| {
+                let pocket = self.tab_fit_pocket(&tab.candidate, tab.length, tab.width);
+                let bounds = points_bounds(&pocket);
+                (pocket, bounds)
+            })
+            .collect();
         let mut available: Vec<_> = available
             .into_iter()
             .filter_map(|candidate| {
                 let land = (policy.land_poly)(&candidate, 0., self.settings.tolerance);
-                self.clears_keepouts(&land, None).then(|| {
-                    let expanded_land = (policy.land_poly)(&candidate, clear_extra, 0.);
-                    (candidate, expanded_land)
-                })
+                if !self.clears_keepouts(&land, None) {
+                    return None;
+                }
+                if !tab_pockets.is_empty() {
+                    let fit_land = (policy.land_poly)(&candidate, self.env.clearance, 0.);
+                    let (fit_min, fit_max) = points_bounds(&fit_land);
+                    let hits_pocket = tab_pockets.iter().any(|(pocket, (min, max))| {
+                        fit_min.x < max.x
+                            && fit_max.x > min.x
+                            && fit_min.y < max.y
+                            && fit_max.y > min.y
+                            && overlaps(&fit_land, pocket)
+                    });
+                    if hits_pocket {
+                        return None;
+                    }
+                }
+                let expanded_land = (policy.land_poly)(&candidate, clear_extra, 0.);
+                Some((candidate, expanded_land))
             })
             .collect();
         let end_search_radius = if closure_count == 4 {
@@ -502,7 +527,7 @@ impl InternalGasket<'_> {
         } else {
             CLOSURE_END_PREFERENCE_MM
         };
-        let minimum_anchor_gap = 0.5 / closure_count as f64;
+        let minimum_anchor_gap = (0.5 * gap_scale) / closure_count as f64;
         // Prune against each selected land once, retaining the original
         // candidate order and the exact contact test for every remaining site.
         let clear_land =
@@ -564,7 +589,37 @@ impl InternalGasket<'_> {
             let ring = &self.rings[index];
             let id = region_id(self.document, &self.config.board_id, ring, index);
             let prefix = format!("{}:{id}:", policy.prefix_kind);
-            self.resolve_closure_region(index, caps, &mut closures, &prefix, policy)?;
+            let base = (policy.slot_offset)(&id);
+            let mut failure: Option<String> = None;
+            'search: for gap_scale in [1.0, 0.5] {
+                for offset in [base, base + 0.5, base + 0.25, base + 0.75] {
+                    let shadow = ClosureSitePolicy {
+                        slot_offset: &|_: &str| offset,
+                        ..*policy
+                    };
+                    let checkpoint = closures.len();
+                    match self.resolve_closure_region(
+                        index,
+                        caps,
+                        &mut closures,
+                        &prefix,
+                        &shadow,
+                        gap_scale,
+                    ) {
+                        Ok(()) => {
+                            failure = None;
+                            break 'search;
+                        }
+                        Err(err) => {
+                            closures.truncate(checkpoint);
+                            failure = Some(err);
+                        }
+                    }
+                }
+            }
+            if let Some(err) = failure {
+                return Err(err);
+            }
         }
         if self
             .config
@@ -680,6 +735,17 @@ impl InternalGasket<'_> {
             .is_none()
     }
 
+    fn tab_fit_pocket(&self, candidate: &Candidate, length: f64, width: f64) -> Vec<Vec2> {
+        let clearance = self.env.clearance;
+        let pocket_outer = self.env.pad_inner + width + TAB_MARGIN + clearance;
+        rectangle(
+            candidate,
+            length + 2. * TAB_MARGIN + 2. * clearance + 1.,
+            ROOT_OVERLAP,
+            pocket_outer,
+        )
+    }
+
     /// Exact reason a support candidate fails, or `None` when it fits. The
     /// predicate order and arithmetic match [`Self::valid_support`]; only the
     /// verdict detail is new.
@@ -693,12 +759,7 @@ impl InternalGasket<'_> {
         let clearance = self.env.clearance;
         let tab_outer = self.env.pad_inner + width + TAB_MARGIN;
         let pocket_outer = tab_outer + clearance;
-        let pocket = rectangle(
-            candidate,
-            length + 2. * TAB_MARGIN + 2. * clearance + 1.,
-            ROOT_OVERLAP,
-            pocket_outer,
-        );
+        let pocket = self.tab_fit_pocket(candidate, length, width);
         // Cheap bounds/keepout rejections run before any `i_overlay`
         // containment: every predicate below is pure, so reordering the
         // conjunction only skips work, never changes the verdict.

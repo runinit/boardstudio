@@ -3,7 +3,9 @@
 
 pub use boardstudio_model::model;
 
-pub(crate) use boardstudio_core_kernel::{case, generators, geometry, geometry2d, matrix};
+pub(crate) use boardstudio_core_kernel::{case, generators, geometry2d, matrix};
+#[cfg(test)]
+pub(crate) use boardstudio_core_kernel::geometry;
 
 #[cfg(test)]
 #[path = "../../mechanical-base/src/test_support.rs"]

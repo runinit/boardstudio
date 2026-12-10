@@ -12,6 +12,20 @@ fn carry_moved(
     )
 }
 
+/// Decision 2: anchor edits (pick, follow, values, detach) are manual edits:
+/// on success they promote the auto-placed tab they touch.
+fn promote_after_anchor_edit(
+    doc: &mut ProjectDoc,
+    part_id: &str,
+    result: Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
+    let changed = result?;
+    if let Some(part) = doc.parts.iter_mut().find(|part| part.id == part_id) {
+        super::promote_auto_gasket_tab(part);
+    }
+    Ok(changed)
+}
+
 fn apply_remove_matrix(doc: &mut ProjectDoc, id: &str) -> Result<Vec<String>, String> {
     let ids = doc
         .matrices
@@ -143,14 +157,20 @@ pub(super) fn try_apply(
     use crate::matrix::{anchors, deletion, part_anchors, placement, splay};
     Some(match op {
         EditOperation::SetPartAnchor { part_id, anchor } => {
-            part_anchors::set_anchor(doc, part_id, anchor)
+            let result = part_anchors::set_anchor(doc, part_id, anchor);
+            promote_after_anchor_edit(doc, part_id, result)
         }
         EditOperation::SetPartAnchorFollow { part_id, follow } => {
-            part_anchors::set_follow(doc, part_id, follow)
+            let result = part_anchors::set_follow(doc, part_id, follow);
+            promote_after_anchor_edit(doc, part_id, result)
         }
-        EditOperation::DetachPartAnchor { part_id } => part_anchors::detach(doc, part_id),
+        EditOperation::DetachPartAnchor { part_id } => {
+            let result = part_anchors::detach(doc, part_id);
+            promote_after_anchor_edit(doc, part_id, result)
+        }
         EditOperation::SetPartAnchorValues { part_id, change } => {
-            part_anchors::set_value(doc, part_id, change)
+            let result = part_anchors::set_value(doc, part_id, change);
+            promote_after_anchor_edit(doc, part_id, result)
         }
         EditOperation::RemoveMatrix { id } => apply_remove_matrix(doc, id),
         EditOperation::SetMatrixCellsEnabled { cells, enabled } => {

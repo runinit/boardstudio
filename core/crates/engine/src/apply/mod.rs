@@ -12,6 +12,24 @@ pub(super) fn validate_project_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Decision 2: a manual edit takes ownership of an auto-placed gasket tab.
+/// Clearing the auto mark promotes the tab to a hand tab, so automatic
+/// removal on leaving PCB gasket never deletes user-edited tabs.
+pub(super) fn promote_auto_gasket_tab(part: &mut Part) {
+    use crate::mechanical::gasket::shared::{
+        AUTO_PLACED_GASKET_TAB_PROP, is_auto_placed_gasket_tab,
+    };
+    if !is_auto_placed_gasket_tab(part) {
+        return;
+    }
+    if let Some(properties) = part.properties.as_mut() {
+        properties.remove(AUTO_PLACED_GASKET_TAB_PROP);
+        if properties.is_empty() {
+            part.properties = None;
+        }
+    }
+}
+
 pub(crate) fn require_board<'a>(doc: &'a ProjectDoc, board_id: &str) -> Result<&'a Board, String> {
     doc.boards
         .iter()

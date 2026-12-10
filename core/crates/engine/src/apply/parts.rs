@@ -256,6 +256,13 @@ fn apply_move_parts(doc: &mut ProjectDoc, positions: &[Position]) -> Result<Vec<
         if let Some(part) = mirrored_half::local_part_mut(doc, &position.id) {
             validate_movable_position(&position.id, part.locked, position.at)?;
             part.pose.at = position.at;
+            // A moved local copy is an explicit placement: its edge anchor
+            // detaches (its column anchor is already inert here) so the drop
+            // sticks instead of re-solving.
+            if part.anchor.as_ref().is_some_and(|anchor| anchor.is_edge()) {
+                part.anchor = None;
+            }
+            super::promote_auto_gasket_tab(part);
             changed.push(part.id.clone());
             continue;
         }
@@ -304,6 +311,17 @@ fn apply_move_parts(doc: &mut ProjectDoc, positions: &[Position]) -> Result<Vec<
         }
         changed.push(part.id.clone());
     }
+    // Anchored drops re-solve above without touching the stored part: a manual
+    // move still takes ownership of any auto-placed tab it moves.
+    for position in positions {
+        if let Some(part) = doc
+            .parts
+            .iter_mut()
+            .find(|part| part.id == position.id)
+        {
+            super::promote_auto_gasket_tab(part);
+        }
+    }
     Ok(changed)
 }
 
@@ -329,6 +347,14 @@ fn apply_remove_parts(doc: &mut ProjectDoc, ids: &[String]) -> Result<Vec<String
         .map(|matrix| matrix.id.clone())
         .collect();
     let ids = crate::matrix::removed_members(doc, &authored);
+    // Overrides keyed by a removed source stop resolving: prune the
+    // non-linking ones (`Local` copies are user-owned and stay orphaned).
+    for pair in &mut doc.mirrored_pairs {
+        pair.overrides.retain(|item| {
+            !ids.contains(&item.source_id)
+                || matches!(item.state, mirrored_half::MirrorOverride::Local(_))
+        });
+    }
     doc.constraints.retain(|constraint| {
         !ids.iter()
             .any(|id| id == constraint.source() || id == constraint.target())
@@ -410,10 +436,35 @@ pub(super) fn try_apply(
                     Err("Local mirror rotation requires an unlocked part and finite angle".into())
                 } else {
                     part.pose.rotation = rotation.rem_euclid(360.0);
+                    if part.anchor.as_ref().is_some_and(|anchor| anchor.is_edge()) {
+                        part.anchor = None;
+                    }
+                    super::promote_auto_gasket_tab(part);
                     Ok(vec![part_id.to_owned()])
                 }
             } else {
-                layout::set_detached_part_rotation(doc, part_id, *rotation)
+                // Edge-anchored tabs derive rotation from their edge; an
+                // explicit rotation detaches the anchor and promotes the tab.
+                let has_edge = doc.parts.iter().any(|part| {
+                    part.id == *part_id
+                        && part.anchor.as_ref().is_some_and(|anchor| anchor.is_edge())
+                });
+                if has_edge
+                    && let Err(message) = crate::matrix::part_anchors::detach(doc, part_id)
+                {
+                    return Some(Err(message));
+                }
+                match layout::set_detached_part_rotation(doc, part_id, *rotation) {
+                    Err(message) => Err(message),
+                    Ok(changed) => {
+                        if let Some(part) =
+                            doc.parts.iter_mut().find(|part| part.id == *part_id)
+                        {
+                            super::promote_auto_gasket_tab(part);
+                        }
+                        Ok(changed)
+                    }
+                }
             }
         }
         EditOperation::RemoveParts { ids } => apply_remove_parts(doc, ids),

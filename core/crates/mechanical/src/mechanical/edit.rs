@@ -40,6 +40,18 @@ use ownership::{
 use projection::{dedup_changed, target_board_id};
 pub use types::MechanicalEditDisposition;
 
+/// Per-region summary of auto-placed PCB gasket tabs gained or lost by one
+/// preview: `authored_count` source tabs live on the region ring,
+/// `mirrored_count` arrive via mirror projection from `mirrored_from`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GasketTabRegionSummary {
+    pub region_id: String,
+    pub label: String,
+    pub authored_count: usize,
+    pub mirrored_count: usize,
+    pub mirrored_from: Option<String>,
+}
+
 /// One semantic dependent change computed by staging mechanical edit(s)
 /// against an accepted document without mutating it.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +66,11 @@ pub enum MechanicalDependentChange {
     IntegratedPlateFrameCleared,
     AutoPlacedGasketTabs {
         part_ids: Vec<String>,
+        regions: Vec<GasketTabRegionSummary>,
+    },
+    RemovedAutoGasketTabs {
+        part_ids: Vec<String>,
+        regions: Vec<GasketTabRegionSummary>,
     },
     ProcessNormalized {
         part_ids: Vec<String>,
@@ -210,8 +227,6 @@ pub fn preview_edits(
     let before_config = effective_inputs_inner(document, board_contours, target, false)
         .ok()
         .map(|inputs| inputs.configuration);
-    let before_part_ids: std::collections::BTreeSet<&str> =
-        document.parts.iter().map(|part| part.id.as_str()).collect();
     let mut next = document.clone();
     let mut changed_ids = Vec::new();
     for edit in edits {
@@ -245,10 +260,11 @@ pub fn preview_edits(
         .ok()
         .map(|inputs| inputs.configuration);
     let dependent_changes = collect_dependent_changes(
+        document,
         before_config.as_ref(),
         after_config.as_ref(),
-        &before_part_ids,
         &next,
+        board_contours,
         edits,
     );
     Ok(MechanicalEditPreview {
@@ -289,10 +305,11 @@ fn edit_precheck(
 }
 
 fn collect_dependent_changes(
+    before_doc: &ProjectDoc,
     before_config: Option<&MechanicalConfiguration>,
     after_config: Option<&MechanicalConfiguration>,
-    before_part_ids: &std::collections::BTreeSet<&str>,
     after_doc: &ProjectDoc,
+    board_contours: &[BoardContours],
     edits: &[MechanicalEdit],
 ) -> Vec<MechanicalDependentChange> {
     let mut changes = Vec::new();
@@ -350,29 +367,170 @@ fn collect_dependent_changes(
             }
         }
     }
-    let gasket_tabs: Vec<String> = after_doc
-        .parts
-        .iter()
-        .filter(|part| !before_part_ids.contains(part.id.as_str()))
-        .filter(|part| {
-            part.id.starts_with("gasket-tab/")
-                || after_doc.definitions.iter().any(|def| {
-                    def.id == part.definition_id
-                        && (!def.mounting_tabs.is_empty()
-                            || def
-                                .generator
-                                .as_ref()
-                                .is_some_and(|g| g.source == "boardstudio/gasket_tab"))
-                })
-        })
-        .map(|part| part.id.clone())
-        .collect();
-    if !gasket_tabs.is_empty() {
-        changes.push(MechanicalDependentChange::AutoPlacedGasketTabs {
-            part_ids: gasket_tabs,
-        });
+    if let Some(first) = edits.first()
+        && let Ok(board_id) = target_board_id(after_doc, &first.target)
+    {
+        let (placed_ids, placed_regions) =
+            gasket_tab_delta(before_doc, after_doc, board_contours, &board_id, true);
+        if !placed_ids.is_empty() {
+            changes.push(MechanicalDependentChange::AutoPlacedGasketTabs {
+                part_ids: placed_ids,
+                regions: placed_regions,
+            });
+        }
+        let (removed_ids, removed_regions) =
+            gasket_tab_delta(before_doc, after_doc, board_contours, &board_id, false);
+        if !removed_ids.is_empty() {
+            changes.push(MechanicalDependentChange::RemovedAutoGasketTabs {
+                part_ids: removed_ids,
+                regions: removed_regions,
+            });
+        }
     }
     changes
+}
+
+fn is_preview_gasket_tab(doc: &ProjectDoc, part: &Part) -> bool {
+    part.id.starts_with("gasket-tab/")
+        || doc.definitions.iter().any(|definition| {
+            definition.id == part.definition_id
+                && super::gasket::shared::is_gasket_tab_definition(definition)
+        })
+}
+
+/// Gasket-tab parts gained (`placed`) or lost by one preview, with per-region
+/// summaries: canonical ids in document order, then their mirror-projected
+/// copies in projected order, against the target board's rings. Tabs without
+/// an edge anchor (degenerate-ring placements) stay in `part_ids` but out of
+/// `regions`; second-board copies list in `part_ids` only.
+fn gasket_tab_delta(
+    before_doc: &ProjectDoc,
+    after_doc: &ProjectDoc,
+    board_contours: &[BoardContours],
+    board_id: &str,
+    placed: bool,
+) -> (Vec<String>, Vec<GasketTabRegionSummary>) {
+    use super::gasket::shared::{
+        is_auto_placed_gasket_tab, outer_rings, region_id, same_board_mirror_rings,
+    };
+    let (source_doc, counter_doc) = if placed {
+        (after_doc, before_doc)
+    } else {
+        (before_doc, after_doc)
+    };
+    let counter_ids: std::collections::BTreeSet<&str> = counter_doc
+        .parts
+        .iter()
+        .map(|part| part.id.as_str())
+        .collect();
+    let canonical: Vec<&Part> = source_doc
+        .parts
+        .iter()
+        .filter(|part| {
+            !counter_ids.contains(part.id.as_str())
+                && is_preview_gasket_tab(source_doc, part)
+                && is_auto_placed_gasket_tab(part)
+        })
+        .collect();
+    if canonical.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let canonical_ids: std::collections::BTreeSet<&str> =
+        canonical.iter().map(|part| part.id.as_str()).collect();
+    let projected = boardstudio_core_mirrored_half::project_document(source_doc);
+    let geometry = projected.geometry();
+    let source_ids: std::collections::BTreeSet<&str> = source_doc
+        .parts
+        .iter()
+        .map(|part| part.id.as_str())
+        .collect();
+    let mut part_ids: Vec<String> = canonical.iter().map(|part| part.id.clone()).collect();
+    let mut derived: Vec<&Part> = Vec::new();
+    for part in &geometry.parts {
+        if source_ids.contains(part.id.as_str()) {
+            continue;
+        }
+        let derives_from_delta = boardstudio_model::mirrored_half::derived_part(source_doc, &part.id)
+            .is_some_and(|(_, source, _)| canonical_ids.contains(source));
+        if derives_from_delta {
+            part_ids.push(part.id.clone());
+            derived.push(part);
+        }
+    }
+    // Region roots from the edge anchors (board-space by construction); the
+    // accepted contours serve both directions since tabs never move the base.
+    let (contours, _) = super::inputs::case_contours(source_doc, board_contours, board_id);
+    let rings = outer_rings(&contours);
+    let root_of = |part: &Part| {
+        part.anchor.as_ref()?.edge.as_ref().map(|edge| {
+            let [x, y] = [edge.reference.x, edge.reference.y];
+            let [ox, oy] = [edge.outward.x, edge.outward.y];
+            Vec2 {
+                x: x - ox,
+                y: y - oy,
+            }
+        })
+    };
+    let ring_of = |root: Vec2| {
+        rings
+            .iter()
+            .position(|ring| super::inside_outline(root, std::slice::from_ref(ring)))
+    };
+    let mut authored = vec![0usize; rings.len()];
+    let mut mirrored = vec![0usize; rings.len()];
+    for part in canonical.iter().chain(derived.iter()) {
+        let is_derived = !canonical_ids.contains(part.id.as_str());
+        if let Some(root) = root_of(part)
+            && let Some(index) = ring_of(root)
+        {
+            if is_derived {
+                mirrored[index] += 1;
+            } else {
+                authored[index] += 1;
+            }
+        }
+    }
+    // Region attribution runs on the projected document so destination
+    // halves resolve their layout names even while canonically empty.
+    let region_ids: Vec<String> = rings
+        .iter()
+        .enumerate()
+        .map(|(index, ring)| region_id(geometry, board_id, ring, index))
+        .collect();
+    let mirror_sources: std::collections::BTreeMap<usize, usize> =
+        same_board_mirror_rings(geometry, board_id, &rings)
+            .into_iter()
+            .map(|(source, destination, _)| (destination, source))
+            .collect();
+    let label_of = |region: &str| {
+        geometry
+            .layouts
+            .iter()
+            .find(|layout| layout.id == region && layout.board_id == board_id)
+            .map(|layout| layout.name.clone())
+            .unwrap_or_else(|| region.to_owned())
+    };
+    let mut regions = Vec::new();
+    for (index, region_id) in region_ids.iter().enumerate() {
+        if authored[index] == 0 && mirrored[index] == 0 {
+            continue;
+        }
+        let mirrored_from = if mirrored[index] > 0 {
+            mirror_sources
+                .get(&index)
+                .and_then(|source| region_ids.get(*source).cloned())
+        } else {
+            None
+        };
+        regions.push(GasketTabRegionSummary {
+            region_id: region_id.clone(),
+            label: label_of(region_id),
+            authored_count: authored[index],
+            mirrored_count: mirrored[index],
+            mirrored_from,
+        });
+    }
+    (part_ids, regions)
 }
 
 /// Whether the change addresses an opening/vertex identity that no longer exists.
@@ -641,15 +799,36 @@ mod preview_tests {
                     to: MechanicalMount::Gasket,
                 })
         );
-        let tabs = preview
+        let (tabs, regions) = preview
             .dependent_changes
             .iter()
             .find_map(|change| match change {
-                MechanicalDependentChange::AutoPlacedGasketTabs { part_ids } => Some(part_ids),
+                MechanicalDependentChange::AutoPlacedGasketTabs { part_ids, regions } => {
+                    Some((part_ids, regions))
+                }
                 _ => None,
-            });
-        let tabs = tabs.expect("expected auto-placed gasket tabs in preview");
+            })
+            .expect("expected auto-placed gasket tabs in preview");
         assert_eq!(tabs.len(), 8);
+        assert_eq!(
+            regions,
+            &vec![
+                GasketTabRegionSummary {
+                    region_id: "outline-0".into(),
+                    label: "outline-0".into(),
+                    authored_count: 4,
+                    mirrored_count: 0,
+                    mirrored_from: None,
+                },
+                GasketTabRegionSummary {
+                    region_id: "outline-1".into(),
+                    label: "outline-1".into(),
+                    authored_count: 4,
+                    mirrored_count: 0,
+                    mirrored_from: None,
+                },
+            ]
+        );
         assert_eq!(doc, original);
     }
 

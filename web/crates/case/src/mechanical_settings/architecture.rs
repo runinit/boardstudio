@@ -603,6 +603,7 @@ pub(crate) fn has_dependent_side_effects(preview: &MechanicalEditPreview) -> boo
                 | MechanicalDependentChange::TrayRimHeightReset
                 | MechanicalDependentChange::IntegratedPlateFrameCleared
                 | MechanicalDependentChange::AutoPlacedGasketTabs { .. }
+                | MechanicalDependentChange::RemovedAutoGasketTabs { .. }
                 | MechanicalDependentChange::ProcessNormalized { .. }
         )
     })
@@ -642,9 +643,16 @@ pub(crate) fn dependent_change_summary(
         MechanicalDependentChange::IntegratedPlateFrameCleared => {
             "Clears rigid integrated plate frame".to_owned()
         }
-        MechanicalDependentChange::AutoPlacedGasketTabs { part_ids } => {
+        MechanicalDependentChange::AutoPlacedGasketTabs { part_ids, .. } => {
             format!(
                 "Auto-places {} PCB gasket tab{} on board edges",
+                part_ids.len(),
+                if part_ids.len() == 1 { "" } else { "s" }
+            )
+        }
+        MechanicalDependentChange::RemovedAutoGasketTabs { part_ids, .. } => {
+            format!(
+                "Removes {} auto-placed PCB gasket tab{}",
                 part_ids.len(),
                 if part_ids.len() == 1 { "" } else { "s" }
             )

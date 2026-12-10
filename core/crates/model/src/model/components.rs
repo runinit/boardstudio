@@ -25,8 +25,9 @@ pub use board::{
 pub use constraints::{Constraint, ConstraintEndpoint, ConstraintRelation, MirrorAxis, OffsetAxes};
 pub(crate) use helpers::{is_false, is_zero_f64, is_zero_vec2};
 pub use matrix::{
-    AggregateAnchor, AggregateMethod, AnchorPart, ColumnLayout, DiodeDirection, Follow, Matrix,
-    MatrixAnchor, MatrixAssembly, MatrixCell, Mirror, PartAnchor, PartAnchorValueChange, RowLayout,
+    AggregateAnchor, AggregateMethod, AnchorPart, ColumnLayout, DiodeDirection, EdgeAnchor, Follow,
+    Matrix, MatrixAnchor, MatrixAssembly, MatrixCell, Mirror, PartAnchor, PartAnchorValueChange,
+    RowLayout,
 };
 pub use outline::{
     BoardOutline, BoardOutlineScene, CaseOutlineProjection, CasePcbFeatures, CornerStyle,
