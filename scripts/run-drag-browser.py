@@ -30,6 +30,7 @@ PLACEMENT_DIFF = '[data-testid="placement-diff-summary"]'
 PLACEMENT_STALE = '[data-testid="placement-stale-banner"]'
 PLACEMENT_APPLY = '[data-testid="placement-apply"]'
 PLACEMENT_CANCEL = '[data-testid="placement-cancel"]'
+GASKET_LENGTH = '[data-testid="placement-gasket-length"]'
 RAIL_LENGTH = '[data-testid="placement-rail-length"]'
 RAIL_FILL_RUN = '[data-testid="placement-rail-fill-run"]'
 RAIL_REMOVE = '[data-testid="placement-rail-remove"]'
@@ -1245,6 +1246,91 @@ class Smoke:
             return Number.isFinite(parsed) && Math.abs(parsed - Number(expected)) < 0.05;
         })()""", selector, str(value)), f"{selector} -> {value}", 10)
 
+    def wall_thickness_value(self):
+        return self.evaluate("""(() => {
+            const input = [...document.querySelectorAll('input')]
+                .find(el => el.getAttribute('aria-label') === 'Wall thickness'
+                    || el.closest('label')?.textContent?.includes('Wall thickness'));
+            const value = input ? parseFloat(input.value) : NaN;
+            return Number.isFinite(value) ? value : null;
+        })()""")
+
+    def gasket_lifecycle(self):
+        """Retro sequence on the synthetic fixture: shorten a gasket support,
+        change wall thickness, regenerate, reset to defaults, then Undo.
+
+        Asserts the saved cut length and wall value after every step so a
+        regression in generation, reset, or Undo fails here instead of only
+        surviving in a manual verification log.
+        """
+        self.prepare_case_live(mount="gasket")
+        self.button("Edit gaskets")
+        wait_for(lambda: self.evaluate(
+            f"!!document.querySelector('{PLACEMENT_PANEL}')"), "gasket placement panel", 30)
+        handle = self.case_handle_point("gasket-handle:")
+        support_id = handle["id"].removeprefix("gasket-handle:")
+        input_actions(self.browser, "pointer", move(handle["x"], handle["y"]), DOWN, UP)
+        current = wait_for(lambda: self.evaluate(f"""(() => {{
+            const root = document.querySelector('{GASKET_LENGTH}');
+            const input = root && (root.matches('input') ? root : root.querySelector('input'));
+            const value = input ? parseFloat(input.value) : NaN;
+            return Number.isFinite(value) ? value : null;
+        }})()"""), "gasket Cut length input", 30)
+        target = round(current - 10.0, 2) if current >= 30.0 else round(current + 10.0, 2)
+        self.set_testid_value(GASKET_LENGTH, target)
+        wait_for(lambda: self.evaluate(
+            f"(() => {{ const btn = document.querySelector('{PLACEMENT_APPLY}'); return !!btn && !btn.disabled; }})()"),
+            "gasket Apply enabled after cut-length edit", 10)
+        before = self.project()
+        self.evaluate(f"document.querySelector('{PLACEMENT_APPLY}')?.click()")
+        applied = wait_for(lambda: self.persisted_after(before["revision"]),
+                           "gasket cut-length Apply durable revision", 60)
+        require(applied["revision"] == before["revision"] + 1,
+                "gasket cut-length Apply did not land as a single revision")
+        saved_lengths = gasket_lengths(applied)
+        require(saved_lengths.get(support_id) is not None
+                and abs(saved_lengths[support_id] - target) < 0.25,
+                f"saved cut length for {support_id} is not {target}: {saved_lengths}")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry after cut-length Apply", 120)
+        print("PASS Case gasket cut-length edit saved and regenerated", flush=True)
+
+        if self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"):
+            self.evaluate(f"document.querySelector('{PLACEMENT_CANCEL}')?.click()")
+            self.placement_close_panel()
+        wall_before = wait_for(lambda: self.wall_thickness_value(), "Wall thickness input", 30)
+        edited_wall = round(wall_before + 0.1, 2)
+        before_wall = self.project()
+        self.set_dimension("Wall thickness", str(edited_wall))
+        walled = wait_for(lambda: self.persisted_after(before_wall["revision"]),
+                          "wall thickness durable revision", 60)
+        require(abs((self.wall_thickness_value() or 0) - edited_wall) < 0.05,
+                f"Wall thickness did not settle at {edited_wall}")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry after wall change", 120)
+        print("PASS Case wall change regenerated exact geometry", flush=True)
+
+        before_reset = self.project()
+        self.button("Reset case to defaults")
+        reset = wait_for(lambda: self.persisted_after(before_reset["revision"]),
+                         "case reset durable revision", 60)
+        require(abs((self.wall_thickness_value() or 0) - wall_before) < 0.05,
+                f"Reset did not restore wall thickness {wall_before}")
+        reset_lengths = gasket_lengths(reset)
+        require(reset_lengths.get(support_id) is None
+                or abs(reset_lengths[support_id] - target) >= 0.25,
+                f"Reset kept the edited cut length for {support_id}: {reset_lengths}")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry after case reset", 120)
+        print("PASS Case reset restored automatic defaults", flush=True)
+
+        self.project_menu_undo()
+        undone = wait_for(lambda: self.persisted_after(reset["revision"]),
+                          "case reset durable Undo", 60)
+        require(without_revision(undone) == without_revision(walled),
+                "single Undo did not restore the pre-reset case settings")
+        require(abs((gasket_lengths(undone).get(support_id) or 0) - target) < 0.25,
+                f"Undo did not restore cut length {target}: {gasket_lengths(undone)}")
+        wait_for(lambda: self.exact_geometry_ready(), "exact geometry after reset Undo", 120)
+        print("PASS Case reset single-Undo revert", flush=True)
+
     def case_magnetic_tour(self):
         """Magnetic closure tour (Wave CMR-2C): switch to O-ring perimeter
         so all 4 compact 2x2 runs fit uninterrupted magnetic rails, test
@@ -1926,6 +2012,19 @@ def gasket_anchors(project):
     return anchors
 
 
+def gasket_lengths(project):
+    """Saved per-support cut lengths (`id -> length mm`) across configurations."""
+    configurations = [project.get("mechanical")]
+    configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
+    lengths = {}
+    for configuration in configurations:
+        layout = (configuration or {}).get("gasketLayout") or {}
+        for support in layout.get("supports") or []:
+            if support.get("length") is not None:
+                lengths[support["id"]] = support["length"]
+    return lengths
+
+
 def closure_of(project):
     """The first gasket closure spec across the board and hardware instances."""
     configurations = [project.get("mechanical")]
@@ -2035,6 +2134,8 @@ def run(suite, site):
                     require(any(path.endswith(suffix) for path in served.copy()), f"Case did not load {suffix}")
             if suite in ("all", "case-live"):
                 smoke.case_live_drag()
+            if suite in ("all", "case-gasket-lifecycle"):
+                smoke.gasket_lifecycle()
             if suite == "all":
                 # Switch back to Gasket so `case_placement_tour` also verifies unblocked
                 # single-revision Apply + single-Undo revert in the combined `--suite all` run.
@@ -2074,7 +2175,8 @@ def run(suite, site):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", default="all",
-                        choices=("all", "drag", "collision", "case-live", "case-placement"))
+                        choices=("all", "drag", "collision", "case-live", "case-placement",
+                                 "case-gasket-lifecycle"))
     args = parser.parse_args(argv)
     try:
         run(args.suite, SITE)
