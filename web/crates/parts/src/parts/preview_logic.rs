@@ -126,7 +126,7 @@ pub(crate) struct StageLayersSnapshot {
 }
 
 /// Stage-scoped view-layers ownership provided ONLY around `PartsPreviewWorkspace`
-/// so `stage_toolbar` (`View` shelf) displays and toggles `Preview layers`.
+/// so the dock (`Layers` menu) displays and toggles `Preview layers`.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct PartsStageViewLayers {
     pub(crate) layers: Signal<StageLayersSnapshot>,

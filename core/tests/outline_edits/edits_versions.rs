@@ -558,3 +558,244 @@ fn core_default_version_names_never_duplicate() {
         vec!["Edited outline 1", "Edited outline 2", "Edited outline 3"]
     );
 }
+
+#[test]
+fn same_board_split_outline_perimeter_edits_mirror_onto_the_right_half() {
+    let mut doc = serde_json::from_value::<ProjectDoc>(fixture((20.0, 0.0))).unwrap();
+    let switch_def = doc.definitions[0].clone();
+    doc.definitions = vec![switch_def.clone()];
+    doc.parts = vec![Part {
+        id: "left-sw".into(),
+        definition_id: switch_def.id.clone(),
+        reference: "SW1".into(),
+        pose: Pose2 {
+            at: Vec2 { x: -30.0, y: 0.0 },
+            rotation: 0.0,
+        },
+        side: Side::Front,
+        keycap: None,
+        outline: None,
+        anchor: None,
+        locked: None,
+        properties: None,
+        generator_parameters: None,
+    }];
+    doc.matrices = vec![Matrix {
+        id: "left-matrix".into(),
+        name: Some("Left".into()),
+        rows: 1,
+        columns: 1,
+        pitch: Vec2 { x: 19.05, y: 19.05 },
+        origin: Vec2 { x: -30.0, y: 0.0 },
+        definition_id: switch_def.id,
+        part_ids: vec!["left-sw".into()],
+        board_id: Some("board".into()),
+        mirror: None,
+        rotation: None,
+        edge_gap: None,
+        diode_direction: None,
+        column_layout: vec![],
+        row_layout: vec![],
+        anchor: None,
+        cells: vec![],
+    }];
+    doc.outline = vec![OutlineFeature::PartEnvelope {
+        connections: vec![],
+        settings: OutlineSettings::default(),
+        id: ENVELOPE.into(),
+        part_ids: vec!["left-sw".into()],
+        margin: 2.0,
+        operation: Operation::Add,
+    }];
+    doc.boards = vec![Board {
+        id: "board".into(),
+        name: "Board".into(),
+        outline_ids: vec![ENVELOPE.into()],
+        part_ids: vec!["left-sw".into()],
+        net_ids: vec![],
+        thickness: 1.6,
+        traces: vec![],
+        vias: vec![],
+    }];
+    doc.layouts = vec![
+        Layout {
+            id: "left".into(),
+            name: "Left".into(),
+            board_id: "board".into(),
+            matrix_ids: vec!["left-matrix".into()],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+        Layout {
+            id: "right".into(),
+            name: "Right".into(),
+            board_id: "board".into(),
+            matrix_ids: vec![],
+            part_ids: vec![],
+            mirror_link: None,
+        },
+    ];
+    doc.mirrored_pairs = serde_json::from_value(serde_json::json!([{
+        "id": "split",
+        "source": { "kind": "sameBoardLayout", "id": "left" },
+        "destination": { "kind": "sameBoardLayout", "id": "right" },
+        "mapping": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 },
+        "overrides": []
+    }]))
+    .unwrap();
+
+    let mut engine = CoreEngine::new();
+    let opened = scene(engine.open(doc));
+    assert_eq!(opened.board_contours[0].contours.len(), 2);
+
+    // Edit left half perimeter from Generated.
+    let edited_left = vec![
+        Vec2 { x: -45.0, y: -12.0 },
+        Vec2 { x: -18.0, y: -12.0 },
+        Vec2 { x: -18.0, y: 12.0 },
+        Vec2 { x: -45.0, y: 12.0 },
+    ];
+    let first = edit(
+        &mut engine,
+        opened.revision,
+        serde_json::json!({
+            "target": { "kind": "board", "boardId": "board" },
+            "change": { "edit-generated-perimeter": { "contour": 0, "points": edited_left } },
+            "seed": 10
+        }),
+    );
+    assert_eq!(first.board_contours[0].contours.len(), 2);
+    let right = &first.board_contours[0].contours[1];
+    assert!(
+        right.points.iter().any(|p| (p.x - 45.0).abs() < 1e-3),
+        "right contour should reflect left's edited outer X (-45 -> +45): {:?}",
+        right.points
+    );
+
+    // Subsequent in-place perimeter tweak must also propagate to the linked right contour.
+    let accepted = document(&mut engine);
+    let vid = board_state(&accepted)
+        .unwrap()
+        .active_version_id
+        .clone()
+        .unwrap();
+    let fid = board_state(&accepted).unwrap().versions[0]
+        .geometry
+        .features[0]
+        .id()
+        .to_owned();
+    let tweaked_left = vec![
+        Vec2 { x: -50.0, y: -15.0 },
+        Vec2 { x: -18.0, y: -15.0 },
+        Vec2 { x: -18.0, y: 15.0 },
+        Vec2 { x: -50.0, y: 15.0 },
+    ];
+    let second = edit(
+        &mut engine,
+        first.revision,
+        serde_json::json!({
+            "target": { "kind": "version", "boardId": "board", "versionId": vid },
+            "change": { "edit-feature-perimeter": { "feature_id": fid, "points": tweaked_left } },
+            "seed": 11
+        }),
+    );
+    assert_eq!(second.board_contours[0].contours.len(), 2);
+    let right_after = &second.board_contours[0].contours[1];
+    assert!(
+        right_after
+            .points
+            .iter()
+            .any(|p| (p.x - 50.0).abs() < 1e-3 && (p.y - 15.0).abs() < 1e-3),
+        "right contour must follow subsequent tweaks on the left outline: {:?}",
+        right_after.points
+    );
+}
+
+#[test]
+fn progressive_fillet_uses_tier_radii_and_customizes_without_false_warnings() {
+    let mut doc = serde_json::from_value::<ProjectDoc>(fixture((20.0, 0.0))).unwrap();
+    doc.outline = vec![OutlineFeature::Polygon {
+        anchor_part_id: None,
+        id: "poly".into(),
+        // L-shape with long outer edges (>= 14 mm, fits 6 mm), medium edge (10 mm, fits 4 mm),
+        // and tight step edge (5 mm, fits 2 mm).
+        points: vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 30.0, y: 0.0 },
+            Vec2 { x: 30.0, y: 10.0 },
+            Vec2 { x: 25.0, y: 10.0 },
+            Vec2 { x: 25.0, y: 30.0 },
+            Vec2 { x: 0.0, y: 30.0 },
+        ],
+        operation: Operation::Add,
+    }];
+    doc.boards[0].outline_ids = vec!["poly".into()];
+    doc.boards[0].part_ids.clear();
+
+    let mut engine = CoreEngine::new();
+    let opened = scene(engine.open(doc));
+    let copied = edit(
+        &mut engine,
+        opened.revision,
+        serde_json::json!({
+            "target": { "kind": "board", "boardId": "board" },
+            "change": { "copy": { "version_id": "prog", "name": "Progressive test" } },
+            "seed": 1
+        }),
+    );
+    let set_corners = edit(
+        &mut engine,
+        copied.revision,
+        serde_json::json!({
+            "target": { "kind": "version", "boardId": "board", "versionId": "prog" },
+            "change": { "set-corners": { "corners": "progressive" } },
+            "seed": 2
+        }),
+    );
+    assert!(
+        !set_corners
+            .findings
+            .iter()
+            .any(|f| f.id.ends_with("outline:corners:fitted")),
+        "progressive step-down from 6 -> 4 -> 2 mm must not emit false corner-reduced warnings: {:?}",
+        set_corners.findings
+    );
+    let pts = &set_corners.board_contours[0].contours[0].points;
+    assert!(pts.len() > 12, "corners should be filleted: {pts:?}");
+    // Corner at (0, 0) has edges 30 and 30 -> takes full 6 mm tier (tangent starts at x=6, y=6).
+    assert!(
+        pts.iter()
+            .any(|p| (p.x - 6.0).abs() < 1e-3 && p.y.abs() < 1e-3),
+        "long corner should get 6 mm fillet: {pts:?}"
+    );
+    // Corner at (30, 10) has edges 10 and 5 -> 0.45 * 5 = 2.25 mm -> takes 2 mm tier!
+    assert!(
+        pts.iter()
+            .any(|p| (p.x - 28.0).abs() < 1e-3 && (p.y - 10.0).abs() < 1e-3),
+        "tight corner should fall back cleanly to 2 mm tier: {pts:?}"
+    );
+
+    // Customizing tiers (e.g. [8.0, 1.0]) changes geometry and round-trips through JSON.
+    let customized = edit(
+        &mut engine,
+        set_corners.revision,
+        serde_json::json!({
+            "target": { "kind": "version", "boardId": "board", "versionId": "prog" },
+            "change": { "set-progressive-radii": { "radii": [8.0, 1.0] } },
+            "seed": 3
+        }),
+    );
+    let custom_pts = &customized.board_contours[0].contours[0].points;
+    assert!(
+        custom_pts
+            .iter()
+            .any(|p| (p.x - 8.0).abs() < 1e-3 && p.y.abs() < 1e-3),
+        "custom primary 8 mm tier should apply on long corners: {custom_pts:?}"
+    );
+    assert!(
+        custom_pts
+            .iter()
+            .any(|p| (p.x - 29.0).abs() < 1e-3 && (p.y - 10.0).abs() < 1e-3),
+        "custom fallback 1 mm tier should apply on tight corners: {custom_pts:?}"
+    );
+}

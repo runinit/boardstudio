@@ -8,16 +8,14 @@ use boardstudio_model::model::{KeyBinding, KeymapMacro, ProjectDoc};
 use boardstudio_web_ui_model::ZMK_TARGET_VERSION;
 use boardstudio_web_ui_model::{store::PtrArc, use_app_store};
 use boardstudio_web_ui_shared::dom;
-use boardstudio_web_ui_shared::inspector_fields::{
-    SelectField, TOUCH_CLS, TextCommitField, TextField,
-};
+use boardstudio_web_ui_shared::inspector_fields::{SelectField, TOUCH_CLS, TextCommitField};
 use boardstudio_web_ui_shared::inspector_primitives::{
     KeyValueRow, PanelAccordion, PanelSection, StatusBadgeTone, SubSection,
 };
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
-    input::InputType,
+    command::{Command, CommandItem},
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -181,7 +179,7 @@ pub fn KeymapNavigation(
             PanelAccordion {
                 title: "Key finder".to_owned(),
                 badge: key_count.to_string(),
-                default_open: false,
+                lazy: true,
                 KeymapKeyFinder {
                     view,
                     search_id: format!("keymap-key-search-{}", dioxus::core::current_scope_id().0),
@@ -260,34 +258,27 @@ fn KeymapKeyFinder(
     on_select_key: EventHandler<String>,
 ) -> Element {
     let store = use_app_store();
-    let selected_key_id = store.selection.read().part_ids.first().cloned();
-    let mut query = use_signal(String::new);
-    let key_options = use_memo(use_reactive((&view,), move |(view,)| {
-        let query = query().to_lowercase();
-        std::iter::once((String::new(), "Select a key…".to_owned()))
-            .chain(
-                view.keys
-                    .iter()
-                    .filter(|key| key.search_index.contains(&query))
-                    .map(|key| {
-                        (
-                            key.id.to_string(),
-                            format!("{} · {}", key.reference, key.binding_title),
-                        )
-                    }),
-            )
-            .collect::<Vec<_>>()
-    }));
+    let selected = use_memo(move || store.selection.read().part_ids.first().cloned());
     rsx! {
-        TextField {
+        Command {
             id: search_id,
-            label: "Find a key".to_owned(), aria_label: "Find a key", r#type: InputType::Search,
-            value: query(), oninput: move |e: FormEvent| query.set(e.value()),
-        }
-        SelectField::<String> {
-            label: "Key".to_owned(), aria_label: "Selected key",
-            value: selected_key_id.unwrap_or_default(), options: key_options(),
-            on_commit: move |v: String| if !v.is_empty() { on_select_key.call(v); },
+            label: "Find a key".to_owned(),
+            placeholder: "Key reference or binding".to_owned(),
+            empty: "No matching keys".to_owned(),
+            selected: ReadSignal::from(selected),
+            on_select: on_select_key,
+            for (index, key) in view.keys.iter().enumerate() {
+                CommandItem {
+                    key: "{key.id}",
+                    index,
+                    value: key.id.to_string(),
+                    text_value: Some(key.search_index.clone()),
+                    span { class: "min-w-0 flex-1 wrap-anywhere",
+                        strong { class: "font-semibold", "{key.reference}" }
+                        span { class: "ml-2 text-muted-foreground", "{key.binding_title}" }
+                    }
+                }
+            }
         }
     }
 }

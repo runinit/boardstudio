@@ -1,8 +1,22 @@
 //! Document adaptation and anchor resolution for the single layout kernel.
 use super::kernel::{self, FollowBasis, KeyLayout, LayoutInput, MatrixLayout, RawAnchorContext};
 use crate::model::{AggregateMethod, AnchorPart, Matrix, Pose2, ProjectDoc, Vec2};
+pub use boardstudio_model::matrix::{
+    cell_orientation_offset, is_north_preset_variant, parse_matrix_key_id,
+};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+
+/// Switch-orientation offset (±180°) applied to `part_id` by a North-facing preset,
+/// resolving omitted/derived mirrored matrices via [`logical_matrix`].
+pub fn part_orientation_offset(doc: &ProjectDoc, part_id: &str) -> f64 {
+    let Some((matrix_id, row, column)) = parse_matrix_key_id(part_id) else {
+        return 0.0;
+    };
+    logical_matrix(matrix_id, doc)
+        .map(|matrix| cell_orientation_offset(&matrix, row, column))
+        .unwrap_or(0.0)
+}
 
 /// Omitted owners have a live logical matrix, but never recreate persisted parts.
 pub fn logical_matrix<'a>(id: &str, doc: &'a ProjectDoc) -> Result<Cow<'a, Matrix>, String> {
@@ -219,11 +233,13 @@ fn resolve_part(
         .iter()
         .find(|cell| cell.row == part.row as usize && cell.column == part.column as usize)
         .ok_or_else(|| format!("Matrix {} anchor key {} is missing", matrix.id, key_id))?;
-    Ok(doc
+    let mut pose = doc
         .parts
         .iter()
         .find(|part| part.id == key_id)
-        .map_or(logical.pose, |part| part.pose))
+        .map_or(logical.pose, |part| part.pose);
+    pose.rotation -= cell_orientation_offset(&target, part.row, part.column);
+    Ok(pose)
 }
 
 fn resolve(
@@ -372,4 +388,156 @@ pub fn cell_pose(layout: &MatrixLayout, row: u32, column: u32) -> Result<Pose2, 
         .cell(row as usize, column as usize)
         .map(|c| c.pose)
         .ok_or_else(|| "Matrix cell is out of bounds".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Matrix, Part, ProjectDoc};
+
+    fn json_matrix(val: serde_json::Value) -> Matrix {
+        serde_json::from_value(val).expect("valid Matrix JSON")
+    }
+
+    #[test]
+    fn north_facing_preset_orientation_does_not_rotate_anchors() {
+        let main = json_matrix(serde_json::json!({
+            "id": "left-main",
+            "rows": 1,
+            "columns": 1,
+            "pitch": { "x": 19.05, "y": 19.05 },
+            "origin": { "x": 0.0, "y": 0.0 },
+            "rotation": 12.0,
+            "definitionId": "switch_mx",
+            "partIds": ["matrix/left-main/r0c0"],
+            "boardId": "b1",
+            "cells": [{
+                "deleted": false,
+                "row": 0,
+                "column": 0,
+                "enabled": true,
+                "rotation": 180.0,
+                "variant": "preset/mx-hotswap-rgb/north"
+            }]
+        }));
+        let thumb = json_matrix(serde_json::json!({
+            "id": "left-thumb",
+            "rows": 1,
+            "columns": 1,
+            "pitch": { "x": 19.05, "y": 19.05 },
+            "origin": { "x": 20.0, "y": 20.0 },
+            "definitionId": "switch_mx",
+            "partIds": [],
+            "boardId": "b1",
+            "anchor": {
+                "matrixId": "left-main",
+                "row": 0,
+                "column": 0,
+                "follow": ["x", "y", "rotation"]
+            }
+        }));
+        let mirror_main = json_matrix(serde_json::json!({
+            "id": "right-main",
+            "rows": 1,
+            "columns": 1,
+            "pitch": { "x": 19.05, "y": 19.05 },
+            "origin": { "x": 100.0, "y": 0.0 },
+            "rotation": -12.0,
+            "mirror": "x",
+            "definitionId": "switch_mx",
+            "partIds": [],
+            "boardId": "b1",
+            "cells": [{
+                "deleted": false,
+                "row": 0,
+                "column": 0,
+                "enabled": true,
+                "rotation": 180.0,
+                "variant": "preset/mx-hotswap-rgb/north"
+            }]
+        }));
+        let mirror_thumb = json_matrix(serde_json::json!({
+            "id": "right-thumb",
+            "rows": 1,
+            "columns": 1,
+            "pitch": { "x": 19.05, "y": 19.05 },
+            "origin": { "x": 20.0, "y": 20.0 },
+            "mirror": "x",
+            "definitionId": "switch_mx",
+            "partIds": [],
+            "boardId": "b1",
+            "anchor": {
+                "matrixId": "right-main",
+                "row": 0,
+                "column": 0,
+                "follow": ["x", "y", "rotation"]
+            }
+        }));
+
+        let empty = ProjectDoc::empty("test", "Test");
+        let main_layout = evaluate(&main, &empty).unwrap();
+        let mirror_layout = evaluate(&mirror_main, &empty).unwrap();
+        assert!((main_layout.cells[0].pose.rotation - 192.0).abs() < 1e-6);
+        assert!((mirror_layout.cells[0].pose.rotation - (-192.0)).abs() < 1e-6);
+
+        let main_key: Part = serde_json::from_value(serde_json::json!({
+            "id": "matrix/left-main/r0c0",
+            "definitionId": "switch_mx",
+            "reference": "SW1",
+            "pose": main_layout.cells[0].pose,
+            "side": "front"
+        }))
+        .unwrap();
+        let anchored_part: Part = serde_json::from_value(serde_json::json!({
+            "id": "mcu-left",
+            "definitionId": "mcu",
+            "reference": "U1",
+            "pose": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 },
+            "side": "front",
+            "anchor": {
+                "matrixId": "left-main",
+                "row": 0,
+                "column": 0,
+                "follow": ["x", "y", "rotation"]
+            }
+        }))
+        .unwrap();
+
+        let mut doc = ProjectDoc::empty("test", "Test");
+        doc.matrices = vec![main, thumb.clone(), mirror_main, mirror_thumb.clone()];
+        doc.parts = vec![main_key, anchored_part.clone()];
+        doc.layouts.push(crate::model::Layout {
+            id: "layout-left".into(),
+            name: "Left".into(),
+            board_id: "b1".into(),
+            matrix_ids: vec![
+                "left-main".into(),
+                "left-thumb".into(),
+                "right-main".into(),
+                "right-thumb".into(),
+            ],
+            part_ids: vec!["mcu-left".into()],
+            mirror_link: None,
+        });
+
+        let evaluated_thumb = evaluate(&thumb, &doc).unwrap();
+        assert!(
+            (evaluated_thumb.cells[0].pose.rotation - 12.0).abs() < 1e-6,
+            "left-thumb should keep main layout angle 12°, got {}",
+            evaluated_thumb.cells[0].pose.rotation
+        );
+        let evaluated_mirror_thumb = evaluate(&mirror_thumb, &doc).unwrap();
+        assert!(
+            (evaluated_mirror_thumb.cells[0].pose.rotation - (-12.0)).abs() < 1e-6,
+            "right-thumb should keep mirrored layout angle -12°, got {}",
+            evaluated_mirror_thumb.cells[0].pose.rotation
+        );
+        let part_pose = crate::matrix::part_anchors::evaluate(&doc, &anchored_part).unwrap();
+        assert!(
+            (part_pose.rotation - 12.0).abs() < 1e-6,
+            "anchored component should keep 12°, got {}",
+            part_pose.rotation
+        );
+        assert!((part_orientation_offset(&doc, "matrix/left-main/r0c0") - 180.0).abs() < 1e-6);
+    }
 }

@@ -232,17 +232,38 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
             .unwrap(),
         20.0
     );
-    assert!(
-        apply_change(
+    for invalid_length in [4.0, 10.0, 15.0, 25.0] {
+        assert!(
+            apply_change(
+                &mut doc,
+                MechanicalChange::SetGasketSupportDimension {
+                    support_id: "left:0".into(),
+                    anchors: vec![anchor("left:0", 0.25)],
+                    field: MechanicalDimension::GasketSupportLength,
+                    value: invalid_length,
+                },
+            )
+            .is_err(),
+            "expected {invalid_length} mm cut length to be rejected"
+        );
+    }
+    assert_eq!(
+        set(
             &mut doc,
             MechanicalChange::SetGasketSupportDimension {
                 support_id: "left:0".into(),
                 anchors: vec![anchor("left:0", 0.25)],
                 field: MechanicalDimension::GasketSupportLength,
-                value: 4.0,
+                value: 30.0,
             },
         )
-        .is_err()
+        .gasket_layout
+        .as_ref()
+        .unwrap()
+        .supports[0]
+            .length
+            .unwrap(),
+        30.0
     );
     assert_eq!(
         apply_change(

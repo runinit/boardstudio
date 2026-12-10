@@ -7,7 +7,7 @@ use crate::objects::{
 };
 use crate::outline::{OutlineDraftCanvasOverlay, OutlineInspectorData, OutlineRuntimeHandle};
 use crate::part_placement::PartPlacementSession;
-use crate::screen_scale::px_to_world;
+use crate::screen_scale::ui_px_to_world;
 use crate::workspace::canvas::{SpacingGhost, snap_origins};
 use crate::workspace::canvas_adapter::matrix_snap_parameters;
 use crate::{anchor_badge, part_rail};
@@ -174,73 +174,28 @@ pub(super) fn use_layout_rails(
         .contains(&objects::LayoutTransformTool::Anchor)
         .then_some(pick_owner);
     let runtime = objects::LayoutTransformRuntime(input.store.runtime());
-    let surface = input.svg.clone();
-    let (view_x, view_y, width, height) = (
-        input.camera.view_x,
-        input.camera.view_y,
-        input.camera.width,
-        input.camera.height,
+    let _ = (
+        &input.svg,
+        &input.camera,
+        &input.zoom_surface_size,
+        &state,
+        &target,
+        &snap_settings,
+        &snap_origins,
+        &active_tool,
+        show_delete,
     );
-    let surface_size = Some(input.zoom_surface_size);
-    let splay_affect = state.splay_affect();
-    let anchor_points_2d: Vec<Vec2> = input
-        .visible
-        .iter()
-        .filter(|part| input.model.selected_part_ids.contains(&part.id))
-        .map(|part| {
-            let at = input
-                .camera
-                .canvas_source
-                .scene
-                .transforms
-                .iter()
-                .find(|transform| transform.id == part.id)
-                .map_or(part.pose.at, |transform| transform.pose.at);
-            let half_h = objects::part_world_top_offset(&input.snapshot.document, part);
-            Vec2 {
-                x: at.x,
-                y: at.y + half_h,
-            }
-        })
-        .collect();
-    let anchor_bounds_2d = input.camera.bounds;
-    let delete_action = show_delete.then(|| input.delete_action.clone()).flatten();
-    let rail = {
-        let (runtime, surface) = (runtime.clone(), surface.clone());
-        move |anchor_button: Option<Element>| {
-            rsx! {
-                objects::LayoutRailOverlay {
-                    runtime: runtime.clone(),
-                    surface: surface.clone(),
-                    target: target.clone(),
-                    tools: tools.clone(),
-                    snap_settings: snap_settings.clone(),
-                    snap_origins: snap_origins.clone(),
-                    splay_affect, surface_size, view_x, view_y, width, height,
-                    stage_size: stage.as_ref().map(|stage| stage.size),
-                    stage_anchor: stage.as_ref().and_then(|stage| stage.anchor),
-                    dock_clearance: stage.as_ref().map_or(0.0, |stage| stage.dock_clearance),
-                    stage_plane: stage.as_ref().and_then(|stage| stage.plane),
-                    anchor_button,
-                    active_tool,
-                    anchor_points_2d: Some(anchor_points_2d.clone()),
-                    anchor_bounds_2d: Some(anchor_bounds_2d),
-                    delete_action: delete_action.clone(),
-                }
-            }
-        }
-    };
     if let Some(pick_owner) = pick {
         rsx! {
             objects::LayoutAnchorPickOverlay {
                 runtime,
                 pick_owner,
                 project: stage.map(|stage| stage.project),
-                projected_rail: stage.map(|_| rail.into()),
+                projected_rail: None,
             }
         }
     } else {
-        rail(None)
+        rsx! {}
     }
 }
 
@@ -274,8 +229,8 @@ pub(super) fn placement_preview(
                 } else {
                     0.0
                 };
-                let preview_label_font = px_to_world(11.0, width, zoom_surface_size().0);
-                let preview_label_y = preview_courtyard_top - px_to_world(12.0, width, zoom_surface_size().0);
+                let preview_label_font = ui_px_to_world(11.0, width, zoom_surface_size().0);
+                let preview_label_y = preview_courtyard_top - ui_px_to_world(12.0, width, zoom_surface_size().0);
                 let render_ghost = |pos: Vec2, preview_kind: &'static str| {
                     rsx! {
                         g {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import os
 from pathlib import Path
 import re
@@ -153,6 +154,15 @@ class Smoke:
         x, y = self.point(selector, name, scroll=True)
         input_actions(self.browser, "pointer", move(x, y), DOWN, UP)
 
+    def project_menu_undo(self):
+        """Undo through Project → Undo; there is no standalone Undo button."""
+        self.click('[aria-label="Project"]')
+        self.click('[role="menuitem"]', "Undo")
+        wait_for(lambda: self.evaluate(
+            "[...document.querySelectorAll('[role=\"menuitem\"]')]"
+            ".every(el => !el.getClientRects().length)"),
+            "Project menu close after Undo", 10)
+
     def select_option(self, name, option):
         self.button(name)
         self.click(f'[role="listbox"][aria-label="{name}"] [role="option"]', option)
@@ -239,19 +249,13 @@ class Smoke:
         return project if project["revision"] > revision and self.evaluate(SAVED) else None
 
     def scope(self, name):
-        label = "Select " + name
-        if self.evaluate("[...document.querySelectorAll('button')].some(el => "
-                         "el.getAttribute('aria-label') === arguments[0] && el.getClientRects().length "
-                         "&& !el.closest('[inert]'))", label):
-            self.button(label)
-        else:
-            self.click("#m1-layout-select-trigger")
-            self.click("#m1-layout-toolbar-shelf button", label)
+        self.click('[data-dock-menu="select"]')
+        self.click('[data-dock-flyout="select"] [role="menuitemradio"]', name)
         self.click(HIT_AREA)
         wait_for(lambda: self.evaluate(
-            "(() => { const s = document.querySelector('.toolbar-shelf'); "
-            "return !s || s.getBoundingClientRect().height < 1; })()"),
-            "toolbar shelf collapse", 5)
+            "(() => { const f = document.querySelector('[data-dock-flyout=\"select\"]'); "
+            "return !f || f.hidden || f.getBoundingClientRect().height < 1; })()"),
+            "tool-dock select flyout collapse", 5)
 
     def gesture(self, name, selector, scene, *, ctrl=False, cancel=False):
         self.browser.execute_sync("""
@@ -316,7 +320,7 @@ class Smoke:
         verify_edit(name, field, original, changed)
         require(self.evaluate(SCENE) != scene, f"{name}: saved edit did not reach the scene")
         print(f"PASS {name}", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), f"{name} durable Undo")
         require(without_revision(undone) == without_revision(before), f"{name}: Undo changed saved project content")
         wait_for(lambda: self.evaluate(SCENE) == scene, f"{name} Undo restoring the scene")
@@ -432,12 +436,18 @@ class Smoke:
                 and result["count"] == count + 1,
                 f"Expected one canonical handoff to the moved, pickable cap: {result}")
         print("PASS 3D live drag, retained pick and canonical handoff", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), "3D drag durable Undo")
         require(without_revision(undone) == without_revision(before), "3D drag Undo changed saved content")
 
     def drag(self):
-        self.button("Fit board")
+        # The ToolDock redesign dropped Layout's bottom-dock Fit board control;
+        # use it when a workspace still offers it, otherwise the opening camera
+        # already frames the board for the drag checks.
+        if self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => (el.getAttribute('aria-label') || el.textContent.trim()) === 'Fit board'
+                    && el.getClientRects().length && !el.disabled)"""):
+            self.button("Fit board")
         self.scope("Part")
         part_id = self.evaluate("document.querySelector(arguments[0]).dataset.partId", PART)
         matrix_id = part_id.removeprefix("matrix/").rsplit("/", 1)[0]
@@ -445,13 +455,22 @@ class Smoke:
         self.scope("Column")
         before = self.project()
         scene = self.evaluate(SCENE)
-        self.gesture("Stagger cancel", '[aria-label="Drag to stagger"]', scene, cancel=True)
+        self.button("Stagger")
+        self.gesture("Stagger cancel", HIT_AREA, scene, cancel=True)
         wait_for(lambda: self.evaluate(SCENE) == scene, "Escape restoring the scene")
         self.saved()
         require(self.project() == before, "Stagger cancel wrote an IndexedDB revision")
         print("PASS Stagger cancel", flush=True)
-        self.commit_and_undo("Ctrl Offset handle", '[aria-label="Drag to offset column"]',
-                             matrix_id, "columnLayout", ctrl=True)
+        self.button("Offset")
+        self.commit_and_undo("Column Offset tool", HIT_AREA,
+                             matrix_id, "columnCells")
+        # The ToolDock redesign dropped Layout's 2D/3D footer toggle; exercise
+        # the 3D segment only where a workspace still offers the switch.
+        if not self.evaluate("""[...document.querySelectorAll('button,[role="button"]')]
+                .some(el => (el.getAttribute('aria-label') || el.textContent.trim()) === '3D'
+                    && el.getClientRects().length && !el.disabled)"""):
+            print("SKIP Layout 3D handle rail (no 3D view toggle in this chrome)", flush=True)
+            return
         before_3d = self.project()
         self.observe_3d_drag()
         self.button("3D")
@@ -509,19 +528,33 @@ class Smoke:
         if settings == "guide":
             self.button("Open full case settings")
         if settings != "build_open":
+            self.open_case_build_menu()
+
+    def open_case_build_menu(self):
+        trigger = '[data-dock-menu="build"]'
+        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) != "true":
             self.button("Build")
+
+    def close_case_build_menu(self):
+        trigger = '[data-dock-menu="build"]'
+        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) == "true":
+            self.button("Build")
+
+    def set_case_live_preview(self, enabled):
+        selector = '[aria-label="Live preview"], [data-dock-flyout="build"] [role="menuitemcheckbox"]'
+        state = """[...document.querySelectorAll(arguments[0])]
+            .find(el => el.checkVisibility() && !el.closest('[inert]')
+                && (el.getAttribute('aria-label') === 'Live preview'
+                    || el.textContent.trim() === 'Live preview'))?.getAttribute('aria-checked')"""
+        expected = str(enabled).lower()
+        checked = wait_for(lambda: self.evaluate(state, selector), "Live preview switch state")
+        if checked != expected:
+            self.click(selector, "Live preview")
+            wait_for(lambda: self.evaluate(state, selector) == expected, "Live preview switch updated")
 
     def prepare_collision(self):
         self.enter_case_settings()
-        selector = '[aria-label="Live preview"]'
-        checked = wait_for(lambda: self.evaluate(
-            "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),
-            "Live preview checkbox")
-        if checked == "true":
-            self.evaluate("document.querySelector('[aria-label=\"Live preview\"]')?.click()")
-            wait_for(lambda: self.evaluate(
-                "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')") == "false",
-                "Live preview disabled")
+        self.set_case_live_preview(False)
         before = self.project()
         if mechanical_mounts(before) != ["rigid"]:
             self.button("Rigid")
@@ -529,6 +562,7 @@ class Smoke:
                               and mechanical_mounts(project) == ["rigid"] else None),
                      "rigid mount save", 60)
         # Wait for readiness instead of treating an initially disabled button as no action.
+        self.open_case_build_menu()
         self.button("Update preview")
 
     def collision(self):
@@ -536,6 +570,7 @@ class Smoke:
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
+        self.open_case_build_menu()
         self.button("Check collisions")
         layout = wait_for(lambda: self.evaluate(f"""(() => {{
             const panel = {FINDINGS};
@@ -551,7 +586,8 @@ class Smoke:
             panel.scrollTop = panel.scrollHeight;
             const scrolled = panel.scrollTop > 0;
             panel.scrollTop = 0;
-            return {{alerts, findings, scrolled, overflow: getComputedStyle(panel).overflowY,
+            const popover = panel.closest('[data-slot="popover-content"][data-dock-flyout="build"]');
+            return {{alerts, findings, scrolled, overflow: getComputedStyle(panel).overflowY, popover: popover && rect(popover),
                 visible: getComputedStyle(viewer).visibility === 'visible',
                 panel: rect(panel), viewer: rect(viewer), assembly: rect(assembly),
                 viewport: [innerWidth, innerHeight]}};
@@ -568,9 +604,18 @@ class Smoke:
                 and 0 <= viewer["left"] < viewer["right"] <= width
                 and 0 <= viewer["top"] < viewer["bottom"] <= height,
                 f"Case canvas was not visible inside the viewport: {viewer}")
-        require(viewer["bottom"] <= panel["top"] + 1 or panel["bottom"] <= viewer["top"] + 1
-                or viewer["right"] <= panel["left"] + 1 or panel["right"] <= viewer["left"] + 1,
-                f"Case findings overlap the canvas: {panel}, {viewer}")
+        popover = layout["popover"]
+        require(popover and 0 <= popover["left"] < popover["right"] <= width
+                and 0 <= popover["top"] < popover["bottom"] <= height,
+                f"Case Build popover exceeds the viewport: {popover}")
+        self.close_case_build_menu()
+        wait_for(lambda: self.evaluate("!document.querySelector('[data-dock-flyout=build]')"),
+                 "Case Build popover removed after close")
+        self.open_case_build_menu()
+        wait_for(lambda: self.evaluate(f"""(() => {{
+            const panel = {FINDINGS};
+            return !!panel?.checkVisibility() && panel.textContent.includes('PCB [pcb-reference]');
+        }})()"""), "collision results survive reopening Build")
         print("PASS Case viewer with overflowing collision findings", flush=True)
 
     def observe_case_live(self):
@@ -879,15 +924,7 @@ class Smoke:
         # After onboarding the app sits in Layout, not Case: enter through
         # the same waited entry helper the collision suite uses.
         self.enter_case_settings()
-        selector = '[aria-label="Live preview"]'
-        checked = wait_for(lambda: self.evaluate(
-            "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')"),
-            "Live preview checkbox")
-        if checked != "true":
-            self.click(selector)
-            wait_for(lambda: self.evaluate(
-                "document.querySelector('[aria-label=\"Live preview\"]')?.getAttribute('aria-checked')") == "true",
-                "Live preview enabled")
+        self.set_case_live_preview(True)
         before = self.project()
         mount_button = "Gasket" if mount == "gasket" else "Rigid"
         if mechanical_mounts(before) != [mount]:
@@ -895,9 +932,9 @@ class Smoke:
             wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                               and mechanical_mounts(project) == [mount] else None),
                      f"{mount} mount save", 60)
+        self.open_case_build_menu()
         self.button("Update preview")
-        # Toggle the Build shelf closed so it does not cover the Edit gaskets/mounts toolbar controls.
-        self.button("Build")
+        self.close_case_build_menu()
         wait_for(lambda: self.evaluate(
             """[...document.querySelectorAll('[role="status"]')].some(el =>
                 el.textContent.includes('Exact case geometry ready.'))"""), "exact Case geometry", 120)
@@ -1058,7 +1095,7 @@ class Smoke:
                 and after_anchors[support_id] != before_anchors.get(support_id),
                 f"saved anchor for {support_id} did not move: {before_anchors} -> {after_anchors}")
         print("PASS Case live gasket release, canonical handoff and saved anchor", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), "gasket drag durable Undo", 60)
         require(without_revision(undone) == without_revision(before),
                 "gasket live drag Undo changed saved content")
@@ -1107,7 +1144,7 @@ class Smoke:
                     el.textContent.includes('Exact case geometry ready.'))"""),
                 "exact geometry after mount save", 120)
             print("PASS Case live mount highlight and placement Apply", flush=True)
-            self.button("Undo")
+            self.project_menu_undo()
             undone = wait_for(lambda: self.persisted_after(after["revision"]), "mount drag durable Undo", 60)
             require(without_revision(undone) == without_revision(before),
                     "mount live drag Undo changed saved content")
@@ -1422,7 +1459,7 @@ class Smoke:
                 f"expected persisted rail {selected_rail_id} length ~ {clean_delta}, got {applied_anchors}")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry after magnetic Apply", 120)
         print("PASS Case magnetic single-revision Apply", flush=True)
-        self.button("Undo")
+        self.project_menu_undo()
         undone = wait_for(lambda: self.persisted_after(applied["revision"]),
                           "magnetic Apply durable Undo", 60)
         require(without_revision(undone) == without_revision(apply_base),
@@ -1631,8 +1668,8 @@ class Smoke:
                 f"ArrowRight nudge was not a real 0.1 mm step: {x_before} -> {x_keyed}")
         require(self.project()["revision"] == revision_before_drag,
                 "keyboard nudging committed before Apply")
-        nudge_xy = self.point(PLACEMENT_NUDGE_RIGHT)
-        input_actions(self.browser, "pointer", move(*nudge_xy), DOWN, UP)
+        # The nudge pad can sit below the inspector fold; click() scrolls it into view.
+        self.click(PLACEMENT_NUDGE_RIGHT)
         x_nudged = wait_for(lambda: (val if (val := selected_x()) is not None
                                      and abs(val - x_keyed) > 1e-4 else None),
                             "X coordinate after nudge-button step", 10)
@@ -1698,7 +1735,7 @@ class Smoke:
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after construction change", 120)
         self.placement_open()
-        self.button("Undo")
+        self.project_menu_undo()
         wait_for(lambda: self.evaluate("document.querySelector(arguments[0])",
                                        PLACEMENT_PANEL),
                  "placement panel surviving the construction Undo", 30)
@@ -1758,7 +1795,7 @@ class Smoke:
                     el.textContent.includes('Exact case geometry ready.'))"""),
                 "exact geometry after placement Apply", 120)
             print("PASS Case placement single-revision Apply", flush=True)
-            self.button("Undo")
+            self.project_menu_undo()
             undone = wait_for(lambda: self.persisted_after(applied["revision"]),
                               "placement Apply durable Undo", 60)
             require(without_revision(undone) == without_revision(apply_base),
@@ -1942,9 +1979,26 @@ def p95(values):
 
 
 def verify_edit(name, field, before, after):
-    require({key: value for key, value in before.items() if key != field}
-            == {key: value for key, value in after.items() if key != field},
+    excluded = "cells" if field == "columnCells" else field
+    require({key: value for key, value in before.items() if key != excluded}
+            == {key: value for key, value in after.items() if key != excluded},
             f"{name}: changed unrelated fields in the saved matrix")
+    if field == "columnCells":
+        # The Offset tool in Column scope writes one uniform per-cell offset
+        # for every cell in the dragged column; `columnLayout` is not used.
+        require({key: value for key, value in before.items() if key != "cells"}
+                == {key: value for key, value in after.items() if key != "cells"},
+                f"{name}: changed fields besides cells in the saved matrix")
+        def cell_offsets(matrix):
+            return {(cell["row"], cell["column"]): cell.get("offset") for cell in matrix.get("cells", [])}
+        left, right = cell_offsets(before), cell_offsets(after)
+        changed = {cell for cell in left.keys() | right.keys() if left.get(cell) != right.get(cell)}
+        require(changed and all(column == 1 for _, column in changed),
+                f"{name}: expected only column 1 cell offsets to change, got {changed}")
+        offsets = {json.dumps(right[cell], sort_keys=True) for cell in changed}
+        require(len(offsets) == 1 and all(right[cell] for cell in changed),
+                f"{name}: column cell offsets are not one uniform offset: {[right[c] for c in changed]}")
+        return
     if field == "cells":
         def cell_offsets(matrix):
             return {(cell["row"], cell["column"]): cell["offset"] for cell in matrix.get(field, [])

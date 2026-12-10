@@ -1,7 +1,8 @@
 use super::auto_generation::*;
 use super::panel::*;
-use super::test_support::{collect_texts, component, element_attr, publishes_text};
-use super::toolbar::CaseDisplayShelf;
+use super::test_support::{
+    collect_texts, component, contains_rendered_text, element_attr, publishes_text,
+};
 use super::*;
 use crate::case_generation_lifecycle::{
     AutomaticCaseGeneration, CaseGenerationOwner, CaseSceneFidelity,
@@ -245,11 +246,12 @@ struct StatusLine {
 fn status_line(dom: &VirtualDom, node: &VNode) -> Option<StatusLine> {
     find_in_vnode(dom, node, node.template.roots, &mut |n, tag, attrs, _| {
         let class = element_attr(n, attrs, "class").unwrap_or_default();
-        (tag == "p" && class.contains("order-[9]")).then(|| StatusLine {
+        let mode = element_attr(n, attrs, "data-cad-preview-mode");
+        (tag == "p" && mode.is_some()).then(|| StatusLine {
             class,
             role: element_attr(n, attrs, "role"),
             live: element_attr(n, attrs, "aria-live"),
-            mode: element_attr(n, attrs, "data-cad-preview-mode"),
+            mode,
         })
     })
 }
@@ -569,15 +571,15 @@ fn pending_preview_toggle_keeps_transient_status_in_the_absolute_overlay() {
     assert_eq!(
         baseline
             .iter()
-            .filter(|marker| marker.contains("order-[9]"))
+            .filter(|marker| marker.contains("sr-only"))
             .count(),
         1,
-        "only the persistent status line stays in flow: {baseline:?}"
+        "only assistive status copy remains alongside the viewport: {baseline:?}"
     );
     let status = status_line(&dom, root).expect("persistent status line");
     assert!(
-        status.class.contains("h-7"),
-        "fixed single-line height: {}",
+        status.class.contains("sr-only"),
+        "status must not reserve a visible strip: {}",
         status.class
     );
     assert_eq!(status.role.as_deref(), Some("status"));
@@ -630,29 +632,28 @@ fn pending_preview_toggle_keeps_transient_status_in_the_absolute_overlay() {
     assert_eq!(flex_flow_markers(&baseline), flex_flow_markers(&restored));
     assert_eq!(find(&dom, "CaseViewport"), Some(viewport.clone()));
 
-    // Preview errors keep `role="alert"` and the retry action in the overlay.
+    // The issue trigger stays available while its detail and retry action wait for the popover.
     let reason = "The PCB source no longer matches its saved digest.";
     slices.native_case_preview.set(NativeCasePreviewSlice {
         snapshot: Some(PtrRc(preview)),
         error: Some(reason.into()),
         ..Default::default()
     });
-    assert!(publishes_text(&mut dom, reason));
+    assert!(publishes_text(&mut dom, "1 error"));
     let root = dom.base_scope().root_node();
     let banners = overlay_banners(&dom, root);
     assert!(
-        banners.iter().any(|banner| {
-            banner.tag == "p"
-                && banner.role.as_deref() == Some("alert")
-                && banner.texts.iter().any(|text| text == reason)
-        }),
-        "error keeps role=alert in the overlay: {banners:?}"
+        banners
+            .iter()
+            .all(|banner| banner.role.as_deref() != Some("alert")),
+        "closed popover must not mount inline alerts: {banners:?}"
     );
     assert!(
         banners
             .iter()
-            .any(|banner| banner.texts.iter().any(|text| text == "Retry PCB preview")),
-        "error keeps its retry action in the overlay: {banners:?}"
+            .any(|banner| banner.tag == "button"
+                && banner.texts.iter().any(|text| text == "1 error")),
+        "preview failure must expose the persistent popover trigger: {banners:?}"
     );
     let errored = flow_markers(&dom, root).expect("case assembly section");
     assert_eq!(flex_flow_markers(&baseline), flex_flow_markers(&errored));
@@ -695,7 +696,7 @@ fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
         error: Some(reason.into()),
         ..Default::default()
     });
-    assert!(publishes_text(&mut dom, reason));
+    assert!(publishes_text(&mut dom, "1 error"));
 
     slices.native_case_preview.set(NativeCasePreviewSlice {
         snapshot: Some(PtrRc(preview.clone())),
@@ -745,7 +746,7 @@ fn panel_updates_preview_delivery_and_scene_without_remounting_the_viewport() {
 }
 
 #[component]
-fn DisplayShelfHost(
+fn ToolDockHost(
     host_renders: PtrRc<Cell<usize>>,
     transient_cell: PtrRc<Cell<Option<Signal<TransientView>>>>,
 ) -> Element {
@@ -758,21 +759,18 @@ fn DisplayShelfHost(
     let transient = use_signal(TransientView::default);
     transient_cell.0.set(Some(transient));
     use_context_provider(|| CaseTransientView(transient));
-    // Standalone host: no `CaseActionsSlot` provider, so the toolbar
-    // falls back to a direct compute (no actions without a snapshot).
-    let fallback = compute_case_actions(true);
-    let (toolbar, shelf, _open) = use_case_toolbar_parts(true, fallback.as_ref(), &[]);
-    rsx! {
-        {toolbar}
-        {shelf}
-        CaseDisplayShelf { has_generated_bodies: true }
-    }
+    // Standalone host: no `CaseActionsSlot` provider, so build test
+    // actions directly like the panel hosts do.
+    let automatic_generation = use_signal(AutomaticCaseGeneration::new);
+    let actions = use_test_case_actions(automatic_generation, None, true, false);
+    let dock = use_case_tool_dock(true, Some(&actions), &[]);
+    rsx! { {dock} }
 }
 
 #[test]
-fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
+fn case_tool_dock_menus_reflect_display_state_without_host_rerender() {
     let runtime = new_native_runtime();
-    let document = TestDoc::new("case-display-leaf")
+    let document = TestDoc::new("case-tool-dock")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
         .build();
@@ -781,21 +779,53 @@ fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
     let host_renders = PtrRc(Rc::new(Cell::new(0)));
     let transient_cell = PtrRc(Rc::new(Cell::new(None)));
     let mut dom = VirtualDom::new_with_props(
-        DisplayShelfHost,
-        DisplayShelfHostProps {
+        ToolDockHost,
+        ToolDockHostProps {
             host_renders: host_renders.clone(),
             transient_cell: transient_cell.clone(),
         },
     );
     dom.provide_root_context(runtime.clone());
     dom.rebuild_to_vec();
+    for label in ["Display", "Build", "Camera"] {
+        assert!(
+            contains_rendered_text(&dom, label),
+            "case dock shows {label}"
+        );
+    }
+    assert!(!contains_rendered_text(&dom, "Live preview"));
+    let (_, dock) =
+        component(&dom, dom.base_scope().root_node(), "ToolDock").expect("Case toolbar mounts");
+    let mut open_menu = dom
+        .runtime()
+        .consume_context::<boardstudio_web_ui_shared::tool_dock::ToolDockContext>(dock)
+        .expect("tool dock exposes its current flyout")
+        .open_menu;
+    for (id, items) in [
+        ("build", &["Live preview", "Update preview", "Generate"][..]),
+        ("camera", &["Iso", "Top", "Bottom"][..]),
+        ("display", &["Shaded", "Wireframe", "Hybrid", "Hidden"][..]),
+    ] {
+        open_menu.set(Some(id));
+        flush_case(&mut dom);
+        for item in items {
+            assert!(contains_rendered_text(&dom, item), "{id} menu shows {item}");
+        }
+    }
+    // Assembly items stay gated on generated bodies, matching the old shelf.
+    for item in ["Assembled", "Exploded", "Section"] {
+        assert!(
+            !contains_rendered_text(&dom, item),
+            "case dock hides {item} without generated bodies"
+        );
+    }
     let baseline_renders = host_renders.0.get();
     let mut transient = transient_cell
         .0
         .get()
         .expect("host provided CaseTransientView");
 
-    // Slider drag changes neither CaseDisplayShelf nor its host.
+    // Slider drag changes neither the display menu DOM nor its host.
     transient.with_mut(|view| {
         view.section_position = 0.35;
         view.explode_amount = 0.6;
@@ -804,14 +834,14 @@ fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
     assert_eq!(
         host_renders.0.get(),
         baseline_renders,
-        "slider drag must not re-render toolbar host"
+        "slider drag must not re-render dock host"
     );
     assert!(
         slider_edits.is_empty(),
-        "slider drag must not even dirty CaseDisplayShelf DOM"
+        "slider drag must not even dirty display menu DOM"
     );
 
-    // Mode/assembly toggles update CaseDisplayShelf without re-rendering the host.
+    // Mode/assembly toggles update the display menu without re-rendering the host.
     transient.with_mut(|view| {
         view.assembly = AssemblyView::Section;
         view.mode = RenderMode::Wireframe;
@@ -821,11 +851,95 @@ fn display_shelf_leaf_isolates_case_transient_from_toolbar_host() {
     assert_eq!(
         host_renders.0.get(),
         baseline_renders,
-        "toggling Section/Wireframe/Hidden must not re-render toolbar host"
+        "toggling Section/Wireframe/Hidden must not re-render dock host"
     );
     assert!(
         !mode_edits.is_empty(),
-        "CaseDisplayShelf leaf should reflect mode/assembly updates"
+        "display menu leaf should reflect mode/assembly updates"
+    );
+}
+
+#[test]
+fn panel_groups_mechanical_blockers_in_one_persistent_popover() {
+    use boardstudio_model::model::{Finding, Scope as FindingScope, Severity};
+
+    let runtime = new_native_runtime();
+    let document = TestDoc::new("case-error-cap")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+        .build();
+    runtime.open_project(document).unwrap();
+
+    #[component]
+    fn ErrorCapHost() -> Element {
+        use_panel_host_contexts();
+        let findings: Rc<[Finding]> = Rc::from(
+            (0..5)
+                .map(|i| Finding {
+                    id: format!("mechanical:err:{i}"),
+                    severity: Severity::Error,
+                    scope: FindingScope::Case,
+                    message: format!("Error detail {i}"),
+                    target_ids: vec![],
+                })
+                .collect::<Vec<_>>(),
+        );
+        let feedback = use_signal(|| Rc::from([]));
+        let settings_state = crate::mechanical_settings::MechanicalSettingsState {
+            generation_ready: false,
+            status: None,
+            source: None,
+            extract_profile: None,
+            scene: Some(crate::mechanical_settings::MechanicalSceneData {
+                layers: Rc::from([]),
+                gasket_supports: Rc::from([]),
+                fit_parts: Rc::from([]),
+                fit_parts_resolved: false,
+                hardware_mounts: Rc::from([]),
+                suggested_mounts: Rc::from([]),
+                suggested_suspension_mounts: Rc::from([]),
+                findings,
+                assembly: None,
+                quick_fixes: Rc::from([]),
+            }),
+            feedback,
+            hole_error: None,
+            retry_hole: use_callback(|()| {}),
+            resolution_settled: true,
+            hole: None,
+            on_select_layer: use_callback(|_| {}),
+            on_show_finding: use_callback(|_| {}),
+        };
+        let slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(settings_state);
+        use_context_provider(|| crate::mechanical_settings::MechanicalSettingsSlot(slot));
+        let automatic = use_signal(AutomaticCaseGeneration::new);
+        let actions = use_test_case_actions(automatic, None, false, false);
+        rsx! {
+            CasePanelBody {
+                actions: CasePanelBodyActions(actions),
+                show_inline_controls: false,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new(ErrorCapHost);
+    dom.provide_root_context(runtime);
+    dom.rebuild_to_vec();
+    let banners = overlay_banners(&dom, dom.base_scope().root_node());
+    let alerts: Vec<_> = banners
+        .iter()
+        .filter(|b| b.tag == "p" && b.role.as_deref() == Some("alert"))
+        .collect();
+    assert_eq!(
+        alerts.len(),
+        0,
+        "closed popover must not mount inline alerts: {banners:?}"
+    );
+    assert!(
+        banners
+            .iter()
+            .any(|b| b.tag == "button" && b.texts.iter().any(|t| t == "5 errors")),
+        "expected one summary for all five errors: {banners:?}"
     );
 }
 

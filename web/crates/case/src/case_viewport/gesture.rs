@@ -44,12 +44,16 @@ pub(super) enum CaseGestureDraft {
         item_id: String,
         mount_collection: Option<Collection>,
         before: Vec<PlacementCandidate>,
+        start_point: Option<Vec2>,
+        has_moved: bool,
     },
     Gasket {
         support_id: String,
         before: Vec<MechanicalGasketSupport>,
         pending: Vec<MechanicalGasketSupport>,
         tracks: Vec<MechanicalGasketTrack>,
+        start_point: Option<Vec2>,
+        has_moved: bool,
     },
     Mount {
         target: Collection,
@@ -77,6 +81,7 @@ impl CaseGestureDraft {
                 before,
                 pending,
                 tracks,
+                ..
             } => {
                 if let Some(next) = move_gasket_support(point, support_id, before, tracks) {
                     *pending = next;
@@ -242,7 +247,9 @@ pub(super) fn handle_case_gesture(
     let identity_current = ctx.identity_current();
     let settings = ctx.editable_settings(identity_current);
     match phase {
-        HandleGesturePhase::Start if identity_current => handle_start(ctx, settings, handle_id),
+        HandleGesturePhase::Start if identity_current => {
+            handle_start(ctx, settings, handle_id, point)
+        }
         HandleGesturePhase::Move if identity_current => handle_move(ctx, settings, point),
         HandleGesturePhase::End => handle_end(ctx, settings, identity_current, point),
         HandleGesturePhase::Cancel => {
@@ -276,10 +283,16 @@ pub(super) fn handle_case_gesture(
 
 /// Start: arm the draft, capture the live snapshot once, publish the
 /// first frame, and prompt for the drag.
-fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, handle_id: &str) {
+fn handle_start(
+    mut ctx: CaseGestureContext<'_>,
+    settings: Option<&Settings>,
+    handle_id: &str,
+    point: Option<[f32; 3]>,
+) {
     let Some(handle) = ctx.handles.iter().find(|handle| handle.id == handle_id) else {
         return;
     };
+    let start_point = point.map(world_xy);
     if let Some(placement) = ctx
         .placement
         .filter(|controller| controller.is_active_for(&ctx.scene.scope))
@@ -299,6 +312,8 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
                             item_id: support_id.clone(),
                             mount_collection: None,
                             before,
+                            start_point,
+                            has_moved: false,
                         });
                         gesture.preview = None;
                     }
@@ -321,6 +336,8 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
                             item_id: mount_id.clone(),
                             mount_collection: Some(*collection),
                             before,
+                            start_point,
+                            has_moved: false,
                         });
                         gesture.preview = None;
                     }
@@ -339,6 +356,8 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
                             item_id: rail_id.clone(),
                             mount_collection: None,
                             before,
+                            start_point,
+                            has_moved: false,
                         });
                         gesture.preview = None;
                     }
@@ -351,7 +370,13 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, settings: Option<&Settings>, ha
             }
         }
     }
-    let Some(draft) = start_drag(ctx.scene, settings, ctx.selection, &handle.target) else {
+    let Some(draft) = start_drag(
+        ctx.scene,
+        settings,
+        ctx.selection,
+        &handle.target,
+        start_point,
+    ) else {
         return;
     };
     // Capture once at Start; every frame carries the proxy set
@@ -403,12 +428,20 @@ fn handle_move(
     let Some(point) = point.map(world_xy) else {
         return;
     };
-    let placement_drag = match &ctx.gesture.borrow().draft {
+    let placement_drag = match &mut ctx.gesture.borrow_mut().draft {
         Some(CaseGestureDraft::Placement {
             item_id,
             mount_collection,
+            has_moved,
             ..
-        }) => Some((item_id.clone(), *mount_collection)),
+        }) => {
+            *has_moved = true;
+            Some((item_id.clone(), *mount_collection))
+        }
+        Some(CaseGestureDraft::Gasket { has_moved, .. }) => {
+            *has_moved = true;
+            None
+        }
         _ => None,
     };
     if let Some((item_id, mount_collection)) = placement_drag
@@ -555,7 +588,14 @@ fn handle_end(
     point: Option<[f32; 3]>,
 ) {
     let current = retire_drag(ctx.gesture);
-    if let Some(CaseGestureDraft::Placement { item_id, .. }) = current {
+    if let Some(CaseGestureDraft::Placement {
+        item_id,
+        mount_collection,
+        start_point,
+        has_moved,
+        ..
+    }) = current
+    {
         ctx.preview.set(None);
         ctx.feedback_field.set(None);
         if !identity_current {
@@ -566,7 +606,32 @@ fn handle_end(
             .placement
             .filter(|controller| controller.is_active_for(&ctx.scene.scope))
         {
-            let moved = point.is_none_or(|pt| placement.set_item_position(&item_id, world_xy(pt)));
+            let end_point = point.map(world_xy);
+            let did_move = has_moved
+                || match (start_point, end_point) {
+                    (Some(start), Some(end)) => (end.x - start.x).hypot(end.y - start.y) > 1e-4,
+                    (None, Some(_)) => true,
+                    (_, None) => false,
+                };
+            if !did_move {
+                let selected_msg = match placement.candidate(&item_id).map(|c| c.item) {
+                    Some(PlacementItem::GasketSupport { .. }) => {
+                        "Selected gasket support \u{2014} drag to move or edit cut length."
+                    }
+                    Some(PlacementItem::MagneticRail { .. }) => {
+                        "Selected magnetic rail \u{2014} drag to move or edit length."
+                    }
+                    Some(PlacementItem::Mount { .. }) | None => {
+                        "Selected mount \u{2014} drag to move."
+                    }
+                };
+                ctx.message.set(Some(selected_msg.to_owned()));
+                return;
+            }
+            let moved = end_point.is_none_or(|pt| match mount_collection {
+                Some(collection) => placement.set_mount_position(&item_id, collection, pt),
+                None => placement.set_item_position(&item_id, pt),
+            });
             let guidance = if moved {
                 placement_drag_end_guidance(placement, &item_id)
             } else if matches!(
@@ -589,7 +654,20 @@ fn handle_end(
         return;
     }
     let Some(mut current) = current else { return };
-    if point.is_some_and(|point| !current.move_to(world_xy(point))) {
+    let skip_gasket_click_move = matches!(
+        &current,
+        CaseGestureDraft::Gasket {
+            start_point,
+            has_moved,
+            ..
+        } if !has_moved
+            && match (start_point, point.map(world_xy)) {
+                (Some(start), Some(end)) => (end.x - start.x).hypot(end.y - start.y) <= 1e-4,
+                (_, None) => true,
+                (None, Some(_)) => false,
+            }
+    );
+    if !skip_gasket_click_move && point.is_some_and(|point| !current.move_to(world_xy(point))) {
         ctx.message.set(Some("Blocked move was not saved.".into()));
         return;
     }
@@ -668,6 +746,7 @@ fn start_drag(
     settings: Option<&Settings>,
     selection: CaseSelection,
     handle: &ViewerHandleTarget,
+    start_point: Option<Vec2>,
 ) -> Option<CaseGestureDraft> {
     let (body, mount_id, mounts, target) = match handle {
         ViewerHandleTarget::Gasket { support_id } => {
@@ -681,6 +760,8 @@ fn start_drag(
                 before: before.clone(),
                 pending: before.clone(),
                 tracks: assembly.gasket_tracks.clone(),
+                start_point,
+                has_moved: false,
             });
         }
         ViewerHandleTarget::Mount { owner, mount_id } => {

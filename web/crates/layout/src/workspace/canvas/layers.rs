@@ -123,7 +123,7 @@ pub(super) fn render_ghosts_and_labels_layer(
         if let Some((axis_x, note_y, note)) = &prepared.spacing_note_anchor {
             text {
                 key: "spacing-ghost-note-{axis_x}",
-                transform: "translate({axis_x} {note_y}) scale(1,-1)",
+                transform: crate::workspace::scene::upright_svg_text_transform(*axis_x, *note_y),
                 text_anchor: "middle",
                 class: "pointer-events-none fill-warning font-sans [font-variant-numeric:tabular-nums]",
                 "data-ghost-note": "spacing",
@@ -134,7 +134,10 @@ pub(super) fn render_ghosts_and_labels_layer(
         if let Some((dimmed, label_x, label_top)) = prepared.dim_label_anchor {
             text {
                 key: "{dimmed.label()}-focus-label",
-                transform: "translate({label_x} {label_top + prepared.px(10.0)}) scale(1,-1)",
+                transform: crate::workspace::scene::upright_svg_text_transform(
+                    label_x,
+                    label_top + prepared.px(10.0),
+                ),
                 text_anchor: "middle",
                 class: "pointer-events-none fill-muted-foreground font-sans [font-variant-numeric:tabular-nums]",
                 "data-focus-label": "split",
@@ -320,13 +323,13 @@ pub(super) fn render_anchor_badge_layer(
     rsx! {
         if badge.tied {
             line {
-                class: "pointer-events-none stroke-geometry-part stroke-[0.4] [stroke-dasharray:1.2_0.8]",
+                class: "pointer-events-none stroke-geometry-anchor stroke-[0.4] [stroke-dasharray:1.2_0.8]",
                 "data-anchor-chrome": "tie",
                 x1: "{anchor_x}", y1: "{anchor_y}",
                 x2: "{selection_x}", y2: "{selection_y}",
             }
             circle {
-                class: "pointer-events-none fill-geometry-part",
+                class: "pointer-events-none fill-geometry-anchor",
                 "data-anchor-chrome": "tie-dot",
                 cx: "{selection_x}", cy: "{selection_y}", r: "0.9",
             }
@@ -336,7 +339,7 @@ pub(super) fn render_anchor_badge_layer(
             "data-anchor-chrome": "badge",
             transform: "translate({anchor_x} {anchor_y})",
             "aria-hidden": "true",
-            circle { class: "pointer-events-none fill-card stroke-geometry-part", "data-anchor-chrome": "ring", r: "{ring_r}", stroke_width: "{ring_w}" }
+            circle { class: "pointer-events-none fill-card stroke-geometry-anchor", "data-anchor-chrome": "ring", r: "{ring_r}", stroke_width: "{ring_w}" }
         }
     }
 }

@@ -3,8 +3,19 @@
 //! A pure projection from screen pixels to canvas (world millimetre) units
 //! for the current view: the view-box width the `Scene` draws over the
 //! surface's CSS pixel width. Every fixed-size label and ring reads this
-//! helper instead of a hard-coded world size, so canvas chrome stays 11 px /
-//! 7 px on screen at every zoom.
+//! helper instead of a hard-coded world size, so canvas chrome keeps its
+//! intended screen size at every zoom.
+
+/// Enlargement applied to screen-pixel readout text, annotation offsets and
+/// handle sizes, matching the 110% root font size. Hairline strokes, hit
+/// tolerances and modelled geometry stay unscaled.
+pub const UI_SCALE: f64 = 1.1;
+
+/// [`px_to_world`] for enlarged UI chrome: `px` is the baseline screen size
+/// before [`UI_SCALE`].
+pub fn ui_px_to_world(px: f64, view_width_world: f64, surface_width_px: f64) -> f64 {
+    px_to_world(px * UI_SCALE, view_width_world, surface_width_px)
+}
 
 /// Maps a screen-pixel length to canvas units for the current view scale.
 ///
@@ -34,6 +45,7 @@ mod tests {
     fn maps_chrome_pixels_to_world_and_stays_finite_for_degenerate_inputs() {
         // A 200 mm view over 800 px: 11 px of chrome is 2.75 mm of canvas.
         assert!((px_to_world(11.0, 200.0, 800.0) - 2.75).abs() < 1e-9);
+        assert!((ui_px_to_world(11.0, 200.0, 800.0) - 2.75 * UI_SCALE).abs() < 1e-9);
         for surface in [0.0, -4.0, f64::NAN, f64::INFINITY] {
             let world = px_to_world(11.0, 200.0, surface);
             assert!(

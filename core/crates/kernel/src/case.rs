@@ -12,6 +12,7 @@ use boardstudio_contracts::{
     MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
     support_polygon_has_self_intersection, support_polygon_outside_area_below_owner_cutoff,
 };
+use i_overlay::core::overlay::IntOverlayOptions;
 use i_overlay::i_float::int::{angle::Angle, number::int::IntNumber, point::IntPoint};
 use i_overlay::mesh::{
     int::{
@@ -681,6 +682,9 @@ fn use_i32_offset(paths: &[Vec<IntPoint<i64>>], distance: f64) -> bool {
     max_abs + distance.abs() * 4.0 * SCALE <= I32_OFFSET_BOUND
 }
 
+/// Emit simple rings for CAD: rounded offset edges can meet at a single grid
+/// vertex, which must separate rings instead of creating a self-touching profile.
+///
 /// `i32` offset fast path: identical `SCALE`, `MathMode::Float`,
 /// `MITER_LIMIT` and `MITER_MIN_TURN` to the `i64` path, widened back to
 /// `i64` so downstream winding and range checks are shared.
@@ -701,7 +705,7 @@ fn offset_shapes_i32(
     let style = outline_style(scaled as i32)
         .ok_or_else(|| format!("Case body '{id}' miter offset is unavailable"))?;
     let result = narrow
-        .outline(&style)
+        .outline_custom(&style, IntOverlayOptions::ogc())
         .map_err(|error| format!("Case body '{id}' contour {label} failed: {error}"))?;
     if result.iter().flatten().flatten().any(|point| {
         (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD
@@ -735,7 +739,7 @@ fn offset_shapes_i64(
     let style = outline_style(scaled)
         .ok_or_else(|| format!("Case body '{id}' miter offset is unavailable"))?;
     let result = paths
-        .outline(&style)
+        .outline_custom(&style, IntOverlayOptions::ogc())
         .map_err(|error| format!("Case body '{id}' contour {label} failed: {error}"))?;
     if result.iter().flatten().flatten().any(|point| {
         (point.x as f64).abs() > MAX_SCALED_COORD || (point.y as f64).abs() > MAX_SCALED_COORD

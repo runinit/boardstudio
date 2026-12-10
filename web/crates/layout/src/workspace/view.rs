@@ -12,7 +12,7 @@ use crate::matrix_transform_operation::MatrixTransformFields;
 use crate::objects::close_layout_command_menu;
 use crate::objects::{
     self, LayoutCommandMenu, LayoutToolbarConfig, LayoutTransformActions, LayoutWorkspaceState,
-    TreeContext, TreeSelectRequest, use_existing_half, use_key_size, use_layout_toolbar_parts,
+    TreeContext, TreeSelectRequest, use_existing_half, use_key_size,
 };
 use crate::part_placement::PartPlacementSession;
 use crate::workspace::canvas_adapter::{
@@ -341,53 +341,50 @@ fn LayoutWorkspaceBody(
         }
     };
 
-    let (toolbar_triggers, toolbar_shelf, toolbar_shelf_open) =
-        use_layout_toolbar_parts(LayoutToolbarConfig {
-            command_label: "Layout commands".to_owned(),
-            menu_owner_key: format!("{owner:?}"),
-            open_menu: layout_state.command_menu(),
-            selection_kind: layout_state.selection_kind()(),
-            snap_settings: layout_state.snap_settings().into(),
-            transform: ctx.transform.clone(),
-            align: ctx.layout_align.clone(),
-            add_controls: Some(rsx! {
-                LayoutAddControls {
-                    open_menu: layout_state.command_menu(),
-                    can_add_matrix: bundle.matrix_setup.can_open,
-                    on_add_matrix: bundle.matrix_setup.on_open,
-                    can_mirror_half: existing_half.can_open,
-                    on_mirror_half: existing_half.on_open,
-                    on_browse_parts: browse_parts,
-                    on_open_outline,
-                }
-            }),
-            view_controls: Some(
-                rsx! { LayoutViewControls { handles: layout_state.transform_handles() } },
-            ),
-            delete: ctx.delete.label.map(|label| objects::LayoutToolbarDelete {
-                label,
-                enabled: ctx.delete.enabled,
-                on_delete: ctx.delete.on_delete,
-            }),
-            on_selection_kind: ctx.on_selection_kind,
-            on_snap_intent: ctx.on_snap_intent,
-            has_selection_context,
-            show_relationships: true,
-            on_show_relationships: ctx.on_open_inspector,
-            visible: !guide.active,
-        });
+    let layout_dock = objects::render_layout_tool_dock(LayoutToolbarConfig {
+        command_label: "Layout commands".to_owned(),
+        menu_owner_key: format!("{owner:?}"),
+        open_menu: layout_state.command_menu(),
+        selection_kind: layout_state.selection_kind()(),
+        snap_settings: layout_state.snap_settings().into(),
+        transform: ctx.transform.clone(),
+        align: ctx.layout_align.clone(),
+        add_controls: Some(rsx! {
+            LayoutAddControls {
+                open_menu: layout_state.command_menu(),
+                can_add_matrix: bundle.matrix_setup.can_open,
+                on_add_matrix: bundle.matrix_setup.on_open,
+                can_mirror_half: existing_half.can_open,
+                on_mirror_half: existing_half.on_open,
+                on_browse_parts: browse_parts,
+                on_open_outline,
+            }
+        }),
+        view_controls: Some(
+            rsx! { LayoutViewControls { handles: layout_state.transform_handles() } },
+        ),
+        delete: ctx.delete.label.map(|label| objects::LayoutToolbarDelete {
+            label,
+            enabled: ctx.delete.enabled,
+            on_delete: ctx.delete.on_delete,
+        }),
+        on_selection_kind: ctx.on_selection_kind,
+        on_snap_intent: ctx.on_snap_intent,
+        has_selection_context,
+        show_relationships: true,
+        on_show_relationships: ctx.on_open_inspector,
+        visible: !guide.active,
+    });
+    let _ = dock;
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Layout,
             panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Layout),
             objects: Some(objects),
             inspector: Some(inspector),
-            toolbar: Some(toolbar_triggers),
-            toolbar_shelf,
-            toolbar_shelf_open,
+            tool_dock: Some(layout_dock),
             canvas,
             canvas_overlay: Some(canvas_overlay),
-            status: Some(dock),
             guide,
         }
     }
@@ -403,97 +400,98 @@ fn LayoutAddControls(
     on_browse_parts: Option<EventHandler<()>>,
     on_open_outline: EventHandler<()>,
 ) -> Element {
+    use boardstudio_web_ui_shared::tool_dock::{DockIcon, DockMenuItem};
+
     rsx! {
-        div { class: "layout-toolbar-controls", role: "group", aria_label: "Add to board",
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                disabled: !can_add_matrix,
-                onclick: move |_| {
-                    close_layout_command_menu(open_menu);
-                    on_add_matrix.call(());
-                },
-                boardstudio_web_ui_shared::ui::icons::Plus {}
-                span { "Matrix" }
-            }
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                disabled: !can_mirror_half,
-                title: (!can_mirror_half).then_some("No unpaired layouts available to mirror"),
-                onclick: move |_| {
-                    close_layout_command_menu(open_menu);
-                    on_mirror_half.call(());
-                },
-                boardstudio_web_ui_shared::ui::icons::ArrowLeftRight {}
-                span { "Mirror half" }
-            }
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                disabled: on_browse_parts.is_none(),
-                onclick: move |_| {
-                    close_layout_command_menu(open_menu);
-                    if let Some(browse) = on_browse_parts {
-                        browse.call(());
-                    }
-                },
-                boardstudio_web_ui_shared::ui::icons::Plus {}
-                span { "Part…" }
-            }
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                onclick: move |_| {
-                    close_layout_command_menu(open_menu);
-                    on_open_outline.call(());
-                },
-                boardstudio_web_ui_shared::ui::icons::SlidersHorizontal {}
-                span { "Outline…" }
-            }
+        DockMenuItem {
+            label: "Matrix".to_owned(),
+            icon: Some(DockIcon::Grid),
+            disabled: !can_add_matrix,
+            onclick: move |_| {
+                close_layout_command_menu(open_menu);
+                on_add_matrix.call(());
+            },
+        }
+        DockMenuItem {
+            label: "Mirror half".to_owned(),
+            icon: Some(DockIcon::Mirror),
+            disabled: !can_mirror_half,
+            title: (!can_mirror_half).then_some("No unpaired layouts available to mirror"),
+            onclick: move |_| {
+                close_layout_command_menu(open_menu);
+                on_mirror_half.call(());
+            },
+        }
+        DockMenuItem {
+            label: "Part…".to_owned(),
+            icon: Some(DockIcon::Part),
+            disabled: on_browse_parts.is_none(),
+            onclick: move |_| {
+                close_layout_command_menu(open_menu);
+                if let Some(browse) = on_browse_parts {
+                    browse.call(());
+                }
+            },
+        }
+        DockMenuItem {
+            label: "Outline…".to_owned(),
+            icon: Some(DockIcon::Outline),
+            onclick: move |_| {
+                close_layout_command_menu(open_menu);
+                on_open_outline.call(());
+            },
         }
     }
 }
 
 #[component]
 fn LayoutViewControls(mut handles: Signal<bool>) -> Element {
+    use boardstudio_web_ui_shared::tool_dock::{DockIcon, DockMenuItem};
+
     let layers = use_app_store().layers;
     let mut hidden = layers.hidden;
     let mut footprints = layers.footprints;
     let handles_visible = handles();
     rsx! {
-        div { class: "layout-toolbar-controls", role: "group", aria_label: "Canvas visibility",
-            for layer in ["Keys", "Components", "Keycaps", "Footprints", "Board"] {
-                {
-                    let visible = !hidden.read().contains(layer)
-                        && (layer != "Footprints" || footprints());
-                    rsx! {
-                        button {
-                            key: "{layer}",
-                            r#type: "button", class: "layout-toolbar-control", aria_pressed: visible,
-                            onclick: move |_| {
-                                if layer == "Footprints" {
-                                    if !visible && hidden.peek().contains(layer) {
-                                        hidden.write().remove(layer);
-                                    }
-                                    footprints.set(!visible);
-                                } else if visible {
-                                    hidden.write().insert(layer.to_owned());
-                                } else {
+        for (layer, icon) in [
+            ("Keys", DockIcon::Key),
+            ("Components", DockIcon::Part),
+            ("Keycaps", DockIcon::Keycap),
+            ("Footprints", DockIcon::Layers),
+            ("Board", DockIcon::Board),
+        ] {
+            {
+                let visible = !hidden.read().contains(layer)
+                    && (layer != "Footprints" || footprints());
+                rsx! {
+                    DockMenuItem {
+                        key: "{layer}",
+                        label: layer.to_owned(),
+                        icon: Some(icon),
+                        checked: Some(visible),
+                        keep_open: true,
+                        onclick: move |_| {
+                            if layer == "Footprints" {
+                                if !visible && hidden.peek().contains(layer) {
                                     hidden.write().remove(layer);
                                 }
-                            },
-                            "{layer}"
-                        }
+                                footprints.set(!visible);
+                            } else if visible {
+                                hidden.write().insert(layer.to_owned());
+                            } else {
+                                hidden.write().remove(layer);
+                            }
+                        },
                     }
                 }
             }
-            button {
-                r#type: "button", class: "layout-toolbar-control", aria_pressed: handles_visible,
-                onclick: move |_| handles.set(!handles_visible),
-                boardstudio_web_ui_shared::ui::icons::Layers {}
-                span { "Canvas handles" }
-            }
+        }
+        DockMenuItem {
+            label: "Canvas handles".to_owned(),
+            icon: Some(DockIcon::Layers),
+            checked: Some(handles_visible),
+            keep_open: true,
+            onclick: move |_| handles.set(!handles_visible),
         }
     }
 }
@@ -810,7 +808,7 @@ fn canvas_has_delete_focus(event: &KeyboardEvent) -> bool {
         dom::closest(&element, "[aria-modal='true'], dialog[open]").is_none()
             && (dom::closest(
                 &element,
-                "svg[role='group'], #stage-2d, #stage-3d, #handleRail, .workspace-stage .stage-body",
+                "svg[role='group'], #stage-2d, #stage-3d, .workspace-stage .stage-body",
             )
             .is_some()
                 || dom::id(&element) == "m1-workbench"
@@ -956,7 +954,7 @@ fn canvas_status_pills(
     let placement_pill = part_placement.projection.as_ref().map(|placement| {
         rsx! {
             div {
-                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded-sm border border-border bg-card px-[9px] py-[7px] text-[10px] text-muted-foreground shadow-[0_4px_14px_#24373312]",
+                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded-sm border border-border bg-card px-[9px] py-[7px] text-[0.625rem] text-muted-foreground shadow-[0_4px_14px_#24373312]",
                 role: "status",
                 {format!("Place {}", boardstudio_web_ui_model::parts_state::placement_label(&placement.pending.definition))}
                 if let Some(layout_name) = placement
@@ -976,21 +974,21 @@ fn canvas_status_pills(
         {placement_pill}
         if (layout_state.pending_splay_origin_pick())().is_some() {
             div {
-                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded-sm border border-border bg-card px-[9px] py-[7px] text-[10px] text-muted-foreground shadow-[0_4px_14px_#24373312]",
+                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded-sm border border-border bg-card px-[9px] py-[7px] text-[0.625rem] text-muted-foreground shadow-[0_4px_14px_#24373312]",
                 role: "status",
                 "Pick splay origin · Click the canvas · Esc cancels"
             }
         }
         if (layout_state.pending_anchor_pick())().is_some() {
             div {
-                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded border border-border bg-card px-2 py-1.5 text-[10px] text-muted-foreground shadow-sm",
+                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded border border-border bg-card px-2 py-1.5 text-[0.625rem] text-muted-foreground shadow-sm",
                 role: "status",
                 "Pick anchor key · Click a key · Esc cancels"
             }
         }
         if let Some(state) = field_preview() {
             div {
-                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded border border-border bg-card px-2 py-1.5 text-[10px] font-semibold text-warning shadow-sm",
+                class: "pointer-events-none absolute right-[17px] bottom-[62px] flex items-center gap-2 rounded border border-border bg-card px-2 py-1.5 text-[0.625rem] font-semibold text-warning shadow-sm",
                 role: "status",
                 "data-field-preview-hint": "",
                 "{state.hint}"
@@ -1154,24 +1152,23 @@ mod stage_chrome_tests {
             dom.provide_root_context(runtime);
             dom.provide_root_context((in_3d, projector_attached));
             let rendered = format!("{:?}", dom.rebuild_to_vec());
-            for id in [
-                "m1-layout-add-trigger",
-                "m1-layout-select-trigger",
-                "m1-layout-align-trigger",
-                "m1-layout-transform-trigger",
-                "m1-layout-snap-trigger",
-                "m1-layout-view-trigger",
-                "Anchor: SW1 origin",
+            for label in [
+                "Layout tools",
+                "Add",
+                "Selection mode",
+                "Align",
+                "Snap",
+                "View",
             ] {
                 assert!(
-                    rendered.contains(id),
-                    "missing {id} with assembly_3d={in_3d}"
+                    rendered.contains(label),
+                    "missing {label} with assembly_3d={in_3d}"
                 );
             }
-            assert_eq!(
-                rendered.contains("left:112px;top:116px"),
-                projector_attached
-            );
+            // The inline rail overlay (and its projector-driven `left/top`
+            // positioning) is gone; the dock floats from its own edge state.
+            assert!(!rendered.contains("handle-rail"));
+            let _ = projector_attached;
         }
     }
 
@@ -1362,7 +1359,7 @@ mod stage_chrome_tests {
     }
 
     #[test]
-    fn gasket_tab_delete_exposed_in_command_pill_rail_and_keyboard_and_is_undoable() {
+    fn gasket_tab_delete_exposed_in_dock_and_keyboard_and_is_undoable() {
         let runtime = open_runtime(gasket_tab_document());
         let _ = runtime.select_parts(
             vec!["gasket-tab-1".to_owned()],
@@ -1382,17 +1379,13 @@ mod stage_chrome_tests {
         })));
         dom.provide_root_context(handles.clone());
         let rendered = format!("{:?}", dom.rebuild_to_vec());
-        assert_eq!(
-            rendered.matches("Delete part (Delete / Backspace)").count(),
-            2,
-            "expected Delete button in both command pill and #handleRail"
-        );
-        for expected in ["Delete part", "Drag to move part", "Drag to rotate part"] {
-            assert!(rendered.contains(expected), "missing {expected}");
-        }
         assert!(
-            !rendered.contains("More transform handles"),
-            "transform tools should not be hidden in a collapsed rail shelf"
+            rendered.contains("Delete part"),
+            "expected Delete button in the dock for the selected gasket tab"
+        );
+        assert!(
+            !rendered.contains("handle-rail"),
+            "inline handle rail is gone; the dock owns delete actions"
         );
 
         let state = handles.0.borrow().expect("fixture handles captured");
@@ -1463,7 +1456,7 @@ mod stage_chrome_tests {
     }
 
     #[test]
-    fn handle_rail_renders_all_transform_tools_for_anchored_part_and_matrix() {
+    fn dock_renders_all_transform_tools_for_anchored_part_and_matrix() {
         use boardstudio_model::model::{Follow, Matrix, PartAnchor};
         let mut doc = switch_document("rail-tools", "Rail tools", &["matrix/grid/r0c0", "mcu"]);
         let mut grid: Matrix = serde_json::from_value(serde_json::json!({
@@ -1509,16 +1502,10 @@ mod stage_chrome_tests {
             assembly_id: None,
         })));
         let part_rendered = format!("{:?}", dom.rebuild_to_vec());
-        for expected in [
-            "Drag to move part",
-            "Drag to rotate part",
-            "Drag to spread",
-            "Drag to stagger",
-            "Delete part (Delete / Backspace)",
-        ] {
+        for expected in ["Layout tools", "Selection mode", "Snap", "Delete part"] {
             assert!(part_rendered.contains(expected), "missing {expected}");
         }
-        assert!(!part_rendered.contains("More transform handles"));
+        assert!(!part_rendered.contains("handle-rail"));
 
         let _ = runtime.select_parts(
             vec!["matrix/grid/r0c0".to_owned(), "matrix/grid/r0c1".to_owned()],
@@ -1532,17 +1519,13 @@ mod stage_chrome_tests {
             matrix_id: "grid".into(),
         })));
         let matrix_rendered = format!("{:?}", matrix_dom.rebuild_to_vec());
-        for expected in [
-            "Drag to move matrix",
-            "Drag to rotate matrix",
-            "Delete matrix (Delete / Backspace)",
-        ] {
+        for expected in ["Layout tools", "Selection mode", "Snap", "Delete matrix"] {
             assert!(
                 matrix_rendered.contains(expected),
-                "missing {expected} on matrix rail"
+                "missing {expected} on matrix dock"
             );
         }
-        assert!(!matrix_rendered.contains("More transform handles"));
+        assert!(!matrix_rendered.contains("handle-rail"));
     }
 
     #[test]

@@ -359,7 +359,9 @@ fn exact_section(op: &BodyOp) -> Option<Section> {
             };
             (z_min, z_max, profile, Difference)
         }
-        BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } => return None,
+        BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } | BodyOp::PerimeterChamfer { .. } => {
+            return None;
+        }
     };
     let section = Section::new(*low, *high, profile, rule);
     Some(match op {

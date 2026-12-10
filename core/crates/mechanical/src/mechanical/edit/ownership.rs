@@ -372,6 +372,114 @@ pub(super) fn disable(
     Ok(changed)
 }
 
+/// Returns the target's authored case settings to automatic defaults in one edit.
+///
+/// Only the active scope's stored configuration resets. Another board's canonical
+/// configuration, sibling halves, a pair's linked features and shared construction,
+/// the legacy shared construction other halves inherit, and every PCB/layout part
+/// (including auto-placed gasket tabs and part socket properties) stay as they are.
+/// An unpaired target resolves in Auto again; a paired half keeps a default local
+/// base because pair ownership requires one; a half Auto cannot resolve (no usable
+/// outline) keeps an explicit default so its case does not disappear. Generated
+/// clearance parts reproject in the same edit, so the whole reset is one Undo step.
+pub(super) fn reset_to_defaults(
+    doc: &mut ProjectDoc,
+    board_contours: &[BoardContours],
+    target: &MechanicalTarget,
+    board_id: &str,
+    edit: &MechanicalEdit,
+) -> Result<Vec<String>, String> {
+    validate_supplied_template(edit.mounting_hole.as_deref())?;
+    match target {
+        MechanicalTarget::Board { .. } => {
+            // Another board's stored configuration is not this scope's to reset.
+            if !doc
+                .mechanical
+                .as_ref()
+                .is_some_and(|configuration| configuration.board_id == board_id)
+            {
+                return Ok(Vec::new());
+            }
+            doc.mechanical = None;
+        }
+        MechanicalTarget::Instance { instance_id } => {
+            let defaults = default_configuration(doc, board_id)?;
+            let paired = pair_index(doc, instance_id).is_some();
+            if !paired {
+                preserve_legacy_shared_source(doc, instance_id)?;
+            }
+            let instance = physical_hardware_mut(doc)?
+                .instances
+                .iter_mut()
+                .find(|instance| instance.id == *instance_id)
+                .ok_or("The selected physical instance is unavailable")?;
+            let stored = instance.mechanical.as_ref();
+            let legacy = instance.construction_ownership == MechanicalConstructionOwnership::Legacy;
+            if stored.is_none() && !legacy || paired && stored == Some(&defaults) {
+                return Ok(Vec::new());
+            }
+            // Removed opening and vertex identities stay reserved, exactly as on
+            // disable, so a later addition never reuses one.
+            if let Some(stored) = stored {
+                let reservation = identity_reservation_of(stored);
+                instance.mechanical_identity_reservation =
+                    Some(match instance.mechanical_identity_reservation {
+                        Some(existing) => existing.merged(reservation),
+                        None => reservation,
+                    });
+            }
+            if !paired {
+                instance.construction_ownership = MechanicalConstructionOwnership::Local;
+            }
+            instance.mechanical = paired.then(|| defaults.clone());
+            if !paired && effective_inputs_inner(doc, board_contours, target, false).is_err() {
+                persist(doc, target, defaults)?;
+            }
+        }
+    }
+    let mut changed = vec![owner_id(target, board_id)];
+    project_changed(
+        doc,
+        board_contours,
+        edit.mounting_hole.as_deref(),
+        &mut changed,
+    )?;
+    Ok(changed)
+}
+
+/// Freezes an instance's stored configuration as the explicit legacy shared
+/// construction when it is the implicit source other `Legacy` halves inherit,
+/// so resetting it leaves those halves reading exactly what they read before.
+fn preserve_legacy_shared_source(doc: &mut ProjectDoc, instance_id: &str) -> Result<(), String> {
+    let hardware = physical_hardware_mut(doc)?;
+    if hardware.shared_construction.is_some() {
+        return Ok(());
+    }
+    let Some(source_index) = hardware
+        .instances
+        .iter()
+        .position(|entry| entry.mechanical.is_some())
+    else {
+        return Ok(());
+    };
+    // An earlier inheriting half can also take over as implicit source if
+    // the reset must persist explicit defaults for an outline-less board.
+    if !hardware.instances[..=source_index]
+        .iter()
+        .any(|entry| entry.id == instance_id)
+    {
+        return Ok(());
+    }
+    let inherited = hardware.instances.iter().any(|instance| {
+        instance.id != instance_id
+            && instance.construction_ownership == MechanicalConstructionOwnership::Legacy
+    });
+    if inherited {
+        hardware.shared_construction = hardware.instances[source_index].mechanical.clone();
+    }
+    Ok(())
+}
+
 fn has_projected_hole_drift(
     doc: &ProjectDoc,
     board_contours: &[BoardContours],

@@ -260,6 +260,7 @@ pub fn unlink_pair(doc: &mut ProjectDoc, pair_id: &str) -> Result<Vec<String>, S
     doc.matrices.clone_from(&projected.matrices);
     doc.nets.clone_from(&projected.nets);
     doc.outline.clone_from(&projected.outline);
+    doc.board_outlines.clone_from(&projected.board_outlines);
     doc.keycaps.clone_from(&projected.keycaps);
     doc.modules.clone_from(&projected.modules);
     doc.hardware.clone_from(&projected.hardware);

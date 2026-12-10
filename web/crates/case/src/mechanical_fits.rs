@@ -174,7 +174,7 @@ pub(crate) fn HardwareAndFitsSection(
                         ] {
                             {dimension(label, field, value, { let id = fit.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetCriticalFitPoint { fit_id: id.clone(), field, value }) })}
                         }
-                        output { class: "text-muted-foreground text-[11px] font-mono", "Measured {(fit.to.x - fit.from.x).hypot(fit.to.y - fit.from.y):.2} mm · {fit.tolerance}" }
+                        output { class: "text-muted-foreground text-[0.6875rem] font-mono", "Measured {(fit.to.x - fit.from.x).hypot(fit.to.y - fit.from.y):.2} mm · {fit.tolerance}" }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove fit {fit.id}",
                             onclick: { let id = fit.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveCriticalFit { fit_id: id.clone() }) }, "Remove" }
                     }

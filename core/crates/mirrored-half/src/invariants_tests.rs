@@ -722,3 +722,91 @@ fn mechanical_projection_reflects_points_and_keeps_perimeter_anchors() {
             .is_none()
     );
 }
+
+#[test]
+fn board_outline_versions_project_across_both_same_board_and_second_board_pairs() {
+    use crate::model::{
+        BoardOutline, Operation, OutlineFeature, OutlineOwnership, OutlineProvenance,
+        OutlineSettings, OutlineSnapshot, OutlineVersion,
+    };
+
+    let sample_version = |points: Vec<Vec2>| BoardOutline {
+        board_id: "source".into(),
+        active_version_id: Some("v1".into()),
+        versions: vec![OutlineVersion {
+            id: "v1".into(),
+            name: "Edited outline 1".into(),
+            source: OutlineProvenance {
+                revision: 1,
+                version_id: None,
+            },
+            geometry: OutlineSnapshot {
+                features: vec![OutlineFeature::Polygon {
+                    anchor_part_id: None,
+                    id: "v1:contour:0".into(),
+                    points,
+                    operation: Operation::Add,
+                }],
+                settings: OutlineSettings::default(),
+                expected_regions: 2,
+                bridges: vec![],
+                protected_gaps: vec![],
+            },
+            ownership: OutlineOwnership::Fixed,
+        }],
+        generated_last_valid: None,
+        retired_version_ids: vec![],
+    };
+
+    // 1. Two-board split: source's edited board_outline reflects onto destination board.
+    let mut second_board = two_board_fixture();
+    second_board.board_outlines.push(sample_version(vec![
+        Vec2 { x: 0.0, y: 0.0 },
+        Vec2 { x: 4.0, y: 0.0 },
+        Vec2 { x: 4.0, y: 6.0 },
+        Vec2 { x: 0.0, y: 6.0 },
+    ]));
+    let resolved = project_document(&second_board);
+    assert_eq!(project_document(resolved.geometry()), resolved);
+    let dest_outline = resolved
+        .geometry()
+        .board_outlines
+        .iter()
+        .find(|o| o.board_id == "destination")
+        .expect("destination board receives mirrored board_outline");
+    assert_eq!(dest_outline.versions.len(), 1);
+    let OutlineFeature::Polygon { points, .. } = &dest_outline.versions[0].geometry.features[0]
+    else {
+        panic!("expected polygon feature");
+    };
+    assert!(points.iter().any(|pt| (pt.x - 6.0).abs() < 1e-6));
+    assert!(points.iter().any(|pt| (pt.x - 10.0).abs() < 1e-6));
+
+    // 2. Same-board split: left-half outline reflects onto the right half on the same board.
+    let mut same_board = same_board_fixture();
+    same_board.mirrored_pairs[0].mapping = Pose2 {
+        at: Vec2 { x: 0.0, y: 0.0 },
+        rotation: 0.0,
+    };
+    same_board.board_outlines.push(sample_version(vec![
+        Vec2 { x: -40.0, y: -10.0 },
+        Vec2 { x: -10.0, y: -10.0 },
+        Vec2 { x: -10.0, y: 10.0 },
+        Vec2 { x: -40.0, y: 10.0 },
+    ]));
+    let resolved_same = project_document(&same_board);
+    assert_eq!(project_document(resolved_same.geometry()), resolved_same);
+    let features = &resolved_same.geometry().board_outlines[0].versions[0]
+        .geometry
+        .features;
+    assert_eq!(
+        features.len(),
+        2,
+        "same-board mirror projects the reflected polygon onto the same board"
+    );
+    let OutlineFeature::Polygon { points: right, .. } = &features[1] else {
+        panic!("expected reflected polygon");
+    };
+    assert!(right.iter().any(|pt| (pt.x - 40.0).abs() < 1e-6));
+    assert!(right.iter().any(|pt| (pt.x - 10.0).abs() < 1e-6));
+}

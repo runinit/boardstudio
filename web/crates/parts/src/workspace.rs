@@ -24,9 +24,7 @@ use boardstudio_web_ui_model::{
 use boardstudio_web_ui_shared::{
     canvas_status_footer::{CanvasBottomDock, StatusFooter},
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
-    stage_toolbar::{
-        StageToolbarConfig, StageToolbarGroup, render_stage_toolbar, use_stage_toolbar_state,
-    },
+    tool_dock::{DockButton, DockDivider, DockIcon, DockMenu, DockMenuItem, ToolDock},
     ui::button::{Button, ButtonVariant},
     workspace_chrome::{ChromeGuideSlots, WorkspaceChrome},
 };
@@ -49,41 +47,47 @@ fn PartsDockViewScope(
     children
 }
 
+/// Dedicated leaf for the Parts dock's Layers menu: footprint preview layer
+/// visibility for the staged definition. Reads the stage layer signals in
+/// its own scope so unrelated workspace renders never re-run the menu.
 #[component]
-fn PartsViewShelf(view_mode: PartsViewMode, stage_layers: PartsStageViewLayers) -> Element {
+fn PartsLayersMenu(mode: PartsViewMode, stage_layers: PartsStageViewLayers) -> Element {
     let snapshot = (stage_layers.layers)();
     let visibility = (stage_layers.visibility)();
     let hidden = visible_hidden(&snapshot.definition_id, &visibility);
-    let def_id = snapshot.definition_id;
     rsx! {
-        if view_mode.shows_2d() && !snapshot.layers.is_empty() {
-            div {
-                id: "m1-parts-preview-layers-list",
-                class: "layout-toolbar-controls",
-                role: "group",
-                aria_label: "Preview layers",
-                for layer in snapshot.layers {
+        DockMenu { id: "layers", label: "Layers".to_owned(), icon: DockIcon::Layers,
+            if mode.shows_2d() && !snapshot.layers.is_empty() {
+                for layer in &snapshot.layers {
                     {
                         let layer_id = layer.id.clone();
-                        let layer_def = def_id.clone();
-                        let visible = !hidden.contains(&layer_id);
-                        let action = if visible { "Hide" } else { "Show" };
+                        let label = layer.label.clone();
+                        let definition_id = snapshot.definition_id.clone();
+                        let shown = !hidden.contains(&layer_id);
                         rsx! {
-                            button {
-                                key: "{layer.id}",
-                                r#type: "button",
-                                class: "layout-toolbar-control",
-                                aria_label: format!("{action} {}", layer.label),
-                                aria_pressed: visible,
-                                onclick: move |_| toggle_layer_in(stage_layers.visibility, &layer_def, &layer_id),
-                                "{layer.label}"
+                            DockMenuItem {
+                                key: "{layer_id}",
+                                label: label,
+                                checked: Some(shown),
+                                keep_open: true,
+                                onclick: move |_| {
+                                    toggle_layer_in(
+                                        stage_layers.visibility,
+                                        &definition_id,
+                                        &layer_id,
+                                    );
+                                },
                             }
                         }
                     }
                 }
+            } else {
+                DockMenuItem {
+                    label: "Switch to 2D to view layers.".to_owned(),
+                    disabled: true,
+                    onclick: move |_| {},
+                }
             }
-        } else {
-            span { class: "layout-toolbar-note px-1.5", "View mode is set in the bottom dock." }
         }
     }
 }
@@ -360,11 +364,6 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             view_mode_sig.set(PartsViewMode::Split);
         }
     });
-    let toolbar_visible = !guide.active
-        && current_scope
-            .as_ref()
-            .is_some_and(|scope| parts_stage_offers_view_switch(selected(), scope));
-    let toolbar_state = use_stage_toolbar_state(toolbar_visible);
     let stage_layers = PartsStageViewLayers {
         layers: use_signal(StageLayersSnapshot::default),
         visibility: use_signal(Visibility::default),
@@ -435,49 +434,6 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let parts_view_mode = offers_view_switch.then_some(view_mode_sig());
     let on_view_mode = offers_view_switch.then_some(view_mode_handler);
     let on_split_view = offers_view_switch.then_some(split_view_handler);
-    let active_group = toolbar_state.active();
-    let leading = controller_back.map(|on_back| {
-        rsx! {
-            button {
-                r#type: "button",
-                class: "layout-toolbar-control",
-                onclick: move |_| on_back.call(()),
-                "Back to PCB"
-            }
-        }
-    });
-    let shelf_content = if active_group == Some("view") && offers_view_switch {
-        rsx! {
-            PartsViewShelf {
-                view_mode: view_mode_sig(),
-                stage_layers,
-            }
-        }
-    } else {
-        rsx! {}
-    };
-    let groups = if offers_view_switch {
-        vec![StageToolbarGroup::new(
-            "view",
-            "m1-parts-view-trigger",
-            "View",
-        )]
-    } else {
-        Vec::new()
-    };
-    let (toolbar, toolbar_shelf, toolbar_shelf_open) = render_stage_toolbar(StageToolbarConfig {
-        group_id: None,
-        shelf_id: "m1-parts-toolbar-shelf",
-        aria_label: "Parts commands".to_owned(),
-        groups,
-        active_group,
-        on_toggle: toolbar_state.on_toggle,
-        on_close: toolbar_state.on_close,
-        leading,
-        trailing: None,
-        shelf_content,
-        visible: !guide.active,
-    });
     let leading_pill = offers_view_switch.then(|| {
         rsx! {
             PartsGeneratorPill {
@@ -518,17 +474,66 @@ pub fn PartsWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         }
     };
 
+    let _ = status;
+    // ToolDock flyouts mirroring the reference `TOOLBARS.parts` lane
+    // (optional Back to PCB > View > | Layers >). Renders nothing when the
+    // workspace offers neither instead of a grip with no menus.
+    let mode = view_mode_sig();
+    let parts_dock = (controller_back.is_some() || offers_view_switch).then(|| {
+        rsx! {
+            ToolDock { aria_label: "Parts tools",
+                if let Some(on_back) = controller_back {
+                    DockButton {
+                        label: "Back to PCB".to_owned(), icon: DockIcon::ArrowLeft,
+                        onclick: move |_| on_back.call(()),
+                    }
+                    DockDivider {}
+                }
+                if offers_view_switch {
+                    DockMenu { id: "view", label: "View".to_owned(), icon: DockIcon::Eye,
+                        DockMenuItem {
+                            label: "2D".to_owned(), icon: Some(DockIcon::Grid),
+                            checked: Some(mode == PartsViewMode::Footprint2D),
+                            onclick: move |_| {
+                                if let Some(cb) = on_view_mode {
+                                    cb.call(false);
+                                }
+                            },
+                        }
+                        DockMenuItem {
+                            label: "3D".to_owned(), icon: Some(DockIcon::Cube),
+                            checked: Some(mode == PartsViewMode::Model3D),
+                            onclick: move |_| {
+                                if let Some(cb) = on_view_mode {
+                                    cb.call(true);
+                                }
+                            },
+                        }
+                        DockMenuItem {
+                            label: "Split".to_owned(), icon: Some(DockIcon::Panel),
+                            checked: Some(mode == PartsViewMode::Split),
+                            onclick: move |_| {
+                                if let Some(cb) = on_split_view {
+                                    cb.call(());
+                                }
+                            },
+                        }
+                    }
+                    DockDivider {}
+                    PartsLayersMenu { mode, stage_layers }
+                }
+            }
+        }
+    });
+
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Parts,
             panel_tabs: WorkspacePanelTabs::for_workspace(Workspace::Parts),
             objects,
             inspector,
-            toolbar: Some(toolbar),
-            toolbar_shelf,
-            toolbar_shelf_open,
+            tool_dock: parts_dock,
             canvas,
-            status,
             guide,
         }
     }
@@ -541,8 +546,10 @@ mod tests {
     use dioxus::core::VirtualDom;
 
     #[test]
-    fn parts_view_shelf_exposes_preview_layers_in_2d_and_split() {
-        fn host_2d() -> Element {
+    fn parts_layers_menu_exposes_preview_layers_in_2d_and_split() {
+        use boardstudio_web_ui_shared::tool_dock::{DockEdge, ToolDockContext};
+
+        fn host() -> Element {
             let layers = use_signal(|| StageLayersSnapshot {
                 definition_id: "mx".to_owned(),
                 layers: vec![PreviewLayer {
@@ -552,23 +559,43 @@ mod tests {
                 }],
             });
             let visibility = use_signal(Visibility::default);
+            let open_menu = use_signal(|| Some("layers"));
+            let edge = use_signal(|| DockEdge::Bottom);
+            use_context_provider(|| ToolDockContext { open_menu, edge });
             rsx! {
-                PartsViewShelf {
-                    view_mode: PartsViewMode::Split,
+                PartsLayersMenu {
+                    mode: PartsViewMode::Split,
                     stage_layers: PartsStageViewLayers { layers, visibility },
                 }
             }
         }
-        let mut dom = VirtualDom::new(host_2d);
+        let mut dom = VirtualDom::new(host);
         dom.rebuild_to_vec();
+        for _ in 0..4 {
+            dom.render_immediate_to_vec();
+            let mut work = std::pin::pin!(dom.wait_for_work());
+            let _ = std::future::Future::poll(
+                work.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            );
+        }
+        dom.render_immediate_to_vec();
         let mut labels = Vec::new();
-        let mut ids = Vec::new();
+        let mut roles = Vec::new();
+        let mut checked = Vec::new();
         let root = dom.base_scope().root_node();
         collect_dom_attrs(&dom, root, root.template.roots, "aria-label", &mut labels);
-        collect_dom_attrs(&dom, root, root.template.roots, "id", &mut ids);
-        assert!(ids.iter().any(|id| id == "m1-parts-preview-layers-list"));
-        assert!(labels.iter().any(|label| label == "Preview layers"));
-        assert!(labels.iter().any(|label| label == "Hide F.Cu"));
+        collect_dom_attrs(&dom, root, root.template.roots, "role", &mut roles);
+        collect_dom_attrs(
+            &dom,
+            root,
+            root.template.roots,
+            "aria-checked",
+            &mut checked,
+        );
+        assert!(labels.iter().any(|label| label == "Layers"));
+        assert!(roles.iter().any(|role| role == "menuitemcheckbox"));
+        assert!(checked.iter().any(|state| state == "true"));
     }
 
     #[test]

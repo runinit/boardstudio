@@ -4,12 +4,14 @@ use crate::ui::{
     checkbox::{Checkbox, CheckboxState},
     combobox::{Combobox, ComboboxOption},
     field::{Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldVariant},
+    icons::{ChevronDown, ChevronUp},
     input::InputType,
     input_group::{
         InputGroup, InputGroupAddon, InputGroupAddonAlign, InputGroupInput, InputGroupText,
     },
     label::Label,
     select::{Select, SelectOption},
+    switch::Switch,
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -38,7 +40,7 @@ impl<K: PartialEq> DraftField<'_, K> {
 /// Touch-target sizing shared by inspector controls on narrow/coarse-pointer viewports.
 pub const TOUCH_CLS: &str =
     "max-[960px]:min-h-control-touch [@media(pointer:coarse)]:min-h-control-touch";
-const SELECT_CLS: &str = "max-[960px]:[&_[data-slot=select-trigger]]:min-h-control-touch [@media(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-control-touch";
+const SELECT_CLS: &str = "w-full max-[960px]:[&_[data-slot=select-trigger]]:min-h-control-touch [@media(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-control-touch";
 const COMBO_CLS: &str = "max-[960px]:[&_[data-slot=combobox-input]]:min-h-control-touch [@media(pointer:coarse)]:[&_[data-slot=combobox-input]]:min-h-control-touch";
 
 /// Parse finite user numeric text and clamp to optional inclusive bounds.
@@ -83,7 +85,76 @@ struct CommitFieldSpec {
     min: Option<String>,
     max: Option<String>,
     step: Option<String>,
+    spinner: Option<NumericSpinner>,
     error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct NumericSpinner {
+    step: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+    precision: Option<usize>,
+}
+
+impl NumericSpinner {
+    fn next(self, raw: &str, direction: f64) -> Option<String> {
+        let current = parse_clamped_f64(raw, self.min, self.max)?;
+        let format = |value: f64| {
+            self.precision.map_or_else(
+                || value.to_string(),
+                |precision| format_numeric(value, precision),
+            )
+        };
+        let stepped = format(current + direction * self.step);
+        let clamped = parse_clamped_f64(&stepped, self.min, self.max)?;
+        let next = format(clamped);
+        (next != format(current)).then_some(next)
+    }
+}
+
+fn step_direction(key: Key) -> Option<f64> {
+    match key {
+        Key::ArrowUp => Some(1.0),
+        Key::ArrowDown => Some(-1.0),
+        _ => None,
+    }
+}
+
+#[component]
+fn NumberSteppers(
+    id: String,
+    label: String,
+    value: String,
+    spinner: NumericSpinner,
+    #[props(default)] disabled: bool,
+    on_step: EventHandler<String>,
+) -> Element {
+    rsx! {
+        div { class: "od-number-steppers",
+            for (direction, name) in [(1.0, "Increase"), (-1.0, "Decrease")] {
+                {
+                    let next = spinner.next(&value, direction);
+                    rsx! {
+                        button {
+                            r#type: "button",
+                            aria_label: "{name} {label}",
+                            aria_controls: "{id}",
+                            disabled: disabled || next.is_none(),
+                            // Keep an edited value from committing on blur before the step.
+                            onmousedown: move |event| event.prevent_default(),
+                            onclick: move |_| {
+                                if let Some(next) = next.clone() {
+                                    on_step.call(next);
+                                }
+                            },
+                            if direction > 0.0 { ChevronUp {} } else { ChevronDown {} }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Attempt a commit: no-op when pristine or stale epoch (Enter already committed
@@ -205,6 +276,7 @@ fn commit_field_row(
     let accepted = spec.accepted.clone();
     let focus_value = accepted.clone();
     let escape_value = accepted.clone();
+    let validate_change = validate.clone();
     let validate_blur = validate.clone();
     let error_id = format!("{id}-error");
     let current_draft = if failed_epoch() == Some(epoch) || focused() {
@@ -223,6 +295,11 @@ fn commit_field_row(
         dirty_epoch.set(Some(epoch));
         draft.set((epoch, e.value()));
     };
+    let on_change = move |_| {
+        attempt_commit(state, draft, epoch, &validate_change, |next| {
+            commit.call(next)
+        });
+    };
     let on_focus = move |_| {
         if *failed_epoch.peek() != Some(epoch) {
             draft.set((epoch, focus_value.clone()));
@@ -238,6 +315,13 @@ fn commit_field_row(
             commit.call(next)
         });
     };
+    let on_step = use_callback({
+        let accepted = accepted.clone();
+        move |next: String| {
+            revert_commit(state, draft, epoch, &accepted);
+            commit.call(next);
+        }
+    });
     let validate_enter = validate;
     let on_key = move |e: KeyboardEvent| match e.key() {
         Key::Enter => {
@@ -250,7 +334,23 @@ fn commit_field_row(
             e.prevent_default();
             revert_commit(state, draft, epoch, &escape_value);
         }
-        _ => {}
+        key => {
+            if let (Some(spinner), Some(direction)) = (spec.spinner, step_direction(key)) {
+                e.prevent_default();
+                let current = draft.peek();
+                let raw =
+                    if *dirty_epoch.peek() == Some(epoch) || *failed_epoch.peek() == Some(epoch) {
+                        &current.1
+                    } else {
+                        &escape_value
+                    };
+                let next = spinner.next(raw, direction);
+                drop(current);
+                if let Some(next) = next {
+                    on_step.call(next);
+                }
+            }
+        }
     };
     let message = spec.error.clone().or(internal);
     let failed = message.is_some();
@@ -263,24 +363,29 @@ fn commit_field_row(
     };
     let disabled = spec.disabled_reason.is_some();
     let help = spec.disabled_reason.or(spec.description);
+    let input_label = spec.aria_label.unwrap_or_else(|| label.clone());
     rsx! {
         Field { invalid: failed, disabled, class: "gap-1 min-w-0",
             FieldLabel { html_for: id.clone(), "{label}" }
-            InputGroup {
+            InputGroup { class: spec.spinner.map(|_| "od-number-spinner".to_owned()),
                 InputGroupInput {
-                    id, r#type: spec.r#type, class: TOUCH_CLS, value: "{shown}", disabled,
+                    id: id.clone(), r#type: spec.r#type, class: TOUCH_CLS, value: "{shown}", disabled,
                     placeholder: spec.placeholder, min: spec.min, max: spec.max, step: spec.step,
-                    aria_label: spec.aria_label.unwrap_or(label),
+                    aria_label: input_label.clone(),
                     aria_invalid: failed.then_some(true),
                     aria_describedby: message.as_ref().map(|_| error_id.clone()),
                     oninput: on_input,
                     attributes: vec![
+                        dioxus::events::onchange(on_change),
                         dioxus::events::onfocus(on_focus),
                         dioxus::events::onblur(on_blur),
                         dioxus::events::onkeydown(on_key),
                     ],
                 }
                 if let Some(u) = spec.unit { InputGroupAddon { align: InputGroupAddonAlign::InlineEnd, InputGroupText { "{u}" } } }
+                if let Some(spinner) = spec.spinner {
+                    NumberSteppers { id, label: input_label, value: shown, spinner, disabled, on_step }
+                }
             }
             if let Some(help) = help { FieldDescription { "{help}" } }
             if let Some(reason) = message { div { id: error_id, FieldError { "{reason}" } } }
@@ -339,6 +444,14 @@ pub fn NumericField(
             step: step
                 .map(|v| format_numeric(v, precision))
                 .or_else(|| Some("any".to_owned())),
+            spinner: Some(NumericSpinner {
+                step: step
+                    .filter(|step| step.is_finite() && *step > 0.0)
+                    .unwrap_or(1.0),
+                min,
+                max,
+                precision: Some(precision),
+            }),
         },
         validate,
         EventHandler::new(move |raw: String| {
@@ -349,6 +462,43 @@ pub fn NumericField(
             }
         }),
     )
+}
+
+/// Numeric draft whose owner applies it together with other fields.
+#[component]
+pub(crate) fn NumericDraftField(
+    id: String,
+    label: String,
+    value: String,
+    on_value_change: EventHandler<String>,
+) -> Element {
+    let spinner = NumericSpinner {
+        step: 1.0,
+        min: None,
+        max: None,
+        precision: None,
+    };
+    let current = value.clone();
+    rsx! {
+        Field { class: "gap-1 min-w-0",
+            FieldLabel { html_for: id.clone(), "{label}" }
+            InputGroup { class: "od-number-spinner",
+                InputGroupInput {
+                    id: id.clone(), r#type: InputType::Number, class: TOUCH_CLS, value: value.clone(), step: "any",
+                    oninput: move |event: FormEvent| on_value_change.call(event.value()),
+                    attributes: vec![dioxus::events::onkeydown(move |event: KeyboardEvent| {
+                        if let Some(direction) = step_direction(event.key()) {
+                            event.prevent_default();
+                            if let Some(next) = spinner.next(&current, direction) {
+                                on_value_change.call(next);
+                            }
+                        }
+                    })],
+                }
+                NumberSteppers { id, label, value, spinner, on_step: on_value_change }
+            }
+        }
+    }
 }
 
 /// Stateless single-line text commit molecule (Enter/blur trim+commit, Escape revert).
@@ -384,6 +534,7 @@ pub fn TextCommitField(
             min: None,
             max: None,
             step: None,
+            spinner: None,
             error,
         },
         validate,
@@ -438,21 +589,18 @@ pub fn SelectFieldView(
     };
     rsx! {
         Field { class: "gap-1.5 min-w-0", disabled,
+            FieldLabel { html_for: id.clone(), class: if hide_label { "sr-only" } else { "" }, "{label}" }
             if long {
-                Label { class: "flex-col items-stretch gap-2 w-full",
-                    if hide_label { span { class: "sr-only", "{label}" } } else { "{label}" }
-                    Combobox {
-                        id, class: COMBO_CLS, aria_label: name.clone(), list_aria_label: name,
-                        placeholder: placeholder.unwrap_or_default(), value: Some(current.into()), disabled,
-                        on_value_change: decode,
-                        on_open_change: move |open| combobox_open.set(open),
-                        for index in visible_options {
-                            ComboboxOption { key: "{index}", class: TOUCH_CLS, index, value: index.to_string(), text_value: labels[index].clone(), "{labels[index]}" }
-                        }
+                Combobox {
+                    id, class: COMBO_CLS, aria_label: name.clone(), list_aria_label: name,
+                    placeholder: placeholder.unwrap_or_default(), value: Some(current.into()), disabled,
+                    on_value_change: decode,
+                    on_open_change: move |open| combobox_open.set(open),
+                    for index in visible_options {
+                        ComboboxOption { key: "{index}", class: TOUCH_CLS, index, value: index.to_string(), text_value: labels[index].clone(), "{labels[index]}" }
                     }
                 }
             } else {
-                FieldLabel { html_for: id.clone(), class: if hide_label { "sr-only" } else { "" }, "{label}" }
                 Select {
                     id, class: SELECT_CLS, aria_label: name, value: Some(current.into()), disabled,
                     on_value_change: decode,
@@ -531,6 +679,18 @@ pub fn ToggleField(
     }
 }
 
+/// A labeled switch for an immediately applied view setting.
+#[component]
+pub fn SwitchField(label: String, checked: bool, on_commit: EventHandler<bool>) -> Element {
+    let id = use_hook(|| format!("inspector-switch-{}", dioxus::core::current_scope_id().0));
+    rsx! {
+        Field { variant: FieldVariant::Horizontal,
+            FieldLabel { html_for: id.clone(), "{label}" }
+            Switch { id, checked: Some(checked), on_checked_change: on_commit }
+        }
+    }
+}
+
 #[derive(Default)]
 struct TextFieldSpec {
     r#type: InputType,
@@ -576,7 +736,6 @@ fn text_input_row(
             InputGroup { class: s.control_class.clone(),
                 InputGroupInput {
                     id,
-                    step: (s.r#type == InputType::Number).then(|| "any".to_owned()),
                     r#type: s.r#type,
                     class: s.control_class.as_deref().unwrap_or(TOUCH_CLS),
                     value: "{value}",
@@ -1116,6 +1275,13 @@ mod commit_field_tests {
         assert!(
             names.contains(&"aria-invalid".to_owned()),
             "error flags aria-invalid"
+        );
+        assert!(
+            rebuilt.edits.iter().any(|edit| matches!(
+                edit,
+                dioxus_core::Mutation::NewEventListener { name, .. } if *name == "change"
+            )),
+            "commit_field_row must attach onchange so numeric stepper clicks commit immediately"
         );
         assert!(
             mutation_values(&rebuilt.edits).contains(&"probe-text-error".to_owned()),

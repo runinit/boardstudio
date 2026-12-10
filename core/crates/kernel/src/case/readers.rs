@@ -637,6 +637,7 @@ pub fn body_work(part: &PreparedCaseIR) -> (usize, usize) {
                 | SubtractCone { .. }
                 | CrossBore { .. } => add(4, 1),
                 ClipPlane { .. } => add(2, 1),
+                PerimeterChamfer { .. } => add(8, 1),
             }
         }
     }

@@ -13,12 +13,15 @@ pub struct PartOutline {
     pub allow_body_overhang: bool,
 }
 
+pub const DEFAULT_PROGRESSIVE_RADII: [f64; 3] = [6.0, 4.0, 2.0];
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum CornerStyle {
     #[default]
     Sharp,
     Fillet,
+    Progressive,
     Chamfer,
 }
 
@@ -27,6 +30,8 @@ pub enum CornerStyle {
 pub struct OutlineSettings {
     pub corners: CornerStyle,
     pub size: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progressive_radii: Option<Vec<f64>>,
     pub bridge_width: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repair: Option<OutlineRepairSettings>,
@@ -37,8 +42,44 @@ impl Default for OutlineSettings {
         Self {
             corners: CornerStyle::Sharp,
             size: 2.0,
+            progressive_radii: None,
             bridge_width: 10.0,
             repair: None,
+        }
+    }
+}
+
+impl OutlineSettings {
+    /// Editable progressive fillet radii list (defaults to `[6.0, 4.0, 2.0]`).
+    pub fn effective_progressive_radii(&self) -> Vec<f64> {
+        match &self.progressive_radii {
+            Some(radii) if !radii.is_empty() => radii.clone(),
+            _ => DEFAULT_PROGRESSIVE_RADII.to_vec(),
+        }
+    }
+
+    /// Finite positive progressive radii sorted largest-to-smallest with duplicates removed.
+    pub fn progressive_tiers_sorted(&self) -> Vec<f64> {
+        let mut tiers: Vec<f64> = self
+            .effective_progressive_radii()
+            .into_iter()
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .collect();
+        tiers.sort_unstable_by(|a, b| b.total_cmp(a));
+        tiers.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+        tiers
+    }
+
+    /// Representative corner size in mm for compact readouts.
+    pub fn display_corner_size(&self) -> f64 {
+        match self.corners {
+            CornerStyle::Sharp => 0.0,
+            CornerStyle::Progressive => self
+                .progressive_tiers_sorted()
+                .first()
+                .copied()
+                .unwrap_or(0.0),
+            CornerStyle::Fillet | CornerStyle::Chamfer => self.size,
         }
     }
 }

@@ -2784,3 +2784,103 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         );
     }
 }
+
+#[test]
+fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_gasket_emits_no_pcb_holes()
+ {
+    let mut doc = document_with_outline();
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetArchitecture(Some(
+            EnclosureArchitecture::floating_pcb_gasket_default(),
+        )),
+    )
+    .unwrap();
+    // Adopting closure positions works on Architecture-only Gasket even when internal_gasket is None.
+    let outboard_gasket_screw = Mount {
+        id: "closure:outline-0:0".into(),
+        at: Vec2 { x: 46.0, y: 0.0 },
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.8),
+        height: Some(8.0),
+    };
+    apply_change(
+        &mut doc,
+        MechanicalChange::AdoptClosurePositions(vec![outboard_gasket_screw.clone()]),
+    )
+    .unwrap();
+    assert!(
+        crate::mechanical::clearance::desired_board_holes(&doc, &[], "board").is_empty(),
+        "outboard gasket closure screws must never project PCB mounting holes"
+    );
+    assert!(
+        doc.parts.iter().all(|part| !part
+            .id
+            .starts_with(crate::mechanical::clearance::PART_PREFIX)),
+        "projecting an outboard gasket screw must not create floating NPTH parts outside the PCB"
+    );
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::AddSuggestedClosureMounts(vec![outboard_gasket_screw.clone()]),
+        )
+        .is_err(),
+        "AddSuggestedClosureMounts must reject Gasket mounts"
+    );
+
+    // Seed accidental suspension pollution + custom mount to verify selective cleanup on switch.
+    doc.mechanical.as_mut().unwrap().mounts.push(Mount {
+        id: "closure:outline-0:1".into(),
+        ..outboard_gasket_screw.clone()
+    });
+    doc.mechanical.as_mut().unwrap().mounts.push(Mount {
+        id: "custom-suspension".into(),
+        at: Vec2 { x: 0.0, y: 0.0 },
+        ..outboard_gasket_screw
+    });
+    doc.mechanical
+        .as_mut()
+        .unwrap()
+        .closure_mounts
+        .as_mut()
+        .unwrap()
+        .push(Mount {
+            id: "auto-closure/closure:outline-0:0".into(),
+            at: Vec2 { x: -46.0, y: 0.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.8),
+            height: Some(8.0),
+        });
+
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::TopMount {
+            two_piece: crate::model::TwoPieceSpec {
+                bezel_top_height: 8.0,
+                bezel_margin: 4.0,
+                parting_seam_z: None,
+                lip: None,
+                blocker: None,
+            },
+        })),
+    )
+    .unwrap();
+    let cfg = stored(&doc);
+    assert!(cfg.internal_gasket.is_none());
+    assert!(
+        cfg.closure_mounts
+            .iter()
+            .flatten()
+            .all(|m| !m.id.contains("closure:outline-0:")),
+        "stale gasket closure mounts must be stripped on TopMount switch: {:?}",
+        cfg.closure_mounts
+    );
+    assert_eq!(
+        cfg.mounts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["custom-suspension"]
+    );
+}
+
+mod reset_tests;

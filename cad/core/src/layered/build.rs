@@ -886,7 +886,12 @@ pub(super) fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &
         );
     }
     let mut seen_ids = std::collections::BTreeSet::new();
-    let is_3d_op = |op: &BodyOp| matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. });
+    let is_3d_op = |op: &BodyOp| {
+        matches!(
+            op,
+            BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } | BodyOp::PerimeterChamfer { .. }
+        )
+    };
     for op in ops {
         let id = op.id();
         if id.is_empty() {
@@ -1061,7 +1066,9 @@ fn lower_body_op(op: &BodyOp) -> Result<Feature, String> {
             };
             Ok(make(ring, *z_min, *z_max, false, None, Some(cutter)))
         }
-        BodyOp::ClipPlane { id, .. } | BodyOp::CrossBore { id, .. } => Err(format!(
+        BodyOp::ClipPlane { id, .. }
+        | BodyOp::CrossBore { id, .. }
+        | BodyOp::PerimeterChamfer { id, .. } => Err(format!(
             "3D op '{id}' cannot appear inside 2.5D layered ops"
         )),
     }

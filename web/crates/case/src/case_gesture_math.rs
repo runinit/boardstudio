@@ -8,9 +8,12 @@ use boardstudio_core_mechanical::mechanical::gasket::{
     StraightRailRun, apply_rail_pose, current_straight_rail_run, rail_channel_offset,
     straight_rail_runs,
 };
+use boardstudio_core_mechanical::mechanical::rules::{
+    GASKET_SUPPORT_LENGTH_STEP_MM, is_standard_gasket_support_length,
+};
 use boardstudio_model::model::{
-    MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack, Mount, MountKind,
-    ResolvedMagneticRail, Vec2, polygon_contains,
+    MAX_COORDINATE_MM, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack, Mount,
+    MountKind, ResolvedMagneticRail, Vec2, polygon_contains,
 };
 use std::collections::BTreeMap;
 
@@ -32,6 +35,57 @@ pub fn supports_equal_positions(
                 .find(|candidate| candidate.id == support.id)
                 .is_some_and(|candidate| (support.anchor - candidate.anchor).abs() <= 1e-7)
         })
+}
+
+/// Validate a discrete gasket support cut length against Core's 20 mm minimum,
+/// 10 mm step, and finite coordinate bounds.
+pub fn validate_gasket_support_length(length_mm: f64) -> Result<f64, String> {
+    if !length_mm.is_finite()
+        || length_mm > MAX_COORDINATE_MM
+        || !is_standard_gasket_support_length(length_mm)
+    {
+        return Err("Cut length must be at least 20 mm in 10 mm increments.".to_owned());
+    }
+    Ok((length_mm / GASKET_SUPPORT_LENGTH_STEP_MM).round() * GASKET_SUPPORT_LENGTH_STEP_MM)
+}
+
+/// Resize one gasket support to `length_mm`, updating its linked pair when linked.
+pub fn resize_gasket_support(
+    length_mm: f64,
+    id: &str,
+    supports: &[MechanicalGasketSupport],
+) -> Result<Vec<MechanicalGasketSupport>, String> {
+    let valid_len = validate_gasket_support_length(length_mm)?;
+    let original = supports
+        .iter()
+        .find(|support| support.id == id)
+        .ok_or_else(|| "The selected gasket support is no longer available.".to_owned())?;
+    let mut resized = original.clone();
+    if (resized.length - valid_len).abs() > 1e-9 {
+        resized.length = valid_len;
+        resized.fit_error = None;
+    }
+    let mut replacements = BTreeMap::from([(id.to_owned(), resized)]);
+    if !original.unlinked {
+        for sibling in supports {
+            if sibling.id != original.id
+                && !sibling.unlinked
+                && (original.pair_id.as_deref() == Some(sibling.id.as_str())
+                    || sibling.pair_id.as_deref() == Some(original.id.as_str()))
+            {
+                let mut pair_resized = sibling.clone();
+                if (pair_resized.length - valid_len).abs() > 1e-9 {
+                    pair_resized.length = valid_len;
+                    pair_resized.fit_error = None;
+                }
+                replacements.insert(pair_resized.id.clone(), pair_resized);
+            }
+        }
+    }
+    Ok(supports
+        .iter()
+        .map(|support| replacements.get(&support.id).unwrap_or(support).clone())
+        .collect())
 }
 
 /// Move one gasket support along its track, mirroring its pair when linked.
@@ -109,6 +163,9 @@ pub fn project_gasket(
         let mut next = support.clone();
         next.at = at;
         next.anchor = track.start_anchor + t * (track.end_anchor - track.start_anchor);
+        if (next.anchor - support.anchor).abs() > 1e-7 {
+            next.fit_error = None;
+        }
         next.tangent = Vec2 {
             x: dx / length,
             y: dy / length,
@@ -617,5 +674,57 @@ mod tests {
         assert!((resized.length - 40.0).abs() < 1e-6);
         assert!((resized.at.x - 21.0).abs() < 1e-6);
         assert_eq!(resized.disc_centers.len(), 7);
+    }
+
+    #[test]
+    fn resize_gasket_support_validates_increments_and_preserves_mirror_link() {
+        let s1 = MechanicalGasketSupport {
+            id: "left:0".into(),
+            region_id: "region-1".into(),
+            outline_key: "outline-1".into(),
+            at: Vec2 { x: 25.0, y: 0.0 },
+            tangent: Vec2 { x: 1.0, y: 0.0 },
+            normal: Vec2 { x: 0.0, y: 1.0 },
+            anchor: 0.25,
+            length: 30.0,
+            width: 3.0,
+            z: 0.0,
+            thickness: 2.0,
+            placement: None,
+            fit_error: Some("old error".into()),
+            pair_id: Some("right:0".into()),
+            mirror_axis: Some(50.0),
+            unlinked: false,
+        };
+        let s2 = MechanicalGasketSupport {
+            id: "right:0".into(),
+            at: Vec2 { x: 75.0, y: 0.0 },
+            anchor: 0.75,
+            pair_id: Some("left:0".into()),
+            ..s1.clone()
+        };
+
+        for bad in [f64::NAN, f64::INFINITY, -10.0, 0.0, 10.0, 15.0, 25.0, 1e9] {
+            assert!(
+                resize_gasket_support(bad, "left:0", &[s1.clone(), s2.clone()]).is_err(),
+                "expected {bad} mm to fail validation"
+            );
+        }
+
+        let linked = resize_gasket_support(40.0, "left:0", &[s1.clone(), s2.clone()])
+            .expect("valid linked resize");
+        assert_eq!(linked[0].length, 40.0);
+        assert_eq!(linked[1].length, 40.0);
+        assert!(linked[0].fit_error.is_none());
+        assert!(linked[1].fit_error.is_none());
+
+        let mut unlinked_s1 = s1;
+        unlinked_s1.unlinked = true;
+        let mut unlinked_s2 = s2;
+        unlinked_s2.unlinked = true;
+        let unlinked = resize_gasket_support(20.0, "left:0", &[unlinked_s1, unlinked_s2])
+            .expect("valid unlinked resize");
+        assert_eq!(unlinked[0].length, 20.0);
+        assert_eq!(unlinked[1].length, 30.0);
     }
 }

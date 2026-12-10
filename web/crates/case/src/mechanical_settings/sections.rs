@@ -68,6 +68,9 @@ pub(super) fn ConstructionSection(
             if source.mechanical_state == MechanicalState::Auto {
                 Callout { "Auto-generated defaults · edits save to project" }
             }
+            if source.mechanical_state == MechanicalState::Authored {
+                ResetToDefaultsAction { editable, send }
+            }
             Fields { editable,
                 architecture::ConstructionEditor {
                     config,
@@ -77,6 +80,20 @@ pub(super) fn ConstructionSection(
                     editable,
                 }
             }
+        }
+    }
+}
+
+/// One undoable reset of the active scope's case settings to automatic defaults.
+/// Rendered outside `Fields` and independent of preview state, so a blocked or
+/// failing case can always be returned to its defaults.
+#[component]
+pub(super) fn ResetToDefaultsAction(editable: bool, send: Sender) -> Element {
+    rsx! {
+        div { class: "grid gap-1",
+            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable,
+                onclick: move |_| send.send(MechanicalSettingsPatch::ResetToDefaults), "Reset case to defaults" }
+            p { class: "od-hint", "Undo restores your previous case settings." }
         }
     }
 }
@@ -219,6 +236,7 @@ pub(super) fn OpeningsHardwareSection(
     send: Sender,
 ) -> Element {
     let openings = config.openings.as_deref().unwrap_or_default();
+    let is_gasket = boardstudio_core_mechanical::mechanical::types::is_gasket_architecture(&config);
     rsx! {
         PanelAccordion { title: "Openings, battery & hardware".to_owned(), default_open: false,
             SubSection {
@@ -253,13 +271,13 @@ pub(super) fn OpeningsHardwareSection(
                 Button { variant: ButtonVariant::Secondary, disabled: !editable || !hole_loaded,
                     onclick: move |_| send.send(MechanicalSettingsPatch::InitializeClosures), "Save automatic closure locations" }
             }
-            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.active_closure_mounts().cloned().collect(), allow_add: config.internal_gasket.is_none(), editable, send }
+            MountSection { collection: MechanicalMountCollection::Closure, label: "Closure screws", mounts: config.active_closure_mounts().cloned().collect(), allow_add: !is_gasket, editable, send }
             SubSection {
                 title: "Suggested mount locations".to_owned(),
                 badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
-                SuggestedMountsBody { suggested, internal_gasket: config.internal_gasket.is_some(), editable, send }
+                SuggestedMountsBody { suggested, internal_gasket: is_gasket, editable, send }
             }
-            if config.mount == MechanicalMount::Gasket && config.internal_gasket.is_some() {
+            if is_gasket {
                 SubSection {
                     title: "Gasket supports".to_owned(),
                     badge: gasket_supports.len().to_string(),
@@ -510,8 +528,14 @@ fn MountSection(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let finding_key = match collection {
+        MechanicalMountCollection::Closure => "closure",
+        MechanicalMountCollection::Suspension => "suspension",
+    }
+    .to_owned();
+    let has_multiple = mounts.len() > 1;
     rsx! {
-        SubSection { title: label.to_owned(), badge: mounts.len().to_string(),
+        SubSection { title: label.to_owned(), badge: mounts.len().to_string(), finding_key,
             Fields { editable,
                 if mounts.is_empty() { Callout { "No {label.to_lowercase()} configured." } }
                 for (index, mount) in mounts.into_iter().enumerate() {
@@ -532,7 +556,10 @@ fn MountSection(
                             onclick: { let id = mount.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveMount { collection, mount_id: id.clone() }) }, "Remove" }
                     }
                 }
-                if allow_add { Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddMount { collection }), "Add {label.trim_end_matches('s').to_lowercase()}" } }
+                div { class: "flex flex-wrap gap-2",
+                    if allow_add { Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddMount { collection }), "Add {label.trim_end_matches('s').to_lowercase()}" } }
+                    if has_multiple { Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection, mounts: Vec::new() }), "Clear all" } }
+                }
             }
         }
     }

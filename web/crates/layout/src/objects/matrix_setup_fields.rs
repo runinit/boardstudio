@@ -137,7 +137,7 @@ pub fn MatrixPreview(props: MatrixPreviewProps) -> Element {
     let preview = parse_matrix_dimensions(&props.rows, &props.columns);
     rsx! {
         if let Some((preview_rows, preview_columns)) = preview {
-            figure { class: "m-0 rounded-md border border-border bg-muted p-2 [&_svg]:mx-auto [&_svg]:block [&_svg]:max-h-[128px] [&_svg]:w-[min(100%,220px)] [&_svg]:fill-primary [&_figcaption]:mt-1 [&_figcaption]:text-center [&_figcaption]:text-[11px] [&_figcaption]:text-muted-foreground",
+            figure { class: "m-0 rounded-md border border-border bg-muted p-2 [&_svg]:mx-auto [&_svg]:block [&_svg]:max-h-[128px] [&_svg]:w-[min(100%,220px)] [&_svg]:fill-primary [&_figcaption]:mt-1 [&_figcaption]:text-center [&_figcaption]:text-[0.6875rem] [&_figcaption]:text-muted-foreground",
                 svg {
                     view_box: "-1 -1 {preview_columns * 10 + 1} {preview_rows * 10 + 1}",
                     role: "img",

@@ -321,3 +321,66 @@ fn mechanical_configuration_requires_a_configuration() {
         Some(1.6)
     );
 }
+
+#[test]
+fn primary_side_outline_contour_selection_filter() {
+    use super::contour_is_primary_side;
+    let rect = |x0: f64, x1: f64| {
+        vec![
+            Vec2 { x: x0, y: 0.0 },
+            Vec2 { x: x1, y: 0.0 },
+            Vec2 { x: x1, y: 50.0 },
+            Vec2 { x: x0, y: 50.0 },
+        ]
+    };
+    let left = rect(10.0, 90.0);
+    let right = rect(150.0, 230.0);
+
+    // Unsplit board: all non-hole outer contours are selectable.
+    assert!(contour_is_primary_side(false, &left, None));
+    assert!(contour_is_primary_side(false, &right, None));
+    assert!(!contour_is_primary_side(true, &left, None));
+
+    // Split board around axis x=120: only primary (left) outer contours are selectable.
+    assert!(contour_is_primary_side(false, &left, Some(120.0)));
+    assert!(!contour_is_primary_side(false, &right, Some(120.0)));
+    assert!(!contour_is_primary_side(true, &left, Some(120.0)));
+}
+
+#[test]
+fn svg_text_elements_counter_flip_y_up_canvas() {
+    let sources = [
+        (
+            "workspace/canvas/layers.rs",
+            include_str!("../canvas/layers.rs"),
+        ),
+        (
+            "workspace/canvas/part_contents.rs",
+            include_str!("../canvas/part_contents.rs"),
+        ),
+        ("workspace/scene/live_hits.rs", include_str!("live_hits.rs")),
+        ("workspace/scene/overlays.rs", include_str!("overlays.rs")),
+        (
+            "outline/overlays.rs",
+            include_str!("../../outline/overlays.rs"),
+        ),
+    ];
+    for (name, src) in sources {
+        let mut offset = 0;
+        while let Some(rel) = src[offset..].find("text {") {
+            let pos = offset + rel;
+            let prev = src[..pos].chars().next_back();
+            offset = pos + "text {".len();
+            if prev.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+                continue;
+            }
+            let block = &src[pos..src.len().min(pos + 600)];
+            assert!(
+                block.contains("scale(1,-1)")
+                    || block.contains("scale(-1,-1)")
+                    || block.contains("upright_svg_text_transform"),
+                "{name} contains an SVG `text {{ ... }}` block without counter-flip `scale(1,-1)` or `upright_svg_text_transform`"
+            );
+        }
+    }
+}

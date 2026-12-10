@@ -6,7 +6,8 @@ use boardstudio_contracts::polygon_contains;
 
 use crate::case::offset_opening;
 use crate::geometry2d::{
-    cross, distance, iter_bounds, point_segment_distance, ring_distance, segments_cross,
+    cross, distance, iter_bounds, point_segment_distance, regular_polygon, ring_distance,
+    segments_cross,
 };
 use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
 
@@ -63,15 +64,21 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
 
 pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Finding> {
     let mut findings = vec![];
-    let mut add = |id: String, severity, message: String| {
+    fn push_finding(
+        findings: &mut Vec<Finding>,
+        id: String,
+        severity: Severity,
+        message: String,
+        target_ids: Vec<String>,
+    ) {
         findings.push(Finding {
             id: format!("mechanical:process:{id}"),
             severity,
             scope: Scope::Case,
             message,
-            target_ids: vec!["plate".into()],
-        })
-    };
+            target_ids,
+        });
+    }
     for process in
         config.part_processes.iter().flatten().filter(|process| {
             crate::mechanical::rules::is_mechanical_process_target(&process.part_id)
@@ -81,13 +88,15 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             process.constraints_version.as_str(),
             LEGACY_VERSION | JLC_VERSION
         ) {
-            add(
+            push_finding(
+                &mut findings,
                 format!("version:{}", process.part_id),
                 Severity::Error,
                 format!(
                     "Part {} uses unsupported constraints version {}; select a supported process profile before export.",
                     process.part_id, process.constraints_version
                 ),
+                vec!["plate".into()],
             );
         }
         let disabled_foam = matches!(process.part_id.as_str(), "plate-foam" | "bottom-foam")
@@ -97,74 +106,129 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             || !process.thickness.is_finite()
             || (process.thickness <= 0.0 && !disabled_foam)
         {
-            add(
+            push_finding(
+                &mut findings,
                 format!("stock:{}", process.part_id),
                 Severity::Error,
                 format!(
                     "Part {} requires a material and positive stock thickness.",
                     process.part_id
                 ),
+                vec!["plate".into()],
             );
         }
         let expected_thickness = expected_layer_thickness(config, &process.part_id);
         if expected_thickness.is_some_and(|expected| (process.thickness - expected).abs() > EPSILON)
         {
-            add(
+            push_finding(
+                &mut findings,
                 format!("stack-process:{}", process.part_id),
                 Severity::Error,
                 format!(
                     "Part {} stock thickness disagrees with the resolved stack. Change its stack thickness and regenerate before export.",
                     process.part_id
                 ),
+                vec!["plate".into()],
             );
         }
         if process.part_id == "plate"
             && ((process.thickness - config.plate_thickness).abs() > EPSILON
                 || process.method != config.method)
         {
-            add("plate-process".into(), Severity::Error, "The plate process record must match the assembly plate method and thickness; change the shared plate settings to regenerate its geometry.".into());
+            push_finding(
+                &mut findings,
+                "plate-process".into(),
+                Severity::Error,
+                "The plate process record must match the assembly plate method and thickness; change the shared plate settings to regenerate its geometry.".into(),
+                vec!["plate".into()],
+            );
         }
     }
-    // Internal closures are validated against their case lands by the generator;
-    // their independent positions intentionally lie outside the floating plate.
-    let internal_closures = config.mount == crate::model::MechanicalMount::Gasket;
+    // Internal gasket closures and monolithic-tray/two-piece/sandwich outer-shell
+    // closures do not fasten through the switch plate and are validated against their
+    // own shell/housing lands by each compiler. Only legacy rigid enclosures run closure
+    // screws through `plate_contours`.
+    let outboard_closures = config.mount == crate::model::MechanicalMount::Gasket
+        || crate::mechanical::is_monolithic_tray(config)
+        || matches!(
+            config.architecture,
+            Some(
+                crate::model::EnclosureArchitecture::TopMount { .. }
+                    | crate::model::EnclosureArchitecture::BottomMount { .. }
+                    | crate::model::EnclosureArchitecture::IntegratedPlate { .. }
+                    | crate::model::EnclosureArchitecture::TwoPiece { .. }
+                    | crate::model::EnclosureArchitecture::Sandwich { .. }
+            )
+        );
     let rigid_mounts = config.mount == crate::model::MechanicalMount::Rigid;
-    let monolithic_tray = crate::mechanical::is_monolithic_tray(config);
+    let is_mount_id = |mounts: &[Mount], id: &str| mounts.iter().any(|m| m.id == id);
+    let closure_vec: Vec<&Mount> = config.active_closure_mounts().collect();
     let plate_mounts: Vec<_> = config
         .mounts
         .iter()
         .filter(|_| rigid_mounts)
-        .chain(
-            config
-                .active_closure_mounts()
-                .filter(|_| !internal_closures && !monolithic_tray),
-        )
+        .chain(closure_vec.iter().copied().filter(|_| !outboard_closures))
         .collect();
     for mount in &plate_mounts {
         let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
-        let material = contours
+        let required = radius + config.clearance;
+        let in_outer = contours
             .iter()
             .filter(|c| !c.hole)
-            .any(|c| polygon_contains(&c.points, mount.at))
-            && !contours
-                .iter()
-                .filter(|c| c.hole)
-                .any(|c| polygon_contains(&c.points, mount.at));
-        let edge_clear = contours.iter().all(|c| {
-            (0..c.points.len()).all(|i| {
-                point_segment_distance(mount.at, c.points[i], c.points[(i + 1) % c.points.len()])
-                    + EPSILON
-                    >= radius + config.clearance
+            .any(|c| polygon_contains(&c.points, mount.at));
+        let in_hole = contours
+            .iter()
+            .filter(|c| c.hole)
+            .any(|c| polygon_contains(&c.points, mount.at));
+        let min_edge = contours
+            .iter()
+            .flat_map(|c| {
+                (0..c.points.len()).map(|i| {
+                    point_segment_distance(
+                        mount.at,
+                        c.points[i],
+                        c.points[(i + 1) % c.points.len()],
+                    )
+                })
             })
-        });
+            .fold(f64::INFINITY, f64::min);
+        let material = in_outer && !in_hole;
+        let edge_clear = min_edge + EPSILON >= required;
         if !material || !edge_clear {
-            add(
+            let collection_hint = if is_mount_id(&config.mounts, &mount.id) {
+                "Suspension mounts"
+            } else {
+                "Closure screws"
+            };
+            let detail = if in_hole {
+                format!(
+                    "Mount {} at ({:.1}, {:.1} mm) sits inside a plate cutout/opening (needs {:.2} mm radius incl. clearance). Move or remove it in {collection_hint}.",
+                    mount.id, mount.at.x, mount.at.y, required
+                )
+            } else if !in_outer {
+                format!(
+                    "Mount {} at ({:.1}, {:.1} mm) lies outside the plate outline (needs {:.2} mm radius incl. clearance). Move it inward or remove stale entries in {collection_hint}.",
+                    mount.id, mount.at.x, mount.at.y, required
+                )
+            } else {
+                format!(
+                    "Mount {} at ({:.1}, {:.1} mm) leaves {:.2} mm to the nearest plate edge/cutout (needs {:.2} mm = {:.2} mm radius + {:.2} mm clearance; {:.2} mm short). Move or remove it in {collection_hint}.",
+                    mount.id,
+                    mount.at.x,
+                    mount.at.y,
+                    min_edge,
+                    required,
+                    radius,
+                    config.clearance,
+                    (required - min_edge).max(0.0)
+                )
+            };
+            push_finding(
+                &mut findings,
                 format!("mount-material:{}", mount.id),
                 Severity::Error,
-                format!(
-                    "Mount {} does not leave material for its full hole/boss and clearance envelope. Move it away from the edge or opening.",
-                    mount.id
-                ),
+                detail,
+                vec![mount.id.clone(), "plate".into()],
             );
         }
     }
@@ -173,23 +237,46 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
         .iter()
         .filter(|_| config.mount != crate::model::MechanicalMount::Gasket)
         .chain(
-            config
-                .active_closure_mounts()
-                .filter(|_| !internal_closures),
+            closure_vec
+                .into_iter()
+                .filter(|_| config.mount != crate::model::MechanicalMount::Gasket),
         )
         .collect();
     for (index, mount) in all_mounts.iter().enumerate() {
         let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
         for other in all_mounts.iter().skip(index + 1) {
             let other_radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
-            if distance(mount.at, other.at) < radius + other_radius + config.clearance {
-                add(
+            let actual = distance(mount.at, other.at);
+            let required = radius + other_radius + config.clearance;
+            if actual < required {
+                let first_suspension = is_mount_id(&config.mounts, &mount.id);
+                let second_suspension = is_mount_id(&config.mounts, &other.id);
+                let guidance = if first_suspension == second_suspension {
+                    if first_suspension {
+                        "Move or remove one of the conflicting suspension mounts in Suspension mounts."
+                    } else {
+                        "Remove the duplicate/conflicting screw in Closure screws."
+                    }
+                } else {
+                    "Keep closure screws separate from suspension hardware."
+                };
+                push_finding(
+                    &mut findings,
                     format!("mount-overlap:{}:{}", mount.id, other.id),
                     Severity::Error,
                     format!(
-                        "Mounts {} and {} overlap their clearance envelopes. Keep closure screws separate from suspension hardware.",
-                        mount.id, other.id
+                        "Mounts {} ({:.1}, {:.1} mm) and {} ({:.1}, {:.1} mm) overlap by {:.2} mm (center distance {:.2} mm < {:.2} mm required). {guidance}",
+                        mount.id,
+                        mount.at.x,
+                        mount.at.y,
+                        other.id,
+                        other.at.x,
+                        other.at.y,
+                        (required - actual).max(0.0),
+                        actual,
+                        required,
                     ),
+                    vec![mount.id.clone(), other.id.clone()],
                 );
             }
         }
@@ -200,12 +287,14 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 .iter()
                 .all(|p| polygon_contains(&outer.points, *p))
         }) {
-            add(
+            push_finding(
+                &mut findings,
                 format!("outside:{index}"),
                 Severity::Error,
                 format!(
                     "Opening {index} lies outside the plate material. Move the component or enlarge the nominal plate outline."
                 ),
+                vec!["plate".into()],
             );
         }
     }
@@ -221,12 +310,14 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 &b.points,
                 bounds[other].as_ref(),
             ) {
-                add(
+                push_finding(
+                    &mut findings,
                     format!("intersection:{index}:{other}"),
                     Severity::Error,
                     format!(
                         "Contours {index} and {other} intersect; resolve overlapping openings or openings crossing the plate boundary."
                     ),
+                    vec!["plate".into()],
                 );
             }
         }
@@ -327,6 +418,46 @@ fn expected_layer_thickness(config: &MechanicalConfiguration, part_id: &str) -> 
         "bottom-foam" => Some(config.bottom_foam_thickness),
         _ => None,
     }
+}
+
+pub fn mount_finding_markers(
+    config: &MechanicalConfiguration,
+    findings: &[Finding],
+) -> Vec<crate::model::FindingMarker> {
+    let mut markers = Vec::new();
+    for finding in findings {
+        let relevant = finding.id.starts_with("mechanical:process:mount-")
+            || matches!(
+                finding.id.as_str(),
+                "mechanical:closure-land" | "mechanical:plate-mount-land"
+            );
+        if !relevant {
+            continue;
+        }
+        let contours: Vec<Contour> = config
+            .mounts
+            .iter()
+            .chain(config.active_closure_mounts())
+            .filter(|mount| finding.target_ids.iter().any(|id| id == &mount.id))
+            .map(|mount| {
+                let radius = (mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
+                    + config.clearance)
+                    .max(1.5);
+                Contour {
+                    hole: false,
+                    points: regular_polygon(mount.at, radius, radius, 24, true),
+                }
+            })
+            .collect();
+        if !contours.is_empty() {
+            markers.push(crate::model::FindingMarker {
+                finding_id: finding.id.clone(),
+                board_id: config.board_id.clone(),
+                contours,
+            });
+        }
+    }
+    markers
 }
 
 pub fn check_specifications(
@@ -497,5 +628,83 @@ mod tests {
             })
             .collect();
         assert!(!sharp_corner(&round));
+    }
+
+    #[test]
+    fn outboard_two_piece_closures_skip_plate_checks_and_rigid_checks_emit_markers() {
+        let plate = [Contour {
+            hole: false,
+            points: square(0.0, 0.0, 50.0),
+        }];
+        let mut top_mount = crate::test_support::rigid_configuration("board");
+        top_mount.mount = crate::model::MechanicalMount::Rigid;
+        top_mount.architecture = Some(crate::model::EnclosureArchitecture::TopMount {
+            two_piece: crate::model::TwoPieceSpec {
+                bezel_top_height: 8.0,
+                bezel_margin: 4.0,
+                parting_seam_z: None,
+                lip: None,
+                blocker: None,
+            },
+        });
+        top_mount.closure_mounts = Some(vec![Mount {
+            id: "outboard-1".into(),
+            at: Vec2 { x: 60.0, y: 25.0 },
+            kind: crate::model::MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.8),
+            height: Some(8.0),
+        }]);
+        let top_findings = check(&top_mount, &plate);
+        assert!(
+            !top_findings
+                .iter()
+                .any(|f| f.id.starts_with("mechanical:process:mount-material:")),
+            "outboard TopMount closures must not be checked against plate contours: {top_findings:?}"
+        );
+
+        let mut rigid = crate::test_support::rigid_configuration("board");
+        rigid.mount = crate::model::MechanicalMount::Rigid;
+        rigid.mounts = vec![
+            Mount {
+                id: "edge".into(),
+                at: Vec2 { x: -2.0, y: 25.0 },
+                kind: crate::model::MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(5.0),
+                height: Some(5.0),
+            },
+            Mount {
+                id: "dup-a".into(),
+                at: Vec2 { x: 20.0, y: 20.0 },
+                kind: crate::model::MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(5.0),
+                height: Some(5.0),
+            },
+        ];
+        rigid.closure_mounts = Some(vec![Mount {
+            id: "dup-b".into(),
+            at: Vec2 { x: 20.5, y: 20.0 },
+            kind: crate::model::MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(5.0),
+            height: Some(5.0),
+        }]);
+        let findings = check(&rigid, &plate);
+        let material_finding = findings
+            .iter()
+            .find(|f| f.id == "mechanical:process:mount-material:edge")
+            .expect("out-of-plate finding");
+        assert!(material_finding.target_ids.contains(&"edge".to_owned()));
+        assert!(material_finding.message.contains("-2.0, 25.0 mm"));
+        let overlap_finding = findings
+            .iter()
+            .find(|f| f.id == "mechanical:process:mount-overlap:dup-a:dup-b")
+            .expect("overlap finding");
+        assert!(overlap_finding.target_ids.contains(&"dup-a".to_owned()));
+        assert!(overlap_finding.target_ids.contains(&"dup-b".to_owned()));
+        let markers = mount_finding_markers(&rigid, &findings);
+        assert_eq!(markers.len(), 2, "{markers:?}");
     }
 }

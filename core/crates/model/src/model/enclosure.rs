@@ -600,6 +600,21 @@ impl EnclosureArchitecture {
         }
     }
 
+    /// Whether the PCB footprint owns the gasket contact geometry.
+    pub fn uses_pcb_gasket_tabs(&self) -> bool {
+        matches!(
+            self,
+            Self::Gasket {
+                carrier: GasketCarrier::Pcb,
+                ..
+            } | Self::Gasket {
+                style: GasketStyle::ORing,
+                plate_mode: PlateMode::Plateless,
+                ..
+            }
+        )
+    }
+
     /// Whether `style` is supported by the gasket compiler for `carrier`.
     pub fn gasket_style_supported_for_carrier(style: GasketStyle, carrier: GasketCarrier) -> bool {
         match carrier {

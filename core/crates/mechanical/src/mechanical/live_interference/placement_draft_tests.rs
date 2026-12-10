@@ -788,6 +788,36 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
 }
 
 #[test]
+fn unlinking_a_physical_gasket_materializes_the_selected_half_before_resizing_it() {
+    let mut gasket = support("left:0", v(20.0, 5.0), 0.25);
+    gasket.pair_id = Some(gasket.id.clone());
+    gasket.mirror_axis = None;
+    let base = draft([(
+        PlacementItem::GasketSupport {
+            support: gasket.clone(),
+        },
+        false,
+    )]);
+    let target = MechanicalTarget::Instance {
+        instance_id: "left".into(),
+    };
+    let mut edited = base.clone();
+    gasket.length += 10.0;
+    edited.place(PlacementItem::GasketSupport {
+        support: gasket.clone(),
+    });
+    assert!(matches!(&edited.commit_edits(&base, &target, None)[..],
+        [MechanicalEdit { change: MechanicalChange::SetGasketSupportPlacement { anchors, .. }, .. }] if anchors.len() == 1));
+    gasket.unlinked = true;
+    edited.place(PlacementItem::GasketSupport { support: gasket });
+    let edits = edited.commit_edits(&base, &target, None);
+    assert!(matches!(&edits[..], [
+        MechanicalEdit { change: MechanicalChange::MakeFeatureLocal { feature_id, instance_id }, .. },
+        MechanicalEdit { change: MechanicalChange::SetGasketSupportPlacement { anchors, .. }, .. }
+    ] if instance_id == "left" && feature_id == "left:0" && anchors.len() == 1 && anchors[0].unlinked));
+}
+
+#[test]
 fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
     let mut document = empty_document();
     let mut config = edit_configuration();

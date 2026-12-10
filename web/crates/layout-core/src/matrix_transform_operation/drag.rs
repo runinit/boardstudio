@@ -59,8 +59,19 @@ pub struct MatrixDragAnchor {
 
 /// The anchor key's final world pose from the accepted scene, or `None` when
 /// the anchor target is not laid out and the drag cannot start.
-pub fn matrix_drag_anchor_pose(scenes: &[MatrixScene], anchor: &MatrixAnchor) -> Option<Pose2> {
-    crate::scene_cell(scenes, &anchor.matrix_id, anchor.row, anchor.column).map(|cell| cell.pose)
+pub fn matrix_drag_anchor_pose(
+    document: &ProjectDoc,
+    scenes: &[MatrixScene],
+    anchor: &MatrixAnchor,
+) -> Option<Pose2> {
+    let mut pose = crate::scene_cell(scenes, &anchor.matrix_id, anchor.row, anchor.column)?.pose;
+    if let Ok(target) =
+        boardstudio_core_kernel::matrix::evaluation::logical_matrix(&anchor.matrix_id, document)
+    {
+        pose.rotation -=
+            boardstudio_model::matrix::cell_orientation_offset(&target, anchor.row, anchor.column);
+    }
+    Some(pose)
 }
 
 fn reflect_delta(transport: MatrixDragTransport, delta: Vec2) -> Vec2 {
@@ -120,4 +131,91 @@ pub fn solve_matrix_rotation(
     delta_degrees: f64,
 ) -> Option<f64> {
     follow_rotation.then_some(rotation + delta_degrees)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rail_gesture::anchor_key_base_rotation;
+    use boardstudio_model::model::PartAnchor;
+
+    #[test]
+    fn north_facing_preset_strips_switch_rotation_from_drag_and_part_anchor_bases() {
+        let matrix: Matrix = serde_json::from_value(serde_json::json!({
+            "id": "left-main",
+            "rows": 1,
+            "columns": 1,
+            "pitch": { "x": 19.05, "y": 19.05 },
+            "origin": { "x": 0.0, "y": 0.0 },
+            "rotation": 12.0,
+            "definitionId": "switch_mx",
+            "partIds": ["matrix/left-main/r0c0"],
+            "boardId": "b1",
+            "cells": [{
+                "deleted": false,
+                "row": 0,
+                "column": 0,
+                "enabled": true,
+                "rotation": 180.0,
+                "variant": "preset/mx-hotswap-rgb/north"
+            }]
+        }))
+        .unwrap();
+        let member: boardstudio_model::model::Part = serde_json::from_value(serde_json::json!({
+            "id": "matrix/left-main/r0c0",
+            "definitionId": "switch_mx",
+            "reference": "SW1",
+            "pose": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 192.0 },
+            "side": "front"
+        }))
+        .unwrap();
+        let mut doc = ProjectDoc::empty("test", "Test");
+        doc.matrices.push(matrix);
+        doc.parts.push(member);
+
+        let scenes: Vec<MatrixScene> = serde_json::from_value(serde_json::json!([{
+            "matrixId": "left-main",
+            "cells": [{
+                "row": 0,
+                "column": 0,
+                "enabled": true,
+                "memberId": "matrix/left-main/r0c0",
+                "pose": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 192.0 },
+                "shiftFrame": { "origin": { "x": 0.0, "y": 0.0 }, "rotation": 12.0, "axisX": { "x": 1.0, "y": 0.0 }, "axisY": { "x": 0.0, "y": 1.0 } },
+                "offsetFrame": { "origin": { "x": 0.0, "y": 0.0 }, "rotation": 12.0, "axisX": { "x": 1.0, "y": 0.0 }, "axisY": { "x": 0.0, "y": 1.0 } }
+            }],
+            "columns": []
+        }]))
+        .unwrap();
+        let matrix_anchor: MatrixAnchor = serde_json::from_value(serde_json::json!({
+            "matrixId": "left-main",
+            "row": 0,
+            "column": 0,
+            "follow": ["x", "y", "rotation"]
+        }))
+        .unwrap();
+        let drag_pose = matrix_drag_anchor_pose(&doc, &scenes, &matrix_anchor).unwrap();
+        assert!(
+            (drag_pose.rotation - 12.0).abs() < 1e-6,
+            "expected drag anchor rotation 12.0, got {}",
+            drag_pose.rotation
+        );
+
+        let part_anchor = PartAnchor {
+            matrix_id: "left-main".into(),
+            row: 0,
+            column: 0,
+            follow: Follow {
+                x: true,
+                y: true,
+                rotation: true,
+            },
+            ..Default::default()
+        };
+        let base_rot = anchor_key_base_rotation(&doc, &part_anchor).unwrap();
+        assert!(
+            (base_rot - 12.0).abs() < 1e-6,
+            "expected part anchor base rotation 12.0, got {base_rot}"
+        );
+    }
 }

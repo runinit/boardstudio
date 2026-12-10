@@ -475,7 +475,7 @@ pub fn ExistingHalfSetup(props: ExistingHalfProps) -> Element {
                 },
                 Card { class: "layout-mirror-dock gap-4 p-4",
                     header { class: "flex items-baseline justify-between gap-2",
-                        h2 { class: "m-0! text-[16px]!", "Mirror existing half" }
+                        h2 { class: "m-0! text-[1rem]!", "Mirror existing half" }
                     }
                     Callout { variant: CalloutVariant::Info,
                         "Keep the original in place and mirror its components too. Replace a component on one side when the halves need different hardware."

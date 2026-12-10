@@ -1075,3 +1075,26 @@ fn i32_fast_path_preserves_ordered_case_offset() {
         }
     }
 }
+
+#[test]
+fn offset_at_a_shallow_concave_bend_produces_a_simple_case_exterior() {
+    // The bounded miter meets itself at a single micrometre-grid vertex.
+    let outline = Contour {
+        hole: false,
+        points: [
+            (21.590, -24.357),
+            (21.894, -25.243),
+            (22.376, -27.478),
+            (22.466, -28.322),
+            (22.466, -30.671),
+            (22.383, -31.482),
+            (128.731, 49.542),
+        ]
+        .map(|(x, y)| Vec2 { x, y })
+        .to_vec(),
+    };
+    let expanded = offset_outer_contours(&[outline], 10.55, "bottom").unwrap();
+    assert_eq!(expanded.len(), 1);
+    let prepared = prepare(&assembly(input(CaseKind::Plate, expanded))).unwrap();
+    assert_eq!(prepared.bodies[0].regions.len(), 1);
+}

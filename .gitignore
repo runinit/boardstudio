@@ -24,7 +24,6 @@ renderer/pkg/
 .pi/
 .roo/
 .windsurf/
-.codegraph/
 .omo/
 .impeccable/
 /.github/hooks/impeccable.json

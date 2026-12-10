@@ -197,7 +197,10 @@ fn trrs_stagger(part: &Part, definition: &PartDefinition) -> bool {
 }
 
 /// Registry fallback for saved definitions that predate `port_interfaces`.
-fn registry_port_interfaces(part: &Part, definition: &PartDefinition) -> Vec<PortInterface> {
+pub(crate) fn registry_port_interfaces(
+    part: &Part,
+    definition: &PartDefinition,
+) -> Vec<PortInterface> {
     let Some(generator) = definition.generator.as_ref() else {
         return Vec::new();
     };

@@ -7,11 +7,13 @@
 //! workspace crates so pure UI widgets compile near DAG depth 0 and never
 //! recompile on `core` or `runtime` edits.
 
+mod choice_popup;
+
 pub mod dom;
 pub use dom::DomEventListener;
 
 pub mod inspector_primitives;
 pub mod keyboard;
 pub mod layer_dock;
-pub mod stage_toolbar;
+pub mod tool_dock;
 pub mod ui;

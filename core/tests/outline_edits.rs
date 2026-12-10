@@ -178,6 +178,7 @@ fn reference_generated_settings() -> OutlineSettings {
     OutlineSettings {
         corners: CornerStyle::Fillet,
         size: 2.0,
+        progressive_radii: None,
         bridge_width: 10.0,
         repair: None,
     }

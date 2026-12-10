@@ -126,7 +126,7 @@ fn try_apply_battery(
             let fit = BatteryFit {
                 size: battery.size,
                 cable_width: battery.cable_width,
-                near: Some(battery.at),
+                near: None,
             };
             let placed = fit_battery(document, board_contours, target, configuration, &fit)?
                 .ok_or_else(|| {
@@ -177,6 +177,11 @@ fn try_apply_body_and_architecture(
             configuration.tray_rim_height = *height;
         }
         MechanicalChange::SetArchitecture(architecture) => {
+            let was_gasket = configuration.mount == MechanicalMount::Gasket
+                || matches!(
+                    configuration.architecture,
+                    Some(EnclosureArchitecture::Gasket { .. })
+                );
             if let Some(arch) = architecture {
                 arch.validate()?;
                 match arch {
@@ -208,6 +213,9 @@ fn try_apply_body_and_architecture(
                     | EnclosureArchitecture::TwoPiece { .. } => {
                         configuration.mount = MechanicalMount::Rigid;
                     }
+                }
+                if was_gasket && !matches!(arch, EnclosureArchitecture::Gasket { .. }) {
+                    super::mounts::cleanup_gasket_state(configuration);
                 }
             }
             configuration.architecture = architecture.clone();

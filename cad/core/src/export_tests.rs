@@ -2,8 +2,8 @@ use crate::export::export_step;
 use crate::test_support::{ProfileInput, ProfileKind, ProfileRegion, build_profile};
 use crate::test_support::{
     bounds_of, clip_plane, cross_bore, exact_rect, exact_rounded_rect, extrude, extrude_holed,
-    ops_case, rectangle as rect_poly, step_rabbet, subtract_cone, subtract_cylinder,
-    subtract_prism, union_cylinder,
+    ops_case, perimeter_chamfer, rectangle as rect_poly, step_rabbet, subtract_cone,
+    subtract_cylinder, subtract_prism, union_cylinder,
 };
 use boardstudio_contracts::{
     ExportMeshOptions, MAX_COORDINATE_MM, Pose3, StlVerificationReport, Vec2, Vec3,
@@ -1328,4 +1328,90 @@ fn lowered_lid_matches_legacy_lid_volume_and_accepts_top_chamfers() {
     }
     let chamfered = ops_model(chamfered_ops);
     assert_stl_and_step_roundtrip(&chamfered, ExportMeshOptions::default(), 1, None, None);
+}
+
+#[test]
+fn perimeter_chamfer_bevels_rounded_concave_split_shells_and_conical_arcs_in_step() {
+    use boardstudio_contracts::{ExactRing, Vec2};
+
+    // 1. Multi-shell (split) housing with an L-shaped concave corner + rounded polygon corner
+    // + typing wedge + top/bottom PerimeterChamfer + CherryLip.
+    let l_concave = |dx: f64| {
+        ExactRing::from_polygon(&[
+            Vec2 { x: dx, y: 0.0 },
+            Vec2 {
+                x: dx + 50.0,
+                y: 0.0,
+            },
+            Vec2 {
+                x: dx + 50.0,
+                y: 20.0,
+            },
+            Vec2 {
+                x: dx + 30.0,
+                y: 20.0,
+            },
+            Vec2 {
+                x: dx + 30.0,
+                y: 40.0,
+            },
+            Vec2 { x: dx, y: 40.0 },
+        ])
+    };
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mut split_ir = ops_case(
+        vec![
+            extrude_holed(
+                "left-half",
+                l_concave(0.0),
+                vec![exact_rect(4.0, 4.0, 26.0, 36.0)],
+                -5.0,
+                14.0,
+            ),
+            extrude_holed(
+                "right-half",
+                l_concave(60.0),
+                vec![exact_rect(64.0, 4.0, 86.0, 36.0)],
+                -5.0,
+                14.0,
+            ),
+            clip_plane(
+                "typing-wedge",
+                [45.0, 0.0, 0.0],
+                [
+                    0.0,
+                    -(5.0_f64.to_radians().sin()),
+                    -(5.0_f64.to_radians().cos()),
+                ],
+            ),
+            perimeter_chamfer("chamfer:top", 1.2, true),
+            perimeter_chamfer("chamfer:bottom", 1.0, false),
+            clip_plane("cherry-lip", [45.0, 1.8, 14.0], [0.0, -h, h]),
+        ],
+        true,
+    );
+    split_ir.body.id = "split-perimeter-chamfer".into();
+    let split_model = crate::layered::build_layered_case(&split_ir).expect("split perimeter build");
+    assert_eq!(split_model.shells().count(), 2);
+    assert_stl_and_step_roundtrip(&split_model, ExportMeshOptions::default(), 2, None, None);
+
+    // 2. Analytic rounded rectangle with circular corner arcs + top & bottom PerimeterChamfer:
+    // corners export exact analytic CONICAL_SURFACE entities in STEP AP214.
+    let arc_case = ops_model(vec![
+        extrude_holed(
+            "rounded-frame",
+            exact_rounded_rect(0.0, 0.0, 100.0, 60.0, 6.0),
+            vec![exact_rounded_rect(8.0, 8.0, 92.0, 52.0, 2.0)],
+            0.0,
+            12.0,
+        ),
+        perimeter_chamfer("chamfer:top", 1.5, true),
+        perimeter_chamfer("chamfer:bottom", 1.5, false),
+    ]);
+    let (_, step, _) =
+        assert_stl_and_step_roundtrip(&arc_case, ExportMeshOptions::default(), 1, None, None);
+    assert!(
+        step.contains("CONICAL_SURFACE("),
+        "rounded outer corner chamfers must export analytic CONICAL_SURFACE in STEP"
+    );
 }

@@ -80,11 +80,11 @@ pub(crate) fn CaseBuildOutputCard(on_open_settings: EventHandler<()>) -> Element
 /// (`use_reactive_slot_eq`, NOT a static `use_context_provider` snapshot) so
 /// the Live preview switch and `current_scene` swaps keep updating every
 /// consumer. Children consume the slot through [`use_case_actions`].
-/// [`use_case_toolbar_parts`] receives `&CaseActions` directly from the
+/// `use_case_tool_dock` receives `&CaseActions` directly from the
 /// workspace and never reads the slot (providers must not read their own
 /// slot, or the version bump loops the render). The automatic-generation
 /// effect lives only in `CasePanel`, so surfacing these controls in the
-/// stationary toolbar never double-dispatches generation.
+/// dock never double-dispatches generation.
 #[derive(Clone)]
 pub(crate) struct CaseActions {
     pub(super) automatic_generation: Signal<AutomaticCaseGeneration>,

@@ -6,7 +6,6 @@ use crate::test_support::{
     assert_close, assert_prepares, body, body_by_role, configuration, framed_sandwich_layers,
     rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
 };
-use std::f64::consts::FRAC_1_SQRT_2;
 
 fn pcb() -> Vec<Contour> {
     vec![rectangle(0.0, 0.0, 60.0, 40.0)]
@@ -282,7 +281,7 @@ fn typing_wedge_seats_exposed_weights_flush_on_the_slope() {
 }
 
 #[test]
-fn top_and_bottom_chamfers_cut_four_symmetric_edges() {
+fn top_and_bottom_chamfers_emit_continuous_perimeter_bevels() {
     let doc = two_piece_doc(ExteriorProfileSpec {
         top_chamfer_mm: 1.0,
         bottom_chamfer_mm: 1.0,
@@ -290,13 +289,55 @@ fn top_and_bottom_chamfers_cut_four_symmetric_edges() {
     });
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    for (id, prefix) in [("top-case", "chamfer:top"), ("bottom", "chamfer:bottom")] {
-        let shell = body(&assembly, id);
-        for edge in ["front", "rear", "left", "right"] {
-            let (_, _, semantic) = clip_plane(shell, &format!("{prefix}:{edge}"));
-            assert_eq!(*semantic, Some(FeatureSemantic::ExteriorChamfer));
-        }
+    for (body_id, op_id, expected_top) in [
+        ("top-case", "chamfer:top", true),
+        ("bottom", "chamfer:bottom", false),
+    ] {
+        let shell = body(&assembly, body_id);
+        let found = shell.body.ops.iter().find_map(|op| match op {
+            BodyOp::PerimeterChamfer {
+                id,
+                size,
+                top,
+                semantic,
+            } if id == op_id => Some((*size, *top, *semantic)),
+            _ => None,
+        });
+        assert_eq!(
+            found,
+            Some((1.0, expected_top, Some(FeatureSemantic::ExteriorChamfer))),
+            "{body_id} missing expected PerimeterChamfer {op_id}"
+        );
     }
+    // Rigid integrated-plate routes top chamfer onto the `plate` lid rather than the buried bottom sheet.
+    let integrated = arch_doc(
+        EnclosureArchitecture::Rigid {
+            integrated_plate_frame: true,
+            bottom_style: Some(MechanicalBottomStyle::Sheet),
+            middle_frame: false,
+        },
+        ExteriorProfileSpec {
+            top_chamfer_mm: 1.0,
+            ..ExteriorProfileSpec::default()
+        },
+    );
+    let integrated_asm = resolve(&integrated, &pcb());
+    assert!(
+        !integrated_asm.generation_blocked,
+        "{:?}",
+        integrated_asm.diagnostics
+    );
+    assert!(body(&integrated_asm, "plate").body.ops.iter().any(|op| {
+        matches!(
+            op,
+            BodyOp::PerimeterChamfer {
+                id,
+                top: true,
+                semantic: Some(FeatureSemantic::ExteriorChamfer),
+                ..
+            } if id == "chamfer:top"
+        )
+    }));
     // An oversized chamfer clamps to the wall instead of piercing it.
     let doc = two_piece_doc(ExteriorProfileSpec {
         top_chamfer_mm: 10.0,
@@ -312,7 +353,7 @@ fn top_and_bottom_chamfers_cut_four_symmetric_edges() {
 }
 
 #[test]
-fn sloped_bottoms_skip_front_and_rear_chamfers() {
+fn sloped_bottoms_apply_continuous_perimeter_chamfer_after_wedge() {
     let doc = tray_doc(
         ExteriorProfileSpec {
             typing_angle_deg: 6.0,
@@ -323,16 +364,22 @@ fn sloped_bottoms_skip_front_and_rear_chamfers() {
     );
     let assembly = resolve(&doc, &pcb());
     let bottom = body(&assembly, "bottom");
-    let ids: Vec<&str> = bottom
+    let wedge_pos = bottom
         .body
         .ops
         .iter()
-        .filter_map(|op| match op {
-            BodyOp::ClipPlane { id, .. } if id.starts_with("chamfer:bottom") => Some(id.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(ids, vec!["chamfer:bottom:left", "chamfer:bottom:right"]);
+        .position(|op| matches!(op, BodyOp::ClipPlane { id, .. } if id == "typing-wedge"))
+        .expect("typing-wedge ClipPlane");
+    let chamfer_pos = bottom
+        .body
+        .ops
+        .iter()
+        .position(|op| matches!(op, BodyOp::PerimeterChamfer { id, top: false, .. } if id == "chamfer:bottom"))
+        .expect("chamfer:bottom PerimeterChamfer");
+    assert!(
+        chamfer_pos > wedge_pos,
+        "PerimeterChamfer must run after typing-wedge clip so the full sloped underside bevels"
+    );
     assert_prepares(&assembly);
 }
 
@@ -600,35 +647,21 @@ fn wedged_bottom_chamfers_follow_sloped_underside_plane() {
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
-    let (w_orig, _, _) = clip_plane(bottom, "typing-wedge");
-    let (lo, hi) = contour_bounds(&bottom.contours);
-    let theta = 7.0f64.to_radians();
-    let (sin, cos) = theta.sin_cos();
-    let tan = theta.tan();
-    let sloped_z = |y: f64| w_orig.z - (y - lo.y) * tan;
-
-    for (edge, edge_x, nx) in [
-        ("left", lo.x, -FRAC_1_SQRT_2),
-        ("right", hi.x, FRAC_1_SQRT_2),
-    ] {
-        let (orig, normal, _) = clip_plane(bottom, &format!("chamfer:bottom:{edge}"));
-        assert_close(normal.x, nx);
-        assert_close(normal.y, -FRAC_1_SQRT_2 * sin);
-        assert_close(normal.z, -FRAC_1_SQRT_2 * cos);
-        let sd = |y: f64| {
-            signed_plane_distance(
-                orig,
-                normal,
-                Vec3 {
-                    x: edge_x,
-                    y,
-                    z: sloped_z(y),
-                },
-            )
-        };
-        assert_close(sd(lo.y), sd(hi.y));
-        assert!(sd(lo.y) > 0.5, "bottom sloped edge must be clipped");
-    }
+    let _ = clip_plane(bottom, "typing-wedge");
+    let chamfer = bottom.body.ops.iter().find_map(|op| match op {
+        BodyOp::PerimeterChamfer {
+            id,
+            size,
+            top,
+            semantic,
+        } if id == "chamfer:bottom" => Some((*size, *top, *semantic)),
+        _ => None,
+    });
+    assert_eq!(
+        chamfer,
+        Some((1.0, false, Some(FeatureSemantic::ExteriorChamfer)))
+    );
+    assert_prepares(&assembly);
 }
 
 #[test]

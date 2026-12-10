@@ -91,7 +91,7 @@ pub fn ProjectSetupGuide(
                 guide_root.set(dom::mounted_element(&event.data()));
             },
             onkeydown: stop_space_pan,
-            header { class: "flex items-start justify-between gap-2 [&_h2]:text-[14px]! [&_p]:mt-1 [&_p]:text-muted-foreground",
+            header { class: "flex items-start justify-between gap-2 [&_h2]:text-[0.875rem]! [&_p]:mt-1 [&_p]:text-muted-foreground",
                 div {
                     h2 {
                         class: "display-font font-normal",
@@ -337,7 +337,7 @@ pub fn focus_settings(workspace: Workspace) {
 pub fn SetupHardwarePreview(split: bool, wired: bool) -> Element {
     rsx! {
         section {
-            class: "flex min-h-0 flex-1 flex-col justify-center p-8 [&_h2]:text-[18px]! [&_p]:mt-3 [&_p]:text-muted-foreground [&_svg]:max-h-[500px] [&_svg]:w-full [&_svg]:flex-1 [&_rect]:fill-canvas [&_rect]:stroke-geometry-board [&_rect]:stroke-2 [&_text]:fill-muted-foreground [&_text]:text-[16px] [&_text]:[text-anchor:middle]",
+            class: "flex min-h-0 flex-1 flex-col justify-center p-8 [&_h2]:text-[1.125rem]! [&_p]:mt-3 [&_p]:text-muted-foreground [&_svg]:max-h-[500px] [&_svg]:w-full [&_svg]:flex-1 [&_rect]:fill-canvas [&_rect]:stroke-geometry-board [&_rect]:stroke-2 [&_text]:fill-muted-foreground [&_text]:text-[16px] [&_text]:[text-anchor:middle]",
             aria_label: "Assembly preview",
             h2 { "Assembly preview" }
             p {

@@ -1,13 +1,13 @@
 use crate::case_display::CaseDisplay;
-use crate::inspector_fields::{SelectField, ToggleField};
+use crate::inspector_fields::{SelectField, SwitchField};
 use crate::inspector_primitives::PanelAccordion;
 use crate::ui::{
     button::{Button as UiButton, ButtonSize as UiButtonSize, ButtonVariant as UiButtonVariant},
-    collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger},
     field::Field,
     input::InputType,
     input_group::{InputGroup, InputGroupInput},
     label::Label,
+    popover::{Popover, PopoverContent, PopoverTrigger},
     slider::Slider,
     toggle_group::{ToggleGroup, ToggleItem},
     tooltip::{Tooltip, TooltipContent, TooltipTrigger},
@@ -231,6 +231,7 @@ pub(crate) fn ViewerChrome(
     status: Signal<String>,
     camera: EventHandler<Viewport3dCommand>,
     drag_tool: Signal<CameraDragTool>,
+    #[props(default)] drag_tool_in_dock: bool,
     select_layer: EventHandler<String>,
     change_display: EventHandler<CaseDisplay>,
     #[props(default)] hide_inline_toolbar: bool,
@@ -326,7 +327,7 @@ pub(crate) fn ViewerChrome(
         }
     };
     let show_hidden = rsx! {
-        ToggleField {
+        SwitchField {
             label: "Show hidden lines",
             checked: transient().show_hidden,
             on_commit: move |checked| transient.with_mut(|view| view.show_hidden = checked),
@@ -390,7 +391,9 @@ pub(crate) fn ViewerChrome(
                 }
                 {children}
                 {stage_overlay}
-                CameraDragControls { drag_tool }
+                if !drag_tool_in_dock {
+                    CameraDragControls { drag_tool }
+                }
                 if let Some(message) = overlay.gesture_message.as_deref() {
                     p { class: "pointer-events-none absolute top-14 left-3 z-[3] m-0 max-w-[calc(100%-24px)] rounded-sm border border-border bg-card px-2 py-1.5 text-foreground", role: "status", "aria-label": "Case edit guidance", "{message}" }
                 }
@@ -459,7 +462,7 @@ fn assembly_adjustments(mut transient: Signal<TransientView>, inline: bool) -> E
             value: Some(f64::from(transient().section_position)),
             on_value_change: move |value: f64| transient.with_mut(|state| state.section_position = (value as f32).clamp(-100.0, 100.0)),
         }
-        ToggleField {
+        SwitchField {
             label: show_plane,
             checked: transient().show_section_plane,
             on_commit: move |checked| transient.with_mut(|state| state.show_section_plane = checked),
@@ -560,10 +563,10 @@ fn compact_view_controls(
 ) -> Element {
     rsx! {
         {camera_button(context.fit_label(), "Fit", context.fit_label(), camera, Viewport3dCommand::Fit)}
-        Collapsible { keep_mounted: true,
+        Popover { is_modal: false,
             Tooltip {
                 TooltipTrigger { as: move |attributes| rsx! {
-                        CollapsibleTrigger {
+                        PopoverTrigger {
                             aria_label: "View controls",
                             class: "{ICON_CONTROL} {VIEWER_ACTION_HOVER} size-control-compact justify-center aria-expanded:bg-[var(--choice-fill)] aria-expanded:text-[var(--choice-ink)] aria-expanded:hover:bg-[var(--choice-fill)] aria-expanded:hover:text-[var(--choice-ink)]",
                             attributes,
@@ -572,7 +575,7 @@ fn compact_view_controls(
                     } }
                 TooltipContent { "View controls" }
             }
-            CollapsibleContent { class: "absolute left-0 top-full z-50 mt-2 max-h-[min(60vh,max(0px,calc(100cqh-5rem)))] w-[min(320px,calc(100vw-32px))] overflow-auto rounded-md bg-card p-3 shadow-md data-[open=false]:hidden max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11 max-[960px]:[&_[data-slot=select-trigger]]:min-h-11",
+            PopoverContent { class: "viewport-view-popover max-[960px]:[&_[data-slot=button]]:min-h-11 max-[960px]:[&_[data-slot=toggle-group-item]]:min-h-11 max-[960px]:[&_[data-slot=select-trigger]]:min-h-11",
                 div { role: "group", "aria-label": format!("{} camera", context.name()),
                     for (_, label, command) in CAMERA_VIEWS {
                         UiButton { variant: UiButtonVariant::Ghost, class: VIEWER_ACTION_HOVER, onclick: move |_| camera.call(command), "{label}" }
@@ -602,11 +605,13 @@ pub(crate) const fn viewport_command_action(command: Viewport3dCommand) -> Camer
         Viewport3dCommand::View(CameraViewPreset::Top) => |host| host.view("top"),
         Viewport3dCommand::View(CameraViewPreset::Bottom) => |host| host.view("bottom"),
         Viewport3dCommand::View(CameraViewPreset::Isometric) => |host| host.view("isometric"),
+        Viewport3dCommand::View(CameraViewPreset::Front) => |host| host.view("front"),
+        Viewport3dCommand::View(CameraViewPreset::Side) => |host| host.view("side"),
         Viewport3dCommand::SetPose(_) => |_| Ok(()),
     }
 }
 
-pub(crate) const CAMERA_VIEWS: [(&str, &str, Viewport3dCommand); 3] = [
+pub(crate) const CAMERA_VIEWS: [(&str, &str, Viewport3dCommand); 5] = [
     (
         "Top",
         "Top view",
@@ -621,6 +626,16 @@ pub(crate) const CAMERA_VIEWS: [(&str, &str, Viewport3dCommand); 3] = [
         "Isometric",
         "Isometric view",
         Viewport3dCommand::View(CameraViewPreset::Isometric),
+    ),
+    (
+        "Front",
+        "Front view",
+        Viewport3dCommand::View(CameraViewPreset::Front),
+    ),
+    (
+        "Side",
+        "Side view",
+        Viewport3dCommand::View(CameraViewPreset::Side),
     ),
 ];
 
@@ -702,6 +717,8 @@ fn viewer_control_icon(label: &str) -> Element {
         "Fit" => "M7 2H2v5M13 2h5v5M2 13v5h5M18 13v5h-5M6 6h8v8H6z",
         "Top" => "M3 5h14v11H3zM3 5l7-3 7 3M7 8h6",
         "Bottom" => "M3 4h14v11H3zM3 15l7 3 7-3M7 12h6",
+        "Front" => "M3 4h14v12H3zM3 10h14M7 7h6",
+        "Side" => "M4 3h12v14H4zM10 3v14M7 7h6",
         "Orbit" => "M16 6a7 7 0 1 0 1 7M16 2v4h-4M10 8v4M8 10h4",
         "Pan" => "M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3M5 7l-3 3 3 3M15 7l3 3-3 3",
         "Shaded" => "m10 2 7 4v8l-7 4-7-4V6ZM3 6l7 4 7-4M10 10v8",
@@ -802,5 +819,28 @@ mod tests {
         bridge.unregister(token);
         assert_eq!(bridge.snapshot_camera_pose(), None);
         assert!(!bridge.restore_camera_pose([0.0, 0.0, 0.0, 0.5, 0.5, 100.0, 34.0]));
+    }
+
+    #[test]
+    fn camera_views_include_front_and_side_presets() {
+        assert_eq!(CAMERA_VIEWS.len(), CameraViewPreset::ALL.len());
+        for preset in CameraViewPreset::ALL {
+            assert!(
+                CAMERA_VIEWS
+                    .iter()
+                    .any(|(_, _, command)| *command == Viewport3dCommand::View(preset)),
+                "missing CAMERA_VIEWS entry for {}",
+                preset.as_str()
+            );
+            // Every preset must dispatch to a renderer view name.
+            let _action: CameraAction = viewport_command_action(Viewport3dCommand::View(preset));
+        }
+        assert_eq!(
+            CAMERA_VIEWS
+                .iter()
+                .filter(|(name, _, _)| matches!(*name, "Front" | "Side"))
+                .count(),
+            2
+        );
     }
 }

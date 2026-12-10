@@ -488,3 +488,29 @@ fn an_authored_cutout_subtracts_material_at_its_declared_centre() {
         0.0
     ));
 }
+
+#[test]
+fn bevel_and_round_gap_repairs_eliminate_micro_slivers_at_corner_joins() {
+    for gap_join in [OutlineGapJoin::Round, OutlineGapJoin::Bevel] {
+        let mut document = two_matrix_component_outline(19.0, 5.0);
+        if let OutlineFeature::PartEnvelope { settings, .. } = &mut document.outline[0] {
+            settings.repair = Some(OutlineRepairSettings {
+                style: OutlineCleanupStyle::Cohesive,
+                gap_join,
+                ..Default::default()
+            });
+        }
+        let result = open(document);
+        let pts = &result.board_outline_scenes[0].source_contours[0].points;
+        assert!(pts.len() >= 4);
+        for index in 0..pts.len() {
+            let a = pts[index];
+            let b = pts[(index + 1) % pts.len()];
+            let edge = (b.x - a.x).hypot(b.y - a.y);
+            assert!(
+                edge >= 0.08,
+                "gap join {gap_join:?} should not emit micro-sliver edge ({edge:.4} mm between {a:?} and {b:?})"
+            );
+        }
+    }
+}

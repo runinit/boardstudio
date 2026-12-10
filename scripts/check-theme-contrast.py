@@ -39,7 +39,7 @@ UI_PAIRS = (
     ("input", "background"), ("input", "card"),
     ("primary", "background"), ("selection-edge", "selected"),
     ("keycap-rule", "keycap-face"), ("geometry-board", "canvas"),
-    ("geometry-key", "canvas"), ("geometry-part", "canvas"),
+    ("geometry-key", "canvas"), ("geometry-part", "canvas"), ("geometry-anchor", "canvas"),
 )
 PREPAINT_CANVAS_SELECTORS = {
     "original x light": r"html\{background:([^}]+)\}",

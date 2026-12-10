@@ -72,6 +72,12 @@ pub(super) fn finalize_assembly(
             config,
             &result.case,
         ));
+    result
+        .finding_markers
+        .extend(crate::mechanical_checks::mount_finding_markers(
+            config,
+            &result.diagnostics,
+        ));
     result.generation_blocked |= result
         .diagnostics
         .iter()

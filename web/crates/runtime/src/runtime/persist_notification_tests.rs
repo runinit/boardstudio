@@ -31,13 +31,9 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
         save_attempt(&open.effects),
         SaveResult::Committed,
     );
-    assert!(dirty.contains(
-        DirtySlices::DOCUMENT
-            | DirtySlices::SCOPE
-            | DirtySlices::STATUS
-            | DirtySlices::NOTIFICATIONS
-    ));
-    assert_eq!(take_notifications(&notifications).len(), 1);
+    assert!(dirty.contains(DirtySlices::DOCUMENT | DirtySlices::SCOPE | DirtySlices::STATUS));
+    assert!(!dirty.contains(DirtySlices::NOTIFICATIONS));
+    assert!(take_notifications(&notifications).is_empty());
 
     for (name, error) in [("Edited", None), ("Unsaved", Some("disk full"))] {
         let resolver = EditResolver::rename_project("rename", name.into());
@@ -47,12 +43,10 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
         let result = error.map_or(SaveResult::Committed, |error| {
             SaveResult::Aborted(error.into())
         });
-        let expected_dirty = if error.is_none() {
-            DirtySlices::DURABILITY | DirtySlices::STATUS | DirtySlices::NOTIFICATIONS
-        } else {
+        assert_eq!(
+            complete(&mut session, save, result),
             DirtySlices::DURABILITY | DirtySlices::STATUS
-        };
-        assert_eq!(complete(&mut session, save, result), expected_dirty);
+        );
         assert_eq!(status.borrow().message, error.unwrap_or("Saved locally."));
         assert_eq!(
             complete(&mut session, save, SaveResult::Committed),
@@ -60,7 +54,7 @@ fn persist_completion_reports_dirty_slices_for_open_success_failure_and_stale_re
             "a stale reply produces no report or dirty slice"
         );
     }
-    assert_eq!(take_notifications(&notifications).len(), 1);
+    assert!(take_notifications(&notifications).is_empty());
 }
 
 fn save_attempt(effects: &[Effect]) -> SaveAttemptId {
