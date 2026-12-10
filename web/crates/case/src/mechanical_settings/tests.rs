@@ -1587,6 +1587,465 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
     assert_eq!(updated.tray_rim_height, None);
 }
 
+#[test]
+fn gasket_tab_preview_summary_formats_mirrored_single_and_multi_region_counts() {
+    use super::architecture::{dependent_change_summary, has_dependent_side_effects};
+    use boardstudio_core_mechanical::mechanical::MechanicalEditDisposition;
+    use boardstudio_core_mechanical::mechanical::edit::{
+        GasketTabRegionSummary, MechanicalDependentChange, MechanicalEditPreview,
+    };
+    use boardstudio_model::model::EnclosureArchitecture;
+
+    let pcb_arch = EnclosureArchitecture::floating_pcb_gasket_default();
+    let plate_arch = EnclosureArchitecture::plate_tab_gasket_default();
+    let eight_ids: Vec<String> = (0..8).map(|i| format!("tab-{i}")).collect();
+    let four_ids: Vec<String> = (0..4).map(|i| format!("tab-{i}")).collect();
+    let mirrored_regions = vec![
+        GasketTabRegionSummary {
+            region_id: "left".into(),
+            label: "Left".into(),
+            authored_count: 4,
+            mirrored_count: 0,
+            mirrored_from: None,
+        },
+        GasketTabRegionSummary {
+            region_id: "right".into(),
+            label: "Right".into(),
+            authored_count: 0,
+            mirrored_count: 4,
+            mirrored_from: Some("left".into()),
+        },
+    ];
+    let single_regions = vec![GasketTabRegionSummary {
+        region_id: "layout".into(),
+        label: "Main".into(),
+        authored_count: 4,
+        mirrored_count: 0,
+        mirrored_from: None,
+    }];
+    let multi_regions = vec![
+        GasketTabRegionSummary {
+            region_id: "outline-0".into(),
+            label: "outline-0".into(),
+            authored_count: 4,
+            mirrored_count: 0,
+            mirrored_from: None,
+        },
+        GasketTabRegionSummary {
+            region_id: "outline-1".into(),
+            label: "outline-1".into(),
+            authored_count: 4,
+            mirrored_count: 0,
+            mirrored_from: None,
+        },
+    ];
+
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::AutoPlacedGasketTabs {
+                part_ids: eight_ids.clone(),
+                regions: mirrored_regions.clone(),
+            },
+            &pcb_arch,
+        ),
+        "Auto-places 8 PCB gasket tabs (4 on Left, 4 mirrored on Right) on board edges"
+    );
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::RemovedAutoGasketTabs {
+                part_ids: eight_ids.clone(),
+                regions: mirrored_regions,
+            },
+            &plate_arch,
+        ),
+        "Removes 8 auto-placed PCB gasket tabs (4 on Left, 4 mirrored on Right); hand-placed tabs are kept."
+    );
+
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::AutoPlacedGasketTabs {
+                part_ids: four_ids.clone(),
+                regions: single_regions.clone(),
+            },
+            &pcb_arch,
+        ),
+        "Auto-places 4 PCB gasket tabs (4 on Main) on board edges"
+    );
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::RemovedAutoGasketTabs {
+                part_ids: four_ids,
+                regions: single_regions,
+            },
+            &plate_arch,
+        ),
+        "Removes 4 auto-placed PCB gasket tabs (4 on Main); hand-placed tabs are kept."
+    );
+
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::AutoPlacedGasketTabs {
+                part_ids: eight_ids.clone(),
+                regions: multi_regions.clone(),
+            },
+            &pcb_arch,
+        ),
+        "Auto-places 8 PCB gasket tabs (4 on outline-0, 4 on outline-1) on board edges"
+    );
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::RemovedAutoGasketTabs {
+                part_ids: eight_ids,
+                regions: multi_regions,
+            },
+            &plate_arch,
+        ),
+        "Removes 8 auto-placed PCB gasket tabs (4 on outline-0, 4 on outline-1); hand-placed tabs are kept."
+    );
+
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::AutoPlacedGasketTabs {
+                part_ids: vec!["tab-0".into()],
+                regions: Vec::new(),
+            },
+            &pcb_arch,
+        ),
+        "Auto-places 1 PCB gasket tab on board edges"
+    );
+    assert_eq!(
+        dependent_change_summary(
+            &MechanicalDependentChange::RemovedAutoGasketTabs {
+                part_ids: vec!["tab-0".into()],
+                regions: Vec::new(),
+            },
+            &plate_arch,
+        ),
+        "Removes 1 auto-placed PCB gasket tab; hand-placed tabs are kept."
+    );
+
+    let removed_only_preview = MechanicalEditPreview {
+        base_revision: 1,
+        disposition: MechanicalEditDisposition::Changed,
+        changed_ids: vec!["board".into()],
+        dependent_changes: vec![MechanicalDependentChange::RemovedAutoGasketTabs {
+            part_ids: vec!["tab-0".into()],
+            regions: Vec::new(),
+        }],
+    };
+    assert!(has_dependent_side_effects(&removed_only_preview));
+}
+
+#[test]
+fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal() {
+    use super::architecture::{
+        ConstructionDraft, dependent_change_summary, draft_patches, has_dependent_side_effects,
+    };
+    use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
+    use boardstudio_core_mechanical::mechanical::edit::preview_edits;
+    use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
+    use boardstudio_model::model::{
+        EnclosureArchitecture, Layout, Matrix, MechanicalMount, Operation, OutlineFeature, Pose2,
+        ProjectDoc, Vec2,
+    };
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+
+    fn single_cell_matrix(id: &str, origin: Vec2) -> Matrix {
+        Matrix {
+            id: id.into(),
+            name: None,
+            rows: 1,
+            columns: 1,
+            pitch: Vec2 { x: 19.05, y: 19.05 },
+            origin,
+            definition_id: "switch:base".into(),
+            part_ids: Vec::new(),
+            board_id: Some("board".into()),
+            mirror: None,
+            rotation: None,
+            edge_gap: None,
+            diode_direction: None,
+            column_layout: Vec::new(),
+            row_layout: Vec::new(),
+            anchor: None,
+            cells: Vec::new(),
+        }
+    }
+
+    fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
+        vec![
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ]
+    }
+
+    fn open_checked(runtime: &Rc<Runtime>, doc: ProjectDoc) {
+        let outcome = runtime.open_project(doc).expect("open_project starts");
+        assert!(
+            runtime.model().accepted.is_some(),
+            "open_project failed: outcome={:?}, last_error={:?}",
+            outcome.borrow(),
+            runtime.model().last_error
+        );
+    }
+
+    fn preview_and_commit_arch(
+        runtime: &Rc<Runtime>,
+        next_arch: EnclosureArchitecture,
+    ) -> (Vec<String>, bool) {
+        let model = runtime.model();
+        let accepted = model.accepted.unwrap_or_else(|| {
+            panic!(
+                "expected accepted snapshot, last_error={:?}",
+                model.last_error
+            )
+        });
+        let scope = runtime.scope().unwrap();
+        let config = accepted.document.mechanical.clone().unwrap();
+        let draft = ConstructionDraft {
+            base_revision: accepted.document.revision,
+            architecture: next_arch.clone(),
+            tray_profile: config.tray_profile,
+            tray_rim_height: config.tray_rim_height,
+        };
+        let patches = draft_patches(&config, &draft);
+        assert!(!patches.is_empty());
+        let edits: Vec<MechanicalEdit> = patches
+            .iter()
+            .cloned()
+            .map(|change| MechanicalEdit {
+                target: MechanicalTarget::Board {
+                    board_id: scope.board_id.clone(),
+                },
+                change,
+                mounting_hole: None,
+            })
+            .collect();
+        let preview = preview_edits(
+            &accepted.document,
+            &accepted.scene.board_contours,
+            accepted.document.revision,
+            &edits,
+        )
+        .unwrap();
+        let side_effects = has_dependent_side_effects(&preview);
+        let summaries: Vec<String> = preview
+            .dependent_changes
+            .iter()
+            .map(|change| dependent_change_summary(change, &next_arch))
+            .collect();
+
+        let mut current_identity =
+            ScopedOwner::new(scope, accepted.token, accepted.document.revision);
+        for patch in patches {
+            let req = MechanicalSettingsRequest {
+                identity: current_identity.clone(),
+                request_id: 1,
+                field_id: patch.field_id(),
+                edit: MechanicalSettingsEdit::Change(patch),
+            };
+            let next = runtime
+                .commit(
+                    "mechanical-settings",
+                    plan_patch(&req, None, &runtime.model().accepted.unwrap()).unwrap(),
+                )
+                .unwrap();
+            current_identity =
+                ScopedOwner::new(current_identity.scope, next.token, next.document.revision);
+        }
+        (summaries, side_effects)
+    }
+
+    // 1. Mirrored split board (Split 42 style: Left authored + Right mirrored).
+    let mut mirrored_config = default_mech_config("board");
+    mirrored_config.architecture = Some(EnclosureArchitecture::plate_tab_gasket_default());
+    mirrored_config.mount = MechanicalMount::Gasket;
+    let mirrored_doc = TestDoc::new("mirrored-split-preview")
+        .board("board", &["a"])
+        .part("a", 30.0, 20.0)
+        .with(|doc| {
+            doc.matrices
+                .push(single_cell_matrix("left-matrix", Vec2 { x: 30.0, y: 20.0 }));
+            doc.outline = vec![
+                OutlineFeature::Polygon {
+                    id: "left".into(),
+                    points: rect_points(0.0, 0.0, 60.0, 40.0),
+                    operation: Operation::Add,
+                    anchor_part_id: None,
+                },
+                OutlineFeature::Polygon {
+                    id: "right".into(),
+                    points: rect_points(70.0, 0.0, 130.0, 40.0),
+                    operation: Operation::Add,
+                    anchor_part_id: None,
+                },
+            ];
+            doc.boards[0].outline_ids = vec!["left".into(), "right".into()];
+            doc.layouts = vec![
+                Layout {
+                    id: "left".into(),
+                    name: "Left".into(),
+                    board_id: "board".into(),
+                    matrix_ids: vec!["left-matrix".into()],
+                    part_ids: vec!["a".into()],
+                    mirror_link: None,
+                },
+                Layout {
+                    id: "right".into(),
+                    name: "Right".into(),
+                    board_id: "board".into(),
+                    matrix_ids: Vec::new(),
+                    part_ids: Vec::new(),
+                    mirror_link: None,
+                },
+            ];
+            doc.mirrored_pairs.push(MirroredPair {
+                id: "right".into(),
+                source: MirrorDestination::SameBoardLayout("left".into()),
+                destination: MirrorDestination::SameBoardLayout("right".into()),
+                mapping: Pose2 {
+                    at: Vec2 { x: 130.0, y: 0.0 },
+                    rotation: 0.0,
+                },
+                overrides: Vec::new(),
+            });
+            doc.mechanical = Some(mirrored_config);
+        })
+        .build();
+    let mirrored_rt = Runtime::new().unwrap();
+    open_checked(&mirrored_rt, mirrored_doc);
+
+    let (place_summaries, place_side_effects) = preview_and_commit_arch(
+        &mirrored_rt,
+        EnclosureArchitecture::floating_pcb_gasket_default(),
+    );
+    assert!(place_side_effects);
+    assert!(
+        place_summaries.iter().any(|s| {
+            s == "Auto-places 8 PCB gasket tabs (4 on Left, 4 mirrored on Right) on board edges"
+        }),
+        "expected per-half mirrored placement summary, got {place_summaries:?}"
+    );
+
+    let (remove_summaries, remove_side_effects) = preview_and_commit_arch(
+        &mirrored_rt,
+        EnclosureArchitecture::plate_tab_gasket_default(),
+    );
+    assert!(
+        remove_side_effects,
+        "removal of auto-placed tabs must open the preview card before commit"
+    );
+    assert!(
+        remove_summaries.iter().any(|s| {
+            s == "Removes 8 auto-placed PCB gasket tabs (4 on Left, 4 mirrored on Right); hand-placed tabs are kept."
+        }),
+        "expected per-half mirrored removal summary, got {remove_summaries:?}"
+    );
+
+    // 2. Non-mirrored single-region board (Main layout).
+    let mut single_config = default_mech_config("board");
+    single_config.architecture = Some(EnclosureArchitecture::plate_tab_gasket_default());
+    single_config.mount = MechanicalMount::Gasket;
+    let single_doc = TestDoc::new("single-region-preview")
+        .board("board", &["a"])
+        .part("a", 0.0, 0.0)
+        .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+        .with(|doc| {
+            doc.matrices
+                .push(single_cell_matrix("main-matrix", Vec2::default()));
+            doc.layouts = vec![Layout {
+                id: "outline-0".into(),
+                name: "Main".into(),
+                board_id: "board".into(),
+                matrix_ids: vec!["main-matrix".into()],
+                part_ids: vec!["a".into()],
+                mirror_link: None,
+            }];
+            doc.mechanical = Some(single_config);
+        })
+        .build();
+    let single_rt = Runtime::new().unwrap();
+    open_checked(&single_rt, single_doc);
+
+    let (single_place, single_place_fx) = preview_and_commit_arch(
+        &single_rt,
+        EnclosureArchitecture::floating_pcb_gasket_default(),
+    );
+    assert!(single_place_fx);
+    assert!(
+        single_place
+            .iter()
+            .any(|s| s == "Auto-places 4 PCB gasket tabs (4 on Main) on board edges"),
+        "expected single-region placement summary, got {single_place:?}"
+    );
+
+    let (single_remove, single_remove_fx) = preview_and_commit_arch(
+        &single_rt,
+        EnclosureArchitecture::plate_tab_gasket_default(),
+    );
+    assert!(single_remove_fx);
+    assert!(
+        single_remove.iter().any(|s| s
+            == "Removes 4 auto-placed PCB gasket tabs (4 on Main); hand-placed tabs are kept."),
+        "expected single-region removal summary, got {single_remove:?}"
+    );
+
+    // 3. Non-mirrored multi-region board (two independent polygons, no MirroredPair).
+    let mut multi_config = default_mech_config("board");
+    multi_config.architecture = Some(EnclosureArchitecture::plate_tab_gasket_default());
+    multi_config.mount = MechanicalMount::Gasket;
+    let multi_doc = TestDoc::new("multi-region-preview")
+        .board("board", &[])
+        .switch_definition()
+        .part("a", 30.0, 20.0)
+        .part("b", 100.0, 20.0)
+        .with(|doc| {
+            doc.outline = vec![
+                OutlineFeature::Polygon {
+                    id: "left".into(),
+                    points: rect_points(0.0, 0.0, 60.0, 40.0),
+                    operation: Operation::Add,
+                    anchor_part_id: None,
+                },
+                OutlineFeature::Polygon {
+                    id: "right".into(),
+                    points: rect_points(70.0, 0.0, 130.0, 40.0),
+                    operation: Operation::Add,
+                    anchor_part_id: None,
+                },
+            ];
+            doc.boards[0].outline_ids = vec!["left".into(), "right".into()];
+            doc.mechanical = Some(multi_config);
+        })
+        .build();
+    let multi_rt = Runtime::new().unwrap();
+    open_checked(&multi_rt, multi_doc);
+
+    let (multi_place, multi_place_fx) = preview_and_commit_arch(
+        &multi_rt,
+        EnclosureArchitecture::floating_pcb_gasket_default(),
+    );
+    assert!(multi_place_fx);
+    assert!(
+        multi_place.iter().any(|s| {
+            s == "Auto-places 8 PCB gasket tabs (4 on outline-0, 4 on outline-1) on board edges"
+        }),
+        "expected non-mirrored multi-region placement summary, got {multi_place:?}"
+    );
+
+    let (multi_remove, multi_remove_fx) =
+        preview_and_commit_arch(&multi_rt, EnclosureArchitecture::plate_tab_gasket_default());
+    assert!(multi_remove_fx);
+    assert!(
+        multi_remove.iter().any(|s| {
+            s == "Removes 8 auto-placed PCB gasket tabs (4 on outline-0, 4 on outline-1); hand-placed tabs are kept."
+        }),
+        "expected non-mirrored multi-region removal summary, got {multi_remove:?}"
+    );
+}
+
 // Wave UI-4b lane D3b: hardware placement drafts in the Case settings context.
 // The Case placement tool edits a session-only [`PlacementDraft`] seeded from
 // the accepted configuration and applies it as one atomic

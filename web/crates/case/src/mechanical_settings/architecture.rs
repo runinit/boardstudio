@@ -11,7 +11,7 @@ use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_mechanical::mechanical::MechanicalEditDisposition;
 use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
 use boardstudio_core_mechanical::mechanical::edit::{
-    MechanicalDependentChange, MechanicalEditPreview, preview_edits,
+    GasketTabRegionSummary, MechanicalDependentChange, MechanicalEditPreview, preview_edits,
 };
 use boardstudio_model::model::{
     AlignmentLipSpec, BlockerSpec, CaseClosureSpec, EnclosureArchitecture, GasketCarrier,
@@ -617,6 +617,28 @@ fn mount_name(mount: &MechanicalMount) -> &'static str {
     }
 }
 
+fn gasket_tab_region_breakdown(regions: &[GasketTabRegionSummary]) -> String {
+    let entries: Vec<String> = regions
+        .iter()
+        .filter_map(
+            |region| match (region.authored_count, region.mirrored_count) {
+                (0, 0) => None,
+                (authored, 0) => Some(format!("{authored} on {}", region.label)),
+                (0, mirrored) => Some(format!("{mirrored} mirrored on {}", region.label)),
+                (authored, mirrored) => Some(format!(
+                    "{authored} + {mirrored} mirrored on {}",
+                    region.label
+                )),
+            },
+        )
+        .collect();
+    if entries.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", entries.join(", "))
+    }
+}
+
 pub(crate) fn dependent_change_summary(
     change: &MechanicalDependentChange,
     architecture: &EnclosureArchitecture,
@@ -643,18 +665,22 @@ pub(crate) fn dependent_change_summary(
         MechanicalDependentChange::IntegratedPlateFrameCleared => {
             "Clears rigid integrated plate frame".to_owned()
         }
-        MechanicalDependentChange::AutoPlacedGasketTabs { part_ids, .. } => {
+        MechanicalDependentChange::AutoPlacedGasketTabs { part_ids, regions } => {
+            let breakdown = gasket_tab_region_breakdown(regions);
             format!(
-                "Auto-places {} PCB gasket tab{} on board edges",
+                "Auto-places {} PCB gasket tab{}{} on board edges",
                 part_ids.len(),
-                if part_ids.len() == 1 { "" } else { "s" }
+                if part_ids.len() == 1 { "" } else { "s" },
+                breakdown
             )
         }
-        MechanicalDependentChange::RemovedAutoGasketTabs { part_ids, .. } => {
+        MechanicalDependentChange::RemovedAutoGasketTabs { part_ids, regions } => {
+            let breakdown = gasket_tab_region_breakdown(regions);
             format!(
-                "Removes {} auto-placed PCB gasket tab{}",
+                "Removes {} auto-placed PCB gasket tab{}{}; hand-placed tabs are kept.",
                 part_ids.len(),
-                if part_ids.len() == 1 { "" } else { "s" }
+                if part_ids.len() == 1 { "" } else { "s" },
+                breakdown
             )
         }
         MechanicalDependentChange::ProcessNormalized { part_ids } => {
