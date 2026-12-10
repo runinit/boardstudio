@@ -208,6 +208,9 @@ fn mirrored_companion_placement_recomposes_even_without_outline_classification()
 #[test]
 fn mirrored_wall_with_new_closure_geometry_recomposes() {
     let mut doc = fixture();
+    // Space the two switches far enough apart that DFM-sized automatic closure
+    // bosses fit between their courtyards on the centered pill outline.
+    doc.parts[1].pose.at.x = 28.0;
     let config = doc.mechanical.as_mut().unwrap();
     config.closure_mounts = None;
     config.mount = MechanicalMount::Rigid;
