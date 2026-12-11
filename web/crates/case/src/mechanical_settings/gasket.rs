@@ -2,7 +2,7 @@
 //! compression/travel stack. Every control commits a whole-struct
 //! [`MechanicalSettingsPatch::SetArchitecture`] patch; the pure helpers below
 //! keep the untouched axes stable when one axis changes.
-use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoiceGrid};
+use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
 use super::{MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
     CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
@@ -241,8 +241,20 @@ pub(crate) fn gasket_options(carrier: GasketCarrier) -> Vec<(GasketStyle, String
     .collect()
 }
 
-fn gasket_style_choices(carrier: GasketCarrier) -> Vec<VisualChoice<GasketStyle>> {
-    [
+/// "Carrier · style" label for the build summary.
+pub(crate) fn gasket_summary(carrier: GasketCarrier, style: GasketStyle) -> String {
+    let carrier = match carrier {
+        GasketCarrier::Pcb => "PCB tabs",
+        GasketCarrier::Plate => "Plate tabs",
+    };
+    let style = GASKET_STYLES
+        .iter()
+        .find_map(|(candidate, label, ..)| (*candidate == style).then_some(*label))
+        .unwrap_or("Gasket");
+    format!("{carrier} · {style}")
+}
+
+const GASKET_STYLES: [(GasketStyle, &str, &str, CaseSectionDiagram); 5] = [
         (
             GasketStyle::PoronStrip,
             "Poron strip",
@@ -273,13 +285,16 @@ fn gasket_style_choices(carrier: GasketCarrier) -> Vec<VisualChoice<GasketStyle>
             "Flex-cut spring arms",
             CaseSectionDiagram::LeafSpring,
         ),
-    ]
+];
+
+fn gasket_style_choices(carrier: GasketCarrier) -> Vec<VisualChoice<GasketStyle>> {
+    GASKET_STYLES
     .into_iter()
     .filter(|(style, ..)| {
         EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier)
     })
     .map(|(style, label, detail, diagram)| {
-        VisualChoice::new(style, label, detail, diagram).with_aria_label(label)
+        VisualChoice::new(style, label, detail, diagram)
     })
     .collect()
 }
@@ -358,6 +373,7 @@ pub(crate) fn with_carrier(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn with_plate_mode(
     architecture: &EnclosureArchitecture,
     plate_mode: PlateMode,
@@ -454,9 +470,10 @@ fn compression_commit(
     move |value| commit_compression(send, architecture.clone(), |spec| mutate(spec, value))
 }
 
-/// Orthogonal gasket editors: carrier, style, plate mode, closure, and the
-/// compression/travel stack. Rendered inside the Construction fields so the
-/// surrounding fieldset owns editability.
+/// Orthogonal gasket editors: carrier, style, closure, and the
+/// compression/travel stack. Plate mode is owned by the Construction "Plate
+/// design" axis. Rendered inside the Construction fields so the surrounding
+/// fieldset owns editability.
 #[component]
 pub(crate) fn GasketSection(
     architecture: EnclosureArchitecture,
@@ -466,7 +483,6 @@ pub(crate) fn GasketSection(
     let EnclosureArchitecture::Gasket {
         style,
         carrier,
-        plate_mode,
         compression,
         closure,
         ..
@@ -474,8 +490,6 @@ pub(crate) fn GasketSection(
     else {
         return rsx! {};
     };
-    let plateless_allowed =
-        EnclosureArchitecture::gasket_plate_mode_supported(PlateMode::Plateless, *carrier, *style);
     let active_closure = closure_kind(closure.as_ref());
     let carrier_choices = vec![
         VisualChoice::new(
@@ -491,45 +505,25 @@ pub(crate) fn GasketSection(
             CaseSectionDiagram::CarrierPlate,
         ),
     ];
-    let plate_mode_choices = vec![
-        VisualChoice::new(
-            PlateMode::Plated,
-            "Plated",
-            "Standard switch plate above PCB",
-            CaseSectionDiagram::PlateFull,
-        ),
-        VisualChoice::new(
-            PlateMode::Plateless,
-            "Plateless",
-            "Direct PCB mount without a plate",
-            CaseSectionDiagram::Plateless,
-        )
-        .with_disabled_reason(
-            (!plateless_allowed).then_some("Plateless needs PCB tabs or an O-ring gasket."),
-        ),
-    ];
     let closure_choices = vec![
         VisualChoice::new(
             ClosureKind::Screws,
             "Screws",
             "Screws outboard of the PCB",
             CaseSectionDiagram::ClosureScrews,
-        )
-        .with_aria_label("Screws"),
+        ),
         VisualChoice::new(
             ClosureKind::Magnets,
             "Magnets",
             "Discrete round magnet pockets",
             CaseSectionDiagram::ClosureMagnets,
-        )
-        .with_aria_label("Magnets"),
+        ),
         VisualChoice::new(
             ClosureKind::MagneticRails,
             "Magnetic rails",
             "Continuous rails along straight runs",
             CaseSectionDiagram::ClosureMagneticRails,
-        )
-        .with_aria_label("Magnetic rails"),
+        ),
     ];
     // The resolved rail summary reads the accepted assembly from the settings slot
     // (this component is a consumer, never the slot's provider).
@@ -540,9 +534,8 @@ pub(crate) fn GasketSection(
         .and_then(|scene| scene.assembly)
         .map(|assembly| magnetic_rail_summary(&assembly.magnetic_rails));
     rsx! {
-        VisualChoiceGrid::<GasketCarrier> {
+        VisualChoicePicker::<GasketCarrier> {
             label: "Gasket carrier",
-            hint: "Which layer carries the perimeter gasket tabs",
             selected: Some(*carrier),
             options: carrier_choices,
             on_select: {
@@ -552,9 +545,8 @@ pub(crate) fn GasketSection(
                 }
             },
         }
-        VisualChoiceGrid::<GasketStyle> {
+        VisualChoicePicker::<GasketStyle> {
             label: "Gasket style",
-            hint: "Isolator profile matched to the active carrier",
             selected: Some(*style),
             options: gasket_style_choices(*carrier),
             on_select: {
@@ -566,26 +558,8 @@ pub(crate) fn GasketSection(
                 }
             },
         }
-        VisualChoiceGrid::<PlateMode> {
-            label: "Plate mode",
-            hint: "Whether switches sit in a plate or directly in the PCB",
-            selected: Some(*plate_mode),
-            options: plate_mode_choices,
-            on_select: {
-                let architecture = architecture.clone();
-                move |next| {
-                    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                        with_plate_mode(&architecture, next),
-                    )));
-                }
-            },
-        }
-        if !plateless_allowed {
-            p { class: "od-hint", "Plateless needs PCB tabs or an O-ring gasket." }
-        }
-        VisualChoiceGrid::<ClosureKind> {
+        VisualChoicePicker::<ClosureKind> {
             label: "Case closure",
-            hint: "How the top and bottom halves fasten together",
             selected: Some(active_closure),
             options: closure_choices,
             on_select: {

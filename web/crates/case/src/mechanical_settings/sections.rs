@@ -1,4 +1,6 @@
-use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoiceGrid};
+use super::visual_cards::{
+    CaseSectionDiagram, CaseSectionPreview, VisualChoice, VisualChoicePicker,
+};
 use super::*;
 use boardstudio_model::model::{BATTERY_PRESETS, CaseClosureSpec, EnclosureArchitecture, Vec3};
 
@@ -60,16 +62,15 @@ pub(super) fn ConstructionSection(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let summary = architecture::construction_summary(&config);
     rsx! {
-        PanelSection {
+        {banner}
+        PanelAccordion {
             title: "Construction".to_owned(),
-            aria_label: "Construction".to_owned(),
-            {banner}
+            summary,
+            default_open: true,
             if source.mechanical_state == MechanicalState::Auto {
-                Callout { "Auto-generated defaults · edits save to project" }
-            }
-            if source.mechanical_state == MechanicalState::Authored {
-                ResetToDefaultsAction { editable, send }
+                p { class: "od-hint", "Automatic defaults. Any edit saves them to the project." }
             }
             Fields { editable,
                 architecture::ConstructionEditor {
@@ -79,6 +80,38 @@ pub(super) fn ConstructionSection(
                     hydrated: show_secondary,
                     editable,
                 }
+            }
+            if source.mechanical_state == MechanicalState::Authored {
+                ResetToDefaultsAction { editable, send }
+            }
+        }
+    }
+}
+
+/// Top-of-panel recipe card: cross-section, construction name, the key
+/// sub-choice (gasket carrier/style or process), and the resolved case height.
+#[component]
+pub(super) fn CaseBuildSummary(
+    config: Rc<MechanicalConfiguration>,
+    case_height: Option<f64>,
+) -> Element {
+    let process = PROCESS_CARDS
+        .iter()
+        .find_map(|(method, label, ..)| (*method == config.method).then_some(*label))
+        .unwrap_or("Default process");
+    let detail = match config.architecture.as_ref() {
+        Some(EnclosureArchitecture::Gasket { carrier, style, .. }) => {
+            format!("{} · {process}", super::gasket::gasket_summary(*carrier, *style))
+        }
+        _ => process.to_owned(),
+    };
+    rsx! {
+        section { class: "od-panel-section case-build-summary", aria_label: "Case build summary",
+            CaseSectionPreview {
+                diagram: architecture::construction_diagram(&config),
+                title: architecture::construction_summary(&config),
+                detail,
+                extra: case_height.map(|height| format!("Case height {height:.1} mm")),
             }
         }
     }
@@ -90,10 +123,10 @@ pub(super) fn ConstructionSection(
 #[component]
 pub(super) fn ResetToDefaultsAction(editable: bool, send: Sender) -> Element {
     rsx! {
-        div { class: "grid gap-1",
-            Button { variant: ButtonVariant::Secondary, class: "justify-self-start", disabled: !editable,
+        div { class: "case-reset-row",
+            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: !editable,
                 onclick: move |_| send.send(MechanicalSettingsPatch::ResetToDefaults), "Reset case to defaults" }
-            p { class: "od-hint", "Undo restores your previous case settings." }
+            p { class: "od-hint", "Undo restores your settings." }
         }
     }
 }
@@ -133,16 +166,19 @@ pub(super) fn ProcessManufacturingSection(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let summary = PROCESS_CARDS
+        .iter()
+        .find(|(method, ..)| *method == config.method)
+        .map(|(_, label, ..)| (*label).to_owned());
     let options = PROCESS_CARDS
         .into_iter()
         .map(|(method, label, detail, diagram)| VisualChoice::new(method, label, detail, diagram))
         .collect();
     rsx! {
-        PanelAccordion { title: "Process & manufacturing".to_owned(), default_open: false, lazy: true,
+        PanelAccordion { title: "Process & manufacturing".to_owned(), summary, default_open: false, lazy: true,
             Fields { editable,
-                VisualChoiceGrid::<PlateMethod> {
+                VisualChoicePicker::<PlateMethod> {
                     label: "Manufacturing process",
-                    hint: "Default process for case parts",
                     selected: Some(config.method.clone()),
                     options,
                     on_select: move |method| send.send(MechanicalSettingsPatch::SetMethod(method)),
@@ -199,7 +235,10 @@ pub(super) fn DimensionsSection(
     send: Sender,
 ) -> Element {
     rsx! {
-        PanelAccordion { title: "Dimensions & clearances".to_owned(), default_open: false,
+        PanelAccordion {
+            title: "Dimensions & clearances".to_owned(),
+            summary: format!("Plate {:.1} · Wall {:.1}", config.plate_thickness, config.wall_thickness),
+            default_open: false,
             Fields { editable,
                 div { class: "od-field-row",
                     {dimension("Plate thickness", MechanicalDimension::PlateThickness, config.plate_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateThickness, value }))}
@@ -248,8 +287,17 @@ pub(super) fn OpeningsHardwareSection(
     } else {
         "Closure screws"
     };
+    let closure_count = config.active_closure_mounts().count();
+    let summary = match (config.battery.is_some(), closure_count) {
+        (battery, 0) => format!("Battery {}", if battery { "on" } else { "off" }),
+        (battery, n) => format!(
+            "Battery {} · {n} {}",
+            if battery { "on" } else { "off" },
+            if is_magnets { "magnets" } else { "screws" }
+        ),
+    };
     rsx! {
-        PanelAccordion { title: "Openings, battery & hardware".to_owned(), default_open: false,
+        PanelAccordion { title: "Openings, battery & hardware".to_owned(), summary, default_open: false,
             SubSection {
                 title: "Battery".to_owned(),
                 badge: config.battery.is_some().then(|| "Enabled".to_owned()),

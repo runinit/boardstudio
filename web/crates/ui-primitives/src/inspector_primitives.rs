@@ -76,10 +76,13 @@ pub fn PanelSection(
 /// [`StatusBadge`] and a right-aligned chevron that rotates 180deg when open, matching
 /// OpenDesign Workbench v2's `.case-settings-accordion` / `.pin-overrides` methodology.
 /// Set `lazy: true` to defer mounting heavy children until the accordion is first opened.
+/// `summary` shows the section's current value beside the title, so a collapsed
+/// section still reads at a glance.
 #[component]
 pub fn PanelAccordion(
     title: String,
     #[props(into, optional)] aria_label: Option<String>,
+    #[props(into, optional)] summary: Option<String>,
     #[props(into, optional)] badge: Option<String>,
     #[props(default)] badge_tone: StatusBadgeTone,
     #[props(default)] default_open: bool,
@@ -130,7 +133,12 @@ pub fn PanelAccordion(
             open: is_open(),
             onmounted: on_mount,
             summary { class: "od-section-title",
-                h2 { class: "m-0 [font-size:inherit] [font-weight:inherit] [letter-spacing:inherit] [line-height:inherit] [color:inherit]", "{title}" }
+                div { class: "od-accordion-heading",
+                    h2 { class: "m-0 [font-size:inherit] [font-weight:inherit] [letter-spacing:inherit] [line-height:inherit] [color:inherit]", "{title}" }
+                    if let Some(summary) = summary {
+                        span { class: "od-accordion-summary", "{summary}" }
+                    }
+                }
                 div { class: "od-accordion-meta",
                     if let Some(badge) = badge {
                         StatusBadge { label: badge, tone: badge_tone }

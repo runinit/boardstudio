@@ -492,8 +492,12 @@ class Smoke:
 
     def open_case_build_menu(self):
         trigger = '[data-dock-menu="build"]'
-        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) != "true":
+        expanded = "document.querySelector(arguments[0])?.getAttribute('aria-expanded')"
+        if self.evaluate(expanded, trigger) != "true":
             self.button("Build")
+        # A trigger click while a dropdown is releasing focus can land before the
+        # menu state settles; wait for the flyout instead of assuming it opened.
+        wait_for(lambda: self.evaluate(expanded, trigger) == "true", "Build menu open", 5)
 
     def close_case_build_menu(self):
         trigger = '[data-dock-menu="build"]'
@@ -517,7 +521,7 @@ class Smoke:
         self.set_case_live_preview(False)
         before = self.project()
         if mechanical_mounts(before) != ["rigid"]:
-            self.button("Rigid")
+            self.select_option("Mounting style", "Rigid")
             wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                               and mechanical_mounts(project) == ["rigid"] else None),
                      "rigid mount save", 60)
@@ -888,7 +892,7 @@ class Smoke:
         before = self.project()
         mount_button = "Gasket" if mount == "gasket" else "Rigid"
         if mechanical_mounts(before) != [mount]:
-            self.button(mount_button)
+            self.select_option("Mounting style", mount_button)
             wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                               and mechanical_mounts(project) == [mount] else None),
                      f"{mount} mount save", 60)
@@ -910,7 +914,7 @@ class Smoke:
                     && el.getClientRects().length && !el.disabled)"""):
             self.button("Assembly settings")
         if mechanical_mounts(before_preset) != ["rigid"]:
-            self.click('[aria-label="Mounting style"] button', "Rigid")
+            self.select_option("Mounting style", "Rigid")
             rigid_doc = wait_for(lambda: (project if (project := self.persisted_after(before_preset["revision"]))
                                           and mechanical_mounts(project) == ["rigid"] else None),
                                  "rigid mount save", 60)
@@ -923,7 +927,7 @@ class Smoke:
         # Expand "Openings, battery & hardware", add a Rigid suspension mount, and place
         # it at a fixture coordinate derived from the resolved plate so exact
         # geometry builds cleanly and Edit mounts handles appear.
-        self.click("summary", "Openings, battery & hardware")
+        self.click('details[aria-label="Openings, battery & hardware"] > summary')
         # Engine-rendered suggestion points are clearance-tested against the
         # resolved plate; rim midpoints between the fixture switch cutouts
         # follow. The kernel validates each candidate below and the first
@@ -1142,18 +1146,13 @@ class Smoke:
 
     def select_closure(self, kind):
         """Switch the gasket Case closure to `kind` (`screws`, `magnets`, or
-        `magnetic-rails`) through its locked VisualChoice label and wait for
+        `magnetic-rails`) through the Case closure dropdown and wait for
         the persisted architecture to carry that closure kind."""
         label = CLOSURE_LABELS[kind]
         before = self.project()
         if closure_kind_of(before) == kind:
             return before
-        try:
-            self.button(label)
-        except RuntimeError:
-            if kind != "screws":
-                raise
-            self.button("Outboard screws")
+        self.select_option("Case closure", label)
         return wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                                  and closure_kind_of(project) == kind else None),
                         f"closure switch to {label}", 60)
@@ -1171,12 +1170,12 @@ class Smoke:
                         f"rail profile switch to {label}", 60)
 
     def select_gasket_style(self, style, label):
-        """Switch the gasket style (`poron-strip`, `o-ring`, ...) through its
-        locked VisualChoice label and wait for the persisted architecture."""
+        """Switch the gasket style (`poron-strip`, `o-ring`, ...) through the
+        Gasket style dropdown and wait for the persisted architecture."""
         before = self.project()
         if gasket_style_of(before) == style:
             return before
-        self.button(label)
+        self.select_option("Gasket style", label)
         return wait_for(lambda: (project if (project := self.persisted_after(before["revision"]))
                                  and gasket_style_of(project) == style else None),
                         f"gasket style switch to {label}", 60)
@@ -1675,7 +1674,7 @@ class Smoke:
             self.button("Assembly settings")
         before_construction = self.project()["revision"]
         if mechanical_mounts(tour_before) == ["gasket"]:
-            self.click('[aria-label="Mounting style"] button', "Rigid")
+            self.select_option("Mounting style", "Rigid")
         else:
             self.evaluate("""(() => {
                 const labels = [...document.querySelectorAll('label, button, [role="switch"]')];
@@ -1986,7 +1985,7 @@ def run(suite, site):
                                 && el.getClientRects().length && !el.disabled)"""):
                         smoke.button("Assembly settings")
                     before_gasket = smoke.project()
-                    smoke.click('[aria-label="Mounting style"] button', "Gasket")
+                    smoke.select_option("Mounting style", "Gasket")
                     wait_for(lambda: (project if (project := smoke.persisted_after(before_gasket["revision"]))
                                       and mechanical_mounts(project) == ["gasket"] else None),
                              "gasket mount restore before placement tour", 60)

@@ -669,7 +669,7 @@ mod render_tests {
         assert_eq!(ready.get(), Some(true));
         let rendered = |text| contains_rendered_text(&dom, text);
         for required in [
-            "Auto-generated defaults · edits save to project",
+            "Automatic defaults. Any edit saves them to the project.",
             "Needs build",
             "JLC3DP STLs",
             "JLCCNC STEPs",
@@ -1565,7 +1565,6 @@ fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
         assert!(has_attr("aria-label", "Case style"));
         assert!(has_attr("aria-label", "Mounting style"));
         assert!(has_attr("aria-label", "Plate design"));
-        assert!(has_attr("data-choice-style", "mode"));
         assert!(
             !crate::cad_presentation::test_support::contains_rendered_text(
                 &dom,

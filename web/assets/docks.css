@@ -1578,6 +1578,22 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   }
 }
 
+.od-accordion-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.5rem;
+  min-width: 0;
+}
+
+.od-accordion-summary {
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
 .od-accordion-meta {
   display: inline-flex;
   align-items: center;
@@ -2782,67 +2798,82 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   font-size: inherit;
 }
 
-.case-option-grid {
+.case-choice {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem;
-}
-
-.case-option-card {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.25rem;
   min-width: 0;
-  padding: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--card);
-  color: var(--foreground);
-  text-align: start;
-  overflow-wrap: break-word;
-  cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 
-.case-option-card:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.case-choice-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
 }
 
-@media (hover: hover) {
-  .case-option-card:not(:disabled):not([aria-pressed="true"]):hover {
-    border-color: var(--border-strong);
-    background: var(--hover-surface);
-  }
-}
-
-.case-option-card[aria-pressed="true"] {
-  border-color: var(--border);
-  background: var(--selected);
-  color: var(--selected-foreground);
-  box-shadow: none;
-}
-
-.case-option-card:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-.case-option-figure {
-  position: relative;
+.case-choice-figure {
   display: grid;
   place-items: center;
-  min-block-size: 3rem;
-  padding: 0.25rem 0.75rem;
+  flex: none;
+  inline-size: 5.25rem;
+  block-size: 2.5rem;
+  padding: 0.125rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.3125rem;
   background: var(--field);
   color: var(--muted-foreground);
 }
 
-.case-option-card[aria-pressed="true"] > .case-option-figure {
-  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+.case-choice-text {
+  display: grid;
+  gap: 0.0625rem;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.case-choice-text > strong {
+  color: var(--foreground);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+}
+
+.case-choice-text > small {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  letter-spacing: 0.01em;
+  text-wrap: pretty;
+}
+
+.case-build-summary .case-choice-figure {
+  inline-size: 6.5rem;
+  block-size: 3rem;
+}
+
+.case-construction-details {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.75rem 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.case-construction-details:empty {
+  display: none;
+}
+
+.case-reset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin-block-start: 0.25rem;
+}
+
+.case-reset-row > button {
+  margin-inline-start: -0.75rem;
 }
 
 .case-section-drawing {
@@ -2874,30 +2905,6 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
 
 .case-section-drawing .case-section-gap {
   stroke-dasharray: 2 4;
-}
-
-.case-option-check {
-  position: absolute;
-  inset-block-start: 0.25rem;
-  inset-inline-end: 0.25rem;
-  display: grid;
-  place-items: center;
-  inline-size: 1rem;
-  block-size: 1rem;
-  border-radius: 50%;
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.case-option-check svg {
-  inline-size: 0.6875rem;
-  block-size: 0.6875rem;
-}
-
-.case-option-name,
-.case-option-note {
-  display: block;
-  line-height: 1.4;
 }
 
 .case-option-name {
@@ -3108,17 +3115,11 @@ button.od-finding-row:hover:not(.is-selected):not([aria-current="true"]):not([ar
   line-height: 1.45;
 }
 
-@media (pointer: coarse) {
-  .case-option-card {
-    min-block-size: var(--control-touch);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .project-card:hover {
     transform: none;
   }
-  .case-option-card, .project-card, .project-card-actions, .workspace-panel-track, .workspace-seg-indicator, .workspace-panel-column[data-panel-enter], .od-progress i, .panel-resize-handle::before, .od-choice-row :is(button, [data-slot="toggle-group-item"]), :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button, .od-pin-row [data-slot="toggle-group-item"], [data-slot="toggle-group"] [data-slot="toggle-group-item"], .workspace-panel-footer #m1-tab-Export[data-slot="button"], .od-stepper button, .objects-add-btn {
+  .project-card, .project-card-actions, .workspace-panel-track, .workspace-seg-indicator, .workspace-panel-column[data-panel-enter], .od-progress i, .panel-resize-handle::before, .od-choice-row :is(button, [data-slot="toggle-group-item"]), :is(.od-option-pills, .od-toggle-pills, .qs-toggles) button, .od-pin-row [data-slot="toggle-group-item"], [data-slot="toggle-group"] [data-slot="toggle-group-item"], .workspace-panel-footer #m1-tab-Export[data-slot="button"], .od-stepper button, .objects-add-btn {
     transition: none;
     animation: none;
   }

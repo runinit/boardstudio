@@ -85,7 +85,7 @@ use controls::{
     submit_settings_request,
 };
 use sections::{
-    ConstructionSection, DimensionsSection, OpeningsHardwareSection, ProcessManufacturingSection,
+    CaseBuildSummary, ConstructionSection, DimensionsSection, OpeningsHardwareSection, ProcessManufacturingSection,
     ResetToDefaultsAction,
 };
 
@@ -377,9 +377,11 @@ fn MechanicalSettingsBody(
         && !scene.suggested_mounts.is_empty();
     let _ = (on_show_finding, unsaved_pcb_holes);
     let stack_count = resolved_stack_rows(&scene.layers).len();
+    let case_height = case_height(&scene.layers);
     rsx! {
         div { class: "flex flex-col min-w-0 [&_h3]:m-0 [&_p]:m-0", aria_label: "Mechanical stack settings",
             HardwarePlacementDockPanel {}
+            CaseBuildSummary { config: config.clone(), case_height }
             ConstructionSection {
                 config: config.clone(),
                 source: source.clone(),
@@ -404,6 +406,7 @@ fn MechanicalSettingsBody(
                 DimensionsSection { config: config.clone(), editable, send }
                 PanelAccordion {
                     title: "Resolved stack height".to_owned(),
+                    summary: case_height.map(|height| format!("Total {height:.1} mm")),
                     badge: format!("{stack_count} layers"),
                     default_open: false,
                     ResolvedStack { layers: scene.layers.clone(), selected: selected_layer, on_select_layer: state.on_select_layer }
@@ -437,6 +440,17 @@ fn MechanicalSettingsBody(
             }
         }
     }
+}
+
+/// Overall height of the current (non-retained) stack rows, bottom to top.
+fn case_height(layers: &[MechanicalLayerRow]) -> Option<f64> {
+    let (low, high) = layers
+        .iter()
+        .filter(|layer| !layer.is_previous && layer.thickness > 0.0)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), layer| {
+            (low.min(layer.z), high.max(layer.z + layer.thickness))
+        });
+    (high > low).then_some(high - low)
 }
 
 #[component]

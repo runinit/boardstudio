@@ -1,10 +1,11 @@
 //! Visual cross-section option cards for Case mechanical settings.
 //!
-//! Renders the 104×40 cross-section SVG diagrams and data-driven 2-column
-//! [`VisualChoiceGrid`] pickers styled by `.case-option-*` / `.case-section-*`
-//! rules in `web/assets/docks.css`.
-use boardstudio_web_ui_shared::ui::icons::Check;
+//! Renders the 104×40 cross-section SVG diagrams and the [`VisualChoicePicker`]
+//! dropdowns styled by `.case-choice-*` / `.case-section-*` rules in
+//! `web/assets/docks.css`.
+use boardstudio_web_ui_shared::inspector_fields::SelectFieldView;
 use dioxus::prelude::*;
+use std::rc::Rc;
 
 /// Cross-section SVG diagram rendered inside a visual choice card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,15 +204,13 @@ fn SectionDrawing(diagram: CaseSectionDiagram) -> Element {
     }
 }
 
-/// One typed card entry rendered by [`VisualChoiceGrid`].
+/// One typed option rendered by [`VisualChoicePicker`].
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct VisualChoice<T: Clone + PartialEq + 'static> {
     pub value: T,
     pub label: &'static str,
     pub detail: &'static str,
     pub diagram: CaseSectionDiagram,
-    pub aria_label: Option<String>,
-    pub disabled_reason: Option<&'static str>,
 }
 
 impl<T: Clone + PartialEq + 'static> VisualChoice<T> {
@@ -226,74 +225,69 @@ impl<T: Clone + PartialEq + 'static> VisualChoice<T> {
             label,
             detail,
             diagram,
-            aria_label: None,
-            disabled_reason: None,
         }
-    }
-
-    pub(crate) fn with_aria_label(mut self, aria_label: impl Into<String>) -> Self {
-        self.aria_label = Some(aria_label.into());
-        self
-    }
-
-    pub(crate) fn with_disabled_reason(mut self, reason: Option<&'static str>) -> Self {
-        self.disabled_reason = reason;
-        self
     }
 }
 
-/// Data-driven 2-column grid of cross-section visual choice cards.
-///
-/// Omit `label` to render a bare grid (e.g. under a `PanelSection` heading).
+/// Compact cross-section preview: the diagram beside its name and one-line detail.
 #[component]
-pub(crate) fn VisualChoiceGrid<T: Clone + PartialEq + 'static>(
-    #[props(optional)] label: Option<&'static str>,
-    #[props(optional)] hint: Option<&'static str>,
-    #[props(optional)] aria_label: Option<&'static str>,
-    selected: Option<T>,
-    options: Vec<VisualChoice<T>>,
-    on_select: EventHandler<T>,
+pub(crate) fn CaseSectionPreview(
+    diagram: CaseSectionDiagram,
+    #[props(optional)] title: Option<String>,
+    detail: String,
+    #[props(optional)] extra: Option<String>,
 ) -> Element {
-    let group_label = aria_label.or(label).unwrap_or("Options");
     rsx! {
-        div { class: "case-option-group",
-            if label.is_some() || hint.is_some() {
-                div { class: "case-option-intro",
-                    if let Some(label) = label {
-                        span { "{label}" }
-                    }
-                    if let Some(hint) = hint {
-                        small { "{hint}" }
-                    }
+        div { class: "case-choice-preview",
+            span { class: "case-choice-figure", SectionDrawing { diagram } }
+            span { class: "case-choice-text",
+                if let Some(title) = title {
+                    strong { "{title}" }
+                }
+                small { "{detail}" }
+                if let Some(extra) = extra {
+                    small { "{extra}" }
                 }
             }
-            div { class: "case-option-grid", role: "group", aria_label: "{group_label}",
-                for option in options {
-                    {
-                        let is_selected = selected.as_ref() == Some(&option.value);
-                        let value = option.value.clone();
-                        rsx! {
-                            button {
-                                key: "{option.label}",
-                                r#type: "button",
-                                class: "case-option-card",
-                                aria_pressed: is_selected,
-                                aria_label: option.aria_label,
-                                disabled: option.disabled_reason.is_some(),
-                                title: option.disabled_reason,
-                                onclick: move |_| on_select.call(value.clone()),
-                                span { class: "case-option-figure",
-                                    SectionDrawing { diagram: option.diagram }
-                                    if is_selected {
-                                        span { class: "case-option-check", "aria-hidden": "true", Check {} }
-                                    }
-                                }
-                                span { class: "case-option-name", "{option.label}" }
-                                span { class: "case-option-note", "{option.detail}" }
-                            }
-                        }
+        }
+    }
+}
+
+/// Labelled dropdown for one construction decision, with a cross-section
+/// preview and one-line description of the selected option beneath it.
+#[component]
+pub(crate) fn VisualChoicePicker<T: Clone + PartialEq + 'static>(
+    label: &'static str,
+    selected: Option<T>,
+    options: Vec<VisualChoice<T>>,
+    #[props(default)] disabled: bool,
+    #[props(default = true)] preview: bool,
+    on_select: EventHandler<T>,
+) -> Element {
+    let selected_index = selected
+        .as_ref()
+        .and_then(|value| options.iter().position(|option| &option.value == value));
+    let preview = selected_index
+        .filter(|_| preview)
+        .map(|index| (options[index].diagram, options[index].detail));
+    let labels: Rc<[String]> = options.iter().map(|option| option.label.to_owned()).collect();
+    let values: Vec<T> = options.into_iter().map(|option| option.value).collect();
+    rsx! {
+        div { class: "case-choice",
+            SelectFieldView {
+                label: label.to_owned(),
+                selected_index,
+                labels,
+                placeholder: "Choose…",
+                disabled,
+                on_select_index: move |index: usize| {
+                    if let Some(value) = values.get(index) {
+                        on_select.call(value.clone());
                     }
-                }
+                },
+            }
+            if let Some((diagram, detail)) = preview {
+                CaseSectionPreview { diagram, detail: detail.to_owned() }
             }
         }
     }

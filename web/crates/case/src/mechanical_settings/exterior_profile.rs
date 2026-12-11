@@ -119,7 +119,8 @@ pub(crate) fn ExteriorProfileSection(
     rsx! {
         PanelAccordion {
             title: "Exterior profile".to_owned(),
-            badge: (count > 0).then(|| count.to_string()),
+            summary: format!("{:.1}° typing angle", profile.typing_angle_deg).replace(".0°", "°"),
+            badge: (count > 0).then(|| format!("{count} active")),
             default_open: false,
             Fields { editable,
                 NumericField {

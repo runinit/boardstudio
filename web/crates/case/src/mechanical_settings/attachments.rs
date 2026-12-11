@@ -274,7 +274,8 @@ pub(crate) fn AttachmentsSection(
     rsx! {
         PanelAccordion {
             title: "Modular attachments".to_owned(),
-            badge: (count > 0).then(|| count.to_string()),
+            summary: (count == 0).then(|| "None".to_owned()),
+            badge: (count > 0).then(|| format!("{count} active")),
             default_open: false,
             Fields { editable,
                 h4 { "Underside weights" }
