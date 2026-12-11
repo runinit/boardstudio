@@ -1173,6 +1173,70 @@ fn wedged_board_prefers_the_rear_spot_with_more_wedge_gain() {
 }
 
 #[test]
+fn tented_board_auto_placement_prefers_the_deep_side() {
+    use crate::mechanical::SlopedUnderside;
+    use crate::mechanical::placement::battery_fit;
+
+    for (tenting, deep_positive) in [(10.0, true), (-10.0, false)] {
+        let mut config = configuration("board");
+        config.exterior_profile.tenting_angle_deg = tenting;
+        assert!(SlopedUnderside::supports_wedge_recess(&config));
+        let map = KeepoutMap::from_configuration(&config);
+        let contours = [rectangle(0.0, 0.0, 120.0, 60.0)];
+        let placed = battery_fit(&config, &contours, None, &map, &cell_fit(20.0, 20.0))
+            .expect("the tented board fits the cell");
+        assert_eq!(
+            placed.at.x > 60.0,
+            deep_positive,
+            "tenting {tenting}° must floor toward its deep side, placed at {:?}",
+            placed.at
+        );
+    }
+}
+
+#[test]
+fn follow_underside_keeps_the_choice_and_scores_the_sloped_pocket() {
+    use crate::mechanical::SlopedUnderside;
+    use crate::mechanical::placement::battery_fit;
+
+    let mut config = configuration("board");
+    config.exterior_profile.typing_angle_deg = 6.0;
+    config.battery = Some(MechanicalBattery {
+        at: Vec2 { x: 0.0, y: 0.0 },
+        cable_exit: Vec2 { x: 0.0, y: 0.0 },
+        size: Vec3 {
+            x: 20.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        follow_underside: true,
+        preset: None,
+    });
+    assert!(SlopedUnderside::supports_wedge_recess(&config));
+    let map = KeepoutMap::from_configuration(&config);
+    let contours = [rectangle(0.0, 0.0, 90.0, 60.0)];
+    let placed = battery_fit(&config, &contours, None, &map, &cell_fit(20.0, 20.0))
+        .expect("the sloped board fits the cell");
+    assert!(placed.follow_underside, "placement carries the choice");
+    assert!(
+        placed.at.y > 30.0,
+        "the rear wedge drop wins the sloped floor score: {:?}",
+        placed.at
+    );
+    // A following pocket gains more than a level pocket at the same spot.
+    let (lo, hi) = crate::geometry2d::contour_bounds(&contours);
+    let sloped = SlopedUnderside::from_tilt_angles(6.0, 0.0, lo, hi, 0.0).expect("typing wedge");
+    let points = crate::mechanical::part_geometry::battery_keepout(&placed, config.clearance);
+    assert!(
+        sloped.sloped_battery_wedge_gain(&placed, &points, config.bottom_thickness)
+            > sloped.wedge_gain_for_polygon(&points, config.bottom_thickness)
+    );
+}
+
+#[test]
 fn battery_fit_finds_tight_centerline_slot_and_prefers_hotswap_over_pin_depth() {
     use crate::mechanical::placement::{BatteryFit, battery_fit};
 

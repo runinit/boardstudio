@@ -102,11 +102,13 @@ fn try_apply_battery(
                     preferred_angle_deg: Some(battery.angle_deg),
                 };
                 let recess_in_wedge = battery.recess_in_wedge;
+                let follow_underside = battery.follow_underside;
                 // A size that fits nowhere stays where it was, resized in place, so
                 // the user can still drag it; resolution reports the conflict.
                 battery = fit_battery(document, board_contours, target, configuration, &fit)?
                     .map(|fitted| MechanicalBattery {
                         recess_in_wedge,
+                        follow_underside,
                         ..fitted
                     })
                     .unwrap_or_else(|| MechanicalBattery {
@@ -146,6 +148,13 @@ fn try_apply_battery(
                 .as_mut()
                 .ok_or("Add a battery envelope before changing its wedge recess.")?;
             battery.recess_in_wedge = *recess_in_wedge;
+        }
+        MechanicalChange::SetBatteryFollowUnderside(follow_underside) => {
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("Add a battery envelope before changing its sloped bay setting.")?;
+            battery.follow_underside = *follow_underside;
         }
         MechanicalChange::AutoPlaceBattery => {
             let battery = configuration

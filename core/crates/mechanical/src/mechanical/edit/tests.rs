@@ -1254,6 +1254,33 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
 }
 
 #[test]
+fn exterior_profile_accepts_in_range_tenting_angles_and_rejects_out_of_range() {
+    let mut doc = document();
+    for tenting in [10.0, -20.0, 20.0] {
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                tenting_angle_deg: tenting,
+                ..ExteriorProfileSpec::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(stored(&doc).exterior_profile.tenting_angle_deg, tenting);
+    }
+    assert_rejected_unchanged(
+        &mut doc,
+        board_target(),
+        true,
+        [25.0, -25.0, f64::NAN].map(|tenting| {
+            MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                tenting_angle_deg: tenting,
+                ..ExteriorProfileSpec::default()
+            })
+        }),
+    );
+}
+
+#[test]
 fn tray_profile_and_rim_height_commit_as_pure_settings() {
     let mut doc = document();
     apply_change(

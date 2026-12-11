@@ -1,4 +1,69 @@
 use super::*;
+use boardstudio_core::model::ExteriorProfileSpec;
+
+#[test]
+fn battery_follow_underside_toggles_and_requires_an_envelope() {
+    let mut doc = document();
+    // No envelope yet: the change is rejected and mutates nothing.
+    assert!(apply_change(&mut doc, MechanicalChange::SetBatteryFollowUnderside(true),).is_err());
+    assert!(stored(&doc).battery.is_none());
+
+    doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 0.0, y: 0.0 },
+        cable_exit: Vec2 { x: 0.0, y: 0.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        follow_underside: false,
+        preset: None,
+    });
+    assert_eq!(
+        apply_change(&mut doc, MechanicalChange::SetBatteryFollowUnderside(true),).unwrap(),
+        vec!["board"]
+    );
+    assert!(stored(&doc).battery.as_ref().unwrap().follow_underside);
+    set(&mut doc, MechanicalChange::SetBatteryFollowUnderside(false));
+    assert!(!stored(&doc).battery.as_ref().unwrap().follow_underside);
+}
+
+#[test]
+fn exterior_profile_tenting_angle_commits_and_rejects_out_of_range() {
+    let mut doc = document();
+    let valid = ExteriorProfileSpec {
+        typing_angle_deg: 6.0,
+        tenting_angle_deg: 10.0,
+        ..ExteriorProfileSpec::default()
+    };
+    assert_eq!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetExteriorProfile(valid.clone())
+        )
+        .unwrap(),
+        vec!["board"]
+    );
+    assert_eq!(stored(&doc).exterior_profile, valid);
+    for tenting in [25.0, -25.0, f64::NAN] {
+        let before = stored(&doc).exterior_profile.clone();
+        assert!(
+            apply_change(
+                &mut doc,
+                MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                    tenting_angle_deg: tenting,
+                    ..ExteriorProfileSpec::default()
+                }),
+            )
+            .is_err(),
+            "tenting {tenting} must be rejected"
+        );
+        assert_eq!(stored(&doc).exterior_profile, before);
+    }
+}
 
 #[test]
 fn dimensions_apply_and_report_the_configuration_owner() {

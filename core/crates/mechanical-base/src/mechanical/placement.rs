@@ -303,6 +303,10 @@ pub fn battery_fit(
     // root band so auto-placed cells never trigger `gasket-fit` conflicts.
     let base_margin = margin.max(config.clearance + 0.65);
     let clearance_z = config.clearance.max(0.0);
+    let follow_underside = config
+        .battery
+        .as_ref()
+        .is_some_and(|battery| battery.follow_underside);
     let body_clear =
         |at: Vec2, x: f64, y: f64, angle_deg: f64, allow_below_switches: bool| -> Option<f64> {
             let probe = MechanicalBattery {
@@ -316,7 +320,7 @@ pub fn battery_fit(
                 cable_width: fit.cable_width,
                 angle_deg: normalize_battery_angle_deg(angle_deg),
                 recess_in_wedge: true,
-                follow_underside: false,
+                follow_underside,
                 preset: None,
             };
             let body_points = battery_envelope(&probe, margin);
@@ -377,12 +381,11 @@ pub fn battery_fit(
     // `pcb_bottom` alone. `z_front = 0` makes the gain a pure relative measure.
     let wedge = if SlopedUnderside::supports_wedge_recess(config) {
         let (lo, hi) = contour_bounds(contours);
-        SlopedUnderside::from_typing_angle(
+        SlopedUnderside::from_tilt_angles(
             config.exterior_profile.typing_angle_deg,
-            Vec2 {
-                x: (lo.x + hi.x) / 2.0,
-                y: lo.y,
-            },
+            config.exterior_profile.tenting_angle_deg,
+            lo,
+            hi,
             0.0,
         )
     } else {
@@ -445,7 +448,7 @@ pub fn battery_fit(
                             cable_width: fit.cable_width,
                             angle_deg: normalize_battery_angle_deg(angle_deg),
                             recess_in_wedge: true,
-                            follow_underside: false,
+                            follow_underside,
                             preset: None,
                         };
                         let Some(top) = fits_with_top(&battery, allow_below_switches) else {
@@ -466,9 +469,16 @@ pub fn battery_fit(
                             }
                             Some(sloped) => {
                                 let points = battery_keepout(&battery, margin);
-                                let floor = (top - z)
-                                    + sloped
-                                        .wedge_gain_for_polygon(&points, config.bottom_thickness);
+                                let gain = if follow_underside {
+                                    sloped.sloped_battery_wedge_gain(
+                                        &battery,
+                                        &points,
+                                        config.bottom_thickness,
+                                    )
+                                } else {
+                                    sloped.wedge_gain_for_polygon(&points, config.bottom_thickness)
+                                };
+                                let floor = (top - z) + gain;
                                 let axis_aligned = angle_deg == 0.0;
                                 let better = best.as_ref().is_none_or(
                                     |(best_floor, best_axis, best_pos, _)| {

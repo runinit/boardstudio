@@ -947,3 +947,84 @@ fn auto_place_preserves_the_wedge_recess_choice() {
     let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
     assert!(!placed.recess_in_wedge);
 }
+
+#[test]
+fn follow_underside_toggle_requires_an_envelope_and_updates_the_cell() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let before = enable_battery(&mut document, target.clone());
+    assert!(!before.follow_underside);
+    let sloped = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryFollowUnderside(true),
+    )
+    .unwrap();
+    assert!(sloped.follow_underside);
+    // The stored choice round-trips through a fresh resolution.
+    assert!(
+        effective_inputs(&document, &[], &target)
+            .unwrap()
+            .configuration
+            .battery
+            .as_ref()
+            .expect("the battery envelope stays configured")
+            .follow_underside
+    );
+    let flush = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryFollowUnderside(false),
+    )
+    .unwrap();
+    assert!(!flush.follow_underside);
+    apply(
+        &mut document,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetBatteryEnabled(false),
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+    // Disabling leaves no envelope, so the toggle reports the missing battery.
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::SetBatteryFollowUnderside(true)
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn preset_and_auto_place_preserve_the_follow_underside_choice() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    enable_battery(&mut document, target.clone());
+    edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryFollowUnderside(true),
+    )
+    .unwrap();
+    let sized = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPreset(Some("302025".into())),
+    )
+    .unwrap();
+    assert!(
+        sized.follow_underside,
+        "the refit preserves the sloped-bay choice"
+    );
+    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    assert!(
+        placed.follow_underside,
+        "auto-place preserves the sloped-bay choice"
+    );
+}

@@ -793,3 +793,99 @@ fn dfm_screens_cnc_square_magnet_rails_tool_diameter_pocket_floor_and_powder_cav
         "expected MJF powder-cavity warning: {mjf_findings:?}"
     );
 }
+
+/// A wedge-sculpted CNC bottom whose battery pocket floor follows the sloped
+/// underside at `floor_stock` perpendicular distance.
+fn sloped_pocket_bottom(floor_stock: f64) -> (MechanicalConfiguration, CaseIR) {
+    let mut config = config();
+    let mut process = default_layer_process("bottom", PlateMethod::Cnc, 7.0);
+    process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+    process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+    process.constraints_version = JLC_VERSION.into();
+    config.part_processes = Some(vec![process]);
+    let mut body = plate_case_ir(
+        0,
+        "bottom",
+        "Bottom",
+        "board",
+        Some(-4.0),
+        7.0,
+        vec![rectangle(0.0, 0.0, 50.0, 50.0)],
+    );
+    let theta = 10.0f64.to_radians();
+    let (sin, cos) = theta.sin_cos();
+    let origin = Vec3 {
+        x: 25.0,
+        y: 0.0,
+        z: -1.0,
+    };
+    let normal = Vec3 {
+        x: 0.0,
+        y: -sin,
+        z: -cos,
+    };
+    let floor_origin = Vec3 {
+        x: origin.x - normal.x * floor_stock,
+        y: origin.y - normal.y * floor_stock,
+        z: origin.z - normal.z * floor_stock,
+    };
+    body.body.ops = vec![
+        BodyOp::Extrude {
+            id: "bottom-stock:0".into(),
+            outer: ExactRing::from_polygon(&crate::test_support::rect_points(0.0, 0.0, 50.0, 50.0)),
+            holes: vec![],
+            z_min: -4.0,
+            z_max: 3.0,
+            semantic: None,
+        },
+        BodyOp::SubtractSlopedPocket {
+            id: "battery-pocket".into(),
+            ring: ExactRing::from_polygon(&crate::test_support::rect_points(10.0, 2.0, 40.0, 18.0)),
+            z_max: 3.0,
+            floor_origin,
+            floor_normal: normal,
+            semantic: Some(FeatureSemantic::BatteryPocket),
+        },
+        BodyOp::ClipPlane {
+            id: "typing-wedge".into(),
+            origin,
+            normal,
+            semantic: Some(FeatureSemantic::TypingWedge),
+        },
+    ];
+    (config, body)
+}
+
+#[test]
+fn sloped_battery_pocket_requires_multi_setup() {
+    let (config, body) = sloped_pocket_bottom(1.2);
+    let findings = check_part(&config, &body);
+    assert!(
+        findings.iter().any(|finding| {
+            finding.id.starts_with("mechanical:dfm:multi-setup:bottom")
+                && finding.severity == Severity::Warning
+        }),
+        "a sloped pocket must force multi-setup: {findings:?}"
+    );
+}
+
+#[test]
+fn sloped_battery_pocket_floor_passes_at_minimum_and_errors_below() {
+    let (config, body) = sloped_pocket_bottom(1.2);
+    let findings = check_part(&config, &body);
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
+        "uniform floor at the minimum must pass: {findings:?}"
+    );
+
+    let (config, body) = sloped_pocket_bottom(0.5);
+    let findings = check_part(&config, &body);
+    let finding = findings
+        .iter()
+        .find(|finding| finding.id == "mechanical:dfm:pocket-floor:bottom:opening:0")
+        .unwrap_or_else(|| panic!("expected a pocket-floor finding, got {findings:?}"));
+    assert_eq!(finding.severity, Severity::Error);
+    assert!(finding.message.contains("0.500 mm"), "{}", finding.message);
+}

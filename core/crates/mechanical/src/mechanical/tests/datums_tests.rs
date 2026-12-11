@@ -162,3 +162,45 @@ fn explicit_battery_starts_at_pcb_bottom_and_sets_the_floor() {
     assert_eq!(datums.battery_z, -7.6);
     assert_eq!(datums.under_pcb_range(), (-7.6, -1.6));
 }
+
+#[test]
+fn sloped_battery_flag_tracks_the_recess() {
+    let mut config = configuration("board");
+    config.battery = Some(MechanicalBattery {
+        at: Vec2 { x: 0.0, y: 0.0 },
+        cable_exit: Vec2 { x: 17.0, y: 0.0 },
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        cable_width: None,
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        follow_underside: true,
+        preset: None,
+    });
+    let solve = |wedge_gain_mm, battery_sloped| {
+        EnclosureDatums::solve_with_occupied_and_battery_mode(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            7.0,
+            wedge_gain_mm,
+            battery_sloped,
+        )
+    };
+    // A following pocket is only sloped when the wedge actually recesses it.
+    let recessed = solve(1.0, true);
+    assert!(recessed.battery_recessed);
+    assert!(recessed.battery_sloped);
+    // No wedge gain takes the flat path: neither recessed nor sloped.
+    let flush = solve(0.0, true);
+    assert!(!flush.battery_recessed);
+    assert!(!flush.battery_sloped);
+    // A recessed level pocket is never sloped.
+    let level = solve(1.0, false);
+    assert!(level.battery_recessed);
+    assert!(!level.battery_sloped);
+}
