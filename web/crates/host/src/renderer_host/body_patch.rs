@@ -448,4 +448,41 @@ mod tests {
         shifted_z["mechanicalStack"][1]["z"] = json!(-9.0);
         assert!(BodyPatch::plan(&input, &old, &shifted_z, &old).is_none());
     }
+
+    #[test]
+    fn battery_pose_additions_changes_and_removals_require_a_complete_scene() {
+        let (mut base_input, old) = scene();
+        base_input["mechanicalStack"] = json!([
+            {"id": "pcb", "z": -1.6, "thickness": 1.6},
+            {"id": "battery", "z": -6.6, "thickness": 5.0}
+        ]);
+        let pose = json!({
+            "origin": {"x": 1.0, "y": 2.0, "z": 3.0},
+            "xAxis": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "yAxis": {"x": 0.0, "y": 1.0, "z": 0.0},
+            "zAxis": {"x": 0.0, "y": 0.0, "z": 1.0}
+        });
+        let mut flat = base_input.clone();
+        flat["battery"] = json!({
+            "at": {"x": 10.0, "y": 5.0},
+            "size": {"x": 30.0, "y": 20.0, "z": 5.0},
+            "cableExit": {"x": 27.0, "y": 5.0},
+            "angleDeg": 0.0
+        });
+        // A flat battery (no pose) still patches its bodies incrementally.
+        assert!(BodyPatch::plan(&flat, &old, &flat, &old).is_some());
+
+        // Adding a pose tilts the cell, so rebuild the battery meshes.
+        let mut posed = flat.clone();
+        posed["battery"]["pose"] = pose.clone();
+        assert!(BodyPatch::plan(&flat, &old, &posed, &old).is_none());
+
+        // Changing only the pose tilt also rebuilds the meshes.
+        let mut tilted = posed.clone();
+        tilted["battery"]["pose"]["zAxis"] = json!({"x": 0.0, "y": 0.6, "z": 0.8});
+        assert!(BodyPatch::plan(&posed, &old, &tilted, &old).is_none());
+
+        // Dropping the pose returns the cell to the flat placement too.
+        assert!(BodyPatch::plan(&posed, &old, &flat, &old).is_none());
+    }
 }

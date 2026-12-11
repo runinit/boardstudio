@@ -253,6 +253,9 @@ pub(in crate::viewport_3d::host) fn project_case_half(
                 .filter(|config| config.board_id == board.id)
                 .and_then(|config| config.battery.as_ref())
         });
+    let battery_pose = cad_scene
+        .and_then(|scene| scene.mechanical.as_ref())
+        .and_then(|assembly| assembly.battery_pose);
     if battery.is_some() && !layers.iter().any(|(id, _)| id == "battery") {
         layers.push(("battery".into(), "Battery".into()));
     }
@@ -260,12 +263,18 @@ pub(in crate::viewport_3d::host) fn project_case_half(
     body_hashes.extend(base.body_hashes.iter().copied());
     layers.extend(base.layers.iter().cloned());
     let battery_input = battery.map(|battery| {
-        json!({
+        let mut payload = json!({
             "at": battery.at,
             "size": battery.size,
             "cableExit": battery.cable_exit,
             "angleDeg": battery.angle_deg,
-        })
+        });
+        // Only sloped/tilted placements carry a runtime pose; flat cells keep
+        // the legacy four-key payload byte-identical.
+        if let Some(pose) = battery_pose {
+            payload["pose"] = json!(pose);
+        }
+        payload
     });
     let assembly_roles = build_case_assembly_roles(
         document,

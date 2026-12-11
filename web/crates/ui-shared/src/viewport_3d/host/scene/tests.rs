@@ -507,6 +507,14 @@ fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
 }
 
 fn battery_scene_with_yaw(draft: &CadScene, angle_deg: f64) -> Rc<CadScene> {
+    battery_scene_with(draft, angle_deg, None)
+}
+
+fn battery_scene_with(
+    draft: &CadScene,
+    angle_deg: f64,
+    battery_pose: Option<boardstudio_model::model::Pose3>,
+) -> Rc<CadScene> {
     let battery = boardstudio_model::model::MechanicalBattery {
         cable_width: Some(2.0),
         size: boardstudio_model::model::Vec3 {
@@ -533,6 +541,7 @@ fn battery_scene_with_yaw(draft: &CadScene, angle_deg: f64) -> Rc<CadScene> {
         }))
         .unwrap();
     assembly.battery = Some(battery);
+    assembly.battery_pose = battery_pose;
     Rc::new(CadScene {
         fidelity: CaseSceneFidelity::Exact,
         mechanical: Some(Rc::new(assembly)),
@@ -578,6 +587,75 @@ fn project_case_carries_battery_yaw_through_primary_and_mirrored_companion() {
     // The companion half is projected through the same split-half path, so its
     // header must carry the yaw too.
     assert_eq!(payload.input["halves"][0]["battery"]["angleDeg"], 45.0);
+    crate::viewport_3d::clear_warm_projection_cache();
+}
+
+#[test]
+fn project_case_omits_absent_pose_and_emits_camel_case_pose_when_sloped() {
+    let (_runtime, identity, draft) = draft_case();
+    let project = |scene: Rc<CadScene>| {
+        project_source(
+            &case_source(scene, None),
+            &identity,
+            SceneProjectionInput {
+                theme: "dark",
+                board_style: "pcb",
+                preview: None,
+                model_rows: None,
+                keycaps_preview: None,
+                warm_scene_key: None,
+                companion: None,
+            },
+        )
+        .unwrap()
+    };
+
+    // Flat cells keep the legacy four-key payload: no `pose` field at all.
+    let flat = project(battery_scene_with(&draft, 0.0, None));
+    let flat_battery = flat.input["battery"]
+        .as_object()
+        .expect("battery payload is an object");
+    assert!(!flat_battery.contains_key("pose"));
+    assert_eq!(flat_battery.len(), 4);
+    assert_eq!(flat.input["battery"]["at"]["x"], -34.0);
+    assert_eq!(flat.input["battery"]["angleDeg"], 0.0);
+
+    // Sloped cells carry the rigid frame with camelCase axes.
+    let pose = boardstudio_model::model::Pose3 {
+        origin: boardstudio_model::model::Vec3 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        },
+        x_axis: boardstudio_model::model::Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        y_axis: boardstudio_model::model::Vec3 {
+            x: 0.0,
+            y: 0.6,
+            z: 0.8,
+        },
+        z_axis: boardstudio_model::model::Vec3 {
+            x: 0.0,
+            y: -0.8,
+            z: 0.6,
+        },
+    };
+    let posed = project(battery_scene_with(&draft, 0.0, Some(pose)));
+    let battery = &posed.input["battery"];
+    assert_eq!(battery["pose"]["origin"]["x"], 1.0);
+    assert_eq!(battery["pose"]["origin"]["y"], 2.0);
+    assert_eq!(battery["pose"]["origin"]["z"], 3.0);
+    assert_eq!(battery["pose"]["xAxis"]["x"], 1.0);
+    assert_eq!(battery["pose"]["yAxis"]["y"], 0.6);
+    assert_eq!(battery["pose"]["yAxis"]["z"], 0.8);
+    assert_eq!(battery["pose"]["zAxis"]["y"], -0.8);
+    assert_eq!(battery["pose"]["zAxis"]["z"], 0.6);
+    // The legacy keys are still present alongside the pose.
+    assert_eq!(battery["at"]["x"], -34.0);
+    assert_eq!(battery["angleDeg"], 0.0);
     crate::viewport_3d::clear_warm_projection_cache();
 }
 

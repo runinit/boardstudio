@@ -262,12 +262,33 @@ fn point_rings<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Vec<[f32; 
         .collect())
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Vec3Input {
     pub(super) x: f32,
     pub(super) y: f32,
     pub(super) z: f32,
+}
+
+/// Right-handed rigid frame locating a battery cell's local plane in world
+/// coordinates, mirroring the model's `Pose3` wire shape.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Pose3Input {
+    pub(super) origin: Vec3Input,
+    pub(super) x_axis: Vec3Input,
+    pub(super) y_axis: Vec3Input,
+    pub(super) z_axis: Vec3Input,
+}
+
+impl Pose3Input {
+    /// A pose is only usable when every axis and origin component is finite;
+    /// malformed packets fall back to the legacy horizontal placement.
+    pub(super) fn is_finite(&self) -> bool {
+        [self.origin, self.x_axis, self.y_axis, self.z_axis]
+            .iter()
+            .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -468,6 +489,9 @@ pub(super) struct BatteryInput {
     pub(super) size: Vec3Input,
     pub(super) cable_exit: Vec2Input,
     pub(super) angle_deg: f32,
+    /// Runtime 3D pose for sloped placements; absent for flat cells.
+    #[serde(default)]
+    pub(super) pose: Option<Pose3Input>,
 }
 
 #[derive(Default, Deserialize)]
