@@ -10,7 +10,7 @@
 use super::placement_draft::PlacementDraftController;
 use super::selection::CaseSelection;
 use crate::case_gesture_math::{
-    MountMoveConstraints, move_battery, move_case_mount, move_gasket_support,
+    MountMoveConstraints, move_battery, move_case_mount, move_gasket_support, rotate_battery,
     supports_equal_positions,
 };
 use crate::case_handles::{
@@ -34,11 +34,18 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 };
 use boardstudio_model::model::{
     MechanicalBattery, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
-    Mount, Vec2,
+    Mount, Vec2, normalize_battery_angle_deg,
 };
 use boardstudio_web_host::renderer_host::LivePreviewBuffers;
 use dioxus::prelude::*;
 use std::{cell::RefCell, rc::Rc};
+
+/// What a battery drag does: translate the cell or yaw it around its center.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BatteryDragMode {
+    Move,
+    Rotate { start_angle_offset_deg: f64 },
+}
 
 pub(super) enum CaseGestureDraft {
     Placement {
@@ -65,6 +72,7 @@ pub(super) enum CaseGestureDraft {
     },
     /// The cell and its cable exit move together; no live capture runs.
     Battery {
+        mode: BatteryDragMode,
         before: MechanicalBattery,
         pending: MechanicalBattery,
         constraints: MountMoveConstraints,
@@ -103,14 +111,26 @@ impl CaseGestureDraft {
                 Ok(())
             }
             Self::Battery {
+                mode,
                 before,
                 pending,
                 constraints,
             } => {
-                let Some(next) = move_battery(point, before, constraints) else {
-                    return Err(
-                        "Battery placement blocked by the case edge or openings.".to_owned()
-                    );
+                let next = match mode {
+                    BatteryDragMode::Move => move_battery(point, before, constraints),
+                    BatteryDragMode::Rotate {
+                        start_angle_offset_deg,
+                    } => rotate_battery(point, *start_angle_offset_deg, before, constraints),
+                };
+                let Some(next) = next else {
+                    return Err(match mode {
+                        BatteryDragMode::Move => {
+                            "Battery placement blocked by the case edge or openings.".to_owned()
+                        }
+                        BatteryDragMode::Rotate { .. } => {
+                            "Battery rotation blocked by the case edge or openings.".to_owned()
+                        }
+                    });
                 };
                 *pending = next;
                 Ok(())
@@ -302,7 +322,7 @@ fn handle_start(
         .filter(|controller| controller.is_active_for(&ctx.scene.scope))
     {
         match &handle.target {
-            ViewerHandleTarget::Battery => {}
+            ViewerHandleTarget::Battery | ViewerHandleTarget::BatteryRotate => {}
             ViewerHandleTarget::Gasket { support_id } => {
                 if let Some(before) = placement_drag_snapshot(placement, support_id) {
                     placement.clear_error();
@@ -391,7 +411,11 @@ fn handle_start(
     }
     // Capture once at Start; every frame carries the proxy set
     // (fingerprint-reused by the renderer) and poses it by id.
-    let battery = matches!(draft, CaseGestureDraft::Battery { .. });
+    let battery_mode = match &draft {
+        CaseGestureDraft::Battery { mode, .. } => Some(*mode),
+        _ => None,
+    };
+    let battery = battery_mode.is_some();
     let (capture, frame, start_callout) = if ctx.live_preview && !battery {
         match start_live_capture(ctx.scene, settings, ctx.runtime, &draft).zip(pending_of(&draft)) {
             Some((mut capture, pending)) => {
@@ -419,8 +443,13 @@ fn handle_start(
     ctx.feedback_field.set(None);
     ctx.message.set(Some(if live_unavailable {
         "Live fit preview unavailable for this drag.".to_owned()
-    } else if battery {
-        "Drag the battery; release to save its position.".to_owned()
+    } else if let Some(mode) = battery_mode {
+        match mode {
+            BatteryDragMode::Move => "Drag the battery; release to save its position.".to_owned(),
+            BatteryDragMode::Rotate { .. } => {
+                "Drag the rotation handle; release to save the battery angle.".to_owned()
+            }
+        }
     } else if handle_id.starts_with("gasket-handle:") {
         "Drag the gasket support; release to save its position.".to_owned()
     } else {
@@ -546,11 +575,17 @@ fn handle_move(
                         "Release to save mount position.".to_owned()
                     },
                 ),
-                CaseGestureDraft::Battery { pending, .. } => (
+                CaseGestureDraft::Battery { mode, pending, .. } => (
                     battery_handles(ctx.handles, pending, invalid.is_some()),
-                    move_error.unwrap_or_else(|| {
-                        "Release to save the battery position; fit is checked after placement."
-                            .to_owned()
+                    move_error.unwrap_or_else(|| match mode {
+                        BatteryDragMode::Move => {
+                            "Release to save the battery position; fit is checked after placement."
+                                .to_owned()
+                        }
+                        BatteryDragMode::Rotate { .. } => {
+                            "Release to save the battery angle; fit is checked after placement."
+                                .to_owned()
+                        }
                     }),
                 ),
                 CaseGestureDraft::Placement { .. } => (Vec::new(), String::new()),
@@ -744,12 +779,15 @@ fn draft_patch(draft: CaseGestureDraft) -> Option<mechanical_settings::Mechanica
         CaseGestureDraft::Battery {
             before, pending, ..
         } => ((pending.at.x - before.at.x).abs() > 1e-7
-            || (pending.at.y - before.at.y).abs() > 1e-7)
+            || (pending.at.y - before.at.y).abs() > 1e-7
+            || (pending.angle_deg - before.angle_deg).abs() > 1e-7
+            || (pending.cable_exit.x - before.cable_exit.x).abs() > 1e-7
+            || (pending.cable_exit.y - before.cable_exit.y).abs() > 1e-7)
             .then_some(
                 mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
                     at: pending.at,
                     cable_exit: pending.cable_exit,
-                    angle_deg: None,
+                    angle_deg: Some(pending.angle_deg),
                 },
             ),
     }
@@ -786,6 +824,28 @@ fn start_drag(
         ViewerHandleTarget::Battery => {
             let battery = settings?.configuration()?.battery.clone()?;
             return Some(CaseGestureDraft::Battery {
+                mode: BatteryDragMode::Move,
+                pending: battery.clone(),
+                before: battery,
+                constraints: battery_constraints(scene)?,
+            });
+        }
+        ViewerHandleTarget::BatteryRotate => {
+            let battery = settings?.configuration()?.battery.clone()?;
+            let start_angle_offset_deg = start_point
+                .filter(|point| (point.y - battery.at.y).hypot(point.x - battery.at.x) > 1e-6)
+                .map_or(0.0, |point| {
+                    normalize_battery_angle_deg(
+                        (point.y - battery.at.y)
+                            .atan2(point.x - battery.at.x)
+                            .to_degrees()
+                            - battery.angle_deg,
+                    )
+                });
+            return Some(CaseGestureDraft::Battery {
+                mode: BatteryDragMode::Rotate {
+                    start_angle_offset_deg,
+                },
                 pending: battery.clone(),
                 before: battery,
                 constraints: battery_constraints(scene)?,
@@ -915,6 +975,68 @@ mod tests {
                 at: Vec2 { x: 0.0, y: 0.0 },
                 z: 0.0,
             },
+        }
+    }
+
+    fn rotate_test_battery() -> MechanicalBattery {
+        MechanicalBattery {
+            cable_width: Some(2.0),
+            size: boardstudio_model::model::Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 50.0, y: 50.0 },
+            cable_exit: Vec2 { x: 67.0, y: 50.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: true,
+            preset: None,
+        }
+    }
+
+    #[test]
+    fn battery_rotation_commits_the_angle_even_when_the_cell_does_not_move() {
+        let before = rotate_test_battery();
+        let mut draft = CaseGestureDraft::Battery {
+            mode: BatteryDragMode::Rotate {
+                start_angle_offset_deg: 0.0,
+            },
+            pending: before.clone(),
+            before: before.clone(),
+            constraints: MountMoveConstraints {
+                outer: vec![vec![
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 100.0, y: 0.0 },
+                    Vec2 { x: 100.0, y: 100.0 },
+                    Vec2 { x: 0.0, y: 100.0 },
+                ]],
+                holes: Vec::new(),
+            },
+        };
+        draft
+            .move_to(Vec2 { x: 50.0, y: 80.0 })
+            .expect("a quarter turn fits the free cell");
+        let pending = match &draft {
+            CaseGestureDraft::Battery { pending, .. } => pending.clone(),
+            _ => unreachable!("the draft is a battery gesture"),
+        };
+        assert_eq!(
+            pending.at, before.at,
+            "rotation must not translate the cell"
+        );
+        assert!((pending.angle_deg - 90.0).abs() < 1e-9);
+        assert_ne!(pending.cable_exit, before.cable_exit);
+        match draft_patch(draft) {
+            Some(mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
+                at,
+                cable_exit,
+                angle_deg,
+            }) => {
+                assert_eq!(at, before.at);
+                assert_eq!(cable_exit, pending.cable_exit);
+                assert_eq!(angle_deg, Some(pending.angle_deg));
+            }
+            other => panic!("expected a battery placement patch, got {other:?}"),
         }
     }
 
