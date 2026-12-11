@@ -1455,3 +1455,376 @@ fn perimeter_chamfer_bevels_rounded_concave_split_shells_and_conical_arcs_in_ste
         "rounded outer corner chamfers must export analytic CONICAL_SURFACE in STEP"
     );
 }
+
+fn sloped_pocket(
+    id: &str,
+    ring: boardstudio_contracts::ExactRing,
+    z_max: f64,
+    floor_origin: [f64; 3],
+    floor_normal: [f64; 3],
+) -> boardstudio_contracts::BodyOp {
+    boardstudio_contracts::BodyOp::SubtractSlopedPocket {
+        id: id.into(),
+        ring,
+        z_max,
+        floor_origin: Vec3 {
+            x: floor_origin[0],
+            y: floor_origin[1],
+            z: floor_origin[2],
+        },
+        floor_normal: Vec3 {
+            x: floor_normal[0],
+            y: floor_normal[1],
+            z: floor_normal[2],
+        },
+        semantic: Some(FeatureSemantic::BatteryPocket),
+    }
+}
+
+fn exact_volume(model: &crate::profile::ExactModel) -> f64 {
+    let (topology, faces) = model.shells().next().expect("one exact shell");
+    crate::layered::brep::shell_signed_volume(topology, faces).expect("exact shell volume")
+}
+
+#[test]
+fn sloped_pocket_typing_wedge_and_compound_tenting_exact_volume_round_trip() {
+    let typing = 6.0_f64.to_radians();
+    let tenting = 2.5_f64.to_radians();
+
+    // A linear floor removes exactly area * (z_max - floor_z(centroid)) of material.
+    let cases = [
+        (
+            "typing",
+            vec![clip_plane(
+                "typing-wedge",
+                [0.0, 0.0, 0.0],
+                [0.0, typing.sin(), -typing.cos()],
+            )],
+            exact_rect(20.0, 10.0, 40.0, 30.0),
+            [30.0, 20.0, 10.0],
+            [0.0, -0.2, -1.0],
+            400.0,
+            10.0,
+        ),
+        (
+            "compound",
+            vec![
+                clip_plane(
+                    "typing-wedge",
+                    [0.0, 0.0, 0.0],
+                    [0.0, typing.sin(), -typing.cos()],
+                ),
+                clip_plane(
+                    "tenting-tilt",
+                    [0.0, 0.0, 0.0],
+                    [tenting.sin(), 0.0, -tenting.cos()],
+                ),
+            ],
+            exact_rect(20.0, 20.0, 40.0, 40.0),
+            [30.0, 30.0, 10.0],
+            [0.1, -0.2, -1.0],
+            400.0,
+            10.0,
+        ),
+    ];
+    for (label, clips, ring, floor_origin, floor_normal, area, depth) in cases {
+        let base_ops = std::iter::once(extrude(
+            "stock",
+            exact_rect(0.0, 0.0, 100.0, 60.0),
+            0.0,
+            20.0,
+        ))
+        .chain(clips)
+        .collect::<Vec<_>>();
+        let base = ops_model(base_ops.clone());
+        let base_volume = exact_volume(&base);
+
+        let mut ops = base_ops;
+        ops.push(sloped_pocket(
+            "sloped-pocket",
+            ring,
+            20.0,
+            floor_origin,
+            floor_normal,
+        ));
+        let input = {
+            let mut ir = ops_case(ops, false);
+            ir.body.id = format!("sloped-{label}");
+            ir.body.name = "Sloped Pocket".into();
+            ir.body.kind = boardstudio_contracts::CaseKind::Tray;
+            ir.body.thickness = 20.0;
+            ir
+        };
+        // Preview must defer so its faceted mesh never disagrees with exact B-rep.
+        assert!(
+            crate::layered::preview::build(&input)
+                .expect("preview analysis")
+                .is_none(),
+            "{label}: sloped pocket must defer the preview mesh"
+        );
+        let model = crate::layered::build_layered_case(&input).expect("build sloped pocket");
+        let volume = exact_volume(&model);
+        assert!(
+            (base_volume - volume - area * depth).abs() < 1e-4,
+            "{label}: removed volume {} != {}",
+            base_volume - volume,
+            area * depth
+        );
+        assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 1, None, None);
+    }
+}
+
+#[test]
+fn sloped_pocket_cuts_into_a_lower_cavity_floor_above_a_typing_wedge() {
+    let typing = 6.0_f64.to_radians();
+    let base_ops = vec![
+        extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+        subtract_prism("cavity", exact_rect(10.0, 10.0, 90.0, 50.0), 8.0, 20.0),
+        clip_plane(
+            "typing-wedge",
+            [0.0, 0.0, 0.0],
+            [0.0, typing.sin(), -typing.cos()],
+        ),
+    ];
+    let base = ops_model(base_ops.clone());
+    let base_volume = exact_volume(&base);
+    let mut ops = base_ops;
+    ops.push(sloped_pocket(
+        "battery-bay",
+        exact_rect(30.0, 20.0, 50.0, 40.0),
+        8.0,
+        [40.0, 30.0, 6.0],
+        [0.0, -0.05, -1.0],
+    ));
+    let model = ops_model(ops);
+    let removed = base_volume - exact_volume(&model);
+    assert!(
+        (removed - 800.0).abs() < 1e-4,
+        "cavity floor pocket removed {removed} != 800"
+    );
+    assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 1, None, None);
+}
+
+#[test]
+fn sloped_pocket_full_circle_ring_keeps_semicircle_and_ellipse_topology() {
+    let typing = 6.0_f64.to_radians();
+    let circle = boardstudio_contracts::ExactRing {
+        start: Vec2 { x: 25.0, y: 20.0 },
+        segments: vec![boardstudio_contracts::RingSegment::Arc {
+            end: Vec2 { x: 25.0, y: 20.0 },
+            center: Vec2 { x: 20.0, y: 20.0 },
+            ccw: true,
+        }],
+    };
+    let base_ops = vec![
+        extrude("stock", exact_rect(0.0, 0.0, 40.0, 40.0), 0.0, 10.0),
+        clip_plane(
+            "typing-wedge",
+            [0.0, 0.0, 0.0],
+            [0.0, typing.sin(), -typing.cos()],
+        ),
+    ];
+    let base_volume = exact_volume(&ops_model(base_ops.clone()));
+    let mut ops = base_ops;
+    ops.push(sloped_pocket(
+        "round-bay",
+        circle,
+        10.0,
+        [20.0, 20.0, 5.0],
+        [0.0, -0.2, -1.0],
+    ));
+    let model = ops_model(ops);
+    let expected = std::f64::consts::PI * 25.0 * 5.0;
+    let removed = base_volume - exact_volume(&model);
+    assert!(
+        (removed - expected).abs() < 1e-4,
+        "circular pocket removed {removed} != {expected}"
+    );
+    let ellipse_edges = model
+        .shells()
+        .flat_map(|(topology, _)| topology.edges.iter())
+        .filter(|edge| matches!(edge.curve, crate::layered::brep::EdgeCurve::Ellipse { .. }))
+        .count();
+    assert_eq!(ellipse_edges, 2, "full circle must split into two ellipses");
+    assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 1, None, None);
+}
+
+#[test]
+fn sloped_pocket_rounded_ring_emits_exact_ellipse_and_cylinder_trims() {
+    let typing = 6.0_f64.to_radians();
+    let ring = exact_rounded_rect(20.0, 10.0, 40.0, 30.0, 4.0);
+    let area = 20.0 * 20.0 - (4.0 - std::f64::consts::PI) * 4.0 * 4.0;
+    let depth = 10.0;
+    let model = ops_model(vec![
+        extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+        clip_plane(
+            "typing-wedge",
+            [0.0, 0.0, 0.0],
+            [0.0, typing.sin(), -typing.cos()],
+        ),
+        sloped_pocket(
+            "rounded-pocket",
+            ring,
+            20.0,
+            [30.0, 20.0, 10.0],
+            [0.0, -0.2, -1.0],
+        ),
+    ]);
+    let base = ops_model(vec![
+        extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+        clip_plane(
+            "typing-wedge",
+            [0.0, 0.0, 0.0],
+            [0.0, typing.sin(), -typing.cos()],
+        ),
+    ]);
+    let base_volume = exact_volume(&base);
+    let pocket_volume = exact_volume(&model);
+    let expected_removed = area * depth;
+    assert!(
+        (base_volume - pocket_volume - expected_removed).abs() < 1e-4,
+        "rounded pocket removed {} != {expected_removed}",
+        base_volume - pocket_volume
+    );
+    let ellipse_edges = model
+        .shells()
+        .flat_map(|(topology, _)| topology.edges.iter())
+        .filter(|edge| matches!(edge.curve, crate::layered::brep::EdgeCurve::Ellipse { .. }))
+        .count();
+    assert!(
+        ellipse_edges > 0,
+        "sloped pocket floor arcs must use exact ellipse trims"
+    );
+    let (_, step, _) =
+        assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 1, None, None);
+    assert!(
+        step.contains("ELLIPSE("),
+        "rounded sloped pocket must export analytic ELLIPSE in STEP"
+    );
+    assert!(
+        step.contains("CYLINDRICAL_SURFACE("),
+        "sloped pocket side walls must export analytic CYLINDRICAL_SURFACE in STEP"
+    );
+}
+
+#[test]
+fn sloped_pocket_rejects_piercing_outside_and_colliding_geometry() {
+    let typing = 6.0_f64.to_radians();
+    let wedge = clip_plane(
+        "typing-wedge",
+        [0.0, 0.0, 0.0],
+        [0.0, typing.sin(), -typing.cos()],
+    );
+    let reject = |ops: Vec<boardstudio_contracts::BodyOp>, fragment: &str, context: &str| {
+        let input = ops_case(ops, false);
+        crate::test_support::assert_rejected(
+            crate::layered::build_layered_case(&input),
+            fragment,
+            context,
+        );
+    };
+
+    reject(
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+            wedge.clone(),
+            sloped_pocket(
+                "piercing",
+                exact_rect(20.0, 10.0, 40.0, 30.0),
+                20.0,
+                [30.0, 20.0, 2.0],
+                [0.0, -0.5, -1.0],
+            ),
+        ],
+        "pierces",
+        "pocket floor below the typing-wedge underside must be rejected",
+    );
+    reject(
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+            wedge.clone(),
+            sloped_pocket(
+                "outside",
+                exact_rect(90.0, 10.0, 110.0, 30.0),
+                20.0,
+                [95.0, 20.0, 10.0],
+                [0.0, 0.0, -1.0],
+            ),
+        ],
+        "entry face",
+        "pocket ring outside the top entry face must be rejected",
+    );
+    reject(
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 40.0, 40.0), 0.0, 10.0),
+            subtract_cylinder("through-hole", 20.0, 20.0, 4.0, 0.0, 10.0),
+            sloped_pocket(
+                "swallows-hole",
+                exact_rect(10.0, 10.0, 30.0, 30.0),
+                10.0,
+                [20.0, 20.0, 4.0],
+                [0.0, 0.0, -1.0],
+            ),
+        ],
+        "collides",
+        "pocket overlapping an existing bore must be rejected",
+    );
+    reject(
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 40.0, 40.0), 0.0, 10.0),
+            sloped_pocket(
+                "at-top",
+                exact_rect(10.0, 10.0, 20.0, 20.0),
+                10.0,
+                [15.0, 15.0, 10.0],
+                [0.0, 0.0, -1.0],
+            ),
+        ],
+        "strictly above z_max",
+        "pocket floor at the top face must be rejected",
+    );
+    reject(
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 40.0, 40.0), 0.0, 10.0),
+            sloped_pocket(
+                "upward",
+                exact_rect(10.0, 10.0, 20.0, 20.0),
+                10.0,
+                [15.0, 15.0, 5.0],
+                [0.0, 0.0, 1.0],
+            ),
+        ],
+        "face downward",
+        "upward floor normal must be rejected",
+    );
+}
+
+#[test]
+fn pure_tenting_bottom_perimeter_chamfer_builds_exact_and_preview() {
+    let tenting = 10.0_f64.to_radians();
+    let mut input = ops_case(
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 40.0, 30.0), 0.0, 12.0),
+            clip_plane(
+                "tenting-tilt",
+                [0.0, 0.0, 2.0],
+                [tenting.sin(), 0.0, -tenting.cos()],
+            ),
+            perimeter_chamfer("chamfer:bottom", 0.5, false),
+        ],
+        false,
+    );
+    input.body.id = "pure-tenting".into();
+    input.body.name = "Pure Tenting".into();
+    input.body.thickness = 12.0;
+    let model = crate::layered::build_layered_case(&input)
+        .expect("pure tenting bottom chamfer exact build");
+    assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 1, None, None);
+    let preview = crate::layered::preview::build(&input)
+        .expect("pure tenting preview analysis")
+        .expect("pure tenting bottom chamfer keeps the fast preview");
+    assert!(
+        !preview.positions.is_empty(),
+        "pure tenting preview mesh must contain triangles"
+    );
+}

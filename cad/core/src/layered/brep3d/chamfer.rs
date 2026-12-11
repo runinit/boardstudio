@@ -82,7 +82,7 @@ fn select_target_caps(
             continue;
         }
         let (_, _, _, n) = face_outward_normal(face)?;
-        if n.z < -0.5 && n.y < -1e-4 {
+        if n.z < -0.5 && n.x.hypot(n.y) > 1e-4 {
             let min_face_z = face.rings[0]
                 .iter()
                 .map(|&eu| topology.vertices[eu.vertices(topology)[0]].z)

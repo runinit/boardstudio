@@ -70,11 +70,12 @@ fn clip_plane_straddles_cone(ops: &[BodyOp], clips: &[BodyOp]) -> bool {
 pub fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, String> {
     case_context(input, || check_coordinates(input))?;
     if input.body.pcb_source.is_some()
-        || input
-            .body
-            .ops
-            .iter()
-            .any(|op| matches!(op, BodyOp::CrossBore { .. }))
+        || input.body.ops.iter().any(|op| {
+            matches!(
+                op,
+                BodyOp::CrossBore { .. } | BodyOp::SubtractSlopedPocket { .. }
+            )
+        })
     {
         return Ok(None);
     }

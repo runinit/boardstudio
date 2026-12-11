@@ -7,6 +7,7 @@ pub(super) mod chamfer;
 pub(super) mod clip;
 pub(super) mod cross_bore;
 pub(super) mod geom;
+pub(super) mod sloped_pocket;
 
 pub(super) use super::brep::wrap_angle;
 pub(super) use geom::{
@@ -44,6 +45,21 @@ pub(super) fn apply_op(region: Region, op: &BodyOp) -> Result<Region, String> {
         BodyOp::PerimeterChamfer { id, size, top, .. } => {
             chamfer::chamfer_region(region, id, *size, *top)
         }
+        BodyOp::SubtractSlopedPocket {
+            id,
+            ring,
+            z_max,
+            floor_origin,
+            floor_normal,
+            ..
+        } => sloped_pocket::subtract_sloped_pocket_region(
+            region,
+            id,
+            ring,
+            *z_max,
+            Point3::new(floor_origin.x, floor_origin.y, floor_origin.z),
+            Vector3::new(floor_normal.x, floor_normal.y, floor_normal.z),
+        ),
         _ => Err("unsupported non-3D op in brep3d".into()),
     }
 }

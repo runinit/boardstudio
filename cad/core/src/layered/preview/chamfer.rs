@@ -85,7 +85,7 @@ fn select_target_plane(shell: &[Triangle], top: bool) -> Option<(Point3, Vector3
         let Some(n) = tri_normal(tri) else {
             continue;
         };
-        if n.z < -0.5 && n.y < -1e-4 {
+        if n.z < -0.5 && n.x.hypot(n.y) > 1e-4 {
             let tri_min = tri.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
             if (tri_min - min_z).abs() <= B_REP_EPS {
                 return Some((tri[0], n));
