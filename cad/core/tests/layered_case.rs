@@ -1051,3 +1051,42 @@ fn magnetic_rails_and_discrete_magnets_with_step_rabbet_export_watertight_stl_an
         "discrete-magnets/top-case",
     );
 }
+
+#[test]
+fn sloped_battery_bays_build_mesh_and_export_in_cad() {
+    let cases: Vec<(String, PreparedCaseAssemblyIR)> = serde_json::from_str(include_str!(
+        "fixtures/layered/sloped-battery-bays.prepared.json"
+    ))
+    .unwrap();
+    assert_eq!(cases.len(), 4, "expected four sloped battery bay fixtures");
+
+    for (label, assembly) in cases {
+        assert!(!assembly.bodies.is_empty(), "{label}");
+        for body in &assembly.bodies {
+            let context = format!("{label} / {}", body.body.id);
+            let model =
+                build_case(body).unwrap_or_else(|error| panic!("{context}: build: {error}"));
+            let analysis = checked_meshes(&model, &context);
+            assert!(
+                signed_volume(analysis_triangles(&analysis)) > 0.,
+                "{context}"
+            );
+            let step =
+                export_step(&model).unwrap_or_else(|error| panic!("{context}: STEP: {error}"));
+            let step = std::str::from_utf8(&step).unwrap();
+            assert!(
+                step.contains("MANIFOLD_SOLID_BREP(") && step.ends_with("END-ISO-10303-21;\n"),
+                "{context}: incomplete STEP solid"
+            );
+            if label == "cnc-compound-filleted" && body.body.id == "bottom" {
+                assert!(
+                    step.contains("ELLIPSE(") && step.contains("CYLINDRICAL_SURFACE("),
+                    "{context}: filleted sloped pocket must export analytic ELLIPSE + CYLINDRICAL_SURFACE"
+                );
+            }
+            let (bytes, report) = export_stl_with_report(&model, ExportMeshOptions::default())
+                .unwrap_or_else(|error| panic!("{context}: STL: {error}"));
+            verify_binary_stl(&bytes, &report);
+        }
+    }
+}

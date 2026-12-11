@@ -3,6 +3,7 @@
 use super::clearance;
 use super::foam::{FoamClearanceCache, add_foam_clearance, fallback_foam_geometry};
 use super::profiles::{is_switch_position, supports_both_choc_versions, transform_part_points};
+use super::tilt::SlopedUnderside;
 use super::types::{MechanicalResolver, builtin_profile};
 use crate::geometry2d::{convex_hull as convex_envelope, inside_outline, same_ring};
 use crate::hash::sha256_hex;
@@ -834,7 +835,8 @@ pub fn resolve_battery_space(
             );
             return None;
         }
-        let envelope = battery_envelope(battery, config.clearance);
+        let sloped = sloped_plane_for_battery(config, battery);
+        let envelope = effective_battery_envelope(battery, sloped.as_ref(), config.clearance);
         if ![
             battery.at.x,
             battery.at.y,
@@ -868,7 +870,13 @@ pub fn resolve_battery_space(
                 vec!["battery".into()],
             );
         } else {
-            let access = battery_access_envelope(battery, envelope, cable_width, config.clearance);
+            let access = effective_battery_access_envelope(
+                battery,
+                sloped.as_ref(),
+                envelope,
+                cable_width,
+                config.clearance,
+            );
             if !crate::geometry2d::polygon_within_contours(&access, contours) {
                 resolver.issue(
                     "battery-cable-containment",
@@ -1120,6 +1128,186 @@ pub fn battery_keepout(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
     )
 }
 
+/// Returns the sloped underside unit plane when `battery` is recessed and configured
+/// to follow a supported underside tilt. The orientation and XY projection depend only
+/// on tilt angles, so dummy XY bounds are used safely.
+pub fn sloped_plane_for_battery(
+    config: &MechanicalConfiguration,
+    battery: &MechanicalBattery,
+) -> Option<SlopedUnderside> {
+    (battery.recess_in_wedge
+        && battery.follow_underside
+        && SlopedUnderside::supports_wedge_recess(config))
+    .then(|| {
+        SlopedUnderside::from_tilt_angles(
+            config.exterior_profile.typing_angle_deg,
+            config.exterior_profile.tenting_angle_deg,
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 1.0, y: 1.0 },
+            0.0,
+        )
+    })
+    .flatten()
+}
+
+/// Offsets a convex 2D polygon outward by `margin` mm via edge-line intersections.
+fn expand_convex_polygon(hull: &[Vec2], margin: f64) -> Vec<Vec2> {
+    if !margin.is_finite() || margin <= 0.0 || hull.len() < 3 {
+        return hull.to_vec();
+    }
+    let mut pts = Vec::with_capacity(hull.len());
+    for &p in hull {
+        let duplicate = pts
+            .last()
+            .is_some_and(|prev: &Vec2| (p.x - prev.x).hypot(p.y - prev.y) <= 1e-9);
+        if !duplicate {
+            pts.push(p);
+        }
+    }
+    if pts.len() >= 2
+        && let (Some(&first), Some(&last)) = (pts.first(), pts.last())
+        && (first.x - last.x).hypot(first.y - last.y) <= 1e-9
+    {
+        pts.pop();
+    }
+    let n = pts.len();
+    if n < 3 {
+        return hull.to_vec();
+    }
+    if boardstudio_contracts::polygon_signed_area(&pts) < 0.0 {
+        pts.reverse();
+    }
+    let mut normals = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len = dx.hypot(dy);
+        if len <= 1e-12 {
+            return hull.to_vec();
+        }
+        // CCW edge: outward unit normal points right of `(dx, dy)`.
+        normals.push(Vec2 {
+            x: dy / len,
+            y: -dx / len,
+        });
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let v = pts[i];
+        let n_prev = normals[(i + n - 1) % n];
+        let n_curr = normals[i];
+        let det = n_prev.x * n_curr.y - n_prev.y * n_curr.x;
+        if det.abs() > 1e-6 {
+            let d_prev = n_prev.x * v.x + n_prev.y * v.y + margin;
+            let d_curr = n_curr.x * v.x + n_curr.y * v.y + margin;
+            out.push(Vec2 {
+                x: (d_prev * n_curr.y - n_prev.y * d_curr) / det,
+                y: (n_prev.x * d_curr - d_prev * n_curr.x) / det,
+            });
+        } else {
+            out.push(Vec2 {
+                x: v.x + n_curr.x * margin,
+                y: v.y + n_curr.y * margin,
+            });
+        }
+    }
+    out
+}
+
+/// Exact 2D convex shadow of all 8 corners of a sloped battery cell, expanded by `margin`.
+pub fn sloped_battery_envelope(
+    battery: &MechanicalBattery,
+    sloped: &SlopedUnderside,
+    margin: f64,
+) -> Vec<Vec2> {
+    let pose = sloped.battery_pose_on_floor(battery, 0.0);
+    let hx = battery.size.x / 2.0;
+    let hy = battery.size.y / 2.0;
+    let hz = battery.size.z / 2.0;
+    let mut corners = Vec::with_capacity(8);
+    for sx in [-1.0, 1.0] {
+        for sy in [-1.0, 1.0] {
+            for sz in [-1.0, 1.0] {
+                let p = pose.transform_point(Vec3 {
+                    x: sx * hx,
+                    y: sy * hy,
+                    z: sz * hz,
+                });
+                corners.push(Vec2 { x: p.x, y: p.y });
+            }
+        }
+    }
+    let hull = convex_envelope(corners);
+    expand_convex_polygon(&hull, margin)
+}
+
+/// Battery body envelope accounting for underside tilt when `sloped` is active.
+pub fn effective_battery_envelope(
+    battery: &MechanicalBattery,
+    sloped: Option<&SlopedUnderside>,
+    margin: f64,
+) -> Vec<Vec2> {
+    match sloped {
+        Some(plane) => sloped_battery_envelope(battery, plane, margin),
+        None => battery_envelope(battery, margin),
+    }
+}
+
+fn effective_battery_access_envelope(
+    battery: &MechanicalBattery,
+    sloped: Option<&SlopedUnderside>,
+    mut access_points: Vec<Vec2>,
+    cable_width: f64,
+    margin: f64,
+) -> Vec<Vec2> {
+    if let Some(plane) = sloped {
+        let rel = Vec2 {
+            x: battery.cable_exit.x - battery.at.x,
+            y: battery.cable_exit.y - battery.at.y,
+        };
+        let (ux, uy) = battery_local_frame(battery.angle_deg);
+        let lx = rel.x * ux.x + rel.y * ux.y;
+        let ly = rel.x * uy.x + rel.y * uy.y;
+        let posed = plane
+            .battery_pose_on_floor(battery, 0.0)
+            .transform_point(Vec3 {
+                x: lx,
+                y: ly,
+                z: 0.0,
+            });
+        let clearance = cable_width / 2.0 + margin;
+        access_points.extend(crate::geometry2d::rect_corners(
+            Vec2 {
+                x: posed.x - clearance,
+                y: posed.y - clearance,
+            },
+            Vec2 {
+                x: posed.x + clearance,
+                y: posed.y + clearance,
+            },
+        ));
+    }
+    battery_access_envelope(battery, access_points, cable_width, margin)
+}
+
+/// Cell-and-cable keepout accounting for underside tilt when `sloped` is active.
+pub fn effective_battery_keepout(
+    battery: &MechanicalBattery,
+    sloped: Option<&SlopedUnderside>,
+    margin: f64,
+) -> Vec<Vec2> {
+    let envelope = effective_battery_envelope(battery, sloped, margin);
+    effective_battery_access_envelope(
+        battery,
+        sloped,
+        envelope,
+        battery.cable_width.unwrap_or(2.0),
+        margin,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1273,5 +1461,67 @@ mod tests {
         let (_, max) = crate::geometry2d::points_bounds(&keepout);
         assert!(max.x >= 40.4);
         assert!(max.y >= 3.4);
+    }
+
+    #[test]
+    fn sloped_battery_envelope_and_keepout_enclose_all_eight_tilted_corners() {
+        let margin = 0.3;
+        let assert_encloses = |typing_deg: f64, tenting_deg: f64, angle_deg: f64| {
+            let mut battery = battery_fixture();
+            battery.angle_deg = angle_deg;
+            battery.follow_underside = true;
+            let sloped = SlopedUnderside::from_tilt_angles(
+                typing_deg,
+                tenting_deg,
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: 100.0, y: 60.0 },
+                0.0,
+            )
+            .expect("tilted plane");
+            let env = sloped_battery_envelope(&battery, &sloped, margin);
+            let keepout = effective_battery_keepout(&battery, Some(&sloped), margin);
+            let pose = sloped.battery_pose_on_floor(&battery, 0.0);
+            for poly in [&env, &keepout] {
+                for sx in [-1.0, 1.0] {
+                    for sy in [-1.0, 1.0] {
+                        for sz in [-1.0, 1.0] {
+                            let corner = pose.transform_point(Vec3 {
+                                x: sx * battery.size.x / 2.0,
+                                y: sy * battery.size.y / 2.0,
+                                z: sz * battery.size.z / 2.0,
+                            });
+                            let xy = Vec2 {
+                                x: corner.x,
+                                y: corner.y,
+                            };
+                            assert!(
+                                boardstudio_contracts::polygon_contains(poly, xy),
+                                "tilted ({typing_deg}, {tenting_deg}, yaw {angle_deg}) corner {xy:?} outside polygon"
+                            );
+                            let dist = crate::geometry2d::point_ring_distance(xy, poly);
+                            assert!(
+                                dist >= margin - 1e-6,
+                                "tilted ({typing_deg}, {tenting_deg}, yaw {angle_deg}) corner {xy:?} distance {dist} < {margin}"
+                            );
+                        }
+                    }
+                }
+            }
+        };
+
+        assert_encloses(6.0, 0.0, 0.0);
+        assert_encloses(0.0, 10.0, 0.0);
+        assert_encloses(0.0, -10.0, 0.0);
+        assert_encloses(6.0, 8.0, 30.0);
+
+        let battery = battery_fixture();
+        assert_eq!(
+            effective_battery_envelope(&battery, None, margin),
+            battery_envelope(&battery, margin)
+        );
+        assert_eq!(
+            effective_battery_keepout(&battery, None, margin),
+            battery_keepout(&battery, margin)
+        );
     }
 }

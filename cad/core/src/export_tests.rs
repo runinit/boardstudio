@@ -1780,7 +1780,7 @@ fn sloped_pocket_rejects_piercing_outside_and_colliding_geometry() {
                 [0.0, 0.0, -1.0],
             ),
         ],
-        "strictly above z_max",
+        "strictly below z_max",
         "pocket floor at the top face must be rejected",
     );
     reject(
@@ -1826,5 +1826,45 @@ fn pure_tenting_bottom_perimeter_chamfer_builds_exact_and_preview() {
     assert!(
         !preview.positions.is_empty(),
         "pure tenting preview mesh must contain triangles"
+    );
+}
+
+#[test]
+fn sloped_pocket_checks_blind_bores_against_local_floor_elevation() {
+    // Pocket covers x=[30,50], y=[20,40], z_max=20, with linear floor_z(y) = 14 - 0.25*(y - 20),
+    // ranging from 14.0 at y=20 down to 9.0 (global z_min) at y=40.
+    let make_ops = |bore_y: f64| {
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+            subtract_cylinder("blind-bore", 40.0, bore_y, 2.0, 0.0, 11.5),
+            sloped_pocket(
+                "battery-bay",
+                exact_rect(30.0, 20.0, 50.0, 40.0),
+                20.0,
+                [40.0, 20.0, 14.0],
+                [0.0, -0.25, -1.0],
+            ),
+        ]
+    };
+
+    // Under y=24, local floor is 13.0 > bore top 11.5 (above global z_min 9.0): valid.
+    let valid_model = ops_model(make_ops(24.0));
+    let stock_volume = 100.0 * 60.0 * 20.0;
+    let bore_volume = std::f64::consts::PI * 4.0 * 11.5;
+    let pocket_volume = 20.0 * 20.0 * (20.0 - 11.5);
+    let expected = stock_volume - bore_volume - pocket_volume;
+    assert!(
+        (exact_volume(&valid_model) - expected).abs() < 1e-4,
+        "got {}, expected {expected}",
+        exact_volume(&valid_model)
+    );
+    assert_stl_and_step_roundtrip(&valid_model, ExportMeshOptions::default(), 1, None, None);
+
+    // Under y=36, local floor drops to 10.0 < bore top 11.5: collides.
+    let colliding = ops_case(make_ops(36.0), false);
+    crate::test_support::assert_rejected(
+        crate::layered::build_layered_case(&colliding),
+        "collides",
+        "blind bore rising above the local sloped floor must be rejected",
     );
 }

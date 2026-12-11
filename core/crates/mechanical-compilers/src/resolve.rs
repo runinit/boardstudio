@@ -232,6 +232,7 @@ fn resolve_battery_and_datums(
     component_volumes: &[(String, CaseOpening)],
     floor_z: f64,
     contours: &[Contour],
+    frame_contours: &[Contour],
 ) -> Option<(datums::EnclosureDatums, Vec<Contour>)> {
     let BatterySpace {
         height: battery_height,
@@ -244,7 +245,12 @@ fn resolve_battery_and_datums(
             .battery
             .as_ref()
             .map_or(-resolver.config.pcb_thickness, |battery| {
-                let envelope = part_geometry::battery_keepout(battery, resolver.config.clearance);
+                let sloped = part_geometry::sloped_plane_for_battery(resolver.config, battery);
+                let envelope = part_geometry::effective_battery_keepout(
+                    battery,
+                    sloped.as_ref(),
+                    resolver.config.clearance,
+                );
                 let bounds = crate::geometry2d::points_bounds(&envelope);
                 keepouts.battery_ceiling_z(&envelope, bounds, resolver.config.clearance)
             });
@@ -259,8 +265,12 @@ fn resolve_battery_and_datums(
                 && has_tilt
                 && SlopedUnderside::supports_wedge_recess(resolver.config) =>
         {
-            let (lo, hi) = crate::geometry2d::contour_bounds(contours);
-            let envelope = part_geometry::battery_keepout(battery, resolver.config.clearance);
+            let wedge_bounds_contours = if frame_contours.is_empty() {
+                contours
+            } else {
+                frame_contours
+            };
+            let (lo, hi) = crate::geometry2d::contour_bounds(wedge_bounds_contours);
             match SlopedUnderside::from_tilt_angles(
                 resolver.config.exterior_profile.typing_angle_deg,
                 resolver.config.exterior_profile.tenting_angle_deg,
@@ -269,17 +279,17 @@ fn resolve_battery_and_datums(
                 0.0,
             ) {
                 Some(sloped) if battery.follow_underside => (
-                    sloped.sloped_battery_wedge_gain(
-                        battery,
-                        &envelope,
-                        resolver.config.bottom_thickness,
-                    ),
+                    sloped.sloped_battery_wedge_gain(battery, resolver.config.bottom_thickness),
                     true,
                 ),
-                Some(sloped) => (
-                    sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness),
-                    false,
-                ),
+                Some(sloped) => {
+                    let envelope =
+                        part_geometry::battery_keepout(battery, resolver.config.clearance);
+                    (
+                        sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness),
+                        false,
+                    )
+                }
                 None => (0.0, false),
             }
         }
@@ -675,6 +685,7 @@ fn resolve_inner(
         &component_volumes,
         floor_z,
         contours,
+        &frame_contours,
     ) else {
         return (resolver.result, None, stage1_only());
     };

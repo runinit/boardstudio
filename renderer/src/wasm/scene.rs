@@ -1112,8 +1112,8 @@ fn append_battery(
     };
     let (cos, sin) = (theta.cos(), theta.sin());
     // Sloped placements carry a rigid pose whose axes already fold in the yaw;
-    // any non-finite pose falls through to the byte-identical horizontal path.
-    if let Some(pose) = battery.pose.as_ref().filter(|pose| pose.is_finite()) {
+    // any non-rigid or non-finite pose falls through to the byte-identical horizontal path.
+    if let Some(pose) = battery.pose.as_ref().filter(|pose| pose.is_valid_rigid()) {
         return append_battery_posed(output, input, battery, pose, offset, cos, sin);
     }
     let push_box =
@@ -2284,21 +2284,53 @@ mod battery_rotation_tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    fn non_finite_pose_falls_back_to_the_legacy_horizontal_path() {
-        let mut fallback = battery([20.0, 0.0], 0.0);
-        fallback.pose = Some(Pose3Input {
-            origin: Vec3Input {
-                x: f32::NAN,
-                ..Vec3Input::default()
-            },
-            ..Pose3Input::default()
-        });
+    fn non_finite_or_non_rigid_pose_falls_back_to_the_legacy_horizontal_path() {
         let legacy = build(battery([20.0, 0.0], 0.0));
-        let posed = build(fallback);
-        assert_eq!(legacy.objects.len(), posed.objects.len());
-        for (expected, actual) in legacy.objects.iter().zip(&posed.objects) {
-            assert_eq!(position_bits(expected), position_bits(actual));
-            assert_eq!(normal_bits(expected), normal_bits(actual));
+        let bad_poses = [
+            Pose3Input {
+                origin: Vec3Input {
+                    x: f32::NAN,
+                    ..Vec3Input::default()
+                },
+                ..tilt_pose([20.0, 0.0, -3.1])
+            },
+            Pose3Input::default(),
+            Pose3Input {
+                x_axis: Vec3Input {
+                    x: 2.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                ..tilt_pose([20.0, 0.0, -3.1])
+            },
+            Pose3Input {
+                z_axis: Vec3Input {
+                    x: 0.0,
+                    y: 0.0,
+                    z: -1.0,
+                },
+                y_axis: Vec3Input {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+                x_axis: Vec3Input {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                ..tilt_pose([20.0, 0.0, -3.1])
+            },
+        ];
+        for bad_pose in bad_poses {
+            let mut fallback = battery([20.0, 0.0], 0.0);
+            fallback.pose = Some(bad_pose);
+            let posed = build(fallback);
+            assert_eq!(legacy.objects.len(), posed.objects.len());
+            for (expected, actual) in legacy.objects.iter().zip(&posed.objects) {
+                assert_eq!(position_bits(expected), position_bits(actual));
+                assert_eq!(normal_bits(expected), normal_bits(actual));
+            }
         }
     }
 }

@@ -906,3 +906,132 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
         "CAD fixtures must match valid Core matrix rows"
     );
 }
+
+#[test]
+fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
+    use boardstudio_core::mechanical::inputs::effective_document;
+    use boardstudio_core::mechanical::resolve;
+    use boardstudio_core::model::{
+        BodyOp, ExteriorProfileSpec, HardwareTopology::Split, ManufacturingProcessProfile,
+        MechanicalBattery, MechanicalBottomStyle::Shell, MechanicalMount::Tray, PlateMethod, Vec3,
+    };
+
+    let base_doc = || {
+        let mut document = cross_board_closure_document();
+        let hardware = document.hardware.as_mut().unwrap();
+        hardware.topology = Split;
+        for index in 0..document.boards.len() {
+            add_board_outline(
+                &mut document,
+                index,
+                Vec2 { x: 4.0, y: 0.0 },
+                Vec2 { x: 160.0, y: 120.0 },
+            );
+        }
+        document
+    };
+    let target = instance_target("right");
+    let bless = std::env::var_os("BLESS_MECHANICAL_FIXTURES").is_some();
+    let expected: Vec<(String, serde_json::Value)> = serde_json::from_str(include_str!(
+        "../../../cad/core/tests/fixtures/layered/sloped-battery-bays.prepared.json"
+    ))
+    .unwrap();
+    let mut blessed = Vec::new();
+
+    for (label, typing_deg, tenting_deg, angle_deg, cnc) in [
+        ("printed-typing-6", 6.0, 0.0, 0.0, false),
+        ("printed-tenting-neg8", 0.0, -8.0, 0.0, false),
+        ("printed-compound-yaw", 6.0, 8.0, 25.0, false),
+        ("cnc-compound-filleted", 6.0, 8.0, 0.0, true),
+    ] {
+        let mut document = base_doc();
+        let right = &mut document.hardware.as_mut().unwrap().instances[1];
+        let config = right.mechanical.as_mut().unwrap();
+        config.mount = Tray;
+        config.bottom_style = Some(Shell);
+        config.exterior_profile = ExteriorProfileSpec {
+            typing_angle_deg: typing_deg,
+            tenting_angle_deg: tenting_deg,
+            ..ExteriorProfileSpec::default()
+        };
+        if cnc {
+            config.method = PlateMethod::Cnc;
+            let mut process = boardstudio_core::mechanical::default_layer_process(
+                "bottom",
+                PlateMethod::Cnc,
+                3.0,
+            );
+            process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+            process.material =
+                ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+            config.part_processes = Some(vec![process]);
+        }
+        let (sin, cos) = f64::to_radians(angle_deg).sin_cos();
+        config.battery = Some(MechanicalBattery {
+            cable_width: None,
+            size: Vec3 {
+                x: 24.0,
+                y: 16.0,
+                z: 3.0,
+            },
+            at: Vec2::default(),
+            cable_exit: Vec2 {
+                x: 16.0 * cos,
+                y: 16.0 * sin,
+            },
+            angle_deg,
+            recess_in_wedge: true,
+            follow_underside: true,
+            preset: None,
+        });
+        config.mounts = Vec::new();
+        config.closure_mounts = Some(Vec::new());
+
+        let (effective, contours) = effective_document(&document, &target).unwrap();
+        let assembly = resolve(&effective, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{label}: {:?}",
+            assembly.diagnostics
+        );
+        assert!(
+            assembly.battery_pose.is_some(),
+            "{label}: expected posed battery"
+        );
+        let prepared = boardstudio_core::CoreEngine::prepare_case(&assembly.case)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let bottom = prepared
+            .bodies
+            .iter()
+            .find(|body| body.body.id == "bottom")
+            .expect("bottom body");
+        assert!(
+            bottom
+                .body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::SubtractSlopedPocket { .. })),
+            "{label}: expected SubtractSlopedPocket on bottom"
+        );
+        let actual: serde_json::Value = serde_json::to_value(&prepared).unwrap();
+        if bless {
+            blessed.push((label.to_owned(), actual));
+        } else {
+            let found = expected
+                .iter()
+                .find(|(key, _)| key == label)
+                .unwrap_or_else(|| panic!("missing sloped battery fixture '{label}'"));
+            assert_eq!(actual, found.1, "{label}: fixture drifted from Core output");
+        }
+    }
+
+    if bless {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../cad/core/tests/fixtures/layered/sloped-battery-bays.prepared.json");
+        let mut text = serde_json::to_string_pretty(&blessed).unwrap();
+        text.push('\n');
+        std::fs::write(&path, text).unwrap();
+    } else {
+        assert_eq!(expected.len(), 4);
+    }
+}

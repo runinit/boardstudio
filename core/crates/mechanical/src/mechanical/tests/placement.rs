@@ -1231,7 +1231,7 @@ fn follow_underside_keeps_the_choice_and_scores_the_sloped_pocket() {
     let sloped = SlopedUnderside::from_tilt_angles(6.0, 0.0, lo, hi, 0.0).expect("typing wedge");
     let points = crate::mechanical::part_geometry::battery_keepout(&placed, config.clearance);
     assert!(
-        sloped.sloped_battery_wedge_gain(&placed, &points, config.bottom_thickness)
+        sloped.sloped_battery_wedge_gain(&placed, config.bottom_thickness)
             > sloped.wedge_gain_for_polygon(&points, config.bottom_thickness)
     );
 }

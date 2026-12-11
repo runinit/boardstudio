@@ -1205,6 +1205,46 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_sloped_pocket_does_not_require_multi_setup() {
+        let mut body = crate::mechanical::profiles::plate_case_ir(
+            0,
+            "bottom",
+            "Bottom",
+            "board",
+            Some(-4.0),
+            7.0,
+            vec![rectangle(0.0, 0.0, 50.0, 50.0)],
+        );
+        body.body.ops = vec![
+            BodyOp::Extrude {
+                id: "bottom-stock:0".into(),
+                outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
+                holes: vec![],
+                z_min: -4.0,
+                z_max: 3.0,
+                semantic: None,
+            },
+            BodyOp::SubtractSlopedPocket {
+                id: "battery-pocket".into(),
+                ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
+                z_max: 3.0,
+                floor_origin: Vec3 {
+                    x: 25.0,
+                    y: 10.0,
+                    z: -2.0,
+                },
+                floor_normal: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: -1.0,
+                },
+                semantic: Some(FeatureSemantic::BatteryPocket),
+            },
+        ];
+        assert!(!rules::requires_multi_setup(&body.body));
+    }
+
+    #[test]
     fn strict_cnc_plastic_battery_pocket_near_mount_bore_does_not_fail_web() {
         let (mut config, mut body) = wedge_bottom(-0.5);
         let process = config

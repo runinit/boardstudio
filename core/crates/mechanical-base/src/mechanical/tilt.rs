@@ -299,7 +299,6 @@ impl SlopedUnderside {
     pub fn sloped_battery_wedge_gain(
         &self,
         battery: &MechanicalBattery,
-        _pocket_points: &[Vec2],
         bottom_thickness: f64,
     ) -> f64 {
         let z_pocket_at_center = self.height_at(battery.at) + bottom_thickness / self.cos;
@@ -802,7 +801,7 @@ mod tests {
             },
         ];
         let bottom_thickness = 1.5;
-        let gain = sloped.sloped_battery_wedge_gain(&battery, &pocket, bottom_thickness);
+        let gain = sloped.sloped_battery_wedge_gain(&battery, bottom_thickness);
         let flush = sloped.wedge_gain_for_polygon(&pocket, bottom_thickness);
         assert!(gain > flush);
         let theta = angle.to_radians();

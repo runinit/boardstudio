@@ -20,13 +20,16 @@ enum BatteryPocketCut {
     },
 }
 
-/// Warn for every recessed pocket that overlaps a horizontal internal weight bay.
-fn warn_weight_overlaps(
+/// Check whether a recessed pocket overlaps any horizontal internal weight bay,
+/// emitting `mechanical:battery-weight-overlap` at `severity`.
+fn check_weight_overlaps(
     ctx: &CompileContext<'_>,
     diagnostics: &mut Vec<Finding>,
     points: &[Vec2],
     center: Vec2,
-) {
+    severity: Severity,
+) -> bool {
+    let mut overlapped = false;
     for spec in ctx
         .config
         .attachments
@@ -45,18 +48,26 @@ fn warn_weight_overlaps(
         })
         .collect();
         if overlaps(points, &weight) {
-            push_warning(
+            overlapped = true;
+            let tail = if severity == Severity::Error {
+                " The pocket was not cut."
+            } else {
+                ""
+            };
+            push_finding(
                 diagnostics,
                 "battery-weight-overlap",
+                severity.clone(),
                 format!(
                     "The recessed battery pocket overlaps weight bay '{}'; review the \
-                     underside layout.",
+                     underside layout.{tail}",
                     spec.id
                 ),
                 vec!["battery".into(), format!("weight:{}", spec.id)],
             );
         }
     }
+    overlapped
 }
 
 /// Cut the typing/tenting wedge into `BottomCase`, keeping `pcb_top = 0`
@@ -120,15 +131,25 @@ pub(super) fn apply_typing_wedge(
     let mut pocket_ring: Option<ExactRing> = None;
     let mut pocket_points: Option<Vec<Vec2>> = None;
     let mut max_front_for_battery: Option<f64> = None;
+    let sloped_mode = ctx.datums.battery_sloped;
+    let footprint_sloped = sloped_mode.then_some(&sloped_zero);
     if let Some(battery) = battery_recess {
-        let keepout = part_geometry::battery_keepout(battery, ctx.config.clearance);
+        let keepout = part_geometry::effective_battery_keepout(
+            battery,
+            footprint_sloped,
+            ctx.config.clearance,
+        );
         let mut points = keepout.clone();
         let mut ring = ExactRing::from_polygon(&keepout);
         if dfm::bottom_rules(ctx.config).is_some_and(|rules| rules.pocket_tool.is_some()) {
             let depth = floor_top - ctx.datums.battery_z;
             if let Some(radius) = dfm::cavity_corner_radius(ctx.config, &body_id, depth) {
                 let expanded_margin = dfm::cavity_clearance(ctx.config.clearance, Some(radius));
-                let expanded = part_geometry::battery_keepout(battery, expanded_margin);
+                let expanded = part_geometry::effective_battery_keepout(
+                    battery,
+                    footprint_sloped,
+                    expanded_margin,
+                );
                 let outer = bodies[index]
                     .contours
                     .iter()
@@ -157,7 +178,7 @@ pub(super) fn apply_typing_wedge(
         // Highest `z_front` that still leaves `min_floor` perpendicular stock
         // between the pocket floor and the sloped underside at the pocket entry
         // (or between the tilted cell top and the battery ceiling).
-        max_front_for_battery = Some(if battery.follow_underside {
+        max_front_for_battery = Some(if sloped_mode {
             let battery_ceiling_z = ctx.datums.battery_z + ctx.datums.battery_height;
             sloped_zero.max_origin_z_for_sloped_pocket(
                 battery_ceiling_z,
@@ -228,7 +249,7 @@ pub(super) fn apply_typing_wedge(
             x: (lo.x + hi.x) / 2.0,
             y: (lo.y + hi.y) / 2.0,
         };
-        if battery.follow_underside {
+        if sloped_mode {
             let battery_ceiling_z = ctx.datums.battery_z + ctx.datums.battery_height;
             let top_offset = sloped.sloped_battery_top_offset(battery);
             let stock_for_ceiling =
@@ -252,8 +273,7 @@ pub(super) fn apply_typing_wedge(
                     ),
                     vec!["battery".into(), body_id.clone()],
                 );
-            } else {
-                warn_weight_overlaps(ctx, diagnostics, &points, center);
+            } else if !check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Error) {
                 let up = Vec3 {
                     x: -sloped.normal.x,
                     y: -sloped.normal.y,
@@ -299,7 +319,7 @@ pub(super) fn apply_typing_wedge(
                     vec!["battery".into(), body_id.clone()],
                 );
             } else {
-                warn_weight_overlaps(ctx, diagnostics, &points, center);
+                check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Warning);
                 pocket_to_cut = Some(BatteryPocketCut::Horizontal {
                     ring,
                     z_min: ctx.datums.battery_z,

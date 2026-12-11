@@ -1,6 +1,7 @@
 use crate::primitives::{MAX_COORDINATE_MM, MechanicalShape, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::f64::consts::TAU;
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -651,22 +652,72 @@ impl BodyOp {
                     floor_origin.z
                         - ((p.x - floor_origin.x) * nx + (p.y - floor_origin.y) * ny) / nz
                 };
-                let above = |p: Vec2, label: &str| -> Result<(), String> {
+                let floor_below_top = |p: Vec2, label: &str| -> Result<(), String> {
                     if floor_z(p) < *z_max - 1e-6 {
                         Ok(())
                     } else {
                         Err(format!(
-                            "op '{id}' sloped pocket ring {label} must lie strictly above z_max"
+                            "op '{id}' sloped pocket floor plane at ring {label} must lie strictly below z_max"
                         ))
                     }
                 };
-                above(ring.start, "start")?;
+                floor_below_top(ring.start, "start")?;
+                let uphill_angle = (nx.hypot(ny) > 1e-12).then(|| ny.atan2(nx));
+                let mut cur = ring.start;
                 for segment in &ring.segments {
                     let end = match *segment {
-                        RingSegment::Line { end } => end,
-                        RingSegment::Arc { end, .. } => end,
+                        RingSegment::Line { end } => {
+                            floor_below_top(end, "endpoint")?;
+                            end
+                        }
+                        RingSegment::Arc { end, center, ccw } => {
+                            floor_below_top(end, "endpoint")?;
+                            let r0 = (cur.x - center.x).hypot(cur.y - center.y);
+                            let r1 = (end.x - center.x).hypot(end.y - center.y);
+                            let r = 0.5 * (r0 + r1);
+                            let a0 = (cur.y - center.y).atan2(cur.x - center.x);
+                            let a1 = (end.y - center.y).atan2(end.x - center.x);
+                            let raw_sweep = if ccw {
+                                (a1 - a0).rem_euclid(TAU)
+                            } else {
+                                (a0 - a1).rem_euclid(TAU)
+                            };
+                            let sweep = if raw_sweep <= 1e-9
+                                || (end.x - cur.x).hypot(end.y - cur.y) <= 1e-6
+                            {
+                                TAU
+                            } else {
+                                raw_sweep
+                            };
+                            let sign = if ccw { 1.0 } else { -1.0 };
+                            let mid_angle = a0 + sign * 0.5 * sweep;
+                            floor_below_top(
+                                Vec2 {
+                                    x: center.x + r * mid_angle.cos(),
+                                    y: center.y + r * mid_angle.sin(),
+                                },
+                                "arc midpoint",
+                            )?;
+                            if let Some(peak) = uphill_angle {
+                                let offset = if ccw {
+                                    (peak - a0).rem_euclid(TAU)
+                                } else {
+                                    (a0 - peak).rem_euclid(TAU)
+                                };
+                                if offset <= sweep + 1e-9 {
+                                    floor_below_top(
+                                        Vec2 {
+                                            x: center.x + r * peak.cos(),
+                                            y: center.y + r * peak.sin(),
+                                        },
+                                        "arc extremum",
+                                    )?;
+                                }
+                            }
+                            end
+                        }
                     };
-                    above(end, "endpoint")?;
+                    cur = end;
                 }
             }
         }

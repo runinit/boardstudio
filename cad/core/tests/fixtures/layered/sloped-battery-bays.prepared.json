@@ -1,0 +1,1666 @@
+[
+  [
+    "printed-typing-6",
+    {
+      "bodies": [
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate",
+            "role": "plate",
+            "thickness": 1.5,
+            "wallThickness": 2.0,
+            "z": 3.5
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "bottom",
+            "kind": "tray",
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -78.3,
+                        "y": -62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.3,
+                        "y": -62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.3,
+                        "y": 62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -78.3,
+                        "y": 62.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -78.3,
+                    "y": 62.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -19.095987714103288
+              },
+              {
+                "id": "cavity:0:0",
+                "op": "subtract-prism",
+                "ring": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.3,
+                    "y": 60.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -2.0
+              },
+              {
+                "id": "typing-wedge",
+                "normal": {
+                  "x": 0.0,
+                  "y": -0.10452846326765347,
+                  "z": -0.9945218953682733
+                },
+                "op": "clip-plane",
+                "origin": {
+                  "x": 4.0,
+                  "y": -62.3,
+                  "z": -5.0
+                },
+                "semantic": "typing-wedge"
+              },
+              {
+                "floorNormal": {
+                  "x": 0.0,
+                  "y": -0.10452846326765347,
+                  "z": -0.9945218953682733
+                },
+                "floorOrigin": {
+                  "x": 4.0,
+                  "y": -61.98641461019704,
+                  "z": -2.0164343138951804
+                },
+                "id": "battery-pocket",
+                "op": "subtract-sloped-pocket",
+                "ring": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": 12.3,
+                        "y": -8.256175162946187
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 17.3,
+                        "y": -1.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 17.3,
+                        "y": 1.4567926949014802
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 12.3,
+                        "y": 8.569760552749146
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -12.3,
+                        "y": 8.569760552749146
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -12.3,
+                        "y": -8.256175162946187
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -12.3,
+                    "y": -8.256175162946187
+                  }
+                },
+                "semantic": "battery-pocket",
+                "zMax": -2.0
+              }
+            ],
+            "role": "bottom-case",
+            "thickness": 16.095987714103288,
+            "wallHeight": 10.0,
+            "wallThickness": 2.0,
+            "z": -18.095987714103288
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -78.3,
+                  "y": 62.3
+                },
+                {
+                  "x": -78.3,
+                  "y": -62.3
+                },
+                {
+                  "x": 86.3,
+                  "y": -62.3
+                },
+                {
+                  "x": 86.3,
+                  "y": 62.3
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate-foam",
+            "role": "foam",
+            "thickness": 0.5,
+            "wallThickness": 2.0,
+            "z": 0.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "bottom-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "bottom-foam",
+            "role": "foam",
+            "thickness": 0.4,
+            "wallThickness": 2.0,
+            "z": -2.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [
+                [
+                  {
+                    "x": -12.299999952316284,
+                    "y": -8.25617527961731
+                  },
+                  {
+                    "x": -12.299999952316284,
+                    "y": 8.56976056098938
+                  },
+                  {
+                    "x": 12.299999952316284,
+                    "y": 8.56976056098938
+                  },
+                  {
+                    "x": 17.299999952316284,
+                    "y": 1.4567925930023193
+                  },
+                  {
+                    "x": 17.299999952316284,
+                    "y": -1.2999999523162842
+                  },
+                  {
+                    "x": 12.299999952316284,
+                    "y": -8.25617527961731
+                  }
+                ]
+              ],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        }
+      ],
+      "revision": 0
+    }
+  ],
+  [
+    "printed-tenting-neg8",
+    {
+      "bodies": [
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate",
+            "role": "plate",
+            "thickness": 1.5,
+            "wallThickness": 2.0,
+            "z": 3.5
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "bottom",
+            "kind": "tray",
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -78.3,
+                        "y": -62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.3,
+                        "y": -62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.3,
+                        "y": 62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -78.3,
+                        "y": 62.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -78.3,
+                    "y": 62.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -29.133021392013635
+              },
+              {
+                "id": "cavity:0:0",
+                "op": "subtract-prism",
+                "ring": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.3,
+                    "y": 60.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -2.0
+              },
+              {
+                "id": "typing-wedge",
+                "normal": {
+                  "x": 0.13917310096006547,
+                  "y": -0.0,
+                  "z": -0.9902680687415704
+                },
+                "op": "clip-plane",
+                "origin": {
+                  "x": 86.3,
+                  "y": -62.3,
+                  "z": -5.0
+                },
+                "semantic": "typing-wedge"
+              },
+              {
+                "floorNormal": {
+                  "x": 0.13917310096006547,
+                  "y": -0.0,
+                  "z": -0.9902680687415704
+                },
+                "floorOrigin": {
+                  "x": 85.8824806971198,
+                  "y": -62.3,
+                  "z": -2.0291957937752887
+                },
+                "id": "battery-pocket",
+                "op": "subtract-sloped-pocket",
+                "ring": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": 12.183216824898844,
+                        "y": -8.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 17.3,
+                        "y": -1.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 17.3,
+                        "y": 1.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 12.183216824898844,
+                        "y": 8.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -12.600736127779042,
+                        "y": 8.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -12.600736127779042,
+                        "y": -8.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -12.600736127779042,
+                    "y": -8.3
+                  }
+                },
+                "semantic": "battery-pocket",
+                "zMax": -2.0
+              }
+            ],
+            "role": "bottom-case",
+            "thickness": 26.133021392013635,
+            "wallHeight": 10.0,
+            "wallThickness": 2.0,
+            "z": -28.133021392013635
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -78.3,
+                  "y": 62.3
+                },
+                {
+                  "x": -78.3,
+                  "y": -62.3
+                },
+                {
+                  "x": 86.3,
+                  "y": -62.3
+                },
+                {
+                  "x": 86.3,
+                  "y": 62.3
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate-foam",
+            "role": "foam",
+            "thickness": 0.5,
+            "wallThickness": 2.0,
+            "z": 0.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "bottom-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "bottom-foam",
+            "role": "foam",
+            "thickness": 0.4,
+            "wallThickness": 2.0,
+            "z": -2.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [
+                [
+                  {
+                    "x": -12.600736141204834,
+                    "y": -8.299999952316284
+                  },
+                  {
+                    "x": -12.600736141204834,
+                    "y": 8.299999952316284
+                  },
+                  {
+                    "x": 12.18321681022644,
+                    "y": 8.299999952316284
+                  },
+                  {
+                    "x": 17.299999952316284,
+                    "y": 1.2999999523162842
+                  },
+                  {
+                    "x": 17.299999952316284,
+                    "y": -1.2999999523162842
+                  },
+                  {
+                    "x": 12.18321681022644,
+                    "y": -8.299999952316284
+                  }
+                ]
+              ],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        }
+      ],
+      "revision": 0
+    }
+  ],
+  [
+    "printed-compound-yaw",
+    {
+      "bodies": [
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate",
+            "role": "plate",
+            "thickness": 1.5,
+            "wallThickness": 2.0,
+            "z": 3.5
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "bottom",
+            "kind": "tray",
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -78.3,
+                        "y": -62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.3,
+                        "y": -62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.3,
+                        "y": 62.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -78.3,
+                        "y": 62.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -78.3,
+                    "y": 62.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -42.22900910611691
+              },
+              {
+                "id": "cavity:0:0",
+                "op": "subtract-prism",
+                "ring": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": -60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.3,
+                        "y": 60.3
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.3,
+                    "y": 60.3
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -2.0
+              },
+              {
+                "id": "typing-wedge",
+                "normal": {
+                  "x": -0.13842534448852872,
+                  "y": -0.10352215428820892,
+                  "z": -0.9849475049842811
+                },
+                "op": "clip-plane",
+                "origin": {
+                  "x": -78.3,
+                  "y": -62.3,
+                  "z": -5.0
+                },
+                "semantic": "typing-wedge"
+              },
+              {
+                "floorNormal": {
+                  "x": -0.13842534448852872,
+                  "y": -0.10352215428820892,
+                  "z": -0.9849475049842811
+                },
+                "floorOrigin": {
+                  "x": -77.88472396653441,
+                  "y": -61.98943353713537,
+                  "z": -2.0451574850471568
+                },
+                "id": "battery-pocket",
+                "op": "subtract-sloped-pocket",
+                "ring": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -7.570150388156196,
+                        "y": -12.542302076966854
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 14.272981782627905,
+                        "y": -2.6331401466987976
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 14.908777680909994,
+                        "y": -2.157656691548549
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 16.228528455996955,
+                        "y": 6.133095804966455
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 15.868960340505547,
+                        "y": 7.970313554298748
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 15.129720975471136,
+                        "y": 8.489496051261746
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 7.98542642162178,
+                        "y": 12.85286853983148
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -13.857705749162305,
+                        "y": 2.943706609563432
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -14.493501647444408,
+                        "y": 2.468223154413175
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -14.493501647444408,
+                    "y": 2.468223154413175
+                  }
+                },
+                "semantic": "battery-pocket",
+                "zMax": -2.0
+              }
+            ],
+            "role": "bottom-case",
+            "thickness": 39.22900910611691,
+            "wallHeight": 10.0,
+            "wallThickness": 2.0,
+            "z": -41.22900910611691
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -78.3,
+                  "y": 62.3
+                },
+                {
+                  "x": -78.3,
+                  "y": -62.3
+                },
+                {
+                  "x": 86.3,
+                  "y": -62.3
+                },
+                {
+                  "x": 86.3,
+                  "y": 62.3
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate-foam",
+            "role": "foam",
+            "thickness": 0.5,
+            "wallThickness": 2.0,
+            "z": 0.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "bottom-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "bottom-foam",
+            "role": "foam",
+            "thickness": 0.4,
+            "wallThickness": 2.0,
+            "z": -2.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [
+                [
+                  {
+                    "x": -14.493501663208008,
+                    "y": 2.4682230949401855
+                  },
+                  {
+                    "x": -13.85770583152771,
+                    "y": 2.943706512451172
+                  },
+                  {
+                    "x": 7.985426425933838,
+                    "y": 12.852868556976318
+                  },
+                  {
+                    "x": 15.12972092628479,
+                    "y": 8.489495992660522
+                  },
+                  {
+                    "x": 15.8689603805542,
+                    "y": 7.970313549041748
+                  },
+                  {
+                    "x": 16.22852849960327,
+                    "y": 6.133095741271973
+                  },
+                  {
+                    "x": 14.908777713775635,
+                    "y": -2.157656669616699
+                  },
+                  {
+                    "x": 14.272981882095337,
+                    "y": -2.6331400871276855
+                  },
+                  {
+                    "x": -7.570150375366211,
+                    "y": -12.542302131652832
+                  }
+                ]
+              ],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        }
+      ],
+      "revision": 0
+    }
+  ],
+  [
+    "cnc-compound-filleted",
+    {
+      "bodies": [
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate",
+            "role": "plate",
+            "thickness": 1.5,
+            "wallThickness": 2.0,
+            "z": 3.5
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "cavity_corner_radius": 2.1,
+            "clearance": 0.0,
+            "id": "bottom",
+            "kind": "tray",
+            "name": "bottom",
+            "ops": [
+              {
+                "id": "shell-stock:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -78.97,
+                        "y": -62.97
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.97,
+                        "y": -62.97
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 86.97,
+                        "y": 62.97
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -78.97,
+                        "y": 62.97
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -78.97,
+                    "y": 62.97
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -44.658173499874124
+              },
+              {
+                "id": "cavity:0:0",
+                "op": "subtract-prism",
+                "ring": {
+                  "segments": [
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": -74.87,
+                        "y": 58.87
+                      },
+                      "end": {
+                        "x": -76.97,
+                        "y": 58.87
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": -76.97,
+                        "y": -58.87
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": -74.87,
+                        "y": -58.87
+                      },
+                      "end": {
+                        "x": -74.87,
+                        "y": -60.97
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": 82.87,
+                        "y": -60.97
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": 82.87,
+                        "y": -58.87
+                      },
+                      "end": {
+                        "x": 84.97,
+                        "y": -58.87
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": 84.97,
+                        "y": 58.87
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": 82.87,
+                        "y": 58.87
+                      },
+                      "end": {
+                        "x": 82.87,
+                        "y": 60.97
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": -74.87,
+                        "y": 60.97
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -74.87,
+                    "y": 60.97
+                  }
+                },
+                "zMax": 8.0,
+                "zMin": -4.1
+              },
+              {
+                "id": "typing-wedge",
+                "normal": {
+                  "x": -0.13842534448852872,
+                  "y": -0.10352215428820892,
+                  "z": -0.9849475049842811
+                },
+                "op": "clip-plane",
+                "origin": {
+                  "x": -78.97,
+                  "y": -62.97,
+                  "z": -7.1
+                },
+                "semantic": "typing-wedge"
+              },
+              {
+                "floorNormal": {
+                  "x": -0.13842534448852872,
+                  "y": -0.10352215428820892,
+                  "z": -0.9849475049842811
+                },
+                "floorOrigin": {
+                  "x": -78.55472396653441,
+                  "y": -62.65943353713537,
+                  "z": -4.145157485047156
+                },
+                "id": "battery-pocket",
+                "op": "subtract-sloped-pocket",
+                "ring": {
+                  "segments": [
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": -11.105794797925112,
+                        "y": -7.015156284555475
+                      },
+                      "end": {
+                        "x": -11.127707521307205,
+                        "y": -8.514996220199937
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": 11.613202067041293,
+                        "y": -8.847241848165917
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": 11.634920327425334,
+                        "y": -7.360712141715526
+                      },
+                      "end": {
+                        "x": 12.525298450136678,
+                        "y": -8.551287233673449
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": 12.846566569045923,
+                        "y": -8.311025106123811
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": 11.948216095138871,
+                        "y": -7.10978973117393
+                      },
+                      "end": {
+                        "x": 13.151228835907279,
+                        "y": -8.005758673464278
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": 17.4779370402148,
+                        "y": -2.1963105445330635
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": 16.274924299446393,
+                        "y": -1.3003416022427154
+                      },
+                      "end": {
+                        "x": 17.774924299446393,
+                        "y": -1.3003416022427152
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": 17.774924299446393,
+                        "y": 1.1924142608114734
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": 16.274924299446393,
+                        "y": 1.1924142608114736
+                      },
+                      "end": {
+                        "x": 17.524506564641303,
+                        "y": 2.0221998731899684
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": 13.458352489559367,
+                        "y": 8.145461043274924
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": 12.208770224364457,
+                        "y": 7.315675430896428
+                      },
+                      "end": {
+                        "x": 12.23068294774655,
+                        "y": 8.815515366540888
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": -11.197926033575714,
+                        "y": 9.157808311030543
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": -11.219644293959755,
+                        "y": 7.671278604580161
+                      },
+                      "end": {
+                        "x": -12.110022416671095,
+                        "y": 8.861853696538075
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": -12.200162849626372,
+                        "y": 8.794441678583695
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "ccw": true,
+                      "center": {
+                        "x": -11.59449520229622,
+                        "y": 7.984569112622408
+                      },
+                      "end": {
+                        "x": -12.605794797925112,
+                        "y": 7.984569112622407
+                      },
+                      "kind": "arc"
+                    },
+                    {
+                      "end": {
+                        "x": -12.605794797925112,
+                        "y": -7.015156284555475
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -12.605794797925112,
+                    "y": -7.015156284555475
+                  }
+                },
+                "semantic": "battery-pocket",
+                "zMax": -4.1
+              }
+            ],
+            "role": "bottom-case",
+            "thickness": 39.55817349987412,
+            "wallHeight": 12.1,
+            "wallThickness": 2.0,
+            "z": -43.658173499874124
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -78.97,
+                  "y": 62.97
+                },
+                {
+                  "x": -78.97,
+                  "y": -62.97
+                },
+                {
+                  "x": 86.97,
+                  "y": -62.97
+                },
+                {
+                  "x": 86.97,
+                  "y": 62.97
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "plate-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "plate-foam",
+            "role": "foam",
+            "thickness": 0.5,
+            "wallThickness": 2.0,
+            "z": 0.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        },
+        {
+          "body": {
+            "boardId": "narrow",
+            "clearance": 0.0,
+            "id": "bottom-foam",
+            "kind": "plate",
+            "mounts": [],
+            "name": "bottom-foam",
+            "role": "foam",
+            "thickness": 0.4,
+            "wallThickness": 2.0,
+            "z": -2.0
+          },
+          "regions": [
+            {
+              "cavities": [],
+              "gaskets": [],
+              "holes": [
+                [
+                  {
+                    "x": -12.184474468231201,
+                    "y": -8.07819151878357
+                  },
+                  {
+                    "x": -12.184474468231201,
+                    "y": 8.280065536499023
+                  },
+                  {
+                    "x": -11.567015647888184,
+                    "y": 8.741835355758667
+                  },
+                  {
+                    "x": 12.599750518798828,
+                    "y": 8.388757944107056
+                  },
+                  {
+                    "x": 17.353603839874268,
+                    "y": 1.2237730026245117
+                  },
+                  {
+                    "x": 17.353603839874268,
+                    "y": -1.3762269020080566
+                  },
+                  {
+                    "x": 12.599750518798828,
+                    "y": -7.969499111175537
+                  },
+                  {
+                    "x": 11.98229169845581,
+                    "y": -8.43126893043518
+                  }
+                ]
+              ],
+              "mounts": [],
+              "outer": [
+                {
+                  "x": -76.0,
+                  "y": 60.0
+                },
+                {
+                  "x": -76.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": -60.0
+                },
+                {
+                  "x": 84.0,
+                  "y": 60.0
+                }
+              ]
+            }
+          ],
+          "revision": 0
+        }
+      ],
+      "revision": 0
+    }
+  ]
+]

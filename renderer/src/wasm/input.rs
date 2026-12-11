@@ -282,12 +282,35 @@ pub(super) struct Pose3Input {
 }
 
 impl Pose3Input {
-    /// A pose is only usable when every axis and origin component is finite;
-    /// malformed packets fall back to the legacy horizontal placement.
-    pub(super) fn is_finite(&self) -> bool {
-        [self.origin, self.x_axis, self.y_axis, self.z_axis]
+    /// A pose is only usable when it represents a finite, right-handed
+    /// orthonormal basis; malformed packets fall back to horizontal placement.
+    pub(super) fn is_valid_rigid(&self) -> bool {
+        const TOLERANCE: f32 = 1e-3;
+        if ![self.origin, self.x_axis, self.y_axis, self.z_axis]
             .iter()
             .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
+        {
+            return false;
+        }
+        let dot = |a: Vec3Input, b: Vec3Input| a.x * b.x + a.y * b.y + a.z * b.z;
+        for axis in [self.x_axis, self.y_axis, self.z_axis] {
+            let len = dot(axis, axis).sqrt();
+            if !len.is_finite() || (len - 1.0).abs() > TOLERANCE {
+                return false;
+            }
+        }
+        if dot(self.x_axis, self.y_axis).abs() > TOLERANCE
+            || dot(self.y_axis, self.z_axis).abs() > TOLERANCE
+            || dot(self.z_axis, self.x_axis).abs() > TOLERANCE
+        {
+            return false;
+        }
+        let cross_xy = Vec3Input {
+            x: self.x_axis.y * self.y_axis.z - self.x_axis.z * self.y_axis.y,
+            y: self.x_axis.z * self.y_axis.x - self.x_axis.x * self.y_axis.z,
+            z: self.x_axis.x * self.y_axis.y - self.x_axis.y * self.y_axis.x,
+        };
+        (dot(cross_xy, self.z_axis) - 1.0).abs() <= TOLERANCE
     }
 }
 

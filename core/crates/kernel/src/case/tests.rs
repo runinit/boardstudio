@@ -1253,3 +1253,46 @@ fn body_details_read_sloped_battery_pocket_to_its_lowest_floor() {
         Some(boardstudio_contracts::FeatureSemantic::BatteryPocket)
     );
 }
+
+#[test]
+fn sloped_pocket_validation_rejects_arc_crest_reaching_z_max() {
+    use boardstudio_contracts::{ExactRing, RingSegment};
+
+    // Both endpoints sit at y = 0 (floor_z = 0 < z_max = 4), while the CCW upper
+    // semicircle crests at y = 10 where floor_z = 0.5 * 10 = 5.0 > z_max.
+    let crest_arc = BodyOp::SubtractSlopedPocket {
+        id: "arc-crest".into(),
+        ring: ExactRing {
+            start: Vec2 { x: 10.0, y: 0.0 },
+            segments: vec![
+                RingSegment::Arc {
+                    end: Vec2 { x: -10.0, y: 0.0 },
+                    center: Vec2 { x: 0.0, y: 0.0 },
+                    ccw: true,
+                },
+                RingSegment::Line {
+                    end: Vec2 { x: 10.0, y: 0.0 },
+                },
+            ],
+        },
+        z_max: 4.0,
+        floor_origin: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        floor_normal: Vec3 {
+            x: 0.0,
+            y: 0.5,
+            z: -1.0,
+        },
+        semantic: Some(boardstudio_contracts::FeatureSemantic::BatteryPocket),
+    };
+    let err = crest_arc
+        .validate()
+        .expect_err("arc crest exceeds z_max and must be rejected");
+    assert!(
+        err.contains("floor plane at ring arc"),
+        "unexpected error: {err}"
+    );
+}

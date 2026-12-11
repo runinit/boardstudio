@@ -339,10 +339,10 @@ impl<'a> MechanicalResolver<'a> {
         ),
     ) {
         let config = self.config;
-        let battery_envelope = config
-            .battery
-            .as_ref()
-            .map(|battery| part_geometry::battery_keepout(battery, config.clearance));
+        let battery_envelope = config.battery.as_ref().map(|battery| {
+            let sloped = part_geometry::sloped_plane_for_battery(config, battery);
+            part_geometry::effective_battery_keepout(battery, sloped.as_ref(), config.clearance)
+        });
         let battery_top = battery_z + battery_height;
         for (part_id, volume) in component_volumes {
             if volume.z < floor_z - 1e-7 {

@@ -480,7 +480,11 @@ fn round_face_collides(face: &Face, topology: &Topology, prism: &Prism<'_>) -> b
             let t = t_range[0] + (t_range[1] - t_range[0]) * (t_step as f64 / 8.0);
             let radius = radius_at(t);
             let p = origin + axis * t + (radius * cos) * ref_x + (radius * sin) * ref_y;
-            if !(prism.z_min - B_REP_EPS..=prism.z_max + B_REP_EPS).contains(&p.z) {
+            let local_floor = (prism.floor_z)(p.x, p.y);
+            if !local_floor.is_finite()
+                || p.z <= local_floor - B_REP_EPS
+                || p.z >= prism.z_max + B_REP_EPS
+            {
                 continue;
             }
             let xy = [p.x, p.y];
@@ -538,11 +542,25 @@ fn check_other_faces(
                     }
                     let rings = rings_xy(face, topology);
                     let upward = outward.z > 1e-6;
+                    let overlaps_above_local_floor = |x: f64, y: f64| {
+                        let z_ref = if upward {
+                            origin.z
+                                - ((x - origin.x) * outward.x + (y - origin.y) * outward.y)
+                                    / outward.z
+                        } else {
+                            z_high
+                        };
+                        let local_floor = (prism.floor_z)(x, y);
+                        local_floor.is_finite()
+                            && z_ref > local_floor - B_REP_EPS
+                            && (!upward || z_ref < prism.z_max + B_REP_EPS)
+                    };
                     for &p in prism.polygon {
-                        if (upward && parity_inside(p, &rings))
+                        if ((upward && parity_inside(p, &rings))
                             || rings
                                 .iter()
-                                .any(|ring| polyline_distance(p, ring) <= B_REP_EPS)
+                                .any(|ring| polyline_distance(p, ring) <= B_REP_EPS))
+                            && overlaps_above_local_floor(p[0], p[1])
                         {
                             return Err(format!(
                                 "SubtractSlopedPocket '{id}' collides with existing shell geometry"
@@ -551,8 +569,9 @@ fn check_other_faces(
                     }
                     for ring in &rings {
                         for &q in ring {
-                            if point_in_poly_2d(q, prism.polygon)
-                                || polyline_distance(q, prism.polygon) <= B_REP_EPS
+                            if (point_in_poly_2d(q, prism.polygon)
+                                || polyline_distance(q, prism.polygon) <= B_REP_EPS)
+                                && overlaps_above_local_floor(q[0], q[1])
                             {
                                 return Err(format!(
                                     "SubtractSlopedPocket '{id}' collides with existing shell geometry"
@@ -766,7 +785,8 @@ pub(super) fn subtract_sloped_pocket_region(
         });
     }
 
-    // Reverse the CCW top ring into a hole of the horizontal entry face.
+    // Reverse the CCW top ring into a hole of the horizontal entry face, then
+    // flip if the entry face itself is reversed (`forward: false`).
     let mut hole = Vec::with_capacity(count);
     for index in (0..count).rev() {
         hole.push(EdgeUse {
@@ -774,6 +794,10 @@ pub(super) fn subtract_sloped_pocket_region(
             forward: false,
         });
     }
+    if !faces[*entry_face].forward {
+        crate::layered::brep::reverse(&mut hole);
+    }
+    faces[*entry_face].strips.clear();
     faces[*entry_face].rings.push(hole);
 
     // Vertical side walls with an exact line, cylinder or cylinder-ellipse patch.
@@ -969,5 +993,67 @@ mod tests {
         assert!((polylines_distance(&square, &disjoint) - 2.0).abs() < 1e-12);
         let touching = [[10.0, 4.0], [12.0, 4.0], [12.0, 6.0], [10.0, 6.0]];
         assert_eq!(polylines_distance(&square, &touching), 0.0);
+    }
+
+    #[test]
+    fn subtract_sloped_pocket_handles_reversed_entry_face_orientation() {
+        let input = crate::test_support::ops_case(
+            vec![crate::test_support::extrude(
+                "stock",
+                crate::test_support::exact_rect(0.0, 0.0, 30.0, 20.0),
+                0.0,
+                10.0,
+            )],
+            false,
+        );
+        let region = crate::layered::build_layered_case(&input)
+            .expect("stock model")
+            .regions
+            .into_iter()
+            .next()
+            .expect("one region");
+        let topology = region.topology;
+        let mut faces: Vec<Face> = region.shells.into_iter().flatten().collect();
+        let top_face = faces
+            .iter()
+            .position(|face| {
+                let Support::Plane { origin, u, v } = face.support else {
+                    return false;
+                };
+                let Ok((_, _, n_sup)) = plane_basis(u, v) else {
+                    return false;
+                };
+                let outward = if face.forward { n_sup } else { -n_sup };
+                outward.z > 1.0 - 1e-6 && (origin.z - 10.0).abs() < B_REP_EPS
+            })
+            .expect("top cap face");
+        let Support::Plane { origin, u, v } = faces[top_face].support else {
+            unreachable!();
+        };
+        faces[top_face].support = Support::Plane { origin, u, v: -v };
+        faces[top_face].forward = !faces[top_face].forward;
+        for ring in &mut faces[top_face].rings {
+            crate::layered::brep::reverse(ring);
+        }
+        faces[top_face].strips.clear();
+        let flipped_region = Region::new(topology, faces).expect("valid reversed-top region");
+
+        let ring = crate::test_support::exact_rect(5.0, 4.0, 20.0, 14.0);
+        let out = subtract_sloped_pocket_region(
+            flipped_region,
+            "flipped-entry",
+            &ring,
+            10.0,
+            Point3::new(10.0, 4.0, 3.0),
+            Vector3::new(0.0, -0.1, -1.0).normalize(),
+        )
+        .expect("subtract_sloped_pocket_region must orient hole on forward=false face");
+        let vol = crate::layered::brep::shell_signed_volume(&out.topology, &out.shells[0])
+            .expect("signed volume");
+        assert!(
+            vol > 0.0 && vol < 30.0 * 20.0 * 10.0,
+            "unexpected volume {vol}"
+        );
+        assert!(!out.topology.edges.is_empty());
     }
 }

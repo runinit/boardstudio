@@ -3,7 +3,8 @@
 use super::gasket::shared::ring_edges;
 use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
 use super::part_geometry::{
-    battery_edge_exits, battery_envelope, battery_keepout, mount_hits_battery_access,
+    battery_edge_exits, battery_keepout, effective_battery_envelope, effective_battery_keepout,
+    mount_hits_battery_access,
 };
 use super::tilt::SlopedUnderside;
 use crate::geometry2d::{
@@ -307,6 +308,22 @@ pub fn battery_fit(
         .battery
         .as_ref()
         .is_some_and(|battery| battery.follow_underside);
+    // On a sloped underside the placement floor can drop toward the rear; rank
+    // candidates by the relative floor Z they achieve rather than by the flat
+    // `pcb_bottom` alone. `z_front = 0` makes the gain a pure relative measure.
+    let wedge = if SlopedUnderside::supports_wedge_recess(config) {
+        let (lo, hi) = contour_bounds(contours);
+        SlopedUnderside::from_tilt_angles(
+            config.exterior_profile.typing_angle_deg,
+            config.exterior_profile.tenting_angle_deg,
+            lo,
+            hi,
+            0.0,
+        )
+    } else {
+        None
+    };
+    let sloped_for_footprint = follow_underside.then_some(wedge.as_ref()).flatten();
     let body_clear =
         |at: Vec2, x: f64, y: f64, angle_deg: f64, allow_below_switches: bool| -> Option<f64> {
             let probe = MechanicalBattery {
@@ -323,10 +340,13 @@ pub fn battery_fit(
                 follow_underside,
                 preset: None,
             };
-            let body_points = battery_envelope(&probe, margin);
+            let body_points = effective_battery_envelope(&probe, sloped_for_footprint, margin);
             if !polygon_within_contours(&body_points, contours)
                 || !base.is_none_or(|b| {
-                    polygon_within_contours(&battery_envelope(&probe, base_margin), b)
+                    polygon_within_contours(
+                        &effective_battery_envelope(&probe, sloped_for_footprint, base_margin),
+                        b,
+                    )
                 })
                 || mounts
                     .iter()
@@ -344,7 +364,7 @@ pub fn battery_fit(
                 .then_some(top)
         };
     let fits_with_top = |battery: &MechanicalBattery, allow_below_switches: bool| -> Option<f64> {
-        let points = battery_keepout(battery, margin);
+        let points = effective_battery_keepout(battery, sloped_for_footprint, margin);
         let bounds = points_bounds(&points);
         let top = if allow_below_switches {
             map.battery_ceiling_z(&points, bounds, config.clearance)
@@ -354,7 +374,10 @@ pub fn battery_fit(
         (!map.overlaps_in_z_range(&points, bounds, top - battery.size.z, top)
             && polygon_within_contours(&points, contours)
             && base.is_none_or(|base| {
-                polygon_within_contours(&battery_keepout(battery, base_margin), base)
+                polygon_within_contours(
+                    &effective_battery_keepout(battery, sloped_for_footprint, base_margin),
+                    base,
+                )
             })
             && !mounts
                 .iter()
@@ -376,21 +399,6 @@ pub fn battery_fit(
         fit.near,
     );
     let angles = candidate_battery_angles(contours, fit);
-    // On a sloped underside the placement floor can drop toward the rear; rank
-    // candidates by the relative floor Z they achieve rather than by the flat
-    // `pcb_bottom` alone. `z_front = 0` makes the gain a pure relative measure.
-    let wedge = if SlopedUnderside::supports_wedge_recess(config) {
-        let (lo, hi) = contour_bounds(contours);
-        SlopedUnderside::from_tilt_angles(
-            config.exterior_profile.typing_angle_deg,
-            config.exterior_profile.tenting_angle_deg,
-            lo,
-            hi,
-            0.0,
-        )
-    } else {
-        None
-    };
     let max_pass2_top = map
         .entries()
         .iter()
@@ -468,14 +476,13 @@ pub fn battery_fit(
                                 break;
                             }
                             Some(sloped) => {
-                                let points = battery_keepout(&battery, margin);
                                 let gain = if follow_underside {
                                     sloped.sloped_battery_wedge_gain(
                                         &battery,
-                                        &points,
                                         config.bottom_thickness,
                                     )
                                 } else {
+                                    let points = battery_keepout(&battery, margin);
                                     sloped.wedge_gain_for_polygon(&points, config.bottom_thickness)
                                 };
                                 let floor = (top - z) + gain;

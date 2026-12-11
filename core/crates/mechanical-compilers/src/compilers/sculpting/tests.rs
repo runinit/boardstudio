@@ -1413,11 +1413,12 @@ fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
     );
     let config = doc.mechanical.as_ref().expect("config");
     let (lo, hi) = contour_bounds(&contours);
+    let frame_offset = config.wall_thickness + config.clearance;
     let gain = SlopedUnderside::from_typing_angle(
         6.0,
         Vec2 {
             x: (lo.x + hi.x) / 2.0,
-            y: lo.y,
+            y: lo.y - frame_offset,
         },
         0.0,
     )
@@ -1613,6 +1614,8 @@ fn assert_sloped_battery_bay(
     let sloped = SlopedUnderside::from_plane(*origin, *normal).expect("sloped plane");
     let (_, z_max, floor_origin, floor_normal) =
         sloped_pocket(bottom).expect("sloped battery pocket");
+    let pocket_ring = sloped_pocket(bottom).expect("sloped battery pocket").0;
+    let pocket_poly = crate::geometry::tessellate_exact_ring(pocket_ring, 0.005);
     let clip_pos = op_position(
         bottom,
         |op| matches!(op, BodyOp::ClipPlane { id, .. } if id == "typing-wedge"),
@@ -1650,6 +1653,15 @@ fn assert_sloped_battery_bay(
                     y: sy * battery.size.y / 2.0,
                     z: sz * battery.size.z / 2.0,
                 });
+                let corner_xy = Vec2 {
+                    x: corner.x,
+                    y: corner.y,
+                };
+                assert!(
+                    boardstudio_contracts::polygon_contains(&pocket_poly, corner_xy)
+                        && crate::geometry2d::point_ring_distance(corner_xy, &pocket_poly) > 0.05,
+                    "{label}: projected corner {corner_xy:?} overhung or hugged pocket wall"
+                );
                 assert!(
                     corner.z <= ceiling + 1e-6,
                     "{label}: corner {corner:?} pokes above the ceiling {ceiling}"
@@ -1680,9 +1692,10 @@ fn assert_sloped_battery_bay(
 
 #[test]
 fn sloped_battery_bay_follows_the_underside_for_every_tilt() {
-    for (label, profile) in [
-        ("typing", angle_profile(6.0)),
-        ("tenting", tenting_profile(10.0)),
+    for (label, profile, angle_deg, cnc) in [
+        ("typing", angle_profile(6.0), 0.0, false),
+        ("tenting-pos", tenting_profile(10.0), 0.0, false),
+        ("tenting-neg", tenting_profile(-10.0), 0.0, false),
         (
             "compound",
             ExteriorProfileSpec {
@@ -1690,9 +1703,47 @@ fn sloped_battery_bay_follows_the_underside_for_every_tilt() {
                 tenting_angle_deg: 8.0,
                 ..ExteriorProfileSpec::default()
             },
+            0.0,
+            false,
+        ),
+        (
+            "compound-yaw-30",
+            ExteriorProfileSpec {
+                typing_angle_deg: 6.0,
+                tenting_angle_deg: 8.0,
+                ..ExteriorProfileSpec::default()
+            },
+            30.0,
+            false,
+        ),
+        (
+            "compound-yaw-neg45-cnc",
+            ExteriorProfileSpec {
+                typing_angle_deg: 6.0,
+                tenting_angle_deg: 8.0,
+                ..ExteriorProfileSpec::default()
+            },
+            -45.0,
+            true,
         ),
     ] {
-        let doc = sloped_battery_doc(profile, Vec2 { x: 30.0, y: 20.0 });
+        let mut doc = sloped_battery_doc(profile, Vec2 { x: 30.0, y: 20.0 });
+        {
+            let config = doc.mechanical.as_mut().expect("config");
+            let battery = config.battery.as_mut().expect("battery");
+            battery.angle_deg = angle_deg;
+            battery.cable_exit =
+                crate::mechanical::part_geometry::rotated_battery_exit(battery, angle_deg);
+            if cnc {
+                config.method = PlateMethod::Cnc;
+                let mut process =
+                    crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+                process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+                process.material =
+                    ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+                config.part_processes = Some(vec![process]);
+            }
+        }
         let assembly = resolve(&doc, &pcb());
         assert!(
             !assembly.generation_blocked,
@@ -1875,4 +1926,70 @@ fn horizontal_battery_pocket_keeps_subtract_prism_before_clip_and_no_pose() {
     );
     assert!(assembly.battery_pose.is_none());
     assert_prepares(&assembly);
+}
+
+#[test]
+fn internal_weight_overlap_errors_on_sloped_pocket_and_warns_on_horizontal_pocket() {
+    let overlapping_weight = WeightBaySpec {
+        id: "brass-internal".into(),
+        name: "Brass".into(),
+        exposed: false,
+        width: 24.0,
+        depth: 16.0,
+        thickness: 2.0,
+        offset: Vec2 { x: 0.0, y: 0.0 },
+    };
+
+    let mut sloped_doc = sloped_battery_doc(angle_profile(6.0), Vec2 { x: 30.0, y: 20.0 });
+    sloped_doc
+        .mechanical
+        .as_mut()
+        .expect("config")
+        .attachments
+        .weights
+        .push(overlapping_weight.clone());
+    let sloped_assembly = resolve(&sloped_doc, &pcb());
+    assert!(
+        sloped_assembly.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:battery-weight-overlap" && finding.severity == Severity::Error
+        }),
+        "{:?}",
+        sloped_assembly.diagnostics
+    );
+    let sloped_bottom = body(&sloped_assembly, "bottom");
+    assert!(
+        sloped_pocket(sloped_bottom).is_none(),
+        "overlapping weight bay must suppress the sloped pocket cut: {:?}",
+        sloped_bottom.body.ops
+    );
+    assert!(sloped_assembly.battery_pose.is_none());
+    assert!(crate::case::prepare(&sloped_assembly.case).is_ok());
+
+    let mut horiz_doc = tray_with_battery(angle_profile(6.0), true);
+    horiz_doc
+        .mechanical
+        .as_mut()
+        .expect("config")
+        .attachments
+        .weights
+        .push(overlapping_weight);
+    let horiz_assembly = resolve(&horiz_doc, &pcb());
+    assert!(
+        has_warning(&horiz_assembly, "mechanical:battery-weight-overlap"),
+        "{:?}",
+        horiz_assembly.diagnostics
+    );
+    let horiz_bottom = body(&horiz_assembly, "bottom");
+    assert!(
+        horiz_bottom.body.ops.iter().any(|op| matches!(
+            op,
+            BodyOp::SubtractPrism {
+                semantic: Some(FeatureSemantic::BatteryPocket),
+                ..
+            }
+        )),
+        "horizontal pocket still warns and cuts: {:?}",
+        horiz_bottom.body.ops
+    );
+    assert_prepares(&horiz_assembly);
 }

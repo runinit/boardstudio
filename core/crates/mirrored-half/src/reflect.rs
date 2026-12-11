@@ -267,7 +267,14 @@ pub(crate) fn mechanical(
         );
     }
     let t = target.exterior_profile.tenting_angle_deg;
-    target.exterior_profile.tenting_angle_deg = if t == 0.0 { 0.0 } else { -t };
+    let flips_x = mirror.mapping.rotation.to_radians().cos() >= -0.999;
+    target.exterior_profile.tenting_angle_deg = if t == 0.0 {
+        0.0
+    } else if flips_x {
+        -t
+    } else {
+        t
+    };
     target
 }
 
@@ -419,5 +426,16 @@ mod tests {
                 .follow_underside,
             "the underside-following flag is carried unchanged"
         );
+
+        // A 180-degree Y-reflection keeps X direction intact, so tenting preserves its sign.
+        let y_mirror = MirroredPair {
+            mapping: Pose2 {
+                at: Vec2 { x: 0.0, y: 200.0 },
+                rotation: 180.0,
+            },
+            ..mirror
+        };
+        let y_projected = mechanical(&y_mirror, &profile_config(10.0), "destination");
+        assert_eq!(y_projected.exterior_profile.tenting_angle_deg, 10.0);
     }
 }
