@@ -22,7 +22,7 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
     ScrewBoreGeometry, TadpolePinGeometry, live_blocker_obstacle_kind,
 };
 use boardstudio_core_mechanical::mechanical::live_interference::{
-    BLOCKER_MAGNET_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
+    BLOCKER_CLOSURE_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
     BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, case_wall_label, magnetic_fit_label,
 };
 use boardstudio_core_mechanical::mechanical::{
@@ -611,8 +611,8 @@ pub(crate) fn format_blocked_obstacle(
             Some(label) => format!("Fails {label}"),
             None => "Fails magnetic closure fit".to_owned(),
         },
-        (PlacementObstacleKind::CaseWall, BLOCKER_MAGNET_SITE) => {
-            format!("Off magnet perimeter site by {depth:.1} mm")
+        (PlacementObstacleKind::CaseWall, BLOCKER_CLOSURE_SITE) => {
+            format!("Off closure site by {depth:.1} mm")
         }
         _ => match label {
             Some(label) => format!("Overlaps {label} by {depth:.1} mm"),

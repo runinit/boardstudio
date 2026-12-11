@@ -253,6 +253,7 @@ fn empty_assembly() -> boardstudio_model::model::MechanicalAssembly {
         generated_materials: vec![],
         gasket_supports: vec![],
         gasket_tracks: vec![],
+        closure_sites: vec![],
         magnetic_rails: vec![],
         generated_hardware: vec![],
         pcb_reference: None,

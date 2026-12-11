@@ -1,6 +1,6 @@
 use super::super::shared::*;
 use super::constants::*;
-use super::envelope::{closure_land, magnet_land, magnet_land_dims};
+use super::envelope::{closure_land, magnet_land};
 use super::placement;
 use super::state::InternalGasket;
 use super::tabs::{candidates, reflect};
@@ -103,54 +103,6 @@ pub(super) fn valid_closure_candidates(
             !hits_cap && wall_ok(c)
         })
         .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn magnet_closure_sites_for_regions(
-    document: &ProjectDoc,
-    board_id: &str,
-    rings: &[Contour],
-    outer: &[Contour],
-    base_rings: &[Contour],
-    carrier: GasketCarrier,
-    rail_inner: f64,
-    outer_offset: f64,
-    groove_inner_offset: f64,
-    clearance: f64,
-    tolerance: f64,
-    caps: &[Vec<Vec2>],
-    pocket_diameter: f64,
-) -> Vec<MagnetClosureSite> {
-    let land_half = magnet_land_half_mm(pocket_diameter, clearance);
-    let mut sites = Vec::new();
-    for (index, ring) in rings.iter().enumerate() {
-        let Some(outer_half) = outer.get(index).map(std::slice::from_ref) else {
-            continue;
-        };
-        let id = region_id(document, board_id, ring, index);
-        let available = valid_closure_candidates(
-            ring,
-            outer_half,
-            base_rings,
-            carrier,
-            clearance,
-            tolerance,
-            caps,
-            land_half,
-            &|c, extra, tol| magnet_land_dims(c, rail_inner, outer_offset, land_half, extra, tol),
-            &|c| {
-                let disc = magnet_pocket_disc_at(c, rail_inner, land_half, pocket_diameter);
-                remaining_wall(&disc, outer) + 1e-9 >= groove_inner_offset + MAGNET_MIN_WALL_MM
-            },
-        );
-        sites.extend(available.into_iter().map(|c| MagnetClosureSite {
-            region_id: id.clone(),
-            center: magnet_center_at(&c, rail_inner, land_half),
-            tangent: c.tangent,
-            normal: c.normal,
-        }));
-    }
-    sites
 }
 
 /// Per-closure-architecture parameters for the shared region-resolution
@@ -387,10 +339,11 @@ impl InternalGasket<'_> {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_closure_region(
         &self,
         index: usize,
-        caps: &[Vec<Vec2>],
+        available: &[Candidate],
         closures: &mut Vec<(String, Candidate)>,
         prefix: &str,
         policy: &ClosureSitePolicy<'_>,
@@ -399,22 +352,6 @@ impl InternalGasket<'_> {
         let ring = &self.rings[index];
         let id = region_id(self.document, &self.config.board_id, ring, index);
         let land_half = policy.land_half;
-        // Test containment against this region's own outer half only: the
-        // candidate ring already traces `rings[index]`, so other halves can
-        // never contain its lands.
-        let outer_half = std::slice::from_ref(&self.outer[index]);
-        let available = valid_closure_candidates(
-            ring,
-            outer_half,
-            self.base_rings,
-            self.carrier,
-            self.env.clearance,
-            self.settings.tolerance,
-            caps,
-            land_half,
-            policy.land_poly,
-            policy.wall_ok,
-        );
         let is_fixed_saved = |id: &str| {
             !self.is_magnets()
                 || self
@@ -428,11 +365,20 @@ impl InternalGasket<'_> {
             .closure_mounts
             .iter()
             .flatten()
-            .filter(|m| m.id.starts_with(prefix) && is_fixed_saved(&m.id))
+            .filter(|m| {
+                is_fixed_saved(&m.id)
+                    && (m.id.starts_with(prefix)
+                        || (closure_mount_region_id(&m.id).is_none()
+                            && !closures.iter().any(|(id, _)| *id == m.id)
+                            && available.iter().any(|c| {
+                                self.evaluate_closure_candidate(m, c, policy, land_half)
+                                    .is_ok()
+                            })))
+            })
             .collect();
         let mut fixed_in_region = 0usize;
         for mount in &saved_for_region {
-            let candidate = if self.is_magnets() {
+            let matched = if self.is_magnets() {
                 available
                     .iter()
                     .filter_map(|c| {
@@ -452,15 +398,15 @@ impl InternalGasket<'_> {
                     })
                     .next()
                     .map(|(_, _, placed)| placed)
-            }
-            .ok_or_else(|| {
+            };
+            let Some(candidate) = matched else {
                 let detail =
-                    self.saved_closure_mismatch_detail(mount, &available, policy, land_half);
-                format!(
+                    self.saved_closure_mismatch_detail(mount, available, policy, land_half);
+                return Err(format!(
                     "Closure {} no longer fits its fixed position ({detail}); move it explicitly or change the hardware/clearance.",
                     mount.id
-                )
-            })?;
+                ));
+            };
             closures.push((mount.id.clone(), candidate));
             fixed_in_region += 1;
         }
@@ -498,7 +444,8 @@ impl InternalGasket<'_> {
             })
             .collect();
         let mut available: Vec<_> = available
-            .into_iter()
+            .iter()
+            .cloned()
             .filter_map(|candidate| {
                 let land = (policy.land_poly)(&candidate, 0., self.settings.tolerance);
                 if !self.clears_keepouts(&land, None) {
@@ -584,8 +531,51 @@ impl InternalGasket<'_> {
         result: &mut MechanicalAssembly,
         policy: &ClosureSitePolicy<'_>,
     ) -> Result<Vec<(String, Candidate)>, String> {
+        // Test containment against each region's own outer half only: the
+        // candidate ring already traces `rings[index]`, so other halves can
+        // never contain its lands. The candidates do not depend on the slot
+        // offset, so they are computed once and published before any saved
+        // closure is matched: a closure that no longer fits still leaves the
+        // placement editor eligible sites to snap it back onto.
+        let available_by_region: Vec<Vec<Candidate>> = self
+            .rings
+            .iter()
+            .zip(self.outer)
+            .map(|(ring, outer_half)| {
+                valid_closure_candidates(
+                    ring,
+                    std::slice::from_ref(outer_half),
+                    self.base_rings,
+                    self.carrier,
+                    self.env.clearance,
+                    self.settings.tolerance,
+                    caps,
+                    policy.land_half,
+                    policy.land_poly,
+                    policy.wall_ok,
+                )
+            })
+            .collect();
+        result.closure_sites = available_by_region
+            .iter()
+            .enumerate()
+            .flat_map(|(index, available)| {
+                let region = region_id(
+                    self.document,
+                    &self.config.board_id,
+                    &self.rings[index],
+                    index,
+                );
+                available.iter().map(move |c| MechanicalClosureSite {
+                    region_id: region.clone(),
+                    center: (policy.center)(c),
+                    tangent: c.tangent,
+                    normal: c.normal,
+                })
+            })
+            .collect();
         let mut closures: Vec<(String, Candidate)> = vec![];
-        for index in 0..self.rings.len() {
+        for (index, available) in available_by_region.iter().enumerate() {
             let ring = &self.rings[index];
             let id = region_id(self.document, &self.config.board_id, ring, index);
             let prefix = format!("{}:{id}:", policy.prefix_kind);
@@ -600,7 +590,7 @@ impl InternalGasket<'_> {
                     let checkpoint = closures.len();
                     match self.resolve_closure_region(
                         index,
-                        caps,
+                        available,
                         &mut closures,
                         &prefix,
                         &shadow,
@@ -621,7 +611,7 @@ impl InternalGasket<'_> {
                 return Err(err);
             }
         }
-        if self
+        if let Some(m) = self
             .config
             .active_closure_mounts()
             .filter(|m| {
@@ -632,9 +622,17 @@ impl InternalGasket<'_> {
                         .as_ref()
                         .is_none_or(|pinned| pinned.iter().any(|id| id == &m.id))
             })
-            .any(|m| !closures.iter().any(|(id, _)| *id == m.id))
+            .find(|m| !closures.iter().any(|(id, _)| *id == m.id))
         {
-            return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
+            // Region-prefixed ids name a region that no longer exists; other
+            // (hand-added) closures simply sit on no eligible closure site.
+            if closure_mount_region_id(&m.id).is_some() {
+                return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
+            }
+            return Err(format!(
+                "Closure {} is not on an eligible closure site; move it onto the closure track in the placement editor.",
+                m.id
+            ));
         }
         for (index, (id, c)) in closures.iter().enumerate() {
             if closures[..index].iter().any(|(other_id, other)| {
@@ -681,6 +679,7 @@ impl InternalGasket<'_> {
         if self.is_magnetic_rails() {
             self.closures.clear();
             result.suggested_mounts.clear();
+            result.closure_sites.clear();
             return Ok(());
         }
         self.closures = if self.is_magnets() {

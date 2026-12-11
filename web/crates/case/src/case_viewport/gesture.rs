@@ -1113,10 +1113,10 @@ mod tests {
             (
                 obstacle(
                     PlacementObstacleKind::CaseWall,
-                    "magnet-site",
-                    "magnet perimeter site",
+                    "closure-site",
+                    "closure site",
                 ),
-                "Off magnet perimeter site by 1.5 mm",
+                "Off closure site by 1.5 mm",
             ),
         ] {
             assert_eq!(

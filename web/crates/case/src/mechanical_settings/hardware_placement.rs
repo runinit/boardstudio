@@ -1285,7 +1285,7 @@ mod tests {
             (
                 PlacementObstacleKind::CaseWall,
                 LiveBlockerKind::CaseWall,
-                "magnet-site",
+                "closure-site",
             ),
         ] {
             let row = PlacementBlockerRow {

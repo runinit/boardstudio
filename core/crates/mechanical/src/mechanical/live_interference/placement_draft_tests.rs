@@ -1,4 +1,4 @@
-use super::super::types::SnapshotKeepout;
+use super::super::types::{BLOCKER_CLOSURE_SITE, SnapshotKeepout};
 use super::*;
 use crate::geometry2d::{add, points_bounds, scale};
 use crate::mechanical::build_live_snapshot;
@@ -1062,6 +1062,177 @@ fn compiled_bars_and_disc_arrays_lower_to_opposed_rail_geometry() {
 }
 
 #[test]
+fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
+    let (mut evaluator, base, assembly) =
+        compiled_magnetic_draft(CaseClosureSpec::Screws { hardware_id: None });
+    assert!(
+        !evaluator.snapshot.closure_sites.is_empty(),
+        "a compiled screw gasket must publish eligible closure sites"
+    );
+    let seed = assembly
+        .suggested_mounts
+        .iter()
+        .find(|mount| base.get(&mount.id).is_some())
+        .expect("resolved screw closure")
+        .clone();
+
+    // A screw closure commit lowers to `SetMountCollection`, not the
+    // gasket-only `AdoptClosurePositions`.
+    let mut removed = base.clone();
+    assert!(
+        removed.remove(&seed.id),
+        "the seeded closure is in the draft"
+    );
+    let edits = removed.commit_edits(&base, &board_target(), Some(&mounting_hole_template()));
+    assert!(
+        edits.iter().any(|edit| matches!(
+            &edit.change,
+            MechanicalChange::SetMountCollection {
+                collection: MechanicalMountCollection::Closure,
+                ..
+            }
+        )),
+        "gasket screw commit uses the ordinary collection lowering: {edits:?}"
+    );
+
+    // Drag the screw to another eligible site a few mm along its edge, but
+    // 1.5 mm off the track: the live editor flags the off-track position and
+    // snaps it onto that site.
+    let site = evaluator
+        .snapshot
+        .closure_sites
+        .iter()
+        .min_by(|a, b| {
+            crate::geometry2d::distance(a.center, seed.at)
+                .total_cmp(&crate::geometry2d::distance(b.center, seed.at))
+        })
+        .expect("seed site")
+        .clone();
+    let target = evaluator
+        .snapshot
+        .closure_sites
+        .iter()
+        .find(|other| {
+            let d = crate::geometry2d::distance(other.center, site.center);
+            other.region_id == site.region_id
+                && (other.tangent.x * site.tangent.x + other.tangent.y * site.tangent.y) > 0.99
+                && (3.0..8.0).contains(&d)
+        })
+        .expect("another eligible site on the same edge")
+        .clone();
+    let off_track = add(target.center, scale(target.normal, 1.5));
+    let mut draft = base.clone();
+    let off_item = PlacementItem::Mount {
+        mount: Mount {
+            at: off_track,
+            ..seed.clone()
+        },
+        collection: MechanicalMountCollection::Closure,
+    };
+    draft.place(off_item.clone());
+    let off_eval = evaluator.evaluate_item(&draft, &off_item);
+    assert!(
+        off_eval.obstacles.iter().any(|o| !o.near
+            && o.blocker_id == BLOCKER_CLOSURE_SITE
+            && o.kind == PlacementObstacleKind::CaseWall),
+        "an off-track gasket screw must report the closure-site obstacle: {:?}",
+        off_eval.obstacles
+    );
+    let snapped = evaluator
+        .snap_closure_site(&seed.id, off_track)
+        .expect("eligible screw closure site");
+    assert!(
+        crate::geometry2d::distance(snapped, target.center) <= 0.5 + 1e-9,
+        "the snap lands on the nearest eligible site: {snapped:?} vs {:?}",
+        target.center
+    );
+    let snapped_item = PlacementItem::Mount {
+        mount: Mount {
+            at: snapped,
+            ..seed.clone()
+        },
+        collection: MechanicalMountCollection::Closure,
+    };
+    draft.place(snapped_item.clone());
+    let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
+    assert!(
+        snapped_eval
+            .obstacles
+            .iter()
+            .all(|o| o.blocker_id != BLOCKER_CLOSURE_SITE),
+        "a snapped gasket screw sits on an eligible site: {:?}",
+        snapped_eval.obstacles
+    );
+
+    // Applying the snapped position keeps the screw exactly where it was
+    // placed; an off-track position blocks with an actionable reason instead of
+    // being silently dropped from the case.
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    document.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: None,
+        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        two_piece: None,
+    });
+    let board_contours = [BoardContours {
+        board_id: document.boards[0].id.clone(),
+        contours: contours.clone(),
+    }];
+    let place_at = |at: Vec2| {
+        let mut placed = document.clone();
+        let mounts = assembly
+            .suggested_mounts
+            .iter()
+            .map(|mount| Mount {
+                at: if mount.id == seed.id { at } else { mount.at },
+                ..mount.clone()
+            })
+            .collect();
+        apply_batch_with_ledger(
+            &mut placed,
+            &board_contours,
+            &[MechanicalEdit {
+                target: board_target(),
+                change: MechanicalChange::SetMountCollection {
+                    collection: MechanicalMountCollection::Closure,
+                    mounts,
+                },
+                mounting_hole: Some(Box::new(mounting_hole_template())),
+            }],
+            &MechanicalIdentityLedger::default(),
+        )
+        .expect("closure placement applies");
+        crate::mechanical::resolve(&placed, &contours)
+    };
+    let on_site = place_at(snapped);
+    assert!(!on_site.generation_blocked, "{:?}", on_site.diagnostics);
+    assert!(
+        on_site
+            .suggested_mounts
+            .iter()
+            .any(|mount| mount.id == seed.id
+                && crate::geometry2d::distance(mount.at, snapped) < 1e-6),
+        "the placed screw resolves at its snapped site: {:?}",
+        on_site.suggested_mounts
+    );
+    let off_site = place_at(off_track);
+    assert!(off_site.generation_blocked);
+    assert!(
+        off_site
+            .diagnostics
+            .iter()
+            .any(|finding| finding.message.contains(&seed.id)
+                && finding
+                    .message
+                    .contains("no longer fits its fixed position")),
+        "an off-track screw names itself and the fit failure: {:?}",
+        off_site.diagnostics
+    );
+}
+
+#[test]
 fn compiled_discrete_magnets_expose_two_blind_pockets_and_mirror() {
     let (mut evaluator, draft, assembly) = compiled_magnetic_draft(magnets_spec());
     let mount = assembly.suggested_mounts.first().expect("resolved magnet");
@@ -1727,7 +1898,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
     // Pick a different valid perimeter site for the same magnet so the drag stays on-rail.
     let new_site = evaluator
         .snapshot
-        .magnet_closure_sites
+        .closure_sites
         .iter()
         .find(|site| {
             let d = crate::geometry2d::distance(site.center, moved_mount.at);
@@ -2339,12 +2510,12 @@ fn removing_rail_keeps_it_suppressed_across_regenerate_unpinned() {
 }
 
 #[test]
-fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_magnet_site_recovers_compilable_position()
-{
+fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_compilable_position()
+ {
     let (mut evaluator, mut draft, assembly) = compiled_magnetic_draft(magnets_spec());
     assert!(
-        !evaluator.snapshot.magnet_closure_sites.is_empty(),
-        "compiled Magnets snapshot must capture magnet_closure_sites"
+        !evaluator.snapshot.closure_sites.is_empty(),
+        "compiled Magnets snapshot must capture closure_sites"
     );
     let mount = assembly
         .suggested_mounts
@@ -2363,14 +2534,14 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_magnet_site_recovers_c
     let off_eval = evaluator.evaluate_item(&draft, &off_item);
     assert!(
         off_eval.obstacles.iter().any(|o| !o.near
-            && o.blocker_id == "magnet-site"
+            && o.blocker_id == BLOCKER_CLOSURE_SITE
             && o.kind == PlacementObstacleKind::CaseWall),
         "off-perimeter discrete magnet must report magnet-site obstacle: {:?}",
         off_eval.obstacles
     );
 
     let snapped = evaluator
-        .snap_magnet_site(&mount.id, off_perimeter)
+        .snap_closure_site(&mount.id, off_perimeter)
         .expect("magnet perimeter snap target");
     let snapped_item = PlacementItem::Mount {
         mount: Mount {
@@ -2385,7 +2556,7 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_magnet_site_recovers_c
         snapped_eval
             .obstacles
             .iter()
-            .all(|o| o.blocker_id != "magnet-site"),
+            .all(|o| o.blocker_id != BLOCKER_CLOSURE_SITE),
         "snapped discrete magnet must satisfy magnet-site tolerance: {:?}",
         snapped_eval.obstacles
     );
@@ -2470,7 +2641,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         .find(|m| m.at.x < 150.0)
         .expect("region A magnet")
         .clone();
-    let region_a = crate::mechanical::gasket::magnet_mount_region_id(&mount_a.id)
+    let region_a = crate::mechanical::gasket::closure_mount_region_id(&mount_a.id)
         .expect("region encoded on magnet id")
         .to_owned();
     let site_in_b = assembly
@@ -2478,13 +2649,13 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         .iter()
         .find(|m| {
             m.at.x > 150.0
-                && crate::mechanical::gasket::magnet_mount_region_id(&m.id)
+                && crate::mechanical::gasket::closure_mount_region_id(&m.id)
                     != Some(region_a.as_str())
         })
         .expect("region B magnet")
         .at;
 
-    // Raw coordinate in region B for a region-A magnet must fail live check with `"magnet-site"`.
+    // Raw coordinate in region B for a region-A magnet must fail live check with `BLOCKER_CLOSURE_SITE`.
     let cross_region_item = PlacementItem::Mount {
         mount: Mount {
             at: site_in_b,
@@ -2498,19 +2669,19 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         cross_eval
             .obstacles
             .iter()
-            .any(|o| !o.near && o.blocker_id == "magnet-site"),
+            .any(|o| !o.near && o.blocker_id == BLOCKER_CLOSURE_SITE),
         "region-B site must be rejected for region-A magnet: {:?}",
         cross_eval.obstacles
     );
 
     assert_eq!(
-        crate::mechanical::gasket::magnet_mount_region_id("magnet::0"),
+        crate::mechanical::gasket::closure_mount_region_id("magnet::0"),
         None
     );
 
     // Region-scoped snap keeps the site in region A (`x < 150.0`) when pulling from region B.
     let cross_snapped_a = evaluator
-        .snap_magnet_site(&mount_a.id, site_in_b)
+        .snap_closure_site(&mount_a.id, site_in_b)
         .expect("snapped site in region A");
     assert!(
         cross_snapped_a.x < 150.0,
@@ -2521,7 +2692,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
     // and confirm snap lands on region A, clears live checks, and compiles cleanly.
     let max_x_a = evaluator
         .snapshot
-        .magnet_closure_sites
+        .closure_sites
         .iter()
         .filter(|site| site.region_id == region_a)
         .map(|site| site.center.x)
@@ -2532,7 +2703,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
     );
     let right_edge_sites_a: Vec<_> = evaluator
         .snapshot
-        .magnet_closure_sites
+        .closure_sites
         .iter()
         .filter(|site| site.region_id == region_a && (site.center.x - max_x_a).abs() < 1e-3)
         .cloned()
@@ -2556,7 +2727,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         .expect("unoccupied right-edge site in region A");
     let pull_in_b = v(210.0, free_site_a.center.y);
     let snapped_a = evaluator
-        .snap_magnet_site(&mount_a.id, pull_in_b)
+        .snap_closure_site(&mount_a.id, pull_in_b)
         .expect("snapped unoccupied site in region A");
     assert!(
         snapped_a.x < 150.0,

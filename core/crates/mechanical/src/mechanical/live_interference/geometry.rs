@@ -4,7 +4,7 @@ use super::lowering::{
     valid_band,
 };
 use super::types::{
-    BLOCKER_MAGNET_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
+    BLOCKER_CLOSURE_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
     BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, DragTarget, LiveBlockerKind, LiveClearanceSnapshot,
     LiveInterference, MAX_LIVE_HITS, MarkerPose, SUPPORT_END_GAP_MM, is_magnet_mount,
     magnetic_min_wall, mount_top,
@@ -13,6 +13,7 @@ use crate::geometry2d::*;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
+use boardstudio_model::mechanical::change::MechanicalMountCollection;
 
 /// Z-overlap epsilon, matching `Keepout::intersects_z_range`.
 const Z_EPSILON: f64 = 1e-6;
@@ -482,6 +483,56 @@ fn magnetic_hit(
     }
 }
 
+/// Flags a gasket closure (screw or magnet) that sits on no eligible closure
+/// site: the resolver matches saved closures within `1e-2` mm normal and
+/// `0.51` mm tangential of a published site and blocks the build otherwise.
+fn check_closure_site(
+    snapshot: &LiveClearanceSnapshot,
+    target: &DragTarget,
+    hits: &mut Vec<LiveInterference>,
+) {
+    let DragTarget::Mount { mount, collection } = target else {
+        return;
+    };
+    if *collection != MechanicalMountCollection::Closure || snapshot.closure_sites.is_empty() {
+        return;
+    }
+    let mount_region = crate::mechanical::gasket::closure_mount_region_id(&mount.id);
+    let mut best_deficit = f64::INFINITY;
+    for site in snapshot
+        .closure_sites
+        .iter()
+        .filter(|site| mount_region.is_none_or(|region| site.region_id == region))
+    {
+        let delta = sub(mount.at, site.center);
+        let normal_off = (delta.x * site.normal.x + delta.y * site.normal.y).abs();
+        let tangent_off = (delta.x * site.tangent.x + delta.y * site.tangent.y).abs();
+        if normal_off <= 1e-2 && tangent_off <= 0.51 {
+            return;
+        }
+        let deficit = (normal_off - 1e-2)
+            .max(0.0)
+            .hypot((tangent_off - 0.51).max(0.0));
+        best_deficit = best_deficit.min(deficit);
+    }
+    let z = snapshot
+        .magnetic_shell
+        .as_ref()
+        .map_or(snapshot.stack_range.0, |shell| shell.seam);
+    hits.push(magnetic_hit(
+        &mount.id,
+        BLOCKER_CLOSURE_SITE,
+        LiveBlockerKind::CaseWall,
+        if best_deficit.is_finite() {
+            best_deficit.max(1e-3)
+        } else {
+            1.0
+        },
+        mount.at,
+        z,
+    ));
+}
+
 fn check_magnetic_fit(
     snapshot: &LiveClearanceSnapshot,
     lowered: &Lowered,
@@ -495,45 +546,6 @@ fn check_magnetic_fit(
         return;
     };
     let wall = magnetic_min_wall(snapshot);
-    if let DragTarget::Mount { mount, collection } = target
-        && is_magnet_mount(snapshot, *collection)
-        && !snapshot.magnet_closure_sites.is_empty()
-    {
-        let mount_region = crate::mechanical::gasket::magnet_mount_region_id(&mount.id);
-        let mut best_deficit = f64::INFINITY;
-        let mut on_site = false;
-        for site in snapshot
-            .magnet_closure_sites
-            .iter()
-            .filter(|site| mount_region.is_none_or(|region| site.region_id == region))
-        {
-            let delta = sub(mount.at, site.center);
-            let normal_off = (delta.x * site.normal.x + delta.y * site.normal.y).abs();
-            let tangent_off = (delta.x * site.tangent.x + delta.y * site.tangent.y).abs();
-            if normal_off <= 1e-2 && tangent_off <= 0.51 {
-                on_site = true;
-                break;
-            }
-            let deficit = (normal_off - 1e-2)
-                .max(0.0)
-                .hypot((tangent_off - 0.51).max(0.0));
-            best_deficit = best_deficit.min(deficit);
-        }
-        if !on_site {
-            hits.push(magnetic_hit(
-                id,
-                BLOCKER_MAGNET_SITE,
-                LiveBlockerKind::CaseWall,
-                if best_deficit.is_finite() {
-                    best_deficit.max(1e-3)
-                } else {
-                    wall.max(1.0)
-                },
-                mount.at,
-                shell.seam,
-            ));
-        }
-    }
     if let DragTarget::MagneticRail { rail } = target
         && let Some(CaseClosureSpec::MagneticRails {
             min_segment_length_mm,
@@ -996,6 +1008,7 @@ pub(super) fn evaluate(
     check_walls(snapshot, &lowered, target, &mut hits);
     check_siblings(snapshot, &lowered, target, &mut hits);
     check_magnetic_siblings(snapshot, &lowered, target, &mut hits);
+    check_closure_site(snapshot, target, &mut hits);
     check_magnetic_fit(snapshot, &lowered, target, &mut hits);
     hits.retain(|hit| hit.deficit_mm.is_finite() && hit.marker_pose.at.is_finite());
     hits.sort_by(|a, b| {

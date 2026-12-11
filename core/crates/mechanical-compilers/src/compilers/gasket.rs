@@ -116,6 +116,7 @@ impl ArchitectureCompiler for GasketCompiler {
             generated_materials,
             gasket_supports,
             gasket_tracks,
+            closure_sites,
             magnetic_rails,
             suggested_mounts,
             plate_contours,
@@ -130,6 +131,7 @@ impl ArchitectureCompiler for GasketCompiler {
         out.generated_materials = generated_materials;
         out.gasket_supports = gasket_supports;
         out.gasket_tracks = gasket_tracks;
+        out.closure_sites = closure_sites;
         out.magnetic_rails = magnetic_rails;
         out.suggested_mounts = Some(suggested_mounts);
         out.plate_contours = Some(plate_contours);

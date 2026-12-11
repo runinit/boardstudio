@@ -177,6 +177,18 @@ pub struct MechanicalGasketTrack {
     pub end_anchor: f64,
 }
 
+/// One eligible gasket closure site (screw land or magnet pocket centre) in
+/// board XY, published by the gasket compiler from the exact candidate filter
+/// it resolves saved closures against. Placement snaps closures onto these.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MechanicalClosureSite {
+    pub region_id: String,
+    pub center: Vec2,
+    pub tangent: Vec2,
+    pub normal: Vec2,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalConfiguration {
@@ -374,6 +386,9 @@ pub struct MechanicalAssembly {
     pub gasket_supports: Vec<MechanicalGasketSupport>,
     #[serde(default)]
     pub gasket_tracks: Vec<MechanicalGasketTrack>,
+    /// Runtime-only eligible gasket closure sites; never persisted in `ProjectDoc`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closure_sites: Vec<MechanicalClosureSite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub magnetic_rails: Vec<ResolvedMagneticRail>,
     #[serde(default)]

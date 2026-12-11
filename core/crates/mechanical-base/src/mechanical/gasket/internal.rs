@@ -18,8 +18,7 @@ mod tabs;
 mod validation;
 
 use constants::effective_carrier;
-use envelope::{EnvelopeContext, resolve_horizontal_envelope, resolve_internal_envelope};
-use planning::{magnet_closure_sites_for_regions, magnet_pocket_dims};
+use envelope::{EnvelopeContext, resolve_internal_envelope};
 use state::InternalGasket;
 use tabs::{PcbTab, placed_pcb_tabs, synthesize_pcb_tabs};
 use validation::{retainer_installation, validate};
@@ -130,116 +129,6 @@ fn build_planning_rings_and_tabs(
         );
     }
     Ok((tabs, planned))
-}
-
-/// Canonical perimeter sites eligible for discrete magnet closures, computed with
-/// the same carrier, tab, envelope, cap, and minimum-wall rules as the compiler.
-#[allow(clippy::too_many_arguments)]
-pub fn magnet_closure_sites(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    accepted_contours: &[Contour],
-    nominal_plate: &[Contour],
-    openings: &[CaseOpening],
-    keepouts: &KeepoutMap,
-    component_volumes: &[(String, CaseOpening)],
-    assembly_outer: &[Contour],
-) -> Vec<MagnetClosureSite> {
-    let Some(EnclosureArchitecture::Gasket {
-        style,
-        carrier,
-        plate_mode,
-        compression,
-        closure: closure @ Some(CaseClosureSpec::Magnets { .. }),
-        two_piece,
-    }) = config.architecture.as_ref()
-    else {
-        return Vec::new();
-    };
-    let Some((pocket_diameter, _, _)) = magnet_pocket_dims(closure.as_ref()) else {
-        return Vec::new();
-    };
-    let spec = GasketSpec {
-        style: *style,
-        carrier: *carrier,
-        plate_mode: *plate_mode,
-        compression: compression.as_ref(),
-        closure: closure.as_ref(),
-        two_piece: two_piece.as_ref(),
-    };
-    let default_settings = super::super::profiles::default_internal_gasket();
-    let raw_settings = config.internal_gasket.as_ref().unwrap_or(&default_settings);
-    let prepared = prepare_gasket_inputs(config, raw_settings, spec);
-    let nominal = if !nominal_plate.is_empty() {
-        nominal_plate
-    } else {
-        accepted_contours
-    };
-    let rings = outer_rings(nominal);
-    if rings.is_empty() {
-        return Vec::new();
-    }
-    let effective_carrier = effective_carrier(spec);
-    let Ok((tabs, planning_rings)) = build_planning_rings_and_tabs(
-        document,
-        config,
-        effective_carrier,
-        &rings,
-        keepouts,
-        openings,
-        None,
-    ) else {
-        return Vec::new();
-    };
-    let Ok((h_env, caps)) = resolve_horizontal_envelope(
-        &EnvelopeContext {
-            document,
-            config,
-            settings: &prepared.settings,
-            spec,
-            foam: &prepared.foam,
-        },
-        component_volumes,
-        &planning_rings,
-        &tabs,
-    ) else {
-        return Vec::new();
-    };
-    let outer_fallback;
-    let outer = if assembly_outer.len() == planning_rings.len() {
-        assembly_outer
-    } else {
-        let Ok(built) = expanded_outline(&planning_rings, h_env.outer_offset, document.revision)
-        else {
-            return Vec::new();
-        };
-        if built.len() != planning_rings.len() {
-            return Vec::new();
-        }
-        outer_fallback = built;
-        &outer_fallback
-    };
-    let pcb_rings = outer_rings(accepted_contours);
-    let base_rings: &[Contour] = match effective_carrier {
-        GasketCarrier::Pcb => &rings,
-        GasketCarrier::Plate if !pcb_rings.is_empty() => &pcb_rings,
-        GasketCarrier::Plate => &rings,
-    };
-    magnet_closure_sites_for_regions(
-        document,
-        &config.board_id,
-        &planning_rings,
-        outer,
-        base_rings,
-        effective_carrier,
-        h_env.rail_inner,
-        h_env.outer_offset,
-        h_env.groove_inner_offset,
-        h_env.clearance,
-        prepared.settings.tolerance,
-        &caps,
-        pocket_diameter,
-    )
 }
 
 pub(super) fn generate(

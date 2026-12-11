@@ -1057,19 +1057,13 @@ pub fn record_support_fit_errors(result: &mut MechanicalAssembly) {
     }
 }
 
-/// One valid discrete magnet closure perimeter candidate in board XY coordinates.
-#[derive(Clone, Debug, PartialEq)]
-pub struct MagnetClosureSite {
-    pub region_id: String,
-    pub center: Vec2,
-    pub tangent: Vec2,
-    pub normal: Vec2,
-}
-
-/// Extracts the case region id encoded by a generated discrete magnet mount id (`"magnet:<region>:<slot>"`).
-pub fn magnet_mount_region_id(mount_id: &str) -> Option<&str> {
+/// Extracts the case region id encoded by a generated gasket closure mount id
+/// (`"magnet:<region>:<slot>"` or `"closure:<region>:<slot>"`); `None` for
+/// hand-added closures, which may sit on any region's eligible sites.
+pub fn closure_mount_region_id(mount_id: &str) -> Option<&str> {
     mount_id
         .strip_prefix("magnet:")
+        .or_else(|| mount_id.strip_prefix("closure:"))
         .and_then(|rest| rest.rsplit_once(':'))
         .map(|(region, _)| region)
         .filter(|region| !region.is_empty())

@@ -50,7 +50,7 @@ pub(super) fn build_live_snapshot_impl(
         Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.clone(),
         _ => None,
     };
-    let (keepout_map, frame, component_volumes) = match board {
+    let (keepout_map, frame) = match board {
         Some(board) => {
             let mut resolver = MechanicalResolver {
                 document,
@@ -59,7 +59,7 @@ pub(super) fn build_live_snapshot_impl(
             };
             let frame = resolver.resolve_frame_contours(contours);
             let built = outline_prep::build_keepouts(&mut resolver, board, contours, &frame);
-            (built.keepouts, frame, built.part_geometry.component_volumes)
+            (built.keepouts, frame)
         }
         None => {
             let frame = expanded_outline(
@@ -68,7 +68,7 @@ pub(super) fn build_live_snapshot_impl(
                 document.revision,
             )
             .unwrap_or_else(|_| contours.to_vec());
-            (KeepoutMap::from_configuration(&config), frame, Vec::new())
+            (KeepoutMap::from_configuration(&config), frame)
         }
     };
     // Walls come from the final compiled shell silhouette (gasket envelope
@@ -214,27 +214,6 @@ pub(super) fn build_live_snapshot_impl(
             0.0
         }
     });
-    let magnet_closure_sites = if matches!(closure_spec, Some(CaseClosureSpec::Magnets { .. })) {
-        let openings = assembly
-            .case
-            .bodies
-            .iter()
-            .find(|entry| entry.body.id == "bottom")
-            .and_then(|entry| entry.body.openings.as_deref())
-            .unwrap_or(&[]);
-        crate::mechanical::gasket::magnet_closure_sites(
-            document,
-            &config,
-            contours,
-            &assembly.plate_contours,
-            openings,
-            &keepout_map,
-            &component_volumes,
-            &outer,
-        )
-    } else {
-        Vec::new()
-    };
     LiveClearanceSnapshot {
         keepouts,
         base_rings: contours.to_vec(),
@@ -245,7 +224,7 @@ pub(super) fn build_live_snapshot_impl(
         magnetic_rails,
         closure_spec,
         magnetic_shell,
-        magnet_closure_sites,
+        closure_sites: assembly.closure_sites.clone(),
         mounts,
         battery: config.battery.clone(),
         clearance: sanitized(config.clearance),

@@ -16,7 +16,6 @@ pub(super) struct HorizontalEnvelope {
     pub(super) seam: f64,
     pub(super) pad_inner: f64,
     pub(super) pocket_outer: f64,
-    pub(super) outer_offset: f64,
     pub(super) cavity_offset: f64,
     pub(super) clearance: f64,
     pub(super) carrier_bottom: f64,
@@ -302,7 +301,6 @@ pub(super) fn resolve_horizontal_envelope(
                 - (wall - settings.minimum_wall),
         )
         .max(closure_cavity_floor);
-    let outer_offset = cavity_offset + wall;
     Ok((
         HorizontalEnvelope {
             compressed,
@@ -314,7 +312,6 @@ pub(super) fn resolve_horizontal_envelope(
             seam,
             pad_inner,
             pocket_outer,
-            outer_offset,
             cavity_offset,
             clearance,
             carrier_bottom,

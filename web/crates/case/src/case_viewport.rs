@@ -2510,7 +2510,7 @@ mod tests {
             Some([30.0, 20.0, 0.0]),
         );
         let move_msg = gesture_msg().expect("move error message");
-        assert!(move_msg.contains("magnet perimeter site"), "{move_msg}");
+        assert!(move_msg.contains("eligible closure site"), "{move_msg}");
         assert!(
             !move_msg.contains("gasket perimeter position"),
             "{move_msg}"
@@ -2523,7 +2523,7 @@ mod tests {
             Some([30.0, 20.0, 0.0]),
         );
         let end_msg = gesture_msg().expect("end error message");
-        assert!(end_msg.contains("magnet perimeter site"), "{end_msg}");
+        assert!(end_msg.contains("eligible closure site"), "{end_msg}");
         assert!(!end_msg.contains("gasket perimeter position"), "{end_msg}");
     }
 

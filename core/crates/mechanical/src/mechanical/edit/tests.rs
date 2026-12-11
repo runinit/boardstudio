@@ -3257,8 +3257,8 @@ fn mount_positions_enforce_the_coordinate_limit() {
 }
 
 #[test]
-fn closure_screws_stay_off_gasket_enclosures_without_internal_settings() {
-    // Magnetic rails without internal gasket settings still refuse screws.
+fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
+    // Magnetic rails without internal gasket settings still refuse closures.
     let mut doc = document();
     use_magnetic_rails(doc.mechanical.as_mut().unwrap());
     assert!(stored(&doc).internal_gasket.is_none());
@@ -3289,6 +3289,34 @@ fn closure_screws_stay_off_gasket_enclosures_without_internal_settings() {
         },
     )
     .unwrap();
+
+    // Screw closures on a gasket only build on eligible closure-track sites: a
+    // free-form add (at the origin) is refused, but saved or automatic closure
+    // positions stay editable so placement can move them along the track.
+    let mut screws = document();
+    let mut arch = crate::model::EnclosureArchitecture::plate_tab_gasket_default();
+    if let crate::model::EnclosureArchitecture::Gasket { closure, .. } = &mut arch {
+        *closure = Some(crate::model::CaseClosureSpec::Screws { hardware_id: None });
+    }
+    screws.mechanical.as_mut().unwrap().architecture = Some(arch);
+    assert!(
+        apply_change(
+            &mut screws,
+            MechanicalChange::AddMount {
+                collection: MechanicalMountCollection::Closure,
+            },
+        )
+        .is_err(),
+        "a free-form screw closure is not addable on a gasket enclosure"
+    );
+    apply_change(
+        &mut screws,
+        MechanicalChange::SetMountCollection {
+            collection: MechanicalMountCollection::Closure,
+            mounts: vec![stale_closure_mount("closure:outline-0:0")],
+        },
+    )
+    .expect("a screw closure position is editable on a gasket enclosure");
 
     // Discrete-magnet closures keep accepting adopted closure mounts.
     let mut magnets = document();

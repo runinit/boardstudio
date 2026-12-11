@@ -1376,21 +1376,21 @@ fn resolve_mount_target_point(
     collection: Collection,
     point: Vec2,
 ) -> Result<Vec2, String> {
-    let is_discrete_magnet = collection == Collection::Closure
+    // Gasket closures (screws and magnet pockets) are only buildable on the
+    // eligible closure sites the gasket compiler publishes; snap every drag or
+    // nudge onto the nearest one so Apply never trips the resolver.
+    let is_gasket_closure = collection == Collection::Closure
         && matches!(
             session.config.architecture,
-            Some(EnclosureArchitecture::Gasket {
-                closure: Some(CaseClosureSpec::Magnets { .. }),
-                ..
-            })
+            Some(EnclosureArchitecture::Gasket { .. })
         );
-    if !is_discrete_magnet {
+    if !is_gasket_closure {
         return Ok(point);
     }
     session
         .evaluator
-        .snap_magnet_site(id, point)
-        .ok_or_else(|| "No valid magnet perimeter site is available for this region.".to_owned())
+        .snap_closure_site(id, point)
+        .ok_or_else(|| "No eligible closure site is available for this region.".to_owned())
 }
 
 fn explain_fill_rail_run_failure(
@@ -2910,7 +2910,7 @@ mod tests {
                 Vec2 { x: 55.0, y: 45.0 },
             )
             .expect_err("missing magnet region must reject unsnapped placement");
-        assert!(mount_err.contains("magnet perimeter site"), "{mount_err}");
+        assert!(mount_err.contains("eligible closure site"), "{mount_err}");
         assert_eq!(controller.error().as_deref(), Some(mount_err.as_str()));
         assert_eq!(
             controller

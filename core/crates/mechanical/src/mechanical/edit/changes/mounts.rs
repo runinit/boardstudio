@@ -45,6 +45,18 @@ fn mount_mut<'a>(
     )
 }
 
+/// Whether the active closure is a magnetic rail. Rail runs are carved from the
+/// gasket ring itself, so they cannot take free-form mount ids.
+fn gasket_rail_closure(configuration: &MechanicalConfiguration) -> bool {
+    matches!(
+        configuration.architecture,
+        Some(EnclosureArchitecture::Gasket {
+            closure: Some(CaseClosureSpec::MagneticRails { .. }),
+            ..
+        })
+    )
+}
+
 /// Applies one change in this domain, or `None` when another domain owns it.
 pub(super) fn try_apply(
     configuration: &mut MechanicalConfiguration,
@@ -358,7 +370,9 @@ fn try_apply_mounts(
                 && (configuration.internal_gasket.is_some()
                     || is_gasket_architecture(configuration))
             {
-                return Err("Adding closure screws is unavailable for a gasket enclosure.".into());
+                // Gasket closures only build on eligible closure-track sites,
+                // which a free-form mount at the origin never is.
+                return Err("Adding closure screws is unavailable for a gasket enclosure; save the automatic closure locations and move them along the closure track.".into());
             }
             // The old first-gap search skipped ids used by the whole document. Keeping
             // those collision exclusions as the high-water mark makes the next id
@@ -445,19 +459,12 @@ fn try_apply_mounts(
                     configuration.mounts = mounts.clone();
                 }
                 MechanicalMountCollection::Closure => {
-                    let discrete_magnets = matches!(
-                        configuration.architecture,
-                        Some(EnclosureArchitecture::Gasket {
-                            closure: Some(CaseClosureSpec::Magnets { .. }),
-                            ..
-                        })
-                    );
-                    // Screw closures cannot be written onto a gasket enclosure
-                    // (including magnetic rails without internal gasket
-                    // settings); only discrete-magnet closures accept new ids.
+                    // Magnetic rails are carved from the gasket ring and cannot
+                    // take free-form ids; magnet pockets and screw closures are
+                    // ordinary editable collections.
                     if (configuration.internal_gasket.is_some()
                         || is_gasket_architecture(configuration))
-                        && !discrete_magnets
+                        && gasket_rail_closure(configuration)
                     {
                         let existing = configuration
                             .closure_mounts
@@ -470,7 +477,7 @@ fn try_apply_mounts(
                             .any(|mount| !existing.contains(mount.id.as_str()))
                         {
                             return Err(
-                                "Adding closure screws is unavailable for a gasket enclosure."
+                                "Adding magnet or rail closures is unavailable for a gasket enclosure."
                                     .into(),
                             );
                         }

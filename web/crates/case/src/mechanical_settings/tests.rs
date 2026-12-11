@@ -3306,7 +3306,8 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
         "Closure hardware · M2 × 0.4"
     ));
 
-    // 3. Screws: Closure screws and Closure hardware remain visible.
+    // 3. Screws: Closure screws and Closure hardware remain visible; gasket
+    // closures are added by saving automatic sites, never free-form.
     let (screws_dom, _) =
         render_gasket_inspector(CaseClosureSpec::Screws { hardware_id: None }, false);
     assert!(contains_rendered_text(&screws_dom, "Closure screws"));
@@ -3314,6 +3315,8 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
         &screws_dom,
         "Closure hardware · M2 × 0.4"
     ));
+    assert!(!contains_rendered_text(&screws_dom, "Add closure screw"));
+    assert!(!contains_rendered_text(&magnets_dom, "Add magnet pocket"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
