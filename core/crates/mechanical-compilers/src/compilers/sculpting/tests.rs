@@ -1431,3 +1431,448 @@ fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
         "floor {floor_top} must sit one wedge gain ({gain}) above the cell ({battery_z})"
     );
 }
+
+fn tenting_profile(angle: f64) -> ExteriorProfileSpec {
+    ExteriorProfileSpec {
+        tenting_angle_deg: angle,
+        ..ExteriorProfileSpec::default()
+    }
+}
+
+fn sloped_battery_doc(profile: ExteriorProfileSpec, at: Vec2) -> ProjectDoc {
+    let mut doc = tray_doc(profile, vec![]);
+    let config = doc.mechanical.as_mut().expect("config");
+    let mut battery = wedge_battery(true, at);
+    battery.follow_underside = true;
+    config.battery = Some(battery);
+    config.battery_height = 6.0;
+    doc
+}
+
+fn sloped_pocket(shell: &CaseIR) -> Option<(&ExactRing, f64, Vec3, Vec3)> {
+    shell.body.ops.iter().find_map(|op| match op {
+        BodyOp::SubtractSlopedPocket {
+            ring,
+            z_max,
+            floor_origin,
+            floor_normal,
+            semantic: Some(FeatureSemantic::BatteryPocket),
+            ..
+        } => Some((ring, *z_max, *floor_origin, *floor_normal)),
+        _ => None,
+    })
+}
+
+fn op_position(shell: &CaseIR, predicate: impl Fn(&BodyOp) -> bool) -> Option<usize> {
+    shell.body.ops.iter().position(predicate)
+}
+
+fn flat_bottom_bounds() -> (f64, f64) {
+    let flat = resolve(&tray_doc(ExteriorProfileSpec::default(), vec![]), &pcb());
+    let bottom = body(&flat, "bottom");
+    let base = bottom.body.z.expect("flat bottom z");
+    (base, base + bottom.body.thickness)
+}
+
+#[test]
+fn pure_tenting_drops_the_underside_and_seats_weights_on_the_tilted_plane() {
+    let (flat_base, flat_top) = flat_bottom_bounds();
+    for tenting in [10.0, -10.0] {
+        let mut doc = tray_doc(tenting_profile(tenting), vec![]);
+        doc.mechanical
+            .as_mut()
+            .expect("config")
+            .attachments
+            .weights
+            .push(WeightBaySpec {
+                id: "brass".into(),
+                name: "Brass".into(),
+                exposed: true,
+                width: 40.0,
+                depth: 20.0,
+                thickness: 3.0,
+                offset: Vec2 { x: 0.0, y: 0.0 },
+            });
+        let assembly = resolve(&doc, &pcb());
+        assert!(
+            !assembly.generation_blocked,
+            "tenting {tenting}: {:?}",
+            assembly.diagnostics
+        );
+        let bottom = body(&assembly, "bottom");
+        let (lo, hi) = contour_bounds(&bottom.contours);
+        let expected =
+            SlopedUnderside::from_tilt_angles(0.0, tenting, lo, hi, flat_base).expect("tilt");
+        let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
+        assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
+        assert_close(origin.x, expected.origin.x);
+        assert_close(origin.y, expected.origin.y);
+        assert_close(origin.z, expected.origin.z);
+        assert_close(normal.x, expected.normal.x);
+        assert_close(normal.y, expected.normal.y);
+        assert_close(normal.z, expected.normal.z);
+        // The plane drops away from the shallow origin corner toward the far side.
+        let deepest = Vec2 {
+            x: if normal.x < 0.0 { hi.x } else { lo.x },
+            y: hi.y,
+        };
+        let deepest_z = expected.height_at(deepest);
+        assert!(deepest_z < origin.z - 1.0);
+        assert_close(deepest_z, expected.min_height_over_bounds(lo, hi));
+        assert_close(bottom.body.z.expect("bottom z"), deepest_z);
+        assert_close(bottom.body.z.unwrap() + bottom.body.thickness, flat_top);
+        assert!(
+            signed_plane_distance(
+                origin,
+                normal,
+                Vec3 {
+                    x: deepest.x,
+                    y: deepest.y,
+                    z: deepest_z - 1.0,
+                }
+            ) > 0.0,
+            "material below the deep corner must be removed"
+        );
+        // The exposed weight's mating face sits flush on the tilted plane.
+        let weight = body(&assembly, "weight:brass");
+        assert!(weight.body.pose.validate().is_ok());
+        let (wlo, whi) = contour_bounds(&weight.contours);
+        let center = Vec2 {
+            x: (wlo.x + whi.x) / 2.0,
+            y: (wlo.y + whi.y) / 2.0,
+        };
+        let z_top = weight.body.z.unwrap_or(0.0) + weight.body.thickness;
+        let world_top = weight.body.pose.transform_point(Vec3 {
+            x: center.x,
+            y: center.y,
+            z: z_top,
+        });
+        assert_close(world_top.x, center.x);
+        assert_close(world_top.y, center.y);
+        assert_close(world_top.z, expected.height_at(center));
+        let (_, _, up) = expected.sloped_frame();
+        assert_close(weight.body.pose.z_axis.x, up.x);
+        assert_close(weight.body.pose.z_axis.y, up.y);
+        assert_close(weight.body.pose.z_axis.z, up.z);
+        assert_prepares(&assembly);
+    }
+}
+
+#[test]
+fn compound_typing_and_tenting_uses_the_deepest_corner_and_prepares() {
+    let (flat_base, flat_top) = flat_bottom_bounds();
+    let (typing, tenting) = (6.0, 8.0);
+    let doc = tray_doc(
+        ExteriorProfileSpec {
+            typing_angle_deg: typing,
+            tenting_angle_deg: tenting,
+            ..ExteriorProfileSpec::default()
+        },
+        vec![],
+    );
+    let assembly = resolve(&doc, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    let (lo, hi) = contour_bounds(&bottom.contours);
+    let expected =
+        SlopedUnderside::from_tilt_angles(typing, tenting, lo, hi, flat_base).expect("tilt");
+    let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
+    assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
+    for (actual, expected) in [
+        (origin.x, expected.origin.x),
+        (origin.y, expected.origin.y),
+        (origin.z, expected.origin.z),
+        (normal.x, expected.normal.x),
+        (normal.y, expected.normal.y),
+        (normal.z, expected.normal.z),
+    ] {
+        assert_close(actual, expected);
+    }
+    let deepest = expected.min_height_over_bounds(lo, hi);
+    assert_close(bottom.body.z.expect("bottom z"), deepest);
+    // With tenting the rear edge is no longer the deepest point.
+    let rear = expected.height_at(Vec2 {
+        x: (lo.x + hi.x) / 2.0,
+        y: hi.y,
+    });
+    assert!(deepest < rear - 1e-6, "deepest {deepest} vs rear {rear}");
+    assert_close(bottom.body.z.unwrap() + bottom.body.thickness, flat_top);
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert_prepares(&assembly);
+}
+
+#[track_caller]
+fn assert_sloped_battery_bay(
+    assembly: &MechanicalAssembly,
+    battery: &MechanicalBattery,
+    label: &str,
+) {
+    let bottom = body(assembly, "bottom");
+    let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
+    assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
+    let sloped = SlopedUnderside::from_plane(*origin, *normal).expect("sloped plane");
+    let (_, z_max, floor_origin, floor_normal) =
+        sloped_pocket(bottom).expect("sloped battery pocket");
+    let clip_pos = op_position(
+        bottom,
+        |op| matches!(op, BodyOp::ClipPlane { id, .. } if id == "typing-wedge"),
+    )
+    .expect("typing-wedge clip");
+    let pocket_pos = op_position(bottom, |op| {
+        matches!(op, BodyOp::SubtractSlopedPocket { .. })
+    })
+    .expect("sloped pocket");
+    assert!(
+        clip_pos < pocket_pos,
+        "{label}: ClipPlane must precede SubtractSlopedPocket: {:?}",
+        bottom.body.ops
+    );
+    let floor_top = bottom.body.z.expect("bottom z") + bottom.body.thickness;
+    assert_close(z_max, floor_top);
+    assert_close(floor_normal.x, sloped.normal.x);
+    assert_close(floor_normal.y, sloped.normal.y);
+    assert_close(floor_normal.z, sloped.normal.z);
+
+    let pose = assembly.battery_pose.expect("battery pose");
+    pose.validate().expect("valid battery pose");
+    let ceiling = battery_stack_z(assembly) + battery.size.z;
+    let up = Vec3 {
+        x: -sloped.normal.x,
+        y: -sloped.normal.y,
+        z: -sloped.normal.z,
+    };
+    let mut corners_on_floor = 0;
+    for sx in [-1.0, 1.0] {
+        for sy in [-1.0, 1.0] {
+            for sz in [-1.0, 1.0] {
+                let corner = pose.transform_point(Vec3 {
+                    x: sx * battery.size.x / 2.0,
+                    y: sy * battery.size.y / 2.0,
+                    z: sz * battery.size.z / 2.0,
+                });
+                assert!(
+                    corner.z <= ceiling + 1e-6,
+                    "{label}: corner {corner:?} pokes above the ceiling {ceiling}"
+                );
+                let above_floor = (corner.x - floor_origin.x) * up.x
+                    + (corner.y - floor_origin.y) * up.y
+                    + (corner.z - floor_origin.z) * up.z;
+                assert!(
+                    above_floor >= -1e-6,
+                    "{label}: corner {corner:?} sits {above_floor} below the pocket floor"
+                );
+                if sz < 0.0 {
+                    assert_close(above_floor, 0.0);
+                    corners_on_floor += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(corners_on_floor, 4, "{label}: four bottom corners touch");
+    let floor_stock = (floor_origin.x - origin.x) * up.x
+        + (floor_origin.y - origin.y) * up.y
+        + (floor_origin.z - origin.z) * up.z;
+    assert!(
+        floor_stock >= 1.0 - 1e-6,
+        "{label}: pocket floor stock {floor_stock} below the minimum"
+    );
+}
+
+#[test]
+fn sloped_battery_bay_follows_the_underside_for_every_tilt() {
+    for (label, profile) in [
+        ("typing", angle_profile(6.0)),
+        ("tenting", tenting_profile(10.0)),
+        (
+            "compound",
+            ExteriorProfileSpec {
+                typing_angle_deg: 6.0,
+                tenting_angle_deg: 8.0,
+                ..ExteriorProfileSpec::default()
+            },
+        ),
+    ] {
+        let doc = sloped_battery_doc(profile, Vec2 { x: 30.0, y: 20.0 });
+        let assembly = resolve(&doc, &pcb());
+        assert!(
+            !assembly.generation_blocked,
+            "{label}: {:?}",
+            assembly.diagnostics
+        );
+        let battery = doc
+            .mechanical
+            .as_ref()
+            .expect("config")
+            .battery
+            .as_ref()
+            .expect("battery");
+        assert_sloped_battery_bay(&assembly, battery, label);
+        assert_prepares(&assembly);
+    }
+}
+
+#[test]
+fn sloped_battery_bay_warns_only_for_strict_cnc() {
+    let printed = sloped_battery_doc(angle_profile(6.0), Vec2 { x: 30.0, y: 20.0 });
+    let assembly = resolve(&printed, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(
+        !assembly
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:battery-sloped-cnc"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    let battery = printed
+        .mechanical
+        .as_ref()
+        .expect("config")
+        .battery
+        .as_ref()
+        .expect("battery");
+    assert_sloped_battery_bay(&assembly, battery, "printed");
+    assert_prepares(&assembly);
+
+    let mut cnc = sloped_battery_doc(angle_profile(6.0), Vec2 { x: 30.0, y: 20.0 });
+    {
+        let config = cnc.mechanical.as_mut().expect("config");
+        config.method = PlateMethod::Cnc;
+        let mut process = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        config.part_processes = Some(vec![process]);
+    }
+    let assembly = resolve(&cnc, &pcb());
+    assert!(
+        has_warning(&assembly, "mechanical:battery-sloped-cnc"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    let battery = cnc
+        .mechanical
+        .as_ref()
+        .expect("config")
+        .battery
+        .as_ref()
+        .expect("battery");
+    assert_sloped_battery_bay(&assembly, battery, "cnc");
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn impossible_sloped_battery_floor_errors_and_skips_the_pocket() {
+    let mut doc = sloped_battery_doc(angle_profile(6.0), Vec2 { x: 30.0, y: 20.0 });
+    {
+        let config = doc.mechanical.as_mut().expect("config");
+        config.bottom_thickness = 0.5;
+        let battery = config.battery.as_mut().expect("battery");
+        battery.at = Vec2 { x: 30.0, y: 11.0 };
+        battery.cable_exit = Vec2 { x: 32.0, y: 11.0 };
+    }
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        assembly.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:battery-tilt-clearance" && finding.severity == Severity::Error
+        }),
+        "{:?}",
+        assembly.diagnostics
+    );
+    let bottom = body(&assembly, "bottom");
+    assert!(
+        sloped_pocket(bottom).is_none(),
+        "an impossible sloped floor must not cut a sloped pocket: {:?}",
+        bottom.body.ops
+    );
+    assert!(assembly.battery_pose.is_none());
+}
+
+#[test]
+fn chin_clamp_preserves_the_sloped_pocket_floor() {
+    let mut doc = sloped_battery_doc(
+        ExteriorProfileSpec {
+            typing_angle_deg: 3.0,
+            front_chin_height_mm: Some(2.0),
+            ..ExteriorProfileSpec::default()
+        },
+        Vec2 { x: 30.0, y: 20.0 },
+    );
+    {
+        let mut bottom_process =
+            crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 2.0);
+        bottom_process.profile = Some(ManufacturingProcessProfile::JlcCncPlastic);
+        bottom_process.material =
+            ManufacturingProcessProfile::JlcCncPlastic.material_options()[0].into();
+        let config = doc.mechanical.as_mut().expect("config");
+        config.method = PlateMethod::Cnc;
+        config.wall_thickness = 1.2;
+        config.part_processes = Some(vec![bottom_process]);
+    }
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        has_warning(&assembly, "mechanical:battery-tilt-clearance"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    let bottom = body(&assembly, "bottom");
+    let (origin, normal, _) = clip_plane(bottom, "typing-wedge");
+    let sloped = SlopedUnderside::from_plane(*origin, *normal).expect("sloped plane");
+    let (_, _, floor_origin, _) = sloped_pocket(bottom).expect("sloped pocket still cut");
+    let up = Vec3 {
+        x: -sloped.normal.x,
+        y: -sloped.normal.y,
+        z: -sloped.normal.z,
+    };
+    let floor_stock = (floor_origin.x - origin.x) * up.x
+        + (floor_origin.y - origin.y) * up.y
+        + (floor_origin.z - origin.z) * up.z;
+    let config = doc.mechanical.as_ref().expect("config");
+    let min_floor = crate::mechanical::dfm::bottom_rules(config)
+        .map_or(1.0, |rules| rules.min_pocket_floor.0)
+        .max(1.0);
+    assert!(
+        floor_stock >= min_floor - 1e-6,
+        "clamped floor stock {floor_stock} must keep the {min_floor} mm minimum"
+    );
+    assert!(assembly.battery_pose.is_some());
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn horizontal_battery_pocket_keeps_subtract_prism_before_clip_and_no_pose() {
+    let doc = tray_with_battery(angle_profile(6.0), true);
+    let assembly = resolve(&doc, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    assert!(
+        !doc.mechanical
+            .as_ref()
+            .expect("config")
+            .battery
+            .as_ref()
+            .expect("battery")
+            .follow_underside
+    );
+    let pocket_pos = op_position(bottom, |op| {
+        matches!(
+            op,
+            BodyOp::SubtractPrism {
+                semantic: Some(FeatureSemantic::BatteryPocket),
+                ..
+            }
+        )
+    })
+    .expect("horizontal battery pocket");
+    let clip_pos = op_position(
+        bottom,
+        |op| matches!(op, BodyOp::ClipPlane { id, .. } if id == "typing-wedge"),
+    )
+    .expect("typing-wedge clip");
+    assert!(
+        pocket_pos < clip_pos,
+        "horizontal pocket must precede the wedge clip: {:?}",
+        bottom.body.ops
+    );
+    assert!(assembly.battery_pose.is_none());
+    assert_prepares(&assembly);
+}

@@ -252,44 +252,53 @@ fn resolve_battery_and_datums(
         .iter()
         .map(|(_, volume)| volume.z)
         .fold(-resolver.config.pcb_thickness, f64::min);
-    let typing_angle_deg = resolver.config.exterior_profile.typing_angle_deg;
-    let wedge_gain_mm = match resolver.config.battery.as_ref() {
+    let has_tilt = SlopedUnderside::has_underside_tilt(&resolver.config.exterior_profile);
+    let (wedge_gain_mm, battery_sloped) = match resolver.config.battery.as_ref() {
         Some(battery)
             if battery.recess_in_wedge
-                && typing_angle_deg.is_finite()
-                && typing_angle_deg > 0.0
+                && has_tilt
                 && SlopedUnderside::supports_wedge_recess(resolver.config) =>
         {
             let (lo, hi) = crate::geometry2d::contour_bounds(contours);
             let envelope = part_geometry::battery_keepout(battery, resolver.config.clearance);
-            SlopedUnderside::from_typing_angle(
-                typing_angle_deg,
-                Vec2 {
-                    x: (lo.x + hi.x) / 2.0,
-                    y: lo.y,
-                },
+            match SlopedUnderside::from_tilt_angles(
+                resolver.config.exterior_profile.typing_angle_deg,
+                resolver.config.exterior_profile.tenting_angle_deg,
+                lo,
+                hi,
                 0.0,
-            )
-            .map_or(0.0, |sloped| {
-                sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness)
-            })
+            ) {
+                Some(sloped) if battery.follow_underside => (
+                    sloped.sloped_battery_wedge_gain(
+                        battery,
+                        &envelope,
+                        resolver.config.bottom_thickness,
+                    ),
+                    true,
+                ),
+                Some(sloped) => (
+                    sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness),
+                    false,
+                ),
+                None => (0.0, false),
+            }
         }
-        _ => 0.0,
+        _ => (0.0, false),
     };
-    let datums = datums::EnclosureDatums::solve_with_occupied_and_battery(
+    let datums = datums::EnclosureDatums::solve_with_occupied_and_battery_mode(
         resolver.config,
         floor_z,
         occupied_floor_z,
         battery_top_z,
         battery_height,
         wedge_gain_mm,
+        battery_sloped,
     );
     // A flat sheet or Sandwich bottom cannot sculpt a pocket under its floor,
     // so the requested wedge recess is reported while the floor drops to fit.
     if let Some(battery) = resolver.config.battery.as_ref()
         && battery.recess_in_wedge
-        && typing_angle_deg.is_finite()
-        && typing_angle_deg > 0.0
+        && has_tilt
         && !SlopedUnderside::supports_wedge_recess(resolver.config)
     {
         let base_datums = datums::EnclosureDatums::solve_with_occupied(
@@ -507,7 +516,7 @@ fn compile_joints_ports_and_modules(
             });
         }
     }
-    compilers::sculpting::compile_sculpting(
+    resolver.result.battery_pose = compilers::sculpting::compile_sculpting(
         ctx,
         &mut resolver.result.case.bodies,
         &mut resolver.result.diagnostics,

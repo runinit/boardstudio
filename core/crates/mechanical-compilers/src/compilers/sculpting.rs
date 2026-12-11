@@ -22,12 +22,12 @@ pub fn compile_sculpting(
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
     fillet_ops: &mut FilletOps,
-) {
+) -> Option<Pose3> {
     let profile = &ctx.config.exterior_profile;
     if profile.is_default() && ctx.config.attachments.side_panels.is_empty() {
-        return;
+        return None;
     }
-    let _ = apply_typing_wedge(ctx, bodies, diagnostics, fillet_ops);
+    let battery_pose = apply_typing_wedge(ctx, bodies, diagnostics, fillet_ops);
     apply_exterior_chamfers(ctx, bodies, diagnostics, fillet_ops);
     if let Some(lip) = &ctx.config.exterior_profile.cherry_lip {
         apply_cherry_lip(ctx, bodies, lip, diagnostics, fillet_ops);
@@ -35,6 +35,7 @@ pub fn compile_sculpting(
     if !ctx.config.attachments.side_panels.is_empty() {
         apply_side_panel_cross_bores(ctx, bodies, diagnostics, fillet_ops);
     }
+    battery_pose
 }
 
 fn push_finding(
