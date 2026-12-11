@@ -368,7 +368,9 @@ impl<'a> BodyDetails<'a> {
                     z_min,
                     z_max,
                     semantic,
-                } if id.starts_with("opening:") => {
+                } if id.starts_with("opening:")
+                    || *semantic == Some(FeatureSemantic::BatteryPocket) =>
+                {
                     self.openings.push(OpeningDetail {
                         opening: Cow::Owned(CaseOpening {
                             points: sample(ring),

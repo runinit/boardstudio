@@ -317,6 +317,27 @@ impl<'a> MechanicalResolver<'a> {
         pcb_reference_contours: Vec<Contour>,
         (pcb_bottom, battery_z, battery_height, floor_z): (f64, f64, f64, f64),
     ) {
+        self.check_component_clearances_and_pcb_with_gasket(
+            component_volumes,
+            pcb_reference_contours,
+            (pcb_bottom, battery_z, battery_height, floor_z, 0.0),
+        );
+    }
+
+    /// [`Self::check_component_clearances_and_pcb`] including the downward
+    /// gasket travel the PCB-mounted components sweep through during closure.
+    pub fn check_component_clearances_and_pcb_with_gasket(
+        &mut self,
+        component_volumes: &[(String, CaseOpening)],
+        pcb_reference_contours: Vec<Contour>,
+        (pcb_bottom, battery_z, battery_height, floor_z, battery_gasket_clearance): (
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+        ),
+    ) {
         let config = self.config;
         let battery_envelope = config
             .battery
@@ -332,7 +353,9 @@ impl<'a> MechanicalResolver<'a> {
                     vec![part_id.clone(), "bottom".into()],
                 );
             }
-            if volume.z < battery_top.min(pcb_bottom)
+            // Gasket compression drags the PCB and its soldered components
+            // down by `battery_gasket_clearance` relative to the case pocket.
+            if volume.z - battery_gasket_clearance < battery_top.min(pcb_bottom)
                 && volume.z + volume.height > battery_z
                 && battery_envelope
                     .as_ref()

@@ -340,6 +340,21 @@ impl BodyCheck<'_> {
         );
     }
 
+    /// Pocket stock under a battery pocket cut through a typing wedge is the
+    /// perpendicular gap to the sloped underside, not a vertical measurement.
+    fn battery_pocket_floor(&self, opening: &CaseOpening) -> Option<f64> {
+        self.body.ops.iter().find_map(|op| match op {
+            BodyOp::ClipPlane {
+                origin,
+                normal,
+                semantic: Some(FeatureSemantic::TypingWedge),
+                ..
+            } => crate::mechanical::tilt::SlopedUnderside::from_plane(*origin, *normal)
+                .map(|sloped| sloped.perpendicular_thickness(&opening.points, opening.z)),
+            _ => None,
+        })
+    }
+
     fn seats(&mut self, features: &[FeatureDetail<'_>], base: f64, top: f64) {
         for detail in features {
             let sampled_ring;
@@ -574,7 +589,12 @@ impl BodyCheck<'_> {
                 }
             }
             let hex_nut_pocket = detail.semantic == Some(FeatureSemantic::HexNutPocket);
-            let floor = if let Some(floor) = nut_floor.filter(|_| hex_nut_pocket) {
+            let battery_floor = (detail.semantic == Some(FeatureSemantic::BatteryPocket))
+                .then(|| self.battery_pocket_floor(opening))
+                .flatten();
+            let floor = if let Some(perpendicular) = battery_floor {
+                Some(perpendicular)
+            } else if let Some(floor) = nut_floor.filter(|_| hex_nut_pocket) {
                 Some(base + floor - high)
             } else if side_access {
                 (opening.z > base + EPSILON).then_some(opening.z - base)
@@ -901,4 +921,109 @@ pub fn minimum_wall(config: &MechanicalConfiguration) -> f64 {
 
 pub fn minimum_web(config: &MechanicalConfiguration) -> f64 {
     bottom_rules(config).map_or(0.8, |rules| rules.min_web.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{configuration, rect_points, rectangle};
+
+    /// A wedge-sculpted bottom whose raw vertical stock is misleadingly thick:
+    /// the sloped underside eats into the pocket floor toward the rear.
+    fn wedge_bottom(pocket_z: f64) -> (MechanicalConfiguration, CaseIR) {
+        let mut config = configuration("board");
+        let mut process =
+            crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 7.0);
+        process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        process.constraints_version = JLC_VERSION.into();
+        config.part_processes = Some(vec![process]);
+        let mut body = crate::mechanical::profiles::plate_case_ir(
+            0,
+            "bottom",
+            "Bottom",
+            "board",
+            Some(-4.0),
+            7.0,
+            vec![rectangle(0.0, 0.0, 50.0, 50.0)],
+        );
+        let theta = 10.0f64.to_radians();
+        let (sin, cos) = theta.sin_cos();
+        body.body.ops = vec![
+            BodyOp::Extrude {
+                id: "bottom-stock:0".into(),
+                outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
+                holes: vec![],
+                z_min: -4.0,
+                z_max: 3.0,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "battery-pocket".into(),
+                ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
+                z_min: pocket_z,
+                z_max: 3.0,
+                semantic: Some(FeatureSemantic::BatteryPocket),
+            },
+            BodyOp::ClipPlane {
+                id: "typing-wedge".into(),
+                origin: Vec3 {
+                    x: 25.0,
+                    y: 0.0,
+                    z: -3.0,
+                },
+                normal: Vec3 {
+                    x: 0.0,
+                    y: -sin,
+                    z: -cos,
+                },
+                semantic: Some(FeatureSemantic::TypingWedge),
+            },
+        ];
+        (config, body)
+    }
+
+    #[test]
+    fn battery_pocket_floor_is_measured_perpendicular_to_the_typing_wedge() {
+        let (config, body) = wedge_bottom(-2.7);
+        let prepared = crate::case::prepare(&CaseAssemblyIR {
+            revision: 0,
+            bodies: vec![body],
+        })
+        .expect("prepares");
+        let findings = check(
+            &config,
+            &crate::mechanical::empty_assembly(0, &[]),
+            &prepared,
+        );
+        // The raw `z_min - base` stock is 1.3 mm and would pass, but the
+        // perpendicular gap to the sloped underside is only ~0.64 mm.
+        let finding = findings
+            .iter()
+            .find(|finding| finding.id == "mechanical:dfm:pocket-floor:bottom:opening:0")
+            .unwrap_or_else(|| panic!("expected a pocket-floor finding, got {findings:?}"));
+        assert_eq!(finding.severity, Severity::Error);
+        assert!(finding.target_ids.iter().any(|id| id == "opening:0"));
+    }
+
+    #[test]
+    fn battery_pocket_with_thick_wedge_floor_passes() {
+        let (config, body) = wedge_bottom(-1.0);
+        let prepared = crate::case::prepare(&CaseAssemblyIR {
+            revision: 0,
+            bodies: vec![body],
+        })
+        .expect("prepares");
+        let findings = check(
+            &config,
+            &crate::mechanical::empty_assembly(0, &[]),
+            &prepared,
+        );
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
+            "{findings:?}"
+        );
+    }
 }

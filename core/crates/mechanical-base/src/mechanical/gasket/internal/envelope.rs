@@ -382,14 +382,24 @@ pub(super) fn resolve_internal_envelope(
         .ok_or("Bottom case is missing")?;
     // Apply the motion reserve to occupied layers. A fixed module support
     // can extend below that envelope and already sets the nominal floor.
+    let nominal_floor = old_bottom.body.z.unwrap_or(0.) + old_bottom.body.thickness;
+    // A battery recessed below the nominal floor already carries its gasket
+    // travel reserve in `battery_z`; counting it again here would subtract
+    // `travel + tolerance` twice and collapse the wedge recess.
+    let battery_recessed = result
+        .stack
+        .iter()
+        .any(|layer| layer.id == "battery" && layer.z < nominal_floor - 1e-6);
     let occupied_bottom = result
         .stack
         .iter()
-        .filter(|layer| matches!(layer.id.as_str(), "pcb" | "bottom-foam" | "battery"))
+        .filter(|layer| {
+            matches!(layer.id.as_str(), "pcb" | "bottom-foam")
+                || (!battery_recessed && layer.id == "battery")
+        })
         .map(|layer| layer.z)
         .chain(component_volumes.iter().map(|(_, volume)| volume.z))
         .fold(-config.pcb_thickness, f64::min);
-    let nominal_floor = old_bottom.body.z.unwrap_or(0.) + old_bottom.body.thickness;
     let (mut floor_z, mut bottom_z) = crate::mechanical::datums::gasket_floor_and_bottom(
         config,
         settings,

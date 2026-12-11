@@ -807,6 +807,19 @@ pub fn resolve_battery_space(
         .battery
         .as_ref()
         .map_or(config.battery_height, |b| b.size.z);
+    if config
+        .battery
+        .as_ref()
+        .is_some_and(|battery| !battery.angle_deg.is_finite())
+    {
+        resolver.issue(
+            "battery-angle",
+            Severity::Error,
+            "Battery yaw must be a finite angle in degrees.",
+            vec!["battery".into()],
+        );
+        return None;
+    }
     let mut foam_exclusions = Vec::new();
     if let Some(battery) = &config.battery {
         if [battery.size.x, battery.size.y, battery.size.z]
@@ -902,19 +915,93 @@ pub fn resolve_battery_space(
     })
 }
 
+/// Battery-local axes `(x_axis, y_axis)` for a yaw in degrees.
+///
+/// The zero-angle fast path returns the exact world axes so legacy,
+/// unrotated cells keep bit-identical geometry.
+pub fn battery_local_frame(angle_deg: f64) -> (Vec2, Vec2) {
+    if angle_deg == 0.0 {
+        return (Vec2 { x: 1.0, y: 0.0 }, Vec2 { x: 0.0, y: 1.0 });
+    }
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    (Vec2 { x: cos, y: sin }, Vec2 { x: -sin, y: cos })
+}
+
+/// The cable exit for `battery` after rotating its cell by `next_angle_deg`,
+/// keeping the exit rigidly attached to the cell.
+pub fn rotated_battery_exit(battery: &MechanicalBattery, next_angle_deg: f64) -> Vec2 {
+    let delta = next_angle_deg - battery.angle_deg;
+    if delta == 0.0 {
+        return battery.cable_exit;
+    }
+    let rel = Vec2 {
+        x: battery.cable_exit.x - battery.at.x,
+        y: battery.cable_exit.y - battery.at.y,
+    };
+    let (sin, cos) = delta.to_radians().sin_cos();
+    let rot = crate::geometry2d::rotate_point(rel, sin, cos);
+    Vec2 {
+        x: battery.at.x + rot.x,
+        y: battery.at.y + rot.y,
+    }
+}
+
+/// The four edge exits a rotated cell evaluates for cable routing, in the
+/// placement order: `+x`, `-x`, `+y`, `-y`, each `stub_mm` beyond its edge.
+pub fn battery_edge_exits(at: Vec2, size: Vec2, angle_deg: f64, stub_mm: f64) -> [Vec2; 4] {
+    let (hx, hy) = (size.x / 2.0, size.y / 2.0);
+    let (x_axis, y_axis) = battery_local_frame(angle_deg);
+    [
+        Vec2 {
+            x: hx + stub_mm,
+            y: 0.0,
+        },
+        Vec2 {
+            x: -hx - stub_mm,
+            y: 0.0,
+        },
+        Vec2 {
+            x: 0.0,
+            y: hy + stub_mm,
+        },
+        Vec2 {
+            x: 0.0,
+            y: -hy - stub_mm,
+        },
+    ]
+    .map(|offset| Vec2 {
+        x: at.x + x_axis.x * offset.x + y_axis.x * offset.y,
+        y: at.y + x_axis.y * offset.x + y_axis.y * offset.y,
+    })
+}
+
 pub fn battery_envelope(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
     let hx = battery.size.x / 2.0 + margin;
     let hy = battery.size.y / 2.0 + margin;
-    crate::geometry2d::rect_corners(
-        Vec2 {
-            x: battery.at.x - hx,
-            y: battery.at.y - hy,
-        },
-        Vec2 {
-            x: battery.at.x + hx,
-            y: battery.at.y + hy,
-        },
-    )
+    if battery.angle_deg == 0.0 {
+        return crate::geometry2d::rect_corners(
+            Vec2 {
+                x: battery.at.x - hx,
+                y: battery.at.y - hy,
+            },
+            Vec2 {
+                x: battery.at.x + hx,
+                y: battery.at.y + hy,
+            },
+        )
+        .to_vec();
+    }
+    let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
+    [
+        Vec2 { x: -hx, y: -hy },
+        Vec2 { x: hx, y: -hy },
+        Vec2 { x: hx, y: hy },
+        Vec2 { x: -hx, y: hy },
+    ]
+    .map(|local| Vec2 {
+        x: battery.at.x + x_axis.x * local.x + y_axis.x * local.y,
+        y: battery.at.y + x_axis.y * local.x + y_axis.y * local.y,
+    })
     .to_vec()
 }
 
@@ -925,16 +1012,43 @@ fn battery_access_envelope(
     margin: f64,
 ) -> Vec<Vec2> {
     let clearance = cable_width / 2.0 + margin;
-    access_points.extend(crate::geometry2d::rect_corners(
-        Vec2 {
-            x: battery.cable_exit.x - clearance,
-            y: battery.cable_exit.y - clearance,
-        },
-        Vec2 {
-            x: battery.cable_exit.x + clearance,
-            y: battery.cable_exit.y + clearance,
-        },
-    ));
+    if battery.angle_deg == 0.0 {
+        access_points.extend(crate::geometry2d::rect_corners(
+            Vec2 {
+                x: battery.cable_exit.x - clearance,
+                y: battery.cable_exit.y - clearance,
+            },
+            Vec2 {
+                x: battery.cable_exit.x + clearance,
+                y: battery.cable_exit.y + clearance,
+            },
+        ));
+    } else {
+        let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
+        for local in [
+            Vec2 {
+                x: -clearance,
+                y: -clearance,
+            },
+            Vec2 {
+                x: clearance,
+                y: -clearance,
+            },
+            Vec2 {
+                x: clearance,
+                y: clearance,
+            },
+            Vec2 {
+                x: -clearance,
+                y: clearance,
+            },
+        ] {
+            access_points.push(Vec2 {
+                x: battery.cable_exit.x + x_axis.x * local.x + y_axis.x * local.y,
+                y: battery.cable_exit.y + x_axis.y * local.x + y_axis.y * local.y,
+            });
+        }
+    }
     convex_envelope(access_points)
 }
 
@@ -949,18 +1063,40 @@ pub fn mount_hits_battery_access(access: &[Vec2], mount: &Mount) -> bool {
 ///
 /// An exit past one edge keeps its stub length beyond that edge and its offset
 /// along it (clamped to the new edge); an exit inside the cell is left alone.
+/// Rotated cells clamp in their own local frame and rotate back.
 pub fn resized_battery_exit(battery: &MechanicalBattery, size: Vec3) -> Vec2 {
     let offset = Vec2 {
         x: battery.cable_exit.x - battery.at.x,
         y: battery.cable_exit.y - battery.at.y,
     };
-    let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
+    if battery.angle_deg == 0.0 {
+        return cell_edge_exit(offset, battery.size, size).map_or(battery.cable_exit, |exit| {
+            Vec2 {
+                x: battery.at.x + exit.x,
+                y: battery.at.y + exit.y,
+            }
+        });
+    }
+    let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
+    let local_offset = Vec2 {
+        x: offset.x * x_axis.x + offset.y * x_axis.y,
+        y: offset.x * y_axis.x + offset.y * y_axis.y,
+    };
+    cell_edge_exit(local_offset, battery.size, size).map_or(battery.cable_exit, |exit| Vec2 {
+        x: battery.at.x + x_axis.x * exit.x + y_axis.x * exit.y,
+        y: battery.at.y + x_axis.y * exit.x + y_axis.y * exit.y,
+    })
+}
+
+/// Cell-local edge clamp shared by axis-aligned and rotated exits.
+fn cell_edge_exit(offset: Vec2, old_size: Vec3, new_size: Vec3) -> Option<Vec2> {
+    let (hx, hy) = (old_size.x / 2.0, old_size.y / 2.0);
     let (beyond_x, beyond_y) = (offset.x.abs() - hx, offset.y.abs() - hy);
     if beyond_x <= 0.0 && beyond_y <= 0.0 {
-        return battery.cable_exit;
+        return None;
     }
-    let (nx, ny) = (size.x / 2.0, size.y / 2.0);
-    let exit = if beyond_x >= beyond_y {
+    let (nx, ny) = (new_size.x / 2.0, new_size.y / 2.0);
+    Some(if beyond_x >= beyond_y {
         Vec2 {
             x: offset.x.signum() * (nx + beyond_x),
             y: offset.y.clamp(-ny, ny),
@@ -970,11 +1106,7 @@ pub fn resized_battery_exit(battery: &MechanicalBattery, size: Vec3) -> Vec2 {
             x: offset.x.clamp(-nx, nx),
             y: offset.y.signum() * (ny + beyond_y),
         }
-    };
-    Vec2 {
-        x: battery.at.x + exit.x,
-        y: battery.at.y + exit.y,
-    }
+    })
 }
 
 /// The battery's cell-and-cable keepout polygon, `margin` mm clear of the cell.
@@ -986,4 +1118,159 @@ pub fn battery_keepout(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
         battery.cable_width.unwrap_or(2.0),
         margin,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::battery as battery_fixture;
+
+    fn close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    fn cell(angle_deg: f64) -> MechanicalBattery {
+        MechanicalBattery {
+            at: Vec2 { x: 1.0, y: 2.0 },
+            cable_exit: Vec2 { x: 21.0, y: 2.0 },
+            size: Vec3 {
+                x: 20.0,
+                y: 10.0,
+                z: 6.0,
+            },
+            cable_width: Some(2.0),
+            angle_deg,
+            recess_in_wedge: true,
+            preset: None,
+        }
+    }
+
+    #[test]
+    fn local_frame_is_exact_identity_at_zero_and_orthonormal_when_rotated() {
+        assert_eq!(
+            battery_local_frame(0.0),
+            (Vec2 { x: 1.0, y: 0.0 }, Vec2 { x: 0.0, y: 1.0 },)
+        );
+        let (x_axis, y_axis) = battery_local_frame(90.0);
+        close(x_axis.x, 0.0);
+        close(x_axis.y, 1.0);
+        close(y_axis.x, -1.0);
+        close(y_axis.y, 0.0);
+        let (x_axis, y_axis) = battery_local_frame(30.0);
+        let theta = 30.0f64.to_radians();
+        close(x_axis.x, theta.cos());
+        close(x_axis.y, theta.sin());
+        close(y_axis.x, -theta.sin());
+        close(y_axis.y, theta.cos());
+    }
+
+    #[test]
+    fn edge_exits_keep_placement_order_and_rotate_with_the_cell() {
+        let at = Vec2 { x: 1.0, y: 2.0 };
+        let size = Vec2 { x: 20.0, y: 10.0 };
+        let straight = battery_edge_exits(at, size, 0.0, 2.0);
+        assert_eq!(
+            straight,
+            [
+                Vec2 { x: 13.0, y: 2.0 },
+                Vec2 { x: -11.0, y: 2.0 },
+                Vec2 { x: 1.0, y: 9.0 },
+                Vec2 { x: 1.0, y: -5.0 },
+            ]
+        );
+        let rotated = battery_edge_exits(at, size, 90.0, 2.0);
+        close(rotated[0].x, 1.0);
+        close(rotated[0].y, 14.0);
+        close(rotated[1].x, 1.0);
+        close(rotated[1].y, -10.0);
+        close(rotated[2].x, -6.0);
+        close(rotated[2].y, 2.0);
+        close(rotated[3].x, 8.0);
+        close(rotated[3].y, 2.0);
+    }
+
+    #[test]
+    fn rotated_envelope_matches_the_rotated_cell_corners() {
+        let mut battery = cell(0.0);
+        assert_eq!(
+            battery_envelope(&battery, 0.0),
+            crate::geometry2d::rect_corners(Vec2 { x: -9.0, y: -3.0 }, Vec2 { x: 11.0, y: 7.0 },)
+                .to_vec()
+        );
+        battery.angle_deg = 90.0;
+        let envelope = battery_envelope(&battery, 0.0);
+        for (actual, expected) in envelope.iter().zip([
+            Vec2 { x: 6.0, y: -8.0 },
+            Vec2 { x: 6.0, y: 12.0 },
+            Vec2 { x: -4.0, y: 12.0 },
+            Vec2 { x: -4.0, y: -8.0 },
+        ]) {
+            close(actual.x, expected.x);
+            close(actual.y, expected.y);
+        }
+    }
+
+    #[test]
+    fn rotated_battery_exit_rotates_the_exit_about_the_cell() {
+        let mut battery = cell(0.0);
+        battery.at = Vec2 { x: 0.0, y: 0.0 };
+        battery.cable_exit = Vec2 { x: 12.0, y: 0.0 };
+        assert_eq!(
+            rotated_battery_exit(&battery, 0.0),
+            Vec2 { x: 12.0, y: 0.0 }
+        );
+        let rotated = rotated_battery_exit(&battery, 90.0);
+        close(rotated.x, 0.0);
+        close(rotated.y, 12.0);
+        battery.angle_deg = 90.0;
+        close(rotated_battery_exit(&battery, 90.0).x, 12.0);
+        close(rotated_battery_exit(&battery, 90.0).y, 0.0);
+    }
+
+    #[test]
+    fn resized_battery_exit_keeps_the_same_cell_edge_after_rotation() {
+        let mut battery = cell(0.0);
+        battery.at = Vec2 { x: 0.0, y: 0.0 };
+        battery.cable_exit = Vec2 { x: 12.0, y: 0.0 };
+        let resized = Vec3 {
+            x: 30.0,
+            y: 10.0,
+            z: 6.0,
+        };
+        let axis_aligned = resized_battery_exit(&battery, resized);
+        close(axis_aligned.x, 17.0);
+        close(axis_aligned.y, 0.0);
+        battery.angle_deg = 90.0;
+        battery.cable_exit = Vec2 { x: 0.0, y: 12.0 };
+        let rotated = resized_battery_exit(&battery, resized);
+        close(rotated.x, 0.0);
+        close(rotated.y, 17.0);
+        battery.cable_exit = Vec2 { x: 1.0, y: 2.0 };
+        assert_eq!(
+            resized_battery_exit(&battery, resized),
+            Vec2 { x: 1.0, y: 2.0 }
+        );
+    }
+
+    #[test]
+    fn rotated_keepout_uses_world_cable_exit_and_a_convex_envelope() {
+        let mut battery = battery_fixture();
+        battery.angle_deg = 45.0;
+        battery.cable_exit = Vec2 { x: 40.0, y: 3.0 };
+        let keepout = battery_keepout(&battery, 0.4);
+        assert!(keepout.len() >= 4);
+        assert!(crate::geometry2d::polygon_within_contours(
+            &keepout,
+            &[Contour {
+                hole: false,
+                points: crate::test_support::rect_points(-200.0, -200.0, 200.0, 200.0),
+            }]
+        ));
+        let (_, max) = crate::geometry2d::points_bounds(&keepout);
+        assert!(max.x >= 40.4);
+        assert!(max.y >= 3.4);
+    }
 }

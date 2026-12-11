@@ -549,6 +549,7 @@ impl KeepoutMap {
                 battery.cable_exit.y,
                 battery.size.x,
                 battery.size.y,
+                battery.angle_deg,
             ]
             .iter()
             .all(|value| value.is_finite())

@@ -16,6 +16,12 @@ pub struct EnclosureDatums {
     pub bottom_foam_thickness: f64,
     pub battery_z: f64,
     pub battery_height: f64,
+    /// True when the cell sits below the nominal case floor and the sloped
+    /// underside backfills the pocket (see [`SlopedUnderside`](super::tilt::SlopedUnderside)).
+    pub battery_recessed: bool,
+    /// Gasket travel plus tolerance reserved above the battery on wedge-aware
+    /// solves; zero on flat and non-gasket solves.
+    pub battery_gasket_clearance: f64,
     pub floor_z: f64,
     pub bottom_z: f64,
     pub bottom_thickness: f64,
@@ -213,6 +219,30 @@ impl EnclosureDatums {
         battery_top_z: f64,
         battery_height: f64,
     ) -> Self {
+        Self::solve_with_occupied_and_battery(
+            config,
+            nominal_floor_z,
+            occupied_floor_z,
+            battery_top_z,
+            battery_height,
+            0.0,
+        )
+    }
+
+    /// Solves canonical vertical datums, recessing the cell into the typing
+    /// wedge when `wedge_gain_mm` can absorb the extra depth while keeping the
+    /// sloped floor slab at `bottom_thickness`.
+    ///
+    /// A flat or non-battery solve takes the exact legacy path: no wedge math,
+    /// `battery_recessed = false`, and `battery_gasket_clearance = 0`.
+    pub fn solve_with_occupied_and_battery(
+        config: &MechanicalConfiguration,
+        nominal_floor_z: f64,
+        occupied_floor_z: f64,
+        battery_top_z: f64,
+        battery_height: f64,
+        wedge_gain_mm: f64,
+    ) -> Self {
         let pcb_top = 0.0;
         let pcb_bottom = -config.pcb_thickness;
         let plate_bottom = config.plate_to_pcb;
@@ -221,11 +251,6 @@ impl EnclosureDatums {
         let plate_foam_thickness = config.plate_foam_thickness;
         let bottom_foam_thickness = config.bottom_foam_thickness;
         let bottom_foam_z = pcb_bottom - bottom_foam_thickness;
-        let battery_z = if config.battery.is_some() {
-            battery_top_z.min(pcb_bottom) - battery_height
-        } else {
-            bottom_foam_z - battery_height
-        };
         let is_gasket = match &config.architecture {
             Some(architecture) => matches!(architecture, EnclosureArchitecture::Gasket { .. }),
             None => config.mount == MechanicalMount::Gasket,
@@ -237,39 +262,31 @@ impl EnclosureDatums {
         } else {
             0.0
         };
-        let nominal_floor = nominal_floor_z.min(bottom_foam_z).min(battery_z);
-        let occupied_bottom = occupied_floor_z
-            .min(pcb_bottom)
-            .min(bottom_foam_z)
-            .min(battery_z);
-        let (floor_z, bottom_z, bottom_thickness, default_seam_z) = if is_gasket {
-            let default_settings;
-            let settings = match config.internal_gasket.as_ref() {
-                Some(settings) => settings,
-                None => {
-                    default_settings = super::profiles::default_internal_gasket();
-                    &default_settings
-                }
-            };
-            let default_foam;
-            let foam = match config.gasket_layout.as_ref() {
-                Some(foam) => foam,
-                None => {
-                    default_foam = super::profiles::default_gasket_layout();
-                    &default_foam
-                }
-            };
-            let (floor_z, bottom_z) = gasket_floor_and_bottom(
-                config,
-                settings,
-                nominal_floor,
-                occupied_bottom,
-                gasket_travel,
-            );
-            let bottom_thickness = config
+        let default_settings;
+        let settings = match config.internal_gasket.as_ref() {
+            Some(settings) => settings,
+            None => {
+                default_settings = super::profiles::default_internal_gasket();
+                &default_settings
+            }
+        };
+        let default_foam;
+        let foam = match config.gasket_layout.as_ref() {
+            Some(foam) => foam,
+            None => {
+                default_foam = super::profiles::default_gasket_layout();
+                &default_foam
+            }
+        };
+        let bottom_thickness = if is_gasket {
+            config
                 .bottom_thickness
-                .max(settings.hardware.head_height + settings.hardware.bearing_thickness);
-            let seam = if foam.thickness.is_finite()
+                .max(settings.hardware.head_height + settings.hardware.bearing_thickness)
+        } else {
+            config.bottom_thickness
+        };
+        let default_seam_z = if is_gasket {
+            if foam.thickness.is_finite()
                 && foam.thickness > 0.0
                 && foam.compression.is_finite()
                 && (0.0..1.0).contains(&foam.compression)
@@ -280,15 +297,84 @@ impl EnclosureDatums {
                 gasket_seam_z(plate_top, foam)
             } else {
                 plate_bottom - gasket_travel
-            };
-            (floor_z, bottom_z, bottom_thickness, seam)
+            }
         } else {
-            (
-                nominal_floor,
-                nominal_floor - config.bottom_thickness,
-                config.bottom_thickness,
-                plate_bottom,
-            )
+            plate_bottom
+        };
+        let gasket_clear = if is_gasket {
+            gasket_travel + settings.tolerance
+        } else {
+            0.0
+        };
+        let (battery_z, floor_z, bottom_z, battery_recessed, battery_gasket_clearance) = if config
+            .battery
+            .is_none()
+            || battery_height <= 0.0
+            || !wedge_gain_mm.is_finite()
+            || wedge_gain_mm <= 1e-6
+        {
+            // Legacy flat solve, bit-identical to the pre-wedge datums.
+            let battery_z = if config.battery.is_some() {
+                battery_top_z.min(pcb_bottom) - battery_height
+            } else {
+                bottom_foam_z - battery_height
+            };
+            let nominal_floor = nominal_floor_z.min(bottom_foam_z).min(battery_z);
+            let occupied_bottom = occupied_floor_z
+                .min(pcb_bottom)
+                .min(bottom_foam_z)
+                .min(battery_z);
+            let (floor_z, bottom_z) = if is_gasket {
+                gasket_floor_and_bottom(
+                    config,
+                    settings,
+                    nominal_floor,
+                    occupied_bottom,
+                    gasket_travel,
+                )
+            } else {
+                (nominal_floor, nominal_floor - config.bottom_thickness)
+            };
+            (battery_z, floor_z, bottom_z, false, 0.0)
+        } else {
+            // Keep the battery's own gasket travel reserve out of the base
+            // floor probe so the wedge gain can absorb the recess.
+            let base_nominal_floor = nominal_floor_z.min(bottom_foam_z);
+            let base_occupied_bottom = occupied_floor_z.min(pcb_bottom).min(bottom_foam_z);
+            let (base_floor_z, base_bottom_z) = if is_gasket {
+                gasket_floor_and_bottom(
+                    config,
+                    settings,
+                    base_nominal_floor,
+                    base_occupied_bottom,
+                    gasket_travel,
+                )
+            } else {
+                (
+                    base_nominal_floor,
+                    base_nominal_floor - config.bottom_thickness,
+                )
+            };
+            let recessed_battery_z = battery_top_z.min(pcb_bottom) - gasket_clear - battery_height;
+            if recessed_battery_z >= base_floor_z {
+                (
+                    recessed_battery_z,
+                    base_floor_z,
+                    base_bottom_z,
+                    false,
+                    gasket_clear,
+                )
+            } else {
+                let extra_drop = ((base_floor_z - wedge_gain_mm) - recessed_battery_z).max(0.0);
+                let floor_z = base_floor_z - extra_drop;
+                (
+                    recessed_battery_z,
+                    floor_z,
+                    floor_z - bottom_thickness,
+                    true,
+                    gasket_clear,
+                )
+            }
         };
         let parting_seam_z = two_piece_spec(config.architecture.as_ref())
             .and_then(|spec| spec.parting_seam_z)
@@ -304,6 +390,8 @@ impl EnclosureDatums {
             bottom_foam_thickness,
             battery_z,
             battery_height,
+            battery_recessed,
+            battery_gasket_clearance,
             floor_z,
             bottom_z,
             bottom_thickness,
@@ -386,7 +474,10 @@ impl EnclosureDatums {
             && self.bottom_foam_thickness >= 0.0
             && self.battery_height >= 0.0
             && self.floor_z <= self.bottom_foam_z
-            && self.floor_z <= self.battery_z
+            && (self.floor_z <= self.battery_z
+                || (self.battery_recessed && self.battery_z < self.floor_z))
+            && self.battery_gasket_clearance.is_finite()
+            && self.battery_gasket_clearance >= 0.0
             && self.bottom_z < self.floor_z
             && self.floor_z <= self.parting_seam_z
             && (0.0..self.plate_bottom).contains(&self.gasket_travel)
@@ -401,5 +492,136 @@ fn two_piece_spec(architecture: Option<&EnclosureArchitecture>) -> Option<&TwoPi
         | EnclosureArchitecture::TwoPiece { spec: two_piece } => Some(two_piece),
         EnclosureArchitecture::Gasket { two_piece, .. } => two_piece.as_ref(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{battery as battery_fixture, rigid_configuration};
+
+    fn close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    fn battery_config() -> MechanicalConfiguration {
+        let mut config = rigid_configuration("board");
+        config.battery = Some(battery_fixture());
+        config.battery_height = 6.0;
+        config
+    }
+
+    #[test]
+    fn flat_solve_keeps_the_legacy_datums() {
+        let config = battery_config();
+        let datums = EnclosureDatums::solve_with_occupied_and_battery(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            6.0,
+            0.0,
+        );
+        assert_eq!(datums.battery_z, -7.6);
+        assert_eq!(datums.floor_z, -8.0);
+        assert_eq!(datums.bottom_z, -11.0);
+        assert!(!datums.battery_recessed);
+        assert_eq!(datums.battery_gasket_clearance, 0.0);
+        assert!(datums.is_valid());
+        assert_eq!(
+            datums,
+            EnclosureDatums::solve_with_occupied_and_battery_top(
+                &config,
+                -8.0,
+                -8.0,
+                -config.pcb_thickness,
+                6.0,
+            )
+        );
+    }
+
+    #[test]
+    fn wedge_gain_covering_the_excess_requires_no_floor_drop() {
+        let config = battery_config();
+        let datums = EnclosureDatums::solve_with_occupied_and_battery(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            7.0,
+            1.0,
+        );
+        close(datums.battery_z, -8.6);
+        assert_eq!(datums.floor_z, -8.0);
+        assert_eq!(datums.bottom_z, -11.0);
+        assert!(datums.battery_recessed);
+        assert_eq!(datums.battery_gasket_clearance, 0.0);
+        assert!(datums.is_valid());
+    }
+
+    #[test]
+    fn wedge_gain_shorter_than_the_excess_drops_only_the_remainder() {
+        let config = battery_config();
+        let datums = EnclosureDatums::solve_with_occupied_and_battery(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            7.0,
+            0.5,
+        );
+        close(datums.battery_z, -8.6);
+        close(datums.floor_z, -8.1);
+        close(datums.bottom_z, -11.1);
+        assert!(datums.battery_recessed);
+        assert!(datums.is_valid());
+    }
+
+    #[test]
+    fn gasket_clearance_is_reserved_above_the_battery_once() {
+        let mut config = battery_config();
+        config.mount = MechanicalMount::Gasket;
+        config.gasket_travel = Some(1.0);
+        let settings = crate::mechanical::profiles::default_internal_gasket();
+        let clear = 1.0 + settings.tolerance;
+        let datums = EnclosureDatums::solve_with_occupied_and_battery(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            6.0,
+            2.0,
+        );
+        close(datums.battery_z, -1.6 - clear - 6.0);
+        close(datums.floor_z, -8.0 - clear);
+        close(datums.bottom_z, datums.floor_z - datums.bottom_thickness);
+        close(datums.battery_gasket_clearance, clear);
+        assert!(!datums.battery_recessed);
+        assert!(datums.is_valid());
+    }
+
+    #[test]
+    fn validity_accepts_a_recessed_cell_only_when_flagged() {
+        let config = battery_config();
+        let mut datums = EnclosureDatums::solve_with_occupied_and_battery(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            7.0,
+            1.0,
+        );
+        assert!(datums.battery_z < datums.floor_z);
+        assert!(datums.is_valid());
+        datums.battery_recessed = false;
+        assert!(!datums.is_valid());
+        datums.battery_recessed = true;
+        datums.battery_gasket_clearance = -1.0;
+        assert!(!datums.is_valid());
+        datums.battery_gasket_clearance = f64::NAN;
+        assert!(!datums.is_valid());
     }
 }

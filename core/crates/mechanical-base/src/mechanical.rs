@@ -23,12 +23,16 @@ pub mod profiles;
 pub mod resolver;
 pub mod rules;
 pub mod stack;
+pub mod tilt;
 pub mod types;
 
 pub use crate::geometry2d::inside_outline;
 pub use gasket::magnetic_rail_disc_centers;
 pub use inputs::MechanicalInputs;
-pub use part_geometry::{battery_keepout, resized_battery_exit};
+pub use part_geometry::{
+    battery_edge_exits, battery_keepout, battery_local_frame, resized_battery_exit,
+    rotated_battery_exit,
+};
 pub use placement::ClosureProposalCache;
 pub use ports::{auto_port_candidates, part_mounting_candidates};
 pub use profiles::{
@@ -38,6 +42,7 @@ pub use profiles::{
     material_is_valid, mounting_datum, normalize_process_profile, normalized_processes,
     plate_case_ir, switch_mounting_datum,
 };
+pub use tilt::SlopedUnderside;
 pub use types::{
     MechanicalResolver, builtin_profile, expanded_outline, is_gasket_architecture,
     is_monolithic_tray,
