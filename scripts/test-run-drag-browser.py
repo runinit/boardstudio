@@ -13,6 +13,44 @@ drag = importlib.import_module("run-drag-browser")
 
 
 class DragBrowserTests(unittest.TestCase):
+    def test_undo_and_view_menu_open_only_when_collapsed_and_wait_for_collapse(self):
+        for expanded in ("false", "true"):
+            with self.subTest(kind="undo", expanded=expanded):
+                smoke = drag.Smoke(Mock())
+                events = []
+                smoke.evaluate = Mock(side_effect=[expanded, True])
+                smoke.click = Mock(
+                    side_effect=lambda selector, name=None: events.append((selector, name))
+                )
+                smoke.undo()
+                expected = []
+                if expanded != "true":
+                    expected.append(('button[aria-label="Project"][aria-haspopup="menu"]', None))
+                expected.append(('[role="menu"][aria-label="Project"] [role="menuitem"]', "Undo"))
+                self.assertEqual(events, expected)
+                self.assertEqual(
+                    smoke.evaluate.call_args_list[0].args[1:],
+                    ('button[aria-label="Project"][aria-haspopup="menu"]',),
+                )
+
+            with self.subTest(kind="view_menu", expanded=expanded):
+                smoke = drag.Smoke(Mock())
+                events = []
+                smoke.evaluate = Mock(side_effect=[expanded, True])
+                smoke.click = Mock(
+                    side_effect=lambda selector, name=None: events.append((selector, name))
+                )
+                smoke.view_menu("Fit board")
+                expected = []
+                if expanded != "true":
+                    expected.append(('[data-dock-menu="view"]', None))
+                expected.append(('[data-dock-flyout="view"] [role^="menuitem"]', "Fit board"))
+                self.assertEqual(events, expected)
+                self.assertEqual(
+                    smoke.evaluate.call_args_list[0].args[1:],
+                    ('[data-dock-menu="view"]',),
+                )
+
     def test_build_popover_toggles_only_when_requested_state_differs(self):
         smoke = drag.Smoke(Mock())
         smoke.evaluate = Mock(side_effect=["true", "false", "false", "true"])

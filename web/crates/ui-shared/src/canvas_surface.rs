@@ -511,6 +511,11 @@ pub struct CanvasDockState {
 
 impl CanvasDockState {
     #[must_use]
+    pub const fn actions(&self) -> CameraActions {
+        self.actions
+    }
+
+    #[must_use]
     pub fn with_snap_guide(mut self, guide: Option<&SnapGuide>) -> Self {
         self.snap_guide = guide.and_then(format_snap_guide_readout);
         self

@@ -43,7 +43,6 @@ use boardstudio_web_ui_model::{
 };
 use boardstudio_web_ui_shared::{
     canvas_navigation::CanvasNavigationState,
-    canvas_status_footer::AnchorStatus,
     canvas_surface::{SceneBounds, WorkspaceCanvasInput, use_workspace_canvas},
     panels::{PanelSide, WorkspacePanelTabs, select_panel},
     workbench_actions::WorkbenchActions,
@@ -289,22 +288,6 @@ fn LayoutWorkspaceBody(
         stage_3d.as_deref().or(Some(&live_stage_3d)),
     );
     let assembly_3d = layout_state.assembly_3d()();
-    let anchor_status = ctx.selection.canvas_anchor_badge.as_ref().map(|badge| {
-        let short = badge
-            .label
-            .split(" · ")
-            .next()
-            .unwrap_or(&badge.label)
-            .to_owned();
-        AnchorStatus {
-            label: short,
-            detail: anchor_readout_text(&badge.label),
-        }
-    });
-    let dock = canvas_out
-        .dock_state
-        .with_snap_guide(active_snap_guide.as_ref())
-        .render(anchor_status, Some(assembly_3d), Some(ctx.on_view_mode));
     let ctx = Rc::new(ctx);
     let inspector_data = LayoutInspectorData(ctx.clone());
     let has_selection_context =
@@ -380,9 +363,14 @@ fn LayoutWorkspaceBody(
                 on_open_outline,
             }
         }),
-        view_controls: Some(
-            rsx! { LayoutViewControls { handles: layout_state.transform_handles() } },
-        ),
+        view_controls: Some(rsx! {
+            LayoutViewControls {
+                is_3d: assembly_3d,
+                on_view_mode: ctx.on_view_mode,
+                on_fit_board: canvas_out.dock_state.actions().fit_board,
+                handles: layout_state.transform_handles(),
+            }
+        }),
         delete: ctx.delete.label.map(|label| objects::LayoutToolbarDelete {
             label,
             enabled: ctx.delete.enabled,
@@ -395,7 +383,6 @@ fn LayoutWorkspaceBody(
         on_show_relationships: ctx.on_open_inspector,
         visible: !guide.active,
     });
-    let _ = dock;
     rsx! {
         WorkspaceChrome {
             workspace: Workspace::Layout,
@@ -465,14 +452,51 @@ fn LayoutAddControls(
 }
 
 #[component]
-fn LayoutViewControls(mut handles: Signal<bool>) -> Element {
+fn LayoutViewControls(
+    is_3d: bool,
+    on_view_mode: EventHandler<bool>,
+    on_fit_board: EventHandler<()>,
+    mut handles: Signal<bool>,
+) -> Element {
     use boardstudio_web_ui_shared::tool_dock::{DockIcon, DockMenuItem};
+    use boardstudio_web_ui_shared::viewport_3d::Viewport3dControlBridge;
 
     let layers = use_app_store().layers;
     let mut hidden = layers.hidden;
     let mut footprints = layers.footprints;
     let handles_visible = handles();
+    let bridge_3d = try_use_context::<Viewport3dControlBridge>();
+    let fit_disabled = is_3d
+        && !bridge_3d
+            .as_ref()
+            .is_some_and(Viewport3dControlBridge::is_active);
     rsx! {
+        DockMenuItem {
+            label: "2D".to_owned(),
+            icon: Some(DockIcon::Grid),
+            checked: Some(!is_3d),
+            onclick: move |_| on_view_mode.call(false),
+        }
+        DockMenuItem {
+            label: "3D".to_owned(),
+            icon: Some(DockIcon::Cube),
+            checked: Some(is_3d),
+            onclick: move |_| on_view_mode.call(true),
+        }
+        DockMenuItem {
+            label: "Fit board".to_owned(),
+            icon: Some(DockIcon::Target),
+            disabled: fit_disabled,
+            onclick: move |_| {
+                if is_3d {
+                    if let Some(bridge) = &bridge_3d {
+                        let _ = bridge.fit();
+                    }
+                } else {
+                    on_fit_board.call(());
+                }
+            },
+        }
         for (layer, icon) in [
             ("Keys", DockIcon::Key),
             ("Components", DockIcon::Part),
@@ -966,6 +990,7 @@ fn build_layout_keyboard_handlers(
 
 /// The canvas anchor readout behind a badge label: what the selection is
 /// placed from, in the persistent bottom-left pill.
+#[cfg(test)]
 pub(crate) fn anchor_readout_text(label: &str) -> String {
     format!("Placed from {label}")
 }
@@ -1167,6 +1192,31 @@ mod stage_chrome_tests {
         }
     }
 
+    fn component_scope(
+        dom: &VirtualDom,
+        node: &dioxus::core::VNode,
+        name: &str,
+    ) -> Option<dioxus::core::ScopeId> {
+        use dioxus::core::DynamicNode;
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(index, child)| match child {
+                DynamicNode::Component(child) => {
+                    let scope = child.mounted_scope(index, node, dom)?;
+                    if child.name.rsplit("::").next() == Some(name) {
+                        Some(scope.id())
+                    } else {
+                        component_scope(dom, scope.root_node(), name)
+                    }
+                }
+                DynamicNode::Fragment(nodes) => nodes
+                    .iter()
+                    .find_map(|node| component_scope(dom, node, name)),
+                _ => None,
+            })
+    }
+
     #[test]
     fn layout_toolbar_layers_and_anchor_dock_render_in_both_stage_modes() {
         for (in_3d, projector_attached) in [(false, false), (true, false), (true, true)] {
@@ -1188,6 +1238,32 @@ mod stage_chrome_tests {
                 assert!(
                     rendered.contains(label),
                     "missing {label} with assembly_3d={in_3d}"
+                );
+            }
+            let dock = component_scope(&dom, dom.base_scope().root_node(), "ToolDock")
+                .expect("Layout toolbar mounts ToolDock");
+            let mut open_menu = dom
+                .runtime()
+                .consume_context::<boardstudio_web_ui_shared::tool_dock::ToolDockContext>(dock)
+                .expect("ToolDock exposes open_menu")
+                .open_menu;
+            open_menu.set(Some("view"));
+            let mut view_rendered = String::new();
+            for _ in 0..16 {
+                view_rendered.push_str(&format!("{:?}", dom.render_immediate_to_vec()));
+                if view_rendered.contains("Fit board") {
+                    break;
+                }
+                let mut work = std::pin::pin!(dom.wait_for_work());
+                let _ = std::future::Future::poll(
+                    work.as_mut(),
+                    &mut std::task::Context::from_waker(std::task::Waker::noop()),
+                );
+            }
+            for label in ["2D", "3D", "Fit board"] {
+                assert!(
+                    view_rendered.contains(label),
+                    "missing {label} in View menu with assembly_3d={in_3d}: {view_rendered}"
                 );
             }
             // The inline rail overlay (and its projector-driven `left/top`

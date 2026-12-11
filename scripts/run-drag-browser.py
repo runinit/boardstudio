@@ -247,6 +247,26 @@ class Smoke:
             "return !f || f.hidden || f.getBoundingClientRect().height < 1; })()"),
             "tool-dock select flyout collapse", 5)
 
+    def undo(self):
+        trigger = 'button[aria-label="Project"][aria-haspopup="menu"]'
+        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) != "true":
+            self.click(trigger)
+        self.click('[role="menu"][aria-label="Project"] [role="menuitem"]', "Undo")
+        wait_for(lambda: self.evaluate(
+            "(() => { const m = document.querySelector('[role=\"menu\"][aria-label=\"Project\"]'); "
+            "return !m || m.hidden || m.hasAttribute('inert') || m.getBoundingClientRect().height < 1; })()"),
+            "Project menu collapse after Undo", 5)
+
+    def view_menu(self, name):
+        trigger = '[data-dock-menu="view"]'
+        if self.evaluate("document.querySelector(arguments[0])?.getAttribute('aria-expanded')", trigger) != "true":
+            self.click(trigger)
+        self.click('[data-dock-flyout="view"] [role^="menuitem"]', name)
+        wait_for(lambda: self.evaluate(
+            "(() => { const f = document.querySelector('[data-dock-flyout=\"view\"]'); "
+            "return !f || f.hidden || f.hasAttribute('inert') || f.getBoundingClientRect().height < 1; })()"),
+            "tool-dock view flyout collapse", 5)
+
     def gesture(self, name, selector, scene, *, ctrl=False, cancel=False):
         self.browser.execute_sync("""
             window.dragEvents = [];
@@ -310,7 +330,7 @@ class Smoke:
         verify_edit(name, field, original, changed)
         require(self.evaluate(SCENE) != scene, f"{name}: saved edit did not reach the scene")
         print(f"PASS {name}", flush=True)
-        self.button("Undo")
+        self.undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), f"{name} durable Undo")
         require(without_revision(undone) == without_revision(before), f"{name}: Undo changed saved project content")
         wait_for(lambda: self.evaluate(SCENE) == scene, f"{name} Undo restoring the scene")
@@ -396,77 +416,42 @@ class Smoke:
         """)
         require(result is None, f"Installing packaged renderer probe failed: {result}")
 
-    def drag_canonical_3d(self, before):
-        count = wait_for(lambda: self.evaluate(
-            "window.layoutDrag3d.canonical && Number(document.querySelector('#stage-3d canvas')"
-            "?.dataset.sceneSubmissions)"), "initial canonical 3D upload")
-        x, y = self.point('[aria-label="Drag to stagger"]')
-        self.evaluate("window.layoutDrag3d.armed = true")
-        input_actions(self.browser, "pointer", move(x, y), DOWN, move(x + 26, y + 22, 80),
-                      move(x + 46, y + 40, 80))
-        frames = wait_for(lambda: self.evaluate(
-            "window.layoutDrag3d.frames.length ? window.layoutDrag3d.frames : null"),
-            "live 3D pose updates")
-        require(all(frame["count"] == count for frame in frames)
-                and any(frame["pick"] == frame["id"] for frame in frames),
-                f"Live 3D drag changed the scene submission count or missed the moved cap: {frames}")
-        input_actions(self.browser, "pointer", UP)
-        after = wait_for(lambda: self.persisted_after(before["revision"]), "3D drag durable revision")
-        result = wait_for(lambda: self.evaluate("""(() => {
-            const {hold, handoff} = window.layoutDrag3d;
-            const count = Number(document.querySelector('#stage-3d canvas')?.dataset.sceneSubmissions);
-            return handoff && {hold, handoff, count};
-        })()"""), "canonical handoff after 3D drag")
-        self.evaluate("window.layoutDrag3d.armed = false")
-        hold, handoff = result["hold"], result["handoff"]
-        require(hold["released"] and hold["count"] == count and hold["pick"] == handoff["id"]
-                and handoff["id"] is not None,
-                f"Post-commit hold lost the retained scene or cap pick: {result}")
-        require(handoff["canonical"] and handoff["pick"] == handoff["id"]
-                and result["count"] == count + 1,
-                f"Expected one canonical handoff to the moved, pickable cap: {result}")
-        print("PASS 3D live drag, retained pick and canonical handoff", flush=True)
-        self.button("Undo")
-        undone = wait_for(lambda: self.persisted_after(after["revision"]), "3D drag durable Undo")
-        require(without_revision(undone) == without_revision(before), "3D drag Undo changed saved content")
-
     def drag(self):
-        self.button("Fit board")
+        self.view_menu("Fit board")
         self.scope("Part")
         part_id = self.evaluate("document.querySelector(arguments[0]).dataset.partId", PART)
         matrix_id = part_id.removeprefix("matrix/").rsplit("/", 1)[0]
-        self.commit_and_undo("Part drag", HIT_AREA, matrix_id, "cells")
-        self.scope("Column")
-        before = self.project()
-        scene = self.evaluate(SCENE)
-        self.gesture("Stagger cancel", '[aria-label="Drag to stagger"]', scene, cancel=True)
-        wait_for(lambda: self.evaluate(SCENE) == scene, "Escape restoring the scene")
+        before_cancel = self.project()
+        cancel_scene = self.evaluate(SCENE)
+        self.gesture("Part drag cancel", HIT_AREA, cancel_scene, cancel=True)
+        wait_for(lambda: self.evaluate(SCENE) == cancel_scene, "Escape restoring the scene")
         self.saved()
-        require(self.project() == before, "Stagger cancel wrote an IndexedDB revision")
-        print("PASS Stagger cancel", flush=True)
-        self.commit_and_undo("Ctrl Offset handle", '[aria-label="Drag to offset column"]',
-                             matrix_id, "columnLayout", ctrl=True)
+        require(self.project() == before_cancel, "Part drag cancel wrote an IndexedDB revision")
+        print("PASS Part drag cancel", flush=True)
+        self.commit_and_undo("Part drag", HIT_AREA, matrix_id, "cells")
+        # Inline `#handleRail` stagger/offset canvas drags were removed in `881286920`
+        # pending ToolDock transform-drag wiring; verify 2D <-> 3D view parity directly.
         before_3d = self.project()
         self.observe_3d_drag()
-        self.button("3D")
+        self.view_menu("3D")
         wait_for(lambda: self.evaluate("""(() => {
             if (document.querySelector('#stage-2d')) return false;
-            const wrap = document.querySelector('#stage-3d .viewport-3d-canvas-wrap');
-            const canvas = wrap?.querySelector('canvas[data-renderer-state="active"]');
-            const rail = wrap?.querySelector('#handleRail');
-            if (!wrap || !canvas || !rail || rail.hasAttribute('data-offscreen')) return false;
-            const wb = wrap.getBoundingClientRect(), rb = rail.getBoundingClientRect();
-            return rb.width > 0 && rb.height > 0 && rb.top >= wb.top && rb.bottom <= wb.bottom;
-        })()"""), "Layout 3D projected handle rail inside canvas wrap", 30)
+            const canvas = document.querySelector('#stage-3d .viewport-3d-canvas-wrap canvas[data-renderer-state="active"]');
+            if (!canvas || getComputedStyle(canvas).visibility !== 'visible') return false;
+            const box = canvas.getBoundingClientRect();
+            return box.width > 0 && box.height > 0
+                && Boolean(window.layoutDrag3d?.canonical)
+                && Number(canvas.dataset.sceneSubmissions || 0) >= 1;
+        })()"""), "Layout 3D canonical stage active", 30)
         require(self.project() == before_3d, "Switching Layout to 3D wrote an IndexedDB revision")
-        self.drag_canonical_3d(before_3d)
-        before_3d = self.project()
-        self.button("2D")
+        self.view_menu("Fit board")
+        before_2d = self.project()
+        self.view_menu("2D")
         wait_for(lambda: self.evaluate(
             "Boolean(document.querySelector('#stage-2d') && !document.querySelector('#stage-3d'))"),
             "Layout 2D stage return", 15)
-        require(self.project() == before_3d, "Switching Layout back to 2D wrote an IndexedDB revision")
-        print("PASS Layout 3D handle rail and 2D/3D parity", flush=True)
+        require(self.project() == before_2d, "Switching Layout back to 2D wrote an IndexedDB revision")
+        print("PASS Layout 2D/3D view parity", flush=True)
 
     def enter_case_settings(self):
         """Enter the Case workspace from wherever the app currently sits
@@ -1070,7 +1055,7 @@ class Smoke:
                 and after_anchors[support_id] != before_anchors.get(support_id),
                 f"saved anchor for {support_id} did not move: {before_anchors} -> {after_anchors}")
         print("PASS Case live gasket release, canonical handoff and saved anchor", flush=True)
-        self.button("Undo")
+        self.undo()
         undone = wait_for(lambda: self.persisted_after(after["revision"]), "gasket drag durable Undo", 60)
         require(without_revision(undone) == without_revision(before),
                 "gasket live drag Undo changed saved content")
@@ -1119,7 +1104,7 @@ class Smoke:
                     el.textContent.includes('Exact case geometry ready.'))"""),
                 "exact geometry after mount save", 120)
             print("PASS Case live mount highlight and placement Apply", flush=True)
-            self.button("Undo")
+            self.undo()
             undone = wait_for(lambda: self.persisted_after(after["revision"]), "mount drag durable Undo", 60)
             require(without_revision(undone) == without_revision(before),
                     "mount live drag Undo changed saved content")
@@ -1434,7 +1419,7 @@ class Smoke:
                 f"expected persisted rail {selected_rail_id} length ~ {clean_delta}, got {applied_anchors}")
         wait_for(lambda: self.exact_geometry_ready(), "exact geometry after magnetic Apply", 120)
         print("PASS Case magnetic single-revision Apply", flush=True)
-        self.button("Undo")
+        self.undo()
         undone = wait_for(lambda: self.persisted_after(applied["revision"]),
                           "magnetic Apply durable Undo", 60)
         require(without_revision(undone) == without_revision(apply_base),
@@ -1643,8 +1628,7 @@ class Smoke:
                 f"ArrowRight nudge was not a real 0.1 mm step: {x_before} -> {x_keyed}")
         require(self.project()["revision"] == revision_before_drag,
                 "keyboard nudging committed before Apply")
-        nudge_xy = self.point(PLACEMENT_NUDGE_RIGHT)
-        input_actions(self.browser, "pointer", move(*nudge_xy), DOWN, UP)
+        self.click(PLACEMENT_NUDGE_RIGHT)
         x_nudged = wait_for(lambda: (val if (val := selected_x()) is not None
                                      and abs(val - x_keyed) > 1e-4 else None),
                             "X coordinate after nudge-button step", 10)
@@ -1710,7 +1694,7 @@ class Smoke:
                 el.textContent.includes('Exact case geometry ready.'))"""),
             "exact geometry after construction change", 120)
         self.placement_open()
-        self.button("Undo")
+        self.undo()
         wait_for(lambda: self.evaluate("document.querySelector(arguments[0])",
                                        PLACEMENT_PANEL),
                  "placement panel surviving the construction Undo", 30)
@@ -1770,7 +1754,7 @@ class Smoke:
                     el.textContent.includes('Exact case geometry ready.'))"""),
                 "exact geometry after placement Apply", 120)
             print("PASS Case placement single-revision Apply", flush=True)
-            self.button("Undo")
+            self.undo()
             undone = wait_for(lambda: self.persisted_after(applied["revision"]),
                               "placement Apply durable Undo", 60)
             require(without_revision(undone) == without_revision(apply_base),
