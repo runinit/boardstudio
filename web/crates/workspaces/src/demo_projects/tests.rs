@@ -1763,3 +1763,100 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
         .count();
     assert_eq!(gt_refs, 8, "eight GT footprints in the export");
 }
+
+#[test]
+fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_cutouts() {
+    use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
+    use boardstudio_model::model::{ExteriorProfileSpec, MechanicalMount, Severity};
+
+    let target = MechanicalTarget::Board {
+        board_id: "demo-board".into(),
+    };
+    let change = |change: MechanicalChange| EditOperation::ApplyMechanicalEdit {
+        edit: Box::new(MechanicalEdit {
+            target: target.clone(),
+            change,
+            mounting_hole: None,
+        }),
+    };
+    for (label, typing, tenting, follow, make_tray) in [
+        ("gasket-flat", 0.0, 0.0, false, false),
+        ("tray-typing6-sloped", 6.0, 0.0, true, true),
+        ("tray-tenting10-sloped", 0.0, 10.0, true, true),
+        ("gasket-typing6-sloped", 6.0, 0.0, true, false),
+    ] {
+        let doc = split42("Split 42");
+        let accepted = CoreEngine::new()
+            .open(doc.clone())
+            .expect("open")
+            .scene
+            .board_contours;
+        let mut builder = DemoBuilder::open(doc).expect("open");
+        if make_tray {
+            builder
+                .commit(change(MechanicalChange::SetMount(MechanicalMount::Tray)))
+                .expect("tray");
+        }
+        if typing > 0.0 || tenting != 0.0 {
+            builder
+                .commit(change(MechanicalChange::SetExteriorProfile(
+                    ExteriorProfileSpec {
+                        typing_angle_deg: typing,
+                        tenting_angle_deg: tenting,
+                        ..ExteriorProfileSpec::default()
+                    },
+                )))
+                .expect("tilt");
+        }
+        builder
+            .commit(change(MechanicalChange::SetBatteryEnabled(true)))
+            .expect("enable battery");
+        if follow {
+            let (nudged_doc, _) = builder
+                .commit(change(MechanicalChange::SetBatteryFollowUnderside(true)))
+                .expect("enable follow_underside");
+            let (eff, contours) =
+                effective_document_with_contours(&nudged_doc, &target, &accepted).expect("eff");
+            let after_toggle = CoreEngine::resolve_mechanical(&eff, &contours);
+            assert!(
+                !after_toggle.generation_blocked,
+                "[{label}] enabling follow_underside must not self-block: {:?}",
+                after_toggle.diagnostics
+            );
+        }
+        let (final_doc, _) = builder
+            .commit(change(MechanicalChange::AutoPlaceBattery))
+            .expect("auto-place must succeed");
+        let (eff, contours) =
+            effective_document_with_contours(&final_doc, &target, &accepted).expect("eff");
+        let assembly = CoreEngine::resolve_mechanical(&eff, &contours);
+        let errors: Vec<_> = assembly
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect();
+        assert!(
+            !assembly.generation_blocked && errors.is_empty(),
+            "[{label}] auto-placed sloped battery must resolve cleanly: {errors:?}"
+        );
+        let holes_for = |id: &str| {
+            assembly
+                .case
+                .bodies
+                .iter()
+                .find(|b| b.body.id == id)
+                .map(|b| b.contours.iter().filter(|c| c.hole).count())
+        };
+        assert_eq!(holes_for("plate"), Some(42), "[{label}] plate cutouts");
+        assert_eq!(
+            holes_for("plate-foam"),
+            Some(42),
+            "[{label}] plate-foam cutouts"
+        );
+        assert!(
+            holes_for("bottom-foam").is_some_and(|n| n >= 1),
+            "[{label}] bottom-foam battery cutout"
+        );
+        CoreEngine::prepare_case(&assembly.case).unwrap_or_else(|e| panic!("[{label}] {e}"));
+    }
+}

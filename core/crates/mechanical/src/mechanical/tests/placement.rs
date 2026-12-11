@@ -1108,6 +1108,8 @@ fn cell_fit(long: f64, short: f64) -> crate::mechanical::placement::BatteryFit {
         cable_width: Some(2.0),
         near: None,
         preferred_angle_deg: None,
+        recess_in_wedge: true,
+        follow_underside: false,
     }
 }
 
@@ -1264,6 +1266,8 @@ fn battery_fit_finds_tight_centerline_slot_and_prefers_hotswap_over_pin_depth() 
         cable_width: Some(2.0),
         near: None,
         preferred_angle_deg: None,
+        recess_in_wedge: true,
+        follow_underside: false,
     };
     let placed = battery_fit(&config, &narrow, None, &map, &fit)
         .expect("centerline injection must find the exact-fit 31.2 mm slot");

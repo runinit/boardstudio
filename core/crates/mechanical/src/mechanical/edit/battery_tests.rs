@@ -1028,3 +1028,66 @@ fn preset_and_auto_place_preserve_the_follow_underside_choice() {
         "auto-place preserves the sloped-bay choice"
     );
 }
+
+#[test]
+fn follow_underside_toggle_and_auto_place_keep_sloped_shadow_inside_outline() {
+    use boardstudio_model::model::ExteriorProfileSpec;
+
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 80.0, 60.0)];
+    apply(
+        &mut document,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                typing_angle_deg: 10.0,
+                ..ExteriorProfileSpec::default()
+            }),
+            mounting_hole: None,
+        },
+    )
+    .unwrap();
+    enable_battery(&mut document, target.clone());
+    // Place flush against the uphill rear wall where the flat box fits but the
+    // 10° tilted top corner overhangs past the outline.
+    let (_, contours) = resolved(&document, &target);
+    let (_, hi) = crate::geometry2d::contour_bounds(&contours);
+    let at = Vec2 {
+        x: 120.0,
+        y: hi.y - 10.5,
+    };
+    edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPlacement {
+            at,
+            cable_exit: Vec2 {
+                x: at.x,
+                y: at.y - 12.0,
+            },
+            angle_deg: Some(0.0),
+        },
+    )
+    .unwrap();
+    let nudged = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryFollowUnderside(true),
+    )
+    .unwrap();
+    assert!(nudged.follow_underside);
+    assert!(
+        battery_errors(&document, &target).is_empty(),
+        "toggling follow_underside should nudge an uphill-overhanging cell inward: {:?}",
+        battery_errors(&document, &target)
+    );
+    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    assert!(placed.follow_underside);
+    assert!(
+        battery_errors(&document, &target).is_empty(),
+        "auto-place must respect the 8-corner sloped shadow: {:?}",
+        battery_errors(&document, &target)
+    );
+}

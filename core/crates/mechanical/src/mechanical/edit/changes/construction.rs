@@ -100,6 +100,8 @@ fn try_apply_battery(
                     cable_width: battery.cable_width,
                     near: Some(battery.at),
                     preferred_angle_deg: Some(battery.angle_deg),
+                    recess_in_wedge: battery.recess_in_wedge,
+                    follow_underside: battery.follow_underside,
                 };
                 let recess_in_wedge = battery.recess_in_wedge;
                 let follow_underside = battery.follow_underside;
@@ -150,11 +152,52 @@ fn try_apply_battery(
             battery.recess_in_wedge = *recess_in_wedge;
         }
         MechanicalChange::SetBatteryFollowUnderside(follow_underside) => {
-            let battery = configuration
+            let mut battery = configuration
                 .battery
-                .as_mut()
+                .clone()
                 .ok_or("Add a battery envelope before changing its sloped bay setting.")?;
             battery.follow_underside = *follow_underside;
+            if *follow_underside
+                && let Some(sloped) = crate::mechanical::part_geometry::sloped_plane_for_battery(
+                    configuration,
+                    &battery,
+                )
+            {
+                let contours = crate::mechanical::inputs::effective_document_with_contours(
+                    document,
+                    target,
+                    board_contours,
+                )
+                .map(|(_, contours)| contours)?;
+                let envelope = crate::mechanical::part_geometry::effective_battery_keepout(
+                    &battery,
+                    Some(&sloped),
+                    configuration.clearance,
+                );
+                let fits_here = crate::geometry2d::polygon_within_contours(&envelope, &contours)
+                    && crate::geometry2d::inside_outline(battery.cable_exit, &contours);
+                if !fits_here {
+                    let fit = BatteryFit {
+                        size: battery.size,
+                        cable_width: battery.cable_width,
+                        near: Some(battery.at),
+                        preferred_angle_deg: Some(battery.angle_deg),
+                        recess_in_wedge: battery.recess_in_wedge,
+                        follow_underside: true,
+                    };
+                    if let Some(nudged) =
+                        fit_battery(document, board_contours, target, configuration, &fit)?
+                    {
+                        battery = MechanicalBattery {
+                            preset: battery.preset,
+                            recess_in_wedge: battery.recess_in_wedge,
+                            follow_underside: true,
+                            ..nudged
+                        };
+                    }
+                }
+            }
+            configuration.battery = Some(battery);
         }
         MechanicalChange::AutoPlaceBattery => {
             let battery = configuration
@@ -166,6 +209,8 @@ fn try_apply_battery(
                 cable_width: battery.cable_width,
                 near: None,
                 preferred_angle_deg: None,
+                recess_in_wedge: battery.recess_in_wedge,
+                follow_underside: battery.follow_underside,
             };
             let placed = fit_battery(document, board_contours, target, configuration, &fit)?
                 .ok_or_else(|| {

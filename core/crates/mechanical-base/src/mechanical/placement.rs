@@ -7,12 +7,10 @@ use super::part_geometry::{
     mount_hits_battery_access,
 };
 use super::tilt::SlopedUnderside;
-use crate::geometry2d::{
-    contour_bounds, distance, inside_outline, points_bounds, polygon_within_contours,
-};
+use crate::geometry2d::{contour_bounds, distance, points_bounds, polygon_within_contours};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const AUTO_SUSPENSION_PREFIX: &str = "auto-suspension-";
 pub const MOUNT_PROPOSAL_PREFIX: &str = "mount-proposal-";
@@ -35,9 +33,9 @@ fn grid(contours: &[Contour], inset: f64) -> impl Iterator<Item = Vec2> + '_ {
         })
 }
 
-fn axis_samples(start: f64, end: f64, inset: f64) -> Vec<f64> {
+fn axis_samples_with_step(start: f64, end: f64, inset: f64, step: f64) -> Vec<f64> {
     let span = end - start - 2.0 * inset;
-    let count = (span / 1.25).ceil().clamp(1., 160.) as usize;
+    let count = (span / step).ceil().clamp(1., 160.) as usize;
     let mut values: Vec<f64> = (0..=count)
         .filter(|_| span >= 0.)
         .map(|i| start + inset + span * i as f64 / count as f64)
@@ -82,15 +80,17 @@ fn battery_candidate_positions(
     inset: f64,
     desired_clear: f64,
     near: Option<Vec2>,
+    step: f64,
 ) -> Vec<Vec2> {
     let mut scored: Vec<(f64, Vec2)> = Vec::new();
     let score_rings = base
         .filter(|b| b.iter().any(|r| !r.hole))
         .unwrap_or(contours);
+    let contour_rings = SearchRing::collect(contours);
     for ring in contours.iter().filter(|ring| !ring.hole) {
         let (min, max) = points_bounds(&ring.points);
-        let xs = axis_samples(min.x, max.x, inset);
-        let ys = axis_samples(min.y, max.y, inset);
+        let xs = axis_samples_with_step(min.x, max.x, inset, step);
+        let ys = axis_samples_with_step(min.y, max.y, inset, step);
         let ring_anchor = ring_interior_anchor(ring, &xs, &ys);
         let ring_controller = map
             .controllers()
@@ -107,7 +107,7 @@ fn battery_candidate_positions(
         };
         let controller_bonus = if ring_controller.is_some() { 10.0 } else { 0.0 };
         let mut emit = |pt: Vec2| {
-            if !inside_outline(pt, contours) {
+            if !SearchRing::contains(&contour_rings, pt) {
                 return;
             }
             let score = match near {
@@ -139,11 +139,51 @@ fn battery_candidate_positions(
             .then(a.x.total_cmp(&b.x))
             .then(a.y.total_cmp(&b.y))
     });
+    let mut seen = HashSet::with_capacity(scored.len());
     let mut positions = Vec::with_capacity(scored.len());
     for (_, pt) in scored {
-        if !positions.iter().any(|existing: &Vec2| {
-            (existing.x - pt.x).abs() <= 1e-9 && (existing.y - pt.y).abs() <= 1e-9
-        }) {
+        if seen.insert(quantized(pt)) {
+            positions.push(pt);
+        }
+    }
+    positions
+}
+
+fn local_refinement_positions(
+    contours: &[Contour],
+    center: Vec2,
+    radius: f64,
+    step: f64,
+    near: Option<Vec2>,
+) -> Vec<Vec2> {
+    let contour_rings = SearchRing::collect(contours);
+    let steps = (radius / step).ceil().max(1.0) as i32;
+    let mut scored = Vec::with_capacity(((2 * steps + 1) * (2 * steps + 1)) as usize + 1);
+    let anchor = near.unwrap_or(center);
+    scored.push((0.0, center));
+    for dy in -steps..=steps {
+        for dx in -steps..=steps {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let pt = Vec2 {
+                x: center.x + f64::from(dx) * step,
+                y: center.y + f64::from(dy) * step,
+            };
+            if SearchRing::contains(&contour_rings, pt) {
+                scored.push((distance(pt, anchor), pt));
+            }
+        }
+    }
+    scored.sort_by(|(sa, a), (sb, b)| {
+        sa.total_cmp(sb)
+            .then(a.x.total_cmp(&b.x))
+            .then(a.y.total_cmp(&b.y))
+    });
+    let mut seen = HashSet::with_capacity(scored.len());
+    let mut positions = Vec::with_capacity(scored.len());
+    for (_, pt) in scored {
+        if seen.insert(quantized(pt)) {
             positions.push(pt);
         }
     }
@@ -167,6 +207,11 @@ pub struct BatteryFit {
     /// A refit keeps the current yaw preference so the cell rotates with the
     /// board's dominant edge; fresh auto-place leaves it `None`.
     pub preferred_angle_deg: Option<f64>,
+    /// Whether the placed cell may recess into a sloped underside wedge.
+    pub recess_in_wedge: bool,
+    /// Whether the placed cell tilts parallel to the sloped underside (requiring
+    /// 8-corner tilted envelope containment during placement search).
+    pub follow_underside: bool,
 }
 
 /// Folds a yaw into the canonical `(-45, 45]` degree interval used when
@@ -273,6 +318,8 @@ pub fn battery(
                 cable_width: Some(2.),
                 near: None,
                 preferred_angle_deg: None,
+                recess_in_wedge: true,
+                follow_underside: false,
             };
             battery_fit(config, contours, base, map, &fit)
         })
@@ -304,14 +351,20 @@ pub fn battery_fit(
     // root band so auto-placed cells never trigger `gasket-fit` conflicts.
     let base_margin = margin.max(config.clearance + 0.65);
     let clearance_z = config.clearance.max(0.0);
-    let follow_underside = config
-        .battery
-        .as_ref()
-        .is_some_and(|battery| battery.follow_underside);
-    // On a sloped underside the placement floor can drop toward the rear; rank
-    // candidates by the relative floor Z they achieve rather than by the flat
+    let recess_in_wedge = fit.recess_in_wedge
+        && config
+            .battery
+            .as_ref()
+            .is_none_or(|battery| battery.recess_in_wedge);
+    let follow_underside = fit.follow_underside
+        || config
+            .battery
+            .as_ref()
+            .is_some_and(|battery| battery.follow_underside);
+    // On a sloped underside the placement floor can drop toward the rear/deep side;
+    // rank candidates by the relative floor Z they achieve rather than by the flat
     // `pcb_bottom` alone. `z_front = 0` makes the gain a pure relative measure.
-    let wedge = if SlopedUnderside::supports_wedge_recess(config) {
+    let wedge = if recess_in_wedge && SlopedUnderside::supports_wedge_recess(config) {
         let (lo, hi) = contour_bounds(contours);
         SlopedUnderside::from_tilt_angles(
             config.exterior_profile.typing_angle_deg,
@@ -324,6 +377,7 @@ pub fn battery_fit(
         None
     };
     let sloped_for_footprint = follow_underside.then_some(wedge.as_ref()).flatten();
+    let contour_rings = SearchRing::collect(contours);
     let body_clear =
         |at: Vec2, x: f64, y: f64, angle_deg: f64, allow_below_switches: bool| -> Option<f64> {
             let probe = MechanicalBattery {
@@ -336,21 +390,14 @@ pub fn battery_fit(
                 },
                 cable_width: fit.cable_width,
                 angle_deg: normalize_battery_angle_deg(angle_deg),
-                recess_in_wedge: true,
+                recess_in_wedge,
                 follow_underside,
                 preset: None,
             };
             let body_points = effective_battery_envelope(&probe, sloped_for_footprint, margin);
-            if !polygon_within_contours(&body_points, contours)
-                || !base.is_none_or(|b| {
-                    polygon_within_contours(
-                        &effective_battery_envelope(&probe, sloped_for_footprint, base_margin),
-                        b,
-                    )
-                })
-                || mounts
-                    .iter()
-                    .any(|mount| mount_hits_battery_access(&body_points, mount))
+            if mounts
+                .iter()
+                .any(|mount| mount_hits_battery_access(&body_points, mount))
             {
                 return None;
             }
@@ -360,10 +407,25 @@ pub fn battery_fit(
             } else {
                 pcb_bottom
             };
-            (!map.overlaps_in_z_range(&body_points, body_bounds, top - fit.size.z, top))
-                .then_some(top)
+            if map.overlaps_in_z_range(&body_points, body_bounds, top - fit.size.z, top) {
+                return None;
+            }
+            if !polygon_within_contours(&body_points, contours)
+                || !base.is_none_or(|b| {
+                    polygon_within_contours(
+                        &effective_battery_envelope(&probe, sloped_for_footprint, base_margin),
+                        b,
+                    )
+                })
+            {
+                return None;
+            }
+            Some(top)
         };
     let fits_with_top = |battery: &MechanicalBattery, allow_below_switches: bool| -> Option<f64> {
+        if !SearchRing::contains(&contour_rings, battery.cable_exit) {
+            return None;
+        }
         let points = effective_battery_keepout(battery, sloped_for_footprint, margin);
         let bounds = points_bounds(&points);
         let top = if allow_below_switches {
@@ -371,17 +433,17 @@ pub fn battery_fit(
         } else {
             pcb_bottom
         };
-        (!map.overlaps_in_z_range(&points, bounds, top - battery.size.z, top)
+        (!mounts
+            .iter()
+            .any(|mount| mount_hits_battery_access(&points, mount))
+            && !map.overlaps_in_z_range(&points, bounds, top - battery.size.z, top)
             && polygon_within_contours(&points, contours)
             && base.is_none_or(|base| {
                 polygon_within_contours(
                     &effective_battery_keepout(battery, sloped_for_footprint, base_margin),
                     base,
                 )
-            })
-            && !mounts
-                .iter()
-                .any(|mount| mount_hits_battery_access(&points, mount)))
+            }))
         .then_some(top)
     };
     let Vec3 {
@@ -390,14 +452,6 @@ pub fn battery_fit(
         z,
     } = fit.size;
     let desired_clear = long.min(short) / 2. + margin + 3.0;
-    let positions = battery_candidate_positions(
-        contours,
-        base,
-        map,
-        long.min(short) / 2. + margin,
-        desired_clear,
-        fit.near,
-    );
     let angles = candidate_battery_angles(contours, fit);
     let max_pass2_top = map
         .entries()
@@ -407,19 +461,55 @@ pub fn battery_fit(
         .reduce(f64::max)
         .unwrap_or(pcb_bottom);
 
-    // Pass 1 prefers a flush-under-PCB pocket clear of switch sockets/pins so
-    // the case stays shallow; Pass 2 stacks below switch sockets/pins (while
-    // still avoiding mounts, stabilizers, ports, modules, and backside parts)
-    // and prefers the shallowest switch-underside ceiling (e.g. hotswap before
-    // soldered pins).
-    //
-    // On a flat underside the first Pass-1 fit returns immediately (the exact
-    // legacy behavior). With a typing wedge, every Pass-1 spot is scored so a
-    // rear candidate with more wedge gain can win over an equal-height front
-    // one, and Pass 2 only runs when no Pass-1 candidate fits.
-    for allow_below_switches in [false, true] {
+    // Exact upper bound on the wedge gain achievable by any battery centered at `at`:
+    // because `at` lies inside the convex keepout, `max_height_under_polygon >= height_at(at)`
+    // and `sloped_battery_top_offset >= z * cos`, letting branch-and-bound skip positions
+    // that cannot even tie `best_floor - 0.1` without running any polygon tests.
+    let max_wedge_gain_at = |sloped: &SlopedUnderside, at: Vec2| -> f64 {
+        let extra = if follow_underside {
+            z * (1.0 - sloped.cos)
+        } else {
+            0.0
+        };
+        ((sloped.origin.z - sloped.height_at(at))
+            - config.bottom_thickness * (1.0 / sloped.cos - 1.0)
+            + extra)
+            .max(0.0)
+    };
+
+    let search_positions = |positions: &[Vec2],
+                            allow_below_switches: bool|
+     -> Option<(f64, bool, usize, MechanicalBattery)> {
+        let pass_max_top = if allow_below_switches {
+            max_pass2_top
+        } else {
+            pcb_bottom
+        };
+        // On a sloped underside without a user-near anchor, test the deepest
+        // spots first so branch-and-bound prunes the shallow side immediately.
+        let sorted_by_depth = wedge.is_some() && fit.near.is_none();
+        let mut order: Vec<usize> = (0..positions.len()).collect();
+        if let Some(sloped) = &wedge
+            && sorted_by_depth
+        {
+            order.sort_by(|&a, &b| {
+                max_wedge_gain_at(sloped, positions[b])
+                    .total_cmp(&max_wedge_gain_at(sloped, positions[a]))
+                    .then(a.cmp(&b))
+            });
+        }
         let mut best: Option<(f64, bool, usize, MechanicalBattery)> = None;
-        for (pos_idx, &at) in positions.iter().enumerate() {
+        for pos_idx in order {
+            let at = positions[pos_idx];
+            if let (Some(sloped), Some((best_floor, _, _, _))) = (&wedge, &best) {
+                let upper_floor = (pass_max_top - z) + max_wedge_gain_at(sloped, at);
+                if upper_floor < *best_floor - 0.1 - 1e-6 {
+                    if sorted_by_depth {
+                        break;
+                    }
+                    continue;
+                }
+            }
             for &angle_deg in &angles {
                 for (x, y) in [(long, short), (short, long)] {
                     let Some(body_top) = body_clear(at, x, y, angle_deg, allow_below_switches)
@@ -455,7 +545,7 @@ pub fn battery_fit(
                             size: Vec3 { x, y, z },
                             cable_width: fit.cable_width,
                             angle_deg: normalize_battery_angle_deg(angle_deg),
-                            recess_in_wedge: true,
+                            recess_in_wedge,
                             follow_underside,
                             preset: None,
                         };
@@ -465,7 +555,7 @@ pub fn battery_fit(
                         match &wedge {
                             None => {
                                 if !allow_below_switches || top >= max_pass2_top - 1e-6 {
-                                    return Some(battery);
+                                    return Some((top, true, pos_idx, battery));
                                 }
                                 if best
                                     .as_ref()
@@ -512,7 +602,48 @@ pub fn battery_fit(
                 }
             }
         }
-        if let Some((_, _, _, battery)) = best {
+        best
+    };
+
+    // Coarse-to-fine search: probe on a 4 mm grid (~10x fewer points than 1.25 mm)
+    // and refine locally at 1 mm around the coarse winner; fall back to the fine
+    // 1.25 mm grid only when the coarse pass finds no clear placement at all.
+    let inset = long.min(short) / 2. + margin;
+    let coarse_positions =
+        battery_candidate_positions(contours, base, map, inset, desired_clear, fit.near, 4.0);
+    let mut fine_positions: Option<Vec<Vec2>> = None;
+
+    for allow_below_switches in [false, true] {
+        if let Some((coarse_score, coarse_axis, _, coarse_battery)) =
+            search_positions(&coarse_positions, allow_below_switches)
+        {
+            if wedge.is_some() || fit.near.is_some() {
+                let local =
+                    local_refinement_positions(contours, coarse_battery.at, 4.0, 1.0, fit.near);
+                if let Some((ref_score, ref_axis, _, ref_battery)) =
+                    search_positions(&local, allow_below_switches)
+                {
+                    let prefer_refined = if wedge.is_some() {
+                        ref_score > coarse_score + 0.1
+                            || ((ref_score - coarse_score).abs() <= 0.1 && ref_axis && !coarse_axis)
+                    } else {
+                        ref_score > coarse_score + 1e-6
+                            || ((ref_score - coarse_score).abs() <= 1e-6
+                                && fit.near.is_some_and(|n| {
+                                    distance(ref_battery.at, n) < distance(coarse_battery.at, n)
+                                }))
+                    };
+                    if prefer_refined {
+                        return Some(ref_battery);
+                    }
+                }
+            }
+            return Some(coarse_battery);
+        }
+        let fine = fine_positions.get_or_insert_with(|| {
+            battery_candidate_positions(contours, base, map, inset, desired_clear, fit.near, 1.25)
+        });
+        if let Some((_, _, _, battery)) = search_positions(fine, allow_below_switches) {
             return Some(battery);
         }
     }
