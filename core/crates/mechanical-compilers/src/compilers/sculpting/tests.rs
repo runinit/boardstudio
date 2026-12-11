@@ -1,6 +1,7 @@
 use super::*;
-use crate::geometry2d::contour_bounds;
+use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::compilers::exact_lowering::has_arcs;
+use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::{plate_case_ir, resolve};
 use crate::test_support::{
     assert_close, assert_prepares, body, body_by_role, configuration, framed_sandwich_layers,
@@ -1096,4 +1097,326 @@ fn split_two_half_tray_tilts_both_halves_on_one_datum() {
         .find(|prep| prep.body.id == "bottom")
         .unwrap();
     assert_eq!(prepared_bottom.regions.len(), 2);
+}
+
+fn wedge_battery(recess_in_wedge: bool, at: Vec2) -> MechanicalBattery {
+    MechanicalBattery {
+        at,
+        cable_exit: Vec2 {
+            x: at.x + 2.0,
+            y: at.y,
+        },
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge,
+        preset: None,
+    }
+}
+
+fn tray_with_battery(profile: ExteriorProfileSpec, recess_in_wedge: bool) -> ProjectDoc {
+    let mut doc = tray_doc(profile, vec![]);
+    let config = doc.mechanical.as_mut().unwrap();
+    config.battery = Some(wedge_battery(recess_in_wedge, Vec2 { x: 30.0, y: 20.0 }));
+    config.battery_height = 6.0;
+    doc
+}
+
+fn battery_stack_z(assembly: &MechanicalAssembly) -> f64 {
+    assembly
+        .stack
+        .iter()
+        .find(|layer| layer.id == "battery")
+        .expect("battery stack layer")
+        .z
+}
+
+fn battery_pocket(shell: &CaseIR) -> Option<(&ExactRing, f64)> {
+    shell.body.ops.iter().find_map(|op| match op {
+        BodyOp::SubtractPrism {
+            ring,
+            z_min,
+            semantic: Some(FeatureSemantic::BatteryPocket),
+            ..
+        } => Some((ring, *z_min)),
+        _ => None,
+    })
+}
+
+#[test]
+fn wedge_battery_pocket_precedes_clip_and_keeps_the_floor_reclaimed() {
+    let doc = tray_with_battery(angle_profile(6.0), true);
+    let assembly = resolve(&doc, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    let pocket_pos = bottom
+        .body
+        .ops
+        .iter()
+        .position(|op| {
+            matches!(
+                op,
+                BodyOp::SubtractPrism {
+                    semantic: Some(FeatureSemantic::BatteryPocket),
+                    ..
+                }
+            )
+        })
+        .expect("battery pocket must be cut");
+    let wedge_pos = bottom
+        .body
+        .ops
+        .iter()
+        .position(|op| matches!(op, BodyOp::ClipPlane { id, .. } if id == "typing-wedge"))
+        .expect("typing wedge clip");
+    assert!(
+        pocket_pos < wedge_pos,
+        "battery pocket must precede the typing-wedge clip: {:?}",
+        bottom.body.ops
+    );
+    let battery_z = battery_stack_z(&assembly);
+    let (_, pocket_z_min) = battery_pocket(bottom).expect("battery pocket ring");
+    assert_close(pocket_z_min, battery_z);
+    let z_rear = bottom.body.z.unwrap();
+    assert!(
+        pocket_z_min > z_rear - 1.0 + 1e-6,
+        "pocket z_min {pocket_z_min} must not extend to the rear stock {}",
+        z_rear - 1.0
+    );
+    // The wedge backfills the pocket, so its floor stays above the flat solve.
+    let flat = resolve(
+        &tray_with_battery(ExteriorProfileSpec::default(), true),
+        &pcb(),
+    );
+    let flat_bottom = body(&flat, "bottom");
+    let floor = bottom.body.z.unwrap() + bottom.body.thickness;
+    let flat_floor = flat_bottom.body.z.unwrap() + flat_bottom.body.thickness;
+    assert!(
+        floor > flat_floor + 0.5,
+        "wedge floor {floor} should stay above the flat floor {flat_floor}"
+    );
+    let prepared = crate::case::prepare(&assembly.case).expect("prepares");
+    let findings = crate::mechanical::dfm::check(
+        doc.mechanical.as_ref().expect("config"),
+        &assembly,
+        &prepared,
+    );
+    assert!(
+        findings.iter().all(|f| f.severity != Severity::Error),
+        "{findings:?}"
+    );
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn recess_disabled_skips_the_pocket_and_drops_the_flat_floor() {
+    let doc = tray_with_battery(angle_profile(6.0), false);
+    let assembly = resolve(&doc, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    assert!(
+        battery_pocket(bottom).is_none(),
+        "recess_in_wedge=false must not cut a battery pocket"
+    );
+    let battery_z = battery_stack_z(&assembly);
+    let floor = bottom.body.z.unwrap() + bottom.body.thickness;
+    assert_close(floor, battery_z);
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn tight_front_chin_preserves_pocket_floor_with_a_warning() {
+    let doc = tray_with_battery(
+        ExteriorProfileSpec {
+            typing_angle_deg: 6.0,
+            front_chin_height_mm: Some(2.0),
+            ..ExteriorProfileSpec::default()
+        },
+        true,
+    );
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        has_warning(&assembly, "mechanical:battery-tilt-clearance"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    let bottom = body(&assembly, "bottom");
+    let (origin, normal, _) = clip_plane(bottom, "typing-wedge");
+    let sloped = SlopedUnderside::from_plane(*origin, *normal).expect("sloped plane");
+    let config = doc.mechanical.as_ref().expect("config");
+    let keepout = battery_keepout(config.battery.as_ref().expect("battery"), config.clearance);
+    let battery_z = battery_stack_z(&assembly);
+    assert!(
+        sloped.perpendicular_thickness(&keepout, battery_z) >= 1.0 - 1e-6,
+        "clamped front must keep the minimum perpendicular floor"
+    );
+    assert!(battery_pocket(bottom).is_some(), "pocket still cut");
+    assert_prepares(&assembly);
+}
+
+#[test]
+fn unresolvable_front_breach_errors_and_skips_the_pocket() {
+    let mut doc = tray_with_battery(angle_profile(6.0), true);
+    {
+        let config = doc.mechanical.as_mut().expect("config");
+        // A floor thinner than the frame's front expansion plus the minimum
+        // perpendicular stock cannot be saved by lowering the wedge front.
+        config.bottom_thickness = 0.5;
+        let battery = config.battery.as_mut().expect("battery");
+        battery.at = Vec2 { x: 30.0, y: 11.0 };
+        battery.cable_exit = Vec2 { x: 32.0, y: 11.0 };
+    }
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        assembly.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:battery-tilt-clearance" && finding.severity == Severity::Error
+        }),
+        "{:?}",
+        assembly.diagnostics
+    );
+    let bottom = body(&assembly, "bottom");
+    assert!(
+        battery_pocket(bottom).is_none(),
+        "an unresolvable breach must not cut a battery pocket"
+    );
+}
+
+#[test]
+fn recessed_weight_overlap_with_battery_pocket_warns() {
+    let mut doc = tray_with_battery(angle_profile(6.0), true);
+    doc.mechanical
+        .as_mut()
+        .expect("config")
+        .attachments
+        .weights
+        .push(WeightBaySpec {
+            id: "steel".into(),
+            name: "Steel".into(),
+            exposed: false,
+            width: 10.0,
+            depth: 10.0,
+            thickness: 1.0,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        has_warning(&assembly, "mechanical:battery-weight-overlap"),
+        "{:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        battery_pocket(body(&assembly, "bottom")).is_some(),
+        "the pocket is still cut when only a weight overlaps"
+    );
+}
+
+#[test]
+fn unsupported_bottom_reports_battery_wedge_recess_info() {
+    let mut doc = tray_with_battery(angle_profile(6.0), true);
+    {
+        let config = doc.mechanical.as_mut().expect("config");
+        let mut process =
+            crate::mechanical::default_layer_process("bottom", PlateMethod::CutSheet, 2.0);
+        process.profile = None;
+        config.part_processes = Some(vec![process]);
+    }
+    let assembly = resolve(&doc, &pcb());
+    assert!(
+        assembly.diagnostics.iter().any(|finding| {
+            finding.id == "mechanical:battery-wedge-recess-unsupported"
+                && finding.severity == Severity::Info
+        }),
+        "{:?}",
+        assembly.diagnostics
+    );
+    assert!(
+        battery_pocket(body(&assembly, "bottom")).is_none(),
+        "a flat sheet bottom cannot carry a sculpted pocket"
+    );
+}
+
+#[test]
+fn cnc_wedge_battery_pocket_keeps_filleted_arcs_and_expanded_clearance() {
+    let mut doc = tray_with_battery(angle_profile(6.0), true);
+    {
+        let config = doc.mechanical.as_mut().expect("config");
+        config.method = PlateMethod::Cnc;
+        let mut process = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        config.part_processes = Some(vec![process]);
+    }
+    let assembly = resolve(&doc, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    let (ring, _) = battery_pocket(bottom).expect("cnc battery pocket");
+    assert!(has_arcs(ring), "CNC pocket must carry analytic arcs");
+    let config = doc.mechanical.as_ref().expect("config");
+    let keepout = battery_keepout(config.battery.as_ref().expect("battery"), config.clearance);
+    let (klo, khi) = points_bounds(&keepout);
+    let sampled = crate::geometry::tessellate_exact_ring(ring, 0.005);
+    let (plo, phi) = points_bounds(&sampled);
+    assert!(
+        phi.x - plo.x > khi.x - klo.x + 0.1,
+        "pocket ring must use the expanded CNC clearance"
+    );
+}
+
+#[test]
+fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
+    let (mut doc, contours) = gasket_fixture_doc(
+        ExteriorProfileSpec {
+            typing_angle_deg: 6.0,
+            ..ExteriorProfileSpec::default()
+        },
+        GasketCarrier::Plate,
+        Some(CaseClosureSpec::Screws { hardware_id: None }),
+    );
+    let config = doc.mechanical.as_mut().expect("config");
+    config.battery = Some(MechanicalBattery {
+        at: Vec2 { x: 50.0, y: 35.0 },
+        cable_exit: Vec2 { x: 52.0, y: 35.0 },
+        size: Vec3 {
+            x: 60.0,
+            y: 40.0,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        preset: None,
+    });
+    config.battery_height = 6.0;
+    let assembly = resolve(&doc, &contours);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    let floor_top = bottom.body.z.expect("bottom z") + bottom.body.thickness;
+    let battery_z = battery_stack_z(&assembly);
+    assert!(
+        battery_z < floor_top - 1e-6,
+        "battery must be recessed below the floor ({battery_z} !< {floor_top})"
+    );
+    let config = doc.mechanical.as_ref().expect("config");
+    let (lo, hi) = contour_bounds(&contours);
+    let gain = SlopedUnderside::from_typing_angle(
+        6.0,
+        Vec2 {
+            x: (lo.x + hi.x) / 2.0,
+            y: lo.y,
+        },
+        0.0,
+    )
+    .expect("sloped plane")
+    .wedge_gain_for_polygon(
+        &battery_keepout(config.battery.as_ref().expect("battery"), config.clearance),
+        config.bottom_thickness,
+    );
+    assert!(
+        (floor_top - battery_z - gain).abs() < 1e-6,
+        "floor {floor_top} must sit one wedge gain ({gain}) above the cell ({battery_z})"
+    );
 }

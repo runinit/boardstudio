@@ -19,6 +19,7 @@ use crate::mechanical::profiles::empty_assembly;
 use crate::mechanical::stack::dimensions_are_valid;
 use crate::mechanical::types::MechanicalResolver;
 use crate::stages;
+use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MechanicalStageTimings {
@@ -251,13 +252,61 @@ fn resolve_battery_and_datums(
         .iter()
         .map(|(_, volume)| volume.z)
         .fold(-resolver.config.pcb_thickness, f64::min);
-    let datums = datums::EnclosureDatums::solve_with_occupied_and_battery_top(
+    let typing_angle_deg = resolver.config.exterior_profile.typing_angle_deg;
+    let wedge_gain_mm = match resolver.config.battery.as_ref() {
+        Some(battery)
+            if battery.recess_in_wedge
+                && typing_angle_deg.is_finite()
+                && typing_angle_deg > 0.0
+                && SlopedUnderside::supports_wedge_recess(resolver.config) =>
+        {
+            let (lo, hi) = crate::geometry2d::contour_bounds(contours);
+            let envelope = part_geometry::battery_keepout(battery, resolver.config.clearance);
+            SlopedUnderside::from_typing_angle(
+                typing_angle_deg,
+                Vec2 {
+                    x: (lo.x + hi.x) / 2.0,
+                    y: lo.y,
+                },
+                0.0,
+            )
+            .map_or(0.0, |sloped| {
+                sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness)
+            })
+        }
+        _ => 0.0,
+    };
+    let datums = datums::EnclosureDatums::solve_with_occupied_and_battery(
         resolver.config,
         floor_z,
         occupied_floor_z,
         battery_top_z,
         battery_height,
+        wedge_gain_mm,
     );
+    // A flat sheet or Sandwich bottom cannot sculpt a pocket under its floor,
+    // so the requested wedge recess is reported while the floor drops to fit.
+    if let Some(battery) = resolver.config.battery.as_ref()
+        && battery.recess_in_wedge
+        && typing_angle_deg.is_finite()
+        && typing_angle_deg > 0.0
+        && !SlopedUnderside::supports_wedge_recess(resolver.config)
+    {
+        let base_datums = datums::EnclosureDatums::solve_with_occupied(
+            resolver.config,
+            floor_z,
+            occupied_floor_z,
+            0.0,
+        );
+        if datums.floor_z < base_datums.floor_z - 1e-6 {
+            resolver.issue(
+                "battery-wedge-recess-unsupported",
+                Severity::Info,
+                "The battery is recessed into the typing wedge, but this bottom cannot carry a sculpted pocket; the flat floor drops to fit the cell.",
+                vec!["battery".into(), "bottom".into()],
+            );
+        }
+    }
     if resolver.config.battery.is_some() {
         keepouts.set_battery_z_range(datums.battery_z, datums.battery_z + datums.battery_height);
     }
@@ -304,7 +353,7 @@ fn check_mounts_clearances_and_bosses(
             vec![],
         );
     }
-    resolver.check_component_clearances_and_pcb(
+    resolver.check_component_clearances_and_pcb_with_gasket(
         component_volumes,
         pcb_reference_contours,
         (
@@ -312,6 +361,7 @@ fn check_mounts_clearances_and_bosses(
             datums.battery_z,
             datums.battery_height,
             datums.floor_z,
+            datums.battery_gasket_clearance,
         ),
     );
     resolver.collect_suspension_bosses(datums.pcb_bottom, datums.floor_z)

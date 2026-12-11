@@ -15,6 +15,8 @@ use chamfers::{apply_cherry_lip, apply_exterior_chamfers};
 use cross_bores::apply_side_panel_cross_bores;
 use wedge::apply_typing_wedge;
 
+pub(crate) use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
+
 pub fn compile_sculpting(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
@@ -35,28 +37,24 @@ pub fn compile_sculpting(
     }
 }
 
-/// Sloped underside plane left by the typing wedge:
-/// `z = z_front - (y - y_front) * tan`.
-struct SlopedBottom {
-    z_front: f64,
-    y_front: f64,
-    tan: f64,
-}
-
-impl SlopedBottom {
-    fn height_at(&self, y: f64) -> f64 {
-        self.z_front - (y - self.y_front) * self.tan
-    }
-}
-
-fn push_warning(diagnostics: &mut Vec<Finding>, code: &str, message: String, targets: Vec<String>) {
+fn push_finding(
+    diagnostics: &mut Vec<Finding>,
+    code: &str,
+    severity: Severity,
+    message: String,
+    targets: Vec<String>,
+) {
     diagnostics.push(Finding {
         id: format!("mechanical:{code}"),
-        severity: Severity::Warning,
+        severity,
         scope: Scope::Case,
         message,
         target_ids: targets,
     });
+}
+
+fn push_warning(diagnostics: &mut Vec<Finding>, code: &str, message: String, targets: Vec<String>) {
+    push_finding(diagnostics, code, Severity::Warning, message, targets);
 }
 
 fn push_lower_warning(shell: &CaseIR, diagnostics: &mut Vec<Finding>) {

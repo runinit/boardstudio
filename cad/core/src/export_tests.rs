@@ -1,12 +1,12 @@
 use crate::export::export_step;
 use crate::test_support::{ProfileInput, ProfileKind, ProfileRegion, build_profile};
 use crate::test_support::{
-    bounds_of, clip_plane, cross_bore, exact_rect, exact_rounded_rect, extrude, extrude_holed,
-    ops_case, perimeter_chamfer, rectangle as rect_poly, step_rabbet, subtract_cone,
+    bounds_of, clip_plane, cross_bore, exact_rect, exact_ring, exact_rounded_rect, extrude,
+    extrude_holed, ops_case, perimeter_chamfer, rectangle as rect_poly, step_rabbet, subtract_cone,
     subtract_cylinder, subtract_prism, union_cylinder,
 };
 use boardstudio_contracts::{
-    ExportMeshOptions, MAX_COORDINATE_MM, Pose3, StlVerificationReport, Vec2, Vec3,
+    ExportMeshOptions, FeatureSemantic, MAX_COORDINATE_MM, Pose3, StlVerificationReport, Vec2, Vec3,
 };
 mod helpers;
 pub(crate) use helpers::*;
@@ -1024,6 +1024,46 @@ fn clip_plane_typing_angle_wedge_rectangular_and_rounded_tray_round_trip() {
         round_step.contains("ELLIPSE("),
         "rounded tray clipped obliquely must emit analytic ELLIPSE in STEP"
     );
+}
+
+#[test]
+fn clip_plane_typing_angle_recessed_rotated_battery_pocket() {
+    let angle = 6.0_f64.to_radians();
+    let (sin, cos) = 20.0_f64.to_radians().sin_cos();
+    let (cx, cy) = (50.0, 30.0);
+    let (hx, hy) = (15.0, 10.0);
+    let corners = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+        .map(|(x, y)| (cx + x * cos - y * sin, cy + x * sin + y * cos));
+    // A yawed battery pocket cut before the typing-wedge clip: the 2.5D cut
+    // must lower into the floor and the 3D clip must close the solid cleanly.
+    let model = ops_model(vec![
+        extrude("outer", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
+        subtract_prism("cavity", exact_rect(6.0, 6.0, 94.0, 54.0), 8.0, 20.0),
+        boardstudio_contracts::BodyOp::SubtractPrism {
+            id: "battery-pocket".into(),
+            ring: exact_ring(&corners),
+            z_min: 2.0,
+            z_max: 10.0,
+            semantic: Some(FeatureSemantic::BatteryPocket),
+        },
+        clip_plane(
+            "typing-wedge",
+            [0.0, 0.0, 0.0],
+            [0.0, angle.sin(), -angle.cos()],
+        ),
+    ]);
+    let (top, faces) = model.shells().next().expect("battery wedge shell");
+    let volume = crate::layered::brep::shell_signed_volume(top, faces).expect("exact volume");
+    assert!(volume > 0.0, "recessed pocket solid must stay positive");
+    let (stl, step, _) = assert_stl_and_step_roundtrip(
+        &model,
+        ExportMeshOptions::default(),
+        1,
+        Some([[0.0, 0.0, 0.0], [100.0, 60.0, 20.0]]),
+        None,
+    );
+    assert!(stl.volume_cm3 > 0.0);
+    assert!(!step.is_empty(), "STEP export must be non-empty");
 }
 
 #[test]
