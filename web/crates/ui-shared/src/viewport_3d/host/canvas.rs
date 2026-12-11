@@ -796,6 +796,34 @@ impl AppliedRendererState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RendererUpdatePlan {
+    submit_scene: bool,
+    apply_display: bool,
+    apply_handles: bool,
+}
+
+fn renderer_update_plan(
+    mounted: bool,
+    owner_current: bool,
+    source_current: bool,
+    board_meshes_pending: bool,
+) -> RendererUpdatePlan {
+    if !mounted || !owner_current {
+        return RendererUpdatePlan {
+            submit_scene: false,
+            apply_display: false,
+            apply_handles: false,
+        };
+    }
+    let scene_ready = source_current && !board_meshes_pending;
+    RendererUpdatePlan {
+        submit_scene: scene_ready,
+        apply_display: true,
+        apply_handles: scene_ready,
+    }
+}
+
 fn use_renderer_updates(
     props: &ViewportCanvas,
     transient: TransientView,
@@ -858,16 +886,18 @@ fn use_renderer_updates(
                     current,
                 );
                 let _ready = board_ready.read();
-                if !mounted
-                    || !current
-                    || !interaction.current()
-                    || projection
+                let plan = renderer_update_plan(
+                    mounted,
+                    interaction.current(),
+                    current,
+                    projection
                         .payload
                         .meshes
                         .base_scene
                         .as_ref()
-                        .is_some_and(|base| base.board_meshes_pending())
-                {
+                        .is_some_and(|base| base.board_meshes_pending()),
+                );
+                if !(plan.submit_scene || plan.apply_display || plan.apply_handles) {
                     return;
                 }
                 let Some(host) = interaction.host.borrow().clone() else {
@@ -875,18 +905,28 @@ fn use_renderer_updates(
                 };
                 let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:renderer_updates");
                 // Live preview frames are forwarded by the dedicated effect
-                // below; scene acceptance above already cleared the tracked
-                // slot so a stale drag frame can never replay onto a scene.
-                let result = applied
-                    .submit_scene(&host, &projection, &interaction, &submitted)
-                    .and_then(|()| {
+                // below; scene acceptance clears the tracked slot so a stale
+                // drag frame can never replay onto a scene. Display controls
+                // (Assembled/Exploded/Section, explode amount, render mode,
+                // theme) target the already-mounted scene and keep responding
+                // even when a superseded source or pending board-mesh build
+                // defers the next scene upload.
+                let mut result = if plan.submit_scene {
+                    applied.submit_scene(&host, &projection, &interaction, &submitted)
+                } else {
+                    Ok(())
+                };
+                if plan.apply_display {
+                    result = result.and_then(|()| {
                         applied.apply_display(
                             &host,
                             (display, layer, selected_ids, theme, transient),
                             interaction.bridge.as_ref(),
                         )
-                    })
-                    .and_then(|()| {
+                    });
+                }
+                if plan.apply_handles {
+                    result = result.and_then(|()| {
                         let handles = if interaction.can_select() {
                             handles
                         } else {
@@ -894,6 +934,7 @@ fn use_renderer_updates(
                         };
                         applied.apply_handles(&host, handles)
                     });
+                }
                 if let Err(error) = result {
                     interaction.fail(error);
                 }
@@ -1096,4 +1137,55 @@ fn schedule_morph_step(
             morph.settled(tween.id);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RendererUpdatePlan, renderer_update_plan};
+
+    #[test]
+    fn display_updates_stay_enabled_when_source_or_board_meshes_defer_scene_upload() {
+        assert_eq!(
+            renderer_update_plan(false, true, true, false),
+            RendererUpdatePlan {
+                submit_scene: false,
+                apply_display: false,
+                apply_handles: false,
+            }
+        );
+        assert_eq!(
+            renderer_update_plan(true, false, true, false),
+            RendererUpdatePlan {
+                submit_scene: false,
+                apply_display: false,
+                apply_handles: false,
+            }
+        );
+        assert_eq!(
+            renderer_update_plan(true, true, true, false),
+            RendererUpdatePlan {
+                submit_scene: true,
+                apply_display: true,
+                apply_handles: true,
+            }
+        );
+        // Superseded source or pending board meshes defer scene/handle uploads
+        // without blocking display controls (Assembled/Exploded, explode amount).
+        assert_eq!(
+            renderer_update_plan(true, true, false, false),
+            RendererUpdatePlan {
+                submit_scene: false,
+                apply_display: true,
+                apply_handles: false,
+            }
+        );
+        assert_eq!(
+            renderer_update_plan(true, true, true, true),
+            RendererUpdatePlan {
+                submit_scene: false,
+                apply_display: true,
+                apply_handles: false,
+            }
+        );
+    }
 }

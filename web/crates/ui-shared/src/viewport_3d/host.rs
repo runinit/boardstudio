@@ -337,7 +337,8 @@ pub fn Viewport3D(
         ViewportSource::Parts(_, toolbar) => (None, toolbar.clone()),
         _ => (None, None),
     };
-    let Some(view) = source.view(model_rows.as_ref(), workspace) else {
+    let live_scope = runtime.scope();
+    let Some(view) = source.view(model_rows.as_ref(), workspace, live_scope.as_ref()) else {
         return rsx! { p { role: "alert", "3D preview source is no longer current." } };
     };
     let matching_model_rows = view.model_rows;
@@ -905,6 +906,7 @@ impl ViewportSource {
         &'a self,
         model_rows: Option<&'a ModelDeliveryRows>,
         workspace: Workspace,
+        live_scope: Option<&'a Scope>,
     ) -> Option<SourceView<'a>> {
         match self {
             Self::Case(case) => {
@@ -916,7 +918,12 @@ impl ViewportSource {
                     ),
                     (None, Some(preview)) => (
                         (
-                            &preview.owner.scope,
+                            // A retained Case preview keeps the `scope_epoch` from when it
+                            // was built; rebind to the live scope at the same location so
+                            // mount and currency checks stay in sync across tab round trips.
+                            live_scope
+                                .filter(|scope| scope.same_location(&preview.owner.scope))
+                                .unwrap_or(&preview.owner.scope),
                             preview.owner.snapshot_token,
                             preview.inputs.0.revision,
                         ),
@@ -997,11 +1004,6 @@ impl ViewportSource {
     pub(super) fn is_current(&self, runtime: &Runtime) -> bool {
         match self {
             Self::Case(case) => {
-                if let Some(preview) = &case.preview
-                    && !preview.lease.matches(&preview.owner)
-                {
-                    return false;
-                }
                 if let Some(scene) = &case.scene {
                     let scope = runtime.scope();
                     if scope.as_ref() != Some(&scene.scope) {
@@ -1024,9 +1026,11 @@ impl ViewportSource {
                         })
                     }
                 } else if let Some(preview) = &case.preview {
-                    runtime.native_case_preview().is_some_and(|current| {
-                        current.owner == preview.owner && Rc::ptr_eq(&current.lease, &preview.lease)
-                    })
+                    preview.lease.matches(&preview.owner)
+                        && runtime.native_case_preview().is_some_and(|current| {
+                            current.owner == preview.owner
+                                && Rc::ptr_eq(&current.lease, &preview.lease)
+                        })
                 } else {
                     false
                 }
@@ -1380,7 +1384,7 @@ mod host_tests {
             .expect("remount kept the canonical scene");
         assert!(Rc::ptr_eq(&remounted.preview, &preview));
         let source = ViewportSource::Layout(remounted.preview.clone(), None);
-        let view = source.view(Some(&rows), Workspace::Layout).unwrap();
+        let view = source.view(Some(&rows), Workspace::Layout, None).unwrap();
         let owner = ViewerOwner::default();
         let identity = owner.next(view.identity).unwrap();
         let warm_key = warm_scene_key(
@@ -1425,10 +1429,10 @@ mod host_tests {
         };
 
         preview.lease.invalidate();
-        assert!(source.view(Some(&rows), Workspace::Layout).is_none());
+        assert!(source.view(Some(&rows), Workspace::Layout, None).is_none());
         let retained =
             ViewportSource::Layout(preview, Some((scope, SnapshotToken(5), revision + 1)));
-        let view = retained.view(Some(&rows), Workspace::Layout).unwrap();
+        let view = retained.view(Some(&rows), Workspace::Layout, None).unwrap();
         let inputs = view.projection_inputs(Some(&keycaps), "light", "layout");
         let cached = cache.current_projection(&inputs, None, &owner).unwrap();
         assert!(Rc::ptr_eq(&cached, &projection));
@@ -1651,5 +1655,93 @@ mod host_tests {
         assert!(identity != warm_models(Some(&rows(&redelivered, None))));
         assert!(identity != warm_models(Some(&rows(&first, Some([1.0; 16])))));
         assert!(identity != warm_models(None));
+    }
+
+    #[test]
+    fn case_source_survives_expired_preview_lease_with_valid_scene_and_rebinds_preview_scope_epoch()
+    {
+        use boardstudio_application::Scope;
+        use boardstudio_model::model::{PreparedCaseAssemblyIR, Vec2};
+        use boardstudio_web_host::cad_jobs::CadResult;
+        use boardstudio_web_runtime::case_generation_lifecycle::CaseSceneFidelity;
+        use boardstudio_web_runtime::test_support::{TestDoc, block_on, new_native_runtime};
+
+        let runtime = new_native_runtime();
+        let doc = TestDoc::new("case-lease")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+            .build();
+        runtime.open_project(doc).unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let scope = runtime.scope().unwrap();
+        block_on(runtime.prepare_native_case_preview(
+            scope.clone(),
+            accepted.token,
+            accepted.document.revision,
+        ))
+        .unwrap();
+        let preview = runtime.native_case_preview().unwrap();
+
+        // A retained preview keeps its producing `scope_epoch`; `view()` rebinds
+        // to the live scope at the same location across intra-project round trips.
+        let mut bumped_scope: Scope = scope.clone();
+        bumped_scope.scope_epoch = bumped_scope.scope_epoch.wrapping_add(1);
+        let preview_only = ViewportSource::Case(CaseViewerSource {
+            scene: None,
+            preview: Some(preview.clone()),
+            toolbar_extra: None,
+            edit_labels: Vec::new(),
+            edit_mode: None,
+            handle_source: None,
+            handles: Vec::new(),
+            handle_preview: None,
+            gesture_message: None,
+            selected_reference: None,
+        });
+        assert!(preview_only.is_current(&runtime));
+        let rebound_view = preview_only
+            .view(None, Workspace::Case, Some(&bumped_scope))
+            .unwrap();
+        assert_eq!(rebound_view.identity.0, &bumped_scope);
+
+        // Attach a valid exact scene alongside the preview, then expire the preview lease.
+        let revision = accepted.document.revision;
+        let scene = Rc::new(CadScene {
+            scope,
+            token: accepted.token,
+            snapshot: accepted,
+            result: CadResult::default(),
+            prepared: Rc::new(PreparedCaseAssemblyIR {
+                revision,
+                bodies: Vec::new(),
+            }),
+            physical_fingerprint: None,
+            mechanical: None,
+            fidelity: CaseSceneFidelity::Exact,
+            contours: Rc::from(preview.pcb.contours()),
+        });
+        runtime.set_cad_scene_test(Some(scene.clone()));
+        let with_scene = ViewportSource::Case(CaseViewerSource {
+            scene: Some(scene),
+            preview: Some(preview.clone()),
+            toolbar_extra: None,
+            edit_labels: Vec::new(),
+            edit_mode: None,
+            handle_source: None,
+            handles: Vec::new(),
+            handle_preview: None,
+            gesture_message: None,
+            selected_reference: None,
+        });
+
+        preview.lease.invalidate();
+        assert!(
+            !preview_only.is_current(&runtime),
+            "preview-only Case source must fail currency once its lease expires"
+        );
+        assert!(
+            with_scene.is_current(&runtime),
+            "valid Case scene must remain current even after its optional PCB preview lease expires"
+        );
     }
 }

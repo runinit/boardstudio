@@ -1005,4 +1005,39 @@ fn panel_groups_mechanical_blockers_in_one_persistent_popover() {
     );
 }
 
+#[test]
+fn panel_scope_prefers_live_scope_epoch_over_retained_preview_when_scene_missing() {
+    let runtime = new_native_runtime();
+    let doc = TestDoc::new("case-scope-epoch")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+        .build();
+    runtime.open_project(doc).unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let original_scope = runtime.scope().unwrap();
+    boardstudio_web_runtime::test_support::block_on(runtime.prepare_native_case_preview(
+        original_scope.clone(),
+        accepted.token,
+        accepted.document.revision,
+    ))
+    .unwrap();
+    let preview = runtime.native_case_preview().unwrap();
+
+    let mut bumped_scope = original_scope.clone();
+    bumped_scope.scope_epoch = bumped_scope.scope_epoch.wrapping_add(1);
+    assert_eq!(
+        panel::resolve_case_panel_scope(None, Some(preview.as_ref()), Some(&bumped_scope)),
+        Some(bumped_scope),
+        "same-location live scope must supersede the retained preview's older scope_epoch"
+    );
+
+    let mut other_board = original_scope.clone();
+    other_board.board_id = "other-board".into();
+    assert_eq!(
+        panel::resolve_case_panel_scope(None, Some(preview.as_ref()), Some(&other_board)),
+        Some(original_scope),
+        "different-location live scope must not overwrite the preview's board scope"
+    );
+}
+
 mod auto_generation_tests;

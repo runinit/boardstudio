@@ -254,15 +254,12 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
             }
         },
     ));
-    let scope = current_scene
-        .as_ref()
-        .map(|scene| &scene.scope)
-        .or_else(|| {
-            accepted_preview
-                .as_ref()
-                .map(|preview| &preview.owner.scope)
-        })
-        .cloned();
+    let current_scope = (store.scope)();
+    let scope = resolve_case_panel_scope(
+        current_scene.as_deref(),
+        accepted_preview.as_deref(),
+        current_scope.as_ref(),
+    );
     let settings = settings.read();
     let allow_draft_over_stale = should_allow_draft_over_stale(
         generation_failed,
@@ -365,6 +362,26 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
             }
         }
     }
+}
+
+pub(super) fn resolve_case_panel_scope(
+    current_scene: Option<&CadScene>,
+    accepted_preview: Option<&crate::case_preview::NativePreviewSnapshot>,
+    current_scope: Option<&Scope>,
+) -> Option<Scope> {
+    current_scene
+        .map(|scene| &scene.scope)
+        .or_else(|| {
+            accepted_preview.map(|preview| {
+                // Retained native previews carry the `scope_epoch` from when they were
+                // prepared; prefer the live scope at the same location so tab round trips
+                // before exact CAD completes never pass a stale `scope_epoch` into CaseViewport.
+                current_scope
+                    .filter(|scope| scope.same_location(&preview.owner.scope))
+                    .unwrap_or(&preview.owner.scope)
+            })
+        })
+        .cloned()
 }
 
 #[component]
