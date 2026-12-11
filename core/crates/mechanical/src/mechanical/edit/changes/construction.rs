@@ -113,9 +113,16 @@ fn try_apply_battery(
             configuration.battery_height = battery.size.z;
             configuration.battery = Some(battery);
         }
-        MechanicalChange::SetBatteryPlacement { at, cable_exit } => {
+        MechanicalChange::SetBatteryPlacement {
+            at,
+            cable_exit,
+            angle_deg,
+        } => {
             for value in [at.x, at.y, cable_exit.x, cable_exit.y] {
                 validate_dimension(MechanicalDimension::BatteryPositionX, value)?;
+            }
+            if let Some(angle) = angle_deg {
+                validate_dimension(MechanicalDimension::BatteryAngle, *angle)?;
             }
             let battery = configuration
                 .battery
@@ -123,6 +130,16 @@ fn try_apply_battery(
                 .ok_or("The battery envelope was removed before this move.")?;
             battery.at = *at;
             battery.cable_exit = *cable_exit;
+            if let Some(angle) = angle_deg {
+                battery.angle_deg = boardstudio_model::model::normalize_battery_angle_deg(*angle);
+            }
+        }
+        MechanicalChange::SetBatteryRecessInWedge(recess_in_wedge) => {
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("Add a battery envelope before changing its wedge recess.")?;
+            battery.recess_in_wedge = *recess_in_wedge;
         }
         MechanicalChange::AutoPlaceBattery => {
             let battery = configuration
@@ -246,13 +263,7 @@ fn try_apply_body_and_architecture(
                     ..
                 })
             ) {
-                auto_place_gasket_tabs(
-                    document,
-                    configuration,
-                    board_contours,
-                    board_id,
-                    changed,
-                )?;
+                auto_place_gasket_tabs(document, configuration, board_contours, board_id, changed)?;
             }
         }
         MechanicalChange::SetAttachments(attachments) => {
@@ -609,15 +620,9 @@ fn is_second_board_destination(document: &ProjectDoc, board_id: &str) -> bool {
 /// Ring indices on `board_id` whose tab roots belong to legacy/hand tabs:
 /// placed tabs without the auto-placed mark. Probed on a clone with the auto
 /// tabs removed so the shared region attribution stays the single authority.
-fn hand_tab_regions(
-    document: &ProjectDoc,
-    board_id: &str,
-    rings: &[Contour],
-) -> BTreeSet<usize> {
+fn hand_tab_regions(document: &ProjectDoc, board_id: &str, rings: &[Contour]) -> BTreeSet<usize> {
     let mut probe = document.clone();
-    probe
-        .parts
-        .retain(|part| !is_auto_placed_gasket_tab(part));
+    probe.parts.retain(|part| !is_auto_placed_gasket_tab(part));
     placed_tab_regions(&probe, board_id, rings)
 }
 
@@ -899,10 +904,9 @@ fn remove_auto_placed_gasket_tabs(
         }
     }
     let removed_ids: Vec<String> = removed.into_iter().map(|(id, _)| id).collect();
-    changed.extend(boardstudio_core_kernel::outline_versions::prune_removed_sources(
-        document,
-        &removed_ids,
-    ));
+    changed.extend(
+        boardstudio_core_kernel::outline_versions::prune_removed_sources(document, &removed_ids),
+    );
     changed.extend(removed_ids);
 }
 
@@ -1119,8 +1123,7 @@ mod tests {
                 "gasket-tab/outline-1/e1/f67",
             ]
         );
-        let mut references: Vec<&str> =
-            tabs.iter().map(|tab| tab.reference.as_str()).collect();
+        let mut references: Vec<&str> = tabs.iter().map(|tab| tab.reference.as_str()).collect();
         references.sort();
         assert_eq!(
             references,
@@ -1183,10 +1186,7 @@ mod tests {
     fn leaving_pcb_gasket_removes_auto_tabs_and_keeps_hand_and_promoted() {
         let (mut doc, contours) = untabbed_split();
         switch_to_carrier(&mut doc, &contours, GasketCarrier::Pcb);
-        let placed: Vec<String> = tab_parts(&doc)
-            .iter()
-            .map(|tab| tab.id.clone())
-            .collect();
+        let placed: Vec<String> = tab_parts(&doc).iter().map(|tab| tab.id.clone()).collect();
         // A hand tab on ring 0 and a promoted (auto mark cleared) tab on ring 1.
         place_hand_tab(&mut doc, "hand-tab", "GT9", 30.0, 1.0);
         let promoted = placed
@@ -1232,10 +1232,7 @@ mod tests {
     fn full_removal_drops_the_definition_and_reentry_replaces_stable_ids() {
         let (mut doc, contours) = untabbed_split();
         switch_to_carrier(&mut doc, &contours, GasketCarrier::Pcb);
-        let mut placed: Vec<String> = tab_parts(&doc)
-            .iter()
-            .map(|tab| tab.id.clone())
-            .collect();
+        let mut placed: Vec<String> = tab_parts(&doc).iter().map(|tab| tab.id.clone()).collect();
         placed.sort();
         let changed = switch_to_carrier(&mut doc, &contours, GasketCarrier::Plate);
         assert!(tab_parts(&doc).is_empty());
@@ -1248,10 +1245,7 @@ mod tests {
         );
         let definition_count = doc.definitions.len();
         let replaced = switch_to_carrier(&mut doc, &contours, GasketCarrier::Pcb);
-        let mut again: Vec<String> = tab_parts(&doc)
-            .iter()
-            .map(|tab| tab.id.clone())
-            .collect();
+        let mut again: Vec<String> = tab_parts(&doc).iter().map(|tab| tab.id.clone()).collect();
         again.sort();
         assert_eq!(again, placed, "re-entry re-places the same stable ids");
         assert_eq!(doc.definitions.len(), definition_count + 1);
@@ -1311,13 +1305,34 @@ mod tests {
             assert!(changed.contains(&tab.id));
             assert!(tab.pose.at.x < 65.0, "{} sits left", tab.id);
             assert!(tab.id.starts_with("gasket-tab/left/"), "{}", tab.id);
-            let edge = tab.anchor.as_ref().and_then(|anchor| anchor.edge.as_ref()).unwrap();
+            let edge = tab
+                .anchor
+                .as_ref()
+                .and_then(|anchor| anchor.edge.as_ref())
+                .unwrap();
             assert_eq!(edge.region, "left");
         }
-        let left = doc.layouts.iter().find(|layout| layout.id == "left").unwrap();
-        assert_eq!(left.part_ids.iter().filter(|id| id.starts_with("gasket-tab/")).count(), 4);
-        let right = doc.layouts.iter().find(|layout| layout.id == "right").unwrap();
-        assert!(right.part_ids.is_empty(), "canonical destination stays empty");
+        let left = doc
+            .layouts
+            .iter()
+            .find(|layout| layout.id == "left")
+            .unwrap();
+        assert_eq!(
+            left.part_ids
+                .iter()
+                .filter(|id| id.starts_with("gasket-tab/"))
+                .count(),
+            4
+        );
+        let right = doc
+            .layouts
+            .iter()
+            .find(|layout| layout.id == "right")
+            .unwrap();
+        assert!(
+            right.part_ids.is_empty(),
+            "canonical destination stays empty"
+        );
         // Projected: eight tabs, the copies mirrored onto the right ring.
         let projected = boardstudio_core_mirrored_half::project_document(&doc);
         let geometry = projected.geometry();
@@ -1334,13 +1349,22 @@ mod tests {
             .filter(|tab| tab.pose.at.x > 65.0)
             .count();
         assert_eq!(mirrored, 4);
-        for tab in projected_tabs.iter().filter(|tab| tab.id.contains("/part/")) {
-            let edge = tab.anchor.as_ref().and_then(|anchor| anchor.edge.as_ref()).unwrap();
-            assert_eq!(edge.region, "right", "derived copy evaluates on the mirrored ring");
+        for tab in projected_tabs
+            .iter()
+            .filter(|tab| tab.id.contains("/part/"))
+        {
+            let edge = tab
+                .anchor
+                .as_ref()
+                .and_then(|anchor| anchor.edge.as_ref())
+                .unwrap();
+            assert_eq!(
+                edge.region, "right",
+                "derived copy evaluates on the mirrored ring"
+            );
         }
         // Clean outline: every tab overlaps exactly one PCB body.
-        let resolved =
-            crate::geometry::resolve_board_outline_direct(geometry, "board").unwrap();
+        let resolved = crate::geometry::resolve_board_outline_direct(geometry, "board").unwrap();
         assert_eq!(resolved.resolved_mounting_tabs.len(), 8);
         // The compiler resolves the projected tabs with no tab diagnostics
         // (the tiny fixture keeps its unrelated split-clearance error).
@@ -1402,7 +1426,11 @@ mod tests {
         switch_board_to_carrier(&mut doc, &contours, "source", GasketCarrier::Pcb);
         let tabs = tab_parts(&doc);
         assert_eq!(tabs.len(), 4);
-        let destination = doc.boards.iter().find(|board| board.id == "destination").unwrap();
+        let destination = doc
+            .boards
+            .iter()
+            .find(|board| board.id == "destination")
+            .unwrap();
         assert!(destination.part_ids.is_empty());
     }
 
@@ -1523,9 +1551,7 @@ mod tests {
         let top: Vec<&Part> = doc
             .parts
             .iter()
-            .filter(|part| {
-                part.id.starts_with("gasket-tab/left/e0/") && part.pose.at.y > 30.0
-            })
+            .filter(|part| part.id.starts_with("gasket-tab/left/e0/") && part.pose.at.y > 30.0)
             .collect();
         assert_eq!(top.len(), 2);
         for tab in top {

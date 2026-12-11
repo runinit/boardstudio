@@ -217,6 +217,8 @@ pub fn battery_fit(
                 z: fit.size.z,
             },
             cable_width: fit.cable_width,
+            angle_deg: 0.0,
+            recess_in_wedge: true,
             preset: None,
         };
         let body_points = battery_envelope(&probe, margin);
@@ -331,6 +333,8 @@ pub fn battery_fit(
                         cable_exit,
                         size: Vec3 { x, y, z },
                         cable_width: fit.cable_width,
+                        angle_deg: 0.0,
+                        recess_in_wedge: true,
                         preset: None,
                     };
                     if let Some(top) = fits_with_top(&battery, allow_below_switches) {

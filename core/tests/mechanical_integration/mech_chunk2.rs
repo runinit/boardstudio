@@ -786,6 +786,8 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     },
                     at: Vec2::default(),
                     cable_exit: Vec2 { x: 16.0, y: 0.0 },
+                    angle_deg: 0.0,
+                    recess_in_wedge: true,
                     preset: None,
                 });
                 // An authored closure must pass through the frame wall on sheet cases.

@@ -38,6 +38,7 @@ pub enum MechanicalDimension {
     BatteryPositionY,
     BatteryCableExitX,
     BatteryCableExitY,
+    BatteryAngle,
     MountPositionX,
     MountPositionY,
     MountHoleDiameter,
@@ -123,7 +124,11 @@ pub enum MechanicalChange {
     SetBatteryPlacement {
         at: Vec2,
         cable_exit: Vec2,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle_deg: Option<f64>,
     },
+    /// Places the cell inside or outside the typing wedge.
+    SetBatteryRecessInWedge(bool),
     /// Refits the current size on the nearest clear underside.
     AutoPlaceBattery,
     SetClosureInsertPreset(String),

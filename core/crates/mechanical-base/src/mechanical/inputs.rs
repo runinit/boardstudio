@@ -903,6 +903,8 @@ pub fn manual_battery(
         },
         at,
         cable_exit: at,
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: None,
     })
 }

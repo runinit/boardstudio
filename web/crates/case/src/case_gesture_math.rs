@@ -496,6 +496,8 @@ mod tests {
             },
             at: Vec2 { x: 30.0, y: 30.0 },
             cable_exit: Vec2 { x: 47.0, y: 30.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: true,
             preset: None,
         }
     }

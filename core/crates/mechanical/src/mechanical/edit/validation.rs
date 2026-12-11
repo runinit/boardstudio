@@ -349,6 +349,22 @@ fn classify_dimension(field: MechanicalDimension) -> DimensionAction {
         }),
         BatteryCableExitX => DimensionAction::Battery(|b, v| b.cable_exit.x = v),
         BatteryCableExitY => DimensionAction::Battery(|b, v| b.cable_exit.y = v),
+        // Rotating the cell carries its cable exit around the cell's own origin.
+        BatteryAngle => DimensionAction::Battery(|b, v| {
+            let next = boardstudio_model::model::normalize_battery_angle_deg(v);
+            let delta = next - b.angle_deg;
+            let relative = Vec2 {
+                x: b.cable_exit.x - b.at.x,
+                y: b.cable_exit.y - b.at.y,
+            };
+            let (sin, cos) = delta.to_radians().sin_cos();
+            let rotated = crate::geometry2d::rotate_point(relative, sin, cos);
+            b.cable_exit = Vec2 {
+                x: b.at.x + rotated.x,
+                y: b.at.y + rotated.y,
+            };
+            b.angle_deg = next;
+        }),
     }
 }
 
@@ -446,6 +462,10 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
         BatteryPositionX | BatteryPositionY | BatteryCableExitX | BatteryCableExitY => (
             coordinate_is_valid(value),
             "Battery positions and cable exits must be finite and within ±1,000,000 mm.",
+        ),
+        BatteryAngle => (
+            (-360.0..=360.0).contains(&value),
+            "Battery angle must be finite and between -360 and 360 degrees.",
         ),
         CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => (
             coordinate_is_valid(value),

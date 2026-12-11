@@ -116,3 +116,129 @@ fn a_battery_without_a_preset_loads_and_saves_without_the_key() {
         battery
     );
 }
+
+#[test]
+fn battery_angle_normalization_wraps_into_the_canonical_half_open_range() {
+    use boardstudio_model::model::normalize_battery_angle_deg;
+
+    let cases: [(f64, f64); 12] = [
+        (0.0, 0.0),
+        (-0.0, 0.0),
+        (1e-12, 0.0),
+        (-1e-12, 0.0),
+        (-180.0, 180.0),
+        (180.0, 180.0),
+        (270.0, -90.0),
+        (-270.0, 90.0),
+        (360.0, 0.0),
+        (-360.0, 0.0),
+        (45.5, 45.5),
+        (-179.5, -179.5),
+    ];
+    for (raw, expected) in cases {
+        let normalized = normalize_battery_angle_deg(raw);
+        assert_eq!(
+            normalized.to_bits(),
+            expected.to_bits(),
+            "{raw} normalizes to {normalized}"
+        );
+    }
+    // Non-finite inputs pass through for the caller to reject explicitly.
+    assert!(normalize_battery_angle_deg(f64::NAN).is_nan());
+    assert_eq!(normalize_battery_angle_deg(f64::INFINITY), f64::INFINITY);
+    assert_eq!(
+        normalize_battery_angle_deg(f64::NEG_INFINITY),
+        f64::NEG_INFINITY
+    );
+}
+
+#[test]
+fn legacy_battery_json_defaults_yaw_and_wedge_recess_without_emitting_them() {
+    use boardstudio_model::model::MechanicalBattery;
+
+    let legacy = json!({
+        "size": { "x": 30.0, "y": 20.0, "z": 6.0 },
+        "at": { "x": 1.0, "y": 2.0 },
+        "cableExit": { "x": 3.0, "y": 2.0 }
+    });
+    let battery: MechanicalBattery =
+        serde_json::from_value(legacy.clone()).expect("a legacy v9 battery loads");
+    assert_eq!(battery.angle_deg, 0.0);
+    assert!(battery.recess_in_wedge);
+    let saved = to_value(&battery).expect("serializes");
+    assert_eq!(saved, legacy);
+    assert!(saved.get("angleDeg").is_none());
+    assert!(saved.get("recessInWedge").is_none());
+}
+
+#[test]
+fn non_default_battery_yaw_and_wedge_recess_round_trip() {
+    use boardstudio_model::model::MechanicalBattery;
+
+    let stored = json!({
+        "size": { "x": 30.0, "y": 20.0, "z": 6.0 },
+        "at": { "x": 0.0, "y": 0.0 },
+        "cableExit": { "x": 0.0, "y": 0.0 }
+    });
+    let mut battery: MechanicalBattery =
+        serde_json::from_value(stored).expect("a legacy battery loads");
+    battery.angle_deg = 45.0;
+    battery.recess_in_wedge = false;
+    let saved = to_value(&battery).expect("serializes");
+    assert_eq!(saved["angleDeg"], json!(45.0));
+    assert_eq!(saved["recessInWedge"], json!(false));
+    assert_eq!(
+        serde_json::from_value::<MechanicalBattery>(saved).expect("round-trips"),
+        battery
+    );
+}
+
+#[test]
+fn battery_placement_without_a_yaw_keeps_the_optional_angle_none() {
+    use boardstudio_model::mechanical::change::MechanicalChange;
+    use boardstudio_model::model::Vec2;
+
+    let change: MechanicalChange = serde_json::from_value(json!({
+        "set-battery-placement": {
+            "at": { "x": 1.0, "y": 2.0 },
+            "cable_exit": { "x": 3.0, "y": 4.0 }
+        }
+    }))
+    .expect("a placement without an angle loads");
+    match change {
+        MechanicalChange::SetBatteryPlacement { angle_deg, .. } => {
+            assert_eq!(angle_deg, None);
+        }
+        other => panic!("unexpected change {other:?}"),
+    }
+    // A placement that never carries a yaw keeps the legacy two-field wire shape.
+    let legacy = to_value(MechanicalChange::SetBatteryPlacement {
+        at: Vec2 { x: 1.0, y: 2.0 },
+        cable_exit: Vec2 { x: 3.0, y: 4.0 },
+        angle_deg: None,
+    })
+    .expect("serializes");
+    assert!(legacy["set-battery-placement"].get("angle_deg").is_none());
+    let turned = to_value(MechanicalChange::SetBatteryPlacement {
+        at: Vec2 { x: 1.0, y: 2.0 },
+        cable_exit: Vec2 { x: 3.0, y: 4.0 },
+        angle_deg: Some(-90.0),
+    })
+    .expect("serializes");
+    assert_eq!(turned["set-battery-placement"]["angle_deg"], json!(-90.0));
+}
+
+#[test]
+fn battery_pocket_feature_semantic_uses_kebab_case_wire_name() {
+    use boardstudio_model::model::FeatureSemantic;
+
+    let semantic = FeatureSemantic::BatteryPocket;
+    assert_eq!(
+        to_value(semantic).expect("serializes"),
+        json!("battery-pocket")
+    );
+    assert_eq!(
+        serde_json::from_value::<FeatureSemantic>(json!("battery-pocket")).expect("round-trips"),
+        semantic
+    );
+}

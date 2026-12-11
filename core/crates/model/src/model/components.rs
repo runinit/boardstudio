@@ -23,7 +23,7 @@ pub use board::{
     Script,
 };
 pub use constraints::{Constraint, ConstraintEndpoint, ConstraintRelation, MirrorAxis, OffsetAxes};
-pub(crate) use helpers::{is_false, is_zero_f64, is_zero_vec2};
+pub(crate) use helpers::{default_true, is_false, is_true, is_zero_f64, is_zero_vec2};
 pub use matrix::{
     AggregateAnchor, AggregateMethod, AnchorPart, ColumnLayout, DiodeDirection, EdgeAnchor, Follow,
     Matrix, MatrixAnchor, MatrixAssembly, MatrixCell, Mirror, PartAnchor, PartAnchorValueChange,

@@ -48,6 +48,7 @@ pub fn dimension_range(field: MechanicalDimension) -> (f64, Option<f64>, f64) {
         | CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => {
             (-MAX_COORDINATE_MM, max, 0.1)
         }
+        BatteryAngle => (-180.0, Some(180.0), 1.0),
         PlateFoamThickness | BottomFoamThickness | Clearance | ClosureThreadStart
         | ClosureTipAllowance => (0.0, max, 0.1),
     }

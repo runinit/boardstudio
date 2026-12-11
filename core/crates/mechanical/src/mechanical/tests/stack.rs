@@ -347,6 +347,8 @@ fn cable_exit_regenerates_single_foam_envelope_without_mutation() {
         at: Vec2 { x: 20.0, y: 20.0 },
         cable_exit: Vec2 { x: 35.0, y: 20.0 },
         cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: None,
     });
     doc.mechanical = Some(c);

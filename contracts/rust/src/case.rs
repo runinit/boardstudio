@@ -68,6 +68,7 @@ pub enum FeatureSemantic {
     AccessHole,
     MagnetRail,
     MagnetPocket,
+    BatteryPocket,
 }
 
 /// Right-handed rigid 3D frame locating a body's local XY construction plane in world coordinates.

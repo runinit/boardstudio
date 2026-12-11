@@ -190,6 +190,7 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::SetBatteryEnabled(_)
         | MechanicalChange::SetBatteryPreset(_)
         | MechanicalChange::SetBatteryPlacement { .. }
+        | MechanicalChange::SetBatteryRecessInWedge(_)
         | MechanicalChange::AutoPlaceBattery
         | MechanicalChange::SetClosureInsertPreset(_)
         | MechanicalChange::SetClosureDrive(_)

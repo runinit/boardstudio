@@ -262,6 +262,9 @@ pub(crate) fn mechanical(
     if let Some(battery) = &mut target.battery {
         battery.at = pair::forward(mirror.mapping, battery.at);
         battery.cable_exit = pair::forward(mirror.mapping, battery.cable_exit);
+        battery.angle_deg = boardstudio_model::model::normalize_battery_angle_deg(
+            pair::forward_angle(mirror.mapping, battery.angle_deg),
+        );
     }
     target
 }
@@ -312,5 +315,65 @@ mod tests {
         assert_eq!(world.at.x, expected.x);
         assert_eq!(world.at.y, expected.y);
         assert_eq!(world.part_id, None);
+    }
+
+    fn battery_config(
+        angle_deg: f64,
+        recess_in_wedge: bool,
+    ) -> crate::model::MechanicalConfiguration {
+        let mut config: crate::model::MechanicalConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "boardId": "source", "method": "printed", "mount": "tray",
+                "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
+                "bottomFoamThickness": 0.0, "batteryHeight": 6.0, "bottomThickness": 3.0,
+                "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
+                "profiles": []
+            }))
+            .expect("base configuration parses");
+        config.battery = Some(
+            serde_json::from_value(serde_json::json!({
+                "size": { "x": 30.0, "y": 20.0, "z": 6.0 },
+                "at": { "x": 10.0, "y": 5.0 },
+                "cableExit": { "x": 18.0, "y": 5.0 },
+                "angleDeg": angle_deg,
+                "recessInWedge": recess_in_wedge,
+            }))
+            .expect("battery parses"),
+        );
+        config
+    }
+
+    fn x_axis_mirror() -> MirroredPair {
+        MirroredPair {
+            id: "pair".into(),
+            source: crate::MirrorDestination::SameBoardLayout("left".into()),
+            destination: crate::MirrorDestination::SameBoardLayout("right".into()),
+            mapping: Pose2 {
+                at: Vec2 { x: 200.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            overrides: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mechanical_mirroring_reflects_battery_yaw_and_keeps_wedge_recess() {
+        let mirror = x_axis_mirror();
+        for (source, expected) in [(0.0, 0.0), (30.0, -30.0), (90.0, -90.0), (180.0, 180.0)] {
+            let config = battery_config(source, false);
+            let projected = mechanical(&mirror, &config, "destination");
+            let battery = projected.battery.expect("battery projects");
+            assert_eq!(battery.angle_deg, expected, "yaw {source} mirrors");
+            assert!(
+                !battery.recess_in_wedge,
+                "the wedge recess flag is carried unchanged"
+            );
+        }
+        let recessed = battery_config(30.0, true);
+        let projected = mechanical(&mirror, &recessed, "destination");
+        assert!(
+            projected.battery.expect("battery projects").recess_in_wedge,
+            "a recessed battery stays recessed through mirroring"
+        );
     }
 }

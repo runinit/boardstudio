@@ -440,6 +440,8 @@ fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
         },
         at: boardstudio_model::model::Vec2 { x: -34.0, y: 10.0 },
         cable_exit: boardstudio_model::model::Vec2 { x: -17.0, y: 10.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: Some("301230".into()),
     };
     let without_battery = Rc::new(CadScene {

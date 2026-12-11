@@ -139,6 +139,8 @@ fn backside_direct_mcu_lowers_the_floor_and_detects_an_overlapping_battery() {
             z: 3.0,
         },
         cable_width: None,
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: None,
     });
     let blocked = resolve(&document, &contours);

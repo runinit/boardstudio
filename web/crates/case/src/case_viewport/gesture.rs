@@ -749,6 +749,7 @@ fn draft_patch(draft: CaseGestureDraft) -> Option<mechanical_settings::Mechanica
                 mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
                     at: pending.at,
                     cable_exit: pending.cable_exit,
+                    angle_deg: None,
                 },
             ),
     }

@@ -423,10 +423,43 @@ pub struct MechanicalBattery {
     pub size: Vec3,
     pub at: Vec2,
     pub cable_exit: Vec2,
+    /// Yaw of the cell in its own frame, in degrees.
+    #[serde(default, skip_serializing_if = "crate::model::components::is_zero_f64")]
+    pub angle_deg: f64,
+    /// Whether the cell is recessed inside the typing wedge rather than sitting
+    /// on the flat underside. Defaults to the legacy placement.
+    #[serde(
+        default = "crate::model::components::default_true",
+        skip_serializing_if = "crate::model::components::is_true"
+    )]
+    pub recess_in_wedge: bool,
     /// The [`BATTERY_PRESETS`](crate::model::BATTERY_PRESETS) id this size came
     /// from; `None` is a custom size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+}
+
+/// Wraps a battery yaw into the canonical `(-180, 180]` degree interval.
+///
+/// Non-finite inputs are returned unchanged so callers can validate them
+/// explicitly instead of receiving a misleading wrapped value.
+pub fn normalize_battery_angle_deg(angle_deg: f64) -> f64 {
+    if !angle_deg.is_finite() {
+        return angle_deg;
+    }
+    let mut wrapped = ((angle_deg + 180.0).rem_euclid(360.0)) - 180.0;
+    // The half-open interval excludes -180, so map it onto the equivalent +180.
+    if (wrapped + 180.0).abs() <= 1e-9 {
+        wrapped = 180.0;
+    }
+    // Canonicalize both signed zeros and values inside the tolerance of zero.
+    if wrapped.abs() <= 1e-9 {
+        return 0.0;
+    }
+    if (wrapped - 180.0).abs() <= 1e-9 {
+        return 180.0;
+    }
+    wrapped
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

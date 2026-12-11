@@ -28,6 +28,7 @@ pub(super) fn apply_settings(
         change,
         MechanicalChange::SetBatteryPreset(_)
             | MechanicalChange::SetBatteryPlacement { .. }
+            | MechanicalChange::SetBatteryRecessInWedge(_)
             | MechanicalChange::AutoPlaceBattery
     ) || matches!(
         change,
@@ -39,7 +40,8 @@ pub(super) fn apply_settings(
                 | MechanicalDimension::BatteryPositionX
                 | MechanicalDimension::BatteryPositionY
                 | MechanicalDimension::BatteryCableExitX
-                | MechanicalDimension::BatteryCableExitY,
+                | MechanicalDimension::BatteryCableExitY
+                | MechanicalDimension::BatteryAngle,
             ..
         }
     );

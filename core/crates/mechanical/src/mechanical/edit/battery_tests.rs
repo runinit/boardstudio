@@ -237,6 +237,88 @@ fn moving_the_battery_carries_its_cable_exit_and_still_resolves() {
 }
 
 #[test]
+fn rotating_the_battery_swings_the_cable_exit_and_normalizes_the_yaw() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let before = enable_battery(&mut document, target.clone());
+    let turned = edit(
+        &mut document,
+        &target,
+        set(MechanicalDimension::BatteryAngle, 270.0),
+    )
+    .unwrap();
+    assert_eq!(turned.angle_deg, -90.0);
+    // A quarter turn clockwise carries the exit a quarter turn around the cell origin.
+    let (dx, dy) = (
+        before.cable_exit.x - before.at.x,
+        before.cable_exit.y - before.at.y,
+    );
+    let (tx, ty) = (
+        turned.cable_exit.x - turned.at.x,
+        turned.cable_exit.y - turned.at.y,
+    );
+    assert!(dx.abs() > 1e-6 || dy.abs() > 1e-6, "the exit starts offset");
+    assert!(((tx - dy).abs() < 1e-9) && ((ty + dx).abs() < 1e-9));
+    assert!(battery_errors(&document, &target).is_empty());
+}
+
+#[test]
+fn placement_carries_an_optional_normalized_yaw_and_rejects_out_of_range_values() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    enable_battery(&mut document, target.clone());
+    let at = Vec2 { x: 110.0, y: 85.0 };
+    let cable_exit = Vec2 { x: 127.0, y: 85.0 };
+    let placement = |angle_deg| MechanicalChange::SetBatteryPlacement {
+        at,
+        cable_exit,
+        angle_deg,
+    };
+    let placed = edit(&mut document, &target, placement(Some(-270.0))).unwrap();
+    assert_eq!(placed.angle_deg, 90.0);
+    assert!(edit(&mut document, &target, placement(Some(361.0))).is_err());
+    let kept = edit(&mut document, &target, placement(None)).unwrap();
+    assert_eq!(kept.angle_deg, 90.0);
+}
+
+#[test]
+fn wedge_recess_toggle_requires_an_envelope_and_updates_the_cell() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let before = enable_battery(&mut document, target.clone());
+    assert!(before.recess_in_wedge);
+    let recessed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryRecessInWedge(false),
+    )
+    .unwrap();
+    assert!(!recessed.recess_in_wedge);
+    apply(
+        &mut document,
+        &[],
+        &MechanicalEdit {
+            target: target.clone(),
+            change: MechanicalChange::SetBatteryEnabled(false),
+            mounting_hole: Some(Box::new(mounting_hole_template())),
+        },
+    )
+    .unwrap();
+    // Disabling leaves no envelope, so the toggle reports the missing battery.
+    assert!(
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::SetBatteryRecessInWedge(true)
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn resizing_keeps_the_exit_on_the_same_edge_and_clears_the_preset() {
     let target = board_target();
     let mut document = outlined(&[(120.0, 90.0)], None);
@@ -350,6 +432,8 @@ fn auto_place_moves_a_saved_origin_battery_into_one_split_half() {
         },
         at: Vec2 { x: 0.0, y: 0.0 },
         cable_exit: Vec2 { x: 0.0, y: 0.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: None,
     });
     let mut document = outlined(&[(-60.0, 0.0), (60.0, 0.0)], Some(configuration));
@@ -421,7 +505,11 @@ fn placement_moves_cell_and_exit_atomically_and_rejects_bad_coordinates() {
     let placed = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPlacement { at, cable_exit },
+        MechanicalChange::SetBatteryPlacement {
+            at,
+            cable_exit,
+            angle_deg: None,
+        },
     )
     .unwrap();
     assert_eq!((placed.at, placed.cable_exit), (at, cable_exit));
@@ -431,6 +519,7 @@ fn placement_moves_cell_and_exit_atomically_and_rejects_bad_coordinates() {
             y: 0.0,
         },
         cable_exit,
+        angle_deg: None,
     };
     assert!(edit(&mut document, &target, invalid).is_err());
 }
@@ -750,6 +839,8 @@ fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
             z: 6.0,
         },
         cable_width: Some(2.0),
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: None,
     });
     document.mechanical = Some(cfg);

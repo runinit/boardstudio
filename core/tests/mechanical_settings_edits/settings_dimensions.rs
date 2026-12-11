@@ -161,6 +161,8 @@ fn enabling_a_wired_battery_uses_reference_defaults_and_preserves_other_settings
             },
             at: Vec2 { x: 0.0, y: 0.0 },
             cable_exit: Vec2 { x: 0.0, y: 0.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: true,
             preset: None,
         })
     );
@@ -187,6 +189,8 @@ fn removing_a_battery_preserves_all_non_battery_settings() {
         },
         at: Vec2 { x: 8.0, y: -3.0 },
         cable_exit: Vec2 { x: 40.0, y: -3.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: None,
     });
     let before = stored(&doc).clone();
@@ -225,6 +229,8 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
         },
         at: Vec2 { x: 0.0, y: 0.0 },
         cable_exit: Vec2 { x: 0.0, y: 0.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: true,
         preset: None,
     });
     for (field, value) in [
@@ -250,6 +256,8 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
             },
             at: Vec2 { x: -12.0, y: 13.0 },
             cable_exit: Vec2 { x: 30.0, y: -5.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: true,
             preset: None,
         })
     );
