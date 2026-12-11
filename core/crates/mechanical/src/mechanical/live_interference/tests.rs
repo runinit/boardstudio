@@ -618,6 +618,21 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
                 preset: None,
             },
         },
+        DragTarget::Battery {
+            battery: MechanicalBattery {
+                cable_width: None,
+                size: Vec3 {
+                    x: 20.0,
+                    y: 10.0,
+                    z: 5.0,
+                },
+                at: v(50.0, 30.0),
+                cable_exit: v(62.0, 30.0),
+                angle_deg: f64::NAN,
+                recess_in_wedge: true,
+                preset: None,
+            },
+        },
     ] {
         assert!(evaluate_drag(&snapshot, &target).is_empty(), "{target:?}");
     }
@@ -1287,4 +1302,51 @@ fn evaluate_drag_ignoring_skips_co_dragged_siblings() {
             );
         }
     }
+}
+
+#[test]
+fn rotated_battery_detects_oriented_interference() {
+    let mut snapshot = base_snapshot();
+    // A 30x10 cell centered at (50, 30) clears a keepout at y=40..44 when horizontal,
+    // but collides with it when rotated 90° so the 30 mm long axis spans y=15..45.
+    snapshot.keepouts = vec![keepout(
+        "sw-top",
+        KeepoutKind::SwitchHousing,
+        rect(48.0, 40.0, 52.0, 44.0),
+        (-4.0, -2.0),
+    )];
+    let battery_at = |angle_deg: f64, cable_exit| DragTarget::Battery {
+        battery: MechanicalBattery {
+            cable_width: Some(2.0),
+            size: Vec3 {
+                x: 30.0,
+                y: 10.0,
+                z: 5.0,
+            },
+            at: v(50.0, 30.0),
+            cable_exit,
+            angle_deg,
+            recess_in_wedge: true,
+            preset: None,
+        },
+    };
+    assert!(evaluate_drag(&snapshot, &battery_at(0.0, v(67.0, 30.0))).is_empty());
+    let rotated_hits = evaluate_drag(&snapshot, &battery_at(90.0, v(50.0, 47.0)));
+    assert_eq!(rotated_hits.len(), 1);
+    assert_eq!(rotated_hits[0].kind, LiveBlockerKind::Switch);
+    assert_eq!(rotated_hits[0].blocker_id, "sw-top");
+
+    // Conversely, an obstacle overlapping the 0° horizontal footprint clears
+    // once rotated 90° into the narrower horizontal span.
+    snapshot.keepouts = vec![keepout(
+        "sw-side",
+        KeepoutKind::SwitchHousing,
+        rect(60.0, 29.0, 64.0, 31.0),
+        (-4.0, -2.0),
+    )];
+    assert_eq!(
+        evaluate_drag(&snapshot, &battery_at(0.0, v(33.0, 30.0))).len(),
+        1
+    );
+    assert!(evaluate_drag(&snapshot, &battery_at(90.0, v(50.0, 13.0))).is_empty());
 }
