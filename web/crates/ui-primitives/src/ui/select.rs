@@ -45,9 +45,11 @@ pub fn Select(props: SelectProps) -> Element {
     let primitive_open = use_memo(move || Some(open()));
     let mut internal_value = use_signal(|| props.default_value);
     let value = use_memo(move || {
-        props
-            .value
-            .map_or_else(|| internal_value(), |value| value())
+        if let Some(value) = props.value {
+            value()
+        } else {
+            internal_value()
+        }
     });
     let choose = use_callback(move |value: Option<String>| {
         if open() && !(props.disabled)() {
