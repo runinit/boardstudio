@@ -493,6 +493,7 @@ fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
     assert_eq!(payload.input["battery"]["at"]["x"], -34.0);
     assert_eq!(payload.input["battery"]["size"]["z"], 3.0);
     assert_eq!(payload.input["battery"]["cableExit"]["x"], -17.0);
+    assert_eq!(payload.input["battery"]["angleDeg"], 0.0);
     assert!(
         payload
             .layers
@@ -501,6 +502,80 @@ fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
         "battery layer must be marked available in projected Case layers: {:?}",
         payload.layers
     );
+    crate::viewport_3d::clear_warm_projection_cache();
+}
+
+fn battery_scene_with_yaw(draft: &CadScene, angle_deg: f64) -> Rc<CadScene> {
+    let battery = boardstudio_model::model::MechanicalBattery {
+        cable_width: Some(2.0),
+        size: boardstudio_model::model::Vec3 {
+            x: 30.0,
+            y: 12.0,
+            z: 3.0,
+        },
+        at: boardstudio_model::model::Vec2 { x: -34.0, y: 10.0 },
+        cable_exit: boardstudio_model::model::Vec2 { x: -17.0, y: 10.0 },
+        angle_deg,
+        recess_in_wedge: true,
+        preset: Some("301230".into()),
+    };
+    let mut assembly =
+        serde_json::from_value::<boardstudio_model::model::MechanicalAssembly>(json!({
+            "revision": 1,
+            "case": { "revision": 1, "bodies": [] },
+            "stack": [{ "id": "battery", "z": -4.6, "thickness": 3.0 }],
+            "suggestedMounts": [],
+            "nominalPlateContours": [],
+            "plateContours": [],
+            "diagnostics": []
+        }))
+        .unwrap();
+    assembly.battery = Some(battery);
+    Rc::new(CadScene {
+        fidelity: CaseSceneFidelity::Exact,
+        mechanical: Some(Rc::new(assembly)),
+        ..draft.clone()
+    })
+}
+
+#[test]
+fn project_case_carries_battery_yaw_through_primary_and_mirrored_companion() {
+    let (_runtime, identity, draft) = draft_case();
+    let scene = battery_scene_with_yaw(&draft, 45.0);
+    let source = case_source(scene.clone(), None);
+
+    let mut right_scope = identity.scope.clone();
+    right_scope.instance_id = Some("right".to_owned());
+    let mirror =
+        HalfSceneIdentity::mirror_x_pose("right", right_scope.board_id.clone(), 0.0, 0.0, 0.0);
+    let companion = CompanionHalfSource {
+        identity: mirror,
+        scope: right_scope,
+        scene: Some(scene),
+        preview: None,
+        model_rows: None,
+        keycaps_preview: None,
+    };
+
+    let payload = project_source(
+        &source,
+        &identity,
+        SceneProjectionInput {
+            theme: "dark",
+            board_style: "pcb",
+            preview: None,
+            model_rows: None,
+            keycaps_preview: None,
+            warm_scene_key: None,
+            companion: Some(&companion),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(payload.input["battery"]["angleDeg"], 45.0);
+    // The companion half is projected through the same split-half path, so its
+    // header must carry the yaw too.
+    assert_eq!(payload.input["halves"][0]["battery"]["angleDeg"], 45.0);
     crate::viewport_3d::clear_warm_projection_cache();
 }
 

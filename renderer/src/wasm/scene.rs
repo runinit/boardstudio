@@ -1030,13 +1030,28 @@ fn append_battery(
             layer.z + layer.thickness / 2.0
         })
         + offset;
-    let push_box = |output: &mut BuiltScene, size, at: [f32; 2], color, roughness, metallic| {
-        let [x, y] = at;
-        let mut mesh = box_data(size);
-        let transform = Mat4::from_translation(Vec3::new(x, y, center_z));
-        translate_mesh(&mut mesh, transform);
-        push_data(output, "battery", mesh, color, roughness, metallic);
+    // A non-finite yaw is treated as the unrotated cell so a malformed packet
+    // still renders instead of producing NaN vertices.
+    let theta = if battery.angle_deg.is_finite() {
+        battery.angle_deg.to_radians()
+    } else {
+        0.0
     };
+    let (cos, sin) = (theta.cos(), theta.sin());
+    let push_box =
+        |output: &mut BuiltScene, size: [f32; 3], at: [f32; 2], color, roughness, metallic| {
+            let [cx, cy] = at;
+            let mut mesh = box_data(size);
+            let transform = Mat4::from_translation(Vec3::new(cx, cy, center_z))
+                * Mat4::from_angle_z(three_d::Rad(theta));
+            if theta == 0.0 {
+                // Exact legacy path: identity rotation moves positions only.
+                translate_mesh(&mut mesh, transform);
+            } else {
+                rotate_mesh(&mut mesh, transform, cos, sin);
+            }
+            push_data(output, "battery", mesh, color, roughness, metallic);
+        };
     let (x, y) = (battery.at.x, battery.at.y);
     push_box(
         output,
@@ -1048,39 +1063,66 @@ fn append_battery(
     );
     // The cable leaves the cell edge nearest its exit, behind a lighter
     // pouch seal strip, and ends in a JST-PH-sized connector so the cell's
-    // orientation reads at a glance.
+    // orientation reads at a glance. `cable_exit` is already rotated with the
+    // cell, so undo the yaw to place the seal/cable edge on the unrotated
+    // pouch, then re-apply it to the resulting points.
     let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
     let exit = [battery.cable_exit.x, battery.cable_exit.y];
     let (dx, dy) = (exit[0] - x, exit[1] - y);
-    let along_x = dx.abs() * hy >= dy.abs() * hx;
-    let sign = if along_x { dx.signum() } else { dy.signum() };
+    let local_dx = dx * cos + dy * sin;
+    let local_dy = -dx * sin + dy * cos;
+    let along_x = local_dx.abs() * hy >= local_dy.abs() * hx;
+    let sign = if along_x {
+        local_dx.signum()
+    } else {
+        local_dy.signum()
+    };
     let seal_height = battery.size.z + 0.2;
-    let (edge, seal_size, plug_size) = if along_x {
+    let (local_edge, seal_size, plug_size) = if along_x {
         (
-            [x + sign * hx, y + dy.clamp(-hy, hy)],
+            [sign * hx, local_dy.clamp(-hy, hy)],
             [2.0, (battery.size.y - 1.0).max(0.5), seal_height],
             [4.5, 6.0, 3.0],
         )
     } else {
         (
-            [x + dx.clamp(-hx, hx), y + sign * hy],
+            [local_dx.clamp(-hx, hx), sign * hy],
             [(battery.size.x - 1.0).max(0.5), 2.0, seal_height],
             [6.0, 4.5, 3.0],
         )
     };
     let inset = sign * 1.0;
-    let seal_at = if along_x {
-        [edge[0] - inset, y]
+    let rotate_about = |local: [f32; 2]| {
+        [
+            x + local[0] * cos - local[1] * sin,
+            y + local[0] * sin + local[1] * cos,
+        ]
+    };
+    // Preserve the exact unrotated arithmetic at zero yaw so the fast path
+    // stays byte-identical to the pre-yaw scene.
+    let seal_at = if theta == 0.0 {
+        if along_x {
+            [x + sign * hx - inset, y]
+        } else {
+            [x, y + sign * hy - inset]
+        }
     } else {
-        [x, edge[1] - inset]
+        rotate_about(if along_x {
+            [sign * hx - inset, 0.0]
+        } else {
+            [0.0, sign * hy - inset]
+        })
     };
     let seal_color = [0.9, 0.74, 0.56, 1.0];
     push_box(output, seal_size, seal_at, seal_color, 0.6, 0.02);
+    let edge = rotate_about(local_edge);
     if (exit[0] - edge[0]).hypot(exit[1] - edge[1]) > 1e-3 {
         let cable = stroke_mesh(&[edge, exit], 0.45, center_z, [0.0, 0.0, 1.0])
             .map_err(|error| JsValue::from_str(&error))?;
         push_data(output, "battery", cable, [0.81, 0.25, 0.22, 1.0], 0.72, 0.0);
     }
+    // The plug's center is the (already rotated) cable exit; only its body
+    // turns with the pouch.
     push_box(output, plug_size, exit, [0.93, 0.91, 0.86, 1.0], 0.55, 0.0);
     Ok(())
 }
@@ -1764,6 +1806,20 @@ fn translate_mesh(mesh: &mut MeshData, transform: Mat4) {
     }
 }
 
+/// Apply a rigid Z rotation to a mesh: positions through the full transform,
+/// normals through the rotation columns so lighting follows the turned body.
+fn rotate_mesh(mesh: &mut MeshData, transform: Mat4, cos: f32, sin: f32) {
+    for point in &mut mesh.positions {
+        let output = transform * Vec4::new(point[0], point[1], point[2], 1.0);
+        *point = [output.x, output.y, output.z];
+    }
+    for normal in &mut mesh.normals {
+        let [nx, ny, nz] = *normal;
+        let rotated = Vec3::new(nx * cos - ny * sin, nx * sin + ny * cos, nz).normalize();
+        *normal = [rotated.x, rotated.y, rotated.z];
+    }
+}
+
 /// Upper 3x3 is identity: no rotation, scale or shear.
 pub(super) fn is_pure_translation(transform: Mat4) -> bool {
     let cols: [[f32; 4]; 4] = transform.into();
@@ -1817,4 +1873,120 @@ fn box_data(size: [f32; 3]) -> MeshData {
         }
     }
     data
+}
+
+#[cfg(test)]
+mod battery_rotation_tests {
+    use super::*;
+
+    const SIZE: [f32; 3] = [30.0, 12.0, 3.0];
+
+    fn battery(cable_exit: [f32; 2], angle_deg: f32) -> BatteryInput {
+        BatteryInput {
+            at: Vec2Input { x: 0.0, y: 0.0 },
+            size: Vec3Input {
+                x: SIZE[0],
+                y: SIZE[1],
+                z: SIZE[2],
+            },
+            cable_exit: Vec2Input {
+                x: cable_exit[0],
+                y: cable_exit[1],
+            },
+            angle_deg,
+        }
+    }
+
+    fn build(battery: BatteryInput) -> BuiltScene {
+        let input = SceneInput::default();
+        let mut output = BuiltScene::empty();
+        append_battery(
+            &mut output,
+            &input,
+            &battery,
+            &std::collections::HashMap::new(),
+        )
+        .expect("battery geometry builds");
+        output
+    }
+
+    fn xy_bounds(object: &SceneObject) -> ([f32; 2], [f32; 2]) {
+        let Positions::F32(points) = &object.mesh.positions else {
+            panic!("battery meshes are F32");
+        };
+        let mut low = [f32::INFINITY; 2];
+        let mut high = [f32::NEG_INFINITY; 2];
+        for point in points {
+            low[0] = low[0].min(point.x);
+            low[1] = low[1].min(point.y);
+            high[0] = high[0].max(point.x);
+            high[1] = high[1].max(point.y);
+        }
+        (low, high)
+    }
+
+    fn center(object: &SceneObject) -> [f32; 2] {
+        let (low, high) = xy_bounds(object);
+        [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0]
+    }
+
+    fn assert_xy(low: [f32; 2], high: [f32; 2], expected_low: [f32; 2], expected_high: [f32; 2]) {
+        for (actual, expected) in [(low, expected_low), (high, expected_high)] {
+            assert!(
+                (actual[0] - expected[0]).abs() < 1e-2 && (actual[1] - expected[1]).abs() < 1e-2,
+                "expected bounds {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn zero_yaw_preserves_axis_aligned_pouch_seal_and_plug() {
+        let scene = build(battery([20.0, 0.0], 0.0));
+        // pouch, seal strip, cable, JST plug
+        assert_eq!(scene.objects.len(), 4);
+        let (pouch_low, pouch_high) = xy_bounds(&scene.objects[0]);
+        assert_xy(pouch_low, pouch_high, [-15.0, -6.0], [15.0, 6.0]);
+        let (seal_low, seal_high) = xy_bounds(&scene.objects[1]);
+        assert_xy(seal_low, seal_high, [13.0, -5.5], [15.0, 5.5]);
+        let (plug_low, plug_high) = xy_bounds(&scene.objects[3]);
+        assert_xy(plug_low, plug_high, [17.75, -3.0], [22.25, 3.0]);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn ninety_degree_yaw_turns_the_pouch_and_tracks_the_rotated_exit() {
+        // Exit already rotated 90° CCW from the local +X face.
+        let scene = build(battery([0.0, 20.0], 90.0));
+        assert_xy(
+            xy_bounds(&scene.objects[0]).0,
+            xy_bounds(&scene.objects[0]).1,
+            [-6.0, -15.0],
+            [6.0, 15.0],
+        );
+        assert_xy(
+            xy_bounds(&scene.objects[1]).0,
+            xy_bounds(&scene.objects[1]).1,
+            [-5.5, 13.0],
+            [5.5, 15.0],
+        );
+        let plug = center(&scene.objects[3]);
+        assert!((plug[0] - 0.0).abs() < 1e-2 && (plug[1] - 20.0).abs() < 1e-2);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn forty_five_degree_yaw_rotates_bounds_and_keeps_plug_at_exit() {
+        let diag = std::f32::consts::FRAC_1_SQRT_2;
+        let exit = [20.0 * diag, 20.0 * diag];
+        let scene = build(battery(exit, 45.0));
+
+        let pouch_extent = 15.0 * diag + 6.0 * diag;
+        assert_xy(
+            xy_bounds(&scene.objects[0]).0,
+            xy_bounds(&scene.objects[0]).1,
+            [-pouch_extent, -pouch_extent],
+            [pouch_extent, pouch_extent],
+        );
+
+        let plug = center(&scene.objects[3]);
+        assert!((plug[0] - exit[0]).abs() < 1e-2 && (plug[1] - exit[1]).abs() < 1e-2);
+    }
 }

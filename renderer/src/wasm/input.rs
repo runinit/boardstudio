@@ -467,6 +467,7 @@ pub(super) struct BatteryInput {
     pub(super) at: Vec2Input,
     pub(super) size: Vec3Input,
     pub(super) cable_exit: Vec2Input,
+    pub(super) angle_deg: f32,
 }
 
 #[derive(Default, Deserialize)]
