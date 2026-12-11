@@ -400,6 +400,8 @@ fn BatteryBody(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let has_tilt = config.exterior_profile.typing_angle_deg > 0.0
+        || config.exterior_profile.tenting_angle_deg != 0.0;
     rsx! {
         Fields { editable,
             ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), disabled_reason: wireless_battery, on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
@@ -420,11 +422,18 @@ fn BatteryBody(
                 ] {
                     {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
                 }
-                if config.exterior_profile.typing_angle_deg > 0.0 {
+                if has_tilt {
                     ToggleField {
-                        label: "Recess into typing wedge",
+                        label: "Recess into sloped underside",
                         checked: battery.recess_in_wedge,
                         on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryRecessInWedge(v)),
+                    }
+                    if battery.recess_in_wedge {
+                        ToggleField {
+                            label: "Follow underside slope",
+                            checked: battery.follow_underside,
+                            on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryFollowUnderside(v)),
+                        }
                     }
                 }
             }

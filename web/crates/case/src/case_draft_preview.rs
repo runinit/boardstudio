@@ -528,4 +528,173 @@ mod tests {
             }
         }
     }
+
+    fn min_vertex_z(mesh: &CadBodyMesh) -> f64 {
+        mesh.positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|v| f64::from(v[2]))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Height of the plane `{ p : dot(p - origin, normal) = 0 }` at world XY.
+    fn plane_height(
+        origin: boardstudio_model::model::Vec3,
+        normal: boardstudio_model::model::Vec3,
+        x: f64,
+        y: f64,
+    ) -> f64 {
+        origin.z - ((x - origin.x) * normal.x + (y - origin.y) * normal.y) / normal.z
+    }
+
+    fn tented_draft_scene(
+        typing_angle_deg: f64,
+        tenting_angle_deg: f64,
+        battery: Option<boardstudio_model::model::MechanicalBattery>,
+    ) -> (Rc<CadScene>, MechanicalAssembly, Vec<Contour>) {
+        let contours = vec![rect_contour(0.0, 0.0, 120.0, 80.0, false)];
+        let document = TestDoc::new("tented-draft")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+            .with(|doc| {
+                let mut configuration = default_mech_config("board");
+                configuration.exterior_profile.typing_angle_deg = typing_angle_deg;
+                configuration.exterior_profile.tenting_angle_deg = tenting_angle_deg;
+                configuration.battery = battery;
+                doc.mechanical = Some(configuration);
+            })
+            .build();
+        let snapshot = AcceptedSnapshot {
+            token: SnapshotToken(9),
+            session_epoch: SessionEpoch(1),
+            scene: empty_scene(document.revision),
+            document: Arc::new(document),
+        };
+        let scope = Scope {
+            session_epoch: snapshot.session_epoch,
+            scope_epoch: 0,
+            document_id: snapshot.document.id.clone(),
+            board_id: "board".into(),
+            instance_id: None,
+        };
+        let assembly = CoreEngine::resolve_mechanical(&snapshot.document, &contours);
+        let scene = build_draft_case_scene(&snapshot, &scope, Rc::new(assembly.clone()), &contours)
+            .expect("tented draft scene builds");
+        (scene, assembly, contours)
+    }
+
+    #[test]
+    fn tented_and_compound_undersides_drop_the_draft_bottom_shell_along_the_plane() {
+        use boardstudio_model::model::{MechanicalBattery, Vec3};
+
+        let (flat, _, _) = tented_draft_scene(0.0, 0.0, None);
+        let flat_bottom = flat
+            .result
+            .bodies
+            .iter()
+            .find(|body| body.id == "bottom")
+            .expect("flat case carries a bottom shell");
+        let flat_min = min_vertex_z(flat_bottom);
+
+        for (typing, tenting) in [(0.0, 8.0), (0.0, -8.0), (6.0, 8.0)] {
+            let battery = (typing > 0.0).then_some(MechanicalBattery {
+                cable_width: Some(2.0),
+                size: Vec3 {
+                    x: 30.0,
+                    y: 20.0,
+                    z: 6.0,
+                },
+                at: Vec2 { x: 60.0, y: 40.0 },
+                cable_exit: Vec2 { x: 77.0, y: 40.0 },
+                angle_deg: 0.0,
+                recess_in_wedge: true,
+                follow_underside: true,
+                preset: None,
+            });
+            let (scene, assembly, _) = tented_draft_scene(typing, tenting, battery);
+            assert!(scene.is_draft());
+            assert_eq!(scene.result.bodies.len(), assembly.case.bodies.len());
+            for (mesh, ir) in scene.result.bodies.iter().zip(&assembly.case.bodies) {
+                assert_eq!(mesh.id, ir.body.id);
+                assert!(!mesh.positions.is_empty(), "body {} is empty", mesh.id);
+                assert_eq!(mesh.positions.len(), mesh.normals.len());
+                assert!(
+                    mesh.positions
+                        .iter()
+                        .chain(mesh.normals.iter())
+                        .all(|v| v.is_finite())
+                );
+            }
+
+            let bottom_ir = scene
+                .mechanical
+                .as_ref()
+                .expect("draft keeps the resolved assembly")
+                .case
+                .bodies
+                .iter()
+                .find(|ir| ir.body.id == "bottom")
+                .expect("bottom shell IR");
+            let (origin, normal) = bottom_ir
+                .body
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    BodyOp::ClipPlane {
+                        origin,
+                        normal,
+                        semantic: Some(FeatureSemantic::TypingWedge),
+                        ..
+                    } => Some((*origin, *normal)),
+                    _ => None,
+                })
+                .expect("tilted bottom carries a typing-wedge clip");
+            assert!(normal.z < 0.0, "clip plane faces downward");
+
+            let bottom = scene
+                .result
+                .bodies
+                .iter()
+                .find(|body| body.id == "bottom")
+                .expect("draft bottom shell");
+            let corners: Vec<(f64, f64)> = bottom
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|v| (f64::from(v[0]), f64::from(v[1])))
+                .collect();
+            let actual_min = min_vertex_z(bottom);
+            let expected_min = corners
+                .iter()
+                .map(|&(x, y)| plane_height(origin, normal, x, y))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                (actual_min - expected_min).abs() < 1e-2,
+                "typing {typing} tenting {tenting}: bottom {actual_min} vs plane {expected_min}"
+            );
+            assert!(
+                actual_min < flat_min - 1e-3,
+                "typing {typing} tenting {tenting}: expected the underside to drop below {flat_min}"
+            );
+
+            let min_x = corners
+                .iter()
+                .map(|&(x, _)| x)
+                .fold(f64::INFINITY, f64::min);
+            let max_x = corners
+                .iter()
+                .map(|&(x, _)| x)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let center_y = corners.iter().map(|&(_, y)| y).fold(0.0, f64::max) * 0.5;
+            let left = plane_height(origin, normal, min_x, center_y);
+            let right = plane_height(origin, normal, max_x, center_y);
+            if tenting > 0.0 {
+                assert!(right < left, "positive tenting drops toward +x");
+            } else {
+                assert!(right > left, "negative tenting drops toward -x");
+            }
+        }
+    }
 }

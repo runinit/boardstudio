@@ -797,14 +797,19 @@ mod render_tests {
     }
 
     #[test]
-    fn battery_inspector_shows_the_angle_unit_and_conditional_wedge_toggle() {
+    fn battery_inspector_shows_the_angle_unit_and_conditional_sloped_underside_toggles() {
         use crate::cad_presentation::test_support::contains_rendered_text;
         use boardstudio_model::model::{MechanicalBattery, Vec2, Vec3};
         use boardstudio_web_ui_model::{
             state::use_reactive_slot, store::use_app_store_test_provider,
         };
 
-        fn render(typing_angle_deg: f64) -> VirtualDom {
+        fn render(
+            typing_angle_deg: f64,
+            tenting_angle_deg: f64,
+            recess_in_wedge: bool,
+            follow_underside: bool,
+        ) -> VirtualDom {
             let mut mech = default_mech_config("board");
             mech.battery = Some(MechanicalBattery {
                 cable_width: Some(2.0),
@@ -816,11 +821,12 @@ mod render_tests {
                 at: Vec2 { x: 20.0, y: 15.0 },
                 cable_exit: Vec2 { x: 37.0, y: 15.0 },
                 angle_deg: 0.0,
-                recess_in_wedge: true,
-                follow_underside: false,
+                recess_in_wedge,
+                follow_underside,
                 preset: None,
             });
             mech.exterior_profile.typing_angle_deg = typing_angle_deg;
+            mech.exterior_profile.tenting_angle_deg = tenting_angle_deg;
             let document = TestDoc::new("battery-inspector")
                 .board("board", &[])
                 .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
@@ -851,15 +857,54 @@ mod render_tests {
             dom
         }
 
-        let angled = render(6.0);
+        let recess = "Recess into sloped underside";
+        let follow = "Follow underside slope";
+
+        // The exterior profile always exposes the tenting field and presets.
+        let angled = render(6.0, 0.0, true, false);
         assert!(contains_rendered_text(&angled, "Angle"));
         assert!(contains_rendered_text(&angled, "°"));
-        assert!(contains_rendered_text(&angled, "Recess into typing wedge"));
+        assert!(contains_rendered_text(&angled, "Tenting angle"));
+        assert!(contains_rendered_text(&angled, "-10°"));
+        assert!(contains_rendered_text(&angled, "+10°"));
+        assert!(contains_rendered_text(&angled, recess));
+        // The follow toggle shows whenever the cell is recessed into a tilt.
+        assert!(contains_rendered_text(&angled, follow));
 
-        let flat = render(0.0);
+        // Typing-only, tenting-only (both signs), and compound all expose both.
+        for (typing, tenting) in [(6.0, 0.0), (0.0, 10.0), (0.0, -10.0), (6.0, 10.0)] {
+            let dom = render(typing, tenting, true, false);
+            assert!(
+                contains_rendered_text(&dom, recess),
+                "recess toggle missing for typing {typing} tenting {tenting}"
+            );
+            assert!(
+                contains_rendered_text(&dom, follow),
+                "follow toggle missing for typing {typing} tenting {tenting}"
+            );
+        }
+
+        // A flat case hides both toggles even when the cell asked for a recess.
+        let flat = render(0.0, 0.0, true, false);
         assert!(contains_rendered_text(&flat, "Angle"));
         assert!(contains_rendered_text(&flat, "°"));
-        assert!(!contains_rendered_text(&flat, "Recess into typing wedge"));
+        assert!(!contains_rendered_text(&flat, recess));
+        assert!(!contains_rendered_text(&flat, follow));
+
+        // Without a recess the follow toggle stays hidden even with a tilt.
+        let not_recessed = render(6.0, 10.0, false, false);
+        assert!(contains_rendered_text(&not_recessed, recess));
+        assert!(!contains_rendered_text(&not_recessed, follow));
+    }
+
+    #[test]
+    fn follow_underside_patch_reports_its_variant_name() {
+        assert_eq!(
+            MechanicalSettingsPatchExt::field_id(
+                &MechanicalSettingsPatch::SetBatteryFollowUnderside(true)
+            ),
+            "SetBatteryFollowUnderside"
+        );
     }
 
     #[test]

@@ -18,6 +18,20 @@ pub(crate) const TYPING_ANGLE_MAX_DEG: f64 = 15.0;
 pub(crate) const TYPING_ANGLE_PRESETS: [(&str, f64); 4] =
     [("Flat 0°", 0.0), ("5°", 5.0), ("6°", 6.0), ("7°", 7.0)];
 
+/// Steepest customizable tenting roll angle the wedge compiler accepts; mirrors
+/// the `ExteriorProfileSpec::validate` bound in Core (`[-20°, 20°]`).
+pub(crate) const TENTING_ANGLE_MAX_DEG: f64 = 20.0;
+
+/// One-click tenting angles shown beside the free-form field (`+` raises
+/// the right edge, `-` raises the left edge).
+pub(crate) const TENTING_ANGLE_PRESETS: [(&str, f64); 5] = [
+    ("-10°", -10.0),
+    ("-5°", -5.0),
+    ("Flat 0°", 0.0),
+    ("+5°", 5.0),
+    ("+10°", 10.0),
+];
+
 pub(crate) fn with_typing_angle(
     profile: &ExteriorProfileSpec,
     angle_deg: f64,
@@ -25,6 +39,18 @@ pub(crate) fn with_typing_angle(
     let mut next = profile.clone();
     if angle_deg.is_finite() {
         next.typing_angle_deg = angle_deg.clamp(0.0, TYPING_ANGLE_MAX_DEG);
+    }
+    next
+}
+
+pub(crate) fn with_tenting_angle(
+    profile: &ExteriorProfileSpec,
+    angle_deg: f64,
+) -> ExteriorProfileSpec {
+    let mut next = profile.clone();
+    if angle_deg.is_finite() {
+        let clamped = angle_deg.clamp(-TENTING_ANGLE_MAX_DEG, TENTING_ANGLE_MAX_DEG);
+        next.tenting_angle_deg = if clamped == 0.0 { 0.0 } else { clamped };
     }
     next
 }
@@ -58,6 +84,7 @@ pub(crate) fn with_front_chin(profile: &ExteriorProfileSpec, enabled: bool) -> E
 
 pub(crate) fn active_feature_count(profile: &ExteriorProfileSpec) -> usize {
     usize::from(profile.typing_angle_deg > 0.0)
+        + usize::from(profile.tenting_angle_deg != 0.0)
         + usize::from(profile.front_chin_height_mm.is_some())
         + usize::from(profile.top_chamfer_mm > 0.0)
         + usize::from(profile.bottom_chamfer_mm > 0.0)
@@ -118,6 +145,32 @@ pub(crate) fn ExteriorProfileSection(
                         let profile = profile.clone();
                         move |tenths| {
                             commit_profile(send, with_typing_angle(&profile, f64::from(tenths) / 10.0));
+                        }
+                    },
+                }
+                NumericField {
+                    label: "Tenting angle",
+                    unit: "°",
+                    value: profile.tenting_angle_deg,
+                    min: -TENTING_ANGLE_MAX_DEG,
+                    max: TENTING_ANGLE_MAX_DEG,
+                    step: 0.5,
+                    on_commit: {
+                        let profile = profile.clone();
+                        move |value| commit_profile(send, with_tenting_angle(&profile, value))
+                    },
+                }
+                ChoiceRow::<i32> {
+                    aria_label: "Quick tenting angles".to_owned(),
+                    value: (profile.tenting_angle_deg * 10.0).round() as i32,
+                    options: TENTING_ANGLE_PRESETS
+                        .iter()
+                        .map(|(label, angle)| ((*angle * 10.0).round() as i32, (*label).to_owned()))
+                        .collect(),
+                    on_select: {
+                        let profile = profile.clone();
+                        move |tenths| {
+                            commit_profile(send, with_tenting_angle(&profile, f64::from(tenths) / 10.0));
                         }
                     },
                 }
@@ -250,6 +303,65 @@ mod tests {
         with_typing_angle(&empty, 20.0)
             .validate()
             .expect("clamped angle stays valid");
+    }
+
+    #[test]
+    fn tenting_presets_and_custom_angles_commit_valid_profiles() {
+        let empty = ExteriorProfileSpec::default();
+        assert_eq!(
+            TENTING_ANGLE_PRESETS.map(|(_, angle)| angle),
+            [-10.0, -5.0, 0.0, 5.0, 10.0]
+        );
+        assert_eq!(TENTING_ANGLE_MAX_DEG, 20.0);
+        for (_, angle) in TENTING_ANGLE_PRESETS {
+            let next = with_tenting_angle(&empty, angle);
+            assert_eq!(next.tenting_angle_deg, angle);
+            next.validate().expect("preset tenting angle stays valid");
+        }
+        assert!(with_tenting_angle(&empty, 0.0).is_default());
+
+        // Any customizable tenting angle between presets survives untouched.
+        for angle in [6.5, -12.5] {
+            let custom = with_tenting_angle(&empty, angle);
+            assert_eq!(custom.tenting_angle_deg, angle);
+            custom.validate().expect("custom tenting angle stays valid");
+        }
+
+        // Out-of-range edits clamp to the Core bound and stay valid.
+        let clamped_hi = with_tenting_angle(&empty, 25.0);
+        assert_eq!(clamped_hi.tenting_angle_deg, TENTING_ANGLE_MAX_DEG);
+        clamped_hi
+            .validate()
+            .expect("clamped high angle stays valid");
+        let clamped_lo = with_tenting_angle(&empty, -25.0);
+        assert_eq!(clamped_lo.tenting_angle_deg, -TENTING_ANGLE_MAX_DEG);
+        clamped_lo
+            .validate()
+            .expect("clamped low angle stays valid");
+
+        // Zero normalizes its sign bit so the field reads a canonical `+0.0`.
+        let zero = with_tenting_angle(&empty, -0.0);
+        assert_eq!(zero.tenting_angle_deg, 0.0);
+        assert!(!zero.tenting_angle_deg.is_sign_negative());
+
+        // A non-finite edit leaves the previous value untouched.
+        let custom = with_tenting_angle(&empty, 6.5);
+        assert_eq!(with_tenting_angle(&custom, f64::NAN).tenting_angle_deg, 6.5);
+
+        assert!(!with_tenting_angle(&empty, 8.0).is_default());
+    }
+
+    #[test]
+    fn active_feature_count_counts_tenting_but_ignores_a_flat_sign() {
+        let empty = ExteriorProfileSpec::default();
+        assert_eq!(active_feature_count(&empty), 0);
+        assert_eq!(active_feature_count(&with_tenting_angle(&empty, 8.0)), 1);
+        assert_eq!(active_feature_count(&with_tenting_angle(&empty, -8.0)), 1);
+        assert_eq!(active_feature_count(&with_tenting_angle(&empty, 0.0)), 0);
+        assert_eq!(
+            active_feature_count(&with_typing_angle(&with_tenting_angle(&empty, 6.0), 5.0)),
+            2
+        );
     }
 
     #[test]
