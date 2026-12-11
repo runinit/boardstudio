@@ -91,6 +91,7 @@ python3 scripts/check.py           # the full pre-PR check
 ```
 
 A single Core Rust test runs with `cargo test -p boardstudio_core --test integration <filter>`.
+Native CAD tests run with `python3 cad/scripts/test-cad.py` (or `cargo test --manifest-path cad/Cargo.toml -p boardstudio-cad --profile cad-test --locked`).
 
 **Optional Node/npm execution check.** On Linux, install `strace` and run
 `python3 scripts/verify-no-node.py -- COMMAND [ARG ...]` around the command to check.
@@ -178,9 +179,10 @@ Browser checks use the Rust harness and a Chrome or Chromium executable availabl
 
 The Rust crates share one Cargo workspace (root `Cargo.toml`, `Cargo.lock` and
 `target/`), so dependencies compile once per profile and target. The CAD workspace
-at `cad/core` contains the library and the `cad/wasm` member. It has a
-separate lockfile and patches the vendored cadmpeg crates. Native CAD tests
-use `cad/core/target`, and the wasm provider uses `cad/wasm/target`.
+at `cad/Cargo.toml` contains the `boardstudio-cad` (`cad/core`) and
+`boardstudio-cad-wasm` (`cad/wasm`) members. It has a separate lockfile
+(`cad/Cargo.lock`) and patches the vendored cadmpeg crates. Native CAD tests
+use `cad/target`, and the wasm provider uses `cad/wasm/target`.
 
 The repository has no TypeScript or Node dependency; Python scripts handle build, content preparation and checks. Footprint generation runs in Rust inside Core and the page. User-supplied
 JavaScript generators are not executed. Bundled model export includes used assets;
