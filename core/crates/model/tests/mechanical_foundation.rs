@@ -232,6 +232,7 @@ fn battery_placement_without_a_yaw_keeps_the_optional_angle_none() {
 fn battery_pocket_feature_semantic_uses_kebab_case_wire_name() {
     use boardstudio_model::model::FeatureSemantic;
 
+    // Pinned across `boardstudio-contracts`, `core`, and `cad` serialized `CaseAssemblyIR`.
     let semantic = FeatureSemantic::BatteryPocket;
     assert_eq!(
         to_value(semantic).expect("serializes"),

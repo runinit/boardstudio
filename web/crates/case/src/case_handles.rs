@@ -223,8 +223,9 @@ fn battery_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
     }
 }
 
-/// The yaw handle sits beyond the cell's `+x` edge; its normal points along the
-/// cell's `+x` axis so dragging it sweeps the cell around its center.
+/// The yaw handle sits beyond the cell's `+x` edge; its tangent points along
+/// `y_axis` and its right-handed normal points inward (`-x_axis`) toward the
+/// cell center so dragging it sweeps the cell around its center.
 fn battery_rotate_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
     let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
     let handle_x = battery.at.x + x_axis.x * (battery.size.x / 2.0 + 4.0);

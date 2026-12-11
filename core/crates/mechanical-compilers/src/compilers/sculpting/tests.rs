@@ -1230,14 +1230,23 @@ fn recess_disabled_skips_the_pocket_and_drops_the_flat_floor() {
 
 #[test]
 fn tight_front_chin_preserves_pocket_floor_with_a_warning() {
-    let doc = tray_with_battery(
+    let mut doc = tray_with_battery(
         ExteriorProfileSpec {
-            typing_angle_deg: 6.0,
+            typing_angle_deg: 4.0,
             front_chin_height_mm: Some(2.0),
             ..ExteriorProfileSpec::default()
         },
         true,
     );
+    let mut bottom_process =
+        crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 2.0);
+    bottom_process.profile = Some(ManufacturingProcessProfile::JlcCncPlastic);
+    bottom_process.material =
+        ManufacturingProcessProfile::JlcCncPlastic.material_options()[0].into();
+    let cfg = doc.mechanical.as_mut().expect("config");
+    cfg.method = PlateMethod::Cnc;
+    cfg.wall_thickness = 1.2;
+    cfg.part_processes = Some(vec![bottom_process]);
     let assembly = resolve(&doc, &pcb());
     assert!(
         has_warning(&assembly, "mechanical:battery-tilt-clearance"),
@@ -1251,8 +1260,8 @@ fn tight_front_chin_preserves_pocket_floor_with_a_warning() {
     let keepout = battery_keepout(config.battery.as_ref().expect("battery"), config.clearance);
     let battery_z = battery_stack_z(&assembly);
     assert!(
-        sloped.perpendicular_thickness(&keepout, battery_z) >= 1.0 - 1e-6,
-        "clamped front must keep the minimum perpendicular floor"
+        sloped.perpendicular_thickness(&keepout, battery_z) >= 1.2 - 1e-6,
+        "clamped front must keep the minimum CNC-plastic perpendicular floor"
     );
     assert!(battery_pocket(bottom).is_some(), "pocket still cut");
     assert_prepares(&assembly);

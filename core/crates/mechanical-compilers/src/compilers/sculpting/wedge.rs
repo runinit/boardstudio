@@ -119,9 +119,9 @@ pub(super) fn apply_typing_wedge(
             );
         }
         if let Some(limit) = max_front_for_battery
-            && requested > limit + 1e-6
+            && z_front > limit + 1e-6
         {
-            z_front = z_front.min(limit);
+            z_front = limit;
             push_warning(
                 diagnostics,
                 "battery-tilt-clearance",

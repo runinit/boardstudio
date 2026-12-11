@@ -607,6 +607,13 @@ impl BodyCheck<'_> {
                     self.powder_clearance(&id, width);
                 }
             }
+            // BatteryPocket is an interior floor recess whose wall/mount
+            // clearances are governed by `resolve_battery_space` and
+            // `placement::battery_fit`; skip the generic through-opening web
+            // pass so strict profiles do not fail valid cells near screw bores.
+            if detail.semantic == Some(FeatureSemantic::BatteryPocket) {
+                continue;
+            }
             let mut web = if side_access { f64::INFINITY } else { edge };
             if !side_access
                 && self.body.kind == CaseKind::Plate
@@ -1023,6 +1030,47 @@ mod tests {
             !findings
                 .iter()
                 .any(|finding| finding.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn strict_cnc_plastic_battery_pocket_near_mount_bore_does_not_fail_web() {
+        let (mut config, mut body) = wedge_bottom(-0.5);
+        let process = config
+            .part_processes
+            .as_mut()
+            .and_then(|processes| processes.first_mut())
+            .expect("bottom process");
+        process.profile = Some(ManufacturingProcessProfile::JlcCncPlastic);
+        process.material = ManufacturingProcessProfile::JlcCncPlastic.material_options()[0].into();
+        // Place a 3 mm mount bore 0.8 mm from the pocket edge (< 1.2 mm CNC-plastic min_web).
+        body.body.ops.insert(
+            1,
+            BodyOp::SubtractCylinder {
+                id: "mount:m1".into(),
+                at: Vec2 { x: 7.7, y: 10.0 },
+                radius: 1.5,
+                z_min: -4.0,
+                z_max: 3.0,
+                semantic: Some(FeatureSemantic::HeatSetInsert),
+            },
+        );
+        let prepared = crate::case::prepare(&CaseAssemblyIR {
+            revision: 0,
+            bodies: vec![body],
+        })
+        .expect("prepares");
+        let findings = check(
+            &config,
+            &crate::mechanical::empty_assembly(0, &[]),
+            &prepared,
+        );
+        assert!(
+            !findings.iter().any(|finding| {
+                finding.id.starts_with("mechanical:dfm:web:bottom")
+                    || finding.id.starts_with("mechanical:dfm:pocket-floor:bottom")
+            }),
             "{findings:?}"
         );
     }

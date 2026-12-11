@@ -2,9 +2,9 @@
 //! sculpting.
 //!
 //! The wedge keeps the PCB top at `z = 0` and drops the underside toward the
-//! rear (`+y`). `height_at` returns the sloped surface Z at a world XY point;
-//! points below that surface are inside the case floor slab, points above it
-//! are cavity.
+//! rear (`+y`). `height_at` returns the sloped underside Z at a world XY point;
+//! points above that plane (`z >= height_at`) stay solid inside the floor slab,
+//! while points below it are clipped away.
 use crate::model::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

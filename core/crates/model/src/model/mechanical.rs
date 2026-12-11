@@ -426,8 +426,9 @@ pub struct MechanicalBattery {
     /// Yaw of the cell in its own frame, in degrees.
     #[serde(default, skip_serializing_if = "crate::model::components::is_zero_f64")]
     pub angle_deg: f64,
-    /// Whether the cell is recessed inside the typing wedge rather than sitting
-    /// on the flat underside. Defaults to the legacy placement.
+    /// Whether solid wedged cases carve a pocket below the flat floor so the
+    /// cell tucks into the typing-angle wedge rather than deepening the whole
+    /// case. Defaults to `true` (and is omitted in v9 JSON when `true`).
     #[serde(
         default = "crate::model::components::default_true",
         skip_serializing_if = "crate::model::components::is_true"
