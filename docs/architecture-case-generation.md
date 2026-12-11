@@ -29,10 +29,10 @@ flowchart TD
         KEEPOUTS["build_keepouts (keepouts.rs): KeepoutMap + collect_part_geometry (part_geometry.rs)"]
         PARTS["Per-part keepouts: SwitchCutout, SwitchHousing, HotswapSocket (-2.0 mm), SwitchPin (-2.5 mm), component volumes (clearance.rs), modules & auto ports"]
         BEZEL["run_bezel_probe (stages.rs): speculative bezel expansion for automatic closures"]
-        AUTOBAT["apply_automatic_battery (stages.rs): wireless placement::battery (Pass 1 flush, Pass 2 below switches; candidate_battery_angles & wedge scoring)"]
+        AUTOBAT["apply_automatic_battery (stages.rs): wireless placement::battery (Pass 1 flush, Pass 2 below switches; candidate_battery_angles & compound tilt/sloped-bay scoring)"]
         BATVAL["resolve_battery_space (part_geometry.rs): size, yaw-rotated envelope/keepout containment, mount overlap, bottom-foam cutout; publish assembly.battery"]
         BATCEIL["KeepoutMap::battery_ceiling_z (keepouts.rs): pcb_bottom if clear of switches, else lowest overlapping socket/pin - clearance"]
-        DATUMS["EnclosureDatums::solve_with_occupied_and_battery (datums.rs): pcb_top = 0.0, battery_z, wedge_gain_mm recess, floor_z, bottom_z, seam & travel; refresh BatteryAndCable Z"]
+        DATUMS["EnclosureDatums::solve_with_occupied_and_battery_mode (datums.rs): pcb_top = 0.0, battery_z, wedge_gain_mm recess, battery_sloped, floor_z, bottom_z, seam & travel; refresh BatteryAndCable Z"]
         SEED["seed_closure_and_suspension_mounts (stages.rs): closures_with_cache, tray_suspension_mounts & unsaved_pcb_holes"]
         COMPCHK["check_component_clearances_and_pcb_with_gasket: component vs floor_z & gasket-aware battery Z band; suspension bosses & foam contours"]
 
@@ -63,7 +63,7 @@ flowchart TD
         PORTS["ports::fit_openings, apply_extra_ports (ports.rs) & top_windows::apply"]
         MODCASE["attach_module_case_geometry: module supports & access cuts"]
         LOWER["lower_pending_exact_shells (two_piece.rs): exact BodyOp lowering"]
-        SCULPT["compile_sculpting (compilers/sculpting.rs): typing wedge, recessed BatteryPocket, chamfers, cross-bores"]
+        SCULPT["compile_sculpting (compilers/sculpting.rs): typing/tenting wedge, horizontal or SubtractSlopedPocket BatteryPocket, battery_pose, chamfers, cross-bores"]
 
         ATTACH --> JOINTS --> BLOCKED
         BLOCKED -- No --> PORTS --> MODCASE
@@ -75,8 +75,8 @@ flowchart TD
         PREP["case::prepare (construction.rs: finalize_assembly): PreparedCaseAssemblyIR regions & cavities"]
         DFM["validate_gasket_motion + dfm::check_with_fixes (dfm.rs) + modules::case_findings + mechanical_checks"]
         DESC["part_descriptors + reconcile_pcb_requirements + finalize_plate"]
-        SCENE["project_case (ui-shared/viewport_3d/host/scene/case_projection.rs): bodies, mechanicalStack & battery (angleDeg) + BodyPatch::plan"]
-        RENDER["WebGL Renderer (renderer/src/wasm/scene.rs): Case bodies + yaw-rotated 4-part battery model (pouch, seal, cable, JST plug)"]
+        SCENE["project_case (ui-shared/viewport_3d/host/scene/case_projection.rs): bodies, mechanicalStack & battery (angleDeg, optional pose) + BodyPatch::plan"]
+        RENDER["WebGL Renderer (renderer/src/wasm/scene.rs): Case bodies + posed/yaw-rotated 4-part battery model (pouch, seal, cable, JST plug)"]
 
         SCULPT --> PREP --> DFM --> DESC --> SCENE --> RENDER
     end
@@ -94,7 +94,8 @@ flowchart TD
   keeps the split axis and never bridges separate halves into a single contour.
 - `mirrored-half` (`core/crates/mirrored-half/src/reflect.rs`) reflects `MechanicalBattery`
   coordinates (`at`, `cable_exit`) and yaw (`pair::forward_angle` followed by
-  `normalize_battery_angle_deg`), carrying `recess_in_wedge` unchanged.
+  `normalize_battery_angle_deg`), carrying `recess_in_wedge` and `follow_underside`
+  unchanged, while negating `ExteriorProfileSpec::tenting_angle_deg` (`+0.0` at zero).
 - On tabbed PCBs (`BoardStudio:GasketTab` or flex slots), `gasket_board_outline`
   (`core/crates/mechanical/src/mechanical/outline_prep.rs`) returns both the full
   tabbed `board_contours` and the pre-tab `base_board_contours`.
@@ -109,17 +110,27 @@ flowchart TD
   - `Stabilizer`, `ExistingHardware` (mounts/bosses/supports), `PortAccessCorridor`,
     `KeycapEnvelope`, and `BatteryAndCable`.
 
-### 3. Battery Placement, Yaw Rotation & Typing-Wedge Tilt Accounting (`placement.rs`, `tilt.rs`, `datums.rs`, `sculpting/wedge.rs`)
-- **Yaw representation & single-home geometry (`model/mechanical.rs`, `part_geometry.rs`)**:
-  - `MechanicalBattery` stores optional `angle_deg` (`0.0` omitted in v9 JSON) and
-    `recess_in_wedge` (`true` omitted in v9 JSON), normalized into `(-180°, 180°]`
-    by `normalize_battery_angle_deg`. Non-finite yaws are rejected with
-    `mechanical:battery-angle`.
+### 3. Battery Placement, Yaw Rotation & Compound Tilt / Sloped-Bay Accounting (`placement.rs`, `tilt.rs`, `datums.rs`, `sculpting/wedge.rs`)
+- **Yaw, tenting & sloped-bay configuration (`model/enclosure.rs`, `model/mechanical.rs`, `part_geometry.rs`)**:
+  - `ExteriorProfileSpec` adds `tenting_angle_deg` (valid range `[-20°, 20°]`, `0.0`
+    omitted in v9 JSON): positive values raise the right (`+X`) edge off the desk
+    (underside drops toward `+X`); negative values raise the left (`-X`) edge
+    (underside drops toward `-X`). `mirrored-half` negates `tenting_angle_deg` so
+    mirrored split halves tent symmetrically inward.
+  - `MechanicalBattery` stores optional `angle_deg` (`0.0` omitted in v9 JSON),
+    `recess_in_wedge` (`true` omitted in v9 JSON), and `follow_underside` (`false`
+    omitted in v9 JSON), with yaw normalized into `(-180°, 180°]` by
+    `normalize_battery_angle_deg`. Non-finite yaws are rejected with
+    `mechanical:battery-angle`. `MechanicalChange::SetBatteryFollowUnderside`
+    toggles sloped pocket mode without altering the XY footprint.
+  - `MechanicalAssembly` adds runtime-only `battery_pose: Option<Pose3>` (never
+    persisted in `ProjectDoc`) when `follow_underside` tilts the battery cell
+    parallel to the sloped underside.
   - `part_geometry.rs` owns `battery_local_frame`, `rotated_battery_exit`,
     `battery_edge_exits`, `battery_envelope`, `battery_access_envelope`,
     `battery_keepout`, and `resized_battery_exit` (keeping exact fast-paths at
     `angle_deg == 0.0`).
-- **Two-tier & yaw/wedge-aware placement (`placement::battery_fit`)**:
+- **Two-tier & yaw/tilt-aware placement (`placement::battery_fit`)**:
   1. **Candidate yaws (`candidate_battery_angles`)**: Searches axis-aligned `0°`
      (or `preferred_angle_deg` first on preset refits), dominant non-axis-aligned
      outline edge angles (edges `>= 0.6 * min(size.x, size.y)`, folded modulo `90°`
@@ -129,29 +140,36 @@ flowchart TD
      searches clear bays at `pcb_bottom`; Pass 2 computes `KeepoutMap::battery_ceiling_z`
      (`lowest_overlapping_switch_underside_z - clearance`). On flat `0°` boards,
      Pass 1 returns immediately; when `SlopedUnderside::supports_wedge_recess` is
-     true, candidates are scored by `(top - size.z) + wedge_gain_for_polygon(...)`
-     so rear wedge locations with greater height reclamation beat equal-height
-     front spots.
+     true (`has_underside_tilt`: `typing_angle_deg > 0.0` or non-zero
+     `tenting_angle_deg` on solid bottoms), candidates are scored by `(top - size.z)`
+     plus `sloped_battery_wedge_gain` (when `follow_underside` is active) or
+     `wedge_gain_for_polygon` so deep rear/inner-tented locations with greater height
+     reclamation beat equal-height shallow spots.
   3. On tabbed PCBs (`base.is_some()`), placement reserves an extra
      `ROOT_OVERLAP` margin (`clearance + 0.65 mm`) inside `base_board_contours`
      so the battery keepout never collides with gasket tab pockets.
-- **Wedge-aware datum solving (`tilt.rs`, `datums.rs`, `resolve.rs`, `gasket/internal/envelope.rs`)**:
+- **Compound tilt & sloped-bay datum solving (`tilt.rs`, `datums.rs`, `resolve.rs`, `gasket/internal/envelope.rs`)**:
   - `pcb_top = 0.0`, `pcb_bottom = -pcb_thickness`.
-  - `SlopedUnderside` (`tilt.rs`) models the angled underside plane `(origin, normal, tan, cos)`
-    for wedge gain estimation, front-chin clamping, and perpendicular floor checks.
+  - `SlopedUnderside` (`tilt.rs`) models any downward-facing plane `(origin, normal, tan, cos)`
+    via `from_tilt_angles(typing, tenting, lo, hi, z_origin)` (delegating pure
+    typing angles bit-identically to `from_typing_angle`), exposing `min_height_over_bounds`,
+    `sloped_frame`, `battery_pose_on_floor`, `sloped_battery_top_offset`,
+    `sloped_battery_wedge_gain`, and `max_origin_z_for_sloped_pocket`.
   - When `recess_in_wedge` is true and `SlopedUnderside::supports_wedge_recess`
-    holds (solid bottom architectures with `typing_angle_deg > 0`), `resolve_battery_and_datums`
-    computes `wedge_gain_mm` and calls `EnclosureDatums::solve_with_occupied_and_battery`:
-    `battery_z` drops below `pcb_bottom` (reserving `battery_gasket_clearance = travel + tolerance`
-    once on gasket enclosures), while `floor_z` drops only by the excess beyond
-    `wedge_gain_mm` (`battery_recessed = true` when `battery_z < floor_z`). Unsupported
-    bottoms (`CutSheet`, `PcbFr4`, `Sandwich`) emit `mechanical:battery-wedge-recess-unsupported`
-    (`Info`) when the battery deepens `floor_z`.
+    holds, `resolve_battery_and_datums` computes `wedge_gain_mm` (`sloped_battery_wedge_gain`
+    when `follow_underside` is enabled, or horizontal `wedge_gain_for_polygon`) and
+    calls `EnclosureDatums::solve_with_occupied_and_battery_mode`: `battery_z` drops
+    below `pcb_bottom` (reserving `battery_gasket_clearance = travel + tolerance` once
+    on gasket enclosures), `floor_z` drops only by the excess beyond `wedge_gain_mm`
+    (`battery_recessed = true` when `battery_z < floor_z`), and `battery_sloped` records
+    when a recessed bay tilts with the underside. Unsupported bottoms (`CutSheet`,
+    `PcbFr4`, `Sandwich`) emit `mechanical:battery-wedge-recess-unsupported` (`Info`)
+    when the battery deepens `floor_z`.
   - `gasket/internal/envelope.rs` excludes `"battery"` from `occupied_bottom` when
     recessed beneath `nominal_floor` so gasket travel is not subtracted twice.
   - Disabling the battery (`SetBatteryEnabled(false)`) clears both `battery` and
     `battery_height = 0.0`, restoring the shallower floor.
-- **Validation & Sculpting Wedge Pocket (`part_geometry.rs`, `resolver.rs`, `sculpting/wedge.rs`)**:
+- **Validation & Sculpting Horizontal or Sloped Battery Pocket (`part_geometry.rs`, `resolver.rs`, `sculpting/wedge.rs`, `cad/core/.../sloped_pocket.rs`)**:
   - `resolve_battery_space` checks positive finite dimensions, outline
     containment (`battery-containment`), cable exit (`battery-exit-containment`),
     convex cell+cable access envelope (`battery-cable-containment`), and mount
@@ -161,14 +179,32 @@ flowchart TD
     `component_volumes` against `(volume.z - battery_gasket_clearance) < battery_top.min(pcb_bottom)`
     and `volume.z + volume.height > battery_z`, catching dynamic gasket-travel
     collisions (`component-battery:*`).
-  - `apply_typing_wedge` cuts a flat-bottomed `BodyOp::SubtractPrism` (`FeatureSemantic::BatteryPocket`)
-    from `battery_z` to `floor_top` (expanded & arc-filleted via `cavity_corner_radius` /
-    `cavity_clearance` / `fillet_profile_with_arcs` under strict CNC profiles) **strictly
-    before** pushing `BodyOp::ClipPlane` (`FeatureSemantic::TypingWedge`), while excluding
-    `BatteryPocket` from the rear `stock_min` extension loop. Tight `front_chin_height_mm`
-    overrides clamp against `min_pocket_floor` (`mechanical:battery-tilt-clearance` Warning;
-    unresolvable breaches emit `mechanical:battery-tilt-clearance` Error and skip the pocket).
-    Overlapping recessed weights emit `mechanical:battery-weight-overlap` (`Warning`).
+  - `apply_typing_wedge` (activated whenever `SlopedUnderside::has_underside_tilt`
+    is true) supports both horizontal and sloped internal battery pockets:
+    - **Horizontal pocket (`!follow_underside`)**: cuts a flat-bottomed
+      `BodyOp::SubtractPrism` (`FeatureSemantic::BatteryPocket`) from `battery_z`
+      to `floor_top` (expanded & arc-filleted via `cavity_corner_radius` /
+      `cavity_clearance` / `fillet_profile_with_arcs` under strict CNC profiles)
+      **strictly before** pushing `BodyOp::ClipPlane` (`FeatureSemantic::TypingWedge`),
+      while leaving `assembly.battery_pose = None`.
+    - **Sloped pocket (`follow_underside`)**: pushes `BodyOp::ClipPlane`
+      (`FeatureSemantic::TypingWedge`) **first**, then pushes
+      `BodyOp::SubtractSlopedPocket` (`FeatureSemantic::BatteryPocket`) from
+      `z_max = floor_top` down to an interior floor plane parallel to `TypingWedge`
+      offset inward by uniform perpendicular `floor_stock` (clamped against both
+      the battery ceiling and `floor_top` entry). In `cad/core/src/layered/brep3d/sloped_pocket.rs`,
+      `SubtractSlopedPocket` constructs exact vertical planar/cylindrical walls,
+      line/circle top edges, and line or exact cylinder-plane `EdgeCurve::Ellipse`
+      bottom edges validated by `Region::new` (preview defers to exact B-rep).
+      `sculpting` publishes `MechanicalAssembly.battery_pose = Some(Pose3)` via
+      `battery_pose_on_floor`, and strict CNC profiles emit `mechanical:battery-sloped-cnc`
+      (`Warning`) advising 3D printing or 5-axis CNC.
+    - Stock extension drops to `z_deepest - 1.0` (`min_height_over_bounds`), and
+      exposed underside weights align via `sloped.sloped_frame()`. Tight
+      `front_chin_height_mm` overrides clamp against `min_pocket_floor`
+      (`mechanical:battery-tilt-clearance` Warning; unresolvable breaches emit
+      `mechanical:battery-tilt-clearance` Error and skip the pocket). Overlapping
+      recessed weights emit `mechanical:battery-weight-overlap` (`Warning`).
 
 ### 4. Enclosure Compilation, DFM Guard, Case UI & 3D Projection (`compilers/*`, `construction.rs`, `dfm.rs`, `case/*`, `scene.rs`)
 - `select_compiler` dispatches to the active `ArchitectureCompiler`.
@@ -177,22 +213,32 @@ flowchart TD
   `ports::fit_openings` are skipped on blocked assemblies), preventing spurious
   cascade `dfm:web:bottom` errors on placeholder walls.
 - Stage 4 (`construction::finalize_assembly`) runs `case::prepare` (including
-  `BatteryPocket` openings surfaced by `BodyDetails::read_lowered_ops`), gasket
-  motion checks, `dfm::check_with_fixes` (evaluating `BatteryPocket` floor thickness
-  perpendicular to any `TypingWedge` `ClipPlane` via `SlopedUnderside::perpendicular_thickness`),
-  and builds `part_descriptors` and `pcb_mount_requirements`.
-- `MechanicalAssembly.battery` carries the resolved battery in the assembly's
-  coordinate frame. `project_case_half` (`web/crates/ui-shared/src/viewport_3d/host/scene/case_projection.rs`)
-  serializes `"battery"` (including `"angleDeg"`) and `"mechanicalStack"` into the
-  renderer scene packet, marks `"battery"` as an available layer, and pins
-  `scene.mechanical` in `WarmSceneKey`. `BodyPatch::plan` (`web/crates/host/src/renderer_host/body_patch.rs`)
-  forces a full `setScene` whenever `"battery"` (including `angleDeg`) or the
-  `"battery"` stack layer's Z/thickness changes, and `renderer/src/wasm/scene.rs`
-  renders the yaw-rotated 4-part LiPo pouch, seal strip, cable lead, and JST
-  connector at the resolved stack Z.
-- In `web/crates/case`, `BatteryBody` (`mechanical_settings/sections.rs`) exposes
-  `MechanicalDimension::BatteryAngle` (`"°"`) and the conditional `"Recess into typing wedge"`
-  toggle (`SetBatteryRecessInWedge`); `case_handles.rs` projects the yaw-aligned
-  cell bar and `case-battery-rotate` handle; `case_gesture_math.rs` &
-  `case_viewport/gesture.rs` validate moves/rotations via `geometry2d::{overlaps, polygon_within_contours}`
+  `BatteryPocket` openings surfaced by `BodyDetails::read_lowered_ops` for both
+  `SubtractPrism` and `SubtractSlopedPocket`), gasket motion checks (`sculpted_profile`
+  subtracts `SubtractSlopedPocket` in bands above `max_floor_z`), `dfm::check_with_fixes`
+  (`requires_multi_setup` flags `SubtractSlopedPocket`, and `battery_pocket_floor`
+  measures exact perpendicular floor thickness against `TypingWedge` for both
+  horizontal and sloped-floor pockets), and builds `part_descriptors` and
+  `pcb_mount_requirements`.
+- `MechanicalAssembly.battery` and optional `battery_pose` carry the resolved
+  battery and tilted 3D frame. `project_case_half`
+  (`web/crates/ui-shared/src/viewport_3d/host/scene/case_projection.rs`)
+  serializes `"battery"` (including `"angleDeg"` and optional `"pose"` omitted when
+  `None`) and `"mechanicalStack"` into the renderer scene packet, marks `"battery"`
+  as an available layer, and pins `scene.mechanical` in `WarmSceneKey`.
+  `BodyPatch::plan` (`web/crates/host/src/renderer_host/body_patch.rs`)
+  forces a full `setScene` whenever `"battery"` (including `angleDeg` or `pose`)
+  or the `"battery"` stack layer's Z/thickness changes, and
+  `renderer/src/wasm/scene.rs` renders the posed (3D rigid `Pose3` `Mat4` with
+  world-Z exploded view offset) or yaw-rotated 4-part LiPo pouch, seal strip,
+  cable lead, and JST connector.
+- In `web/crates/case`, `ExteriorProfileSection` (`mechanical_settings/exterior_profile.rs`)
+  exposes `"Tenting angle"` (`[-20°, 20°]`, presets `-10°`, `-5°`, `Flat 0°`, `+5°`,
+  `+10°`), and `BatteryBody` (`mechanical_settings/sections.rs`) exposes
+  `MechanicalDimension::BatteryAngle` (`"°"`), the `"Recess into sloped underside"`
+  toggle (`SetBatteryRecessInWedge`) whenever typing or tenting tilt is active, and
+  the conditional `"Follow underside slope"` toggle (`SetBatteryFollowUnderside`)
+  when recessed; `case_handles.rs` projects the yaw-aligned cell bar and
+  `case-battery-rotate` handle; `case_gesture_math.rs` & `case_viewport/gesture.rs`
+  validate moves/rotations via `geometry2d::{overlaps, polygon_within_contours}`
   with `1°` / `±1.5°` magnetic snapping and commit `SetBatteryPlacement { at, cable_exit, angle_deg }`.
