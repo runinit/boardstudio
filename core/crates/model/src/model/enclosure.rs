@@ -546,6 +546,8 @@ pub struct CherryLipSpec {
 pub struct ExteriorProfileSpec {
     #[serde(default)]
     pub typing_angle_deg: f64,
+    #[serde(default, skip_serializing_if = "crate::model::components::is_zero_f64")]
+    pub tenting_angle_deg: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_chin_height_mm: Option<f64>,
     #[serde(default)]
@@ -559,6 +561,7 @@ pub struct ExteriorProfileSpec {
 impl ExteriorProfileSpec {
     pub fn is_default(&self) -> bool {
         self.typing_angle_deg == 0.0
+            && self.tenting_angle_deg == 0.0
             && self.front_chin_height_mm.is_none()
             && self.top_chamfer_mm == 0.0
             && self.bottom_chamfer_mm == 0.0
@@ -571,6 +574,12 @@ impl ExteriorProfileSpec {
             || self.typing_angle_deg > 15.0
         {
             return Err("Typing angle must be between 0 and 15 degrees.".into());
+        }
+        if !self.tenting_angle_deg.is_finite()
+            || self.tenting_angle_deg < -20.0
+            || self.tenting_angle_deg > 20.0
+        {
+            return Err("Tenting angle must be between -20 and 20 degrees.".into());
         }
         if let Some(chin) = self.front_chin_height_mm {
             require_finite_positive(chin, "Front chin height")?;

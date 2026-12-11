@@ -154,6 +154,7 @@ fn explicit_battery_starts_at_pcb_bottom_and_sets_the_floor() {
         cable_width: None,
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     let datums = EnclosureDatums::solve(&config, -4.0, 6.0);

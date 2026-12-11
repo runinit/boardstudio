@@ -482,7 +482,8 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
             }
             BodyOp::ClipPlane { .. }
             | BodyOp::CrossBore { .. }
-            | BodyOp::PerimeterChamfer { .. } => return None,
+            | BodyOp::PerimeterChamfer { .. }
+            | BodyOp::SubtractSlopedPocket { .. } => return None,
         };
         features.push(FeatureOp {
             span: [*low, *high],

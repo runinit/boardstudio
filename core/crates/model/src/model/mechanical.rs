@@ -396,6 +396,10 @@ pub struct MechanicalAssembly {
     pub pcb_mount_requirements: Vec<PcbMountRequirement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery: Option<MechanicalBattery>,
+    /// Runtime 3D pose of the battery cell when sloped parallel to the case underside;
+    /// `None` for flat/horizontal battery placements. Never persisted in `ProjectDoc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_pose: Option<Pose3>,
     pub diagnostics: Vec<Finding>,
     #[serde(default)]
     pub generation_blocked: bool,
@@ -434,6 +438,10 @@ pub struct MechanicalBattery {
         skip_serializing_if = "crate::model::components::is_true"
     )]
     pub recess_in_wedge: bool,
+    /// Whether solid wedged/tented cases tilt the battery pocket floor and cell
+    /// parallel to the sloped underside plane instead of cutting a horizontal pocket.
+    #[serde(default, skip_serializing_if = "crate::model::components::is_false")]
+    pub follow_underside: bool,
     /// The [`BATTERY_PRESETS`](crate::model::BATTERY_PRESETS) id this size came
     /// from; `None` is a custom size.
     #[serde(default, skip_serializing_if = "Option::is_none")]

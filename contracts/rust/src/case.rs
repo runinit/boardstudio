@@ -388,6 +388,18 @@ pub enum BodyOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         semantic: Option<FeatureSemantic>,
     },
+    /// Subtract a blind vertical-walled pocket from `z_max` down to an arbitrary
+    /// downward-facing floor plane (`dot(p - floor_origin, floor_normal) == 0`,
+    /// `floor_normal.z < 0`). Every point of `ring` must lie strictly above the floor plane.
+    SubtractSlopedPocket {
+        id: String,
+        ring: ExactRing,
+        z_max: f64,
+        floor_origin: Vec3,
+        floor_normal: Vec3,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic: Option<FeatureSemantic>,
+    },
 }
 
 impl BodyOp {
@@ -403,7 +415,8 @@ impl BodyOp {
             | BodyOp::StepRabbet { id, .. }
             | BodyOp::ClipPlane { id, .. }
             | BodyOp::CrossBore { id, .. }
-            | BodyOp::PerimeterChamfer { id, .. } => id.as_str(),
+            | BodyOp::PerimeterChamfer { id, .. }
+            | BodyOp::SubtractSlopedPocket { id, .. } => id.as_str(),
         }
     }
 
@@ -588,6 +601,72 @@ impl BodyOp {
                     return Err(format!(
                         "op '{id}' perimeter chamfer size must be finite and positive"
                     ));
+                }
+            }
+            BodyOp::SubtractSlopedPocket {
+                id,
+                ring,
+                z_max,
+                floor_origin,
+                floor_normal,
+                ..
+            } => {
+                if id.is_empty() {
+                    return Err("op id must not be empty".into());
+                }
+                check_ring(ring, id)?;
+                if !z_max.is_finite() || z_max.abs() > MAX_COORDINATE_MM {
+                    return Err(format!(
+                        "op '{id}' sloped pocket z_max must be finite and in range"
+                    ));
+                }
+                if !valid_point_3d(*floor_origin) {
+                    return Err(format!("op '{id}' sloped pocket floor origin is invalid"));
+                }
+                let norm = (floor_normal.x * floor_normal.x
+                    + floor_normal.y * floor_normal.y
+                    + floor_normal.z * floor_normal.z)
+                    .sqrt();
+                if ![floor_normal.x, floor_normal.y, floor_normal.z]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || !norm.is_finite()
+                    || norm <= 1e-6
+                {
+                    return Err(format!(
+                        "op '{id}' sloped pocket floor normal must be finite and non-zero"
+                    ));
+                }
+                let (nx, ny, nz) = (
+                    floor_normal.x / norm,
+                    floor_normal.y / norm,
+                    floor_normal.z / norm,
+                );
+                if nz >= -1e-6 {
+                    return Err(format!(
+                        "op '{id}' sloped pocket floor normal must face downward"
+                    ));
+                }
+                let floor_z = |p: Vec2| {
+                    floor_origin.z
+                        - ((p.x - floor_origin.x) * nx + (p.y - floor_origin.y) * ny) / nz
+                };
+                let above = |p: Vec2, label: &str| -> Result<(), String> {
+                    if floor_z(p) < *z_max - 1e-6 {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "op '{id}' sloped pocket ring {label} must lie strictly above z_max"
+                        ))
+                    }
+                };
+                above(ring.start, "start")?;
+                for segment in &ring.segments {
+                    let end = match *segment {
+                        RingSegment::Line { end } => end,
+                        RingSegment::Arc { end, .. } => end,
+                    };
+                    above(end, "endpoint")?;
                 }
             }
         }

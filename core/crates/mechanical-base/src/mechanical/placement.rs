@@ -316,6 +316,7 @@ pub fn battery_fit(
                 cable_width: fit.cable_width,
                 angle_deg: normalize_battery_angle_deg(angle_deg),
                 recess_in_wedge: true,
+                follow_underside: false,
                 preset: None,
             };
             let body_points = battery_envelope(&probe, margin);
@@ -444,6 +445,7 @@ pub fn battery_fit(
                             cable_width: fit.cable_width,
                             angle_deg: normalize_battery_angle_deg(angle_deg),
                             recess_in_wedge: true,
+                            follow_underside: false,
                             preset: None,
                         };
                         let Some(top) = fits_with_top(&battery, allow_below_switches) else {

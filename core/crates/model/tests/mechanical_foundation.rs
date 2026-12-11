@@ -243,3 +243,131 @@ fn battery_pocket_feature_semantic_uses_kebab_case_wire_name() {
         semantic
     );
 }
+
+fn empty_assembly() -> boardstudio_model::model::MechanicalAssembly {
+    use boardstudio_model::model::{CaseAssemblyIR, MechanicalAssembly};
+
+    MechanicalAssembly {
+        finding_markers: vec![],
+        modules: vec![],
+        generated_materials: vec![],
+        gasket_supports: vec![],
+        gasket_tracks: vec![],
+        magnetic_rails: vec![],
+        generated_hardware: vec![],
+        pcb_reference: None,
+        suggested_mounts: vec![],
+        suggested_suspension_mounts: vec![],
+        nominal_plate_contours: vec![],
+        revision: 7,
+        plate_contours: vec![],
+        case: CaseAssemblyIR {
+            revision: 7,
+            bodies: vec![],
+        },
+        stack: vec![],
+        part_descriptors: vec![],
+        dfm_quick_fixes: vec![],
+        pcb_mount_requirements: vec![],
+        battery: None,
+        battery_pose: None,
+        diagnostics: vec![],
+        generation_blocked: false,
+    }
+}
+
+#[test]
+fn v9_tenting_and_battery_pose_fields_default_and_keep_their_wire_shape() {
+    use boardstudio_model::model::{
+        ExteriorProfileSpec, MechanicalAssembly, MechanicalBattery, Pose3,
+    };
+
+    // ExteriorProfileSpec omits a default tenting angle and round-trips a non-default.
+    let profile: ExteriorProfileSpec = serde_json::from_value(json!({
+        "typingAngleDeg": 6.0
+    }))
+    .expect("a v9 profile loads");
+    assert_eq!(profile.tenting_angle_deg, 0.0);
+    let encoded = to_value(&profile).expect("serializes");
+    assert!(encoded.get("tentingAngleDeg").is_none());
+    let mut profile = profile;
+    profile.tenting_angle_deg = -10.5;
+    let encoded = to_value(&profile).expect("serializes");
+    assert_eq!(encoded["tentingAngleDeg"], json!(-10.5));
+    assert_eq!(
+        serde_json::from_value::<ExteriorProfileSpec>(encoded).expect("round-trips"),
+        profile
+    );
+
+    // MechanicalBattery defaults follow_underside to false and omits it.
+    let battery: MechanicalBattery = serde_json::from_value(json!({
+        "size": { "x": 30.0, "y": 20.0, "z": 6.0 },
+        "at": { "x": 0.0, "y": 0.0 },
+        "cableExit": { "x": 0.0, "y": 0.0 }
+    }))
+    .expect("a v9 battery loads");
+    assert!(!battery.follow_underside);
+    let encoded = to_value(&battery).expect("serializes");
+    assert!(encoded.get("followUnderside").is_none());
+    let mut battery = battery;
+    battery.follow_underside = true;
+    let encoded = to_value(&battery).expect("serializes");
+    assert_eq!(encoded["followUnderside"], json!(true));
+    assert_eq!(
+        serde_json::from_value::<MechanicalBattery>(encoded).expect("round-trips"),
+        battery
+    );
+
+    // MechanicalAssembly defaults battery_pose to None and omits it.
+    let assembly = empty_assembly();
+    assert_eq!(assembly.battery_pose, None);
+    let encoded = to_value(&assembly).expect("serializes");
+    assert!(encoded.get("batteryPose").is_none());
+    let mut assembly = assembly;
+    assembly.battery_pose = Some(Pose3::translation(1.0, 2.0, 3.0));
+    let encoded = to_value(&assembly).expect("serializes");
+    assert_eq!(
+        encoded["batteryPose"],
+        to_value(Pose3::translation(1.0, 2.0, 3.0)).expect("serializes")
+    );
+    assert_eq!(
+        serde_json::from_value::<MechanicalAssembly>(encoded).expect("round-trips"),
+        assembly
+    );
+}
+
+#[test]
+fn tenting_angle_validation_accepts_the_inclusive_range_and_rejects_outside() {
+    use boardstudio_model::model::ExteriorProfileSpec;
+
+    let mut profile = ExteriorProfileSpec::default();
+    for ok in [-20.0, 0.0, 20.0] {
+        profile.tenting_angle_deg = ok;
+        profile
+            .validate()
+            .expect("in-range tenting angle validates");
+    }
+    for bad in [-20.1, 20.1, f64::NAN, f64::INFINITY] {
+        profile.tenting_angle_deg = bad;
+        let error = profile.validate().unwrap_err();
+        assert!(
+            error.contains("Tenting angle"),
+            "{bad}: unexpected error {error}"
+        );
+    }
+}
+
+#[test]
+fn battery_follow_underside_change_round_trips() {
+    use boardstudio_model::mechanical::change::MechanicalChange;
+
+    for value in [true, false] {
+        let change = MechanicalChange::SetBatteryFollowUnderside(value);
+        let encoded = to_value(&change).expect("serializes");
+        assert_eq!(encoded["set-battery-follow-underside"], json!(value));
+        assert_eq!(
+            serde_json::from_value::<MechanicalChange>(encoded).expect("round-trips"),
+            change
+        );
+    }
+}

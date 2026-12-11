@@ -359,7 +359,10 @@ fn exact_section(op: &BodyOp) -> Option<Section> {
             };
             (z_min, z_max, profile, Difference)
         }
-        BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } | BodyOp::PerimeterChamfer { .. } => {
+        BodyOp::ClipPlane { .. }
+        | BodyOp::CrossBore { .. }
+        | BodyOp::PerimeterChamfer { .. }
+        | BodyOp::SubtractSlopedPocket { .. } => {
             return None;
         }
     };

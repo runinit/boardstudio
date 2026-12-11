@@ -266,6 +266,8 @@ pub(crate) fn mechanical(
             pair::forward_angle(mirror.mapping, battery.angle_deg),
         );
     }
+    let t = target.exterior_profile.tenting_angle_deg;
+    target.exterior_profile.tenting_angle_deg = if t == 0.0 { 0.0 } else { -t };
     target
 }
 
@@ -374,6 +376,48 @@ mod tests {
         assert!(
             projected.battery.expect("battery projects").recess_in_wedge,
             "a recessed battery stays recessed through mirroring"
+        );
+    }
+
+    fn profile_config(tenting_angle_deg: f64) -> crate::model::MechanicalConfiguration {
+        let mut config: crate::model::MechanicalConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "boardId": "source", "method": "printed", "mount": "tray",
+                "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
+                "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+                "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
+                "profiles": []
+            }))
+            .expect("base configuration parses");
+        config.exterior_profile.tenting_angle_deg = tenting_angle_deg;
+        config
+    }
+
+    #[test]
+    fn mechanical_mirroring_negates_tenting_angle_and_keeps_follow_underside() {
+        let mirror = x_axis_mirror();
+        for (source, expected) in [(10.0, -10.0), (-7.5, 7.5)] {
+            let projected = mechanical(&mirror, &profile_config(source), "destination");
+            assert_eq!(
+                projected.exterior_profile.tenting_angle_deg, expected,
+                "tenting angle {source} mirrors"
+            );
+        }
+        let projected = mechanical(&mirror, &profile_config(0.0), "destination");
+        assert_eq!(
+            projected.exterior_profile.tenting_angle_deg.to_bits(),
+            0.0_f64.to_bits(),
+            "a zero tenting angle keeps its sign bit"
+        );
+        let mut config = battery_config(0.0, false);
+        config.battery.as_mut().expect("battery").follow_underside = true;
+        let projected = mechanical(&mirror, &config, "destination");
+        assert!(
+            projected
+                .battery
+                .expect("battery projects")
+                .follow_underside,
+            "the underside-following flag is carried unchanged"
         );
     }
 }

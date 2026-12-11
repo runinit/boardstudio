@@ -28,7 +28,10 @@ pub(super) fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
     for op in &body.ops {
         let is_3d = matches!(
             op,
-            BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } | BodyOp::PerimeterChamfer { .. }
+            BodyOp::ClipPlane { .. }
+                | BodyOp::CrossBore { .. }
+                | BodyOp::PerimeterChamfer { .. }
+                | BodyOp::SubtractSlopedPocket { .. }
         );
         let op_id = op.id();
         if is_3d {

@@ -29,6 +29,7 @@ pub(super) fn apply_settings(
         MechanicalChange::SetBatteryPreset(_)
             | MechanicalChange::SetBatteryPlacement { .. }
             | MechanicalChange::SetBatteryRecessInWedge(_)
+            | MechanicalChange::SetBatteryFollowUnderside(_)
             | MechanicalChange::AutoPlaceBattery
     ) || matches!(
         change,

@@ -670,6 +670,7 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     });
     configuration.exterior_profile = ExteriorProfileSpec {
         typing_angle_deg: 6.5,
+        tenting_angle_deg: 0.0,
         front_chin_height_mm: Some(18.0),
         top_chamfer_mm: 1.0,
         bottom_chamfer_mm: 1.5,

@@ -1144,6 +1144,7 @@ mod tests {
             cable_width: Some(2.0),
             angle_deg,
             recess_in_wedge: true,
+            follow_underside: false,
             preset: None,
         }
     }

@@ -528,6 +528,7 @@ fn travel_widening_tray_driver_and_battery_port_targets() {
                 cable_exit: v(62.0, 30.0),
                 angle_deg: 0.0,
                 recess_in_wedge: true,
+                follow_underside: false,
                 preset: None,
             },
         },
@@ -615,6 +616,7 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
                 cable_exit: v(62.0, 30.0),
                 angle_deg: 0.0,
                 recess_in_wedge: true,
+                follow_underside: false,
                 preset: None,
             },
         },
@@ -630,6 +632,7 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
                 cable_exit: v(62.0, 30.0),
                 angle_deg: f64::NAN,
                 recess_in_wedge: true,
+                follow_underside: false,
                 preset: None,
             },
         },
@@ -728,6 +731,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
         cable_exit: v(84.0, 45.0),
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     config.openings = Some(vec![opening("port1")]);
@@ -1024,6 +1028,7 @@ fn parity_mount_red_hits_are_compiler_flagged() {
                 cable_exit: v(74.0, 20.0),
                 angle_deg: 0.0,
                 recess_in_wedge: true,
+                follow_underside: false,
                 preset: None,
             });
             let mut document = switch_document(Vec::new(), Vec::new());
@@ -1327,6 +1332,7 @@ fn rotated_battery_detects_oriented_interference() {
             cable_exit,
             angle_deg,
             recess_in_wedge: true,
+            follow_underside: false,
             preset: None,
         },
     };

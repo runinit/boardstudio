@@ -1195,6 +1195,7 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
     };
     let profile = ExteriorProfileSpec {
         typing_angle_deg: 6.0,
+        tenting_angle_deg: 0.0,
         front_chin_height_mm: Some(17.5),
         top_chamfer_mm: 0.8,
         bottom_chamfer_mm: 1.2,

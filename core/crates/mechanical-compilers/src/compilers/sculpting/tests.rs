@@ -1114,6 +1114,7 @@ fn wedge_battery(recess_in_wedge: bool, at: Vec2) -> MechanicalBattery {
         cable_width: Some(2.0),
         angle_deg: 0.0,
         recess_in_wedge,
+        follow_underside: false,
         preset: None,
     }
 }
@@ -1397,6 +1398,7 @@ fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
         cable_width: Some(2.0),
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     config.battery_height = 6.0;

@@ -204,6 +204,7 @@ fn battery_edges_crossing_a_notch_or_enclosing_a_hole_are_reported() {
         cable_width: Some(1.),
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     doc.mechanical = Some(configuration);

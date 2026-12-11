@@ -129,6 +129,8 @@ pub enum MechanicalChange {
     },
     /// Places the cell inside or outside the typing wedge.
     SetBatteryRecessInWedge(bool),
+    /// Tilts the battery pocket floor and cell parallel to the sloped underside.
+    SetBatteryFollowUnderside(bool),
     /// Refits the current size on the nearest clear underside.
     AutoPlaceBattery,
     SetClosureInsertPreset(String),

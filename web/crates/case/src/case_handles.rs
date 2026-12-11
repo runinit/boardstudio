@@ -684,6 +684,7 @@ mod tests {
             cable_exit: Vec2 { x: 10.0, y: 24.0 },
             angle_deg: 0.0,
             recess_in_wedge: true,
+            follow_underside: false,
             preset: None,
         };
         let handle = battery_handle(&battery, z);
@@ -717,6 +718,7 @@ mod tests {
             cable_exit: Vec2 { x: 27.0, y: 5.0 },
             angle_deg,
             recess_in_wedge: true,
+            follow_underside: false,
             preset: None,
         }
     }

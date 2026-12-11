@@ -349,6 +349,7 @@ fn cable_exit_regenerates_single_foam_envelope_without_mutation() {
         cable_width: Some(2.0),
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     doc.mechanical = Some(c);

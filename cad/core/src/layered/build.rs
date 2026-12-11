@@ -889,7 +889,10 @@ pub(super) fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &
     let is_3d_op = |op: &BodyOp| {
         matches!(
             op,
-            BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } | BodyOp::PerimeterChamfer { .. }
+            BodyOp::ClipPlane { .. }
+                | BodyOp::CrossBore { .. }
+                | BodyOp::PerimeterChamfer { .. }
+                | BodyOp::SubtractSlopedPocket { .. }
         )
     };
     for op in ops {
@@ -1068,7 +1071,8 @@ fn lower_body_op(op: &BodyOp) -> Result<Feature, String> {
         }
         BodyOp::ClipPlane { id, .. }
         | BodyOp::CrossBore { id, .. }
-        | BodyOp::PerimeterChamfer { id, .. } => Err(format!(
+        | BodyOp::PerimeterChamfer { id, .. }
+        | BodyOp::SubtractSlopedPocket { id, .. } => Err(format!(
             "3D op '{id}' cannot appear inside 2.5D layered ops"
         )),
     }

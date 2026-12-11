@@ -380,6 +380,45 @@ impl<'a> BodyDetails<'a> {
                         semantic: *semantic,
                     });
                 }
+                BodyOp::SubtractSlopedPocket {
+                    id,
+                    ring,
+                    z_max,
+                    floor_origin,
+                    floor_normal,
+                    semantic,
+                } if id.starts_with("opening:")
+                    || *semantic == Some(FeatureSemantic::BatteryPocket) =>
+                {
+                    let points = sample(ring);
+                    let min_floor_z = if floor_normal.z.is_finite()
+                        && floor_normal.z.abs() > 1e-9
+                        && floor_normal.x.is_finite()
+                        && floor_normal.y.is_finite()
+                    {
+                        points
+                            .iter()
+                            .copied()
+                            .map(|p| {
+                                floor_origin.z
+                                    - ((p.x - floor_origin.x) * floor_normal.x
+                                        + (p.y - floor_origin.y) * floor_normal.y)
+                                        / floor_normal.z
+                            })
+                            .reduce(f64::min)
+                            .unwrap_or(floor_origin.z)
+                    } else {
+                        floor_origin.z
+                    };
+                    self.openings.push(OpeningDetail {
+                        opening: Cow::Owned(CaseOpening {
+                            points,
+                            z: min_floor_z,
+                            height: (z_max - min_floor_z).max(0.0),
+                        }),
+                        semantic: *semantic,
+                    });
+                }
                 BodyOp::UnionCylinder {
                     id,
                     at,
@@ -634,6 +673,7 @@ pub fn body_work(part: &PreparedCaseIR) -> (usize, usize) {
                 UnionPrism { ring, .. } | SubtractPrism { ring, .. } | StepRabbet { ring, .. } => {
                     add(ring.segments.len(), 1);
                 }
+                SubtractSlopedPocket { ring, .. } => add(ring.segments.len(), 1),
                 UnionCylinder { .. }
                 | SubtractCylinder { .. }
                 | SubtractCone { .. }

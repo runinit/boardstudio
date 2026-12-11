@@ -168,6 +168,7 @@ fn try_apply_battery(
             configuration.battery = Some(MechanicalBattery {
                 preset: battery.preset,
                 recess_in_wedge: battery.recess_in_wedge,
+                follow_underside: battery.follow_underside,
                 ..placed
             });
         }

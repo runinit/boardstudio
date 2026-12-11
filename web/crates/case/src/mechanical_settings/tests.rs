@@ -817,6 +817,7 @@ mod render_tests {
                 cable_exit: Vec2 { x: 37.0, y: 15.0 },
                 angle_deg: 0.0,
                 recess_in_wedge: true,
+                follow_underside: false,
                 preset: None,
             });
             mech.exterior_profile.typing_angle_deg = typing_angle_deg;

@@ -990,6 +990,7 @@ mod tests {
             cable_exit: Vec2 { x: 67.0, y: 50.0 },
             angle_deg: 0.0,
             recess_in_wedge: true,
+            follow_underside: false,
             preset: None,
         }
     }

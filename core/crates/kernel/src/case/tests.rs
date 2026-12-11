@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{CaseBody, Gasket, Mount, MountKind};
-use boardstudio_contracts::{BodyOp, ExactRing, Pose3, RingSegment};
+use boardstudio_contracts::{BodyOp, ExactRing, Pose3, RingSegment, Vec3};
 
 fn area(points: &[Vec2]) -> f64 {
     crate::model::polygon_signed_area(points).abs()
@@ -1097,4 +1097,159 @@ fn offset_at_a_shallow_concave_bend_produces_a_simple_case_exterior() {
     assert_eq!(expanded.len(), 1);
     let prepared = prepare(&assembly(input(CaseKind::Plate, expanded))).unwrap();
     assert_eq!(prepared.bodies[0].regions.len(), 1);
+}
+
+fn sloped_pocket(
+    id: &str,
+    points: &[Vec2],
+    z_max: f64,
+    floor_origin: Vec3,
+    floor_normal: Vec3,
+) -> BodyOp {
+    BodyOp::SubtractSlopedPocket {
+        id: id.into(),
+        ring: ExactRing::from_polygon(points),
+        z_max,
+        floor_origin,
+        floor_normal,
+        semantic: Some(boardstudio_contracts::FeatureSemantic::BatteryPocket),
+    }
+}
+
+fn base_extrude(id: &str, points: &[Vec2]) -> BodyOp {
+    BodyOp::Extrude {
+        id: id.into(),
+        outer: ExactRing::from_polygon(points),
+        holes: vec![],
+        z_min: 0.0,
+        z_max: 10.0,
+        semantic: None,
+    }
+}
+
+#[test]
+fn sloped_pocket_is_a_3d_op_that_must_follow_a_2_5d_base() {
+    let outer = rectangle(0.0, 0.0, 30.0, 30.0, false);
+    let pocket_points = rectangle(0.0, 5.0, 10.0, 10.0, false).points;
+    let floor_origin = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    let floor_normal = Vec3 {
+        x: 0.0,
+        y: 0.5,
+        z: -1.0,
+    };
+
+    // A sloped pocket cannot precede any 2.5D base op.
+    let mut lonely = input(CaseKind::Tray, vec![outer.clone()]);
+    lonely.body.ops = vec![sloped_pocket(
+        "pocket",
+        &pocket_points,
+        10.0,
+        floor_origin,
+        floor_normal,
+    )];
+    assert!(
+        prepare(&assembly(lonely))
+            .unwrap_err()
+            .contains("preceding 2.5D")
+    );
+
+    // A 2.5D op cannot follow the 3D pocket.
+    let mut trailing = input(CaseKind::Tray, vec![outer.clone()]);
+    trailing.body.ops = vec![
+        base_extrude("base", &outer.points),
+        sloped_pocket("pocket", &pocket_points, 10.0, floor_origin, floor_normal),
+        base_extrude("late", &outer.points),
+    ];
+    assert!(
+        prepare(&assembly(trailing))
+            .unwrap_err()
+            .contains("cannot appear after a 3D op")
+    );
+
+    // A sloped pocket after a valid 2.5D base op prepares.
+    let mut valid = input(CaseKind::Tray, vec![outer.clone()]);
+    valid.body.ops = vec![
+        base_extrude("base", &outer.points),
+        sloped_pocket("pocket", &pocket_points, 10.0, floor_origin, floor_normal),
+    ];
+    let prepared = prepare(&assembly(valid)).unwrap();
+    assert_eq!(prepared.bodies[0].body.ops.len(), 2);
+}
+
+#[test]
+fn sloped_pocket_validation_rejects_invalid_payloads() {
+    let points = rectangle(0.0, 0.0, 10.0, 10.0, false).points;
+    let origin = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    let downward = Vec3 {
+        x: 0.0,
+        y: 0.5,
+        z: -1.0,
+    };
+    let upward = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
+    let zero = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    for bad in [
+        sloped_pocket("", &points, 10.0, origin, downward),
+        sloped_pocket("upward", &points, 10.0, origin, upward),
+        sloped_pocket("zero", &points, 10.0, origin, zero),
+        // Floor plane at z=0 equals z_max, so the ring is not strictly above it.
+        sloped_pocket("at-max", &points, 0.0, origin, downward),
+    ] {
+        assert!(bad.validate().is_err(), "expected rejection for {bad:?}");
+    }
+    sloped_pocket("valid", &points, 10.0, origin, downward)
+        .validate()
+        .unwrap();
+}
+
+#[test]
+fn body_details_read_sloped_battery_pocket_to_its_lowest_floor() {
+    let outer = rectangle(0.0, 0.0, 30.0, 30.0, false);
+    let pocket_points = rectangle(0.0, 5.0, 10.0, 10.0, false).points;
+    let mut tray = input(CaseKind::Tray, vec![outer.clone()]);
+    tray.body.ops = vec![
+        base_extrude("base", &outer.points),
+        // floor_z = 0.5 * y, so the ring's lowest floor is 2.5 mm at y = 5.
+        sloped_pocket(
+            "opening:pocket",
+            &pocket_points,
+            10.0,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 0.5,
+                z: -1.0,
+            },
+        ),
+    ];
+    let prepared = prepare(&assembly(tray)).unwrap();
+    let details = readers::BodyDetails::new(&prepared.bodies[0]);
+    let [opening] = details.openings.as_slice() else {
+        panic!("expected the sloped battery pocket opening");
+    };
+    assert!((opening.opening.z - 2.5).abs() < 1e-9);
+    assert!((opening.opening.height - 7.5).abs() < 1e-9);
+    assert_eq!(
+        opening.semantic,
+        Some(boardstudio_contracts::FeatureSemantic::BatteryPocket)
+    );
 }

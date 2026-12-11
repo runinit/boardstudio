@@ -442,6 +442,7 @@ fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
         cable_exit: boardstudio_model::model::Vec2 { x: -17.0, y: 10.0 },
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: Some("301230".into()),
     };
     let without_battery = Rc::new(CadScene {
@@ -517,6 +518,7 @@ fn battery_scene_with_yaw(draft: &CadScene, angle_deg: f64) -> Rc<CadScene> {
         cable_exit: boardstudio_model::model::Vec2 { x: -17.0, y: 10.0 },
         angle_deg,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: Some("301230".into()),
     };
     let mut assembly =

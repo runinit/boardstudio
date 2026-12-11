@@ -346,6 +346,7 @@ pub fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly
         dfm_quick_fixes: vec![],
         pcb_mount_requirements: vec![],
         battery: None,
+        battery_pose: None,
         diagnostics: vec![],
         generation_blocked: false,
     }

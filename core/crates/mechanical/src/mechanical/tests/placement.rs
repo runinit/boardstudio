@@ -88,6 +88,7 @@ fn keepout_entries_have_finite_z_extents() {
         cable_width: None,
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     config.mounts.push(Mount {

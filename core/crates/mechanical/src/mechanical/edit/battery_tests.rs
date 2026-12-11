@@ -434,6 +434,7 @@ fn auto_place_moves_a_saved_origin_battery_into_one_split_half() {
         cable_exit: Vec2 { x: 0.0, y: 0.0 },
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     let mut document = outlined(&[(-60.0, 0.0), (60.0, 0.0)], Some(configuration));
@@ -841,6 +842,7 @@ fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
         cable_width: Some(2.0),
         angle_deg: 0.0,
         recess_in_wedge: true,
+        follow_underside: false,
         preset: None,
     });
     document.mechanical = Some(cfg);
