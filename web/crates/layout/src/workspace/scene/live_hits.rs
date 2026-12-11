@@ -1,7 +1,8 @@
 use super::inputs::LayoutCanvasInputs;
 use crate::screen_scale::ui_px_to_world;
 use boardstudio_application::Scope;
-use boardstudio_model::model::{Part, ProjectDoc, SceneDelta, Vec2};
+use boardstudio_core_mechanical::mechanical::rotated_battery_exit;
+use boardstudio_model::model::{Part, ProjectDoc, SceneDelta, Vec2, normalize_battery_angle_deg};
 use boardstudio_web_ui_shared::svg_points::polygon_points;
 use dioxus::prelude::*;
 
@@ -247,12 +248,20 @@ pub(super) fn moved_parts(
                 && (before.at.x - battery.at.x).abs() <= 1e-6
                 && (before.at.y - battery.at.y).abs() <= 1e-6
             {
+                let delta_rot = transform.pose.rotation - before.rotation;
+                let rotated_angle = normalize_battery_angle_deg(battery.angle_deg + delta_rot);
+                let rotated_exit = rotated_battery_exit(battery, rotated_angle);
                 let mut moved_battery = battery.clone();
                 moved_battery.at = mirror_point(transform.pose.at);
                 moved_battery.cable_exit = mirror_point(Vec2 {
-                    x: battery.cable_exit.x + (transform.pose.at.x - before.at.x),
-                    y: battery.cable_exit.y + (transform.pose.at.y - before.at.y),
+                    x: rotated_exit.x + (transform.pose.at.x - before.at.x),
+                    y: rotated_exit.y + (transform.pose.at.y - before.at.y),
                 });
+                moved_battery.angle_deg = if flipped {
+                    normalize_battery_angle_deg(-rotated_angle)
+                } else {
+                    rotated_angle
+                };
                 vec![DragTarget::Battery {
                     battery: moved_battery,
                 }]
@@ -417,5 +426,121 @@ pub(super) fn layout_live_hit_overlay(input: &LayoutCanvasInputs<'_>, width: f64
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boardstudio_core_mechanical::mechanical::DragTarget;
+    use boardstudio_model::model::{
+        MechanicalBattery, MechanicalConfiguration, Pose2, Readiness, Transform, Vec3,
+    };
+
+    fn battery_configuration() -> MechanicalConfiguration {
+        let mut configuration: MechanicalConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "boardId": "board", "method": "printed", "mount": "gasket",
+                "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
+                "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+                "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
+                "mounts": [], "profiles": []
+            }))
+            .expect("MechanicalConfiguration parses");
+        configuration.battery = Some(MechanicalBattery {
+            cable_width: Some(2.0),
+            size: Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 20.0, y: 30.0 },
+            cable_exit: Vec2 { x: 40.0, y: 30.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: true,
+            preset: None,
+        });
+        configuration
+    }
+
+    fn scene_with(transforms: Vec<Transform>) -> SceneDelta {
+        SceneDelta {
+            module_scenes: vec![],
+            revision: 1,
+            transaction_id: String::new(),
+            changed_ids: vec![],
+            transforms,
+            matrix_scenes: vec![],
+            contours: vec![],
+            board_contours: vec![],
+            board_readiness: vec![],
+            board_outline_scenes: vec![],
+            finding_markers: vec![],
+            findings: vec![],
+            readiness: Readiness {
+                layout: true,
+                outline: true,
+                pcb: true,
+                case_ready: true,
+            },
+        }
+    }
+
+    #[test]
+    fn rotated_and_mirrored_battery_drag_preserves_yaw_and_cable_exit() {
+        let mut accepted =
+            crate::workspace::test_support::switch_document("battery-hit", "Battery hit", &["a"]);
+        accepted.definitions[0].courtyard = vec![
+            Vec2 { x: -7.0, y: -7.0 },
+            Vec2 { x: 7.0, y: -7.0 },
+            Vec2 { x: 7.0, y: 7.0 },
+            Vec2 { x: -7.0, y: 7.0 },
+        ];
+        accepted.parts[0].pose = Pose2 {
+            at: Vec2 { x: 20.0, y: 30.0 },
+            rotation: 0.0,
+        };
+        let configuration = battery_configuration();
+        let accepted_scene = scene_with(vec![]);
+        let preview_scene = scene_with(vec![Transform {
+            id: "a".into(),
+            pose: Pose2 {
+                at: Vec2 { x: 20.0, y: 30.0 },
+                rotation: 90.0,
+            },
+        }]);
+
+        let moved = moved_parts(
+            &accepted,
+            &accepted_scene,
+            &preview_scene,
+            &configuration,
+            false,
+        );
+        assert_eq!(moved.len(), 1);
+        let DragTarget::Battery { battery } = &moved[0].targets[0] else {
+            panic!("expected a battery target: {:?}", moved[0].targets);
+        };
+        assert!((battery.angle_deg - 90.0).abs() < 1e-9);
+        assert!((battery.at.x - 20.0).abs() < 1e-9);
+        assert!((battery.at.y - 30.0).abs() < 1e-9);
+        assert!((battery.cable_exit.x - 20.0).abs() < 1e-9);
+        assert!((battery.cable_exit.y - 50.0).abs() < 1e-9);
+
+        let flipped = moved_parts(
+            &accepted,
+            &accepted_scene,
+            &preview_scene,
+            &configuration,
+            true,
+        );
+        let DragTarget::Battery { battery } = &flipped[0].targets[0] else {
+            panic!("expected a battery target: {:?}", flipped[0].targets);
+        };
+        assert!((battery.angle_deg + 90.0).abs() < 1e-9);
+        assert!((battery.at.x + 20.0).abs() < 1e-9);
+        assert!((battery.at.y - 30.0).abs() < 1e-9);
+        assert!((battery.cable_exit.x + 20.0).abs() < 1e-9);
+        assert!((battery.cable_exit.y - 50.0).abs() < 1e-9);
     }
 }

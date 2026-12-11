@@ -1,6 +1,7 @@
 //! Case edit handle geometry and projection.
 
 use crate::case_gesture_math::{MountMoveConstraints, mount_radius};
+use boardstudio_core_mechanical::mechanical::battery_local_frame;
 use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementDraft, PlacementEvaluation, PlacementItem,
@@ -33,9 +34,11 @@ pub enum ViewerHandleTarget {
     Mount { owner: Collection, mount_id: String },
     MagneticRail { rail_id: String },
     Battery,
+    BatteryRotate,
 }
 
 const BATTERY_HANDLE_ID: &str = "case-battery";
+pub const BATTERY_ROTATE_HANDLE_ID: &str = "case-battery-rotate";
 
 pub(super) fn project_handles(
     scene: &CadScene,
@@ -112,7 +115,9 @@ pub(super) fn project_handles(
         if let Some(battery) = &configuration.battery
             && battery_constraints(scene).is_some()
         {
-            handles.push(battery_handle(battery, battery_handle_z(assembly)));
+            let z = battery_handle_z(assembly);
+            handles.push(battery_handle(battery, z));
+            handles.push(battery_rotate_handle(battery, z));
         }
     }
     handles
@@ -174,7 +179,9 @@ pub(crate) fn project_placement_handles(
     if let Some(battery) = &configuration.battery
         && battery_constraints(scene).is_some()
     {
-        handles.push(battery_handle(battery, battery_handle_z(assembly)));
+        let z = battery_handle_z(assembly);
+        handles.push(battery_handle(battery, z));
+        handles.push(battery_rotate_handle(battery, z));
     }
     handles
 }
@@ -190,13 +197,17 @@ fn battery_handle_z(assembly: &MechanicalAssembly) -> f64 {
 }
 
 /// One handle at the cell center spanning its long edge, so the bar reads the
-/// cell's extent while it moves.
+/// cell's extent while it moves. The bar follows the cell's yaw so a rotated
+/// cell shows its actual long edge.
 fn battery_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
-    let (tangent_x, tangent_y, length) = if battery.size.x >= battery.size.y {
-        (1.0, 0.0, battery.size.x)
+    let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
+    let (tangent, length) = if battery.size.x >= battery.size.y {
+        (x_axis, battery.size.x)
     } else {
-        (0.0, 1.0, battery.size.y)
+        (y_axis, battery.size.y)
     };
+    let tangent_x = tangent.x as f32;
+    let tangent_y = tangent.y as f32;
     ViewerHandle {
         id: BATTERY_HANDLE_ID.to_owned(),
         x: battery.at.x as f32,
@@ -212,6 +223,29 @@ fn battery_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
     }
 }
 
+/// The yaw handle sits beyond the cell's `+x` edge; its normal points along the
+/// cell's `+x` axis so dragging it sweeps the cell around its center.
+fn battery_rotate_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
+    let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
+    let handle_x = battery.at.x + x_axis.x * (battery.size.x / 2.0 + 4.0);
+    let handle_y = battery.at.y + x_axis.y * (battery.size.x / 2.0 + 4.0);
+    ViewerHandle {
+        id: BATTERY_ROTATE_HANDLE_ID.to_owned(),
+        x: handle_x as f32,
+        y: handle_y as f32,
+        z: z as f32,
+        tangent_x: y_axis.x as f32,
+        tangent_y: y_axis.y as f32,
+        normal_x: -y_axis.y as f32,
+        normal_y: y_axis.x as f32,
+        length: 6.0,
+        invalid: false,
+        target: ViewerHandleTarget::BatteryRotate,
+    }
+}
+
+/// Repose both the cell bar and its yaw handle from the live battery draft,
+/// carrying their yaw and invalid state through the drag.
 pub(super) fn battery_handles(
     original_handles: &[ViewerHandle],
     battery: &MechanicalBattery,
@@ -219,11 +253,14 @@ pub(super) fn battery_handles(
 ) -> Vec<ViewerHandle> {
     let mut result = original_handles.to_vec();
     for handle in &mut result {
-        if handle.target == ViewerHandleTarget::Battery {
-            handle.x = battery.at.x as f32;
-            handle.y = battery.at.y as f32;
-            handle.invalid = invalid;
-        }
+        let updated = match handle.target {
+            ViewerHandleTarget::Battery => battery_handle(battery, f64::from(handle.z)),
+            ViewerHandleTarget::BatteryRotate => {
+                battery_rotate_handle(battery, f64::from(handle.z))
+            }
+            _ => continue,
+        };
+        *handle = ViewerHandle { invalid, ..updated };
     }
     result
 }
@@ -532,7 +569,7 @@ pub(crate) fn viewport_handle(
         edit_group: match handle.target {
             ViewerHandleTarget::Gasket { .. } => 0,
             ViewerHandleTarget::Mount { .. } | ViewerHandleTarget::MagneticRail { .. } => 1,
-            ViewerHandleTarget::Battery => 2,
+            ViewerHandleTarget::Battery | ViewerHandleTarget::BatteryRotate => 2,
         },
     }
 }
@@ -665,6 +702,119 @@ mod tests {
                 ..handle
             }]
         );
+    }
+
+    fn oriented_battery(angle_deg: f64) -> MechanicalBattery {
+        MechanicalBattery {
+            cable_width: None,
+            size: boardstudio_model::model::Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 10.0, y: 5.0 },
+            cable_exit: Vec2 { x: 27.0, y: 5.0 },
+            angle_deg,
+            recess_in_wedge: true,
+            preset: None,
+        }
+    }
+
+    #[test]
+    fn battery_bar_follows_the_cell_yaw() {
+        for (angle, tangent_x, tangent_y) in [
+            (0.0, 1.0, 0.0),
+            (90.0, 0.0, 1.0),
+            (
+                45.0,
+                f64::from(std::f32::consts::FRAC_1_SQRT_2),
+                f64::from(std::f32::consts::FRAC_1_SQRT_2),
+            ),
+        ] {
+            let handle = battery_handle(&oriented_battery(angle), 2.0);
+            assert!(
+                (f64::from(handle.tangent_x) - tangent_x).abs() < 1e-5,
+                "{angle}"
+            );
+            assert!(
+                (f64::from(handle.tangent_y) - tangent_y).abs() < 1e-5,
+                "{angle}"
+            );
+            assert!((f64::from(handle.normal_x) + f64::from(handle.tangent_y)).abs() < 1e-9);
+            assert!((f64::from(handle.normal_y) - f64::from(handle.tangent_x)).abs() < 1e-9);
+            assert!((f64::from(handle.length) - 30.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn battery_rotate_handle_sits_beyond_the_rotated_long_edge() {
+        let zero = battery_rotate_handle(&oriented_battery(0.0), 2.0);
+        assert_eq!(zero.id, BATTERY_ROTATE_HANDLE_ID);
+        assert_eq!(zero.target, ViewerHandleTarget::BatteryRotate);
+        assert_eq!(viewport_handle(&zero).edit_group, 2);
+        assert!((f64::from(zero.x) - 29.0).abs() < 1e-5);
+        assert!((f64::from(zero.y) - 5.0).abs() < 1e-5);
+        assert!((f64::from(zero.tangent_x)).abs() < 1e-5);
+        assert!((f64::from(zero.tangent_y) - 1.0).abs() < 1e-5);
+        assert!((f64::from(zero.normal_x) + 1.0).abs() < 1e-5);
+        assert!((f64::from(zero.normal_y)).abs() < 1e-5);
+        assert_eq!(zero.length, 6.0);
+
+        let ninety = battery_rotate_handle(&oriented_battery(90.0), 2.0);
+        assert!((f64::from(ninety.x) - 10.0).abs() < 1e-5);
+        assert!((f64::from(ninety.y) - 24.0).abs() < 1e-5);
+        assert!((f64::from(ninety.tangent_x) + 1.0).abs() < 1e-5);
+        assert!((f64::from(ninety.tangent_y)).abs() < 1e-5);
+        assert!((f64::from(ninety.normal_x)).abs() < 1e-5);
+        assert!((f64::from(ninety.normal_y) + 1.0).abs() < 1e-5);
+
+        let diagonal = battery_rotate_handle(&oriented_battery(45.0), 2.0);
+        let offset = 19.0 * std::f64::consts::FRAC_1_SQRT_2;
+        assert!((f64::from(diagonal.x) - (10.0 + offset)).abs() < 1e-5);
+        assert!((f64::from(diagonal.y) - (5.0 + offset)).abs() < 1e-5);
+        assert!(
+            (f64::from(diagonal.tangent_x) + f64::from(std::f32::consts::FRAC_1_SQRT_2)).abs()
+                < 1e-5
+        );
+        assert!(
+            (f64::from(diagonal.tangent_y) - f64::from(std::f32::consts::FRAC_1_SQRT_2)).abs()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn battery_handles_repose_both_the_bar_and_rotate_handle_live() {
+        let before = oriented_battery(0.0);
+        let mut moved = before.clone();
+        moved.at = Vec2 { x: 20.0, y: 15.0 };
+        moved.angle_deg = 90.0;
+        let updated = battery_handles(
+            &[
+                battery_handle(&before, 2.0),
+                battery_rotate_handle(&before, 2.0),
+            ],
+            &moved,
+            true,
+        );
+        assert_eq!(updated.len(), 2);
+        let bar = updated
+            .iter()
+            .find(|handle| handle.target == ViewerHandleTarget::Battery)
+            .expect("battery bar survives the drag");
+        assert!((f64::from(bar.x) - 20.0).abs() < 1e-5);
+        assert!((f64::from(bar.y) - 15.0).abs() < 1e-5);
+        assert!((f64::from(bar.tangent_x)).abs() < 1e-5);
+        assert!((f64::from(bar.tangent_y) - 1.0).abs() < 1e-5);
+        assert!(bar.invalid);
+        let rotate = updated
+            .iter()
+            .find(|handle| handle.target == ViewerHandleTarget::BatteryRotate)
+            .expect("battery rotate handle survives the drag");
+        assert!((f64::from(rotate.x) - 20.0).abs() < 1e-5);
+        assert!((f64::from(rotate.y) - 34.0).abs() < 1e-5);
+        assert!((f64::from(rotate.tangent_x) + 1.0).abs() < 1e-5);
+        assert!((f64::from(rotate.tangent_y)).abs() < 1e-5);
+        assert!(rotate.invalid);
     }
 
     fn descriptor(

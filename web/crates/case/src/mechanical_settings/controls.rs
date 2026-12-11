@@ -75,10 +75,10 @@ pub(crate) fn dimension(
     mut on_commit: impl FnMut(f64) + 'static,
 ) -> Element {
     let (min, max, step) = dimension_range(field);
-    let unit = if field == MechanicalDimension::HardwareQuantity {
-        "pcs"
-    } else {
-        "mm"
+    let unit = match field {
+        MechanicalDimension::HardwareQuantity => "pcs",
+        MechanicalDimension::BatteryAngle => "°",
+        _ => "mm",
     };
     rsx! { NumericField { key: "{label}", label: label.to_owned(), unit, value, min, max, step, on_commit: move |value: f64| on_commit(if field == MechanicalDimension::HardwareQuantity { value.round() } else { value }) } }
 }

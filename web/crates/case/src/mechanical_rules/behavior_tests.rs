@@ -18,6 +18,7 @@ fn dimension_ranges_bound_signed_coordinates_and_positive_counts() {
         ),
         (D::GasketSupportWidth, (0.5, Some(MAX_COORDINATE_MM), 0.5)),
         (D::PlateThickness, (0.001, Some(MAX_COORDINATE_MM), 0.1)),
+        (D::BatteryAngle, (-180.0, Some(180.0), 1.0)),
     ] {
         assert_eq!(dimension_range(field), expected);
     }

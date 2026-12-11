@@ -3,7 +3,7 @@
 //! The `case_viewer` gesture hook owns the mounted presentation; this module is the
 //! single production implementation of the pure placement math used on both targets
 //! and in native tests. No runtime, signals, or DOM here.
-use boardstudio_core_mechanical::mechanical::battery_keepout;
+use boardstudio_core_mechanical::geometry2d::{overlaps, polygon_within_contours};
 use boardstudio_core_mechanical::mechanical::gasket::{
     StraightRailRun, apply_rail_pose, current_straight_rail_run, rail_channel_offset,
     straight_rail_runs,
@@ -11,9 +11,10 @@ use boardstudio_core_mechanical::mechanical::gasket::{
 use boardstudio_core_mechanical::mechanical::rules::{
     GASKET_SUPPORT_LENGTH_STEP_MM, is_standard_gasket_support_length,
 };
+use boardstudio_core_mechanical::mechanical::{battery_keepout, rotated_battery_exit};
 use boardstudio_model::model::{
-    MAX_COORDINATE_MM, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack, Mount,
-    MountKind, ResolvedMagneticRail, Vec2, polygon_contains,
+    Contour, MAX_COORDINATE_MM, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack,
+    Mount, MountKind, ResolvedMagneticRail, Vec2, normalize_battery_angle_deg, polygon_contains,
 };
 use std::collections::BTreeMap;
 
@@ -247,6 +248,31 @@ pub fn move_case_mount(
     )
 }
 
+/// Whether the cell-and-cable keepout stays inside the case material and clear
+/// of every opening, using Core's exact polygon overlay rather than a
+/// vertex-only containment test (an edge can cross the case rim or a slot
+/// without any vertex leaving the polygon).
+fn battery_fits_constraints(
+    battery: &MechanicalBattery,
+    constraints: &MountMoveConstraints,
+) -> bool {
+    let keepout = battery_keepout(battery, 0.0);
+    let outer_contours: Vec<Contour> = constraints
+        .outer
+        .iter()
+        .map(|points| Contour {
+            points: points.clone(),
+            hole: false,
+        })
+        .collect();
+    let inside = polygon_within_contours(&keepout, &outer_contours);
+    let hits_hole = constraints
+        .holes
+        .iter()
+        .any(|hole| overlaps(&keepout, hole));
+    inside && !hits_hole
+}
+
 /// Move the battery cell to `point`, carrying its cable exit along, when the moved
 /// cell-and-cable keepout stays inside one outer contour and clear of openings.
 ///
@@ -268,20 +294,41 @@ pub fn move_battery(
         },
         ..battery.clone()
     };
-    let keepout = battery_keepout(&moved, 0.0);
-    let overlaps = |polygon: &[Vec2]| {
-        polygon
-            .iter()
-            .any(|point| polygon_contains(&keepout, *point))
-            || keepout
-                .iter()
-                .any(|point| polygon_contains(polygon, *point))
+    battery_fits_constraints(&moved, constraints).then_some(moved)
+}
+
+/// Yaw the cell toward `point` around its center, snapping magnetically to the
+/// cardinal/diagonal yaws within 1.5 degrees and to whole degrees otherwise.
+///
+/// `start_angle_offset_deg` is the arm angle subtracted on drag start so the
+/// cell does not jump to the pointer. `None` when the pointer is on the cell
+/// center or the rotated keepout no longer fits the case.
+pub fn rotate_battery(
+    point: Vec2,
+    start_angle_offset_deg: f64,
+    battery: &MechanicalBattery,
+    constraints: &MountMoveConstraints,
+) -> Option<MechanicalBattery> {
+    if !point.x.is_finite() || !point.y.is_finite() || !start_angle_offset_deg.is_finite() {
+        return None;
+    }
+    let dx = point.x - battery.at.x;
+    let dy = point.y - battery.at.y;
+    if dx.hypot(dy) <= 1e-6 {
+        return None;
+    }
+    let raw = normalize_battery_angle_deg(dy.atan2(dx).to_degrees() - start_angle_offset_deg);
+    let snapped = [0.0, 45.0, -45.0, 90.0, -90.0, 180.0]
+        .into_iter()
+        .find(|target| normalize_battery_angle_deg(raw - target).abs() <= 1.5)
+        .unwrap_or_else(|| normalize_battery_angle_deg(raw.round()));
+    let cable_exit = rotated_battery_exit(battery, snapped);
+    let rotated = MechanicalBattery {
+        angle_deg: snapped,
+        cable_exit,
+        ..battery.clone()
     };
-    let inside = constraints.outer.iter().any(|outer| {
-        keepout.iter().all(|point| polygon_contains(outer, *point))
-            && !outer.iter().any(|point| polygon_contains(&keepout, *point))
-    });
-    (inside && !constraints.holes.iter().any(|hole| overlaps(hole))).then_some(moved)
+    battery_fits_constraints(&rotated, constraints).then_some(rotated)
 }
 
 /// Mount keep-out radius from its kind and diameters.
@@ -533,6 +580,104 @@ mod tests {
         };
         assert!(move_battery(Vec2 { x: 50.0, y: 60.0 }, &battery(), &opening).is_none());
         assert!(move_battery(Vec2 { x: 30.0, y: 20.0 }, &battery(), &opening).is_some());
+    }
+
+    fn free_battery() -> MechanicalBattery {
+        MechanicalBattery {
+            cable_width: Some(2.0),
+            size: boardstudio_model::model::Vec3 {
+                x: 30.0,
+                y: 20.0,
+                z: 6.0,
+            },
+            at: Vec2 { x: 50.0, y: 50.0 },
+            cable_exit: Vec2 { x: 67.0, y: 50.0 },
+            angle_deg: 0.0,
+            recess_in_wedge: true,
+            preset: None,
+        }
+    }
+
+    fn point_at(battery: &MechanicalBattery, angle_deg: f64) -> Vec2 {
+        let radians = angle_deg.to_radians();
+        Vec2 {
+            x: battery.at.x + 30.0 * radians.cos(),
+            y: battery.at.y + 30.0 * radians.sin(),
+        }
+    }
+
+    #[test]
+    fn battery_move_rejects_an_opening_edge_crossing_without_vertex_containment() {
+        let slot = MountMoveConstraints {
+            outer: vec![outer()],
+            holes: vec![vec![
+                Vec2 { x: 0.0, y: 45.0 },
+                Vec2 { x: 100.0, y: 45.0 },
+                Vec2 { x: 100.0, y: 47.0 },
+                Vec2 { x: 0.0, y: 47.0 },
+            ]],
+        };
+        // The slot cuts through the keepout while its own vertices sit outside
+        // it and no keepout vertex lies inside the slot: only edge intersection
+        // catches this, not a vertex-only containment test.
+        assert!(move_battery(Vec2 { x: 50.0, y: 50.0 }, &free_battery(), &slot).is_none());
+        assert!(move_battery(Vec2 { x: 50.0, y: 20.0 }, &free_battery(), &slot).is_some());
+    }
+
+    #[test]
+    fn battery_rotation_snaps_to_whole_degrees_and_cardinal_diagonals() {
+        let battery = free_battery();
+        let fine = rotate_battery(point_at(&battery, 10.4), 0.0, &battery, &constraints())
+            .expect("a fine yaw fits");
+        assert!((fine.angle_deg - 10.0).abs() < 1e-9);
+        for (raw, expected) in [
+            (44.2, 45.0),
+            (-44.2, -45.0),
+            (0.8, 0.0),
+            (90.8, 90.0),
+            (-89.2, -90.0),
+            (179.0, 180.0),
+        ] {
+            let rotated = rotate_battery(point_at(&battery, raw), 0.0, &battery, &constraints())
+                .unwrap_or_else(|| panic!("{raw} degrees fits"));
+            assert!(
+                (rotated.angle_deg - expected).abs() < 1e-9,
+                "{raw} -> {}",
+                rotated.angle_deg
+            );
+        }
+    }
+
+    #[test]
+    fn battery_rotation_carries_the_cable_exit_and_rejects_blocked_orientations() {
+        let battery = free_battery();
+        let rotated = rotate_battery(point_at(&battery, 90.0), 0.0, &battery, &constraints())
+            .expect("a free cell turns a quarter turn");
+        assert!((rotated.angle_deg - 90.0).abs() < 1e-9);
+        assert!((rotated.cable_exit.x - 50.0).abs() < 1e-9);
+        assert!((rotated.cable_exit.y - 67.0).abs() < 1e-9);
+        assert!((rotated.at.x - battery.at.x).abs() < 1e-9);
+        assert!((rotated.at.y - battery.at.y).abs() < 1e-9);
+
+        // The cell center offers no lever arm.
+        assert!(rotate_battery(battery.at, 0.0, &battery, &constraints()).is_none());
+        // A cell near the bottom edge cannot turn 90 degrees without leaving the case.
+        let near_edge = MechanicalBattery {
+            at: Vec2 { x: 30.0, y: 12.0 },
+            cable_exit: Vec2 { x: 47.0, y: 12.0 },
+            ..battery.clone()
+        };
+        assert!(
+            rotate_battery(Vec2 { x: 30.0, y: 42.0 }, 0.0, &near_edge, &constraints()).is_none()
+        );
+    }
+
+    #[test]
+    fn battery_rotation_subtracts_the_start_angle_offset() {
+        let battery = free_battery();
+        let rotated = rotate_battery(point_at(&battery, 90.0), 45.0, &battery, &constraints())
+            .expect("the offset keeps the turn inside the case");
+        assert!((rotated.angle_deg - 45.0).abs() < 1e-9);
     }
 
     #[test]

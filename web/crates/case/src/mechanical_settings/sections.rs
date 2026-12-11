@@ -416,8 +416,16 @@ fn BatteryBody(
                     ("Position Y", MechanicalDimension::BatteryPositionY, battery.at.y),
                     ("Cable exit X", MechanicalDimension::BatteryCableExitX, battery.cable_exit.x),
                     ("Cable exit Y", MechanicalDimension::BatteryCableExitY, battery.cable_exit.y),
+                    ("Angle", MechanicalDimension::BatteryAngle, battery.angle_deg),
                 ] {
                     {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
+                }
+                if config.exterior_profile.typing_angle_deg > 0.0 {
+                    ToggleField {
+                        label: "Recess into typing wedge",
+                        checked: battery.recess_in_wedge,
+                        on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryRecessInWedge(v)),
+                    }
                 }
             }
         }

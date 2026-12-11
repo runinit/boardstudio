@@ -797,6 +797,71 @@ mod render_tests {
     }
 
     #[test]
+    fn battery_inspector_shows_the_angle_unit_and_conditional_wedge_toggle() {
+        use crate::cad_presentation::test_support::contains_rendered_text;
+        use boardstudio_model::model::{MechanicalBattery, Vec2, Vec3};
+        use boardstudio_web_ui_model::{
+            state::use_reactive_slot, store::use_app_store_test_provider,
+        };
+
+        fn render(typing_angle_deg: f64) -> VirtualDom {
+            let mut mech = default_mech_config("board");
+            mech.battery = Some(MechanicalBattery {
+                cable_width: Some(2.0),
+                size: Vec3 {
+                    x: 30.0,
+                    y: 20.0,
+                    z: 6.0,
+                },
+                at: Vec2 { x: 20.0, y: 15.0 },
+                cable_exit: Vec2 { x: 37.0, y: 15.0 },
+                angle_deg: 0.0,
+                recess_in_wedge: true,
+                preset: None,
+            });
+            mech.exterior_profile.typing_angle_deg = typing_angle_deg;
+            let document = TestDoc::new("battery-inspector")
+                .board("board", &[])
+                .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
+                .with(|doc| doc.mechanical = Some(mech))
+                .build();
+            let runtime = Runtime::new().unwrap();
+            runtime.open_project(document).unwrap();
+
+            fn host() -> Element {
+                let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+                use_hook(move || store.workspace.set(Workspace::Case));
+                let case_state = crate::workspace::use_case_workspace_state();
+                let on_finding = use_callback(|_: String| {});
+                let state = use_mechanical_settings(case_state, on_finding);
+                let slot = use_reactive_slot(state);
+                use_context_provider(|| MechanicalSettingsSlot(slot));
+                use_context_provider(|| store.instance_selection);
+                boardstudio_web_ui_model::state::use_test_case_generation_state();
+                let actions = crate::cad_presentation::compute_case_actions(true);
+                let actions_slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(actions);
+                use_context_provider(|| crate::cad_presentation::CaseActionsSlot(actions_slot));
+                rsx! { MechanicalSettings { basics_only: false } }
+            }
+
+            let mut dom = VirtualDom::new(host);
+            dom.provide_root_context(runtime);
+            dom.rebuild_to_vec();
+            dom
+        }
+
+        let angled = render(6.0);
+        assert!(contains_rendered_text(&angled, "Angle"));
+        assert!(contains_rendered_text(&angled, "°"));
+        assert!(contains_rendered_text(&angled, "Recess into typing wedge"));
+
+        let flat = render(0.0);
+        assert!(contains_rendered_text(&flat, "Angle"));
+        assert!(contains_rendered_text(&flat, "°"));
+        assert!(!contains_rendered_text(&flat, "Recess into typing wedge"));
+    }
+
+    #[test]
     fn blocked_mechanical_resolution_keeps_generation_unready() {
         assert!(mount_settings(HardwareTransport::Wired, false).0);
         assert!(!mount_settings(HardwareTransport::Wired, true).0);
