@@ -264,6 +264,7 @@ pub(in crate::viewport_3d::host) fn project_case_half(
             "at": battery.at,
             "size": battery.size,
             "cableExit": battery.cable_exit,
+            "angleDeg": battery.angle_deg,
         })
     });
     let assembly_roles = build_case_assembly_roles(

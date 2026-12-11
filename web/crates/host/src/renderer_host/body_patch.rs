@@ -417,7 +417,8 @@ mod tests {
         let battery = json!({
             "at": {"x": 10.0, "y": 5.0},
             "size": {"x": 30.0, "y": 20.0, "z": 5.0},
-            "cableExit": {"x": 27.0, "y": 5.0}
+            "cableExit": {"x": 27.0, "y": 5.0},
+            "angleDeg": 0.0
         });
         input["mechanicalStack"] = json!([
             {"id": "pcb", "z": -1.6, "thickness": 1.6},
@@ -435,6 +436,12 @@ mod tests {
         let mut moved = input.clone();
         moved["battery"]["at"]["x"] = json!(15.0);
         assert!(BodyPatch::plan(&input, &old, &moved, &old).is_none());
+
+        // Changing only the yaw rotates the pouch/seal/cable meshes, so it also
+        // requires a complete scene rather than an incremental body patch.
+        let mut yawed = input.clone();
+        yawed["battery"]["angleDeg"] = json!(45.0);
+        assert!(BodyPatch::plan(&input, &old, &yawed, &old).is_none());
 
         // Shifting the battery layer Z in mechanicalStack also forces full setScene.
         let mut shifted_z = input.clone();
