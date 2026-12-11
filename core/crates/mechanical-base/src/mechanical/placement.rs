@@ -2,7 +2,10 @@
 
 use super::gasket::shared::ring_edges;
 use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
-use super::part_geometry::{battery_envelope, battery_keepout, mount_hits_battery_access};
+use super::part_geometry::{
+    battery_edge_exits, battery_envelope, battery_keepout, mount_hits_battery_access,
+};
+use super::tilt::SlopedUnderside;
 use crate::geometry2d::{
     contour_bounds, distance, inside_outline, points_bounds, polygon_within_contours,
 };
@@ -160,6 +163,98 @@ pub struct BatteryFit {
     pub size: Vec3,
     pub cable_width: Option<f64>,
     pub near: Option<Vec2>,
+    /// A refit keeps the current yaw preference so the cell rotates with the
+    /// board's dominant edge; fresh auto-place leaves it `None`.
+    pub preferred_angle_deg: Option<f64>,
+}
+
+/// Folds a yaw into the canonical `(-45, 45]` degree interval used when
+/// comparing a cell axis against an outline edge.
+fn fold_battery_angle(angle_deg: f64) -> f64 {
+    if !angle_deg.is_finite() {
+        return 0.0;
+    }
+    let mut folded = angle_deg.rem_euclid(90.0);
+    if folded > 45.0 {
+        folded -= 90.0;
+    }
+    if (folded + 45.0).abs() <= 1e-9 {
+        folded = 45.0;
+    }
+    if folded.abs() <= 1e-9 {
+        return 0.0;
+    }
+    folded
+}
+
+/// Candidate battery yaws, best first: the refit preference (or axis-aligned
+/// zero) followed by the dominant non-axis-aligned outline edge angles and a
+/// 45° fallback. Angles are folded modulo 90° into `(-45, 45]`, and duplicate
+/// candidates within 1° collapse so the search never retries the same yaw.
+pub fn candidate_battery_angles(contours: &[Contour], fit: &BatteryFit) -> Vec<f64> {
+    fn add(candidates: &mut Vec<f64>, candidate: f64) {
+        if candidates
+            .iter()
+            .all(|existing| (existing - candidate).abs() > 1.0)
+        {
+            candidates.push(candidate);
+        }
+    }
+    let mut candidates: Vec<f64> = Vec::new();
+    if fit.near.is_some()
+        && let Some(preferred) = fit.preferred_angle_deg.filter(|angle| angle.is_finite())
+    {
+        add(&mut candidates, fold_battery_angle(preferred));
+    }
+    add(&mut candidates, 0.0);
+
+    let min_edge = fit.size.x.min(fit.size.y) * 0.6;
+    // Bin dominant outline edges by 2.5° and weight by total edge length.
+    let mut bins: Vec<(i64, f64, f64)> = Vec::new();
+    for ring in contours.iter().filter(|ring| !ring.hole) {
+        let points = &ring.points;
+        for index in 0..points.len() {
+            let a = points[index];
+            let b = points[(index + 1) % points.len()];
+            let length = distance(a, b);
+            if !length.is_finite() || length < min_edge {
+                continue;
+            }
+            let folded = fold_battery_angle((b.y - a.y).atan2(b.x - a.x).to_degrees());
+            if folded.abs() <= 2.5 {
+                continue;
+            }
+            let key = (folded / 2.5).round() as i64;
+            match bins.iter_mut().find(|(existing, _, _)| *existing == key) {
+                Some((_, total, weighted)) => {
+                    *total += length;
+                    *weighted += length * folded;
+                }
+                None => bins.push((key, length, length * folded)),
+            }
+        }
+    }
+    bins.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut outline_angles = 0;
+    for (_, total, weighted) in bins {
+        if outline_angles >= 4 {
+            break;
+        }
+        let angle = weighted / total;
+        if candidates
+            .iter()
+            .any(|existing| (existing - angle).abs() <= 1.0)
+        {
+            continue;
+        }
+        candidates.push(angle);
+        outline_angles += 1;
+    }
+    if outline_angles < 4 {
+        add(&mut candidates, 45.0);
+    }
+    candidates.truncate(6);
+    candidates
 }
 
 /// The automatic reference cell: 30 × 20 × 6 mm, else 25 × 15 × 5 mm.
@@ -176,6 +271,7 @@ pub fn battery(
                 size: Vec3 { x, y, z },
                 cable_width: Some(2.),
                 near: None,
+                preferred_angle_deg: None,
             };
             battery_fit(config, contours, base, map, &fit)
         })
@@ -207,38 +303,41 @@ pub fn battery_fit(
     // root band so auto-placed cells never trigger `gasket-fit` conflicts.
     let base_margin = margin.max(config.clearance + 0.65);
     let clearance_z = config.clearance.max(0.0);
-    let body_clear = |at: Vec2, x: f64, y: f64, allow_below_switches: bool| -> Option<f64> {
-        let probe = MechanicalBattery {
-            at,
-            cable_exit: at,
-            size: Vec3 {
-                x,
-                y,
-                z: fit.size.z,
-            },
-            cable_width: fit.cable_width,
-            angle_deg: 0.0,
-            recess_in_wedge: true,
-            preset: None,
+    let body_clear =
+        |at: Vec2, x: f64, y: f64, angle_deg: f64, allow_below_switches: bool| -> Option<f64> {
+            let probe = MechanicalBattery {
+                at,
+                cable_exit: at,
+                size: Vec3 {
+                    x,
+                    y,
+                    z: fit.size.z,
+                },
+                cable_width: fit.cable_width,
+                angle_deg: normalize_battery_angle_deg(angle_deg),
+                recess_in_wedge: true,
+                preset: None,
+            };
+            let body_points = battery_envelope(&probe, margin);
+            if !polygon_within_contours(&body_points, contours)
+                || !base.is_none_or(|b| {
+                    polygon_within_contours(&battery_envelope(&probe, base_margin), b)
+                })
+                || mounts
+                    .iter()
+                    .any(|mount| mount_hits_battery_access(&body_points, mount))
+            {
+                return None;
+            }
+            let body_bounds = points_bounds(&body_points);
+            let top = if allow_below_switches {
+                map.battery_ceiling_z(&body_points, body_bounds, config.clearance)
+            } else {
+                pcb_bottom
+            };
+            (!map.overlaps_in_z_range(&body_points, body_bounds, top - fit.size.z, top))
+                .then_some(top)
         };
-        let body_points = battery_envelope(&probe, margin);
-        if !polygon_within_contours(&body_points, contours)
-            || !base
-                .is_none_or(|b| polygon_within_contours(&battery_envelope(&probe, base_margin), b))
-            || mounts
-                .iter()
-                .any(|mount| mount_hits_battery_access(&body_points, mount))
-        {
-            return None;
-        }
-        let body_bounds = points_bounds(&body_points);
-        let top = if allow_below_switches {
-            map.battery_ceiling_z(&body_points, body_bounds, config.clearance)
-        } else {
-            pcb_bottom
-        };
-        (!map.overlaps_in_z_range(&body_points, body_bounds, top - fit.size.z, top)).then_some(top)
-    };
     let fits_with_top = |battery: &MechanicalBattery, allow_below_switches: bool| -> Option<f64> {
         let points = battery_keepout(battery, margin);
         let bounds = points_bounds(&points);
@@ -271,6 +370,23 @@ pub fn battery_fit(
         desired_clear,
         fit.near,
     );
+    let angles = candidate_battery_angles(contours, fit);
+    // On a sloped underside the placement floor can drop toward the rear; rank
+    // candidates by the relative floor Z they achieve rather than by the flat
+    // `pcb_bottom` alone. `z_front = 0` makes the gain a pure relative measure.
+    let wedge = if SlopedUnderside::supports_wedge_recess(config) {
+        let (lo, hi) = contour_bounds(contours);
+        SlopedUnderside::from_typing_angle(
+            config.exterior_profile.typing_angle_deg,
+            Vec2 {
+                x: (lo.x + hi.x) / 2.0,
+                y: lo.y,
+            },
+            0.0,
+        )
+    } else {
+        None
+    };
     let max_pass2_top = map
         .entries()
         .iter()
@@ -284,75 +400,100 @@ pub fn battery_fit(
     // still avoiding mounts, stabilizers, ports, modules, and backside parts)
     // and prefers the shallowest switch-underside ceiling (e.g. hotswap before
     // soldered pins).
+    //
+    // On a flat underside the first Pass-1 fit returns immediately (the exact
+    // legacy behavior). With a typing wedge, every Pass-1 spot is scored so a
+    // rear candidate with more wedge gain can win over an equal-height front
+    // one, and Pass 2 only runs when no Pass-1 candidate fits.
     for allow_below_switches in [false, true] {
-        let mut best: Option<(f64, MechanicalBattery)> = None;
-        for &at in &positions {
-            for (x, y) in [(long, short), (short, long)] {
-                let Some(body_top) = body_clear(at, x, y, allow_below_switches) else {
-                    continue;
-                };
-                if best
-                    .as_ref()
-                    .is_some_and(|(best_top, _)| body_top <= *best_top + 1e-6)
-                {
-                    continue;
-                }
-                // Route toward the nearest controller when possible; otherwise point
-                // inward away from the perimeter wall.
-                let mut exits = [
-                    Vec2 {
-                        x: at.x + x / 2. + 2.,
-                        y: at.y,
-                    },
-                    Vec2 {
-                        x: at.x - x / 2. - 2.,
-                        y: at.y,
-                    },
-                    Vec2 {
-                        x: at.x,
-                        y: at.y + y / 2. + 2.,
-                    },
-                    Vec2 {
-                        x: at.x,
-                        y: at.y - y / 2. - 2.,
-                    },
-                ];
-                if let Some(controller) = map.closest_controller(at) {
-                    exits.sort_by(|a, b| {
-                        distance(*a, controller).total_cmp(&distance(*b, controller))
-                    });
-                } else {
-                    exits.sort_by(|a, b| {
-                        contour_edge_clearance(contours, *b)
-                            .total_cmp(&contour_edge_clearance(contours, *a))
-                    });
-                }
-                for cable_exit in exits {
-                    let battery = MechanicalBattery {
-                        at,
-                        cable_exit,
-                        size: Vec3 { x, y, z },
-                        cable_width: fit.cable_width,
-                        angle_deg: 0.0,
-                        recess_in_wedge: true,
-                        preset: None,
+        let mut best: Option<(f64, bool, usize, MechanicalBattery)> = None;
+        for (pos_idx, &at) in positions.iter().enumerate() {
+            for &angle_deg in &angles {
+                for (x, y) in [(long, short), (short, long)] {
+                    let Some(body_top) = body_clear(at, x, y, angle_deg, allow_below_switches)
+                    else {
+                        continue;
                     };
-                    if let Some(top) = fits_with_top(&battery, allow_below_switches) {
-                        if !allow_below_switches || top >= max_pass2_top - 1e-6 {
-                            return Some(battery);
-                        }
-                        if best
+                    // Flat placement keeps the top-only skip guard; wedge scoring
+                    // cannot skip an equal-`body_top` spot that may gain more floor.
+                    if wedge.is_none()
+                        && best
                             .as_ref()
-                            .is_none_or(|(best_top, _)| top > *best_top + 1e-6)
-                        {
-                            best = Some((top, battery));
+                            .is_some_and(|(best_top, _, _, _)| body_top <= *best_top + 1e-6)
+                    {
+                        continue;
+                    }
+                    // Route toward the nearest controller when possible; otherwise
+                    // point inward away from the perimeter wall.
+                    let mut exits = battery_edge_exits(at, Vec2 { x, y }, angle_deg, 2.0);
+                    if let Some(controller) = map.closest_controller(at) {
+                        exits.sort_by(|a, b| {
+                            distance(*a, controller).total_cmp(&distance(*b, controller))
+                        });
+                    } else {
+                        exits.sort_by(|a, b| {
+                            contour_edge_clearance(contours, *b)
+                                .total_cmp(&contour_edge_clearance(contours, *a))
+                        });
+                    }
+                    for cable_exit in exits {
+                        let battery = MechanicalBattery {
+                            at,
+                            cable_exit,
+                            size: Vec3 { x, y, z },
+                            cable_width: fit.cable_width,
+                            angle_deg: normalize_battery_angle_deg(angle_deg),
+                            recess_in_wedge: true,
+                            preset: None,
+                        };
+                        let Some(top) = fits_with_top(&battery, allow_below_switches) else {
+                            continue;
+                        };
+                        match &wedge {
+                            None => {
+                                if !allow_below_switches || top >= max_pass2_top - 1e-6 {
+                                    return Some(battery);
+                                }
+                                if best
+                                    .as_ref()
+                                    .is_none_or(|(best_top, _, _, _)| top > *best_top + 1e-6)
+                                {
+                                    best = Some((top, true, pos_idx, battery));
+                                }
+                                break;
+                            }
+                            Some(sloped) => {
+                                let points = battery_keepout(&battery, margin);
+                                let floor = (top - z)
+                                    + sloped
+                                        .wedge_gain_for_polygon(&points, config.bottom_thickness);
+                                let axis_aligned = angle_deg == 0.0;
+                                let better = best.as_ref().is_none_or(
+                                    |(best_floor, best_axis, best_pos, _)| {
+                                        if floor > best_floor + 0.1 {
+                                            true
+                                        } else if (floor - best_floor).abs() <= 0.1 {
+                                            if axis_aligned && !best_axis {
+                                                true
+                                            } else {
+                                                axis_aligned == *best_axis && pos_idx < *best_pos
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    },
+                                );
+                                if better {
+                                    best = Some((floor, axis_aligned, pos_idx, battery));
+                                }
+                                break;
+                            }
                         }
-                        break;
                     }
                 }
             }
         }
-        if let Some((_, battery)) = best {
+        if let Some((_, _, _, battery)) = best {
             return Some(battery);
         }
     }

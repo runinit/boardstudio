@@ -242,6 +242,145 @@ fn battery_edges_crossing_a_notch_or_enclosing_a_hole_are_reported() {
     ));
 }
 
+fn rotated_cell(angle_deg: f64) -> MechanicalBattery {
+    MechanicalBattery {
+        at: Vec2 { x: 1.0, y: 2.0 },
+        cable_exit: Vec2 { x: 21.0, y: 2.0 },
+        size: Vec3 {
+            x: 20.0,
+            y: 10.0,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        angle_deg,
+        recess_in_wedge: true,
+        preset: None,
+    }
+}
+
+fn assert_close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-9,
+        "expected {expected}, got {actual}"
+    );
+}
+
+#[test]
+fn battery_local_frame_is_identity_at_zero_and_orthonormal_at_every_yaw() {
+    assert_eq!(
+        battery_local_frame(0.0),
+        (Vec2 { x: 1.0, y: 0.0 }, Vec2 { x: 0.0, y: 1.0 })
+    );
+    for angle in [45.0, 90.0, -30.0] {
+        let (x_axis, y_axis) = battery_local_frame(angle);
+        let theta = angle.to_radians();
+        assert_close(x_axis.x, theta.cos());
+        assert_close(x_axis.y, theta.sin());
+        assert_close(y_axis.x, -theta.sin());
+        assert_close(y_axis.y, theta.cos());
+        assert_close(x_axis.x * x_axis.x + x_axis.y * x_axis.y, 1.0);
+        assert_close(x_axis.x * y_axis.x + x_axis.y * y_axis.y, 0.0);
+    }
+}
+
+#[test]
+fn rotated_battery_exit_swings_the_cable_exit_by_the_angle_delta() {
+    let mut battery = rotated_cell(0.0);
+    battery.at = Vec2 { x: 0.0, y: 0.0 };
+    battery.cable_exit = Vec2 { x: 12.0, y: 0.0 };
+    let diagonal = 12.0 / 2.0_f64.sqrt();
+    let radians = (-30.0_f64).to_radians();
+    for (next, expected) in [
+        (0.0, (12.0, 0.0)),
+        (45.0, (diagonal, diagonal)),
+        (90.0, (0.0, 12.0)),
+        (-30.0, (12.0 * radians.cos(), 12.0 * radians.sin())),
+    ] {
+        let exit = rotated_battery_exit(&battery, next);
+        assert_close(exit.x, expected.0);
+        assert_close(exit.y, expected.1);
+    }
+}
+
+#[test]
+fn battery_edge_exits_rotate_with_the_cell_at_every_candidate_yaw() {
+    let at = Vec2 { x: 1.0, y: 2.0 };
+    let size = Vec2 { x: 20.0, y: 10.0 };
+    let local_offsets = [(12.0, 0.0), (-12.0, 0.0), (0.0, 7.0), (0.0, -7.0)];
+    for angle in [0.0, 45.0, 90.0, -30.0] {
+        let (x_axis, y_axis) = battery_local_frame(angle);
+        let exits = battery_edge_exits(at, size, angle, 2.0);
+        for (exit, (ox, oy)) in exits.iter().zip(local_offsets) {
+            assert_close(exit.x, at.x + x_axis.x * ox + y_axis.x * oy);
+            assert_close(exit.y, at.y + x_axis.y * ox + y_axis.y * oy);
+        }
+    }
+}
+
+#[test]
+fn rotated_battery_envelope_matches_local_corners_at_each_yaw() {
+    let local_corners = [(-10.0, -5.0), (10.0, -5.0), (10.0, 5.0), (-10.0, 5.0)];
+    for angle in [0.0, 45.0, 90.0, -30.0] {
+        let battery = rotated_cell(angle);
+        let envelope = crate::mechanical::part_geometry::battery_envelope(&battery, 0.0);
+        assert_eq!(envelope.len(), 4);
+        let (x_axis, y_axis) = battery_local_frame(angle);
+        for (point, (lx, ly)) in envelope.iter().zip(local_corners) {
+            assert_close(point.x, battery.at.x + x_axis.x * lx + y_axis.x * ly);
+            assert_close(point.y, battery.at.y + x_axis.y * lx + y_axis.y * ly);
+        }
+        let (lo, hi) = crate::geometry2d::points_bounds(&envelope);
+        assert_close((lo.x + hi.x) * 0.5, battery.at.x);
+        assert_close((lo.y + hi.y) * 0.5, battery.at.y);
+    }
+}
+
+#[test]
+fn rotated_battery_keepout_contains_the_cell_inside_the_outline_at_each_yaw() {
+    let outer = [rectangle(-100.0, -100.0, 100.0, 100.0)];
+    for angle in [0.0, 45.0, 90.0, -30.0] {
+        let battery = rotated_cell(angle);
+        let keepout = battery_keepout(&battery, 0.4);
+        assert!(keepout.len() >= 4);
+        assert!(crate::geometry2d::polygon_within_contours(&keepout, &outer));
+        for corner in crate::mechanical::part_geometry::battery_envelope(&battery, 0.0) {
+            assert!(
+                inside_outline(
+                    corner,
+                    &[Contour {
+                        hole: false,
+                        points: keepout.clone(),
+                    }]
+                ),
+                "angle {angle}: corner {corner:?} escapes the keepout"
+            );
+        }
+    }
+}
+
+#[test]
+fn rotated_resized_battery_exit_keeps_the_same_cell_edge_at_each_yaw() {
+    let new_size = Vec3 {
+        x: 30.0,
+        y: 10.0,
+        z: 6.0,
+    };
+    for angle in [0.0, 45.0, 90.0, -30.0] {
+        let mut battery = rotated_cell(angle);
+        battery.at = Vec2 { x: 0.0, y: 0.0 };
+        let (x_axis, _) = battery_local_frame(angle);
+        // A 12 mm local +x exit is 2 mm past the 20 mm edge; resizing to 30 mm
+        // keeps that stub, landing 17 mm out along the same rotated edge.
+        battery.cable_exit = Vec2 {
+            x: x_axis.x * 12.0,
+            y: x_axis.y * 12.0,
+        };
+        let exit = resized_battery_exit(&battery, new_size);
+        assert_close(exit.x, x_axis.x * 17.0);
+        assert_close(exit.y, x_axis.y * 17.0);
+    }
+}
+
 #[test]
 fn profile_openings_use_component_side_and_reject_invalid_extrusions() {
     let mut doc = ProjectDoc::empty("profile-opening", "Profile opening");

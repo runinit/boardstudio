@@ -99,10 +99,16 @@ fn try_apply_battery(
                     size: preset.size,
                     cable_width: battery.cable_width,
                     near: Some(battery.at),
+                    preferred_angle_deg: Some(battery.angle_deg),
                 };
+                let recess_in_wedge = battery.recess_in_wedge;
                 // A size that fits nowhere stays where it was, resized in place, so
                 // the user can still drag it; resolution reports the conflict.
                 battery = fit_battery(document, board_contours, target, configuration, &fit)?
+                    .map(|fitted| MechanicalBattery {
+                        recess_in_wedge,
+                        ..fitted
+                    })
                     .unwrap_or_else(|| MechanicalBattery {
                         cable_exit: resized_battery_exit(&battery, preset.size),
                         size: preset.size,
@@ -150,6 +156,7 @@ fn try_apply_battery(
                 size: battery.size,
                 cable_width: battery.cable_width,
                 near: None,
+                preferred_angle_deg: None,
             };
             let placed = fit_battery(document, board_contours, target, configuration, &fit)?
                 .ok_or_else(|| {
@@ -160,6 +167,7 @@ fn try_apply_battery(
                 })?;
             configuration.battery = Some(MechanicalBattery {
                 preset: battery.preset,
+                recess_in_wedge: battery.recess_in_wedge,
                 ..placed
             });
         }

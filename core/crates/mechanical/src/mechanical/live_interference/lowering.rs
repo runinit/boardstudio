@@ -493,6 +493,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
         DragTarget::Battery { battery } => {
             if !battery.at.is_finite()
                 || !battery.cable_exit.is_finite()
+                || !battery.angle_deg.is_finite()
                 || ![battery.size.x, battery.size.y, battery.size.z]
                     .iter()
                     .all(|value| value.is_finite() && *value > 0.0)

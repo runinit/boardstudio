@@ -312,6 +312,73 @@ fn wireless_transport_rejects_a_manual_battery_toggle() {
 }
 
 #[test]
+fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
+    let mut doc = document();
+    doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 10.0, y: 5.0 },
+        cable_exit: Vec2 { x: 22.0, y: 5.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        preset: None,
+    });
+    let turned = set(
+        &mut doc,
+        MechanicalChange::SetDimension {
+            field: MechanicalDimension::BatteryAngle,
+            value: 270.0,
+        },
+    )
+    .battery
+    .unwrap();
+    assert_eq!(turned.angle_deg, -90.0);
+    // The +12 mm x exit swings a quarter turn to -12 mm y about the cell origin.
+    assert!(
+        (turned.cable_exit.x - 10.0).abs() < 1e-9,
+        "{:?}",
+        turned.cable_exit
+    );
+    assert!(
+        (turned.cable_exit.y + 7.0).abs() < 1e-9,
+        "{:?}",
+        turned.cable_exit
+    );
+    let wrapped = set(
+        &mut doc,
+        MechanicalChange::SetDimension {
+            field: MechanicalDimension::BatteryAngle,
+            value: 360.0,
+        },
+    )
+    .battery
+    .unwrap();
+    assert_eq!(wrapped.angle_deg, 0.0);
+    assert!((wrapped.cable_exit.x - 22.0).abs() < 1e-9);
+    assert!((wrapped.cable_exit.y - 5.0).abs() < 1e-9);
+
+    let before = stored(&doc).battery.clone();
+    for bad in [361.0, -361.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            apply_change(
+                &mut doc,
+                MechanicalChange::SetDimension {
+                    field: MechanicalDimension::BatteryAngle,
+                    value: bad,
+                },
+            )
+            .is_err(),
+            "angle {bad} must be rejected"
+        );
+        assert_eq!(stored(&doc).battery, before);
+    }
+}
+
+#[test]
 fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
     let mut doc = document();
     doc.mechanical.as_mut().unwrap().internal_gasket = Some(default_internal_gasket());

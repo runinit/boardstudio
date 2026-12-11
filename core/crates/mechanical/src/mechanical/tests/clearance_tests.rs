@@ -227,6 +227,80 @@ fn key_rounding_matches_javascript_fixed_decimal_behavior() {
     assert_eq!(js_to_fixed_5(-1e21), "-1e+21");
 }
 
+fn rotated_battery(angle_deg: f64) -> MechanicalBattery {
+    MechanicalBattery {
+        at: Vec2 { x: 0.0, y: 0.0 },
+        cable_exit: Vec2 { x: 9.0, y: 0.0 },
+        size: Vec3 {
+            x: 20.0,
+            y: 10.0,
+            z: 3.0,
+        },
+        cable_width: Some(2.0),
+        angle_deg,
+        recess_in_wedge: true,
+        preset: None,
+    }
+}
+
+#[test]
+fn rotating_the_cell_reaches_a_component_the_axis_aligned_keepout_misses() {
+    use crate::geometry2d::overlaps;
+    use crate::mechanical::battery_keepout;
+
+    let component = rectangle(5.5, 5.5, 6.5, 6.5);
+    let straight = rotated_battery(0.0);
+    assert!(
+        !overlaps(&component.points, &battery_keepout(&straight, 0.4)),
+        "the axis-aligned cell must miss the off-axis component"
+    );
+    let turned = rotated_battery(45.0);
+    assert!(
+        overlaps(&component.points, &battery_keepout(&turned, 0.4)),
+        "the rotated cell must flag the off-axis component"
+    );
+}
+
+#[test]
+fn battery_gasket_clearance_widens_the_component_vertical_overlap_window() {
+    use super::super::{MechanicalResolver, empty_assembly};
+    use crate::mechanical::part_geometry::battery_keepout;
+
+    let mut config = crate::test_support::rigid_configuration("board");
+    config.battery = Some(rotated_battery(0.0));
+    let document = crate::test_support::switch_document(Vec::new(), Vec::new());
+    let contours = [rectangle(-40.0, -40.0, 40.0, 40.0)];
+    let volume = CaseOpening {
+        points: rectangle(-1.0, -1.0, 1.0, 1.0).points,
+        z: -2.0,
+        height: 1.0,
+    };
+    // Battery top is -2.6 (below the PCB at -1.6); the component bottom at -2.0
+    // only sweeps into the battery once the gasket drag reserve is applied.
+    for (clearance, expected) in [(0.0, false), (1.05, true)] {
+        let mut resolver = MechanicalResolver {
+            document: &document,
+            config: &config,
+            result: empty_assembly(document.revision, &contours),
+        };
+        resolver.check_component_clearances_and_pcb_with_gasket(
+            &[("mcu".into(), volume.clone())],
+            Vec::new(),
+            (-config.pcb_thickness, -8.6, 6.0, -12.0, clearance),
+        );
+        let flagged = resolver
+            .result
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:component-battery:mcu");
+        assert_eq!(flagged, expected, "gasket clearance {clearance}");
+    }
+    assert!(
+        !battery_keepout(&rotated_battery(0.0), config.clearance).is_empty(),
+        "the keepout drives the overlap window"
+    );
+}
+
 #[test]
 fn projects_canonical_and_flipped_instance_union_and_preserves_other_parts() {
     let mut document = ProjectDoc::empty("doc", "Doc");

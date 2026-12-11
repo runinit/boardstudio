@@ -352,17 +352,7 @@ fn classify_dimension(field: MechanicalDimension) -> DimensionAction {
         // Rotating the cell carries its cable exit around the cell's own origin.
         BatteryAngle => DimensionAction::Battery(|b, v| {
             let next = boardstudio_model::model::normalize_battery_angle_deg(v);
-            let delta = next - b.angle_deg;
-            let relative = Vec2 {
-                x: b.cable_exit.x - b.at.x,
-                y: b.cable_exit.y - b.at.y,
-            };
-            let (sin, cos) = delta.to_radians().sin_cos();
-            let rotated = crate::geometry2d::rotate_point(relative, sin, cos);
-            b.cable_exit = Vec2 {
-                x: b.at.x + rotated.x,
-                y: b.at.y + rotated.y,
-            };
+            b.cable_exit = crate::mechanical::rotated_battery_exit(b, next);
             b.angle_deg = next;
         }),
     }

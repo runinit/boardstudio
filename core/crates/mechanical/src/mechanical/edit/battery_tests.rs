@@ -861,3 +861,87 @@ fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
         "relocated battery should sit flush under PCB (-1.6 mm), got {layer:?}"
     );
 }
+
+#[test]
+fn battery_angle_dimension_rejects_non_finite_and_out_of_range_values() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    let before = enable_battery(&mut document, target.clone());
+    for bad in [361.0, -361.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            edit(
+                &mut document,
+                &target,
+                set(MechanicalDimension::BatteryAngle, bad)
+            )
+            .is_err(),
+            "angle {bad} must be rejected"
+        );
+    }
+    // A full turn normalizes to zero and returns the cable exit to its start.
+    let wrapped = edit(
+        &mut document,
+        &target,
+        set(MechanicalDimension::BatteryAngle, 360.0),
+    )
+    .unwrap();
+    assert_eq!(wrapped.angle_deg, 0.0);
+    assert_eq!(wrapped.cable_exit, before.cable_exit);
+}
+
+#[test]
+fn preset_refit_preserves_the_yaw_and_wedge_recess() {
+    let target = board_target();
+    // A flat, switch-free board so the preferred yaw can be honored unobstructed.
+    let mut document = outlined(&[(120.0, 90.0)], Some(configuration("board")));
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    document.parts.clear();
+    document.boards[0].part_ids.clear();
+    enable_battery(&mut document, target.clone());
+    let tilted = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPlacement {
+            at: Vec2 { x: 110.0, y: 85.0 },
+            cable_exit: Vec2 { x: 127.0, y: 85.0 },
+            angle_deg: Some(30.0),
+        },
+    )
+    .unwrap();
+    assert_eq!(tilted.angle_deg, 30.0);
+    edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryRecessInWedge(false),
+    )
+    .unwrap();
+    let sized = edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryPreset(Some("302025".into())),
+    )
+    .unwrap();
+    assert_eq!(sized.preset.as_deref(), Some("302025"));
+    assert_eq!(sized.angle_deg, 30.0, "the refit keeps the yaw");
+    assert!(
+        !sized.recess_in_wedge,
+        "the refit preserves the wedge-recess choice"
+    );
+}
+
+#[test]
+fn auto_place_preserves_the_wedge_recess_choice() {
+    let target = board_target();
+    let mut document = outlined(&[(120.0, 90.0)], None);
+    document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
+    enable_battery(&mut document, target.clone());
+    edit(
+        &mut document,
+        &target,
+        MechanicalChange::SetBatteryRecessInWedge(false),
+    )
+    .unwrap();
+    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    assert!(!placed.recess_in_wedge);
+}

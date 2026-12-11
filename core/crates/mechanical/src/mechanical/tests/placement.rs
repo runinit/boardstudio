@@ -1077,6 +1077,100 @@ fn automatic_battery_centers_inside_split_half_with_wall_clearance_and_prefers_c
     );
 }
 
+fn rotated_band(angle_deg: f64, center: Vec2, long: f64, short: f64) -> Contour {
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let corners = [
+        (-long / 2.0, -short / 2.0),
+        (long / 2.0, -short / 2.0),
+        (long / 2.0, short / 2.0),
+        (-long / 2.0, short / 2.0),
+    ];
+    Contour {
+        hole: false,
+        points: corners
+            .iter()
+            .map(|&(x, y)| Vec2 {
+                x: center.x + x * cos - y * sin,
+                y: center.y + x * sin + y * cos,
+            })
+            .collect(),
+    }
+}
+
+fn cell_fit(long: f64, short: f64) -> crate::mechanical::placement::BatteryFit {
+    crate::mechanical::placement::BatteryFit {
+        size: Vec3 {
+            x: long,
+            y: short,
+            z: 6.0,
+        },
+        cable_width: Some(2.0),
+        near: None,
+        preferred_angle_deg: None,
+    }
+}
+
+#[test]
+fn angled_outline_auto_places_the_cell_at_the_dominant_edge_angle() {
+    use crate::mechanical::placement::{battery_fit, candidate_battery_angles};
+
+    let config = configuration("board");
+    let map = KeepoutMap::from_configuration(&config);
+    let band = [rotated_band(30.0, Vec2 { x: 60.0, y: 60.0 }, 90.0, 24.0)];
+    let fit = cell_fit(30.0, 20.0);
+    let candidates = candidate_battery_angles(&band, &fit);
+    assert!(
+        candidates.iter().any(|angle| (angle - 30.0).abs() < 1e-6),
+        "dominant edge angle 30 must be a candidate: {candidates:?}"
+    );
+    let placed = battery_fit(&config, &band, None, &map, &fit)
+        .expect("a 30 × 20 cell fits the 30° band only when it rotates with it");
+    assert!(
+        (placed.angle_deg - 30.0).abs() < 1e-6,
+        "placed at {}°, expected 30°",
+        placed.angle_deg
+    );
+    assert!(crate::geometry2d::polygon_within_contours(
+        &crate::mechanical::battery_keepout(&placed, config.clearance),
+        &band
+    ));
+}
+
+#[test]
+fn flat_board_keeps_the_axis_aligned_placement() {
+    use crate::mechanical::placement::battery_fit;
+
+    let config = configuration("board");
+    let map = KeepoutMap::from_configuration(&config);
+    let contours = [rectangle(0.0, 0.0, 120.0, 80.0)];
+    let placed = battery_fit(&config, &contours, None, &map, &cell_fit(30.0, 20.0))
+        .expect("the flat board fits the cell");
+    assert_eq!(placed.angle_deg, 0.0);
+}
+
+#[test]
+fn wedged_board_prefers_the_rear_spot_with_more_wedge_gain() {
+    use crate::mechanical::SlopedUnderside;
+    use crate::mechanical::placement::battery_fit;
+
+    let mut config = configuration("board");
+    config.exterior_profile.typing_angle_deg = 6.0;
+    assert!(SlopedUnderside::supports_wedge_recess(&config));
+    let map = KeepoutMap::from_configuration(&config);
+    let contours = [rectangle(0.0, 0.0, 90.0, 60.0)];
+    let placed = battery_fit(&config, &contours, None, &map, &cell_fit(30.0, 20.0))
+        .expect("the wedged board fits the cell");
+    assert_eq!(
+        placed.angle_deg, 0.0,
+        "the axis-aligned rear spot wins the wedge tie-break"
+    );
+    assert!(
+        placed.at.y > 30.0,
+        "the rear half drops further into the wedge: {:?}",
+        placed.at
+    );
+}
+
 #[test]
 fn battery_fit_finds_tight_centerline_slot_and_prefers_hotswap_over_pin_depth() {
     use crate::mechanical::placement::{BatteryFit, battery_fit};
@@ -1104,6 +1198,7 @@ fn battery_fit_finds_tight_centerline_slot_and_prefers_hotswap_over_pin_depth() 
         },
         cable_width: Some(2.0),
         near: None,
+        preferred_angle_deg: None,
     };
     let placed = battery_fit(&config, &narrow, None, &map, &fit)
         .expect("centerline injection must find the exact-fit 31.2 mm slot");
