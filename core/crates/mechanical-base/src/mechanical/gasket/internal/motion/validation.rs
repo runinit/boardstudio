@@ -7,6 +7,7 @@ use super::{
 use crate::case::readers::BodyDetails;
 use crate::geometry2d::{FloatPath, aabbs_overlap, convex_hull, polygon_path};
 use crate::mechanical::profiles::transform_part_points;
+use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
 use boardstudio_contracts::Vec3;
 use std::borrow::Cow;
@@ -444,6 +445,28 @@ fn sculpted_profile(body: &CaseBody, z: ZRange, mut profile: Vec<FloatPath>) -> 
                         ]
                     });
                     profile = combine(&profile, &[bore.to_vec()], Difference);
+                }
+            }
+            BodyOp::SubtractSlopedPocket {
+                ref ring,
+                z_max,
+                floor_origin,
+                floor_normal,
+                ..
+            } if z.high <= z_max + Z_EPSILON => {
+                let Some(floor) = SlopedUnderside::from_plane(floor_origin, floor_normal) else {
+                    continue;
+                };
+                let path = ring_path(ring);
+                let Some(max_floor_z) = path
+                    .iter()
+                    .map(|&[x, y]| floor.height_at(Vec2 { x, y }))
+                    .reduce(f64::max)
+                else {
+                    continue;
+                };
+                if z.low >= max_floor_z - Z_EPSILON {
+                    profile = combine(&profile, &[path], Difference);
                 }
             }
             _ => {}
@@ -944,6 +967,7 @@ fn check_case(
             && body.body.ops.iter().any(|op| match *op {
                 BodyOp::ClipPlane { .. } => true,
                 BodyOp::CrossBore { axis, .. } => axis.z.abs() <= Z_EPSILON,
+                BodyOp::SubtractSlopedPocket { .. } => true,
                 _ => false,
             });
         let bands = body_active_bands(&body.body, role, &sections, moving);

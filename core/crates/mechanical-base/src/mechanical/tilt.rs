@@ -73,11 +73,90 @@ impl SlopedUnderside {
         })
     }
 
+    /// Whether the exterior profile carries any underside tilt: a positive
+    /// typing angle or a non-zero tenting angle.
+    pub fn has_underside_tilt(profile: &ExteriorProfileSpec) -> bool {
+        (profile.typing_angle_deg.is_finite() && profile.typing_angle_deg > 0.0)
+            || (profile.tenting_angle_deg.is_finite() && profile.tenting_angle_deg.abs() > 1e-9)
+    }
+
+    /// A compound underside plane tilted toward the rear by `typing_angle_deg`
+    /// and sideways by `tenting_angle_deg`.
+    ///
+    /// A positive tenting angle raises the right (`+x`) edge so the underside
+    /// drops toward `+x`; a negative angle raises the left (`-x`) edge and
+    /// drops toward `-x`. The shallow front corner anchors the plane at
+    /// `z_origin`, and pure typing angles delegate to [`Self::from_typing_angle`]
+    /// so their geometry stays bit-identical.
+    pub fn from_tilt_angles(
+        typing_angle_deg: f64,
+        tenting_angle_deg: f64,
+        lo: Vec2,
+        hi: Vec2,
+        z_origin: f64,
+    ) -> Option<Self> {
+        if !typing_angle_deg.is_finite()
+            || !tenting_angle_deg.is_finite()
+            || !lo.is_finite()
+            || !hi.is_finite()
+            || !z_origin.is_finite()
+            || typing_angle_deg < 0.0
+        {
+            return None;
+        }
+        if typing_angle_deg <= 1e-9 && tenting_angle_deg.abs() <= 1e-9 {
+            return None;
+        }
+        if tenting_angle_deg.abs() <= 1e-9 {
+            return Self::from_typing_angle(
+                typing_angle_deg,
+                Vec2 {
+                    x: (lo.x + hi.x) / 2.0,
+                    y: lo.y,
+                },
+                z_origin,
+            );
+        }
+        let tan_p = typing_angle_deg.to_radians().tan();
+        let tan_t = tenting_angle_deg.to_radians().tan();
+        let x0 = if tan_t > 0.0 { lo.x } else { hi.x };
+        let y0 = lo.y;
+        let s = (tan_t * tan_t + tan_p * tan_p + 1.0).sqrt();
+        Some(Self {
+            origin: Vec3 {
+                x: x0,
+                y: y0,
+                z: z_origin,
+            },
+            normal: Vec3 {
+                x: -tan_t / s,
+                y: -tan_p / s,
+                z: -1.0 / s,
+            },
+            tan: tan_t.hypot(tan_p),
+            cos: 1.0 / s,
+        })
+    }
+
     /// Sloped underside Z at a world XY point.
     pub fn height_at(&self, p: Vec2) -> f64 {
         self.origin.z
             - ((p.x - self.origin.x) * self.normal.x + (p.y - self.origin.y) * self.normal.y)
                 / self.normal.z
+    }
+
+    /// Lowest sloped underside Z over the four corners of `[lo, hi]`.
+    pub fn min_height_over_bounds(&self, lo: Vec2, hi: Vec2) -> f64 {
+        [
+            Vec2 { x: lo.x, y: lo.y },
+            Vec2 { x: hi.x, y: lo.y },
+            Vec2 { x: lo.x, y: hi.y },
+            Vec2 { x: hi.x, y: hi.y },
+        ]
+        .into_iter()
+        .map(|p| self.height_at(p))
+        .reduce(f64::min)
+        .unwrap_or(self.origin.z)
     }
 
     /// Highest point of the sloped surface under a polygon (the shallowest
@@ -120,19 +199,135 @@ impl SlopedUnderside {
             .max(0.0)
     }
 
-    /// Whether the configuration can recess a battery into the typing wedge.
+    /// Whether the configuration can recess a battery into the typing wedge
+    /// or tenting slope.
     ///
     /// Flat sheet bottoms and Sandwich stacks cannot carry a sculpted pocket
     /// under their floor slab, so they keep the legacy flat placement.
     pub fn supports_wedge_recess(config: &MechanicalConfiguration) -> bool {
-        let angle = config.exterior_profile.typing_angle_deg;
-        angle.is_finite()
-            && angle > 0.0
+        Self::has_underside_tilt(&config.exterior_profile)
             && !crate::mechanical::rules::uses_sheet_bottom(config)
             && !matches!(
                 config.architecture,
                 Some(EnclosureArchitecture::Sandwich { .. })
             )
+    }
+
+    /// Right-handed orthonormal frame `(plane_x, plane_y, up)` for the sloped
+    /// underside plane, with `up` pointing into the solid.
+    pub fn sloped_frame(&self) -> (Vec3, Vec3, Vec3) {
+        let up = Vec3 {
+            x: -self.normal.x,
+            y: -self.normal.y,
+            z: -self.normal.z,
+        };
+        let raw_x = Vec3 {
+            x: 1.0 - up.x * up.x,
+            y: -up.x * up.y,
+            z: -up.x * up.z,
+        };
+        let norm = raw_x.x.hypot(raw_x.y).hypot(raw_x.z);
+        let plane_x = if norm > 1e-12 {
+            Vec3 {
+                x: raw_x.x / norm,
+                y: raw_x.y / norm,
+                z: raw_x.z / norm,
+            }
+        } else {
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            }
+        };
+        let plane_y = Vec3 {
+            x: up.y * plane_x.z - up.z * plane_x.y,
+            y: up.z * plane_x.x - up.x * plane_x.z,
+            z: up.x * plane_x.y - up.y * plane_x.x,
+        };
+        (plane_x, plane_y, up)
+    }
+
+    /// Pose of a battery cell sitting on the underside plane at
+    /// `floor_z_at_center`, tilted with the plane and yawed by its own angle.
+    pub fn battery_pose_on_floor(
+        &self,
+        battery: &MechanicalBattery,
+        floor_z_at_center: f64,
+    ) -> Pose3 {
+        let (plane_x, plane_y, up) = self.sloped_frame();
+        let theta = if battery.angle_deg.is_finite() {
+            battery.angle_deg.to_radians()
+        } else {
+            0.0
+        };
+        let (sin, cos) = theta.sin_cos();
+        let x_axis = Vec3 {
+            x: plane_x.x * cos + plane_y.x * sin,
+            y: plane_x.y * cos + plane_y.y * sin,
+            z: plane_x.z * cos + plane_y.z * sin,
+        };
+        let y_axis = Vec3 {
+            x: -plane_x.x * sin + plane_y.x * cos,
+            y: -plane_x.y * sin + plane_y.y * cos,
+            z: -plane_x.z * sin + plane_y.z * cos,
+        };
+        let half_height = battery.size.z / 2.0;
+        Pose3 {
+            origin: Vec3 {
+                x: battery.at.x + up.x * half_height,
+                y: battery.at.y + up.y * half_height,
+                z: floor_z_at_center + up.z * half_height,
+            },
+            x_axis,
+            y_axis,
+            z_axis: up,
+        }
+    }
+
+    /// Exact vertical rise from `floor_z_at_center` to the highest corner of
+    /// the tilted battery box.
+    pub fn sloped_battery_top_offset(&self, battery: &MechanicalBattery) -> f64 {
+        let pose = self.battery_pose_on_floor(battery, 0.0);
+        0.5 * battery.size.x * pose.x_axis.z.abs()
+            + 0.5 * battery.size.y * pose.y_axis.z.abs()
+            + battery.size.z * self.cos
+    }
+
+    /// Vertical room the sloped pocket adds over a horizontal pocket that
+    /// keeps the same perpendicular floor stock.
+    pub fn sloped_battery_wedge_gain(
+        &self,
+        battery: &MechanicalBattery,
+        _pocket_points: &[Vec2],
+        bottom_thickness: f64,
+    ) -> f64 {
+        let z_pocket_at_center = self.height_at(battery.at) + bottom_thickness / self.cos;
+        let z_top_max = z_pocket_at_center + self.sloped_battery_top_offset(battery);
+        ((self.origin.z + bottom_thickness + battery.size.z) - z_top_max).max(0.0)
+    }
+
+    /// Highest plane origin Z for a sloped battery pocket that still clears
+    /// `ceiling_z` at the cell top and keeps `min_floor` over the pocket entry.
+    ///
+    /// `self` must be constructed with `z_origin = 0.0`; the returned value is
+    /// the offset to add to the plane origin.
+    pub fn max_origin_z_for_sloped_pocket(
+        &self,
+        ceiling_z: f64,
+        floor_top: f64,
+        battery: &MechanicalBattery,
+        pocket_points: &[Vec2],
+        min_floor: f64,
+    ) -> f64 {
+        let limit_ceiling = ceiling_z
+            - self.sloped_battery_top_offset(battery)
+            - self.height_at(battery.at)
+            - min_floor / self.cos;
+        let limit_entry = (floor_top - 1e-3)
+            - self.max_height_under_polygon(pocket_points)
+            - min_floor / self.cos;
+        limit_ceiling.min(limit_entry)
     }
 }
 
@@ -352,5 +547,294 @@ mod tests {
         assert!(!SlopedUnderside::supports_wedge_recess(&config));
         config.exterior_profile.typing_angle_deg = f64::NAN;
         assert!(!SlopedUnderside::supports_wedge_recess(&config));
+    }
+
+    fn bounds() -> (Vec2, Vec2) {
+        (Vec2 { x: -30.0, y: -10.0 }, Vec2 { x: 30.0, y: 20.0 })
+    }
+
+    #[test]
+    fn pure_tenting_anchors_the_shallow_edge_and_drops_toward_the_raised_side() {
+        let (lo, hi) = bounds();
+        let right = SlopedUnderside::from_tilt_angles(0.0, 10.0, lo, hi, 0.0)
+            .expect("positive tenting angle");
+        let theta = 10f64.to_radians();
+        let (sin, cos) = theta.sin_cos();
+        assert_eq!(
+            right.origin,
+            Vec3 {
+                x: lo.x,
+                y: lo.y,
+                z: 0.0
+            }
+        );
+        close(right.normal.x, -sin);
+        close(right.normal.y, 0.0);
+        close(right.normal.z, -cos);
+        close(right.cos, cos);
+        close(right.tan, sin / cos);
+        assert!(
+            right.height_at(Vec2 { x: lo.x, y: 0.0 }) > right.height_at(Vec2 { x: hi.x, y: 0.0 })
+        );
+
+        let left = SlopedUnderside::from_tilt_angles(0.0, -10.0, lo, hi, 0.0)
+            .expect("negative tenting angle");
+        assert_eq!(
+            left.origin,
+            Vec3 {
+                x: hi.x,
+                y: lo.y,
+                z: 0.0
+            }
+        );
+        close(left.normal.x, sin);
+        close(left.normal.y, 0.0);
+        close(left.normal.z, -cos);
+        assert!(
+            left.height_at(Vec2 { x: hi.x, y: 0.0 }) > left.height_at(Vec2 { x: lo.x, y: 0.0 })
+        );
+    }
+
+    #[test]
+    fn compound_tilt_matches_the_analytic_plane_and_min_height() {
+        let (lo, hi) = bounds();
+        let typing = 6.0;
+        let tenting = 10.0;
+        let sloped =
+            SlopedUnderside::from_tilt_angles(typing, tenting, lo, hi, 4.0).expect("compound tilt");
+        let tan_p = typing.to_radians().tan();
+        let tan_t = tenting.to_radians().tan();
+        let s = (tan_t * tan_t + tan_p * tan_p + 1.0).sqrt();
+        assert_eq!(
+            sloped.origin,
+            Vec3 {
+                x: lo.x,
+                y: lo.y,
+                z: 4.0
+            }
+        );
+        close(sloped.normal.x, -tan_t / s);
+        close(sloped.normal.y, -tan_p / s);
+        close(sloped.normal.z, -1.0 / s);
+        close(sloped.cos, 1.0 / s);
+        close(sloped.tan, tan_t.hypot(tan_p));
+
+        let corners = [
+            Vec2 { x: lo.x, y: lo.y },
+            Vec2 { x: hi.x, y: lo.y },
+            Vec2 { x: lo.x, y: hi.y },
+            Vec2 { x: hi.x, y: hi.y },
+        ];
+        let expected = corners
+            .into_iter()
+            .map(|p| sloped.height_at(p))
+            .reduce(f64::min)
+            .expect("corners");
+        close(sloped.min_height_over_bounds(lo, hi), expected);
+        close(
+            sloped.min_height_over_bounds(lo, hi),
+            sloped.height_at(Vec2 { x: hi.x, y: hi.y }),
+        );
+        assert!(
+            sloped.min_height_over_bounds(lo, hi) < sloped.height_at(Vec2 { x: lo.x, y: lo.y })
+        );
+    }
+
+    #[test]
+    fn pure_typing_delegates_bit_identically_to_from_typing_angle() {
+        let (lo, hi) = bounds();
+        let sloped =
+            SlopedUnderside::from_tilt_angles(6.0, 0.0, lo, hi, -2.0).expect("pure typing angle");
+        let typing = SlopedUnderside::from_typing_angle(
+            6.0,
+            Vec2 {
+                x: (lo.x + hi.x) / 2.0,
+                y: lo.y,
+            },
+            -2.0,
+        )
+        .expect("typing angle");
+        assert_eq!(sloped, typing);
+    }
+
+    #[test]
+    fn from_tilt_angles_rejects_degenerate_and_nonfinite_inputs() {
+        let (lo, hi) = bounds();
+        assert!(SlopedUnderside::from_tilt_angles(0.0, 0.0, lo, hi, 0.0).is_none());
+        assert!(SlopedUnderside::from_tilt_angles(1e-12, -1e-12, lo, hi, 0.0).is_none());
+        assert!(SlopedUnderside::from_tilt_angles(-1.0, 0.0, lo, hi, 0.0).is_none());
+        assert!(SlopedUnderside::from_tilt_angles(f64::NAN, 10.0, lo, hi, 0.0).is_none());
+        assert!(SlopedUnderside::from_tilt_angles(6.0, f64::INFINITY, lo, hi, 0.0).is_none());
+        assert!(SlopedUnderside::from_tilt_angles(6.0, 10.0, lo, hi, f64::NAN).is_none());
+        assert!(
+            SlopedUnderside::from_tilt_angles(
+                6.0,
+                10.0,
+                Vec2 {
+                    x: f64::NAN,
+                    y: 0.0
+                },
+                hi,
+                0.0
+            )
+            .is_none()
+        );
+        assert!(
+            SlopedUnderside::from_tilt_angles(
+                6.0,
+                10.0,
+                lo,
+                Vec2 {
+                    x: 0.0,
+                    y: f64::INFINITY
+                },
+                0.0
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn has_underside_tilt_accepts_typing_or_tenting_only() {
+        let mut profile = ExteriorProfileSpec::default();
+        assert!(!SlopedUnderside::has_underside_tilt(&profile));
+        profile.typing_angle_deg = 6.0;
+        assert!(SlopedUnderside::has_underside_tilt(&profile));
+        profile.typing_angle_deg = 0.0;
+        profile.tenting_angle_deg = -10.0;
+        assert!(SlopedUnderside::has_underside_tilt(&profile));
+        profile.tenting_angle_deg = f64::NAN;
+        assert!(!SlopedUnderside::has_underside_tilt(&profile));
+    }
+
+    #[test]
+    fn supports_wedge_recess_accepts_tenting_only_solid_bottoms() {
+        let mut config = rigid_configuration("board");
+        config.exterior_profile.typing_angle_deg = 0.0;
+        config.exterior_profile.tenting_angle_deg = 10.0;
+        assert!(SlopedUnderside::supports_wedge_recess(&config));
+
+        config.bottom_style = Some(MechanicalBottomStyle::Sheet);
+        assert!(!SlopedUnderside::supports_wedge_recess(&config));
+        config.bottom_style = None;
+
+        config.architecture = Some(EnclosureArchitecture::Sandwich {
+            layers: framed_sandwich_layers(),
+        });
+        assert!(!SlopedUnderside::supports_wedge_recess(&config));
+    }
+
+    #[test]
+    fn sloped_frame_is_right_handed_orthonormal_and_matches_typing_only() {
+        let (lo, hi) = bounds();
+        let sloped =
+            SlopedUnderside::from_tilt_angles(6.0, -10.0, lo, hi, 0.0).expect("compound tilt");
+        let (plane_x, plane_y, up) = sloped.sloped_frame();
+        let dot = |a: Vec3, b: Vec3| a.x * b.x + a.y * b.y + a.z * b.z;
+        for axis in [plane_x, plane_y, up] {
+            close(dot(axis, axis).sqrt(), 1.0);
+        }
+        close(dot(plane_x, plane_y), 0.0);
+        close(dot(plane_y, up), 0.0);
+        close(dot(up, plane_x), 0.0);
+        let cross = Vec3 {
+            x: plane_x.y * plane_y.z - plane_x.z * plane_y.y,
+            y: plane_x.z * plane_y.x - plane_x.x * plane_y.z,
+            z: plane_x.x * plane_y.y - plane_x.y * plane_y.x,
+        };
+        close(cross.x, up.x);
+        close(cross.y, up.y);
+        close(cross.z, up.z);
+
+        let typing = SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 0.0, y: 0.0 }, 0.0)
+            .expect("typing angle");
+        let theta = 6f64.to_radians();
+        let (sin, cos) = theta.sin_cos();
+        let (x, y, z) = typing.sloped_frame();
+        close(x.x, 1.0);
+        close(x.y, 0.0);
+        close(x.z, 0.0);
+        close(y.x, 0.0);
+        close(y.y, cos);
+        close(y.z, -sin);
+        close(z.x, 0.0);
+        close(z.y, sin);
+        close(z.z, cos);
+    }
+
+    #[test]
+    fn battery_pose_on_floor_is_a_valid_orthonormal_pose() {
+        let battery = crate::test_support::battery();
+        let sloped = SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 0.0, y: 0.0 }, 0.0)
+            .expect("typing angle");
+        let pose = sloped.battery_pose_on_floor(&battery, -4.0);
+        pose.validate().expect("valid battery pose");
+        close(pose.origin.z, -4.0 + 0.5 * battery.size.z * sloped.cos);
+        assert_eq!(pose.z_axis.z, sloped.cos);
+    }
+
+    #[test]
+    fn sloped_battery_wedge_gain_beats_the_flush_pocket_gain() {
+        let mut battery = crate::test_support::battery();
+        // Keep the whole pocket behind the plane origin so the flush wedge
+        // gain is positive and the two gains are directly comparable.
+        battery.at.y = 25.0;
+        battery.cable_exit.y = 25.0;
+        let angle = 6.0;
+        let sloped = SlopedUnderside::from_typing_angle(angle, Vec2 { x: 0.0, y: 0.0 }, 0.0)
+            .expect("typing angle");
+        let pocket = [
+            Vec2 {
+                x: battery.at.x - battery.size.x / 2.0,
+                y: battery.at.y - battery.size.y / 2.0,
+            },
+            Vec2 {
+                x: battery.at.x + battery.size.x / 2.0,
+                y: battery.at.y - battery.size.y / 2.0,
+            },
+            Vec2 {
+                x: battery.at.x + battery.size.x / 2.0,
+                y: battery.at.y + battery.size.y / 2.0,
+            },
+            Vec2 {
+                x: battery.at.x - battery.size.x / 2.0,
+                y: battery.at.y + battery.size.y / 2.0,
+            },
+        ];
+        let bottom_thickness = 1.5;
+        let gain = sloped.sloped_battery_wedge_gain(&battery, &pocket, bottom_thickness);
+        let flush = sloped.wedge_gain_for_polygon(&pocket, bottom_thickness);
+        assert!(gain > flush);
+        let theta = angle.to_radians();
+        let expected_delta = 0.5 * battery.size.y * (theta.tan() - theta.sin())
+            + battery.size.z * (1.0 - theta.cos());
+        close(gain - flush, expected_delta);
+    }
+
+    #[test]
+    fn max_origin_z_for_sloped_pocket_satisfies_ceiling_and_entry_limits() {
+        let battery = crate::test_support::battery();
+        let sloped = SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 0.0, y: 0.0 }, 0.0)
+            .expect("typing angle");
+        let pocket = [
+            Vec2 { x: -20.0, y: -8.0 },
+            Vec2 { x: 20.0, y: -8.0 },
+            Vec2 { x: 20.0, y: 12.0 },
+            Vec2 { x: -20.0, y: 12.0 },
+        ];
+        let min_floor = 1.2;
+        let ceiling_z = -3.0;
+        let floor_top = -1.0;
+        let origin_z = sloped
+            .max_origin_z_for_sloped_pocket(ceiling_z, floor_top, &battery, &pocket, min_floor);
+        let limit_ceiling = ceiling_z
+            - sloped.sloped_battery_top_offset(&battery)
+            - sloped.height_at(battery.at)
+            - min_floor / sloped.cos;
+        let limit_entry =
+            (floor_top - 1e-3) - sloped.max_height_under_polygon(&pocket) - min_floor / sloped.cos;
+        close(origin_z, limit_ceiling.min(limit_entry));
+        assert!(origin_z <= limit_ceiling + 1e-12);
+        assert!(origin_z <= limit_entry + 1e-12);
     }
 }

@@ -19,6 +19,9 @@ pub struct EnclosureDatums {
     /// True when the cell sits below the nominal case floor and the sloped
     /// underside backfills the pocket (see [`SlopedUnderside`](super::tilt::SlopedUnderside)).
     pub battery_recessed: bool,
+    /// True when the recessed cell also tilts parallel to the sloped underside
+    /// rather than staying level inside a horizontal pocket.
+    pub battery_sloped: bool,
     /// Gasket travel plus tolerance reserved above the battery on wedge-aware
     /// solves; zero on flat and non-gasket solves.
     pub battery_gasket_clearance: f64,
@@ -243,6 +246,29 @@ impl EnclosureDatums {
         battery_height: f64,
         wedge_gain_mm: f64,
     ) -> Self {
+        Self::solve_with_occupied_and_battery_mode(
+            config,
+            nominal_floor_z,
+            occupied_floor_z,
+            battery_top_z,
+            battery_height,
+            wedge_gain_mm,
+            false,
+        )
+    }
+
+    /// Solves canonical vertical datums and records whether the recessed cell
+    /// follows the sloped underside (`battery_sloped`) or keeps a level pocket.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_with_occupied_and_battery_mode(
+        config: &MechanicalConfiguration,
+        nominal_floor_z: f64,
+        occupied_floor_z: f64,
+        battery_top_z: f64,
+        battery_height: f64,
+        wedge_gain_mm: f64,
+        battery_sloped: bool,
+    ) -> Self {
         let pcb_top = 0.0;
         let pcb_bottom = -config.pcb_thickness;
         let plate_bottom = config.plate_to_pcb;
@@ -391,6 +417,7 @@ impl EnclosureDatums {
             battery_z,
             battery_height,
             battery_recessed,
+            battery_sloped: battery_recessed && battery_sloped,
             battery_gasket_clearance,
             floor_z,
             bottom_z,
@@ -623,5 +650,50 @@ mod tests {
         assert!(!datums.is_valid());
         datums.battery_gasket_clearance = f64::NAN;
         assert!(!datums.is_valid());
+    }
+
+    #[test]
+    fn sloped_battery_mode_requires_a_recess_to_take_effect() {
+        let config = battery_config();
+        let sloped = EnclosureDatums::solve_with_occupied_and_battery_mode(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            7.0,
+            1.0,
+            true,
+        );
+        assert!(sloped.battery_recessed);
+        assert!(sloped.battery_sloped);
+        assert!(sloped.is_valid());
+
+        let flush = EnclosureDatums::solve_with_occupied_and_battery_mode(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            7.0,
+            0.0,
+            true,
+        );
+        assert!(!flush.battery_recessed);
+        assert!(!flush.battery_sloped);
+        assert!(flush.is_valid());
+    }
+
+    #[test]
+    fn legacy_battery_solve_keeps_the_cell_level() {
+        let config = battery_config();
+        let datums = EnclosureDatums::solve_with_occupied_and_battery(
+            &config,
+            -8.0,
+            -8.0,
+            -config.pcb_thickness,
+            7.0,
+            1.0,
+        );
+        assert!(datums.battery_recessed);
+        assert!(!datums.battery_sloped);
     }
 }
