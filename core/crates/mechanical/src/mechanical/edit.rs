@@ -450,8 +450,9 @@ fn gasket_tab_delta(
         if source_ids.contains(part.id.as_str()) {
             continue;
         }
-        let derives_from_delta = boardstudio_model::mirrored_half::derived_part(source_doc, &part.id)
-            .is_some_and(|(_, source, _)| canonical_ids.contains(source));
+        let derives_from_delta =
+            boardstudio_model::mirrored_half::derived_part(source_doc, &part.id)
+                .is_some_and(|(_, source, _)| canonical_ids.contains(source));
         if derives_from_delta {
             part_ids.push(part.id.clone());
             derived.push(part);

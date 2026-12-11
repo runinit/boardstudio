@@ -884,10 +884,7 @@ fn push_ring_edge(edges: &mut Vec<RingEdge>, a: Vec2, b: Vec2) {
 /// Footprint-local +Y (tab outward) must map to the edge outward:
 /// `part_to_world` sends (0, 1) to (-sin θ, cos θ).
 fn edge_outward_rotation(outward: Vec2) -> f64 {
-    (-outward.x)
-        .atan2(outward.y)
-        .to_degrees()
-        .rem_euclid(360.0)
+    (-outward.x).atan2(outward.y).to_degrees().rem_euclid(360.0)
 }
 
 fn edge_values_valid(edge: &EdgeAnchor) -> bool {
@@ -978,8 +975,7 @@ fn edge_pose_on_contours(
             if (candidate.length - edge.edge_length).abs() > 1.0 + 0.5 * edge.edge_length {
                 continue;
             }
-            let dot = (candidate.outward.x * edge.outward.x
-                + candidate.outward.y * edge.outward.y)
+            let dot = (candidate.outward.x * edge.outward.x + candidate.outward.y * edge.outward.y)
                 / norm;
             if dot <= EDGE_OUTWARD_MIN_DOT {
                 continue;
@@ -988,7 +984,10 @@ fn edge_pose_on_contours(
             if dist > EDGE_MATCH_RADIUS_MM {
                 continue;
             }
-            if best.as_ref().is_none_or(|(best_dist, _, _)| dist < *best_dist) {
+            if best
+                .as_ref()
+                .is_none_or(|(best_dist, _, _)| dist < *best_dist)
+            {
                 let at = Vec2 {
                     x: candidate.a.x + candidate.tangent.x * edge.fraction * candidate.length,
                     y: candidate.a.y + candidate.tangent.y * edge.fraction * candidate.length,
@@ -1061,8 +1060,7 @@ pub fn edge_anchor_on_rings(
                 if norm <= 1e-9 {
                     return None;
                 }
-                let dot =
-                    (candidate.outward.x * hint.x + candidate.outward.y * hint.y) / norm;
+                let dot = (candidate.outward.x * hint.x + candidate.outward.y * hint.y) / norm;
                 if dot <= EDGE_OUTWARD_MIN_DOT {
                     continue;
                 }
@@ -1074,8 +1072,8 @@ pub fn edge_anchor_on_rings(
         }
     }
     let (_, edge) = best?;
-    let along = ((at.x - edge.a.x) * edge.tangent.x + (at.y - edge.a.y) * edge.tangent.y)
-        / edge.length;
+    let along =
+        ((at.x - edge.a.x) * edge.tangent.x + (at.y - edge.a.y) * edge.tangent.y) / edge.length;
     Some(EdgeAnchor {
         board_id: board_id.to_owned(),
         region: region.to_owned(),
@@ -1148,9 +1146,8 @@ fn move_edge_anchored(
     let Some(edge) = anchor.edge.clone() else {
         return Err(format!("Part {part_id} has no edge anchor"));
     };
-    let guard = EdgeOutlineGuard::enter().ok_or_else(|| {
-        format!("Part {part_id} cannot re-anchor while the outline is resolving")
-    })?;
+    let guard = EdgeOutlineGuard::enter()
+        .ok_or_else(|| format!("Part {part_id} cannot re-anchor while the outline is resolving"))?;
     let resolved = crate::geometry::resolve_board_outline_direct(doc, &edge.board_id)
         .map_err(|message| format!("Part {part_id} cannot re-anchor: {message}"))?;
     let next = edge_anchor_on_rings(
@@ -1579,10 +1576,7 @@ mod tests {
         ];
         let edges = merged_ring_edges(&points);
         assert_eq!(edges.len(), 4);
-        let bottom = edges
-            .iter()
-            .find(|edge| edge.outward.y < -0.9)
-            .unwrap();
+        let bottom = edges.iter().find(|edge| edge.outward.y < -0.9).unwrap();
         assert!((bottom.length - 60.0).abs() < 1e-9);
         assert!((bottom.a.x - 0.0).abs() < 1e-9);
         assert!((bottom.b.x - 60.0).abs() < 1e-9);
@@ -1639,7 +1633,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(follow_err.contains("Follow"), "{follow_err}");
-        let value_err = set_value(&mut doc, "tab", &PartAnchorValueChange::Spread(3.0)).unwrap_err();
+        let value_err =
+            set_value(&mut doc, "tab", &PartAnchorValueChange::Spread(3.0)).unwrap_err();
         assert!(value_err.contains("edge-anchored"), "{value_err}");
         detach(&mut doc, "tab").unwrap();
         assert!(doc.parts[0].anchor.is_none());
@@ -1708,7 +1703,10 @@ mod tests {
         };
         *margin = 4.0;
         let after = layout::evaluated_part_pose(&doc, &doc.parts[0]);
-        assert!((before.at.x - after.at.x).abs() < 1e-6, "{before:?} {after:?}");
+        assert!(
+            (before.at.x - after.at.x).abs() < 1e-6,
+            "{before:?} {after:?}"
+        );
         assert!(
             (after.at.y - before.at.y + 2.0).abs() < 1e-6,
             "{before:?} {after:?}"

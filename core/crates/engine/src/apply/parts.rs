@@ -314,11 +314,7 @@ fn apply_move_parts(doc: &mut ProjectDoc, positions: &[Position]) -> Result<Vec<
     // Anchored drops re-solve above without touching the stored part: a manual
     // move still takes ownership of any auto-placed tab it moves.
     for position in positions {
-        if let Some(part) = doc
-            .parts
-            .iter_mut()
-            .find(|part| part.id == position.id)
-        {
+        if let Some(part) = doc.parts.iter_mut().find(|part| part.id == position.id) {
             super::promote_auto_gasket_tab(part);
         }
     }
@@ -449,17 +445,14 @@ pub(super) fn try_apply(
                     part.id == *part_id
                         && part.anchor.as_ref().is_some_and(|anchor| anchor.is_edge())
                 });
-                if has_edge
-                    && let Err(message) = crate::matrix::part_anchors::detach(doc, part_id)
+                if has_edge && let Err(message) = crate::matrix::part_anchors::detach(doc, part_id)
                 {
                     return Some(Err(message));
                 }
                 match layout::set_detached_part_rotation(doc, part_id, *rotation) {
                     Err(message) => Err(message),
                     Ok(changed) => {
-                        if let Some(part) =
-                            doc.parts.iter_mut().find(|part| part.id == *part_id)
-                        {
+                        if let Some(part) = doc.parts.iter_mut().find(|part| part.id == *part_id) {
                             super::promote_auto_gasket_tab(part);
                         }
                         Ok(changed)

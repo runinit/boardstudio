@@ -1690,9 +1690,7 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
         .geometry()
         .parts
         .iter()
-        .filter(|part| {
-            part.id.starts_with("gasket-tab/") || part.id.contains("/part/gasket-tab/")
-        })
+        .filter(|part| part.id.starts_with("gasket-tab/") || part.id.contains("/part/gasket-tab/"))
         .count();
     assert_eq!(projected_tabs, 8);
     // The KiCad board carries one footprint per tab; like every read-only
@@ -1743,12 +1741,11 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
                     .rsplit_once(": ")
                     .map(|(_, path)| path.to_owned())
                     .expect("model path in message");
+                assert!(model_paths.len() < 50, "too many missing models: {missing}");
                 assert!(
-                    model_paths.len() < 50,
-                    "too many missing models: {missing}"
-                );
-                assert!(
-                    model_paths.insert(missing, "models/test-dummy.stp".into()).is_none(),
+                    model_paths
+                        .insert(missing, "models/test-dummy.stp".into())
+                        .is_none(),
                     "export keeps failing: {}",
                     error.message
                 );
@@ -1766,4 +1763,3 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
         .count();
     assert_eq!(gt_refs, 8, "eight GT footprints in the export");
 }
-

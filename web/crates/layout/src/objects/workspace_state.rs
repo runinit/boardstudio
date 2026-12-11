@@ -74,7 +74,6 @@ impl LayoutCommandMenu {
             Self::View => ("view", "View", "m1-layout-view-trigger"),
         }
     }
-
 }
 
 pub(crate) fn close_layout_command_menu(mut open_menu: Signal<Option<LayoutCommandMenu>>) {

@@ -175,7 +175,10 @@ fn manual_edits_promote_auto_tabs_and_promoted_tabs_survive_leaving_pcb() {
         "a manual move promotes the tab"
     );
     assert!(
-        moved_tab.anchor.as_ref().is_some_and(|anchor| anchor.is_edge()),
+        moved_tab
+            .anchor
+            .as_ref()
+            .is_some_and(|anchor| anchor.is_edge()),
         "a manual move re-anchors instead of detaching"
     );
 
@@ -211,18 +214,20 @@ fn manual_edits_promote_auto_tabs_and_promoted_tabs_survive_leaving_pcb() {
         .iter_mut()
         .find(|part| part.id == param_id)
         .unwrap()
-        .generator_parameters = Some(
-        [("width".to_string(), json!(12.0))]
-            .into_iter()
-            .collect(),
-    );
+        .generator_parameters = Some([("width".to_string(), json!(12.0))].into_iter().collect());
     let edited = commit(
         &mut engine,
         "params",
-        EditOperation::ReplaceDocument { document: Box::new(replaced) },
+        EditOperation::ReplaceDocument {
+            document: Box::new(replaced),
+        },
     )
     .expect("parameter edit commits");
-    let param_tab = edited.parts.iter().find(|part| part.id == param_id).unwrap();
+    let param_tab = edited
+        .parts
+        .iter()
+        .find(|part| part.id == param_id)
+        .unwrap();
     assert!(
         !is_auto_placed_gasket_tab(param_tab),
         "a generator-parameter edit promotes the tab"
