@@ -195,6 +195,58 @@ fn segments_cross(a0: [f64; 2], a1: [f64; 2], b0: [f64; 2], b1: [f64; 2]) -> boo
     ((d0 > 0.0) != (d1 > 0.0)) && ((d2 > 0.0) != (d3 > 0.0))
 }
 
+/// Returns a contact point where two 2D segments cross or come within `B_REP_EPS`.
+fn segment_contact_point(
+    a0: [f64; 2],
+    a1: [f64; 2],
+    b0: [f64; 2],
+    b1: [f64; 2],
+) -> Option<[f64; 2]> {
+    if segments_cross(a0, a1, b0, b1) {
+        let r = [a1[0] - a0[0], a1[1] - a0[1]];
+        let s = [b1[0] - b0[0], b1[1] - b0[1]];
+        let denom = r[0] * s[1] - r[1] * s[0];
+        if denom.abs() > 1e-18 {
+            let t = (((b0[0] - a0[0]) * s[1] - (b0[1] - a0[1]) * s[0]) / denom).clamp(0.0, 1.0);
+            return Some([a0[0] + t * r[0], a0[1] + t * r[1]]);
+        }
+        return Some([0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])]);
+    }
+    for (p, s0, s1) in [(a0, b0, b1), (a1, b0, b1), (b0, a0, a1), (b1, a0, a1)] {
+        if segment_distance(p, s0, s1) <= B_REP_EPS {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn polyline_crossing_overlaps_floor(
+    ring: &[[f64; 2]],
+    polygon: &[[f64; 2]],
+    overlaps_above_local_floor: &dyn Fn(f64, f64) -> bool,
+) -> bool {
+    if ring.len() < 2 || polygon.len() < 2 {
+        return false;
+    }
+    if bounds_gap(bounds(ring), bounds(polygon)) > B_REP_EPS {
+        return false;
+    }
+    for i in 0..ring.len() {
+        let a0 = ring[i];
+        let a1 = ring[(i + 1) % ring.len()];
+        for j in 0..polygon.len() {
+            let b0 = polygon[j];
+            let b1 = polygon[(j + 1) % polygon.len()];
+            if let Some(contact) = segment_contact_point(a0, a1, b0, b1)
+                && overlaps_above_local_floor(contact[0], contact[1])
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn bounds(polyline: &[[f64; 2]]) -> [f64; 4] {
     let mut bounds = [
         f64::INFINITY,
@@ -578,6 +630,15 @@ fn check_other_faces(
                                 ));
                             }
                         }
+                        if polyline_crossing_overlaps_floor(
+                            ring,
+                            prism.polygon,
+                            &overlaps_above_local_floor,
+                        ) {
+                            return Err(format!(
+                                "SubtractSlopedPocket '{id}' collides with existing shell geometry"
+                            ));
+                        }
                     }
                 }
             }
@@ -632,14 +693,44 @@ pub(super) fn subtract_sloped_pocket_region(
     for segment in &segments {
         segment.sample(&mut pocket_xy);
     }
+    let check_below_top = |p: [f64; 2]| -> Result<(), String> {
+        let z = floor_z(p[0], p[1]);
+        if !z.is_finite() || z >= z_max - B_REP_EPS {
+            return Err(format!(
+                "SubtractSlopedPocket '{id}' floor reaches or exceeds the pocket top at ({}, {})",
+                p[0], p[1]
+            ));
+        }
+        Ok(())
+    };
+    for &p in &pocket_xy {
+        check_below_top(p)?;
+    }
+    let uphill_angle = (unit_n.x.hypot(unit_n.y) > 1e-12).then(|| unit_n.y.atan2(unit_n.x));
     for segment in &segments {
-        for p in [segment.start(), segment.end(), segment.midpoint()] {
-            let z = floor_z(p[0], p[1]);
-            if !z.is_finite() || z >= z_max - B_REP_EPS {
-                return Err(format!(
-                    "SubtractSlopedPocket '{id}' floor reaches or exceeds the pocket top at ({}, {})",
-                    p[0], p[1]
-                ));
+        check_below_top(segment.midpoint())?;
+        if let (
+            Some(uphill),
+            Seg2::Arc {
+                start,
+                center,
+                radius,
+                sweep,
+                ..
+            },
+        ) = (uphill_angle, *segment)
+        {
+            let start_angle = (start[1] - center[1]).atan2(start[0] - center[0]);
+            let delta = if sweep > 0.0 {
+                (uphill - start_angle).rem_euclid(2.0 * PI)
+            } else {
+                -((start_angle - uphill).rem_euclid(2.0 * PI))
+            };
+            if delta.abs() <= sweep.abs() + 1e-12 {
+                check_below_top([
+                    center[0] + radius * uphill.cos(),
+                    center[1] + radius * uphill.sin(),
+                ])?;
             }
         }
     }
@@ -840,10 +931,10 @@ pub(super) fn subtract_sloped_pocket_region(
                 ..
             } => {
                 let ccw = sweep > 0.0;
-                let arc_mid = segment.midpoint();
-                let z_lo = floor_z(segment.start()[0], segment.start()[1])
+                let slope_tan = up.x.hypot(up.y) / up.z;
+                let z_lo = (floor_z(center[0], center[1]) - radius * slope_tan)
+                    .min(floor_z(segment.start()[0], segment.start()[1]))
                     .min(floor_z(segment.end()[0], segment.end()[1]))
-                    .min(floor_z(arc_mid[0], arc_mid[1]))
                     - 0.1;
                 Support::vertical_round(center, [z_lo, radius], [z_max, radius], !ccw)
             }
@@ -1055,5 +1146,121 @@ mod tests {
             "unexpected volume {vol}"
         );
         assert!(!out.topology.edges.is_empty());
+    }
+
+    #[test]
+    fn rejects_pocket_crossing_long_vertical_wall_with_external_endpoints() {
+        // Cut a long recessed shelf across the underside (x: 0..40, y: 12..14, z: 0..6)
+        // so its vertical planar walls span y=12 and y=14 from x=0 to x=40.
+        // A sloped pocket over x: 10..30, y: 6..20 has NO vertex on those walls and
+        // NO wall endpoint inside the pocket, yet crosses straight through them.
+        let input = crate::test_support::ops_case(
+            vec![
+                crate::test_support::extrude(
+                    "stock",
+                    crate::test_support::exact_rect(0.0, 0.0, 40.0, 30.0),
+                    0.0,
+                    10.0,
+                ),
+                boardstudio_contracts::BodyOp::SubtractPrism {
+                    id: "under-channel".into(),
+                    ring: crate::test_support::exact_rect(1.0, 12.0, 39.0, 14.0),
+                    z_min: 0.0,
+                    z_max: 6.0,
+                    semantic: None,
+                },
+            ],
+            false,
+        );
+        let region = crate::layered::build_layered_case(&input)
+            .expect("stock with under-channel")
+            .regions
+            .into_iter()
+            .next()
+            .expect("one region");
+        let ring = crate::test_support::exact_rect(10.0, 6.0, 30.0, 20.0);
+        let error = match subtract_sloped_pocket_region(
+            region,
+            "crosses-wall",
+            &ring,
+            10.0,
+            Point3::new(20.0, 6.0, 4.0),
+            Vector3::new(0.0, -0.1, -1.0).normalize(),
+        ) {
+            Ok(_) => panic!("pocket crossing an interior vertical wall must be rejected"),
+            Err(error) => error,
+        };
+        assert!(error.contains("collides"), "{error}");
+    }
+
+    #[test]
+    fn rejects_arc_whose_interior_uphill_extremum_exceeds_z_max() {
+        let input = crate::test_support::ops_case(
+            vec![crate::test_support::extrude(
+                "stock",
+                crate::test_support::exact_rect(0.0, 0.0, 40.0, 40.0),
+                0.0,
+                10.0,
+            )],
+            false,
+        );
+        let region = crate::layered::build_layered_case(&input)
+            .expect("stock model")
+            .regions
+            .into_iter()
+            .next()
+            .expect("one region");
+        // Quarter-circle arc centered at (20, 20), r=10, from (10, 20) to (20, 10) CCW:
+        // endpoints are at y=20 and y=10, midpoint is at (20 - 7.07, 20 - 7.07).
+        // With pure -Y uphill normal (0, -sin, -cos) and plane z = 10 at y = 10.1,
+        // the arc's uphill bulge at y=10 (or along an interior angle) exceeds z_max.
+        // Place an arc sweeping from (-135 deg) to (-45 deg) so its uphill (-90 deg)
+        // apex sits at (20, 10) while a 120-deg arc from (-150 deg) to (-30 deg) has
+        // an off-midpoint interior uphill apex at angle -60 deg under tilted normal.
+        let r = 8.0_f64;
+        let cx = 20.0_f64;
+        let cy = 20.0_f64;
+        let a0 = (-160.0_f64).to_radians();
+        let a1 = (-40.0_f64).to_radians();
+        let p0 = Vec2 {
+            x: cx + r * a0.cos(),
+            y: cy + r * a0.sin(),
+        };
+        let p1 = Vec2 {
+            x: cx + r * a1.cos(),
+            y: cy + r * a1.sin(),
+        };
+        let p2 = Vec2 { x: 24.0, y: 26.0 };
+        let ring = ExactRing {
+            start: p0,
+            segments: vec![
+                RingSegment::Arc {
+                    end: p1,
+                    center: Vec2 { x: cx, y: cy },
+                    ccw: true,
+                },
+                RingSegment::Line { end: p2 },
+                RingSegment::Line { end: p0 },
+            ],
+        };
+        // Uphill direction at -60 deg (interior to [-160, -40], off midpoint -100 deg):
+        let uphill = (-60.0_f64).to_radians();
+        let slope = 0.25_f64;
+        let normal = Vector3::new(slope * uphill.cos(), slope * uphill.sin(), -1.0).normalize();
+        // Set plane so the exact -60 deg apex reaches z = 10.05 (> z_max = 10.0)
+        // while endpoints and midpoint remain strictly below 10.0.
+        let apex = Point3::new(cx + r * uphill.cos(), cy + r * uphill.sin(), 10.05);
+        let error = match subtract_sloped_pocket_region(
+            region,
+            "arc-uphill-breach",
+            &ring,
+            10.0,
+            apex,
+            normal,
+        ) {
+            Ok(_) => panic!("arc whose interior uphill extremum exceeds z_max must be rejected"),
+            Err(error) => error,
+        };
+        assert!(error.contains("floor reaches"), "{error}");
     }
 }

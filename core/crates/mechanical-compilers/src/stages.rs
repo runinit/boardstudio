@@ -147,7 +147,11 @@ pub(super) fn apply_automatic_battery(
     if effective_config.battery.is_none() && inputs::wants_wireless_battery(document) {
         effective_config.battery = placement::battery(effective_config, contours, base, keepouts);
         if let Some(battery) = &effective_config.battery {
-            keepouts.add_battery(battery, effective_config.clearance);
+            let sloped = crate::mechanical::part_geometry::sloped_plane_for_battery(
+                effective_config,
+                battery,
+            );
+            keepouts.add_battery_sloped(battery, sloped.as_ref(), effective_config.clearance);
         } else {
             diagnostics.push(inputs::battery_omitted_finding(&effective_config.board_id));
         }

@@ -1,8 +1,9 @@
 //! Board-space occupancy shared by the automatic case placement stages.
 
 use super::datums::EnclosureDatums;
-use super::part_geometry::battery_keepout;
+use super::part_geometry::{effective_battery_keepout, sloped_plane_for_battery};
 use super::profiles::{effective_family, is_switch_position, transform_part_points};
+use super::tilt::SlopedUnderside;
 use crate::geometry2d::{centered_rect, overlaps, points_bounds, rect_corners};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -480,7 +481,17 @@ impl KeepoutMap {
     }
 
     pub fn add_battery(&mut self, battery: &MechanicalBattery, clearance: f64) {
-        let points = battery_keepout(battery, clearance);
+        self.add_battery_sloped(battery, None, clearance);
+    }
+
+    /// Registers a battery keepout using its sloped 8-corner XY shadow when `sloped` is active.
+    pub fn add_battery_sloped(
+        &mut self,
+        battery: &MechanicalBattery,
+        sloped: Option<&SlopedUnderside>,
+        clearance: f64,
+    ) {
+        let points = effective_battery_keepout(battery, sloped, clearance);
         let bounds = points_bounds(&points);
         let top = self.battery_ceiling_z(&points, bounds, clearance);
         self.add_with_z(
@@ -554,7 +565,8 @@ impl KeepoutMap {
             .iter()
             .all(|value| value.is_finite())
         {
-            map.add_battery(battery, config.clearance);
+            let sloped = sloped_plane_for_battery(config, battery);
+            map.add_battery_sloped(battery, sloped.as_ref(), config.clearance);
         }
         map
     }

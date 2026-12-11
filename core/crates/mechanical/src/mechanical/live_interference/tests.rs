@@ -1356,3 +1356,84 @@ fn rotated_battery_detects_oriented_interference() {
     );
     assert!(evaluate_drag(&snapshot, &battery_at(90.0, v(50.0, 13.0))).is_empty());
 }
+
+#[test]
+fn sloped_battery_keepout_and_live_drag_respect_uphill_overhang() {
+    // 20-deg positive tenting tilts the top face of a 10 mm thick battery
+    // toward +X by ~10 * sin(20°) ≈ 3.42 mm (half-height * sin(20°) ≈ 1.71 mm
+    // shift of center + half-height projection of top edge).
+    let mut config = configuration("board");
+    config.clearance = 0.0;
+    config.exterior_profile.tenting_angle_deg = 20.0;
+    let battery = MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 20.0,
+            y: 10.0,
+            z: 10.0,
+        },
+        at: v(50.0, 30.0),
+        cable_exit: v(50.0, 24.0),
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        follow_underside: true,
+        preset: None,
+    };
+    config.battery = Some(battery.clone());
+
+    let map = crate::mechanical::keepouts::KeepoutMap::from_configuration(&config);
+    let flat_max_x = crate::mechanical::battery_keepout(&battery, 0.0)
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let sloped_entry = map
+        .entries()
+        .iter()
+        .find(|entry| entry.kind == KeepoutKind::BatteryAndCable)
+        .expect("battery keepout registered");
+    let sloped_max_x = sloped_entry
+        .points
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        sloped_max_x > flat_max_x + 1.0,
+        "KeepoutMap must include uphill sloped overhang: sloped={sloped_max_x} flat={flat_max_x}"
+    );
+
+    // Place a switch obstacle inside the uphill sloped overhang band, strictly
+    // outside the flat footprint.
+    let probe_x = flat_max_x + 0.8;
+    let mut snapshot = base_snapshot();
+    snapshot.clearance = 0.0;
+    snapshot.battery_sloped_plane = crate::mechanical::SlopedUnderside::from_tilt_angles(
+        0.0,
+        20.0,
+        v(0.0, 0.0),
+        v(100.0, 60.0),
+        0.0,
+    );
+    snapshot.keepouts = vec![keepout(
+        "sw-overhang",
+        KeepoutKind::SwitchHousing,
+        rect(probe_x, 29.0, probe_x + 0.6, 31.0),
+        (-10.0, -2.0),
+    )];
+    let flat_drag = DragTarget::Battery {
+        battery: MechanicalBattery {
+            follow_underside: false,
+            ..battery.clone()
+        },
+    };
+    assert!(
+        evaluate_drag(&snapshot, &flat_drag).is_empty(),
+        "flat drag should clear the overhang probe"
+    );
+    let sloped_hits = evaluate_drag(&snapshot, &DragTarget::Battery { battery });
+    assert_eq!(
+        sloped_hits.len(),
+        1,
+        "sloped battery drag must detect obstacle inside the uphill 8-corner overhang"
+    );
+    assert_eq!(sloped_hits[0].blocker_id, "sw-overhang");
+}

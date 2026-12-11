@@ -945,8 +945,14 @@ fn check_siblings(
     {
         let band = (snapshot.pcb_bottom - battery.size.z, snapshot.pcb_bottom);
         if valid_band(band).is_some() && z_overlaps(shape.z_band, band) {
-            let points =
-                crate::mechanical::part_geometry::battery_keepout(battery, snapshot.clearance);
+            let sloped = (battery.recess_in_wedge && battery.follow_underside)
+                .then_some(snapshot.battery_sloped_plane.as_ref())
+                .flatten();
+            let points = crate::mechanical::part_geometry::effective_battery_keepout(
+                battery,
+                sloped,
+                snapshot.clearance,
+            );
             if is_finite_polygon(&points) {
                 let (gap, marker) = signed_gap(&shape.points, shape.circle, &points, None);
                 if let Some((deficit_mm, near)) = classify(gap, 0.0, true) {

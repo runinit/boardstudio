@@ -11,7 +11,9 @@ use boardstudio_core_mechanical::mechanical::gasket::{
 use boardstudio_core_mechanical::mechanical::rules::{
     GASKET_SUPPORT_LENGTH_STEP_MM, is_standard_gasket_support_length,
 };
-use boardstudio_core_mechanical::mechanical::{battery_keepout, rotated_battery_exit};
+use boardstudio_core_mechanical::mechanical::{
+    SlopedUnderside, effective_battery_keepout, rotated_battery_exit,
+};
 use boardstudio_model::model::{
     Contour, MAX_COORDINATE_MM, MechanicalBattery, MechanicalGasketSupport, MechanicalGasketTrack,
     Mount, MountKind, ResolvedMagneticRail, Vec2, normalize_battery_angle_deg, polygon_contains,
@@ -254,9 +256,10 @@ pub fn move_case_mount(
 /// without any vertex leaving the polygon).
 fn battery_fits_constraints(
     battery: &MechanicalBattery,
+    sloped: Option<&SlopedUnderside>,
     constraints: &MountMoveConstraints,
 ) -> bool {
-    let keepout = battery_keepout(battery, 0.0);
+    let keepout = effective_battery_keepout(battery, sloped, 0.0);
     let outer_contours: Vec<Contour> = constraints
         .outer
         .iter()
@@ -283,6 +286,16 @@ pub fn move_battery(
     battery: &MechanicalBattery,
     constraints: &MountMoveConstraints,
 ) -> Option<MechanicalBattery> {
+    move_battery_with_plane(point, battery, None, constraints)
+}
+
+/// Move the battery cell using its 8-corner tilted XY shadow when `sloped` is active.
+pub fn move_battery_with_plane(
+    point: Vec2,
+    battery: &MechanicalBattery,
+    sloped: Option<&SlopedUnderside>,
+    constraints: &MountMoveConstraints,
+) -> Option<MechanicalBattery> {
     if !point.x.is_finite() || !point.y.is_finite() {
         return None;
     }
@@ -294,7 +307,7 @@ pub fn move_battery(
         },
         ..battery.clone()
     };
-    battery_fits_constraints(&moved, constraints).then_some(moved)
+    battery_fits_constraints(&moved, sloped, constraints).then_some(moved)
 }
 
 /// Yaw the cell toward `point` around its center, snapping magnetically to the
@@ -307,6 +320,17 @@ pub fn rotate_battery(
     point: Vec2,
     start_angle_offset_deg: f64,
     battery: &MechanicalBattery,
+    constraints: &MountMoveConstraints,
+) -> Option<MechanicalBattery> {
+    rotate_battery_with_plane(point, start_angle_offset_deg, battery, None, constraints)
+}
+
+/// Yaw the battery cell using its 8-corner tilted XY shadow when `sloped` is active.
+pub fn rotate_battery_with_plane(
+    point: Vec2,
+    start_angle_offset_deg: f64,
+    battery: &MechanicalBattery,
+    sloped: Option<&SlopedUnderside>,
     constraints: &MountMoveConstraints,
 ) -> Option<MechanicalBattery> {
     if !point.x.is_finite() || !point.y.is_finite() || !start_angle_offset_deg.is_finite() {
@@ -328,7 +352,7 @@ pub fn rotate_battery(
         cable_exit,
         ..battery.clone()
     };
-    battery_fits_constraints(&rotated, constraints).then_some(rotated)
+    battery_fits_constraints(&rotated, sloped, constraints).then_some(rotated)
 }
 
 /// Mount keep-out radius from its kind and diameters.
@@ -680,6 +704,35 @@ mod tests {
         let rotated = rotate_battery(point_at(&battery, 90.0), 45.0, &battery, &constraints())
             .expect("the offset keeps the turn inside the case");
         assert!((rotated.angle_deg - 45.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn move_battery_with_plane_rejects_sloped_uphill_overhang_past_case_edge() {
+        // Cell is 20x10x10 mm; flat half-width is 10 mm so center at x=89.5 stays
+        // inside [0, 100]. Under +20 deg tenting, the uphill top corner overhangs
+        // past x=100, so sloped drag rejects while flat drag allows.
+        let cell = MechanicalBattery {
+            size: boardstudio_model::model::Vec3 {
+                x: 20.0,
+                y: 10.0,
+                z: 10.0,
+            },
+            at: Vec2 { x: 50.0, y: 50.0 },
+            cable_exit: Vec2 { x: 50.0, y: 44.0 },
+            follow_underside: true,
+            ..free_battery()
+        };
+        let sloped = SlopedUnderside::from_tilt_angles(
+            0.0,
+            20.0,
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 100.0, y: 100.0 },
+            0.0,
+        )
+        .expect("20 deg tenting");
+        let target = Vec2 { x: 89.5, y: 50.0 };
+        assert!(move_battery(target, &cell, &constraints()).is_some());
+        assert!(move_battery_with_plane(target, &cell, Some(&sloped), &constraints()).is_none());
     }
 
     #[test]

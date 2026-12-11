@@ -1013,26 +1013,20 @@ pub fn battery_envelope(battery: &MechanicalBattery, margin: f64) -> Vec<Vec2> {
     .to_vec()
 }
 
-fn battery_access_envelope(
-    battery: &MechanicalBattery,
-    mut access_points: Vec<Vec2>,
-    cable_width: f64,
-    margin: f64,
-) -> Vec<Vec2> {
-    let clearance = cable_width / 2.0 + margin;
-    if battery.angle_deg == 0.0 {
+fn push_cable_exit_box(access_points: &mut Vec<Vec2>, at: Vec2, angle_deg: f64, clearance: f64) {
+    if angle_deg == 0.0 {
         access_points.extend(crate::geometry2d::rect_corners(
             Vec2 {
-                x: battery.cable_exit.x - clearance,
-                y: battery.cable_exit.y - clearance,
+                x: at.x - clearance,
+                y: at.y - clearance,
             },
             Vec2 {
-                x: battery.cable_exit.x + clearance,
-                y: battery.cable_exit.y + clearance,
+                x: at.x + clearance,
+                y: at.y + clearance,
             },
         ));
     } else {
-        let (x_axis, y_axis) = battery_local_frame(battery.angle_deg);
+        let (x_axis, y_axis) = battery_local_frame(angle_deg);
         for local in [
             Vec2 {
                 x: -clearance,
@@ -1052,11 +1046,26 @@ fn battery_access_envelope(
             },
         ] {
             access_points.push(Vec2 {
-                x: battery.cable_exit.x + x_axis.x * local.x + y_axis.x * local.y,
-                y: battery.cable_exit.y + x_axis.y * local.x + y_axis.y * local.y,
+                x: at.x + x_axis.x * local.x + y_axis.x * local.y,
+                y: at.y + x_axis.y * local.x + y_axis.y * local.y,
             });
         }
     }
+}
+
+fn battery_access_envelope(
+    battery: &MechanicalBattery,
+    mut access_points: Vec<Vec2>,
+    cable_width: f64,
+    margin: f64,
+) -> Vec<Vec2> {
+    let clearance = cable_width / 2.0 + margin;
+    push_cable_exit_box(
+        &mut access_points,
+        battery.cable_exit,
+        battery.angle_deg,
+        clearance,
+    );
     convex_envelope(access_points)
 }
 
@@ -1278,16 +1287,15 @@ fn effective_battery_access_envelope(
                 z: 0.0,
             });
         let clearance = cable_width / 2.0 + margin;
-        access_points.extend(crate::geometry2d::rect_corners(
+        push_cable_exit_box(
+            &mut access_points,
             Vec2 {
-                x: posed.x - clearance,
-                y: posed.y - clearance,
+                x: posed.x,
+                y: posed.y,
             },
-            Vec2 {
-                x: posed.x + clearance,
-                y: posed.y + clearance,
-            },
-        ));
+            battery.angle_deg,
+            clearance,
+        );
     }
     battery_access_envelope(battery, access_points, cable_width, margin)
 }
@@ -1522,6 +1530,39 @@ mod tests {
         assert_eq!(
             effective_battery_keepout(&battery, None, margin),
             battery_keepout(&battery, margin)
+        );
+    }
+
+    #[test]
+    fn effective_battery_access_envelope_rotates_cable_exit_box_with_yaw() {
+        let mut battery = battery_fixture();
+        // Zero height collapses the 8 tilted corners onto the 4 planar corners so
+        // this test isolates the cable-exit clearance box orientation at 45 deg yaw.
+        battery.size.z = 0.0;
+        battery.follow_underside = true;
+        battery.recess_in_wedge = true;
+        battery.angle_deg = 45.0;
+        let (x_axis, _) = battery_local_frame(battery.angle_deg);
+        battery.cable_exit = Vec2 {
+            x: battery.at.x + x_axis.x * (battery.size.x / 2.0 + 4.0),
+            y: battery.at.y + x_axis.y * (battery.size.x / 2.0 + 4.0),
+        };
+        let tiny_slope = SlopedUnderside::from_tilt_angles(
+            0.001,
+            0.0,
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 100.0, y: 100.0 },
+            0.0,
+        )
+        .expect("tiny slope");
+        let sloped_keepout = effective_battery_keepout(&battery, Some(&tiny_slope), 0.5);
+        let flat_keepout = battery_keepout(&battery, 0.5);
+        let area = |pts: &[Vec2]| boardstudio_contracts::polygon_signed_area(pts).abs();
+        assert!(
+            (area(&sloped_keepout) - area(&flat_keepout)).abs() < 1e-3,
+            "sloped cable exit box at 45 deg should match rotated flat keepout area: sloped={} flat={}",
+            area(&sloped_keepout),
+            area(&flat_keepout),
         );
     }
 }

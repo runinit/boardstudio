@@ -263,6 +263,17 @@ pub(super) fn build_live_snapshot_impl(
         travel_up,
         travel_tolerance,
         tray_driver_radius,
+        battery_sloped_plane: crate::mechanical::SlopedUnderside::supports_wedge_recess(&config)
+            .then(|| {
+                crate::mechanical::SlopedUnderside::from_tilt_angles(
+                    config.exterior_profile.typing_angle_deg,
+                    config.exterior_profile.tenting_angle_deg,
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 1.0, y: 1.0 },
+                    0.0,
+                )
+            })
+            .flatten(),
     }
 }
 

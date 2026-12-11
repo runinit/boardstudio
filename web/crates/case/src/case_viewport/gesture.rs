@@ -10,8 +10,8 @@
 use super::placement_draft::PlacementDraftController;
 use super::selection::CaseSelection;
 use crate::case_gesture_math::{
-    MountMoveConstraints, move_battery, move_case_mount, move_gasket_support, rotate_battery,
-    supports_equal_positions,
+    MountMoveConstraints, move_battery_with_plane, move_case_mount, move_gasket_support,
+    rotate_battery_with_plane, supports_equal_positions,
 };
 use crate::case_handles::{
     battery_constraints, battery_handles, gasket_handles, mechanical_mounts, mount_constraints,
@@ -32,6 +32,7 @@ use crate::viewport_camera::Drag;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementItem, PlacementObstacle,
 };
+use boardstudio_core_mechanical::mechanical::{SlopedUnderside, sloped_plane_for_battery};
 use boardstudio_model::model::{
     MechanicalBattery, MechanicalGasketAnchor, MechanicalGasketSupport, MechanicalGasketTrack,
     Mount, Vec2, normalize_battery_angle_deg,
@@ -75,6 +76,7 @@ pub(super) enum CaseGestureDraft {
         mode: BatteryDragMode,
         before: MechanicalBattery,
         pending: MechanicalBattery,
+        sloped: Option<SlopedUnderside>,
         constraints: MountMoveConstraints,
     },
 }
@@ -114,13 +116,22 @@ impl CaseGestureDraft {
                 mode,
                 before,
                 pending,
+                sloped,
                 constraints,
             } => {
                 let next = match mode {
-                    BatteryDragMode::Move => move_battery(point, before, constraints),
+                    BatteryDragMode::Move => {
+                        move_battery_with_plane(point, before, sloped.as_ref(), constraints)
+                    }
                     BatteryDragMode::Rotate {
                         start_angle_offset_deg,
-                    } => rotate_battery(point, *start_angle_offset_deg, before, constraints),
+                    } => rotate_battery_with_plane(
+                        point,
+                        *start_angle_offset_deg,
+                        before,
+                        sloped.as_ref(),
+                        constraints,
+                    ),
                 };
                 let Some(next) = next else {
                     return Err(match mode {
@@ -822,16 +833,21 @@ fn start_drag(
         }
         ViewerHandleTarget::MagneticRail { .. } => return None,
         ViewerHandleTarget::Battery => {
-            let battery = settings?.configuration()?.battery.clone()?;
+            let configuration = settings?.configuration()?;
+            let battery = configuration.battery.clone()?;
+            let sloped = sloped_plane_for_battery(configuration, &battery);
             return Some(CaseGestureDraft::Battery {
                 mode: BatteryDragMode::Move,
                 pending: battery.clone(),
                 before: battery,
+                sloped,
                 constraints: battery_constraints(scene)?,
             });
         }
         ViewerHandleTarget::BatteryRotate => {
-            let battery = settings?.configuration()?.battery.clone()?;
+            let configuration = settings?.configuration()?;
+            let battery = configuration.battery.clone()?;
+            let sloped = sloped_plane_for_battery(configuration, &battery);
             let start_angle_offset_deg = start_point
                 .filter(|point| (point.y - battery.at.y).hypot(point.x - battery.at.x) > 1e-6)
                 .map_or(0.0, |point| {
@@ -848,6 +864,7 @@ fn start_drag(
                 },
                 pending: battery.clone(),
                 before: battery,
+                sloped,
                 constraints: battery_constraints(scene)?,
             });
         }
@@ -1004,6 +1021,7 @@ mod tests {
             },
             pending: before.clone(),
             before: before.clone(),
+            sloped: None,
             constraints: MountMoveConstraints {
                 outer: vec![vec![
                     Vec2 { x: 0.0, y: 0.0 },

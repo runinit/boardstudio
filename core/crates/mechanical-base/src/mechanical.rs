@@ -30,8 +30,8 @@ pub use crate::geometry2d::inside_outline;
 pub use gasket::magnetic_rail_disc_centers;
 pub use inputs::MechanicalInputs;
 pub use part_geometry::{
-    battery_edge_exits, battery_keepout, battery_local_frame, resized_battery_exit,
-    rotated_battery_exit,
+    battery_edge_exits, battery_keepout, battery_local_frame, effective_battery_keepout,
+    resized_battery_exit, rotated_battery_exit, sloped_plane_for_battery,
 };
 pub use placement::ClosureProposalCache;
 pub use ports::{auto_port_candidates, part_mounting_candidates};

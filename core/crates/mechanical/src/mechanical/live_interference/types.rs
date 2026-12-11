@@ -1,4 +1,5 @@
 use super::super::keepouts::KeepoutKind;
+use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MechanicalMountCollection;
 
@@ -85,6 +86,7 @@ pub struct LiveClearanceSnapshot {
     pub(super) travel_up: f64,
     pub(super) travel_tolerance: f64,
     pub(super) tray_driver_radius: Option<f64>,
+    pub(super) battery_sloped_plane: Option<SlopedUnderside>,
 }
 
 /// Magnetic closure datums recovered from the compiled case bodies.

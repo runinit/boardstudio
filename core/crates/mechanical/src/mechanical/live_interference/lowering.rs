@@ -502,8 +502,14 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             }
             // The keepout envelope already carries the clearance margin, so no
             // extra clearance is required against it (as in `placement::battery`).
-            let points =
-                crate::mechanical::part_geometry::battery_keepout(battery, snapshot.clearance);
+            let sloped = (battery.recess_in_wedge && battery.follow_underside)
+                .then_some(snapshot.battery_sloped_plane.as_ref())
+                .flatten();
+            let points = crate::mechanical::part_geometry::effective_battery_keepout(
+                battery,
+                sloped,
+                snapshot.clearance,
+            );
             Some(Lowered {
                 target_id: "battery".into(),
                 shapes: vec![shape(
