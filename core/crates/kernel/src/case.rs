@@ -67,29 +67,7 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
             regions: Vec::new(),
         });
     }
-    let regions = if ir.body.clearance == 0.0 {
-        group_contours(
-            clean_unoffset_contours(&ir.contours, &ir.body.id)?,
-            &ir.body.id,
-        )?
-    } else {
-        let input = normalize_contours(&ir.contours, &ir.body.id)?;
-        offset_shapes(&input, ir.body.clearance, &ir.body.id, "offset")?
-            .into_iter()
-            .filter_map(|shape| {
-                let outer = shape.first()?;
-                Some((
-                    from_path(outer),
-                    shape
-                        .iter()
-                        .skip(1)
-                        .filter(|path| signed_area_i128(path) < 0)
-                        .map(|path| from_path(path))
-                        .collect(),
-                ))
-            })
-            .collect()
-    };
+    let regions = clearance_regions(&ir.contours, ir.body.clearance, &ir.body.id)?;
     if regions.is_empty() {
         return Err(format!(
             "Case body '{}' requires at least one outer contour after clearance",
@@ -794,39 +772,76 @@ fn offset_single(path: &[Vec2], distance: f64, id: &str) -> Result<Vec<Vec<Vec2>
         .collect())
 }
 
-// Offset only the outer contours on the shared 0.001 mm grid without building
-// a dummy `CaseIR`/`CaseAssemblyIR`/`CaseBody`. Factored from the
-// clearance path in `prepare`: normalize once, run one `outline`, and keep
-// the first ring of every booleaned shape as an outer contour. Error text
-// uses the caller-supplied body `id`, matching `prepare` diagnostics.
+/// The clearance path shared by `prepare` and the dummy-free offset helpers:
+/// at zero clearance, clean, validate, and group the contours; otherwise
+/// normalize once, run one `outline`, and keep the first ring of every
+/// booleaned shape as its exterior with the surviving holes. Error text uses
+/// the caller-supplied body `id`, matching `prepare` diagnostics.
+fn clearance_regions(
+    contours: &[Contour],
+    amount: f64,
+    id: &str,
+) -> Result<Vec<ProfileRegion>, String> {
+    if !amount.is_finite() || amount < 0.0 {
+        return Err(format!("Case body '{id}' clearance must be non-negative"));
+    }
+    if amount == 0.0 {
+        return group_contours(clean_unoffset_contours(contours, id)?, id);
+    }
+    let input = normalize_contours(contours, id)?;
+    Ok(offset_shapes(&input, amount, id, "offset")?
+        .into_iter()
+        .filter_map(|shape| {
+            let outer = shape.first()?;
+            Some((
+                from_path(outer),
+                shape
+                    .iter()
+                    .skip(1)
+                    .filter(|path| signed_area_i128(path) < 0)
+                    .map(|path| from_path(path))
+                    .collect(),
+            ))
+        })
+        .collect())
+}
+
+/// Offset contours outward by an explicit clearance on the shared 0.001 mm
+/// grid without building a dummy `CaseIR`/`CaseAssemblyIR`/`CaseBody`.
+/// Returns each resulting exterior followed by the holes that survive the
+/// offset; holes that collapse disappear and touching exteriors merge.
+pub fn offset_contours(
+    contours: &[Contour],
+    amount: f64,
+    id: &str,
+) -> Result<Vec<Contour>, String> {
+    Ok(clearance_regions(contours, amount, id)?
+        .into_iter()
+        .flat_map(|(outer, holes)| {
+            std::iter::once(Contour {
+                points: outer,
+                hole: false,
+            })
+            .chain(
+                holes
+                    .into_iter()
+                    .map(|points| Contour { points, hole: true }),
+            )
+        })
+        .collect())
+}
+
+/// Offset only the outer contours; holes are the caller's passthrough.
 pub fn offset_outer_contours(
     contours: &[Contour],
     amount: f64,
     id: &str,
 ) -> Result<Vec<Contour>, String> {
-    if !amount.is_finite() || amount < 0.0 {
-        return Err(format!("Case body '{id}' clearance must be non-negative"));
-    }
-    if amount == 0.0 {
-        // Mirror `prepare` at zero clearance: clean, validate, and group,
-        // returning the region outers (holes are the caller's passthrough).
-        return Ok(group_contours(clean_unoffset_contours(contours, id)?, id)?
-            .into_iter()
-            .map(|(outer, _)| Contour {
-                points: outer,
-                hole: false,
-            })
-            .collect());
-    }
-    let input = normalize_contours(contours, id)?;
-    let shapes = offset_shapes(&input, amount, id, "offset")?;
-    Ok(shapes
+    Ok(clearance_regions(contours, amount, id)?
         .into_iter()
-        .filter_map(|shape| {
-            shape.first().map(|outer| Contour {
-                points: from_path(outer),
-                hole: false,
-            })
+        .map(|(outer, _)| Contour {
+            points: outer,
+            hole: false,
         })
         .collect())
 }
