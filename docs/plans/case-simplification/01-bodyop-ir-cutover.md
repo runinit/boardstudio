@@ -653,7 +653,7 @@ python3 docs/plans/clean-slate-reduction/check_reduction.py \
 | --- | --- | --- | --- | --- | --- |
 | **1A** | `DatumSolveInput`, `ResolvedUnderside`, `ShellBuilder`, arc-native `BodyDetails` | Done | `335d12a9d` | *(bundled w/ 1B)* | `check.py quick` green (2920 native tests) |
 | **1B** | Direct `BodyOp` emission across all compilers/gasket/joints/ports/attachments/sculpting + delete `exact_lowering.rs` / `FilletOps` + golden parity | Done | `122b72981` | Crux Alpha: pass, 0 Blocker/High, M1 fixed in 7eb95bdc2 | `check.py quick` green (2923 tests); golden parity `matrix_housings_preserve_legacy_geometry` + `core_cnc_shell_fillet_ops` pass; `body_ir_inventory` 0 empty-ops bodies |
-| **1C** | `CasePcbSource::drills` migration + `web/` reader migrations + `BodyRole` cleanup | Pending | — | *(bundled w/ 1D)* | — |
+| **1C** | `CasePcbSource::drills` migration + `web/` reader migrations + `BodyRole` cleanup | Done | `789678f86` | *(bundled w/ 1D)* | `check.py quick` green (2925 tests); providers refreshed, wasm cad check pass |
 | **1D** | Atomic `contracts/rust` cutover + `support_owner.rs` eviction + `cad/core` `build_regions`/`preview_regions` deletion + `check_reduction.py` + closeout | Pending | — | Pending | — |
 
 ### Ready-to-Use Coordinator Kickoff Prompt
