@@ -2,7 +2,7 @@
   "archive": [
     {
       "buffers": [
-        "1098:e034ed44ad99bf56"
+        "1099:348554c6488eebe0"
       ],
       "kind": "pack-project",
       "reply": {
@@ -23,12 +23,12 @@
           }
         ],
         "kind": "unpacked",
-        "projectJson": "{\"assets\":[{\"id\":\"asset-id\",\"mediaType\":\"model/step\",\"name\":\"component.step\",\"sha256\":\"900b068e090cf03c8263fe9f2d1e3aa9c5a7d91ecf8530e60a8257c0aa03a048\"}],\"boards\":[{\"id\":\"board\",\"name\":\"Boundary board\",\"netIds\":[],\"outlineIds\":[],\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"thickness\":1.6}],\"constraints\":[],\"definitions\":[{\"courtyard\":[],\"id\":\"switch\",\"kind\":\"switch\",\"name\":\"Switch\",\"pads\":[]}],\"format\":\"boardstudio/v2\",\"formatVersion\":9,\"futureField\":{\"preserve\":true},\"id\":\"boundary-fixture\",\"materials\":[],\"matrices\":[{\"cells\":[{\"column\":0,\"enabled\":false,\"row\":1},{\"column\":1,\"enabled\":false,\"row\":1},{\"column\":2,\"enabled\":false,\"row\":1}],\"columnLayout\":[{\"splay\":0,\"stagger\":0},{\"splay\":15,\"splayOrigin\":{\"x\":-15,\"y\":-22},\"stagger\":2},{\"splay\":-8,\"stagger\":-1}],\"columns\":3,\"definitionId\":\"switch\",\"id\":\"matrix\",\"origin\":{\"x\":7,\"y\":-3},\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"pitch\":{\"x\":19,\"y\":19},\"rows\":3}],\"name\":\"Boundary fixture\",\"nets\":[],\"outline\":[],\"parameters\":{},\"parts\":[{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c0\",\"pose\":{\"at\":{\"x\":0,\"y\":0},\"rotation\":0},\"reference\":\"S1\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c1\",\"pose\":{\"at\":{\"x\":19,\"y\":0},\"rotation\":3},\"reference\":\"S2\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c2\",\"pose\":{\"at\":{\"x\":38,\"y\":0},\"rotation\":6},\"reference\":\"S3\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c0\",\"pose\":{\"at\":{\"x\":0,\"y\":-38},\"rotation\":9},\"reference\":\"S4\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c1\",\"pose\":{\"at\":{\"x\":19,\"y\":-38},\"rotation\":12},\"reference\":\"S5\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c2\",\"pose\":{\"at\":{\"x\":38,\"y\":-38},\"rotation\":15},\"reference\":\"S6\",\"side\":\"front\"}],\"revision\":0,\"scripts\":[]}"
+        "projectJson": "{\"assets\":[{\"id\":\"asset-id\",\"mediaType\":\"model/step\",\"name\":\"component.step\",\"sha256\":\"900b068e090cf03c8263fe9f2d1e3aa9c5a7d91ecf8530e60a8257c0aa03a048\"}],\"boards\":[{\"id\":\"board\",\"name\":\"Boundary board\",\"netIds\":[],\"outlineIds\":[],\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"thickness\":1.6}],\"constraints\":[],\"definitions\":[{\"courtyard\":[],\"id\":\"switch\",\"kind\":\"switch\",\"name\":\"Switch\",\"pads\":[]}],\"format\":\"boardstudio/v2\",\"formatVersion\":10,\"futureField\":{\"preserve\":true},\"id\":\"boundary-fixture\",\"materials\":[],\"matrices\":[{\"cells\":[{\"column\":0,\"enabled\":false,\"row\":1},{\"column\":1,\"enabled\":false,\"row\":1},{\"column\":2,\"enabled\":false,\"row\":1}],\"columnLayout\":[{\"splay\":0,\"stagger\":0},{\"splay\":15,\"splayOrigin\":{\"x\":-15,\"y\":-22},\"stagger\":2},{\"splay\":-8,\"stagger\":-1}],\"columns\":3,\"definitionId\":\"switch\",\"id\":\"matrix\",\"origin\":{\"x\":7,\"y\":-3},\"partIds\":[\"matrix/matrix/r0c0\",\"matrix/matrix/r0c1\",\"matrix/matrix/r0c2\",\"matrix/matrix/r2c0\",\"matrix/matrix/r2c1\",\"matrix/matrix/r2c2\"],\"pitch\":{\"x\":19,\"y\":19},\"rows\":3}],\"name\":\"Boundary fixture\",\"nets\":[],\"outline\":[],\"parameters\":{},\"parts\":[{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c0\",\"pose\":{\"at\":{\"x\":0,\"y\":0},\"rotation\":0},\"reference\":\"S1\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c1\",\"pose\":{\"at\":{\"x\":19,\"y\":0},\"rotation\":3},\"reference\":\"S2\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r0c2\",\"pose\":{\"at\":{\"x\":38,\"y\":0},\"rotation\":6},\"reference\":\"S3\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c0\",\"pose\":{\"at\":{\"x\":0,\"y\":-38},\"rotation\":9},\"reference\":\"S4\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c1\",\"pose\":{\"at\":{\"x\":19,\"y\":-38},\"rotation\":12},\"reference\":\"S5\",\"side\":\"front\"},{\"definitionId\":\"switch\",\"id\":\"matrix/matrix/r2c2\",\"pose\":{\"at\":{\"x\":38,\"y\":-38},\"rotation\":15},\"reference\":\"S6\",\"side\":\"front\"}],\"revision\":0,\"scripts\":[]}"
       }
     },
     {
       "buffers": [
-        "972:77c141b989b7eb48"
+        "973:f0195cf8d28b4f13"
       ],
       "kind": "pack-files",
       "reply": {
@@ -42,13 +42,13 @@
       ],
       "kind": "unpack-project",
       "reply": {
-        "bodyDigest": "2453:3666705602bd060e",
+        "bodyDigest": "2454:9dacb50dbb82c438",
         "kind": "unpacked"
       }
     },
     {
       "buffers": [
-        "958:a7d8688aa6187127"
+        "959:efb6dfd4984aa78c"
       ],
       "kind": "pack-files",
       "reply": {
@@ -95,7 +95,7 @@
     },
     {
       "buffers": [
-        "4196499:b521e7715d3548d1"
+        "4196499:af8c31710e6bd2c6"
       ],
       "kind": "pack-project",
       "reply": {
@@ -109,7 +109,7 @@
       ],
       "kind": "unpack-project",
       "reply": {
-        "bodyDigest": "2366:6d08f76323b196ba",
+        "bodyDigest": "2367:be848440efc9f722",
         "kind": "unpacked"
       }
     }
@@ -146,7 +146,7 @@
           }
         ],
         "format": "boardstudio/v2",
-        "formatVersion": 9,
+        "formatVersion": 10,
         "id": "boundary-fixture",
         "materials": [],
         "matrices": [
@@ -1052,7 +1052,7 @@
       }
     },
     {
-      "bodyDigest": "10001:48dec9177baf24fb",
+      "bodyDigest": "10002:f5a55d3e44638f8f",
       "documentKeys": [
         "assets",
         "boards",
@@ -4019,7 +4019,7 @@
       ]
     },
     {
-      "bodyDigest": "10002:8cc4a7a5abfe4ca8",
+      "bodyDigest": "10003:da4b5c23dec247ec",
       "documentKeys": [
         "assets",
         "boards",
@@ -4086,7 +4086,7 @@
           }
         ],
         "format": "boardstudio/v2",
-        "formatVersion": 9,
+        "formatVersion": 10,
         "id": "boundary-fixture",
         "materials": [],
         "matrices": [
@@ -5016,7 +5016,7 @@
       "revision": 1
     },
     {
-      "bodyDigest": "10118:54c4586ec53a8219",
+      "bodyDigest": "10119:d1301ea9a835679d",
       "documentKeys": [
         "assets",
         "boards",
@@ -5053,7 +5053,7 @@
       ]
     },
     {
-      "bodyDigest": "10229:28810b09f05b86bd",
+      "bodyDigest": "10230:08222874185c4769",
       "documentKeys": [
         "assets",
         "boards",
@@ -5115,7 +5115,7 @@
       ]
     },
     {
-      "bodyDigest": "10373:6e324616bb4167f1",
+      "bodyDigest": "10374:b92119b8d20c12cd",
       "documentKeys": [
         "assets",
         "boards",
@@ -5152,7 +5152,7 @@
       ]
     },
     {
-      "bodyDigest": "10546:30474089cb066635",
+      "bodyDigest": "10521:a81379c1eaac72b0",
       "documentKeys": [
         "assets",
         "boards",
@@ -5190,7 +5190,7 @@
       ]
     },
     {
-      "bodyDigest": "11860:0990c7fa7ad64080",
+      "bodyDigest": "11835:280ea05f1b23ad85",
       "documentKeys": [
         "assets",
         "boards",
@@ -5229,7 +5229,7 @@
       ]
     },
     {
-      "bodyDigest": "11800:05725e0b9774aaa9",
+      "bodyDigest": "11775:f2d42583da5d9180",
       "documentKeys": [
         "assets",
         "boards",
@@ -5268,7 +5268,7 @@
       ]
     },
     {
-      "bodyDigest": "11912:276c1e4974925bd9",
+      "bodyDigest": "11887:90a24a61f0480df0",
       "documentKeys": [
         "assets",
         "boards",
@@ -5326,7 +5326,7 @@
       ]
     },
     {
-      "bodyDigest": "11956:afe04ff3f1a6d759",
+      "bodyDigest": "11931:cd592f88f73ce450",
       "documentKeys": [
         "assets",
         "boards",
@@ -5384,7 +5384,7 @@
       ]
     },
     {
-      "bodyDigest": "11998:ffd45a666958c449",
+      "bodyDigest": "11973:47d42d6c3fdeeb98",
       "documentKeys": [
         "assets",
         "boards",
@@ -5442,7 +5442,7 @@
       ]
     },
     {
-      "bodyDigest": "12055:f14daeccfac9a337",
+      "bodyDigest": "12030:1e26daf9adeb2e64",
       "documentKeys": [
         "assets",
         "boards",
@@ -5481,7 +5481,7 @@
       ]
     },
     {
-      "bodyDigest": "17074:f2e15707e2e31756",
+      "bodyDigest": "17049:eb2af9d097ef2577",
       "documentKeys": [
         "assets",
         "boards",
@@ -5520,7 +5520,7 @@
       ]
     },
     {
-      "bodyDigest": "17030:357e2d89a28081d3",
+      "bodyDigest": "17005:7d00fe6f863c4ad2",
       "documentKeys": [
         "assets",
         "boards",
@@ -5559,7 +5559,7 @@
       ]
     },
     {
-      "bodyDigest": "17073:beb419a258461462",
+      "bodyDigest": "17048:0982ded65d6850c9",
       "documentKeys": [
         "assets",
         "boards",
@@ -5598,7 +5598,7 @@
       ]
     },
     {
-      "bodyDigest": "17043:637fed34e01c85fa",
+      "bodyDigest": "17018:399fd913f8546201",
       "documentKeys": [
         "assets",
         "boards",
@@ -5637,7 +5637,7 @@
       ]
     },
     {
-      "bodyDigest": "17977:8f84f1f2e30c5f05",
+      "bodyDigest": "17873:57e81ec4a01e1f6a",
       "documentKeys": [
         "assets",
         "boards",
@@ -5696,7 +5696,7 @@
       ]
     },
     {
-      "bodyDigest": "22892:487fc390066df694",
+      "bodyDigest": "22832:0677cc59647494df",
       "documentKeys": [
         "assets",
         "boards",
@@ -5736,7 +5736,7 @@
       ]
     },
     {
-      "bodyDigest": "22646:c11145d9b29b506e",
+      "bodyDigest": "22586:e301cda64bd49f51",
       "documentKeys": [
         "assets",
         "boards",
@@ -5776,7 +5776,7 @@
       ]
     },
     {
-      "bodyDigest": "18302:fcfa9b7910bdc2a2",
+      "bodyDigest": "18198:6570bfcc42f2eb73",
       "documentKeys": [
         "assets",
         "boards",
@@ -5816,7 +5816,7 @@
       ]
     },
     {
-      "bodyDigest": "18517:60fc8f562c5dc1ec",
+      "bodyDigest": "18413:4b5cbf7c80d701b5",
       "documentKeys": [
         "assets",
         "boards",
@@ -5856,7 +5856,7 @@
       ]
     },
     {
-      "bodyDigest": "18454:a7dbde13471f62dd",
+      "bodyDigest": "18350:4ae8286bff72e4e4",
       "documentKeys": [
         "assets",
         "boards",
@@ -5896,7 +5896,7 @@
       ]
     },
     {
-      "bodyDigest": "5653:683908631b8c317d",
+      "bodyDigest": "5549:cf81e3f5173fe1c0",
       "documentKeys": [
         "assets",
         "boards",
@@ -5935,7 +5935,7 @@
       ]
     },
     {
-      "bodyDigest": "6918:fa7ec6832032ff80",
+      "bodyDigest": "6814:bf3c6e6316374ced",
       "documentKeys": [
         "assets",
         "boards",
@@ -5974,7 +5974,7 @@
       ]
     },
     {
-      "bodyDigest": "6179:c2de174dae9b8554",
+      "bodyDigest": "6075:b2ddd83d3c6fe6e7",
       "documentKeys": [
         "assets",
         "boards",
@@ -6013,7 +6013,7 @@
       ]
     },
     {
-      "bodyDigest": "6152:43a897247d72ace0",
+      "bodyDigest": "6048:bae7d50a3aa8229d",
       "documentKeys": [
         "assets",
         "boards",
@@ -6052,7 +6052,7 @@
       ]
     },
     {
-      "bodyDigest": "6177:474083dc96b252b4",
+      "bodyDigest": "6073:d00322f34cf1bacb",
       "documentKeys": [
         "assets",
         "boards",
@@ -6091,7 +6091,7 @@
       ]
     },
     {
-      "bodyDigest": "6176:a7fc373850ffeb52",
+      "bodyDigest": "6072:91d6e59dd38b312b",
       "documentKeys": [
         "assets",
         "boards",
@@ -6130,7 +6130,7 @@
       ]
     },
     {
-      "bodyDigest": "6518:07fbce1960ca62c7",
+      "bodyDigest": "6414:d69d18c980f1980e",
       "documentKeys": [
         "assets",
         "boards",
@@ -6169,7 +6169,7 @@
       ]
     },
     {
-      "bodyDigest": "6207:6600021117b93d4c",
+      "bodyDigest": "6103:fa791e5732ab92af",
       "documentKeys": [
         "assets",
         "boards",
@@ -6208,7 +6208,7 @@
       ]
     },
     {
-      "bodyDigest": "8402:2c765670112850ff",
+      "bodyDigest": "8298:552eeaba4c4c5240",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6249,7 +6249,7 @@
       ]
     },
     {
-      "bodyDigest": "7137:211b9e4c40ca72e2",
+      "bodyDigest": "7033:0fe2682b4d61fa33",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6289,7 +6289,7 @@
       ]
     },
     {
-      "bodyDigest": "7188:35f88bf52e0e8083",
+      "bodyDigest": "7084:ab85b42fafa56466",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6329,7 +6329,7 @@
       ]
     },
     {
-      "bodyDigest": "7198:f98312ee8d17d632",
+      "bodyDigest": "7094:2723830acd662463",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6369,7 +6369,7 @@
       ]
     },
     {
-      "bodyDigest": "8485:edf7aacb3fc05462",
+      "bodyDigest": "8381:cb44a7b5b99f0a51",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6410,7 +6410,7 @@
       ]
     },
     {
-      "bodyDigest": "7222:53c953be0de6b538",
+      "bodyDigest": "7118:e1478feaf37d2ec9",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6450,7 +6450,7 @@
       ]
     },
     {
-      "bodyDigest": "7189:95734864b82bdcfc",
+      "bodyDigest": "7085:b3c0072f230a863d",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6490,7 +6490,7 @@
       ]
     },
     {
-      "bodyDigest": "7608:4f95f3d38e8b83ce",
+      "bodyDigest": "7504:1f08e2b5cbef4577",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6530,7 +6530,7 @@
       ]
     },
     {
-      "bodyDigest": "8304:ed8417801c430de6",
+      "bodyDigest": "8200:949b095a5ecd1ca7",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6570,7 +6570,7 @@
       ]
     },
     {
-      "bodyDigest": "8318:919887fac6602e29",
+      "bodyDigest": "8214:bda2ad46c5b4a8b0",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6610,7 +6610,7 @@
       ]
     },
     {
-      "bodyDigest": "9298:1f3f66f29103e396",
+      "bodyDigest": "9194:8d68709d5e99c745",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6650,7 +6650,7 @@
       ]
     },
     {
-      "bodyDigest": "8990:2c74091e23ab0a6b",
+      "bodyDigest": "8886:320443e055e7566e",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6690,7 +6690,7 @@
       ]
     },
     {
-      "bodyDigest": "9036:d8ccb8d7831f2431",
+      "bodyDigest": "8932:24a6dacf8a80f124",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6730,7 +6730,7 @@
       ]
     },
     {
-      "bodyDigest": "9492:da9515c6a6858a4f",
+      "bodyDigest": "9388:c8e51589d74b7c5e",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6770,7 +6770,7 @@
       ]
     },
     {
-      "bodyDigest": "9467:f900b789d0e9ed0c",
+      "bodyDigest": "9363:d30d319769277a77",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6810,7 +6810,7 @@
       ]
     },
     {
-      "bodyDigest": "9516:6b372e53009e90ba",
+      "bodyDigest": "9412:461adc70db6b71db",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6850,7 +6850,7 @@
       ]
     },
     {
-      "bodyDigest": "9494:2e412e1c6dbf7965",
+      "bodyDigest": "9390:b87cc4551022cce4",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6890,7 +6890,7 @@
       ]
     },
     {
-      "bodyDigest": "9476:9b5cb5c7b643061c",
+      "bodyDigest": "9372:987dbec9b23715d1",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6930,7 +6930,7 @@
       ]
     },
     {
-      "bodyDigest": "9518:4ec845bc761769ad",
+      "bodyDigest": "9414:fe98642c0fbedfb6",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -6988,7 +6988,7 @@
       ]
     },
     {
-      "bodyDigest": "9500:75bb82d8c84e2290",
+      "bodyDigest": "9396:0d9c77b47d7d424d",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -7028,7 +7028,7 @@
       ]
     },
     {
-      "bodyDigest": "9531:66a3ea5614911055",
+      "bodyDigest": "9427:fe2e8631e4bf16ec",
       "documentKeys": [
         "assets",
         "boardOutlines",
@@ -7090,7 +7090,7 @@
     }
   ],
   "derivedMirror": {
-    "formatVersion": 9,
+    "formatVersion": 10,
     "previewX": 6.0,
     "redoX": 6.0,
     "reopenedX": 6.0,
