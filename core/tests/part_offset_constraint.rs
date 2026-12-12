@@ -539,7 +539,8 @@ fn dragging_the_authority_retunes_a_saved_linked_target() {
             "pairs": [{
                 "id": "pair", "members": ["alpha-instance", "beta-instance"], "constructionSource": "alpha-instance",
                 "mapping": {"at": {"x": 20, "y": 0}, "rotation": 0},
-                "construction": {"method": "printed", "mount": "tray", "integratedPlateFrame": false,
+                "construction": {"method": "printed",
+                    "architecture": {"kind": "tray", "profile": "recessed"},
                     "plateThickness": 1.5, "plateFoamThickness": 0, "bottomFoamThickness": 0,
                     "bottomThickness": 1.5, "plateToPcb": 5, "wallThickness": 2, "clearance": 0.2},
                 "halves": {"sourceBoardId": "alpha", "mirrorBoardId": "beta"}

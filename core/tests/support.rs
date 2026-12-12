@@ -54,12 +54,15 @@ pub(crate) mod fixture {
 
     pub fn mechanical(board_id: &str) -> MechanicalConfiguration {
         // Explicitly empty closure mounts prevent unrelated edits from initializing them.
+        // The rigid shell carries no battery, so the derived battery height is 0.
         serde_json::from_value(json!({
-            "boardId": board_id, "method": "printed", "mount": "rigid",
+            "boardId": board_id, "method": "printed",
+            "architecture": {"kind": "rigid", "integratedPlateFrame": false,
+                "bottomStyle": "shell", "middleFrame": false},
             "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.4, "batteryHeight": 4.0, "bottomThickness": 3.0,
+            "bottomFoamThickness": 0.4, "bottomThickness": 3.0,
             "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
-            "bottomStyle": "shell", "middleFrame": false, "openingAllowance": 0.25,
+            "openingAllowance": 0.25,
             "mounts": [], "closureMounts": [], "profiles": []
         }))
         .unwrap()

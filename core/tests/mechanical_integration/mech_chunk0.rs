@@ -86,7 +86,7 @@ fn a_linked_closure_mount_projects_generated_holes_on_both_halves() {
     let mut document = pair_document();
     for instance in document.hardware.as_mut().unwrap().instances.iter_mut() {
         instance.mechanical.as_mut().unwrap().closure_mounts =
-            Some(vec![mount("closure-1", 3.0, 4.0)]);
+            Some(vec![screw_closure_mount(mount("closure-1", 3.0, 4.0))]);
     }
     apply_with_template(
         &mut document,
@@ -121,7 +121,7 @@ fn a_linked_closure_mount_projects_generated_holes_on_both_halves() {
                 .as_ref()
                 .unwrap()
                 .iter()
-                .all(|mount| mount.id != "closure-1"),
+                .all(|mount| mount.mount.id != "closure-1"),
             "linked geometry must not be stored on the half"
         );
     }
@@ -146,7 +146,7 @@ fn removing_the_last_generated_hole_needs_no_mounting_hole_template() {
 
     let mut document = document();
     let mut configuration = fixture::mechanical("board");
-    configuration.closure_mounts = Some(vec![mount("closure-1", 4.0, 0.0)]);
+    configuration.closure_mounts = Some(vec![screw_closure_mount(mount("closure-1", 4.0, 0.0))]);
     document.mechanical = Some(configuration);
 
     // First edit creates the generated clearance hole.
@@ -246,26 +246,30 @@ fn a_local_delete_affects_only_that_half() {
     );
 }
 
-/// Enabling a legacy second half is not a no-op for closures: it resolves from the shared
-/// source, so it already has a configuration, but its closure list is absent. Enable
+/// Enabling an unconfigured second half is not a no-op for closures: it
+/// materializes a configuration, but its closure list is absent. Enable
 /// initializes that list from its own outline (generator-parameters ticket 06, finding B).
 
 #[test]
-fn enabling_a_legacy_second_half_initializes_its_closure_mounts() {
+fn enabling_an_unconfigured_second_half_initializes_its_closure_mounts() {
     use boardstudio_core::mechanical::edit::apply;
     use boardstudio_core::mechanical::effective_inputs;
 
     let (mut document, accepted) = two_unconfigured_halves();
     apply(&mut document, &accepted, &enable_edit("a")).unwrap();
-    apply(
-        &mut document,
-        &accepted,
-        &with_template(
-            instance_target("a"),
-            MechanicalChange::SetMount(boardstudio_core::model::MechanicalMount::Rigid),
-        ),
-    )
-    .unwrap();
+    // Both halves resolve under the same rigid stack so their identical
+    // outlines propose the same mounts.
+    for id in ["a", "b"] {
+        apply(
+            &mut document,
+            &accepted,
+            &with_template(
+                instance_target(id),
+                MechanicalChange::SetArchitecture(rigid_architecture()),
+            ),
+        )
+        .unwrap();
+    }
     if let Some(inst) = document
         .hardware
         .as_mut()
@@ -585,174 +589,224 @@ fn a_generic_addition_on_a_paired_half_joins_the_pair() {
 }
 
 #[test]
-fn a_legacy_halves_shared_field_edit_reads_back() {
-    let mut document = legacy_halves_document();
-    let changed = set_wall_thickness(&mut document, "left", 4.0).unwrap();
+fn an_unconfigured_half_edit_materializes_locally() {
+    let (mut document, accepted) = unconfigured_halves_document();
+    let changed = boardstudio_core::mechanical::edit::apply(
+        &mut document,
+        &accepted,
+        &crate::support::session::mechanical_edit(
+            instance_target("left"),
+            MechanicalChange::SetDimension {
+                field: MechanicalDimension::WallThickness,
+                value: 4.0,
+            },
+            false,
+        ),
+    )
+    .unwrap();
     assert!(!changed.is_empty(), "the edit is a change: {changed:?}");
 
-    // The shared source the legacy halves overlay must carry the edit.
+    // The edited half materializes its own configuration carrying the edit.
     assert_eq!(
-        document
-            .hardware
-            .as_ref()
-            .unwrap()
-            .shared_construction
-            .as_ref()
-            .unwrap()
-            .wall_thickness,
+        stored_configuration(&document, "left").wall_thickness,
         4.0,
-        "the legacy shared source carries the edited value"
+        "the edited half stores the edited value"
     );
 
-    // Every legacy half that shares the source reads the new value, with no silent local
-    // override and without converting ownership.
+    // The other halves stay unconfigured and keep their local ownership.
     for id in ["left", "right", "third"] {
-        let inputs = instance_inputs(&document, id);
-        assert_eq!(
-            inputs.configuration.wall_thickness, 4.0,
-            "{id} reads the edited shared value"
-        );
         assert_eq!(
             stored_instance(&document, id).construction_ownership,
-            MechanicalConstructionOwnership::Legacy,
-            "{id} keeps its legacy ownership"
+            MechanicalConstructionOwnership::Local,
+            "{id} keeps its local ownership"
+        );
+    }
+    for id in ["right", "third"] {
+        assert!(
+            stored_instance(&document, id).mechanical.is_none(),
+            "{id} stays unconfigured"
         );
     }
 }
 
 #[test]
-fn every_shared_construction_family_lands_in_the_legacy_source() {
-    use boardstudio_core::model::MechanicalMount;
+fn every_construction_family_edit_lands_on_the_edited_half() {
+    use boardstudio_core::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
+        GasketPadSpec, GasketStyle, GasketTuningSpec, MechanicalBottomStyle, PlateMode,
+    };
 
-    fn legacy_ownership(document: &ProjectDoc, id: &str) -> MechanicalConstructionOwnership {
+    fn local_ownership(document: &ProjectDoc, id: &str) -> MechanicalConstructionOwnership {
         stored_instance(document, id).construction_ownership
     }
 
+    let gasket = || {
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: None,
+        })
+    };
+    let rigid_middle_frame = || {
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: MechanicalBottomStyle::Shell,
+            middle_frame: true,
+        })
+    };
+    let rigid_integrated_frame = || {
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Rigid {
+            integrated_plate_frame: true,
+            bottom_style: MechanicalBottomStyle::Shell,
+            middle_frame: false,
+        })
+    };
+
     type Check = fn(&MechanicalConfiguration) -> bool;
-    let cases: Vec<(&str, MechanicalChange, Check)> = vec![
+    let cases: Vec<(&str, Vec<MechanicalChange>, Check)> = vec![
         (
             "wall thickness",
-            MechanicalChange::SetDimension {
+            vec![MechanicalChange::SetDimension {
                 field: MechanicalDimension::WallThickness,
                 value: 4.0,
-            },
+            }],
             |configuration| configuration.wall_thickness == 4.0,
         ),
         (
             "plate thickness",
-            MechanicalChange::SetDimension {
+            vec![MechanicalChange::SetDimension {
                 field: MechanicalDimension::PlateThickness,
                 value: 2.0,
-            },
+            }],
             |configuration| configuration.plate_thickness == 2.0,
         ),
         (
             "plate foam",
-            MechanicalChange::SetDimension {
+            vec![MechanicalChange::SetDimension {
                 field: MechanicalDimension::PlateFoamThickness,
                 value: 0.8,
-            },
+            }],
             |configuration| configuration.plate_foam_thickness == 0.8,
         ),
         (
             "bottom foam",
-            MechanicalChange::SetDimension {
+            vec![MechanicalChange::SetDimension {
                 field: MechanicalDimension::BottomFoamThickness,
                 value: 0.9,
-            },
+            }],
             |configuration| configuration.bottom_foam_thickness == 0.9,
         ),
         (
             "bottom thickness",
-            MechanicalChange::SetDimension {
+            vec![MechanicalChange::SetDimension {
                 field: MechanicalDimension::BottomThickness,
                 value: 4.5,
-            },
+            }],
             |configuration| configuration.bottom_thickness == 4.5,
         ),
         (
             "clearance",
-            MechanicalChange::SetDimension {
+            vec![MechanicalChange::SetDimension {
                 field: MechanicalDimension::Clearance,
                 value: 0.45,
-            },
+            }],
             |configuration| configuration.clearance == 0.45,
         ),
         (
             "opening allowance",
-            MechanicalChange::SetDimension {
+            vec![MechanicalChange::SetDimension {
                 field: MechanicalDimension::OpeningAllowance,
                 value: 0.35,
-            },
+            }],
             |configuration| configuration.opening_allowance == Some(0.35),
         ),
         (
             "method (manufacturing)",
-            MechanicalChange::SetMethod(boardstudio_core::model::PlateMethod::Cnc),
+            vec![MechanicalChange::SetMethod(
+                boardstudio_core::model::PlateMethod::Cnc,
+            )],
             |configuration| configuration.method == boardstudio_core::model::PlateMethod::Cnc,
         ),
         (
             "middle frame",
-            MechanicalChange::SetMiddleFrame(true),
-            |configuration| configuration.middle_frame == Some(true),
-        ),
-        (
-            "integrated plate frame",
-            MechanicalChange::SetIntegratedPlateFrame(true),
-            |configuration| configuration.integrated_plate_frame,
-        ),
-        (
-            "closure drive (recipe)",
-            MechanicalChange::SetClosureDrive(boardstudio_core::model::ScrewDrive::Torx),
+            vec![rigid_middle_frame()],
             |configuration| {
-                configuration
-                    .internal_gasket
-                    .as_ref()
-                    .is_some_and(|settings| {
-                        settings.hardware.drive == boardstudio_core::model::ScrewDrive::Torx
-                    })
+                matches!(
+                    configuration.architecture,
+                    EnclosureArchitecture::Rigid {
+                        middle_frame: true,
+                        ..
+                    }
+                )
             },
         ),
         (
-            "mount",
-            MechanicalChange::SetMount(MechanicalMount::Gasket),
-            |configuration| configuration.mount == MechanicalMount::Gasket,
+            "integrated plate frame",
+            vec![rigid_integrated_frame()],
+            |configuration| {
+                matches!(
+                    configuration.architecture,
+                    EnclosureArchitecture::Rigid {
+                        integrated_plate_frame: true,
+                        ..
+                    }
+                )
+            },
         ),
+        (
+            "closure drive (recipe)",
+            vec![
+                gasket(),
+                MechanicalChange::SetClosureDrive(boardstudio_core::model::ScrewDrive::Torx),
+            ],
+            |configuration| {
+                matches!(
+                    &configuration.architecture,
+                    EnclosureArchitecture::Gasket {
+                        closure: CaseClosureSpec::Screws { hardware, .. },
+                        ..
+                    } if hardware.drive == boardstudio_core::model::ScrewDrive::Torx
+                )
+            },
+        ),
+        ("gasket architecture", vec![gasket()], |configuration| {
+            configuration.architecture.is_gasket()
+        }),
     ];
 
-    for (label, change, check) in cases {
-        let mut document = legacy_halves_document();
-        let changed = boardstudio_core::mechanical::edit::apply(
-            &mut document,
-            &[],
-            &crate::support::session::mechanical_edit(
-                instance_target("left"),
-                change.clone(),
-                false,
-            ),
-        )
-        .unwrap_or_else(|error| panic!("{label}: {error}"));
-        assert!(!changed.is_empty(), "{label} is a change: {changed:?}");
+    for (label, changes, check) in cases {
+        let (mut document, accepted) = unconfigured_halves_document();
+        for change in &changes {
+            let changed = boardstudio_core::mechanical::edit::apply(
+                &mut document,
+                &accepted,
+                &crate::support::session::mechanical_edit(
+                    instance_target("left"),
+                    change.clone(),
+                    false,
+                ),
+            )
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert!(!changed.is_empty(), "{label} is a change: {changed:?}");
+        }
 
-        let shared = document
-            .hardware
-            .as_ref()
-            .unwrap()
-            .shared_construction
-            .as_ref()
-            .unwrap();
-        assert!(check(shared), "{label}: the shared source carries the edit");
+        let edited = stored_configuration(&document, "left").clone();
+        assert!(check(&edited), "{label}: the edited half carries the edit");
 
-        for id in ["left", "right", "third"] {
-            let inputs = instance_inputs(&document, id);
+        for id in ["right", "third"] {
             assert!(
-                check(&inputs.configuration),
-                "{label}: {id} reads the edited value back"
+                stored_instance(&document, id).mechanical.is_none(),
+                "{label}: {id} stays unconfigured"
             );
             assert_eq!(
-                legacy_ownership(&document, id),
-                MechanicalConstructionOwnership::Legacy,
-                "{label}: {id} keeps legacy ownership"
+                local_ownership(&document, id),
+                MechanicalConstructionOwnership::Local,
+                "{label}: {id} keeps local ownership"
             );
         }
     }

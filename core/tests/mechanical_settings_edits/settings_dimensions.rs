@@ -175,7 +175,7 @@ fn enable_and_disable_create_and_clear_the_configuration() {
     let created = stored(&doc).clone();
     assert_eq!(created.board_id, "board");
     assert_eq!(created.method, PlateMethod::Printed);
-    assert_eq!(created.mount, MechanicalMount::Tray);
+    assert_eq!(created.architecture, EnclosureArchitecture::default());
     assert_eq!(created.plate_thickness, 1.5);
     assert_eq!(created.wall_thickness, 2.0);
     // Acoustic foam is on by default: MX fallback gap 3.5 mm derives 3.0 mm
@@ -234,7 +234,7 @@ fn enabling_a_wired_battery_uses_reference_defaults_and_preserves_other_settings
     );
     assert_eq!(after.board_id, before.board_id);
     assert_eq!(after.method, before.method);
-    assert_eq!(after.mount, before.mount);
+    assert_eq!(after.architecture, before.architecture);
     assert_eq!(after.plate_thickness, before.plate_thickness);
     assert_eq!(after.plate_to_pcb, before.plate_to_pcb);
     assert_eq!(after.bottom_thickness, before.bottom_thickness);
@@ -268,10 +268,10 @@ fn removing_a_battery_preserves_all_non_battery_settings() {
     let after = stored(&doc);
     assert!(after.battery.is_none());
     // Every user-authored non-battery setting survives; the effective read path may
-    // materialize derived fields such as `batteryHeight` or `stabilizers`.
+    // materialize derived reads such as `battery_height()` or `stabilizers`.
     assert_eq!(after.board_id, before.board_id);
     assert_eq!(after.method, before.method);
-    assert_eq!(after.mount, before.mount);
+    assert_eq!(after.architecture, before.architecture);
     assert_eq!(after.plate_thickness, before.plate_thickness);
     assert_eq!(after.plate_to_pcb, before.plate_to_pcb);
     assert_eq!(after.pcb_thickness, before.pcb_thickness);
@@ -368,7 +368,6 @@ fn wireless_transport_rejects_a_manual_battery_toggle() {
         transport: HardwareTransport::Wireless,
         instances: vec![],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
 
@@ -451,17 +450,13 @@ fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
 #[test]
 fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().internal_gasket = Some(default_internal_gasket());
+    switch_to_gasket(&mut doc);
 
     assert_eq!(
-        set(
+        screw_hardware_of(&set(
             &mut doc,
             MechanicalChange::SetClosureDrive(ScrewDrive::Torx),
-        )
-        .internal_gasket
-        .as_ref()
-        .unwrap()
-        .hardware
+        ))
         .drive,
         ScrewDrive::Torx
     );
@@ -470,7 +465,7 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
         &mut doc,
         MechanicalChange::SetClosureInsertPreset("m2-4".into()),
     );
-    let hardware = &stored(&doc).internal_gasket.as_ref().unwrap().hardware;
+    let hardware = screw_hardware_of(stored(&doc));
     assert_eq!(hardware.id, "custom-m2-4");
     assert_eq!(hardware.thread, "M2 × 0.4");
     assert_eq!(hardware.thread_diameter, 2.0);
@@ -493,84 +488,59 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
     );
 
     assert_eq!(
-        set(
+        screw_hardware_of(&set(
             &mut doc,
             MechanicalChange::SetClosureInstallation(InsertInstallation::Tapped),
-        )
-        .internal_gasket
-        .as_ref()
-        .unwrap()
-        .hardware
+        ))
         .installation,
         InsertInstallation::Tapped
     );
     assert_eq!(
-        set(
+        screw_hardware_of(&set(
             &mut doc,
             MechanicalChange::SetClosureThread("M3 × 0.5".into()),
-        )
-        .internal_gasket
-        .as_ref()
-        .unwrap()
-        .hardware
+        ))
         .thread,
         "M3 × 0.5"
     );
     assert_eq!(
-        set(
+        screw_hardware_of(&set(
             &mut doc,
             MechanicalChange::SetClosureHeadProfile(ScrewHeadProfile::Countersunk),
-        )
-        .internal_gasket
-        .as_ref()
-        .unwrap()
-        .hardware
+        ))
         .head_profile,
         ScrewHeadProfile::Countersunk
     );
     assert_eq!(
-        set(
+        screw_hardware_of(&set(
             &mut doc,
             MechanicalChange::SetClosureLengthDatum(ScrewLengthDatum::Overall),
-        )
-        .internal_gasket
-        .as_ref()
-        .unwrap()
-        .hardware
+        ))
         .length_datum,
         ScrewLengthDatum::Overall
     );
 
     assert_eq!(
-        set(
+        screw_hardware_of(&set(
             &mut doc,
             MechanicalChange::SetClosureScrewLengths(vec![9.0, 11.0]),
-        )
-        .internal_gasket
-        .as_ref()
-        .unwrap()
-        .hardware
+        ))
         .screw_lengths,
         vec![9.0, 11.0]
     );
     assert_eq!(
-        set(&mut doc, MechanicalChange::SetClosureFixedLength(Some(9.0)))
-            .internal_gasket
-            .as_ref()
-            .unwrap()
-            .hardware
-            .fixed_length,
+        screw_hardware_of(&set(
+            &mut doc,
+            MechanicalChange::SetClosureFixedLength(Some(9.0)),
+        ))
+        .fixed_length,
         Some(9.0)
     );
     assert_eq!(
-        set(
+        screw_hardware_of(&set(
             &mut doc,
             MechanicalChange::SetClosureScrewLengths(vec![10.0, 12.0]),
-        )
-        .internal_gasket
-        .as_ref()
-        .unwrap()
-        .hardware
+        ))
         .fixed_length,
         None,
         "a length no longer offered clears the fixed choice"

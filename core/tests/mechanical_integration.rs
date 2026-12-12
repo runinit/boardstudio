@@ -23,10 +23,12 @@ mod mech_chunk2;
 use boardstudio_core::CommittedScene;
 use boardstudio_core::mechanical::{MechanicalEditDisposition, evaluate_edit};
 use boardstudio_core::model::{
-    Board, BoardContours, Contour, HardwareConfiguration, HardwareTopology, HardwareTransport,
-    MechanicalConfiguration, MechanicalConstructionOwnership, MechanicalFeatureKind,
-    MechanicalFeatureValue, MechanicalOpening, Mount, MountKind, Operation, OutlineFeature,
-    PhysicalBoardInstance, Pose2, ProjectDoc, Vec2,
+    Board, BoardContours, CaseClosureSpec, ClosureMount, ClosureMountKind, Contour,
+    EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketPadSpec, GasketStyle,
+    GasketTuningSpec, HardwareConfiguration, HardwareTopology, HardwareTransport,
+    MechanicalBottomStyle, MechanicalConfiguration, MechanicalConstructionOwnership,
+    MechanicalFeatureKind, MechanicalFeatureValue, MechanicalOpening, Mount, MountKind, Operation,
+    OutlineFeature, PhysicalBoardInstance, PlateMode, Pose2, ProjectDoc, TrayProfile, Vec2,
 };
 use serde_json::json;
 
@@ -40,8 +42,64 @@ fn hardware(instances: Vec<PhysicalBoardInstance>) -> HardwareConfiguration {
         transport: HardwareTransport::None,
         instances,
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
+    }
+}
+
+/// The legacy-implied gasket construction: the pre-ADR-0043 mount default with
+/// 0.2 mm of travel each way, zero lateral clearance, and curated defaults
+/// everywhere else.
+fn gasket_architecture() -> EnclosureArchitecture {
+    EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec {
+            downward_travel_mm: 0.2,
+            upward_travel_mm: 0.2,
+            lateral_clearance_mm: 0.0,
+            ..GasketCompressionSpec::poron_default()
+        },
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: None,
+    }
+}
+
+fn rigid_architecture() -> EnclosureArchitecture {
+    EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    }
+}
+
+fn screw_closure_mount(mount: Mount) -> ClosureMount {
+    ClosureMount::new(ClosureMountKind::Screw, mount)
+}
+
+/// The matrix gasket construction: the legacy-implied 0.2 mm travel pair with
+/// zero lateral clearance over the matrix's manual 20 mm pad layout.
+fn matrix_gasket_architecture() -> EnclosureArchitecture {
+    EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec {
+            downward_travel_mm: 0.2,
+            upward_travel_mm: 0.2,
+            lateral_clearance_mm: 0.0,
+            ..GasketCompressionSpec::poron_default()
+        },
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec {
+            auto_size: false,
+            length_mm: 20.0,
+            ..GasketPadSpec::default()
+        },
+        two_piece: None,
     }
 }
 
@@ -193,25 +251,26 @@ fn mount_at(configuration: &MechanicalConfiguration, id: &str) -> Vec2 {
 // Mounting-hole template validation and projection-optional edits.
 // ---------------------------------------------------------------------------
 
-/// A legacy half with no stored configuration of its own, on its own board.
-fn unconfigured_legacy(id: &str) -> PhysicalBoardInstance {
+/// A half with no stored configuration of its own, on its own board.
+fn unconfigured_half(id: &str) -> PhysicalBoardInstance {
     paired_instance(
         id,
         &format!("board-{id}"),
         "controller",
         None,
-        MechanicalConstructionOwnership::Legacy,
+        MechanicalConstructionOwnership::Local,
     )
 }
 
-fn stored_closure_mounts(document: &ProjectDoc, instance_id: &str) -> Option<Vec<Mount>> {
+fn stored_closure_mounts(document: &ProjectDoc, instance_id: &str) -> Option<Vec<ClosureMount>> {
     stored_instance(document, instance_id)
         .mechanical
         .as_ref()
         .and_then(|configuration| configuration.closure_mounts.clone())
 }
 
-/// Two legacy halves, each on its own board, and the accepted contours of both.
+/// Two halves with no stored configuration, each on its own board, and the
+/// accepted contours of both.
 fn two_unconfigured_halves() -> (ProjectDoc, Vec<BoardContours>) {
     let mut document = ProjectDoc::empty("doc", "Fixture");
     document.boards.push(board("board-a"));
@@ -219,7 +278,7 @@ fn two_unconfigured_halves() -> (ProjectDoc, Vec<BoardContours>) {
     document.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Split,
         transport: HardwareTransport::Wired,
-        ..hardware(vec![unconfigured_legacy("a"), unconfigured_legacy("b")])
+        ..hardware(vec![unconfigured_half("a"), unconfigured_half("b")])
     });
     let accepted = vec![
         BoardContours {
@@ -242,7 +301,7 @@ fn small_rect() -> Contour {
     rect_contour(10.0, 5.0)
 }
 
-fn closure_mounts(document: &ProjectDoc) -> Vec<Mount> {
+fn closure_mounts(document: &ProjectDoc) -> Vec<ClosureMount> {
     document
         .mechanical
         .as_ref()
@@ -416,8 +475,10 @@ fn cross_board_closure_document() -> ProjectDoc {
     document.boards.push(board("narrow"));
     let mut left = mirror_instance_on("left", "wide", vec![]);
     let mut right = mirror_instance_on("right", "narrow", vec![]);
-    left.mechanical.as_mut().unwrap().closure_mounts = Some(vec![mount("closure-1", 30.0, 0.0)]);
-    right.mechanical.as_mut().unwrap().closure_mounts = Some(vec![mount("closure-1", 30.0, 0.0)]);
+    left.mechanical.as_mut().unwrap().closure_mounts =
+        Some(vec![screw_closure_mount(mount("closure-1", 30.0, 0.0))]);
+    right.mechanical.as_mut().unwrap().closure_mounts =
+        Some(vec![screw_closure_mount(mount("closure-1", 30.0, 0.0))]);
     document.hardware = Some(hardware(vec![left, right]));
     document
 }
@@ -456,8 +517,7 @@ fn gasket_pair(
     let instances = [("left", left), ("right", right)].map(|(id, board)| {
         let mut configuration = fixture::mechanical("board");
         configuration.board_id = board.into();
-        configuration.mount = boardstudio_core::model::MechanicalMount::Gasket;
-        configuration.gasket_layout = Some(boardstudio_core::mechanical::default_gasket_layout());
+        configuration.architecture = gasket_architecture();
         paired_instance(
             id,
             board,
@@ -546,14 +606,7 @@ fn link_gasket_support(
         unlinked: false,
     };
     for instance in document.hardware.as_mut().unwrap().instances.iter_mut() {
-        instance
-            .mechanical
-            .as_mut()
-            .unwrap()
-            .gasket_layout
-            .as_mut()
-            .unwrap()
-            .supports = vec![anchor.clone()];
+        instance.mechanical.as_mut().unwrap().gasket_supports = vec![anchor.clone()];
     }
     link_with_correspondences(
         document,
@@ -568,26 +621,32 @@ fn link_gasket_support(
     author
 }
 
-/// Three legacy halves that own no per-instance configuration and share one source.
-fn legacy_halves_document() -> ProjectDoc {
-    let mut document = document();
-    let mut shared = fixture::mechanical("board");
-    shared.wall_thickness = 2.0;
-    shared.internal_gasket = Some(boardstudio_core::mechanical::default_internal_gasket());
+/// Three halves that own no per-instance configuration, each on its own board,
+/// with the accepted contours of all three. With no shared source, an edit on
+/// one half materializes a local configuration there and leaves the other
+/// halves unconfigured.
+fn unconfigured_halves_document() -> (ProjectDoc, Vec<BoardContours>) {
+    let mut document = ProjectDoc::empty("doc", "Fixture");
+    for id in ["left", "right", "third"] {
+        document.boards.push(board(&format!("board-{id}")));
+    }
     let half = |id| {
         paired_instance(
             id,
-            "board",
+            &format!("board-{id}"),
             "controller",
             None,
-            MechanicalConstructionOwnership::Legacy,
+            MechanicalConstructionOwnership::Local,
         )
     };
-    document.hardware = Some(HardwareConfiguration {
-        shared_construction: Some(shared),
-        ..hardware(vec![half("left"), half("right"), half("third")])
-    });
-    document
+    document.hardware = Some(hardware(vec![half("left"), half("right"), half("third")]));
+    let accepted = ["left", "right", "third"]
+        .map(|id| BoardContours {
+            board_id: format!("board-{id}"),
+            contours: vec![small_rect()],
+        })
+        .to_vec();
+    (document, accepted)
 }
 
 fn set_wall_thickness(

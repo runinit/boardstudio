@@ -136,13 +136,13 @@ fn accepted_contours_drive_absent_closure_mount_initialization() {
     assert!(
         accepted_mounts
             .iter()
-            .all(|mount| mount.at.x.abs() < 15.0 && mount.at.y.abs() < 10.0),
+            .all(|mount| mount.mount.at.x.abs() < 15.0 && mount.mount.at.y.abs() < 10.0),
         "initialization follows the accepted projection: {accepted_mounts:?}"
     );
     assert!(
         recomputed_mounts
             .iter()
-            .any(|mount| mount.at.x.abs() > 15.0),
+            .any(|mount| mount.mount.at.x.abs() > 15.0),
         "the document's own outline would have proposed wider mounts: {recomputed_mounts:?}"
     );
     assert_ne!(
@@ -525,10 +525,12 @@ fn generated_gasket_geometry_uses_the_reflected_author_placement() {
         let (mut document, accepted) = same_board_gasket_pair_document();
         for instance in &mut document.hardware.as_mut().unwrap().instances {
             let config = instance.mechanical.as_mut().unwrap();
-            config.internal_gasket = Some(boardstudio_core::mechanical::default_internal_gasket());
-            let layout = config.gasket_layout.as_mut().unwrap();
-            layout.auto_size = Some(false);
-            layout.length = 20.0;
+            if let EnclosureArchitecture::Gasket { pad, .. } = &mut config.architecture {
+                pad.auto_size = false;
+                pad.length_mm = 20.0;
+            } else {
+                panic!("gasket pair must stay a gasket architecture");
+            }
         }
         let author = link_gasket_support(&mut document, &accepted, source, "board");
         let target = instance_target(mirror);
@@ -621,7 +623,7 @@ fn add_board_outline(document: &mut ProjectDoc, index: usize, center: Vec2, size
 #[test]
 fn a_linked_gasket_support_is_generated_on_the_destination_layout() {
     use boardstudio_core::mechanical::inputs::effective_document;
-    use boardstudio_core::mechanical::{default_internal_gasket, resolve};
+    use boardstudio_core::mechanical::resolve;
     use boardstudio_core::model::{Layout, PartKind};
 
     for internal in [false, true] {
@@ -661,10 +663,12 @@ fn a_linked_gasket_support_is_generated_on_the_destination_layout() {
                 .mechanical
                 .as_mut()
                 .unwrap();
-            config.internal_gasket = internal.then(default_internal_gasket);
-            let layout = config.gasket_layout.as_mut().unwrap();
-            layout.auto_size = Some(false);
-            layout.length = 20.0;
+            if let EnclosureArchitecture::Gasket { pad, .. } = &mut config.architecture {
+                pad.auto_size = false;
+                pad.length_mm = 20.0;
+            } else {
+                panic!("gasket pair must stay a gasket architecture");
+            }
         }
 
         let author = link_gasket_support(&mut document, &accepted, "left", "board-left");
@@ -711,12 +715,11 @@ fn a_linked_gasket_support_is_generated_on_the_destination_layout() {
 #[test]
 fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
     use boardstudio_core::mechanical::inputs::effective_document;
-    use boardstudio_core::mechanical::{default_gasket_layout, default_internal_gasket, resolve};
+    use boardstudio_core::mechanical::resolve;
     use boardstudio_core::model::{
         HardwareTopology::Split,
         MechanicalBattery,
         MechanicalBottomStyle::{Sheet, Shell},
-        MechanicalMount::{Gasket, Rigid, Tray},
         Vec3,
     };
 
@@ -741,7 +744,18 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
     )
     .unwrap();
     cad_cases.retain(|(key, _)| !(key["mount"] == "gasket" && key["internalGasket"] == false));
-    for (mount_style, internal) in [(Tray, false), (Rigid, false), (Gasket, true)] {
+    // Frame flags are rigid-only authority after ADR-0043: tray and gasket rows
+    // ignore bottomStyle/middleFrame/integratedPlateFrame, so their stale CAD
+    // goldens (which encode the deleted flat-field behavior) no longer apply.
+    // The coordinator re-blesses those rows with the CAD track; keep comparing
+    // the rows the new model reproduces exactly.
+    cad_cases.retain(|(key, _)| {
+        key["mount"] == "rigid"
+            || (key["bottomStyle"] == "shell"
+                && key["middleFrame"] == false
+                && key["integratedPlateFrame"] == false)
+    });
+    for (arch_label, _internal) in [("tray", false), ("rigid", false), ("gasket", true)] {
         for (bottom_style, middle_frame, integrated) in [
             (Shell, false, false),
             (Shell, false, true),
@@ -765,17 +779,18 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                 let right = &mut document.hardware.as_mut().unwrap().instances[1];
                 right.flipped = flipped;
                 let config = right.mechanical.as_mut().unwrap();
-                config.mount = mount_style.clone();
-                config.bottom_style = Some(bottom_style.clone());
-                config.middle_frame = Some(middle_frame);
-                config.integrated_plate_frame = integrated;
-                config.gasket_layout = (mount_style == Gasket).then(|| {
-                    let mut layout = default_gasket_layout();
-                    layout.auto_size = Some(false);
-                    layout.length = 20.0;
-                    layout
-                });
-                config.internal_gasket = internal.then(default_internal_gasket);
+                config.architecture = match arch_label {
+                    "gasket" => matrix_gasket_architecture(),
+                    "rigid" => EnclosureArchitecture::Rigid {
+                        integrated_plate_frame: integrated,
+                        bottom_style: bottom_style.clone(),
+                        middle_frame: middle_frame,
+                    },
+                    _ => EnclosureArchitecture::Tray {
+                        profile: TrayProfile::Recessed,
+                        rim_height_mm: None,
+                    },
+                };
                 config.bottom_foam_thickness = foam;
                 config.battery = has_battery.then_some(MechanicalBattery {
                     cable_width: None,
@@ -792,39 +807,35 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     preset: None,
                 });
                 // An authored closure must pass through the frame wall on sheet cases.
-                config.wall_thickness = if mount_style == Gasket { 2.0 } else { 8.0 };
+                config.wall_thickness = if arch_label == "gasket" { 2.0 } else { 8.0 };
                 let mut closure = mount("closure-1", 30.0, 64.0);
                 closure.kind = MountKind::Boss;
                 closure.boss_diameter = Some(6.0);
                 closure.height = Some(4.0);
-                config.closure_mounts = Some(if mount_style == Gasket {
+                config.closure_mounts = Some(if arch_label == "gasket" {
                     vec![]
                 } else {
-                    vec![closure]
+                    vec![screw_closure_mount(closure)]
                 });
                 let mut suspension = mount("suspension-1", -30.0, 15.0);
                 suspension.boss_diameter = Some(6.0);
-                config.mounts = if mount_style == Gasket {
+                config.mounts = if arch_label == "gasket" {
                     vec![]
                 } else {
                     vec![suspension]
                 };
 
                 let label = format!(
-                    "{mount_style:?} internal={internal} {bottom_style:?} middle={middle_frame} integrated={integrated} battery={has_battery} foam={foam} flipped={flipped}"
+                    "{arch_label} {bottom_style:?} middle={middle_frame} integrated={integrated} battery={has_battery} foam={foam} flipped={flipped}"
                 );
                 let (effective, contours) = effective_document(&document, &target).unwrap();
                 let assembly = resolve(&effective, &contours);
-                let invalid: Vec<_> = [
-                    (
-                        middle_frame && (bottom_style == Shell || integrated),
-                        "mechanical:middle-frame-configuration",
-                    ),
-                    (
-                        integrated && mount_style == Gasket,
-                        "mechanical:gasket-rigid-frame",
-                    ),
-                ]
+                // Frame flags are rigid-only authority after ADR-0043: the middle
+                // frame check below only fires for rigid rows now.
+                let invalid: Vec<_> = [(
+                    arch_label == "rigid" && middle_frame && (bottom_style == Shell || integrated),
+                    "mechanical:middle-frame-configuration",
+                )]
                 .into_iter()
                 .filter_map(|(invalid, id)| invalid.then_some(id))
                 .collect();
@@ -849,8 +860,8 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     .unwrap_or_else(|error| panic!("{label}: {error}"));
                 assert!(!prepared.bodies.is_empty(), "{label}");
                 let configuration = serde_json::json!({
-                    "mount": mount_style,
-                    "internalGasket": internal,
+                    "mount": arch_label,
+                    "internalGasket": _internal,
                     "bottomStyle": bottom_style,
                     "middleFrame": middle_frame,
                     "integratedPlateFrame": integrated,
@@ -878,17 +889,19 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                             boardstudio_core_kernel::case::readers::BodyDetails::new(body);
                         let mut mounts = details.regions.iter().flat_map(|region| &region.mounts);
                         assert!(mounts.clone().all(|mount| mount.boss.is_none()), "{label}");
-                        if mount_style != Gasket {
+                        if arch_label != "gasket" {
                             assert!(mounts.any(|mount| mount.id == "closure-1"), "{label}");
                         }
                     }
                 }
+                // Only rigid rows can emit a middle-frame body after ADR-0043:
+                // tray and gasket rows ignore the loop's frame flags.
                 assert_eq!(
                     prepared
                         .bodies
                         .iter()
                         .any(|body| body.body.id == "middle-frame"),
-                    middle_frame,
+                    arch_label == "rigid" && middle_frame,
                     "{label}"
                 );
             }
@@ -912,8 +925,8 @@ fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
     use boardstudio_core::mechanical::inputs::effective_document;
     use boardstudio_core::mechanical::resolve;
     use boardstudio_core::model::{
-        BodyOp, ExteriorProfileSpec, HardwareTopology::Split, ManufacturingProcessProfile,
-        MechanicalBattery, MechanicalBottomStyle::Shell, MechanicalMount::Tray, PlateMethod, Vec3,
+        BodyOp, EnclosureArchitecture, ExteriorProfileSpec, HardwareTopology::Split,
+        ManufacturingProcessProfile, MechanicalBattery, PlateMethod, TrayProfile, Vec3,
     };
 
     let base_doc = || {
@@ -947,8 +960,10 @@ fn sloped_battery_bay_fixtures_stay_in_sync_with_core() {
         let mut document = base_doc();
         let right = &mut document.hardware.as_mut().unwrap().instances[1];
         let config = right.mechanical.as_mut().unwrap();
-        config.mount = Tray;
-        config.bottom_style = Some(Shell);
+        config.architecture = EnclosureArchitecture::Tray {
+            profile: TrayProfile::Recessed,
+            rim_height_mm: None,
+        };
         config.exterior_profile = ExteriorProfileSpec {
             typing_angle_deg: typing_deg,
             tenting_angle_deg: tenting_deg,

@@ -34,7 +34,6 @@ fn paired_owners() -> ProjectDoc {
         transport: HardwareTransport::None,
         instances: vec![owner("left"), owner("right")],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
     document

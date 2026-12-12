@@ -15,19 +15,18 @@ use boardstudio_core::mechanical::change::{
     MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension, MechanicalEdit,
     MechanicalHardwareTextField, MechanicalMountCollection, MechanicalTarget,
 };
+use boardstudio_core::mechanical::default_plate_foam_thickness;
 use boardstudio_core::mechanical::edit::{affects_outline, apply, requires_projection};
-use boardstudio_core::mechanical::{
-    default_gasket_layout, default_internal_gasket, default_plate_foam_thickness,
-};
 use boardstudio_core::model::{
-    Board, GasketPlacement, HardwareConfiguration, HardwareTopology, HardwareTransport,
-    InsertInstallation, KicadSource, MechanicalBattery, MechanicalBottomStyle,
-    MechanicalBuiltinProfile, MechanicalConfiguration, MechanicalConstructionOwnership,
-    MechanicalGasketAnchor, MechanicalMount, MechanicalPartProcess, MechanicalPartProfile,
-    MechanicalProfileSource, MechanicalStabilizerKind, MechanicalStabilizerOverride,
-    MechanicalSwitchFamily, MountKind, Operation, Part, PartDefinition, PartGenerator, PartKind,
-    PhysicalBoardInstance, PlateMethod, ProjectDoc, ScrewDrive, ScrewHeadProfile, ScrewLengthDatum,
-    Vec2, Vec3,
+    Board, CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
+    GasketPadSpec, GasketPlacement, GasketStyle, GasketTuningSpec, HardwareConfiguration,
+    HardwareTopology, HardwareTransport, InsertInstallation, InternalClosureHardware, KicadSource,
+    MechanicalBattery, MechanicalBottomStyle, MechanicalBuiltinProfile, MechanicalConfiguration,
+    MechanicalConstructionOwnership, MechanicalGasketAnchor, MechanicalPartProcess,
+    MechanicalPartProfile, MechanicalProfileSource, MechanicalStabilizerKind,
+    MechanicalStabilizerOverride, MechanicalSwitchFamily, MountKind, Operation, Part,
+    PartDefinition, PartGenerator, PartKind, PhysicalBoardInstance, PlateMethod, PlateMode,
+    ProjectDoc, ScrewDrive, ScrewHeadProfile, ScrewLengthDatum, Vec2, Vec3,
 };
 use std::collections::BTreeMap;
 
@@ -116,6 +115,22 @@ fn mx_generator() -> PartGenerator {
         version: "1".into(),
         parameters: BTreeMap::new(),
     }
+}
+
+/// The screw closure hardware of a gasket configuration under test.
+fn screw_hardware_of(config: &MechanicalConfiguration) -> &InternalClosureHardware {
+    match &config.architecture {
+        EnclosureArchitecture::Gasket { closure, .. } => {
+            closure.screw_hardware().expect("screw closure")
+        }
+        other => panic!("expected a gasket architecture, got {other:?}"),
+    }
+}
+
+/// Switch the stored configuration to the curated plate-tab gasket default.
+fn switch_to_gasket(doc: &mut ProjectDoc) {
+    doc.mechanical.as_mut().unwrap().architecture =
+        EnclosureArchitecture::plate_tab_gasket_default();
 }
 
 fn anchor(id: &str, anchor: f64) -> MechanicalGasketAnchor {

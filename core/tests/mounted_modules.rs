@@ -714,7 +714,16 @@ fn case_fixed_modules_check_relative_gasket_travel_against_host_components() {
     doc["definitions"] = json!([{"id":"component","name":"Measured component","kind":"custom","pads":[],"courtyard":[{"x":-3,"y":-3},{"x":3,"y":-3},{"x":3,"y":3},{"x":-3,"y":3}],"mechanicalProfile":{"definitionId":"component","source":"Measured drawing A","plateToPcb":0,"cutouts":[],"clearanceVolumes":[{"points":[{"x":-3,"y":-3},{"x":3,"y":-3},{"x":3,"y":3},{"x":-3,"y":3}],"z":0,"height":2}]}}]);
     doc["parts"] = json!([{"id":"body","definitionId":"component","reference":"U1","pose":{"at":{"x":15,"y":7},"rotation":0},"side":"front"}]);
     doc["boards"][0]["partIds"] = json!(["body"]);
-    doc["mechanical"] = json!({"boardId":"host","kind":"tray","mount":"gasket","method":"printed","gasketTravel":0.6,"bottomStyle":"shell","plateMaterialId":"fr4","caseMaterialId":"pla","plateThickness":1.5,"plateFoamThickness":0,"pcbThickness":1.6,"bottomFoamThickness":0,"batteryHeight":0,"bottomThickness":2,"plateToPcb":3.5,"wallThickness":2,"clearance":0.2,"profiles":[],"mounts":[]});
+    // The pre-ADR-0043 mount implied a shared travel value: 0.6 mm each way here.
+    doc["mechanical"] = json!({"boardId":"host","method":"printed",
+        "architecture":{"kind":"gasket","style":"poron-strip","carrier":"plate","plateMode":"plated",
+        "compression":{"freeThicknessMm":2.0,"preloadRatio":0.15,"downwardTravelMm":0.6,"upwardTravelMm":0.6,
+        "toleranceMm":0.05,"maxCompressionRatio":0.5,"lateralClearanceMm":0.0,"hardStopClearanceMm":0.4},
+        "closure":{"kind":"screws"},
+        "tuning":{"minimumWallMm":2.0,"supportCount":4,"autoCount":true},
+        "pad":{"autoSize":true,"lengthMm":80.0,"widthMm":3.0}},
+        "plateThickness":1.5,"plateFoamThickness":0,"pcbThickness":1.6,"bottomFoamThickness":0,
+        "bottomThickness":2,"plateToPcb":3.5,"wallThickness":2,"clearance":0.2,"profiles":[],"mounts":[]});
     let mut engine = CoreEngine::new();
     let reply = resolve_modules(&mut engine, "fixed", &doc);
     assert_eq!(reply["kind"], "modules-resolved", "{reply}");

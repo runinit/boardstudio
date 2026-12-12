@@ -4,9 +4,10 @@ use boardstudio_core::{CoreEngine, model::ProjectDoc};
 use serde_json::{Value, json};
 
 fn configuration() -> Value {
-    json!({"boardId":"board","method":"printed","mount":"rigid","integratedPlateFrame":false,
+    json!({"boardId":"board","method":"printed",
+    "architecture":{"kind":"rigid","integratedPlateFrame":false,"bottomStyle":"shell","middleFrame":false},
     "plateThickness":1.5,"plateFoamThickness":1.0,"pcbThickness":1.6,"bottomFoamThickness":0.5,
-    "batteryHeight":3.0,"bottomThickness":2.0,"plateToPcb":3.5,"wallThickness":2.0,"clearance":0.2,"profiles":[],"mounts":[]})
+    "bottomThickness":2.0,"plateToPcb":3.5,"wallThickness":2.0,"clearance":0.2,"profiles":[],"mounts":[]})
 }
 fn document() -> Value {
     let mut doc = serde_json::to_value(ProjectDoc::empty("mechanical", "Mechanical")).unwrap();

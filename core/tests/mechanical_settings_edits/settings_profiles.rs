@@ -301,7 +301,6 @@ fn an_instance_target_persists_to_that_instance() {
         transport: HardwareTransport::None,
         instances: vec![instance],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
 
@@ -400,29 +399,36 @@ fn outline_classification_covers_the_projection_changes() {
 
 #[test]
 fn floating_pcb_gasket_switch_recomputes_the_outline_without_hole_projection() {
-    use boardstudio_core::model::{EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode};
+    use boardstudio_core::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
+        GasketPadSpec, GasketStyle, GasketTuningSpec, PlateMode,
+    };
     // Switching to a floating-PCB gasket auto-places BoardStudio:GasketTab parts,
     // which union into the PCB outline, but needs no closure-hole template.
-    let pcb_gasket = MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+    let pcb_gasket = MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Pcb,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: None,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    }));
+    });
     assert!(affects_outline(&pcb_gasket));
     assert!(!requires_projection(&pcb_gasket));
     // Leaving PCB-carried gaskets removes auto-placed GT tabs, so any
     // SetArchitecture can affect the outline.
-    let plate_gasket = MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+    let plate_gasket = MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: None,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    }));
+    });
     assert!(affects_outline(&plate_gasket));
     assert!(!requires_projection(&plate_gasket));
 }

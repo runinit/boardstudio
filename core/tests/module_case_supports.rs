@@ -162,11 +162,20 @@ fn internal_gasket_keeps_the_fixed_module_support_on_the_final_floor() {
         json!([{"mountId":"mh1","outerDiameter":6,"holeDiameter":2.2,"z":-1.8,"height":1}]),
         false,
     );
-    doc["mechanical"]["mount"] = json!("gasket");
-    doc["mechanical"]["internalGasket"] =
-        serde_json::to_value(boardstudio_core::mechanical::default_internal_gasket()).unwrap();
-    doc["mechanical"]["gasketLayout"] =
-        serde_json::to_value(boardstudio_core::mechanical::default_gasket_layout()).unwrap();
+    // Legacy-implied gasket travel (0.2 mm each way, zero lateral): the
+    // pre-ADR-0043 mount default with no explicit travel or compression spec.
+    doc["mechanical"].as_object_mut().unwrap().remove("mount");
+    doc["mechanical"]["architecture"] = json!({
+        "kind": "gasket", "style": "poron-strip", "carrier": "plate", "plateMode": "plated",
+        "compression": {"freeThicknessMm": 2.0, "preloadRatio": 0.15,
+            "downwardTravelMm": 0.2, "upwardTravelMm": 0.2, "toleranceMm": 0.05,
+            "maxCompressionRatio": 0.5, "lateralClearanceMm": 0.0,
+            "hardStopClearanceMm": 0.4},
+        "closure": {"kind": "screws", "hardware":
+            serde_json::to_value(boardstudio_core::model::InternalClosureHardware::default_m2()).unwrap()},
+        "tuning": {"minimumWallMm": 2.0, "supportCount": 4, "autoCount": true},
+        "pad": {"autoSize": true, "lengthMm": 80.0, "widthMm": 3.0}
+    });
 
     let resolved = resolve_case(&mut CoreEngine::new(), "case", &doc, contours);
     let assembly = &resolved["assembly"];

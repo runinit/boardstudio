@@ -770,18 +770,19 @@
             "constraints": [],
             "definitions": [],
             "format": "boardstudio/v2",
-            "formatVersion": 9,
+            "formatVersion": 10,
             "id": "untitled",
             "materials": [],
             "matrices": [],
             "mechanical": {
-              "batteryHeight": 0.0,
               "boardId": "board",
               "bottomFoamThickness": 0.0,
               "bottomThickness": 2.0,
               "clearance": 0.2,
               "closureMounts": [
                 {
+                  "closureKind": "gasket-screw",
+                  "regionId": "outline-0",
                   "at": {
                     "x": -7.502,
                     "y": 4.5
@@ -792,6 +793,8 @@
                   "kind": "hole"
                 },
                 {
+                  "closureKind": "gasket-screw",
+                  "regionId": "outline-0",
                   "at": {
                     "x": 103.75,
                     "y": 4.5
@@ -802,6 +805,8 @@
                   "kind": "hole"
                 },
                 {
+                  "closureKind": "gasket-screw",
+                  "regionId": "outline-0",
                   "at": {
                     "x": 103.75,
                     "y": 65.5
@@ -812,6 +817,8 @@
                   "kind": "hole"
                 },
                 {
+                  "closureKind": "gasket-screw",
+                  "regionId": "outline-0",
                   "at": {
                     "x": -3.75,
                     "y": 65.5
@@ -822,60 +829,71 @@
                   "kind": "hole"
                 }
               ],
-              "gasketLayout": {
-                "autoSize": false,
-                "compression": 0.15,
-                "length": 12.0,
-                "supports": [],
-                "thickness": 2.0,
-                "width": 4.0
-              },
-              "gasketTravel": 0.1,
-              "integratedPlateFrame": false,
-              "internalGasket": {
-                "autoCount": false,
-                "hardware": {
-                  "bearingThickness": 1.5,
-                  "bottomingClearance": 0.5,
-                  "drive": "hex",
-                  "engagement": 3.0,
-                  "headDiameter": 4.0,
-                  "headHeight": 1.0,
-                  "headProfile": "countersunk",
-                  "holeDiameter": 2.2,
-                  "id": "custom-test",
-                  "insertDiameter": 3.6,
-                  "insertLength": 4.0,
-                  "installation": "heat-set",
-                  "lengthDatum": "overall",
-                  "pitch": 0.4,
-                  "roof": 1.5,
-                  "screwLengths": [
-                    8.0,
-                    10.0,
-                    12.0,
-                    14.0,
-                    15.0,
-                    16.0
-                  ],
-                  "seatDepth": 4.5,
-                  "seatDiameter": 3.2,
-                  "seatLeadDepth": 0.25,
-                  "seatLeadDiameter": 3.4,
-                  "surround": 1.5,
-                  "thread": "M2 × 0.4",
-                  "threadDiameter": 2.0,
-                  "threadStart": 0.2,
-                  "tipAllowance": 0.1
-                },
-                "minimumWall": 2.0,
-                "supportClearance": 0.2,
-                "supportCount": 4,
-                "tolerance": 0.05,
-                "version": "internal-v1"
-              },
               "method": "printed",
-              "mount": "gasket",
+              "architecture": {
+                "kind": "gasket",
+                "style": "poron-strip",
+                "carrier": "plate",
+                "plateMode": "plated",
+                "compression": {
+                  "freeThicknessMm": 2.0,
+                  "preloadRatio": 0.15,
+                  "downwardTravelMm": 0.1,
+                  "upwardTravelMm": 0.1,
+                  "toleranceMm": 0.05,
+                  "maxCompressionRatio": 0.5,
+                  "lateralClearanceMm": 0.0,
+                  "hardStopClearanceMm": 0.4
+                },
+                "closure": {
+                  "kind": "screws",
+                  "hardware": {
+                    "bearingThickness": 1.5,
+                    "bottomingClearance": 0.5,
+                    "drive": "hex",
+                    "engagement": 3.0,
+                    "headDiameter": 4.0,
+                    "headHeight": 1.0,
+                    "headProfile": "countersunk",
+                    "holeDiameter": 2.2,
+                    "id": "custom-test",
+                    "insertDiameter": 3.6,
+                    "insertLength": 4.0,
+                    "installation": "heat-set",
+                    "lengthDatum": "overall",
+                    "pitch": 0.4,
+                    "roof": 1.5,
+                    "screwLengths": [
+                      8.0,
+                      10.0,
+                      12.0,
+                      14.0,
+                      15.0,
+                      16.0
+                    ],
+                    "seatDepth": 4.5,
+                    "seatDiameter": 3.2,
+                    "seatLeadDepth": 0.25,
+                    "seatLeadDiameter": 3.4,
+                    "surround": 1.5,
+                    "thread": "M2 \u00d7 0.4",
+                    "threadDiameter": 2.0,
+                    "threadStart": 0.2,
+                    "tipAllowance": 0.1
+                  }
+                },
+                "tuning": {
+                  "minimumWallMm": 2.0,
+                  "supportClearanceMm": 0.2,
+                  "supportCount": 4,
+                  "autoCount": false
+                },
+                "pad": {
+                  "autoSize": false,
+                  "lengthMm": 12.0,
+                  "widthMm": 4.0
+                }
+              },
               "mounts": [],
               "pcbThickness": 1.6,
               "plateFoamThickness": 0.0,
@@ -1674,70 +1692,80 @@
           "constraints": [],
           "definitions": [],
           "format": "boardstudio/v2",
-          "formatVersion": 9,
+          "formatVersion": 10,
           "id": "untitled",
           "materials": [],
           "matrices": [],
           "mechanical": {
-            "batteryHeight": 0.0,
             "boardId": "board",
             "bottomFoamThickness": 0.0,
             "bottomThickness": 2.0,
             "clearance": 0.2,
-            "gasketLayout": {
-              "autoSize": false,
-              "compression": 0.15,
-              "length": 12.0,
-              "supports": [],
-              "thickness": 2.0,
-              "width": 4.0
-            },
-            "gasketTravel": 0.1,
-            "integratedPlateFrame": false,
-            "internalGasket": {
-              "autoCount": false,
-              "hardware": {
-                "bearingThickness": 1.5,
-                "bottomingClearance": 0.5,
-                "drive": "hex",
-                "engagement": 3.0,
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "headProfile": "countersunk",
-                "holeDiameter": 2.2,
-                "id": "custom-test",
-                "insertDiameter": 3.6,
-                "insertLength": 4.0,
-                "installation": "heat-set",
-                "lengthDatum": "overall",
-                "pitch": 0.4,
-                "roof": 1.5,
-                "screwLengths": [
-                  8.0,
-                  10.0,
-                  12.0,
-                  14.0,
-                  15.0,
-                  16.0
-                ],
-                "seatDepth": 4.5,
-                "seatDiameter": 3.2,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
-                "surround": 1.5,
-                "thread": "M2 × 0.4",
-                "threadDiameter": 2.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1
-              },
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "supportCount": 4,
-              "tolerance": 0.05,
-              "version": "internal-v1"
-            },
             "method": "printed",
-            "mount": "gasket",
+            "architecture": {
+              "kind": "gasket",
+              "style": "poron-strip",
+              "carrier": "plate",
+              "plateMode": "plated",
+              "compression": {
+                "freeThicknessMm": 2.0,
+                "preloadRatio": 0.15,
+                "downwardTravelMm": 0.1,
+                "upwardTravelMm": 0.1,
+                "toleranceMm": 0.05,
+                "maxCompressionRatio": 0.5,
+                "lateralClearanceMm": 0.0,
+                "hardStopClearanceMm": 0.4
+              },
+              "closure": {
+                "kind": "screws",
+                "hardware": {
+                  "bearingThickness": 1.5,
+                  "bottomingClearance": 0.5,
+                  "drive": "hex",
+                  "engagement": 3.0,
+                  "headDiameter": 4.0,
+                  "headHeight": 1.0,
+                  "headProfile": "countersunk",
+                  "holeDiameter": 2.2,
+                  "id": "custom-test",
+                  "insertDiameter": 3.6,
+                  "insertLength": 4.0,
+                  "installation": "heat-set",
+                  "lengthDatum": "overall",
+                  "pitch": 0.4,
+                  "roof": 1.5,
+                  "screwLengths": [
+                    8.0,
+                    10.0,
+                    12.0,
+                    14.0,
+                    15.0,
+                    16.0
+                  ],
+                  "seatDepth": 4.5,
+                  "seatDiameter": 3.2,
+                  "seatLeadDepth": 0.25,
+                  "seatLeadDiameter": 3.4,
+                  "surround": 1.5,
+                  "thread": "M2 \u00d7 0.4",
+                  "threadDiameter": 2.0,
+                  "threadStart": 0.2,
+                  "tipAllowance": 0.1
+                }
+              },
+              "tuning": {
+                "minimumWallMm": 2.0,
+                "supportClearanceMm": 0.2,
+                "supportCount": 4,
+                "autoCount": false
+              },
+              "pad": {
+                "autoSize": false,
+                "lengthMm": 12.0,
+                "widthMm": 4.0
+              }
+            },
             "mounts": [],
             "pcbThickness": 1.6,
             "plateFoamThickness": 0.0,
@@ -2046,70 +2074,80 @@
           "constraints": [],
           "definitions": [],
           "format": "boardstudio/v2",
-          "formatVersion": 9,
+          "formatVersion": 10,
           "id": "untitled",
           "materials": [],
           "matrices": [],
           "mechanical": {
-            "batteryHeight": 0.0,
             "boardId": "board",
             "bottomFoamThickness": 0.0,
             "bottomThickness": 2.0,
             "clearance": 0.2,
-            "gasketLayout": {
-              "autoSize": false,
-              "compression": 0.15,
-              "length": 12.0,
-              "supports": [],
-              "thickness": 2.0,
-              "width": 4.0
-            },
-            "gasketTravel": 0.1,
-            "integratedPlateFrame": false,
-            "internalGasket": {
-              "autoCount": false,
-              "hardware": {
-                "bearingThickness": 1.5,
-                "bottomingClearance": 0.5,
-                "drive": "hex",
-                "engagement": 3.0,
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "headProfile": "flat",
-                "holeDiameter": 2.2,
-                "id": "custom-test",
-                "insertDiameter": 3.6,
-                "insertLength": 4.0,
-                "installation": "heat-set",
-                "lengthDatum": "under-head",
-                "pitch": 0.4,
-                "roof": 1.5,
-                "screwLengths": [
-                  8.0,
-                  10.0,
-                  12.0,
-                  14.0,
-                  15.0,
-                  16.0
-                ],
-                "seatDepth": 5.0,
-                "seatDiameter": 3.2,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
-                "surround": 1.5,
-                "thread": "M2 × 0.4",
-                "threadDiameter": 2.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1
-              },
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "supportCount": 4,
-              "tolerance": 0.05,
-              "version": "internal-v1"
-            },
             "method": "printed",
-            "mount": "gasket",
+            "architecture": {
+              "kind": "gasket",
+              "style": "poron-strip",
+              "carrier": "plate",
+              "plateMode": "plated",
+              "compression": {
+                "freeThicknessMm": 2.0,
+                "preloadRatio": 0.15,
+                "downwardTravelMm": 0.1,
+                "upwardTravelMm": 0.1,
+                "toleranceMm": 0.05,
+                "maxCompressionRatio": 0.5,
+                "lateralClearanceMm": 0.0,
+                "hardStopClearanceMm": 0.4
+              },
+              "closure": {
+                "kind": "screws",
+                "hardware": {
+                  "bearingThickness": 1.5,
+                  "bottomingClearance": 0.5,
+                  "drive": "hex",
+                  "engagement": 3.0,
+                  "headDiameter": 4.0,
+                  "headHeight": 1.0,
+                  "headProfile": "flat",
+                  "holeDiameter": 2.2,
+                  "id": "custom-test",
+                  "insertDiameter": 3.6,
+                  "insertLength": 4.0,
+                  "installation": "heat-set",
+                  "lengthDatum": "under-head",
+                  "pitch": 0.4,
+                  "roof": 1.5,
+                  "screwLengths": [
+                    8.0,
+                    10.0,
+                    12.0,
+                    14.0,
+                    15.0,
+                    16.0
+                  ],
+                  "seatDepth": 5.0,
+                  "seatDiameter": 3.2,
+                  "seatLeadDepth": 0.25,
+                  "seatLeadDiameter": 3.4,
+                  "surround": 1.5,
+                  "thread": "M2 \u00d7 0.4",
+                  "threadDiameter": 2.0,
+                  "threadStart": 0.2,
+                  "tipAllowance": 0.1
+                }
+              },
+              "tuning": {
+                "minimumWallMm": 2.0,
+                "supportClearanceMm": 0.2,
+                "supportCount": 4,
+                "autoCount": false
+              },
+              "pad": {
+                "autoSize": false,
+                "lengthMm": 12.0,
+                "widthMm": 4.0
+              }
+            },
             "mounts": [],
             "pcbThickness": 1.6,
             "plateFoamThickness": 0.0,
@@ -2946,70 +2984,80 @@
           "constraints": [],
           "definitions": [],
           "format": "boardstudio/v2",
-          "formatVersion": 9,
+          "formatVersion": 10,
           "id": "untitled",
           "materials": [],
           "matrices": [],
           "mechanical": {
-            "batteryHeight": 0.0,
             "boardId": "board",
             "bottomFoamThickness": 0.0,
             "bottomThickness": 2.0,
             "clearance": 0.2,
-            "gasketLayout": {
-              "autoSize": false,
-              "compression": 0.15,
-              "length": 12.0,
-              "supports": [],
-              "thickness": 2.0,
-              "width": 4.0
-            },
-            "gasketTravel": 0.1,
-            "integratedPlateFrame": false,
-            "internalGasket": {
-              "autoCount": false,
-              "hardware": {
-                "bearingThickness": 1.5,
-                "bottomingClearance": 0.5,
-                "drive": "hex",
-                "engagement": 3.0,
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "headProfile": "flat",
-                "holeDiameter": 2.2,
-                "id": "custom-test",
-                "insertDiameter": 3.6,
-                "insertLength": 4.0,
-                "installation": "heat-set",
-                "lengthDatum": "under-head",
-                "pitch": 0.4,
-                "roof": 1.5,
-                "screwLengths": [
-                  8.0,
-                  10.0,
-                  12.0,
-                  14.0,
-                  15.0,
-                  16.0
-                ],
-                "seatDepth": 4.5,
-                "seatDiameter": 3.2,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
-                "surround": 1.5,
-                "thread": "M2 × 0.4",
-                "threadDiameter": 2.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1
-              },
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "supportCount": 4,
-              "tolerance": 0.05,
-              "version": "internal-v1"
-            },
             "method": "printed",
-            "mount": "gasket",
+            "architecture": {
+              "kind": "gasket",
+              "style": "poron-strip",
+              "carrier": "plate",
+              "plateMode": "plated",
+              "compression": {
+                "freeThicknessMm": 2.0,
+                "preloadRatio": 0.15,
+                "downwardTravelMm": 0.1,
+                "upwardTravelMm": 0.1,
+                "toleranceMm": 0.05,
+                "maxCompressionRatio": 0.5,
+                "lateralClearanceMm": 0.0,
+                "hardStopClearanceMm": 0.4
+              },
+              "closure": {
+                "kind": "screws",
+                "hardware": {
+                  "bearingThickness": 1.5,
+                  "bottomingClearance": 0.5,
+                  "drive": "hex",
+                  "engagement": 3.0,
+                  "headDiameter": 4.0,
+                  "headHeight": 1.0,
+                  "headProfile": "flat",
+                  "holeDiameter": 2.2,
+                  "id": "custom-test",
+                  "insertDiameter": 3.6,
+                  "insertLength": 4.0,
+                  "installation": "heat-set",
+                  "lengthDatum": "under-head",
+                  "pitch": 0.4,
+                  "roof": 1.5,
+                  "screwLengths": [
+                    8.0,
+                    10.0,
+                    12.0,
+                    14.0,
+                    15.0,
+                    16.0
+                  ],
+                  "seatDepth": 4.5,
+                  "seatDiameter": 3.2,
+                  "seatLeadDepth": 0.25,
+                  "seatLeadDiameter": 3.4,
+                  "surround": 1.5,
+                  "thread": "M2 \u00d7 0.4",
+                  "threadDiameter": 2.0,
+                  "threadStart": 0.2,
+                  "tipAllowance": 0.1
+                }
+              },
+              "tuning": {
+                "minimumWallMm": 2.0,
+                "supportClearanceMm": 0.2,
+                "supportCount": 4,
+                "autoCount": false
+              },
+              "pad": {
+                "autoSize": false,
+                "lengthMm": 12.0,
+                "widthMm": 4.0
+              }
+            },
             "mounts": [],
             "openings": [
               {
@@ -3993,70 +4041,80 @@
           "constraints": [],
           "definitions": [],
           "format": "boardstudio/v2",
-          "formatVersion": 9,
+          "formatVersion": 10,
           "id": "untitled",
           "materials": [],
           "matrices": [],
           "mechanical": {
-            "batteryHeight": 0.0,
             "boardId": "board",
             "bottomFoamThickness": 0.0,
             "bottomThickness": 2.0,
             "clearance": 0.2,
-            "gasketLayout": {
-              "autoSize": false,
-              "compression": 0.15,
-              "length": 12.0,
-              "supports": [],
-              "thickness": 2.0,
-              "width": 4.0
-            },
-            "gasketTravel": 0.1,
-            "integratedPlateFrame": false,
-            "internalGasket": {
-              "autoCount": false,
-              "hardware": {
-                "bearingThickness": 1.5,
-                "bottomingClearance": 0.5,
-                "drive": "hex",
-                "engagement": 3.0,
-                "headDiameter": 4.0,
-                "headHeight": 1.0,
-                "headProfile": "flat",
-                "holeDiameter": 2.2,
-                "id": "custom-test",
-                "insertDiameter": 3.6,
-                "insertLength": 4.0,
-                "installation": "heat-set",
-                "lengthDatum": "under-head",
-                "pitch": 0.4,
-                "roof": 1.5,
-                "screwLengths": [
-                  8.0,
-                  10.0,
-                  12.0,
-                  14.0,
-                  15.0,
-                  16.0
-                ],
-                "seatDepth": 4.5,
-                "seatDiameter": 3.2,
-                "seatLeadDepth": 0.25,
-                "seatLeadDiameter": 3.4,
-                "surround": 1.5,
-                "thread": "M2 × 0.4",
-                "threadDiameter": 2.0,
-                "threadStart": 0.2,
-                "tipAllowance": 0.1
-              },
-              "minimumWall": 2.0,
-              "supportClearance": 0.2,
-              "supportCount": 4,
-              "tolerance": 0.05,
-              "version": "internal-v1"
-            },
             "method": "printed",
-            "mount": "gasket",
+            "architecture": {
+              "kind": "gasket",
+              "style": "poron-strip",
+              "carrier": "plate",
+              "plateMode": "plated",
+              "compression": {
+                "freeThicknessMm": 2.0,
+                "preloadRatio": 0.15,
+                "downwardTravelMm": 0.1,
+                "upwardTravelMm": 0.1,
+                "toleranceMm": 0.05,
+                "maxCompressionRatio": 0.5,
+                "lateralClearanceMm": 0.0,
+                "hardStopClearanceMm": 0.4
+              },
+              "closure": {
+                "kind": "screws",
+                "hardware": {
+                  "bearingThickness": 1.5,
+                  "bottomingClearance": 0.5,
+                  "drive": "hex",
+                  "engagement": 3.0,
+                  "headDiameter": 4.0,
+                  "headHeight": 1.0,
+                  "headProfile": "flat",
+                  "holeDiameter": 2.2,
+                  "id": "custom-test",
+                  "insertDiameter": 3.6,
+                  "insertLength": 4.0,
+                  "installation": "heat-set",
+                  "lengthDatum": "under-head",
+                  "pitch": 0.4,
+                  "roof": 1.5,
+                  "screwLengths": [
+                    8.0,
+                    10.0,
+                    12.0,
+                    14.0,
+                    15.0,
+                    16.0
+                  ],
+                  "seatDepth": 4.5,
+                  "seatDiameter": 3.2,
+                  "seatLeadDepth": 0.25,
+                  "seatLeadDiameter": 3.4,
+                  "surround": 1.5,
+                  "thread": "M2 \u00d7 0.4",
+                  "threadDiameter": 2.0,
+                  "threadStart": 0.2,
+                  "tipAllowance": 0.1
+                }
+              },
+              "tuning": {
+                "minimumWallMm": 2.0,
+                "supportClearanceMm": 0.2,
+                "supportCount": 4,
+                "autoCount": false
+              },
+              "pad": {
+                "autoSize": false,
+                "lengthMm": 12.0,
+                "widthMm": 4.0
+              }
+            },
             "mounts": [],
             "openings": [
               {

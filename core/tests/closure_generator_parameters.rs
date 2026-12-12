@@ -17,9 +17,10 @@ use boardstudio_core::mechanical::change::{
     MechanicalTarget,
 };
 use boardstudio_core::model::{
-    Board, Contour, ExportTarget, HardwareConfiguration, HardwareTopology, HardwareTransport,
-    MechanicalConstructionOwnership, MechanicalFeatureKind, Mount, MountKind, Operation,
-    PartDefinition, PhysicalBoardInstance, Pose2, PrepareExportRequest, ProjectDoc, Vec2,
+    Board, ClosureMount, ClosureMountKind, Contour, ExportTarget, HardwareConfiguration,
+    HardwareTopology, HardwareTransport, MechanicalConstructionOwnership, MechanicalFeatureKind,
+    Mount, MountKind, Operation, PartDefinition, PhysicalBoardInstance, Pose2,
+    PrepareExportRequest, ProjectDoc, Vec2,
 };
 use serde_json::{Value, json};
 
@@ -78,7 +79,12 @@ fn apply(document: &mut ProjectDoc, change: MechanicalChange) {
 
 fn instance(id: &str, flipped: bool, mounts: Vec<Mount>) -> PhysicalBoardInstance {
     let mut mechanical = fixture::mechanical("board");
-    mechanical.closure_mounts = Some(mounts);
+    mechanical.closure_mounts = Some(
+        mounts
+            .into_iter()
+            .map(|mount| ClosureMount::new(ClosureMountKind::Screw, mount))
+            .collect(),
+    );
     PhysicalBoardInstance {
         id: id.into(),
         name: id.into(),
@@ -238,7 +244,6 @@ fn a_boss_diameter_that_is_not_a_clean_decimal_renders_on_a_flipped_linked_pair(
             ),
         ],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
     apply(

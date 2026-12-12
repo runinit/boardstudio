@@ -208,11 +208,8 @@ fn openings_and_vertices_apply_and_report_opening_ids() {
 #[test]
 fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().mount = MechanicalMount::Gasket;
-    doc.mechanical.as_mut().unwrap().internal_gasket = Some(default_internal_gasket());
-    let mut layout = default_gasket_layout();
-    layout.supports = vec![anchor("left:0", 0.25)];
-    doc.mechanical.as_mut().unwrap().gasket_layout = Some(layout);
+    switch_to_gasket(&mut doc);
+    doc.mechanical.as_mut().unwrap().gasket_supports = vec![anchor("left:0", 0.25)];
 
     assert_eq!(
         set(
@@ -224,10 +221,7 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
                 value: 20.0,
             },
         )
-        .gasket_layout
-        .as_ref()
-        .unwrap()
-        .supports[0]
+        .gasket_supports[0]
             .length
             .unwrap(),
         20.0
@@ -257,10 +251,7 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
                 value: 30.0,
             },
         )
-        .gasket_layout
-        .as_ref()
-        .unwrap()
-        .supports[0]
+        .gasket_supports[0]
             .length
             .unwrap(),
         30.0
@@ -276,10 +267,7 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
         .unwrap(),
         vec!["board", "left:0"]
     );
-    assert_eq!(
-        stored(&doc).gasket_layout.as_ref().unwrap().supports[0].anchor,
-        0.4
-    );
+    assert_eq!(stored(&doc).gasket_supports[0].anchor, 0.4);
     assert_eq!(
         apply_change(
             &mut doc,
@@ -293,7 +281,7 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
         vec!["board", "left:0"]
     );
     assert!(
-        stored(&doc).gasket_layout.as_ref().unwrap().supports[0].unlinked,
+        stored(&doc).gasket_supports[0].unlinked,
         "an unlinked support keeps its saved placement"
     );
     assert_eq!(
@@ -301,27 +289,20 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
         vec!["board"]
     );
     assert!(
-        stored(&doc)
-            .gasket_layout
-            .as_ref()
-            .unwrap()
-            .supports
-            .is_empty()
+        stored(&doc).gasket_supports.is_empty(),
+        "reset clears the saved gasket supports"
     );
 }
 
 #[test]
 fn gasket_support_placement_accepts_saved_non_standard_length() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().mount = MechanicalMount::Gasket;
-    doc.mechanical.as_mut().unwrap().internal_gasket = Some(default_internal_gasket());
+    switch_to_gasket(&mut doc);
     let legacy = |position| MechanicalGasketAnchor {
         length: Some(12.0),
         ..anchor("left:0", position)
     };
-    let mut layout = default_gasket_layout();
-    layout.supports = vec![legacy(0.25)];
-    doc.mechanical.as_mut().unwrap().gasket_layout = Some(layout);
+    doc.mechanical.as_mut().unwrap().gasket_supports = vec![legacy(0.25)];
 
     assert_eq!(
         apply_change(
@@ -334,7 +315,7 @@ fn gasket_support_placement_accepts_saved_non_standard_length() {
         .unwrap(),
         vec!["board", "left:0"]
     );
-    let support = &stored(&doc).gasket_layout.as_ref().unwrap().supports[0];
+    let support = &stored(&doc).gasket_supports[0];
     assert_eq!(support.anchor, 0.4);
     assert_eq!(support.length, Some(12.0));
 }
@@ -343,12 +324,10 @@ fn gasket_support_placement_accepts_saved_non_standard_length() {
 #[test]
 fn legacy_gasket_support_resize_preserves_saved_anchor_metadata() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().mount = MechanicalMount::Gasket;
+    switch_to_gasket(&mut doc);
     doc.mechanical.as_mut().unwrap().part_processes = Some(vec![]);
     let anchors = vec![anchor("left:0", 0.25), anchor("right:0", 0.75)];
-    let mut layout = default_gasket_layout();
-    layout.supports = anchors.clone();
-    doc.mechanical.as_mut().unwrap().gasket_layout = Some(layout);
+    doc.mechanical.as_mut().unwrap().gasket_supports = anchors.clone();
 
     set(
         &mut doc,
@@ -360,7 +339,7 @@ fn legacy_gasket_support_resize_preserves_saved_anchor_metadata() {
         },
     );
 
-    let supports = &stored(&doc).gasket_layout.as_ref().unwrap().supports;
+    let supports = &stored(&doc).gasket_supports;
     assert_eq!(supports.len(), 2);
     for support in supports {
         assert_eq!(support.length, Some(20.0));
@@ -378,41 +357,79 @@ fn legacy_gasket_support_resize_preserves_saved_anchor_metadata() {
 
 #[test]
 fn method_mount_style_and_frame_switches_apply() {
+    let rigid = |bottom_style, middle_frame, integrated_plate_frame| {
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Rigid {
+            integrated_plate_frame,
+            bottom_style,
+            middle_frame,
+        })
+    };
     let mut doc = document();
     assert_eq!(
         set(&mut doc, MechanicalChange::SetMethod(PlateMethod::Cnc)).method,
         PlateMethod::Cnc
     );
-    assert_eq!(
-        set(
-            &mut doc,
-            MechanicalChange::SetBottomStyle(MechanicalBottomStyle::Sheet),
-        )
-        .bottom_style,
-        Some(MechanicalBottomStyle::Sheet)
-    );
-    assert_eq!(
-        set(&mut doc, MechanicalChange::SetMiddleFrame(true)).middle_frame,
-        Some(true)
-    );
-    set(&mut doc, MechanicalChange::SetIntegratedPlateFrame(true));
-    assert!(stored(&doc).integrated_plate_frame);
+    let sheet = set(&mut doc, rigid(MechanicalBottomStyle::Sheet, false, false));
+    assert!(matches!(
+        sheet.architecture,
+        EnclosureArchitecture::Rigid {
+            bottom_style: MechanicalBottomStyle::Sheet,
+            middle_frame: false,
+            integrated_plate_frame: false,
+        }
+    ));
+    let framed = set(&mut doc, rigid(MechanicalBottomStyle::Sheet, true, true));
+    assert!(matches!(
+        framed.architecture,
+        EnclosureArchitecture::Rigid {
+            middle_frame: true,
+            integrated_plate_frame: true,
+            ..
+        }
+    ));
 
+    let mut compression = GasketCompressionSpec::poron_default();
+    compression.downward_travel_mm = 0.1;
     set(
         &mut doc,
-        MechanicalChange::SetMount(MechanicalMount::Gasket),
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression,
+            closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: None,
+        }),
     );
     let gasket = stored(&doc);
-    assert_eq!(gasket.mount, MechanicalMount::Gasket);
-    assert!(gasket.gasket_layout.is_some());
-    assert!(gasket.internal_gasket.is_some());
-    assert_eq!(gasket.gasket_travel, Some(0.1));
-    assert!(
-        !gasket.integrated_plate_frame,
-        "a gasket mount clears the integrated plate frame"
+    assert!(gasket.architecture.is_gasket());
+    assert_eq!(
+        gasket
+            .architecture
+            .gasket_compression()
+            .expect("gasket compression")
+            .downward_travel_mm,
+        0.1
     );
-    assert_eq!(gasket.bottom_style, Some(MechanicalBottomStyle::Shell));
-    assert_eq!(gasket.middle_frame, Some(false));
+    assert!(matches!(
+        gasket.architecture,
+        EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Screws { .. },
+            ..
+        }
+    ));
+    assert!(
+        !matches!(
+            gasket.architecture,
+            EnclosureArchitecture::Rigid {
+                integrated_plate_frame: true,
+                ..
+            }
+        ),
+        "a gasket architecture carries no integrated plate frame"
+    );
 }
 
 /// Ported from
@@ -425,7 +442,7 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
             part_id: "plate".into(),
             method: PlateMethod::Printed,
             material: "ABS".into(),
-            thickness: 1.5,
+            thickness: Some(1.5),
             profile: None,
             constraints_version: "2026-09-24".into(),
         },
@@ -433,7 +450,7 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
             part_id: "bottom".into(),
             method: PlateMethod::Printed,
             material: "PLA".into(),
-            thickness: 3.0,
+            thickness: Some(3.0),
             profile: None,
             constraints_version: "2026-09-24".into(),
         },
@@ -452,11 +469,11 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
     );
     assert_eq!(
         stored(&doc).part_processes.as_ref().unwrap()[0].thickness,
-        2.2
+        Some(2.2)
     );
     assert_eq!(
         stored(&doc).part_processes.as_ref().unwrap()[1].thickness,
-        3.0,
+        Some(3.0),
         "the unrelated bottom target keeps its thickness"
     );
 
@@ -525,7 +542,7 @@ fn plate_process_thickness_matches_the_dimension_route_and_foam_default() {
             part_id: "plate".into(),
             method: PlateMethod::Printed,
             material: "PLA".into(),
-            thickness: 1.5,
+            thickness: Some(1.5),
             profile: None,
             constraints_version: "2026-09-24".into(),
         }]);

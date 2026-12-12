@@ -218,7 +218,7 @@ fn internal_document() -> Value {
 
 fn auto_sized_gaskets() -> Value {
     let mut doc = internal_document();
-    doc["mechanical"]["gasketLayout"]["autoSize"] = json!(true);
+    doc["mechanical"]["architecture"]["pad"]["autoSize"] = json!(true);
     doc
 }
 
@@ -304,8 +304,8 @@ fn adoption_reachability_case(id: &str) -> (Value, Value, PreparedCaseIR) {
             &["seatDepth"]
         };
         for field in fields {
-            changed["internalGasket"]["hardware"][field] =
-                original["mechanical"]["internalGasket"]["hardware"][field].clone();
+            changed["architecture"]["closure"]["hardware"][field] =
+                original["mechanical"]["architecture"]["closure"]["hardware"][field].clone();
         }
     }
     assert_eq!(
@@ -318,7 +318,8 @@ fn adoption_reachability_case(id: &str) -> (Value, Value, PreparedCaseIR) {
 #[test]
 fn adoption_reachability_countersunk_hardware_still_emits_contained_surface_seats() {
     let (_, case, prepared) = adoption_reachability_case("cone-wall");
-    let hardware = &case["request"]["document"]["mechanical"]["internalGasket"]["hardware"];
+    let hardware =
+        &case["request"]["document"]["mechanical"]["architecture"]["closure"]["hardware"];
     assert_eq!(hardware["headProfile"], "countersunk");
     assert_eq!(hardware["lengthDatum"], "overall");
     let heads: Vec<_> = BodyDetails::read_features(&prepared.body)
@@ -478,7 +479,7 @@ fn internal_case_has_nominal_plate_stable_exterior_and_independent_insert_closur
     assert_eq!(arr(&original["gasketSupports"]).len(), 4);
     let support = &original["gasketSupports"][0];
     let mut doc = internal_document();
-    doc["mechanical"]["gasketLayout"]["supports"] = json!([{
+    doc["mechanical"]["gasketSupports"] = json!([{
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
         "anchor":support["anchor"].as_f64().unwrap()+0.002,"unlinked":true
     }]);
@@ -502,7 +503,7 @@ fn internal_case_has_nominal_plate_stable_exterior_and_independent_insert_closur
 #[test]
 fn internal_stack_rejects_lost_preload_and_respects_wall_budget() {
     let mut doc = internal_document();
-    doc["mechanical"]["gasketTravel"] = json!(0.3);
+    doc["mechanical"]["architecture"]["compression"]["downwardTravelMm"] = json!(0.3);
     let invalid = resolve_internal(doc);
     assert_eq!(invalid["generationBlocked"], true);
     assert!(
@@ -511,7 +512,7 @@ fn internal_stack_rejects_lost_preload_and_respects_wall_budget() {
             .any(|d| d["message"].as_str().unwrap().contains("loses contact"))
     );
     let mut doc = internal_document();
-    doc["mechanical"]["internalGasket"]["minimumWall"] = json!(4.1);
+    doc["mechanical"]["architecture"]["tuning"]["minimumWallMm"] = json!(4.1);
     assert_eq!(resolve_internal(doc)["generationBlocked"], true);
 }
 
@@ -519,7 +520,7 @@ fn internal_stack_rejects_lost_preload_and_respects_wall_budget() {
 fn deeper_insert_grows_top_without_moving_seam_or_pads() {
     let base = resolve_internal(internal_document());
     let mut doc = internal_document();
-    doc["mechanical"]["internalGasket"]["hardware"]["seatDepth"] = json!(6.5);
+    doc["mechanical"]["architecture"]["closure"]["hardware"]["seatDepth"] = json!(6.5);
     let grown = resolve_internal(doc);
     assert_eq!(grown["generationBlocked"], false, "{grown}");
     let top = |assembly: &Value| {
@@ -551,7 +552,7 @@ fn adopted_closures_survive_support_count_changes() {
     let mut doc = internal_document();
     assert_eq!(arr(&original["suggestedMounts"]).len(), 4);
     doc["mechanical"]["closureMounts"] = original["suggestedMounts"].clone();
-    doc["mechanical"]["internalGasket"]["supportCount"] = json!(6);
+    doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(6);
     let changed = resolve_internal(doc);
     assert_eq!(changed["generationBlocked"], false, "{changed}");
     assert!(
@@ -615,7 +616,7 @@ fn downward_component_envelope_lowers_floor_without_moving_foam_contacts() {
     doc["definitions"] = json!([{"id":"component","name":"Component envelope","kind":"custom","courtyard":[],"pads":[]}]);
     doc["parts"] = json!([{"id":"component","definitionId":"component","reference":"U1","pose":{"at":{"x":50,"y":35},"rotation":0},"side":"front"}]);
     doc["mechanical"]["profiles"] = json!([{"definitionId":"component","source":"fixture","plateToPcb":5,"cutouts":[],"clearanceVolumes":[{"points":[{"x":-2,"y":-2},{"x":2,"y":-2},{"x":2,"y":2},{"x":-2,"y":2}],"z":-4,"height":2}]}]);
-    doc["mechanical"]["internalGasket"]["hardware"]["screwLengths"] = json!([15, 17.5]);
+    doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([15, 17.5]);
     let resolved = resolve_internal(doc);
     assert_eq!(resolved["generationBlocked"], false, "{resolved}");
     assert_eq!(base["gasketSupports"], resolved["gasketSupports"]);
@@ -629,8 +630,8 @@ fn downward_component_envelope_lowers_floor_without_moving_foam_contacts() {
 #[test]
 fn zero_pcb_gap_cannot_bypass_rigid_contact_validation() {
     let mut doc = internal_document();
-    doc["mechanical"]["internalGasket"]["supportClearance"] = json!(0);
-    doc["mechanical"]["internalGasket"]["tolerance"] = json!(0);
+    doc["mechanical"]["architecture"]["tuning"]["supportClearanceMm"] = json!(0);
+    doc["mechanical"]["architecture"]["compression"]["toleranceMm"] = json!(0);
     assert_eq!(resolve_internal(doc)["generationBlocked"], true);
 }
 
@@ -666,7 +667,7 @@ fn rotated_and_concave_regions_keep_internal_features_within_the_wall_budget() {
 #[test]
 fn explicit_overall_length_and_countersink_are_resolved_together() {
     let mut doc = internal_document();
-    let hardware = &mut doc["mechanical"]["internalGasket"]["hardware"];
+    let hardware = &mut doc["mechanical"]["architecture"]["closure"]["hardware"];
     hardware["lengthDatum"] = json!("overall");
     hardware["headProfile"] = json!("countersunk");
     hardware["screwLengths"] = json!([16]);
@@ -690,11 +691,11 @@ fn generated_anchors_repair_but_user_positions_stay_protected() {
     let original = resolve_internal(internal_document());
     let support = &original["gasketSupports"][0];
     let mut doc = internal_document();
-    doc["mechanical"]["gasketLayout"]["supports"] = json!([{
+    doc["mechanical"]["gasketSupports"] = json!([{
         "id":support["id"],"regionId":support["regionId"],"outlineKey":"previous outline",
         "anchor":support["anchor"],"unlinked":false,"placement":"generated"}]);
     assert_eq!(resolve_internal(doc.clone())["generationBlocked"], false);
-    doc["mechanical"]["gasketLayout"]["supports"][0]["placement"] = json!("user");
+    doc["mechanical"]["gasketSupports"][0]["placement"] = json!("user");
     assert_eq!(resolve_internal(doc)["generationBlocked"], true);
 }
 
@@ -715,8 +716,8 @@ fn linked_split_supports_use_mirrored_tracks() {
         {"id":"left","name":"Left","boardId":"board","matrixIds":["left"],"partIds":["left-marker"]},
         {"id":"right","name":"Right","boardId":"board","matrixIds":["right"],"partIds":["right-marker"],"mirrorLink":{"sourceId":"left","axisX":150}}]);
     for automatic in [false, true] {
-        input["document"]["mechanical"]["gasketLayout"]["autoSize"] = json!(automatic);
-        input["document"]["mechanical"]["internalGasket"]["autoCount"] = json!(automatic);
+        input["document"]["mechanical"]["architecture"]["pad"]["autoSize"] = json!(automatic);
+        input["document"]["mechanical"]["architecture"]["tuning"]["autoCount"] = json!(automatic);
         let result = resolve_request(input.clone());
         assert_eq!(result["generationBlocked"], false, "{result}");
         let supports = arr(&result["gasketSupports"]);
@@ -746,7 +747,7 @@ fn linked_split_supports_use_mirrored_tracks() {
 #[test]
 fn longer_screw_precedes_a_supported_downward_boss_fallback() {
     let mut doc = internal_document();
-    doc["mechanical"]["internalGasket"]["hardware"]["screwLengths"] = json!([12, 15]);
+    doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([12, 15]);
     let no_boss = resolve_internal(doc.clone());
     assert_eq!(no_boss["generationBlocked"], false, "{no_boss}");
     let top = |a: &Value| {
@@ -763,7 +764,7 @@ fn longer_screw_precedes_a_supported_downward_boss_fallback() {
             .iter()
             .any(|op| op["op"] == "union-prism")
     );
-    doc["mechanical"]["internalGasket"]["hardware"]["screwLengths"] = json!([12]);
+    doc["mechanical"]["architecture"]["closure"]["hardware"]["screwLengths"] = json!([12]);
     let fallback = resolve_internal(doc);
     assert_eq!(fallback["generationBlocked"], false, "{fallback}");
     assert_eq!(
@@ -781,7 +782,7 @@ fn longer_screw_precedes_a_supported_downward_boss_fallback() {
 #[test]
 fn custom_insert_length_process_and_fixed_screw_are_not_inferred() {
     let mut doc = internal_document();
-    let hardware = &mut doc["mechanical"]["internalGasket"]["hardware"];
+    let hardware = &mut doc["mechanical"]["architecture"]["closure"]["hardware"];
     hardware["insertLength"] = json!(4);
     hardware["installation"] = json!("heat-set");
     hardware["screwLengths"] = json!([12, 15]);
@@ -820,11 +821,11 @@ fn every_supplied_foam_size_keeps_free_material_dimensions() {
         let mut input = internal_input();
         input["contours"][0]["points"] =
             json!([{"x":0,"y":0},{"x":420,"y":0},{"x":420,"y":280},{"x":0,"y":280}]);
-        let foam = &mut input["document"]["mechanical"]["gasketLayout"];
-        foam["length"] = json!(length);
-        foam["width"] = json!(width);
-        foam["thickness"] = json!(thickness);
-        foam["presetId"] = json!(id);
+        let mechanical = &mut input["document"]["mechanical"];
+        mechanical["architecture"]["pad"]["lengthMm"] = json!(length);
+        mechanical["architecture"]["pad"]["widthMm"] = json!(width);
+        mechanical["architecture"]["pad"]["presetId"] = json!(id);
+        mechanical["architecture"]["compression"]["freeThicknessMm"] = json!(thickness);
         let result = resolve_request(input.clone());
         assert_eq!(result["generationBlocked"], false, "{id}: {result}");
         let materials = result["generatedMaterials"]
@@ -843,7 +844,7 @@ fn every_supplied_foam_size_keeps_free_material_dimensions() {
 fn separately_specified_adhesive_is_not_compressed_as_foam() {
     let base = resolve_internal(internal_document());
     let mut doc = internal_document();
-    doc["mechanical"]["gasketLayout"]["adhesiveThickness"] = json!(0.1);
+    doc["mechanical"]["architecture"]["pad"]["adhesiveThicknessMm"] = json!(0.1);
     let adhesive = resolve_internal(doc);
     assert_eq!(adhesive["generationBlocked"], false, "{adhesive}");
     let seam = |a: &Value| {
@@ -860,9 +861,11 @@ fn separately_specified_adhesive_is_not_compressed_as_foam() {
 #[test]
 fn omitted_advanced_clearances_use_the_spec_defaults() {
     let mut doc = internal_document();
-    let settings = doc["mechanical"]["internalGasket"].as_object_mut().unwrap();
-    settings.remove("minimumWall");
-    settings.remove("supportClearance");
+    let settings = doc["mechanical"]["architecture"]["tuning"]
+        .as_object_mut()
+        .unwrap();
+    settings.remove("minimumWallMm");
+    settings.remove("supportClearanceMm");
     let defaulted = resolve_internal(doc);
     let explicit = resolve_internal(internal_document());
     assert_eq!(defaulted["case"], explicit["case"]);
@@ -871,16 +874,16 @@ fn omitted_advanced_clearances_use_the_spec_defaults() {
 #[test]
 fn reducing_count_discards_generated_supports_but_preserves_user_supports() {
     let mut doc = internal_document();
-    doc["mechanical"]["internalGasket"]["supportCount"] = json!(6);
+    doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(6);
     let original = resolve_internal(doc.clone());
     let support = arr(&original["gasketSupports"]).last().unwrap();
-    doc["mechanical"]["gasketLayout"]["supports"] = json!([{
+    doc["mechanical"]["gasketSupports"] = json!([{
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
         "anchor":support["anchor"],"unlinked":false,"placement":"generated"}]);
-    doc["mechanical"]["internalGasket"]["supportCount"] = json!(4);
+    doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(4);
     let changed = resolve_internal(doc.clone());
     assert_eq!(changed["generationBlocked"], false, "{changed}");
-    doc["mechanical"]["gasketLayout"]["supports"][0]["placement"] = json!("user");
+    doc["mechanical"]["gasketSupports"][0]["placement"] = json!("user");
     assert_eq!(resolve_internal(doc)["generationBlocked"], true);
 }
 
@@ -899,7 +902,7 @@ fn support_side(support: &Value) -> usize {
 #[test]
 fn automatic_gaskets_use_mixed_cut_lengths_and_support_four_sides() {
     let mut doc = auto_sized_gaskets();
-    doc["mechanical"]["gasketLayout"]["length"] = json!(80);
+    doc["mechanical"]["architecture"]["pad"]["lengthMm"] = json!(80);
     let result = resolve_internal(doc);
     assert_eq!(
         result["generationBlocked"], false,
@@ -930,7 +933,7 @@ fn oversized_saved_gasket_remains_editable_and_resizing_repairs_it() {
     let mut doc = internal_document();
     let initial = resolve_internal(doc.clone());
     let support = &initial["gasketSupports"][3];
-    doc["mechanical"]["gasketLayout"]["supports"] = json!([{
+    doc["mechanical"]["gasketSupports"] = json!([{
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
         "anchor":support["anchor"],"placement":"user","length":200,"width":3
     }]);
@@ -944,7 +947,7 @@ fn oversized_saved_gasket_remains_editable_and_resizing_repairs_it() {
     assert!(retained["fitError"].is_string());
     assert_eq!(retained["anchor"], support["anchor"]);
     assert!(!arr(&invalid["gasketTracks"]).is_empty());
-    doc["mechanical"]["gasketLayout"]["supports"][0]["length"] = json!(10);
+    doc["mechanical"]["gasketSupports"][0]["length"] = json!(10);
     let repaired = resolve_internal(doc.clone());
     assert_eq!(
         repaired["generationBlocked"], false,
@@ -972,7 +975,7 @@ fn oversized_saved_gasket_remains_editable_and_resizing_repairs_it() {
 #[test]
 fn dense_automatic_gaskets_balance_all_sides_without_exhausting_short_edges() {
     let mut doc = auto_sized_gaskets();
-    doc["mechanical"]["internalGasket"]["supportCount"] = json!(12);
+    doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(12);
     // With a 20 mm minimum cut length, 12 discrete supports + corner closures require a 140 × 90 perimeter.
     let result = resolve_internal_sized(doc, 140., 90.);
     assert_eq!(
@@ -997,7 +1000,9 @@ fn automatic_support_count_scales_and_keeps_manual_and_legacy_counts() {
         (100., 70., None, Some(6), 6),
     ] {
         let mut doc = auto_sized_gaskets();
-        let settings = doc["mechanical"]["internalGasket"].as_object_mut().unwrap();
+        let settings = doc["mechanical"]["architecture"]["tuning"]
+            .as_object_mut()
+            .unwrap();
         match automatic {
             Some(enabled) => {
                 settings.insert("autoCount".into(), json!(enabled));
@@ -1024,14 +1029,14 @@ fn automatic_support_count_scales_and_keeps_manual_and_legacy_counts() {
 #[test]
 fn automatic_count_keeps_saved_support_slots_when_outline_target_is_smaller() {
     let mut doc = auto_sized_gaskets();
-    doc["mechanical"]["internalGasket"]["supportCount"] = json!(12);
+    doc["mechanical"]["architecture"]["tuning"]["supportCount"] = json!(12);
     let initial = resolve_internal(doc.clone());
     let support = initial["gasketSupports"][11].clone();
-    doc["mechanical"]["gasketLayout"]["supports"] = json!([{
+    doc["mechanical"]["gasketSupports"] = json!([{
         "id":support["id"],"regionId":support["regionId"],"outlineKey":support["outlineKey"],
         "anchor":support["anchor"],"length":support["length"],"width":support["width"],"placement":"user","unlinked":false
     }]);
-    doc["mechanical"]["internalGasket"]["autoCount"] = json!(true);
+    doc["mechanical"]["architecture"]["tuning"]["autoCount"] = json!(true);
     let result = resolve_internal(doc);
     let retained = arr(&result["gasketSupports"])
         .iter()
@@ -1043,7 +1048,7 @@ fn automatic_count_keeps_saved_support_slots_when_outline_target_is_smaller() {
 #[test]
 fn automatic_long_edge_pairs_are_centered_and_symmetric() {
     let mut doc = auto_sized_gaskets();
-    doc["mechanical"]["internalGasket"]["autoCount"] = json!(true);
+    doc["mechanical"]["architecture"]["tuning"]["autoCount"] = json!(true);
     let result = resolve_internal_sized(doc, 150., 70.);
     assert_eq!(
         result["generationBlocked"], false,
@@ -1077,8 +1082,8 @@ fn run_placement_handles_rotated_reversed_and_split_outlines() {
     ] {
         for angle in [0_f64, 0.37, 1.57] {
             let mut request: Value = serde_json::from_str(fixture).unwrap();
-            request["document"]["mechanical"]["gasketLayout"]["autoSize"] = json!(true);
-            request["document"]["mechanical"]["internalGasket"]["autoCount"] = json!(true);
+            request["document"]["mechanical"]["architecture"]["pad"]["autoSize"] = json!(true);
+            request["document"]["mechanical"]["architecture"]["tuning"]["autoCount"] = json!(true);
             for contour in request["contours"].as_array_mut().unwrap() {
                 let points = contour["points"].as_array_mut().unwrap();
                 for p in points.iter_mut() {
@@ -1153,12 +1158,14 @@ fn oversized_automatic_closure_layout_is_rejected() {
 #[test]
 fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
     let mut document = internal_document();
-    let settings = document["mechanical"].as_object_mut().unwrap();
-    settings.remove("gasketTravel");
-    settings.insert(
-        "gasketLayout".into(),
-        serde_json::to_value(boardstudio_core::mechanical::default_gasket_layout()).unwrap(),
-    );
+    // The legacy default (no explicit travel): the pre-ADR-0043 mount implied
+    // 0.2 mm of travel each way over the default 80x3 auto-sized pad.
+    let architecture = document["mechanical"]["architecture"]
+        .as_object_mut()
+        .unwrap();
+    architecture["compression"]["downwardTravelMm"] = json!(0.2);
+    architecture["compression"]["upwardTravelMm"] = json!(0.2);
+    architecture["pad"] = json!({"autoSize": true, "lengthMm": 80.0, "widthMm": 3.0});
     let opening = json!({
         "id":"access",
         "vertices":[
@@ -1170,7 +1177,10 @@ fn default_internal_travel_preserves_preload_and_access_reaches_the_retainer() {
         "z":-20,
         "height":40
     });
-    settings.insert("openings".into(), json!([opening]));
+    document["mechanical"]
+        .as_object_mut()
+        .unwrap()
+        .insert("openings".into(), json!([opening]));
     let assembly = resolve_internal(document);
     assert_eq!(
         assembly["generationBlocked"], false,
@@ -1204,21 +1214,26 @@ fn magnetic_document(
 ) -> Value {
     let mut typed: ProjectDoc = serde_json::from_value(internal_document()).unwrap();
     let config = typed.mechanical.as_mut().unwrap();
-    if method == PlateMethod::Cnc {
-        // CNC top cases tap their inserts; the fixture's heat-set spec is printed-only.
-        if let Some(settings) = config.internal_gasket.as_mut() {
-            settings.hardware.installation = InsertInstallation::Tapped;
-        }
-    }
+    // Untouched curated hardware follows the top-case process installation
+    // (CNC taps, printed heat-sets) during resolution.
     config.method = method;
-    config.architecture = Some(EnclosureArchitecture::Gasket {
-        style,
-        carrier: GasketCarrier::Pcb,
-        plate_mode,
-        compression: None,
-        closure: Some(closure),
-        two_piece: None,
-    });
+    if let EnclosureArchitecture::Gasket {
+        style: slot,
+        carrier: carrier_slot,
+        plate_mode: plate_slot,
+        closure: closure_slot,
+        ..
+    } = &mut config.architecture
+    {
+        // Keep the fixture's compression, tuning, and pad so the converted v10
+        // travel values (not the curated Poron defaults) drive resolution.
+        *slot = style;
+        *carrier_slot = GasketCarrier::Pcb;
+        *plate_slot = plate_mode;
+        *closure_slot = closure;
+    } else {
+        panic!("internal gasket fixture must stay a gasket architecture");
+    }
     serde_json::to_value(typed).unwrap()
 }
 
@@ -1518,7 +1533,7 @@ fn magnetic_closures_fill_both_regions_of_a_split_case() {
 
 #[test]
 fn magnetic_rail_format9_minimal_json_uses_curated_defaults() {
-    assert_eq!(boardstudio_core::document_format::CURRENT_VERSION, 9);
+    assert_eq!(boardstudio_core::document_format::CURRENT_VERSION, 10);
     let parsed: CaseClosureSpec = serde_json::from_value(json!({
         "kind": "magnetic-rails", "stripWidthMm": 3.0, "stripDepthMm": 2.1,
         "recessClearanceMm": 0.1, "stepHeightMm": 3.0, "radialClearanceMm": 0.2
@@ -1571,11 +1586,11 @@ fn magnetic_rails_fit_compact_2x2_board_for_both_o_ring_and_poron_strip() {
             magnetic_document(closure, PlateMethod::Printed, style, PlateMode::Plated);
         let mut typed: ProjectDoc = serde_json::from_value(doc_val).unwrap();
         let config = typed.mechanical.as_mut().unwrap();
-        if let Some(EnclosureArchitecture::Gasket { carrier, .. }) = config.architecture.as_mut() {
+        if let EnclosureArchitecture::Gasket { carrier, pad, .. } = &mut config.architecture {
             *carrier = GasketCarrier::Plate;
-        }
-        if let Some(layout) = config.gasket_layout.as_mut() {
-            layout.auto_size = Some(true);
+            pad.auto_size = true;
+        } else {
+            panic!("magnetic doc must stay a gasket architecture");
         }
         doc_val = serde_json::to_value(typed).unwrap();
         let resolved = resolve_internal_sized(doc_val, 47.0, 47.0);
@@ -1616,12 +1631,12 @@ fn magnetic_rail_coverage_rejects_adjacent_only_sides() {
         PlateMode::Plated,
     );
     let mut typed_base: ProjectDoc = serde_json::from_value(base_doc).unwrap();
-    if let Some(EnclosureArchitecture::Gasket { carrier, .. }) = typed_base
-        .mechanical
-        .as_mut()
-        .and_then(|c| c.architecture.as_mut())
+    if let EnclosureArchitecture::Gasket { carrier, .. } =
+        &mut typed_base.mechanical.as_mut().unwrap().architecture
     {
         *carrier = GasketCarrier::Plate;
+    } else {
+        panic!("magnetic doc must stay a gasket architecture");
     }
     base_doc = serde_json::to_value(typed_base).unwrap();
     let resolved = resolve_internal_sized(base_doc.clone(), 47.0, 47.0);
@@ -1697,32 +1712,28 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
         mag_assembly
             .suggested_mounts
             .iter()
-            .any(|m| m.id.starts_with("magnet:")),
+            .any(|m| m.mount.id.starts_with("magnet:")),
         "{:?}",
         mag_assembly.suggested_mounts
     );
 
     // Save discrete magnet mounts, then switch to Screws while stale magnet ids stay on config.
     let mut to_screws: ProjectDoc = serde_json::from_value(mag_doc).unwrap();
-    let screw_arch = EnclosureArchitecture::Gasket {
-        style: GasketStyle::PoronStrip,
-        carrier: GasketCarrier::Pcb,
-        plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
-        two_piece: None,
-    };
     {
         let mech = to_screws.mechanical.as_mut().unwrap();
         mech.closure_mounts = Some(mag_assembly.suggested_mounts.clone());
-        mech.architecture = Some(screw_arch);
+        if let EnclosureArchitecture::Gasket { closure, .. } = &mut mech.architecture {
+            *closure = CaseClosureSpec::default_screws();
+        } else {
+            panic!("magnetic doc must stay a gasket architecture");
+        }
     }
     let screws_assembly = resolve_typed(serde_json::to_value(&to_screws).unwrap());
     assert!(
         screws_assembly
             .suggested_mounts
             .iter()
-            .any(|m| m.id.starts_with("closure:")),
+            .any(|m| m.mount.id.starts_with("closure:")),
         "expected fresh screw mounts: {:?}",
         screws_assembly.suggested_mounts
     );
@@ -1730,7 +1741,7 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
 
     // Compare against clean baselines (`closure_mounts = None`) so stale mounts leave zero keepouts.
     let screws_clean_doc = magnetic_document(
-        CaseClosureSpec::Screws { hardware_id: None },
+        CaseClosureSpec::default_screws(),
         PlateMethod::Printed,
         GasketStyle::PoronStrip,
         PlateMode::Plated,
@@ -1758,14 +1769,11 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
     {
         let mech = to_magnets.mechanical.as_mut().unwrap();
         mech.closure_mounts = Some(screws_assembly.suggested_mounts.clone());
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Pcb,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(magnets),
-            two_piece: None,
-        });
+        if let EnclosureArchitecture::Gasket { closure, .. } = &mut mech.architecture {
+            *closure = magnets;
+        } else {
+            panic!("switched doc must stay a gasket architecture");
+        }
     }
     let magnets_back = resolve_typed(serde_json::to_value(&to_magnets).unwrap());
     assert_eq!(
@@ -1780,7 +1788,7 @@ fn switching_between_screws_and_magnets_ignores_stale_closure_mounts() {
         magnets_back
             .suggested_mounts
             .iter()
-            .any(|m| m.id.starts_with("magnet:")),
+            .any(|m| m.mount.id.starts_with("magnet:")),
         "{:?}",
         magnets_back.suggested_mounts
     );
@@ -1867,7 +1875,6 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
             make_inst("right", "board-right", right_cfg),
         ],
         boards: Vec::new(),
-        shared_construction: None,
         pairs: vec![MechanicalMirrorPair {
             id: "pair-asym".into(),
             members: ["left".into(), "right".into()],
@@ -1875,7 +1882,7 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
                 at: Vec2 { x: 250.0, y: 0.0 },
                 rotation: 0.0,
             },
-            construction_source: Some("left".into()),
+            construction_source: "left".into(),
             construction: shared_construction,
             halves: None,
             features: Vec::new(),
@@ -1951,22 +1958,28 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
 
 #[test]
 fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_switches() {
-    let stale_magnet = Mount {
-        id: "magnet:outline-0:0".into(),
-        at: Vec2 { x: 50.0, y: 35.0 },
-        kind: MountKind::Hole,
-        hole_diameter: 3.1,
-        boss_diameter: Some(5.5),
-        height: None,
-    };
-    let stale_auto_closure = Mount {
-        id: "auto-closure/left-front".into(),
-        at: Vec2 { x: 50.0, y: 35.0 },
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.8),
-        height: Some(8.0),
-    };
+    let stale_magnet = ClosureMount::new(
+        ClosureMountKind::Magnet,
+        Mount {
+            id: "magnet:outline-0:0".into(),
+            at: Vec2 { x: 50.0, y: 35.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.1,
+            boss_diameter: Some(5.5),
+            height: None,
+        },
+    );
+    let stale_auto_closure = ClosureMount::new(
+        ClosureMountKind::GasketScrew,
+        Mount {
+            id: "auto-closure/left-front".into(),
+            at: Vec2 { x: 50.0, y: 35.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.8),
+            height: Some(8.0),
+        },
+    );
 
     // 1. Gasket Magnets ignores stale `auto-closure/` mounts and emits zero PCB holes.
     let mut mag_doc: ProjectDoc = serde_json::from_value(magnetic_document(
@@ -1988,7 +2001,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
         mag_assembly
             .suggested_mounts
             .iter()
-            .any(|m| m.id.starts_with("magnet:")),
+            .any(|m| m.mount.id.starts_with("magnet:")),
         "{:?}",
         mag_assembly.suggested_mounts
     );
@@ -1998,21 +2011,20 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
         mag_assembly.pcb_mount_requirements
     );
 
-    let non_gasket_doc = |architecture: Option<EnclosureArchitecture>,
-                          closure_mounts: Option<Vec<Mount>>|
-     -> Value {
-        let mut typed: ProjectDoc = serde_json::from_value(internal_document()).unwrap();
-        let cfg = typed.mechanical.as_mut().unwrap();
-        cfg.mount = MechanicalMount::Rigid;
-        cfg.method = PlateMethod::Printed;
-        cfg.internal_gasket = None;
-        cfg.gasket_layout = None;
-        cfg.bottom_style = Some(MechanicalBottomStyle::Shell);
-        cfg.middle_frame = Some(false);
-        cfg.architecture = architecture;
-        cfg.closure_mounts = closure_mounts;
-        serde_json::to_value(typed).unwrap()
+    let rigid_arch = || EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: false,
     };
+    let non_gasket_doc =
+        |architecture: EnclosureArchitecture, closure_mounts: Option<Vec<ClosureMount>>| -> Value {
+            let mut typed: ProjectDoc = serde_json::from_value(internal_document()).unwrap();
+            let cfg = typed.mechanical.as_mut().unwrap();
+            cfg.method = PlateMethod::Printed;
+            cfg.architecture = architecture;
+            cfg.closure_mounts = closure_mounts;
+            serde_json::to_value(typed).unwrap()
+        };
 
     // 2. Sandwich ignores stale `magnet:` mounts (does not turn them into through-bolts or PCB holes).
     let layers = vec![
@@ -2045,7 +2057,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
             inset: None,
         },
     ];
-    let sandwich_arch = Some(EnclosureArchitecture::Sandwich { layers });
+    let sandwich_arch = EnclosureArchitecture::Sandwich { layers };
     let clean_sandwich = resolve_typed(non_gasket_doc(sandwich_arch.clone(), None));
     let stale_sandwich = resolve_typed(non_gasket_doc(
         sandwich_arch,
@@ -2063,7 +2075,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
     prepare(stale_sandwich.case).unwrap();
 
     // 3. TopMount (TwoPiece) ignores stale `magnet:` mounts inside the PCB outline.
-    let top_mount_arch = Some(EnclosureArchitecture::TopMount {
+    let top_mount_arch = EnclosureArchitecture::TopMount {
         two_piece: TwoPieceSpec {
             bezel_top_height: 8.0,
             bezel_margin: 4.0,
@@ -2072,7 +2084,7 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
             lip: None,
             blocker: None,
         },
-    });
+    };
     let clean_top = resolve_typed(non_gasket_doc(top_mount_arch.clone(), None));
     let stale_top = resolve_typed(non_gasket_doc(
         top_mount_arch,
@@ -2086,9 +2098,9 @@ fn stale_closure_mounts_ignored_across_magnets_sandwich_two_piece_and_rigid_swit
     assert_eq!(stale_top.case, clean_top.case);
     prepare(stale_top.case).unwrap();
 
-    // 4. Rigid (`architecture: None`) still auto-places closures when only stale `magnet:` mounts exist.
-    let clean_rigid = resolve_typed(non_gasket_doc(None, None));
-    let stale_rigid = resolve_typed(non_gasket_doc(None, Some(vec![stale_magnet])));
+    // 4. Rigid still auto-places closures when only stale `magnet:` mounts exist.
+    let clean_rigid = resolve_typed(non_gasket_doc(rigid_arch(), None));
+    let stale_rigid = resolve_typed(non_gasket_doc(rigid_arch(), Some(vec![stale_magnet])));
     assert!(
         !stale_rigid.suggested_mounts.is_empty(),
         "foreign-only magnet list must not suppress Rigid automatic closures"

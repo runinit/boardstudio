@@ -110,90 +110,87 @@ fn a_settings_only_edit_validates_a_supplied_mounting_hole_template() {
     assert_eq!(accepted.mechanical.as_ref().unwrap().plate_thickness, 1.8);
 }
 
-/// Closure proposals come from the recorded source (ADR-0008). Before format 5 the record
-/// did not store that source, so legacy pairs fall back to their first member.
+/// Closure proposals come from the recorded source (ADR-0008). The pair record
+/// always stores its construction source, so the link attributes proposals to
+/// the recorded half.
 #[test]
-fn closure_proposals_use_the_recorded_source_or_the_first_member() {
+fn closure_proposals_use_the_recorded_source() {
     use boardstudio_core::mechanical::edit::apply;
 
-    for (recorded, author) in [(Some("b"), "b"), (None, "a")] {
-        let (mut document, accepted) = two_unconfigured_halves();
-        apply(&mut document, &accepted, &enable_edit("a")).unwrap();
+    let (mut document, accepted) = two_unconfigured_halves();
+    apply(&mut document, &accepted, &enable_edit("a")).unwrap();
+    // Both halves resolve under the same rigid stack. The recorded source
+    // needs its own configuration to author from, but keeps no closure list
+    // so the pair links fresh proposals from its outline.
+    for id in ["a", "b"] {
         apply(
             &mut document,
             &accepted,
             &with_template(
-                instance_target("a"),
-                MechanicalChange::SetMount(boardstudio_core::model::MechanicalMount::Rigid),
+                instance_target(id),
+                MechanicalChange::SetArchitecture(rigid_architecture()),
             ),
         )
         .unwrap();
+    }
+    for id in ["a", "b"] {
         if let Some(inst) = document
             .hardware
             .as_mut()
-            .and_then(|h| h.instances.iter_mut().find(|i| i.id == "a"))
+            .and_then(|h| h.instances.iter_mut().find(|i| i.id == id))
             .and_then(|i| i.mechanical.as_mut())
         {
             inst.closure_mounts = None;
         }
-        apply(
-            &mut document,
-            &accepted,
-            &with_template(instance_target("a"), MechanicalChange::InitializeClosures),
-        )
-        .unwrap();
-        let proposed =
-            stored_closure_mounts(&document, "a").expect("the first half proposes mounts");
-        assert!(!proposed.is_empty());
-        let link = with_template(
-            instance_target("a"),
-            MechanicalChange::LinkMirrorPair {
-                pair_id: "p".into(),
-                members: ["a".into(), "b".into()],
-                mapping: Pose2 {
-                    at: Vec2 { x: 200.0, y: 0.0 },
-                    rotation: 0.0,
-                },
-                construction_source: "b".into(),
-                correspondences: vec![],
-            },
-        );
-        apply(&mut document, &accepted, &link).unwrap();
-        assert_eq!(pair(&document).construction_source.as_deref(), Some("b"));
-        if recorded.is_none() {
-            document.hardware.as_mut().unwrap().pairs[0].construction_source = None;
-        }
-        apply(&mut document, &accepted, &enable_edit("b")).unwrap();
-
-        let closures: Vec<_> = pair(&document)
-            .features
-            .iter()
-            .filter(|feature| feature.kind == MechanicalFeatureKind::ClosureMount)
-            .collect();
-        assert!(
-            !closures.is_empty(),
-            "{recorded:?}: the pair links closure proposals"
-        );
-        assert!(
-            closures.iter().all(|feature| feature.author == author),
-            "{recorded:?}: wrong author"
-        );
-        if recorded.is_some() {
-            assert_eq!(
-                stored_closure_mounts(&document, "b").map(|mounts| mounts.len()),
-                Some(0),
-                "the source stores no private closure mount"
-            );
-            // Linking never deletes hardware already stored on the other half.
-            assert_eq!(stored_closure_mounts(&document, "a"), Some(proposed));
-        } else {
-            assert_eq!(
-                closures.len(),
-                proposed.len(),
-                "fallback links the proposals once"
-            );
-        }
     }
+    apply(
+        &mut document,
+        &accepted,
+        &with_template(instance_target("a"), MechanicalChange::InitializeClosures),
+    )
+    .unwrap();
+    let proposed = stored_closure_mounts(&document, "a").expect("the first half proposes mounts");
+    assert!(!proposed.is_empty());
+    let link = with_template(
+        instance_target("a"),
+        MechanicalChange::LinkMirrorPair {
+            pair_id: "p".into(),
+            members: ["a".into(), "b".into()],
+            mapping: Pose2 {
+                at: Vec2 { x: 200.0, y: 0.0 },
+                rotation: 0.0,
+            },
+            construction_source: "b".into(),
+            correspondences: vec![],
+        },
+    );
+    apply(&mut document, &accepted, &link).unwrap();
+    assert_eq!(pair(&document).construction_source, "b");
+    // Initializing the paired source links its outline proposals to the pair.
+    apply(
+        &mut document,
+        &accepted,
+        &with_template(instance_target("b"), MechanicalChange::InitializeClosures),
+    )
+    .unwrap();
+
+    let closures: Vec<_> = pair(&document)
+        .features
+        .iter()
+        .filter(|feature| feature.kind == MechanicalFeatureKind::ClosureMount)
+        .collect();
+    assert!(!closures.is_empty(), "the pair links closure proposals");
+    assert!(
+        closures.iter().all(|feature| feature.author == "b"),
+        "wrong author"
+    );
+    assert_eq!(
+        stored_closure_mounts(&document, "b").map(|mounts| mounts.len()),
+        Some(0),
+        "the source stores no private closure mount"
+    );
+    // Linking never deletes hardware already stored on the other half.
+    assert_eq!(stored_closure_mounts(&document, "a"), Some(proposed));
 }
 
 #[test]
@@ -538,65 +535,49 @@ fn linked_gasket_supports_reflect_the_authors_resolved_frame() {
 }
 
 #[test]
-fn legacy_local_fields_stay_per_instance_and_errors_do_not_mutate() {
+fn local_fields_stay_per_instance_and_errors_do_not_mutate() {
     use boardstudio_core::mechanical::effective_inputs;
 
-    let mut document = legacy_halves_document();
-    boardstudio_core::mechanical::edit::apply(
+    let (mut document, accepted) = unconfigured_halves_document();
+    let apply_left = |document: &mut ProjectDoc, change: MechanicalChange| {
+        boardstudio_core::mechanical::edit::apply(
+            document,
+            &accepted,
+            &crate::support::session::mechanical_edit(instance_target("left"), change, true),
+        )
+    };
+    apply_left(&mut document, MechanicalChange::SetBatteryEnabled(true)).unwrap();
+    apply_left(
         &mut document,
-        &[],
-        &crate::support::session::mechanical_edit(
-            instance_target("left"),
-            MechanicalChange::SetBatteryEnabled(true),
-            false,
-        ),
-    )
-    .unwrap();
-    boardstudio_core::mechanical::edit::apply(
-        &mut document,
-        &[],
-        &crate::support::session::mechanical_edit(
-            instance_target("left"),
-            MechanicalChange::AddMount {
-                collection: MechanicalMountCollection::Suspension,
-            },
-            false,
-        ),
+        MechanicalChange::AddMount {
+            collection: MechanicalMountCollection::Suspension,
+        },
     )
     .unwrap();
 
-    let shared = document
-        .hardware
-        .as_ref()
-        .unwrap()
-        .shared_construction
-        .as_ref()
-        .unwrap();
-    assert!(
-        shared.battery.is_none(),
-        "a local battery never lands in the shared source"
-    );
-    assert!(
-        shared.mounts.is_empty(),
-        "a local mount never lands in the shared source"
-    );
-
-    let left = effective_inputs(&document, &[], &instance_target("left"))
+    let left = effective_inputs(&document, &accepted, &instance_target("left"))
         .unwrap()
         .configuration;
     assert!(left.battery.is_some(), "the edited half shows its battery");
     assert_eq!(left.mounts.len(), 1, "the edited half shows its mount");
-    let right = effective_inputs(&document, &[], &instance_target("right"))
+    let right = effective_inputs(&document, &accepted, &instance_target("right"))
         .unwrap()
         .configuration;
     assert!(
         right.battery.is_none() && right.mounts.is_empty(),
-        "the other legacy halves keep their own local values"
+        "the other halves keep their own local values"
     );
 
     // A malformed value is an error and mutates nothing.
     let before = document.clone();
-    let error = set_wall_thickness(&mut document, "left", -1.0).unwrap_err();
+    let error = apply_left(
+        &mut document,
+        MechanicalChange::SetDimension {
+            field: MechanicalDimension::WallThickness,
+            value: -1.0,
+        },
+    )
+    .unwrap_err();
     assert!(!error.is_empty());
     assert_eq!(document, before, "a rejected value mutates nothing");
 }
@@ -711,14 +692,7 @@ fn flipped_gasket_author_uses_the_same_contours_with_or_without_an_accepted_scen
         width: None,
     };
     for instance in &mut document.hardware.as_mut().unwrap().instances {
-        instance
-            .mechanical
-            .as_mut()
-            .unwrap()
-            .gasket_layout
-            .as_mut()
-            .unwrap()
-            .supports = vec![anchor.clone()];
+        instance.mechanical.as_mut().unwrap().gasket_supports = vec![anchor.clone()];
     }
     link_with_correspondences(
         &mut document,
