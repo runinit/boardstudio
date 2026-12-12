@@ -153,6 +153,13 @@ file holds the judgement calls that no check can make.
     silent-failure and security contracts (lockfile audit, CI policy, mutation restore, path-escape
     and build-lock safety) rather than 1:1 mocks of internal build-script choreography.
 
+- **Review geometry changes before committing; name every weakened test.** A green
+  `check.py quick` does not cover outline, mechanical, or case-compiler geometry on its own: before
+  committing such a change made outside a reviewed wave, run a review pass on the diff (`/code-review`
+  or a read-only review delegate). When a test fixture or assertion changed to make a test pass
+  (a moved margin, a loosened bound, a renamed expectation), name it in the report with the
+  behavior change it reflects, so a hidden regression never passes as a fixture tweak.
+
 - **Match surrounding tests and isolate shared browser state with RAII.** Follow sibling fixture
   shape and naming. Because `wasm-bindgen-test-runner` shares one document and WASM memory per
   crate, own mounted DOM roots, injected `<style>` nodes, and modified `localStorage` through RAII
