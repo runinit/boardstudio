@@ -45,9 +45,9 @@ presentation calls typed methods and reads accepted state.
 
 ## Document core and session
 
-`ProjectDoc` is the canonical format-9 document
+`ProjectDoc` is the canonical format-10 document
 (`core/crates/model/src/model/document.rs`). The storage and archive boundaries
-require `format: "boardstudio/v2"` and `formatVersion: 9`.
+require `format: "boardstudio/v2"` and `formatVersion: 10`.
 [`document_format.rs`](../core/crates/model/src/document_format.rs) defines the
 current version. `MirroredPair` records the mechanical
 link between halves; `mirrored-half` validates every pair

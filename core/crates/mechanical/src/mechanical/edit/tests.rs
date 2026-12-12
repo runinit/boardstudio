@@ -119,7 +119,7 @@ fn stored(doc: &ProjectDoc) -> &MechanicalConfiguration {
     doc.mechanical.as_ref().expect("stored configuration")
 }
 
-fn instance_config(doc: &ProjectDoc, instance_id: &str) -> MechanicalConfiguration {
+pub(super) fn instance_config(doc: &ProjectDoc, instance_id: &str) -> MechanicalConfiguration {
     effective_inputs(
         doc,
         &[],
@@ -548,7 +548,7 @@ fn stores_mount(doc: &ProjectDoc, instance_id: &str, id: &str) -> bool {
         .any(|mount| mount.id == id)
 }
 
-fn linked_document() -> ProjectDoc {
+pub(super) fn linked_document() -> ProjectDoc {
     let mut doc = mirror_document();
     apply_change(&mut doc, link_pair_change("pair-left-right", "left")).unwrap();
     doc
@@ -1880,12 +1880,17 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
             min_per_half: 2,
         };
     }
+    let kind = stored(&doc)
+        .architecture
+        .expected_closure_mount_kind()
+        .expect("discrete closures");
+    let closure = |id: &str, x: f64| ClosureMount::new(kind, mount(id, x, 2.0));
     apply_change(
         &mut doc,
-        MechanicalChange::Mount(MountChange::SetMountCollection {
-            collection: MountCollection::Closure,
-            mounts: vec![mount("m1", 2.0, 2.0), mount("m2", 10.0, 2.0)],
-        }),
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![
+            closure("m1", 2.0),
+            closure("m2", 10.0),
+        ])),
     )
     .unwrap();
     apply_change(
@@ -1912,10 +1917,7 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
 
     apply_change(
         &mut doc,
-        MechanicalChange::Mount(MountChange::SetMountCollection {
-            collection: MountCollection::Closure,
-            mounts: vec![mount("m1", 2.0, 2.0)],
-        }),
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![closure("m1", 2.0)])),
     )
     .unwrap();
     assert_eq!(
@@ -3202,20 +3204,17 @@ fn mount_positions_enforce_the_coordinate_limit() {
     let before = doc.clone();
     let error = apply_change(
         &mut doc,
-        MechanicalChange::Mount(MountChange::SetMountCollection {
-            collection: MountCollection::Suspension,
-            mounts: vec![mount(limit + 1.0, 0.0)],
-        }),
+        MechanicalChange::Mount(MountChange::SetSuspensionMounts(vec![mount(
+            limit + 1.0,
+            0.0,
+        )])),
     )
     .expect_err("over-limit collection");
     assert!(error.contains("1,000,000"), "{error:?} names the limit");
     assert_eq!(doc, before);
     apply_change(
         &mut doc,
-        MechanicalChange::Mount(MountChange::SetMountCollection {
-            collection: MountCollection::Suspension,
-            mounts: vec![mount(limit, -limit)],
-        }),
+        MechanicalChange::Mount(MountChange::SetSuspensionMounts(vec![mount(limit, -limit)])),
     )
     .unwrap();
     for at in [
@@ -3267,16 +3266,47 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
         )
         .is_err()
     );
+    // A new id is refused as an addition; a closure of any kind under an existing id
+    // is refused too, rather than stored as a hidden closure the rails never build.
+    let rail_doc = doc.clone();
+    let addition = apply_change(
+        &mut doc,
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![ClosureMount::new(
+            ClosureMountKind::Magnet,
+            stale_closure_mount("closure:x"),
+        )])),
+    )
+    .expect_err("rails refuse added closures");
     assert!(
-        apply_change(
-            &mut doc,
-            MechanicalChange::Mount(MountChange::SetMountCollection {
-                collection: MountCollection::Closure,
-                mounts: vec![stale_closure_mount("closure:x")],
-            }),
-        )
-        .is_err()
+        addition.contains("Adding magnet or rail closures"),
+        "{addition}"
     );
+    assert_eq!(doc, rail_doc);
+    doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Magnet,
+        stale_closure_mount("magnet:saved"),
+    )]);
+    for kind in [
+        ClosureMountKind::Screw,
+        ClosureMountKind::GasketScrew,
+        ClosureMountKind::Magnet,
+    ] {
+        let hidden = apply_change(
+            &mut doc,
+            MechanicalChange::Mount(MountChange::SetClosureMounts(vec![ClosureMount::new(
+                kind,
+                stale_closure_mount("magnet:saved"),
+            )])),
+        )
+        .expect_err("rails store no discrete closures");
+        assert!(hidden.contains("no discrete closure mounts"), "{hidden}");
+    }
+    // Clearing the list stays available.
+    apply_change(
+        &mut doc,
+        MechanicalChange::Mount(MountChange::SetClosureMounts(Vec::new())),
+    )
+    .expect("clearing closures under rails");
     // Suspension mounts stay available there.
     apply_change(
         &mut doc,
@@ -3307,12 +3337,27 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     );
     apply_change(
         &mut screws,
-        MechanicalChange::Mount(MountChange::SetMountCollection {
-            collection: MountCollection::Closure,
-            mounts: vec![stale_closure_mount("closure:outline-0:0")],
-        }),
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![ClosureMount::new(
+            ClosureMountKind::GasketScrew,
+            stale_closure_mount("closure:outline-0:0"),
+        )])),
     )
     .expect("a screw closure position is editable on a gasket enclosure");
+    // A closure of another kind would be stored but never built, so it is refused.
+    let screws_before = screws.clone();
+    let mismatch = apply_change(
+        &mut screws,
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            stale_closure_mount("closure:outline-0:0"),
+        )])),
+    )
+    .expect_err("a rigid screw closure under a gasket-screw closure");
+    assert_eq!(
+        mismatch,
+        "Closure mount closure:outline-0:0 is a screw closure, but this enclosure uses gasket screw closures."
+    );
+    assert_eq!(screws, screws_before);
 
     // Discrete-magnet closures keep accepting adopted closure mounts.
     let mut magnets = document();
@@ -3329,10 +3374,10 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     magnets.mechanical.as_mut().unwrap().architecture = architecture;
     apply_change(
         &mut magnets,
-        MechanicalChange::Mount(MountChange::SetMountCollection {
-            collection: MountCollection::Closure,
-            mounts: vec![stale_closure_mount("magnet:outline-0:0")],
-        }),
+        MechanicalChange::Mount(MountChange::SetClosureMounts(vec![ClosureMount::new(
+            ClosureMountKind::Magnet,
+            stale_closure_mount("magnet:outline-0:0"),
+        )])),
     )
     .unwrap();
 

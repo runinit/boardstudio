@@ -12,7 +12,7 @@ use boardstudio_core_mechanical::model::{
 };
 use boardstudio_model::mechanical::change::{
     BatteryChange, GasketSupportChange, MechanicalChange, MechanicalDimension, MechanicalEdit,
-    MechanicalTarget, MountChange, MountCollection,
+    MechanicalTarget, MountChange,
 };
 use serde_json::json;
 
@@ -544,10 +544,7 @@ fn suspension_set_mount_collection_stops_automatic_refill() {
     let mut suppressed = auto_tray_document();
     apply_change(
         &mut suppressed,
-        MechanicalChange::Mount(MountChange::SetMountCollection {
-            collection: MountCollection::Suspension,
-            mounts: vec![],
-        }),
+        MechanicalChange::Mount(MountChange::SetSuspensionMounts(vec![])),
     )
     .expect("suspension collection replacement applies");
     assert!(
@@ -557,6 +554,6 @@ fn suspension_set_mount_collection_stops_automatic_refill() {
             .expect("stored configuration")
             .mounts
             .is_empty(),
-        "SetMountCollection on suspension stops automatic mounts from refilling"
+        "SetSuspensionMounts stops automatic mounts from refilling"
     );
 }

@@ -1,9 +1,10 @@
 //! Core effective mechanical inputs.
 //!
 //! The single read path that resolves the configuration a board or physical half
-//! actually uses: canonical settings, the legacy shared overlay with
-//! first-instance fallback, instance settings, board thickness, wireless battery
-//! defaults and flipped-instance handling. Apply, evaluation, findings and
+//! actually uses: the board's canonical settings, or a physical half's own stored
+//! settings with its owning mirror pair's shared construction applied over them
+//! (pair ownership) and the pair's linked features projected in, then board
+//! thickness, wireless battery defaults and flipped-instance handling. Apply, evaluation, findings and
 //! presentation all reuse it. Filled in by the effective-inputs slice.
 use crate::geometry::board_contours;
 use crate::model::*;

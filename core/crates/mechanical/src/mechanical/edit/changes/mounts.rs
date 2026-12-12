@@ -48,24 +48,57 @@ fn mount_mut<'a>(
     }
 }
 
-/// The closure-mount kind new entries take under the active architecture.
-fn new_closure_kind(configuration: &MechanicalConfiguration) -> ClosureMountKind {
-    configuration
-        .architecture
-        .expected_closure_mount_kind()
-        .unwrap_or_default()
+/// Refuses a closure-mount list the active architecture cannot consume.
+///
+/// Magnetic rails are carved from the gasket ring itself, so they take no discrete
+/// closure mounts: a new id is refused as an addition, and any other entry because
+/// it would be a hidden closure the rails never build. Every other architecture
+/// consumes exactly one closure kind, and an entry of another kind would be stored
+/// but never built, so it is refused rather than kept as a hidden closure.
+fn validate_closure_kinds(
+    configuration: &MechanicalConfiguration,
+    closures: &[ClosureMount],
+) -> Result<(), String> {
+    let Some(expected) = configuration.architecture.expected_closure_mount_kind() else {
+        let existing = configuration
+            .closure_mounts
+            .iter()
+            .flatten()
+            .map(|closure| closure.mount.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        if closures
+            .iter()
+            .any(|closure| !existing.contains(closure.mount.id.as_str()))
+        {
+            return Err(
+                "Adding magnet or rail closures is unavailable for a gasket enclosure.".into(),
+            );
+        }
+        return match closures.first() {
+            Some(closure) => Err(format!(
+                "Closure mount {} is unavailable: a magnetic-rail closure has no discrete closure mounts.",
+                closure.mount.id
+            )),
+            None => Ok(()),
+        };
+    };
+    match closures.iter().find(|closure| closure.kind != expected) {
+        Some(closure) => Err(format!(
+            "Closure mount {} is a {} closure, but this enclosure uses {} closures.",
+            closure.mount.id,
+            closure_kind_label(closure.kind),
+            closure_kind_label(expected)
+        )),
+        None => Ok(()),
+    }
 }
 
-/// Whether the active closure is a magnetic rail. Rail runs are carved from the
-/// gasket ring itself, so they cannot take free-form mount ids.
-fn gasket_rail_closure(configuration: &MechanicalConfiguration) -> bool {
-    matches!(
-        configuration.architecture,
-        EnclosureArchitecture::Gasket {
-            closure: CaseClosureSpec::MagneticRails { .. },
-            ..
-        }
-    )
+fn closure_kind_label(kind: ClosureMountKind) -> &'static str {
+    match kind {
+        ClosureMountKind::Screw => "screw",
+        ClosureMountKind::GasketScrew => "gasket screw",
+        ClosureMountKind::Magnet => "magnet",
+    }
 }
 
 /// Applies one change in this domain, or `None` when another domain owns it.
@@ -269,11 +302,20 @@ fn try_apply_mounts(
 ) -> Result<Option<()>, String> {
     match change {
         MechanicalChange::Mount(MountChange::Add { collection }) => {
-            if *collection == MountCollection::Closure && configuration.architecture.is_gasket() {
+            let closure_kind = match *collection {
+                MountCollection::Suspension => None,
                 // Gasket closures only build on eligible closure-track sites,
                 // which a free-form mount at the origin never is.
-                return Err("Adding closure screws is unavailable for a gasket enclosure; save the automatic closure locations and move them along the closure track.".into());
-            }
+                MountCollection::Closure if configuration.architecture.is_gasket() => {
+                    return Err("Adding closure screws is unavailable for a gasket enclosure; save the automatic closure locations and move them along the closure track.".into());
+                }
+                MountCollection::Closure => Some(
+                    configuration
+                        .architecture
+                        .expected_closure_mount_kind()
+                        .ok_or("This enclosure has no discrete closure mounts.")?,
+                ),
+            };
             // The old first-gap search skipped ids used by the whole document. Keeping
             // those collision exclusions as the high-water mark makes the next id
             // monotonic without ever colliding with a Part or Case-body mount.
@@ -307,15 +349,12 @@ fn try_apply_mounts(
                 boss_diameter: Some(5.0),
                 height: Some(5.0),
             };
-            match *collection {
-                MountCollection::Suspension => configuration.mounts.push(mount),
-                MountCollection::Closure => {
-                    let kind = new_closure_kind(configuration);
-                    configuration
-                        .closure_mounts
-                        .get_or_insert_with(Vec::new)
-                        .push(ClosureMount::new(kind, mount));
-                }
+            match closure_kind {
+                None => configuration.mounts.push(mount),
+                Some(kind) => configuration
+                    .closure_mounts
+                    .get_or_insert_with(Vec::new)
+                    .push(ClosureMount::new(kind, mount)),
             }
             changed.push(id);
         }
@@ -363,55 +402,13 @@ fn try_apply_mounts(
             changed.extend(deduped.iter().cloned());
             configuration.pinned_closure_mount_ids = Some(deduped);
         }
-        MechanicalChange::Mount(MountChange::SetMountCollection { collection, mounts }) => {
-            validate_mounts(mounts.iter())?;
-            match *collection {
-                MountCollection::Suspension => {
-                    configuration.mounts = mounts.clone();
-                }
-                MountCollection::Closure => {
-                    if gasket_rail_closure(configuration) {
-                        let existing = configuration
-                            .closure_mounts
-                            .iter()
-                            .flatten()
-                            .map(|closure| closure.mount.id.as_str())
-                            .collect::<std::collections::HashSet<_>>();
-                        if mounts
-                            .iter()
-                            .any(|mount| !existing.contains(mount.id.as_str()))
-                        {
-                            return Err(
-                                "Adding magnet or rail closures is unavailable for a gasket enclosure."
-                                    .into(),
-                            );
-                        }
-                    }
-                    let kind = new_closure_kind(configuration);
-                    let saved = configuration.closure_mounts.take().unwrap_or_default();
-                    let closures = mounts
-                        .iter()
-                        .map(
-                            |mount| match saved.iter().find(|c| c.mount.id == mount.id) {
-                                Some(existing) => ClosureMount {
-                                    mount: mount.clone(),
-                                    ..existing.clone()
-                                },
-                                None => ClosureMount::new(kind, mount.clone()),
-                            },
-                        )
-                        .collect();
-                    configuration.closure_mounts = Some(closures);
-                    prune_closure_pins(configuration);
-                }
-            }
-        }
         MechanicalChange::Mount(MountChange::SetSuspensionMounts(mounts)) => {
             validate_mounts(mounts.iter())?;
             configuration.mounts = mounts.clone();
         }
         MechanicalChange::Mount(MountChange::SetClosureMounts(closures)) => {
             validate_mounts(closures.iter().map(|c| &c.mount))?;
+            validate_closure_kinds(configuration, closures)?;
             configuration.closure_mounts = Some(closures.clone());
             prune_closure_pins(configuration);
         }

@@ -106,13 +106,18 @@ pub(super) fn apply_settings(
     if let MechanicalTarget::Instance { instance_id } = &edit.target
         && let Some(pair_index) = pair_index(doc, instance_id)
     {
-        let sync = PairSync::new(
+        let scoped = PairSync::new(
             &metadata,
             automatic,
             needs_initialization,
             &before,
             &configuration,
         );
+        debug_assert!(
+            scoped.covers(&before, &configuration),
+            "a paired settings edit changed a pair-owned domain outside its sync scope"
+        );
+        let sync = scoped.covering(&before, &configuration);
         let paired = PairedEdit {
             instance_id,
             pair_index,
@@ -140,8 +145,9 @@ pub(super) fn apply_settings(
 /// effects widen that: process normalization rewrites the shared `part_processes`,
 /// Auto suspension materialization or refill writes suspension mounts, closure
 /// initialization writes closure mounts, and an architecture change prunes gasket
-/// closure mounts when it leaves a gasket. `SetMountCollection` - the internal batch
-/// command a placement draft lowers to, whose closure fields core preserves by id -
+/// closure mounts when it leaves a gasket. A placement draft commits through the
+/// same typed `SetSuspensionMounts` / `SetClosureMounts` commands as every other
+/// caller - each closure already carrying its `kind` and `region_id` - so each
 /// authors exactly its one collection's kind.
 struct PairSync {
     construction: bool,
@@ -173,6 +179,28 @@ impl PairSync {
         Self {
             construction: construction || metadata.normalizes_processes,
             kinds,
+        }
+    }
+
+    /// The full scope: the shared construction and every feature kind.
+    fn full() -> Self {
+        Self {
+            construction: true,
+            kinds: FEATURE_KINDS.into_iter().collect(),
+        }
+    }
+
+    /// This scope when it covers the edit, otherwise the full scope.
+    ///
+    /// Linked values are stripped from the member whatever the scope, so a domain
+    /// the change metadata mis-scoped would otherwise drop its linked edit. The
+    /// widening runs in every build profile; debug builds also assert on the miss
+    /// before it reaches here.
+    fn covering(self, before: &MechanicalConfiguration, after: &MechanicalConfiguration) -> Self {
+        if self.covers(before, after) {
+            self
+        } else {
+            Self::full()
         }
     }
 
@@ -210,8 +238,9 @@ struct PairedEdit<'a> {
 /// a linked feature is the linked deletion: it removes both counterparts and the
 /// relationship itself, while an explicit omit keeps a one-half exception. A
 /// shared construction change is written to the pair. Only the domains in `sync`
-/// are compared; every other field stays in the member's `local` configuration,
-/// which the caller persists.
+/// are compared - the caller widens it with [`PairSync::covering`] first - and
+/// every other field stays in the member's `local` configuration, which the
+/// caller persists.
 fn persist_paired_feature_edit(
     doc: &mut ProjectDoc,
     edit: &PairedEdit<'_>,
@@ -225,10 +254,6 @@ fn persist_paired_feature_edit(
         before,
         after,
     } = edit;
-    debug_assert!(
-        sync.covers(before, after),
-        "a paired settings edit changed a pair-owned domain outside its sync scope"
-    );
     // A change to a linked feature or to the pair's shared construction
     // changes the derived geometry both halves show, so the report names the
     // pair and both member instances.
@@ -316,4 +341,89 @@ fn persist_paired_feature_edit(
         changed.extend(pair_owner_ids(doc, pair_index)?);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{instance_config, linked_document};
+    use super::*;
+    use boardstudio_model::mechanical::change::OpeningChange;
+
+    /// A linked mount move under change metadata mis-scoped to openings: the
+    /// unwidened scope drops the linked edit, and `covering` widens it to `Full`
+    /// so the pair receives it in every build profile.
+    #[test]
+    fn a_mis_scoped_paired_edit_widens_to_full_and_reaches_the_pair() {
+        let doc = linked_document();
+        let before = instance_config(&doc, "left");
+        let mut after = before.clone();
+        let moved = Vec2 { x: 9.0, y: 4.0 };
+        after
+            .mounts
+            .iter_mut()
+            .find(|mount| mount.id == "mount-1")
+            .expect("the linked mount is visible on the editing half")
+            .at = moved;
+        let metadata = change_metadata(&MechanicalChange::Opening(OpeningChange::Add));
+        assert_eq!(
+            metadata.pair_sync,
+            PairSyncScope::Feature(MechanicalFeatureKind::Opening)
+        );
+        let scoped = PairSync::new(&metadata, false, false, &before, &after);
+        assert!(!scoped.covers(&before, &after));
+        let index = pair_index(&doc, "left").expect("left is paired");
+        let edit = PairedEdit {
+            instance_id: "left",
+            pair_index: index,
+            before: &before,
+            after: &after,
+        };
+        let linked_at = |doc: &ProjectDoc| {
+            let pair = pair_at(doc, index).expect("pair");
+            let feature = pair
+                .features
+                .iter()
+                .find(|feature| {
+                    feature.members.iter().any(|member| {
+                        member.instance_id == "left" && member.feature_id == "mount-1"
+                    })
+                })
+                .expect("linked mount feature");
+            match &feature.value {
+                MechanicalFeatureValue::Mount { mount } => mount.at,
+                other => panic!("a linked suspension mount stores a mount: {other:?}"),
+            }
+        };
+        let original = linked_at(&doc);
+        assert_ne!(original, moved);
+
+        let mut dropped = doc.clone();
+        let mut local = after.clone();
+        let mut changed = Vec::new();
+        persist_paired_feature_edit(&mut dropped, &edit, &scoped, &mut local, &mut changed)
+            .expect("persist");
+        assert_eq!(
+            linked_at(&dropped),
+            original,
+            "the unwidened scope drops the linked edit"
+        );
+        assert!(
+            !local.mounts.iter().any(|mount| mount.id == "mount-1"),
+            "the linked value is stripped from the member either way"
+        );
+
+        let widened = scoped.covering(&before, &after);
+        assert!(widened.construction);
+        assert_eq!(widened.kinds.len(), FEATURE_KINDS.len());
+        let mut doc = doc;
+        let mut local = after.clone();
+        let mut changed = Vec::new();
+        persist_paired_feature_edit(&mut doc, &edit, &widened, &mut local, &mut changed)
+            .expect("persist");
+        assert_eq!(linked_at(&doc), moved, "the widened scope reaches the pair");
+        assert!(
+            changed.iter().any(|id| id == "pair-left-right"),
+            "{changed:?}"
+        );
+    }
 }

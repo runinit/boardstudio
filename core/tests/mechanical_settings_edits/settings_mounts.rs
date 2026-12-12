@@ -20,10 +20,7 @@ fn mount_collections_keep_explicit_empty_and_initialize_absent_ones() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::Mount(MountChange::SetMountCollection {
-                collection: MountCollection::Closure,
-                mounts: vec![],
-            }),
+            MechanicalChange::Mount(MountChange::SetClosureMounts(vec![])),
         )
         .unwrap()
         .is_empty(),
@@ -36,10 +33,7 @@ fn mount_collections_keep_explicit_empty_and_initialize_absent_ones() {
     assert_eq!(
         apply_change(
             &mut absent,
-            MechanicalChange::Mount(MountChange::SetMountCollection {
-                collection: MountCollection::Closure,
-                mounts: vec![],
-            }),
+            MechanicalChange::Mount(MountChange::SetClosureMounts(vec![])),
         )
         .unwrap(),
         vec!["board"]

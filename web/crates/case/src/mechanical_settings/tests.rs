@@ -2333,7 +2333,9 @@ mod placement_draft_case {
         let base = PlacementDraft::from_accepted(&configuration, &assembly);
         let mut next = base.clone();
         next.place(suspension_item("s1", 24.0, 22.0));
-        let edits = next.commit_edits(&base, &board_target(), None);
+        let edits = next
+            .commit_edits(&base, &board_target(), None)
+            .expect("placement edits");
         assert!(!edits.is_empty());
 
         // A stale expected revision refuses without mutating the document.
@@ -2422,11 +2424,13 @@ mod placement_draft_case {
             false,
         )
         .expect("the bundled mounting-hole template loads");
-        let edits = next.commit_edits(&base, &board_target(), Some(&template));
+        let edits = next
+            .commit_edits(&base, &board_target(), Some(&template))
+            .expect("placement edits");
         assert_eq!(
             edits.len(),
             2,
-            "one SetMountCollection per changed collection: {edits:?}"
+            "one typed collection command per changed collection: {edits:?}"
         );
 
         let revision = accepted.document.revision;
@@ -2649,7 +2653,9 @@ mod magnetic_rail_placement_case {
         longer.length = seed.length + 5.0;
         let mut draft = base.clone();
         draft.place(rail_item(&longer));
-        let edits = draft.commit_edits(&base, &board_target(), None);
+        let edits = draft
+            .commit_edits(&base, &board_target(), None)
+            .expect("placement edits");
         assert_eq!(edits.len(), 1, "one rail batch: {edits:?}");
         let MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) =
             &edits[0].change
@@ -2666,7 +2672,9 @@ mod magnetic_rail_placement_case {
         assert!(removed.remove(&seed.id));
         assert!(removed.get(&seed.id).is_none());
         assert!(!removed.remove("missing-rail"));
-        let edits = removed.commit_edits(&base, &board_target(), None);
+        let edits = removed
+            .commit_edits(&base, &board_target(), None)
+            .expect("placement edits");
         assert!(
             edits.iter().any(|edit| matches!(
                 &edit.change,
@@ -2700,7 +2708,9 @@ mod magnetic_rail_placement_case {
         // Unpinning a previously pinned rail lowers a removal edit.
         let mut unpinned = base.clone();
         assert!(unpinned.set_pinned(&seed.id, false));
-        let edits = unpinned.commit_edits(&base, &board_target(), None);
+        let edits = unpinned
+            .commit_edits(&base, &board_target(), None)
+            .expect("placement edits");
         assert!(
             edits.iter().any(|edit| matches!(
                 &edit.change,
@@ -2719,7 +2729,9 @@ mod magnetic_rail_placement_case {
         let seed = assembly.magnetic_rails[0].clone();
         let mut draft = base.clone();
         draft.place(slid(&seed, 2.0));
-        let edits = draft.commit_edits(&base, &board_target(), None);
+        let edits = draft
+            .commit_edits(&base, &board_target(), None)
+            .expect("placement edits");
         assert!(!edits.is_empty());
 
         // Stale expected revision refuses without mutating the document.
@@ -2858,14 +2870,15 @@ mod magnetic_rail_placement_case {
             collection: MountCollection::Closure,
         });
         assert!(draft.get(&target).unwrap().pinned);
-        let edits = draft.commit_edits(&base, &board_target(), None);
+        let edits = draft
+            .commit_edits(&base, &board_target(), None)
+            .expect("placement edits");
         assert!(
             edits.iter().any(|edit| matches!(
                 &edit.change,
-                MechanicalChange::Mount(MountChange::SetMountCollection {
-                    collection: MountCollection::Closure,
-                    ..
-                })
+                MechanicalChange::Mount(MountChange::SetClosureMounts(closures))
+                    if closures.iter().all(|closure| closure.kind
+                        == boardstudio_model::model::ClosureMountKind::Magnet)
             )),
             "magnet move lowers closure collection: {edits:?}"
         );

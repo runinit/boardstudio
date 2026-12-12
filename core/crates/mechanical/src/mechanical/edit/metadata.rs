@@ -281,11 +281,8 @@ fn mount_metadata(mount: &MountChange) -> ChangeMetadata {
             pair_sync: Feature(mount_kind(collection)),
             ..effects(true, true)
         },
-        MountChange::SetMountCollection { collection, .. } => ChangeMetadata {
-            refills_auto_suspension: *collection != MountCollection::Suspension,
-            pair_sync: Feature(mount_kind(collection)),
-            ..effects(true, true)
-        },
+        // Setting the whole suspension list is explicit, so an emptied Auto list
+        // stays empty; setting the closure list refills it like other closure edits.
         MountChange::SetSuspensionMounts(_) => ChangeMetadata {
             refills_auto_suspension: false,
             pair_sync: Feature(MechanicalFeatureKind::Mount),

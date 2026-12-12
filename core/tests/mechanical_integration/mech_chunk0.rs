@@ -186,10 +186,7 @@ fn removing_the_last_generated_hole_needs_no_mounting_hole_template() {
         &[],
         &crate::support::session::mechanical_edit(
             board_target(),
-            MechanicalChange::Mount(MountChange::SetMountCollection {
-                collection: MountCollection::Closure,
-                mounts: vec![],
-            }),
+            MechanicalChange::Mount(MountChange::SetClosureMounts(vec![])),
             false,
         ),
     )

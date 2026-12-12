@@ -5,7 +5,7 @@
 //! whole engine graph is built).
 
 use boardstudio_core_engine::mechanical::change::{
-    MagneticRailChange, MechanicalFeatureCorrespondence, MountChange, MountCollection, PairChange,
+    MagneticRailChange, MechanicalFeatureCorrespondence, MountChange, PairChange,
 };
 use boardstudio_core_engine::mechanical::clearance::project_owned_closure_clearance;
 use boardstudio_core_engine::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget};
@@ -624,10 +624,10 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
         "move-magnet",
         vec![plain_edit(
             instance_target("left"),
-            MechanicalChange::Mount(MountChange::SetMountCollection {
-                collection: MountCollection::Closure,
-                mounts: vec![mount("magnet-1", 6.0, 5.0)],
-            }),
+            MechanicalChange::Mount(MountChange::SetClosureMounts(vec![ClosureMount::new(
+                ClosureMountKind::Magnet,
+                mount("magnet-1", 6.0, 5.0),
+            )])),
         )],
     )
     .unwrap();
@@ -653,10 +653,9 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
             vec![
                 plain_edit(
                     instance_target("left"),
-                    MechanicalChange::Mount(MountChange::SetMountCollection {
-                        collection: MountCollection::Closure,
-                        mounts: vec![mount("magnet-1", 8.0, 5.0)],
-                    }),
+                    MechanicalChange::Mount(MountChange::SetClosureMounts(vec![
+                        ClosureMount::new(ClosureMountKind::Magnet, mount("magnet-1", 8.0, 5.0)),
+                    ])),
                 ),
                 place_rails(instance_target("left"), vec![rail(RAIL, 0.2)]),
             ],

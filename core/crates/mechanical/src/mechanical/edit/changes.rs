@@ -18,11 +18,6 @@ pub(super) mod openings;
 pub(super) mod profiles;
 pub(super) mod types;
 
-/// Reference defaults for a board that has no stored configuration.
-///
-/// Ports the adapter's `case_settings::initial_settings` family selection, plate
-/// and foam derivation, board thickness and standard process overrides onto the
-/// Core-owned default helpers.
 pub(super) fn apply_change(
     configuration: &mut MechanicalConfiguration,
     change: &MechanicalChange,

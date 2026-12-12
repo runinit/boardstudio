@@ -1301,7 +1301,9 @@ fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_r
     let base = PlacementDraft::from_resolved(left_doc.mechanical.as_ref().unwrap(), &left_before);
     let mut next = base.clone();
     assert!(next.remove(&target_rail.id));
-    let edits: Vec<MechanicalEdit> = next.commit_edits(&base, &left_target, None);
+    let edits: Vec<MechanicalEdit> = next
+        .commit_edits(&base, &left_target, None)
+        .expect("placement edits");
     assert!(edits.iter().any(|edit| matches!(
         &edit.change,
         MechanicalChange::MagneticRail(

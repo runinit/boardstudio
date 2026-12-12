@@ -477,6 +477,24 @@ impl MirrorPartner {
     }
 }
 
+/// The typed half of one draft closure item. Candidates carry bare `Mount`s, so
+/// the draft keeps each closure's kind and generated region beside them and
+/// commits typed `ClosureMount`s.
+#[derive(Clone, Debug, PartialEq)]
+struct ClosureIdentity {
+    kind: ClosureMountKind,
+    region_id: Option<String>,
+}
+
+impl From<&ClosureMount> for ClosureIdentity {
+    fn from(closure: &ClosureMount) -> Self {
+        Self {
+            kind: closure.kind,
+            region_id: closure.region_id.clone(),
+        }
+    }
+}
+
 /// The uncommitted placement draft.
 ///
 /// The draft owns its magnetic rails, every mount collection it contains, and
@@ -486,16 +504,23 @@ pub struct PlacementDraft {
     pub candidates: Vec<PlacementCandidate>,
     removed_rails: Vec<MagneticRailAnchor>,
     track_closure_pins: bool,
+    /// Kind and region of each closure item the draft was seeded or regenerated
+    /// with, by mount id.
+    closure_identities: BTreeMap<String, ClosureIdentity>,
+    /// The kind a closure item with no recorded identity commits as; `None` when
+    /// the architecture has no discrete closure mounts (magnetic rails).
+    new_closure_kind: Option<ClosureMountKind>,
 }
 
 impl PlacementDraft {
     /// Seeds a standalone draft from explicit candidates (preserving defaults
-    /// for removed rails and closure pin tracking).
+    /// for removed rails and closure pin tracking). A standalone draft has no
+    /// architecture, so its closure items commit as rigid-enclosure screws.
     pub fn from_candidates(candidates: Vec<PlacementCandidate>) -> Self {
         Self {
             candidates,
-            removed_rails: Vec::new(),
-            track_closure_pins: false,
+            new_closure_kind: Some(ClosureMountKind::Screw),
+            ..Self::default()
         }
     }
 
@@ -582,6 +607,53 @@ impl PlacementDraft {
                 .cloned()
                 .collect(),
             track_closure_pins: magnets,
+            // Saved entries come last so they win over suggestions with the same id.
+            closure_identities: assembly
+                .suggested_mounts
+                .iter()
+                .chain(config.effective_closure_mounts().unwrap_or_default().iter())
+                .map(|closure| (closure.mount.id.clone(), closure.into()))
+                .collect(),
+            new_closure_kind: config.architecture.expected_closure_mount_kind(),
+        }
+    }
+
+    /// Records the typed closure mounts behind regenerated closure suggestions,
+    /// and the closure kind `architecture` gives closure items with none. A
+    /// pinned closure keeps the identity it was placed with.
+    pub fn adopt_generated_closures(
+        &mut self,
+        architecture: &EnclosureArchitecture,
+        closures: impl IntoIterator<Item = ClosureMount>,
+    ) {
+        self.new_closure_kind = architecture.expected_closure_mount_kind();
+        for closure in closures {
+            if !self
+                .get(&closure.mount.id)
+                .is_some_and(|candidate| candidate.pinned)
+            {
+                self.closure_identities
+                    .insert(closure.mount.id.clone(), (&closure).into());
+            }
+        }
+    }
+
+    /// `mount` as the typed closure it commits as: its recorded kind and region,
+    /// or a fresh closure of the architecture's kind.
+    fn typed_closure(&self, mount: Mount) -> Result<ClosureMount, String> {
+        if let Some(identity) = self.closure_identities.get(&mount.id) {
+            return Ok(ClosureMount {
+                kind: identity.kind,
+                region_id: identity.region_id.clone(),
+                mount,
+            });
+        }
+        match self.new_closure_kind {
+            Some(kind) => Ok(ClosureMount::new(kind, mount)),
+            None => Err(format!(
+                "Closure mount {} cannot be placed: a magnetic-rail closure has no discrete closure mounts.",
+                mount.id
+            )),
         }
     }
 
@@ -833,21 +905,27 @@ impl PlacementDraft {
             candidates,
             removed_rails: self.removed_rails.clone(),
             track_closure_pins: self.track_closure_pins,
+            closure_identities: self.closure_identities.clone(),
+            new_closure_kind: self.new_closure_kind,
         }
     }
 
     /// Lowers the difference from `base` (the draft the tool opened with) to an
-    /// ordered edit batch: one `SetMountCollection` per changed collection,
+    /// ordered edit batch: one `SetSuspensionMounts` / `SetClosureMounts` per
+    /// changed collection (each closure carrying its recorded kind and region),
     /// then one `SetGasketSupportPlacement` per moved support (with its linked
     /// partner's anchor when the partner is in the draft), followed by any
     /// change to the authored rail anchors. Commit the result
     /// as one batch so Apply is a single revision and a single Undo step.
+    ///
+    /// Errors when a closure item has no recorded identity and the architecture
+    /// has no closure kind to give it (magnetic rails).
     pub fn commit_edits(
         &self,
         base: &PlacementDraft,
         target: &MechanicalTarget,
         mounting_hole: Option<&PartDefinition>,
-    ) -> Vec<MechanicalEdit> {
+    ) -> Result<Vec<MechanicalEdit>, String> {
         let edit = |change| MechanicalEdit {
             target: target.clone(),
             change,
@@ -865,9 +943,16 @@ impl PlacementDraft {
             if mounts == base.committed_mounts(collection) {
                 continue;
             }
-            edits.push(edit(MechanicalChange::Mount(
-                MountChange::SetMountCollection { collection, mounts },
-            )));
+            let change = match collection {
+                MountCollection::Suspension => MountChange::SetSuspensionMounts(mounts),
+                MountCollection::Closure => MountChange::SetClosureMounts(
+                    mounts
+                        .into_iter()
+                        .map(|mount| self.typed_closure(mount))
+                        .collect::<Result<_, _>>()?,
+                ),
+            };
+            edits.push(edit(MechanicalChange::Mount(change)));
         }
         if self.track_closure_pins || base.track_closure_pins {
             let pinned_ids = self.pinned_closure_ids();
@@ -964,7 +1049,7 @@ impl PlacementDraft {
                 MagneticRailChange::SetPlacement { rails: upserts },
             )));
         }
-        edits
+        Ok(edits)
     }
 
     fn rail_is_suppressed(

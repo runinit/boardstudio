@@ -719,6 +719,74 @@ fn board_target() -> MechanicalTarget {
     }
 }
 
+fn gasket_with(closure: CaseClosureSpec) -> EnclosureArchitecture {
+    let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    if let EnclosureArchitecture::Gasket { closure: spec, .. } = &mut architecture {
+        *spec = closure;
+    }
+    architecture
+}
+
+#[test]
+fn committed_closures_keep_their_recorded_kind_and_region() {
+    let mut base = draft([(closure("generated", v(5.0, 5.0)), false)]);
+    let PlacementItem::Mount { mount, .. } = closure("generated", v(5.0, 5.0)) else {
+        unreachable!("closure items are mounts");
+    };
+    let mut generated = ClosureMount::new(ClosureMountKind::GasketScrew, mount);
+    generated.region_id = Some("region-a".into());
+    base.adopt_generated_closures(
+        &gasket_with(CaseClosureSpec::default_screws()),
+        [generated.clone()],
+    );
+    let mut next = base.clone();
+    next.place(closure("hand-added", v(20.0, 5.0)));
+    let edits = next
+        .commit_edits(&base, &board_target(), None)
+        .expect("placement edits");
+    let PlacementItem::Mount {
+        mount: hand_added, ..
+    } = closure("hand-added", v(20.0, 5.0))
+    else {
+        unreachable!("closure items are mounts");
+    };
+    assert_eq!(
+        edits
+            .into_iter()
+            .map(|edit| edit.change)
+            .collect::<Vec<_>>(),
+        [MechanicalChange::Mount(MountChange::SetClosureMounts(
+            vec![
+                generated,
+                ClosureMount::new(ClosureMountKind::GasketScrew, hand_added),
+            ]
+        ))]
+    );
+}
+
+#[test]
+fn a_closure_with_no_identity_under_magnetic_rails_refuses_to_commit() {
+    let mut base = draft([]);
+    base.adopt_generated_closures(&gasket_with(CaseClosureSpec::default_magnetic_rails()), []);
+    let mut next = base.clone();
+    next.place(closure("stray", v(20.0, 5.0)));
+    let error = next
+        .commit_edits(&base, &board_target(), None)
+        .expect_err("rails take no discrete closures");
+    assert!(error.contains("no discrete closure mounts"), "{error}");
+    next.place(suspension("s1", v(10.0, 10.0)));
+    assert!(next.remove("stray"));
+    assert!(matches!(
+        &next
+            .commit_edits(&base, &board_target(), None)
+            .expect("suspension edits stay available")[..],
+        [MechanicalEdit {
+            change: MechanicalChange::Mount(MountChange::SetSuspensionMounts(_)),
+            ..
+        }]
+    ));
+}
+
 #[test]
 fn commit_edits_batch_every_changed_collection_and_linked_support() {
     let base = draft([
@@ -743,7 +811,11 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
             false,
         ),
     ]);
-    assert!(base.commit_edits(&base, &board_target(), None).is_empty());
+    assert!(
+        base.commit_edits(&base, &board_target(), None)
+            .expect("placement edits")
+            .is_empty()
+    );
 
     let mut next = base.clone();
     next.place(closure("c2", v(95.0, 55.0)));
@@ -754,21 +826,26 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
         },
     });
     let template = mounting_hole_template();
-    let edits = next.commit_edits(&base, &board_target(), Some(&template));
+    let edits = next
+        .commit_edits(&base, &board_target(), Some(&template))
+        .expect("placement edits");
     assert_eq!(edits.len(), 2, "{edits:?}");
     assert!(
         edits.iter().all(|edit| edit.target == board_target()
             && edit.mounting_hole.as_deref() == Some(&template))
     );
-    let MechanicalChange::Mount(MountChange::SetMountCollection { collection, mounts }) =
-        &edits[0].change
-    else {
+    let MechanicalChange::Mount(MountChange::SetClosureMounts(closures)) = &edits[0].change else {
         panic!("{:?}", edits[0].change);
     };
-    assert_eq!(*collection, MountCollection::Closure);
     assert_eq!(
-        mounts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-        ["c1", "c2"]
+        closures
+            .iter()
+            .map(|c| (c.mount.id.as_str(), c.kind))
+            .collect::<Vec<_>>(),
+        [
+            ("c1", ClosureMountKind::Screw),
+            ("c2", ClosureMountKind::Screw)
+        ]
     );
     let MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
         support_id,
@@ -811,11 +888,15 @@ fn unlinking_a_physical_gasket_materializes_the_selected_half_before_resizing_it
     edited.place(PlacementItem::GasketSupport {
         support: gasket.clone(),
     });
-    assert!(matches!(&edited.commit_edits(&base, &target, None)[..],
-        [MechanicalEdit { change: MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { anchors, .. }), .. }] if anchors.len() == 1));
+    assert!(
+        matches!(&edited.commit_edits(&base, &target, None).expect("placement edits")[..],
+        [MechanicalEdit { change: MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { anchors, .. }), .. }] if anchors.len() == 1)
+    );
     gasket.unlinked = true;
     edited.place(PlacementItem::GasketSupport { support: gasket });
-    let edits = edited.commit_edits(&base, &target, None);
+    let edits = edited
+        .commit_edits(&base, &target, None)
+        .expect("placement edits");
     assert!(matches!(&edits[..], [
         MechanicalEdit { change: MechanicalChange::Pair(PairChange::MakeFeatureLocal { feature_id, instance_id }), .. },
         MechanicalEdit { change: MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { anchors, .. }), .. }
@@ -835,7 +916,9 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
     next.place(suspension("s2", v(40.0, 20.0)));
     next.place(closure("c1", v(3.0, 3.0)));
     let template = mounting_hole_template();
-    let edits = next.commit_edits(&base, &board_target(), Some(&template));
+    let edits = next
+        .commit_edits(&base, &board_target(), Some(&template))
+        .expect("placement edits");
     assert_eq!(edits.len(), 2);
     let revision = document.revision;
 
@@ -1096,24 +1179,35 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         .expect("resolved screw closure")
         .clone();
 
-    // A screw closure commit lowers to `SetMountCollection`, not the
-    // gasket-only `AdoptClosurePositions`.
+    // A screw closure commit lowers to typed `SetClosureMounts` - each closure
+    // keeping its generated gasket-screw kind and region - not the gasket-only
+    // `AdoptClosurePositions`.
     let mut removed = base.clone();
     assert!(
         removed.remove(&seed.id),
         "the seeded closure is in the draft"
     );
-    let edits = removed.commit_edits(&base, &board_target(), Some(&mounting_hole_template()));
-    assert!(
-        edits.iter().any(|edit| matches!(
-            &edit.change,
-            MechanicalChange::Mount(MountChange::SetMountCollection {
-                collection: MountCollection::Closure,
-                ..
-            })
-        )),
-        "gasket screw commit uses the ordinary collection lowering: {edits:?}"
-    );
+    let edits = removed
+        .commit_edits(&base, &board_target(), Some(&mounting_hole_template()))
+        .expect("placement edits");
+    let closures = edits
+        .iter()
+        .find_map(|edit| match &edit.change {
+            MechanicalChange::Mount(MountChange::SetClosureMounts(closures)) => Some(closures),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            panic!("gasket screw commit uses the typed closure lowering: {edits:?}")
+        });
+    for closure in closures {
+        let generated = assembly
+            .suggested_mounts
+            .iter()
+            .find(|suggested| suggested.mount.id == closure.mount.id)
+            .expect("every committed closure was generated");
+        assert_eq!(closure.kind, ClosureMountKind::GasketScrew);
+        assert_eq!(closure.region_id, generated.region_id);
+    }
 
     // Drag the screw to another eligible site a few mm along its edge, but
     // 1.5 mm off the track: the live editor flags the off-track position and
@@ -1204,13 +1298,19 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
     }];
     let place_at = |at: Vec2| {
         let mut placed = document.clone();
-        let mounts = assembly
+        let closures = assembly
             .suggested_mounts
             .iter()
-            .map(|closure| &closure.mount)
-            .map(|mount| Mount {
-                at: if mount.id == seed.id { at } else { mount.at },
-                ..mount.clone()
+            .map(|closure| ClosureMount {
+                mount: Mount {
+                    at: if closure.mount.id == seed.id {
+                        at
+                    } else {
+                        closure.mount.at
+                    },
+                    ..closure.mount.clone()
+                },
+                ..closure.clone()
             })
             .collect();
         apply_batch_with_ledger(
@@ -1218,10 +1318,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
             &board_contours,
             &[MechanicalEdit {
                 target: board_target(),
-                change: MechanicalChange::Mount(MountChange::SetMountCollection {
-                    collection: MountCollection::Closure,
-                    mounts,
-                }),
+                change: MechanicalChange::Mount(MountChange::SetClosureMounts(closures)),
                 mounting_hole: Some(Box::new(mounting_hole_template())),
             }],
             &MechanicalIdentityLedger::default(),
@@ -1534,7 +1631,9 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
     next.place(PlacementItem::GasketSupport {
         support: support("pinned-gasket", v(61.0, 7.0), 0.51),
     });
-    let edits = next.commit_edits(&base, &board_target(), None);
+    let edits = next
+        .commit_edits(&base, &board_target(), None)
+        .expect("placement edits");
     assert_eq!(edits.len(), 3);
     assert!(matches!(
         edits[1].change,
@@ -1542,7 +1641,7 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
     ));
     assert!(matches!(
         edits[0].change,
-        MechanicalChange::Mount(MountChange::SetMountCollection { .. })
+        MechanicalChange::Mount(MountChange::SetSuspensionMounts(_))
     ));
     let MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) =
         &edits[2].change
@@ -1557,7 +1656,7 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
     let before_unpin = next.clone();
     assert!(next.set_pinned("pinned-rail", false));
     assert!(matches!(
-        next.commit_edits(&before_unpin, &board_target(), None)
+        next.commit_edits(&before_unpin, &board_target(), None).expect("placement edits")
             .as_slice(),
         [MechanicalEdit {
             change: MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }),
@@ -1623,7 +1722,9 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
         board_id: document.boards[0].id.clone(),
         contours: contours.clone(),
     }];
-    let edits = next.commit_edits(&base, &target, None);
+    let edits = next
+        .commit_edits(&base, &target, None)
+        .expect("placement edits");
     apply_batch_with_ledger(
         &mut document,
         &board_contours,
@@ -1653,7 +1754,9 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
     base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &after_apply);
     let mut unpinned = base.clone();
     assert!(unpinned.set_pinned(&pinned_id, false));
-    let edits = unpinned.commit_edits(&base, &target, None);
+    let edits = unpinned
+        .commit_edits(&base, &target, None)
+        .expect("placement edits");
     assert!(matches!(
         edits.as_slice(),
         [MechanicalEdit {
@@ -1870,7 +1973,9 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
         board_id: document.boards[0].id.clone(),
         contours: contours.clone(),
     }];
-    let edits = next.commit_edits(&base, &target, Some(&mounting_hole_template()));
+    let edits = next
+        .commit_edits(&base, &target, Some(&mounting_hole_template()))
+        .expect("placement edits");
     assert!(edits.iter().any(|edit| matches!(
         &edit.change,
         MechanicalChange::Mount(MountChange::SetClosurePins(pinned_ids))
@@ -1953,7 +2058,9 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         mount: moved_mount,
         collection: MountCollection::Closure,
     });
-    let edits = next.commit_edits(&base, &target, Some(&mounting_hole_template()));
+    let edits = next
+        .commit_edits(&base, &target, Some(&mounting_hole_template()))
+        .expect("placement edits");
     apply_batch_with_ledger(
         &mut document,
         &board_contours,
@@ -2542,13 +2649,15 @@ fn removing_rail_keeps_it_suppressed_across_regenerate_unpinned() {
         regenerated.get(&removed_id).is_none(),
         "regenerate_unpinned must not resurrect removed rail {removed_id}"
     );
-    let edits = regenerated.commit_edits(
-        &base,
-        &MechanicalTarget::Board {
-            board_id: "board".into(),
-        },
-        None,
-    );
+    let edits = regenerated
+        .commit_edits(
+            &base,
+            &MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+            None,
+        )
+        .expect("placement edits");
     assert!(edits.iter().any(|edit| matches!(
         &edit.change,
         MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails })

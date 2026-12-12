@@ -113,10 +113,6 @@ pub enum MountChange {
     },
     SetSuspensionMounts(Vec<Mount>),
     SetClosureMounts(Vec<ClosureMount>),
-    SetMountCollection {
-        collection: MountCollection,
-        mounts: Vec<Mount>,
-    },
     AddSuggestedClosures(Vec<ClosureMount>),
     AdoptClosurePositions(Vec<ClosureMount>),
     SetClosurePins(Vec<String>),

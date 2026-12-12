@@ -300,6 +300,11 @@ pub fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly
     }
 }
 
+/// Reference defaults for a board that has no stored configuration.
+///
+/// Ports the adapter's `case_settings::initial_settings` family selection, plate
+/// and foam derivation, board thickness and standard process overrides onto the
+/// Core-owned default helpers.
 pub fn default_configuration(
     document: &ProjectDoc,
     board_id: &str,
