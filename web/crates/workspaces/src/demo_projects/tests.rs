@@ -1860,3 +1860,119 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
         CoreEngine::prepare_case(&assembly.case).unwrap_or_else(|e| panic!("[{label}] {e}"));
     }
 }
+
+/// Progressive corners pick their largest radius tier by edge length alone. Next to
+/// the flush USB face of the Split 42 nice!nano that tier (6 mm) used to round into
+/// the controller body, leaving a blocking "component body overhangs the outline"
+/// error that stopped Case generation. Corner finishing now shrinks such corners.
+#[test]
+fn split42_rounded_corners_never_cut_into_the_flush_controller_body() {
+    for corners in ["progressive", "fillet", "chamfer"] {
+        for nudge in [Vec2::default(), Vec2 { x: 3.25, y: 2.08 }] {
+            let mut doc = build_demo("Split 42");
+            for part in &mut doc.parts {
+                if part.id == "mcu-left" {
+                    part.pose.at.x += nudge.x;
+                    part.pose.at.y += nudge.y;
+                }
+            }
+            for feature in &mut doc.outline {
+                if let OutlineFeature::PartEnvelope { settings, .. } = feature {
+                    settings.corners = serde_json::from_value(serde_json::json!(corners)).unwrap();
+                    settings.size = 2.0;
+                }
+            }
+            let mut engine = CoreEngine::new();
+            let opened = engine.open(doc).expect("open Split 42");
+            let errors: Vec<_> = opened
+                .scene
+                .findings
+                .iter()
+                .filter(|f| f.severity == boardstudio_model::model::Severity::Error)
+                .map(|f| f.message.as_str())
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{corners} corners, nudge {nudge:?}: {errors:?}"
+            );
+        }
+    }
+}
+
+/// A tweaked Split 42 (controller nudged toward its flush USB edge, progressive
+/// corners, rigid top-mount with a keycap blocker) used to be unable to generate
+/// a case three ways over: corner finishing rounded into the controller body,
+/// 19 mm keycap windows on a 19.05 mm pitch left 0.05 mm webs in the top case,
+/// and a USB port landing a film above the parting seam failed the pocket-floor
+/// check. All three fixed, the board opens clean and the case generates.
+#[test]
+fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
+    use boardstudio_model::model::{BlockerSpec, MechanicalMount, Severity, TwoPieceSpec};
+    // Default seam (plate underside), plus a seam 0.1 mm below the stock USB
+    // port's underside, which exercises the seam-film port merge end to end.
+    for parting_seam_z in [None, Some(1.0)] {
+        let mut doc = build_demo("Split 42");
+        for part in &mut doc.parts {
+            if part.id == "mcu-left" {
+                part.pose.at.x += 3.25;
+                part.pose.at.y += 2.08;
+            }
+        }
+        for feature in &mut doc.outline {
+            if let OutlineFeature::PartEnvelope { settings, .. } = feature {
+                settings.corners =
+                    serde_json::from_value(serde_json::json!("progressive")).unwrap();
+                settings.size = 2.0;
+            }
+        }
+        let mech = doc.mechanical.as_mut().expect("demo mechanical");
+        mech.mount = MechanicalMount::Rigid;
+        mech.architecture = Some(EnclosureArchitecture::TopMount {
+            two_piece: TwoPieceSpec {
+                parting_seam_z,
+                bezel_top_height: 8.0,
+                bezel_margin: 2.0,
+                bezel_overhang: 0.0,
+                lip: None,
+                blocker: Some(BlockerSpec {
+                    gap_mm: 0.5,
+                    blocked_regions: Vec::new(),
+                }),
+            },
+        });
+        let mut engine = CoreEngine::new();
+        let opened = engine.open(doc.clone()).expect("open Split 42");
+        let pcb_errors: Vec<_> = opened
+            .scene
+            .findings
+            .iter()
+            .filter(|f| f.severity == Severity::Error)
+            .map(|f| f.message.as_str())
+            .collect();
+        assert!(
+            pcb_errors.is_empty(),
+            "seam {parting_seam_z:?}: PCB errors: {pcb_errors:?}"
+        );
+        let (eff_doc, eff_contours) =
+            boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document(
+                &doc,
+                &MechanicalTarget::Board {
+                    board_id: "demo-board".into(),
+                },
+            )
+            .expect("effective_document");
+        let assembly = CoreEngine::resolve_mechanical(&eff_doc, &eff_contours);
+        let case_errors: Vec<_> = assembly
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .map(|d| (d.id.as_str(), d.message.as_str()))
+            .collect();
+        assert!(
+            !assembly.generation_blocked && case_errors.is_empty(),
+            "seam {parting_seam_z:?}: case errors: {case_errors:?}"
+        );
+        CoreEngine::prepare_case(&assembly.case)
+            .unwrap_or_else(|e| panic!("seam {parting_seam_z:?}: prepare_case: {e}"));
+    }
+}

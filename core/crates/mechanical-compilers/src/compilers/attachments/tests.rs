@@ -696,6 +696,7 @@ fn port_insert_settles_across_a_straddled_seam() {
         &automatic,
         &harness.config.attachments.port_inserts,
         false,
+        &harness.config,
         &mut findings,
     );
     assert!(findings.is_empty(), "{findings:?}");

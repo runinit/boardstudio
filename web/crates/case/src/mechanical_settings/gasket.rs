@@ -255,48 +255,46 @@ pub(crate) fn gasket_summary(carrier: GasketCarrier, style: GasketStyle) -> Stri
 }
 
 const GASKET_STYLES: [(GasketStyle, &str, &str, CaseSectionDiagram); 5] = [
-        (
-            GasketStyle::PoronStrip,
-            "Poron strip",
-            "Foam strip on top & bottom",
-            CaseSectionDiagram::GasketPoron,
-        ),
-        (
-            GasketStyle::GasketSock,
-            "Gasket sock",
-            "Silicone sleeve over tabs",
-            CaseSectionDiagram::GasketSock,
-        ),
-        (
-            GasketStyle::Tadpole,
-            "Tadpole",
-            "Silicone pin through plate",
-            CaseSectionDiagram::Tadpole,
-        ),
-        (
-            GasketStyle::ORing,
-            "O-ring",
-            "Perimeter silicone ring",
-            CaseSectionDiagram::ORing,
-        ),
-        (
-            GasketStyle::LeafSpring,
-            "Leaf spring",
-            "Flex-cut spring arms",
-            CaseSectionDiagram::LeafSpring,
-        ),
+    (
+        GasketStyle::PoronStrip,
+        "Poron strip",
+        "Foam strip on top & bottom",
+        CaseSectionDiagram::GasketPoron,
+    ),
+    (
+        GasketStyle::GasketSock,
+        "Gasket sock",
+        "Silicone sleeve over tabs",
+        CaseSectionDiagram::GasketSock,
+    ),
+    (
+        GasketStyle::Tadpole,
+        "Tadpole",
+        "Silicone pin through plate",
+        CaseSectionDiagram::Tadpole,
+    ),
+    (
+        GasketStyle::ORing,
+        "O-ring",
+        "Perimeter silicone ring",
+        CaseSectionDiagram::ORing,
+    ),
+    (
+        GasketStyle::LeafSpring,
+        "Leaf spring",
+        "Flex-cut spring arms",
+        CaseSectionDiagram::LeafSpring,
+    ),
 ];
 
 fn gasket_style_choices(carrier: GasketCarrier) -> Vec<VisualChoice<GasketStyle>> {
     GASKET_STYLES
-    .into_iter()
-    .filter(|(style, ..)| {
-        EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier)
-    })
-    .map(|(style, label, detail, diagram)| {
-        VisualChoice::new(style, label, detail, diagram)
-    })
-    .collect()
+        .into_iter()
+        .filter(|(style, ..)| {
+            EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier)
+        })
+        .map(|(style, label, detail, diagram)| VisualChoice::new(style, label, detail, diagram))
+        .collect()
 }
 
 pub(crate) fn with_gasket_style(

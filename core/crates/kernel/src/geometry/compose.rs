@@ -43,6 +43,7 @@ pub(super) fn compose<'a>(
     let mut target_ids = Vec::new();
     let mut bridges = vec![];
     let mut gaps = vec![];
+    let mut protected = vec![];
     for feature in features {
         target_ids.push(feature.id().to_owned());
         if let OutlineFeature::PartEnvelope { settings, .. } = feature {
@@ -66,6 +67,7 @@ pub(super) fn compose<'a>(
         };
         bridges.extend(result.bridges.clone());
         gaps.extend(result.gaps.clone());
+        protected.extend(result.protected.iter().cloned());
         for (i, message) in result.notices.iter().enumerate() {
             findings.push(Finding {
                 id: format!("outline:{}:notice:{i}", feature.id()),
@@ -91,11 +93,11 @@ pub(super) fn compose<'a>(
     let source = crate::geometry2d::shapes_ref_to_contours(&shapes);
     let mut corner_locations = vec![];
     if let Some(settings) = finishing {
-        match automatic::finish(shapes.clone(), settings) {
+        match automatic::finish(shapes.clone(), settings, &protected) {
             Ok((finished, reduced, locations)) => {
                 corner_locations = locations;
                 shapes = finished;
-                if let Some(actual) = reduced {
+                if let Some(reduction) = reduced {
                     let base_size = if settings.corners == crate::model::CornerStyle::Progressive {
                         settings
                             .progressive_tiers_sorted()
@@ -110,8 +112,16 @@ pub(super) fn compose<'a>(
                         severity: Severity::Warning,
                         scope: Scope::Outline,
                         message: format!(
-                            "Corner size reduced from {} mm to as little as {:.3} mm to fit nearby edges",
-                            base_size, actual
+                            "Corner size reduced from {} mm to as little as {:.3} mm to {}",
+                            base_size,
+                            reduction.actual,
+                            match (reduction.edges, reduction.bodies) {
+                                (true, true) => {
+                                    "fit nearby edges and keep component bodies inside the outline"
+                                }
+                                (false, true) => "keep component bodies inside the outline",
+                                _ => "fit nearby edges",
+                            }
                         ),
                         target_ids: target_ids.clone(),
                     });

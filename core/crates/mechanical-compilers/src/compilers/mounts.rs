@@ -291,12 +291,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(closures.len() >= 2, "{:?}", assembly.diagnostics);
+        let stock_top =
+            top.body.z.unwrap() + top.body.thickness + top.body.wall_height.unwrap_or(0.0);
         for (at, radius, z_min, z_max) in &closures {
             assert_eq!((*z_min, *z_max), (bottom.body.z.unwrap(), seam));
             assert!(!overlaps_pcb(*at, 2.0 * radius, pcb));
             let (_, entry, end) = cylinder(&top.body.ops, "seat:mount-proposal-", *at);
             assert_eq!(entry, seam);
-            assert!(end > entry && 8.0 - end >= MIN_BLIND_ROOF_MM);
+            assert!(end > entry && stock_top - end >= MIN_BLIND_ROOF_MM);
             assert!(!top.body.ops.iter().any(|op| matches!(
                 op, BodyOp::SubtractCylinder { id, at: center, .. } if *center == *at && id.starts_with("hole:")
             )));
@@ -307,10 +309,19 @@ mod tests {
     }
 
     #[test]
-    fn top_mount_uses_discrete_upper_bearings_and_local_blind_stock() {
+    fn top_mount_raises_the_rim_to_cover_its_blind_receivers() {
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
         let doc = automatic_document(EnclosureArchitecture::TopMount { two_piece: spec() });
         let assembly = resolve(&doc, &pcb);
+        assert!(
+            assembly.diagnostics.iter().any(|finding| {
+                finding.id == "mechanical:bezel-top-raised"
+                    && finding.severity == Severity::Warning
+                    && finding.message.contains("from 8.00 mm to 10.00 mm")
+            }),
+            "raising the requested bezel must be reported: {:?}",
+            assembly.diagnostics
+        );
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
         assert_outboard_closures(&assembly, &pcb);
 
@@ -332,15 +343,26 @@ mod tests {
             assert!(!inside_outline(tab.at, &pcb));
             let (_, entry, end) = cylinder(&top.body.ops, "seat:plate-mount-", tab.at);
             assert_eq!((entry, end), (5.0, 8.5));
-            assert!(top.body.ops.iter().any(|op| matches!(
-                op, BodyOp::UnionCylinder { at, z_min, z_max, .. }
-                    if *at == tab.at && *z_min == entry && *z_max - end >= MIN_BLIND_ROOF_MM
-            )));
+            // The fixture asks for an 8 mm bezel, but the blind receiver needs
+            // seat depth plus roof above the plate top (5 + 3.5 + 1.5 = 10).
+            // The rim rises to that height so no boss stock pokes out as a
+            // post above the bezel.
             assert!(
                 top.body
                     .ops
                     .iter()
-                    .any(|op| extrusion_covers(op, tab.at, 5.0, 8.0))
+                    .any(|op| extrusion_covers(op, tab.at, 5.0, 10.0)),
+                "bezel stock must cover the receiver at {:?}",
+                tab.at
+            );
+            assert!(
+                top.body.ops.iter().all(|op| match op {
+                    BodyOp::Extrude { z_max, .. }
+                    | BodyOp::UnionCylinder { z_max, .. }
+                    | BodyOp::UnionPrism { z_max, .. } => *z_max <= 10.0 + 1e-9,
+                    _ => true,
+                }),
+                "no top-case stock may rise above the bezel top"
             );
             assert!(bottom.body.ops.iter().all(|op| match op {
                 BodyOp::SubtractCylinder { at, .. } | BodyOp::UnionCylinder { at, .. } =>
@@ -350,6 +372,139 @@ mod tests {
             }));
         }
         assert!(assembly.pcb_mount_requirements.is_empty());
+    }
+
+    #[test]
+    fn automatic_plate_mounts_keep_a_web_from_automatic_closures() {
+        // Both automatic searches share the fastener band beyond the plate.
+        // They used to settle a few millimetres apart on the same land, so a
+        // plate tab carried its own screw right beside a closure screw.
+        let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+        for architecture in [
+            EnclosureArchitecture::TopMount { two_piece: spec() },
+            EnclosureArchitecture::BottomMount { two_piece: spec() },
+        ] {
+            let doc = automatic_document(architecture);
+            let config = doc.mechanical.as_ref().unwrap().clone();
+            let assembly = resolve(&doc, &pcb);
+            assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+            let plate = body(&assembly, "plate");
+            let tabs = plate.body.mounts.as_ref().unwrap();
+            assert!(tabs.len() >= 2);
+            assert!(assembly.suggested_mounts.len() >= 2);
+            for tab in tabs {
+                let plate_radius = boss_diameter(&config, tab) / 2.0;
+                for closure in &assembly.suggested_mounts {
+                    let closure_radius = boss_diameter(&config, closure) / 2.0;
+                    let distance = crate::geometry2d::distance(tab.at, closure.at);
+                    assert!(
+                        distance >= plate_radius + closure_radius + 1.0 - 1e-6,
+                        "plate mount {} at {:?} crowds closure {} at {:?} ({distance:.2} mm)",
+                        tab.id,
+                        tab.at,
+                        closure.id,
+                        closure.at
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bezel_overhang_keeps_boss_lands_local_instead_of_bridging_tabs() {
+        // With an overhang, the window inset used to start from the cavity
+        // already carrying fastener pads, so each pad inflated into a tab
+        // reaching across the opening. The window now starts clean and each
+        // land is reserved locally: within a boss disc's tangential slab, no
+        // window vertex may protrude inboard past the disc.
+        let mut switch = definition("switch", "switch", None);
+        switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+        let mut doc = crate::test_support::switch_document(
+            vec![
+                part_at("a", "switch", 20.0, 32.0),
+                part_at("b", "switch", 39.05, 32.0),
+                part_at("c", "switch", 58.1, 32.0),
+                part_at("d", "switch", 20.0, 12.0),
+                part_at("e", "switch", 39.05, 12.0),
+                part_at("f", "switch", 58.1, 12.0),
+            ],
+            vec![switch],
+        );
+        let mut two_piece = spec();
+        two_piece.bezel_overhang = 4.0;
+        doc.mechanical = document(EnclosureArchitecture::TopMount { two_piece }).mechanical;
+        doc.mechanical.as_mut().unwrap().closure_mounts = None;
+        let config = doc.mechanical.as_ref().unwrap().clone();
+        let pcb = [rectangle(0.0, 0.0, 80.0, 44.0)];
+        let assembly = resolve(&doc, &pcb);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let plate = body(&assembly, "plate");
+        let top = body(&assembly, "top-case");
+        let tabs = plate.body.mounts.as_ref().unwrap();
+        assert!(tabs.len() >= 2);
+        assert!(assembly.suggested_mounts.len() >= 2);
+        let centroid = Vec2 { x: 40.0, y: 22.0 };
+        let holes: Vec<_> = top.contours.iter().filter(|ring| ring.hole).collect();
+        assert!(!holes.is_empty());
+        let mut scallops = 0;
+        for mount in tabs.iter().chain(&assembly.suggested_mounts) {
+            let radius = boss_diameter(&config, mount) / 2.0;
+            let inward = Vec2 {
+                x: centroid.x - mount.at.x,
+                y: centroid.y - mount.at.y,
+            };
+            let length = (inward.x * inward.x + inward.y * inward.y).sqrt();
+            let inward = Vec2 {
+                x: inward.x / length,
+                y: inward.y / length,
+            };
+            for ring in &holes {
+                for point in &ring.points {
+                    let rel = Vec2 {
+                        x: point.x - mount.at.x,
+                        y: point.y - mount.at.y,
+                    };
+                    let along = rel.x * inward.x + rel.y * inward.y;
+                    let side = rel.x * inward.y - rel.y * inward.x;
+                    if side.abs() <= radius
+                        && along > radius - 0.5
+                        && (rel.x * rel.x + rel.y * rel.y).sqrt() <= radius + 0.5
+                    {
+                        scallops += 1;
+                    }
+                    assert!(
+                        side.abs() > radius
+                            || along <= radius + 0.35
+                            || (rel.x * rel.x + rel.y * rel.y).sqrt() > radius + 5.0,
+                        "window vertex {point:?} protrudes {along:.2} mm inboard of {} \
+                         (disc radius {radius:.2} mm)",
+                        mount.id
+                    );
+                }
+            }
+        }
+        assert!(scallops > 0, "expected local boss lands in the window edge");
+    }
+
+    #[test]
+    fn an_excessive_bezel_overhang_is_clamped_with_a_notice_not_dropped() {
+        let mut two_piece = spec();
+        two_piece.bezel_overhang = 30.0;
+        let doc = automatic_document(EnclosureArchitecture::TopMount { two_piece });
+        let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        assert!(
+            assembly.diagnostics.iter().any(|finding| {
+                finding.id == "mechanical:bezel-overhang-reduced"
+                    && finding
+                        .message
+                        .contains("Bezel overhang reduced from 30 mm")
+            }),
+            "{:?}",
+            assembly.diagnostics
+        );
+        let top = body(&assembly, "top-case");
+        assert!(top.contours.iter().any(|ring| ring.hole));
     }
 
     #[test]

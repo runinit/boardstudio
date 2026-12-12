@@ -103,6 +103,17 @@ fn architecture_kind_switching_preserves_nested_specs() {
     spec.bezel_margin = 3.0;
     let edited = with_two_piece(&two_piece, spec);
     assert_eq!(two_piece_of(Some(&edited)).unwrap().bezel_margin, 3.0);
+    // Margin and overhang accept any typed value verbatim; geometry clamps
+    // the *effective* overhang and reports it, the stored number is kept.
+    let mut wide = two_piece_of(Some(&two_piece)).unwrap();
+    wide.bezel_margin = 25.0;
+    wide.bezel_overhang = 42.0;
+    let wide_edited = with_two_piece(&two_piece, wide);
+    let stored = two_piece_of(Some(&wide_edited)).unwrap();
+    assert_eq!((stored.bezel_margin, stored.bezel_overhang), (25.0, 42.0));
+    stored
+        .validate()
+        .expect("wide margin and overhang are valid");
     assert_eq!(two_piece_of(Some(&custom)), None);
     let restyled = with_gasket_style(&custom, GasketStyle::ORing);
     assert!(matches!(

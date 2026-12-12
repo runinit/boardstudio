@@ -85,8 +85,8 @@ use controls::{
     submit_settings_request,
 };
 use sections::{
-    CaseBuildSummary, ConstructionSection, DimensionsSection, OpeningsHardwareSection, ProcessManufacturingSection,
-    ResetToDefaultsAction,
+    CaseBuildSummary, ConstructionSection, DimensionsSection, OpeningsHardwareSection,
+    ProcessManufacturingSection, ResetToDefaultsAction,
 };
 
 #[cfg(test)]

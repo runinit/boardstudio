@@ -270,7 +270,10 @@ pub(crate) fn VisualChoicePicker<T: Clone + PartialEq + 'static>(
     let preview = selected_index
         .filter(|_| preview)
         .map(|index| (options[index].diagram, options[index].detail));
-    let labels: Rc<[String]> = options.iter().map(|option| option.label.to_owned()).collect();
+    let labels: Rc<[String]> = options
+        .iter()
+        .map(|option| option.label.to_owned())
+        .collect();
     let values: Vec<T> = options.into_iter().map(|option| option.value).collect();
     rsx! {
         div { class: "case-choice",

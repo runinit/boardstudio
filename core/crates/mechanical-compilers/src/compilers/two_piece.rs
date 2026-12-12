@@ -65,6 +65,82 @@ pub(super) fn inset_windows(
     Ok(windows)
 }
 
+/// Net signed area of a contour set (solids positive, holes negative).
+fn contours_area(contours: &[Contour]) -> f64 {
+    contours
+        .iter()
+        .map(|ring| {
+            let area = polygon_signed_area(&ring.points).abs();
+            if ring.hole { -area } else { area }
+        })
+        .sum()
+}
+
+/// Outcome of resolving a requested bezel overhang against the cavity.
+pub(super) struct OverhangInset {
+    /// Window rings after the effective inset.
+    pub(super) inset: Vec<Contour>,
+    /// Inset actually applied; below the request when the requested inset
+    /// would leave no opening at all.
+    pub(super) effective: f64,
+    /// Smallest overhang at which the keycap clearance already contains the
+    /// whole inset, so larger values change nothing. Present only when the
+    /// requested (unclamped) value reached that point.
+    pub(super) saturated_at: Option<f64>,
+}
+
+/// Apply a bezel overhang, clamping it to the largest inset that still leaves
+/// an opening instead of silently dropping the overhang when the requested
+/// inset collapses every ring, and report where keycap clearance saturates it.
+pub(super) fn overhang_inset(
+    window_base: &[Contour],
+    keycap_clearance: &[Contour],
+    requested: f64,
+) -> Result<OverhangInset, String> {
+    const TOLERANCE: f64 = 0.05;
+    let try_inset = |amount: f64| inset_windows(window_base, amount, "top-bezel-overhang");
+    let (inset, effective) = match try_inset(requested) {
+        Ok(inset) => (inset, requested),
+        Err(_) => {
+            // Erosion is monotone: any smaller inset that works is a floor.
+            let (mut lo, mut hi) = (0.0, requested);
+            let mut best = try_inset(0.0)?;
+            while hi - lo > TOLERANCE {
+                let mid = (lo + hi) / 2.0;
+                match try_inset(mid) {
+                    Ok(candidate) => {
+                        best = candidate;
+                        lo = mid;
+                    }
+                    Err(_) => hi = mid,
+                }
+            }
+            (best, lo)
+        }
+    };
+    let subset = |candidate: &[Contour]| -> Result<bool, String> {
+        Ok(contours_area(&difference(candidate, keycap_clearance)?) <= 0.01)
+    };
+    let mut saturated_at = None;
+    if effective >= requested && subset(&inset)? {
+        // Erosion is nested, so containment is monotone in the amount.
+        let (mut lo, mut hi) = (0.0, requested);
+        while hi - lo > TOLERANCE {
+            let mid = (lo + hi) / 2.0;
+            match try_inset(mid) {
+                Ok(candidate) if subset(&candidate)? => hi = mid,
+                _ => lo = mid,
+            }
+        }
+        saturated_at = Some(hi);
+    }
+    Ok(OverhangInset {
+        inset,
+        effective,
+        saturated_at,
+    })
+}
+
 /// Windows are already clipped to the interior. Keep the shared exterior coordinates
 /// verbatim, including when a window contains a solid blocker island.
 pub(super) fn frame_profile(outer: &[Contour], windows: &[Contour]) -> Vec<Contour> {
@@ -95,6 +171,13 @@ fn blocker_windows(
     blocker: &BlockerSpec,
     cavity: &[Contour],
 ) -> Result<Vec<Contour>, String> {
+    // Keycap windows on a standard pitch leave webs far thinner than the
+    // top case can print (19 mm windows on a 19.05 mm pitch leave 0.05 mm).
+    // Grow each window by half the minimum web, union, then shrink back, so
+    // neighbours closer than that web share one opening instead of a sliver.
+    let bridge = dfm::process_profile(ctx.config, "top-case").map_or(0.8, |profile| {
+        dfm::DfmRuleSet::for_profile(profile).min_web.0
+    });
     let mut windows: Vec<Contour> = Vec::new();
     // Running AABB of the accumulated windows. A new keycap rectangle strictly
     // outside it unions by concatenation with no overlay call; overlapping
@@ -128,7 +211,7 @@ fn blocker_windows(
                 .keycap
                 .or(definition.keycap)
                 .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
-            let gap = 2.0 * blocker.gap_mm;
+            let gap = 2.0 * blocker.gap_mm + bridge;
             let points = centered_rect(Vec2 {
                 x: size.x + gap,
                 y: size.y + gap,
@@ -167,7 +250,7 @@ fn blocker_windows(
     if windows.is_empty() {
         windows = cavity.to_vec();
     } else {
-        windows = intersection(&windows, cavity)?;
+        windows = intersection(&erode_windows(&windows, bridge / 2.0)?, cavity)?;
     }
     for region in &blocker.blocked_regions {
         windows = cut_window(&windows, region.clone())?;
@@ -175,19 +258,62 @@ fn blocker_windows(
     Ok(windows)
 }
 
+/// Shrink window outlines by `amount` and grow any material island inside them.
+fn erode_windows(windows: &[Contour], amount: f64) -> Result<Vec<Contour>, String> {
+    let (mut openings, mut islands) = (Vec::new(), Vec::new());
+    for ring in windows {
+        let mut points = ring.points.clone();
+        if polygon_signed_area(&points) < 0.0 {
+            points.reverse();
+        }
+        let delta = if ring.hole { amount } else { -amount };
+        let target = if ring.hole {
+            &mut islands
+        } else {
+            &mut openings
+        };
+        target.extend(
+            crate::case::offset_polygon(&points, delta, "top-case-blocker")?
+                .into_iter()
+                .map(solid_contour),
+        );
+    }
+    if islands.is_empty() {
+        Ok(openings)
+    } else {
+        difference(&openings, &islands)
+    }
+}
+
 /// Reserve a connected pad wherever a fastener would otherwise land in a window.
-/// The pad reaches the nearest edge so a window never leaves a loose island at a bolt.
+/// The pad reaches the nearest edge so a window never leaves a loose island at a
+/// bolt. Bridging is only for a pad that is not solidly joined to frame material:
+/// a pad overlapping the frame by at least `min_web` needs just its disc cut from
+/// the window, otherwise the bridge tab stretches across the opening (further
+/// still once bezel overhang moves the window edge inboard), defeating the
+/// coverage the overhang asks for.
 pub(super) fn reserve_fastener_material(
     windows: &mut Vec<Contour>,
     mount: &Mount,
+    min_web: f64,
 ) -> Result<(), String> {
     let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter + 1.6) / 2.0;
-    let bridge_to = if inside_outline(mount.at, windows) {
-        &windows[..]
+    let circumscribed = radius / (std::f64::consts::PI / 16.0).cos();
+    let pad = regular_polygon(mount.at, circumscribed, circumscribed, 16, true);
+    // A disc centred `d` inside the window edge joins the frame along a chord of
+    // 2·sqrt(r² − d²). Below the minimum web that neck is as loose as an island
+    // (which is the d ≥ r case), so it gets the bridge too.
+    let solid_join = (radius * radius - (min_web / 2.0).powi(2)).max(0.0).sqrt();
+    let needs_bridge = inside_outline(mount.at, windows)
+        && windows
+            .iter()
+            .all(|ring| edge_distance(&ring.points, mount.at) > solid_join);
+    let pad = if needs_bridge {
+        connected_pad(mount.at, radius, windows)
     } else {
-        &[]
+        pad
     };
-    *windows = cut_window(windows, connected_pad(mount.at, radius, bridge_to))?;
+    *windows = cut_window(windows, pad)?;
     Ok(())
 }
 
@@ -354,7 +480,17 @@ fn build_shells(
         d.parting_seam_z
     };
     let seam = spec.parting_seam_z.unwrap_or(default_seam);
-    let top_z = d.plate_top.max(spec.bezel_top_height);
+    let requested_top_z = d.plate_top.max(spec.bezel_top_height);
+    // A Top Mount blind receiver needs its seat depth plus a solid roof above
+    // the plate. When the requested bezel is shorter, the rim itself rises to
+    // the receiver height (the body and stack already report that height), so
+    // the boss stock stays inside the bezel instead of poking out as posts.
+    let receiver_top = if mode == PlateMount::Top {
+        requested_top_z.max(d.plate_top + mounts::INSERT_SEAT_DEPTH + joints::MIN_BLIND_ROOF_MM)
+    } else {
+        requested_top_z
+    };
+    let top_z = receiver_top;
     let closure_depth = mounts::INSERT_SEAT_DEPTH.min(top_z - seam - joints::MIN_BLIND_ROOF_MM);
     require_land(
         seam > d.floor_z && seam < top_z,
@@ -372,7 +508,7 @@ fn build_shells(
         },
     )?;
     require_land(
-        !(mode == PlateMount::Top && top_z <= d.plate_top),
+        !(mode == PlateMount::Top && requested_top_z <= d.plate_top),
         "plate-mount-receiver",
         || "Top Mount has a zero-depth receiver. Raise bezel_top_height above the plate top.",
     )?;
@@ -389,7 +525,26 @@ fn build_shells(
     let wall = config.wall_thickness.max(spec.bezel_margin);
     let wall_height = (seam - d.floor_z).max(0.0);
     let mut out = CompiledEnclosure::default();
+    if receiver_top > requested_top_z + 1e-6 {
+        push_issue(
+            &mut out,
+            "bezel-top-raised",
+            Severity::Warning,
+            &format!(
+                "Bezel top raised from {requested_top_z:.2} mm to {receiver_top:.2} mm: Top Mount plate-screw receivers need a {:.2} mm seat and a {:.2} mm roof above the plate",
+                mounts::INSERT_SEAT_DEPTH,
+                joints::MIN_BLIND_ROOF_MM
+            ),
+            vec!["top-case".into()],
+        );
+    }
     let (outer, core, mut cavity, radius) = rim_and_cavity(ctx, mode, wall, wall_height, &mut out)?;
+    // The bezel window starts from this clean cavity. Closure pads are cut
+    // into `cavity` below for the bottom and skirt, but shaping the window
+    // (blocker clip, overhang inset) from the padded cavity would inflate
+    // those tabs into the opening; fastener lands are instead reserved
+    // locally in the finished window further down.
+    let window_base = cavity.clone();
 
     // The resolver may have filled the effective configuration with generic
     // proposals before the precision rim was built. Use only saved anchors.
@@ -407,28 +562,58 @@ fn build_shells(
         out.suggested_mounts = Some(closures.clone());
     }
     let mut window = match &spec.blocker {
-        Some(blocker) => blocker_windows(ctx, blocker, &cavity).map_err(geometry_error)?,
+        Some(blocker) => blocker_windows(ctx, blocker, &window_base).map_err(geometry_error)?,
         None if spec.bezel_overhang > 0.0 => {
-            let inset = inset_windows(&cavity, spec.bezel_overhang, "top-bezel-overhang")
-                .unwrap_or_else(|_| cavity.clone());
             let keycap_clearance = blocker_windows(
                 ctx,
                 &BlockerSpec {
                     gap_mm: 0.5,
                     blocked_regions: Vec::new(),
                 },
-                &cavity,
+                &window_base,
             )
             .map_err(geometry_error)?;
-            profile_overlay(&inset, &keycap_clearance, BooleanOverlayRule::Union)
-                .map_err(geometry_error)?
+            let resolved = overhang_inset(&window_base, &keycap_clearance, spec.bezel_overhang)
+                .map_err(geometry_error)?;
+            if resolved.effective < spec.bezel_overhang - 0.05 {
+                push_issue(
+                    &mut out,
+                    "bezel-overhang-reduced",
+                    Severity::Warning,
+                    &format!(
+                        "Bezel overhang reduced from {} mm to {:.2} mm: a larger inset leaves no bezel opening",
+                        spec.bezel_overhang, resolved.effective
+                    ),
+                    vec!["top-case".into()],
+                );
+            } else if let Some(saturated_at) = resolved.saturated_at
+                && spec.bezel_overhang > saturated_at + 0.05
+            {
+                push_issue(
+                    &mut out,
+                    "bezel-overhang-saturated",
+                    Severity::Warning,
+                    &format!(
+                        "Bezel overhang beyond {saturated_at:.2} mm has no further effect: keycap clearance already defines the opening"
+                    ),
+                    vec!["top-case".into()],
+                );
+            }
+            profile_overlay(
+                &resolved.inset,
+                &keycap_clearance,
+                BooleanOverlayRule::Union,
+            )
+            .map_err(geometry_error)?
         }
-        None => cavity.clone(),
+        None => window_base.clone(),
     };
-    if !precise {
-        for mount in &closures {
-            reserve_fastener_material(&mut window, mount).map_err(geometry_error)?;
-        }
+    // Reserve each closure land in the finished window. Precise modes used to
+    // inherit these pads through the cavity, which the window shaping above
+    // would then stretch across the opening.
+    for mount in &closures {
+        reserve_fastener_material(&mut window, mount, dfm::minimum_web(config))
+            .map_err(geometry_error)?;
     }
 
     apply_opening_allowance(ctx, &mut out);
@@ -447,17 +632,36 @@ fn build_shells(
     bottom.body.wall_thickness = Some(wall);
     bottom.body.cavity_corner_radius = radius;
 
+    // The two automatic searches share one fastener band beyond the plate.
+    // Keep newly searched plate mounts clear of the closure sites settled
+    // above, so the two screw systems alternate along the rim instead of
+    // crowding onto the same land a few millimetres apart: each closure pad
+    // is excluded with the receiver's minimum web around it, and the search
+    // then keeps the plate boss disc clear of that exclusion.
+    let plate_exclude = if tabbed && authored.mounts.is_empty() {
+        let receiver = if mode == PlateMount::Top {
+            "top-case"
+        } else {
+            "bottom"
+        };
+        let web = dfm::process_profile(config, receiver).map_or(1.2, |profile| {
+            dfm::DfmRuleSet::for_profile(profile).min_web.1
+        });
+        let mut exclude = protected.clone();
+        exclude.extend(closures.iter().map(|mount| {
+            let radius = mounts::boss_diameter(config, mount) / 2.0 + web;
+            solid_contour(regular_polygon(mount.at, radius, radius, 16, true))
+        }));
+        exclude
+    } else {
+        protected.clone()
+    };
     let plate_mounts = if tabbed {
-        resolve_plate_mounts(ctx, mode, &cavity, &mut window, &protected, top_z)?
+        resolve_plate_mounts(ctx, mode, &cavity, &mut window, &plate_exclude, top_z)?
     } else {
         Vec::new()
     };
 
-    let receiver_top = if mode == PlateMount::Top {
-        top_z.max(d.plate_top + mounts::INSERT_SEAT_DEPTH + joints::MIN_BLIND_ROOF_MM)
-    } else {
-        top_z
-    };
     let plate_contours = out.plate_contours.as_deref().unwrap_or(ctx.plate_contours);
     let cutouts = cutout_windows(plate_contours);
     // On a raised bezel, the upper rim and fastening pads sit on top of the plate.
@@ -611,16 +815,6 @@ fn build_shells(
                 (&mut top_ops, &mut out),
             );
             let radius = mounts::boss_diameter(config, mount) / 2.0;
-            if mode == PlateMount::Top && receiver_top > top_z {
-                top_ops.push(BodyOp::UnionCylinder {
-                    id: format!("blind-boss:{}", mount.id),
-                    at: mount.at,
-                    radius: radius * mounts::BLIND_BOSS_PAD_RATIO,
-                    z_min: d.plate_top,
-                    z_max: receiver_top,
-                    semantic: None,
-                });
-            }
             if mode == PlateMount::Bottom && relief.is_none() {
                 let land = solid_contour(connected_pad(mount.at, radius, &cavity));
                 let land = intersection(&[land], &outer)
@@ -814,7 +1008,8 @@ fn closures_and_joints(
             })?;
             mount.boss_diameter = Some(diameter);
             // The closure column runs from the exterior bottom up to the blind upper receiver.
-            reserve_fastener_material(cavity, mount).map_err(geometry_error)?;
+            reserve_fastener_material(cavity, mount, dfm::minimum_web(config))
+                .map_err(geometry_error)?;
         }
         let mut joint = closure_joint(
             mount,
@@ -896,7 +1091,8 @@ fn resolve_plate_mounts(
             let cover = mounts::head_pocket_diameter(mount.hole_diameter) + 2.0;
             pad.boss_diameter = Some(diameter.max(cover));
         }
-        reserve_fastener_material(window, &pad).map_err(geometry_error)?;
+        reserve_fastener_material(window, &pad, dfm::minimum_web(config))
+            .map_err(geometry_error)?;
     }
     Ok(plate_mounts)
 }
@@ -941,6 +1137,7 @@ fn add_openings(
                 std::slice::from_ref(port),
                 &[],
                 true,
+                ctx.config,
                 diagnostics,
             );
         }

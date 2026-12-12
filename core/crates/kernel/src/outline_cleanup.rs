@@ -1487,13 +1487,13 @@ mod cohesive_tests {
             corners: CornerStyle::Fillet,
             ..Default::default()
         };
-        let (left_done, left_reduced, _) = finish(left_shapes, &settings).unwrap();
-        let (right_done, right_reduced, _) = finish(right_shapes, &settings).unwrap();
+        let (left_done, left_reduced, _) = finish(left_shapes, &settings, &[]).unwrap();
+        let (right_done, right_reduced, _) = finish(right_shapes, &settings, &[]).unwrap();
         match (left_reduced, right_reduced) {
             (None, None) => {}
             (Some(a), Some(b)) => assert!(
-                (a - b).abs() < 1e-9,
-                "corner throttling must never be one-sided ({a} vs {b})"
+                (a.actual - b.actual).abs() < 1e-9,
+                "corner throttling must never be one-sided ({a:?} vs {b:?})"
             ),
             other => panic!("corner throttling must never be one-sided ({other:?})"),
         }
@@ -1519,7 +1519,7 @@ mod cohesive_tests {
             size: 2.0,
             ..Default::default()
         };
-        let (_, reduced, _) = finish(shapes, &settings).unwrap();
+        let (_, reduced, _) = finish(shapes, &settings, &[]).unwrap();
         assert_eq!(reduced, None, "2 mm fillets must fit the 30 mm edges");
     }
 

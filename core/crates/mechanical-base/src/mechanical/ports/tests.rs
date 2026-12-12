@@ -650,7 +650,14 @@ fn fit_openings_splits_undistributed_multi_body_ports() {
         opening: seam_port(),
     }];
     let mut findings = Vec::new();
-    fit_openings(&mut bodies, &automatic, &[], false, &mut findings);
+    fit_openings(
+        &mut bodies,
+        &automatic,
+        &[],
+        false,
+        &configuration("board"),
+        &mut findings,
+    );
     assert!(findings.is_empty(), "{findings:?}");
     assert_eq!(clips(&bodies[0])[0].z, 1.5);
     assert_eq!(clips(&bodies[0])[0].height, 2.0);
@@ -674,11 +681,160 @@ fn fit_openings_keeps_predistributed_clones_unsplit() {
         opening: seam_port(),
     }];
     let mut findings = Vec::new();
-    fit_openings(&mut bodies, &automatic, &[], true, &mut findings);
+    fit_openings(
+        &mut bodies,
+        &automatic,
+        &[],
+        true,
+        &configuration("board"),
+        &mut findings,
+    );
     assert!(findings.is_empty(), "{findings:?}");
     for body in &bodies {
         assert_eq!(body.body.openings.as_ref().unwrap().len(), 1);
     }
+}
+
+/// A port corridor entirely inside the top body (z >= 3.5), like `seam_port`
+/// shifted up so it no longer straddles the seam.
+fn top_body_port(z: f64, height: f64) -> CaseOpening {
+    CaseOpening {
+        z,
+        height,
+        ..seam_port()
+    }
+}
+
+fn distributed_top_port(z: f64, height: f64) -> (Vec<CaseIR>, Vec<AutoPort>) {
+    let mut bodies = vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
+    ];
+    let opening = top_body_port(z, height);
+    bodies[1].body.openings = Some(vec![opening.clone()]);
+    bodies[1]
+        .body
+        .feature_semantics
+        .insert("opening:0".into(), FeatureSemantic::PortCutout);
+    let automatic = vec![AutoPort {
+        part_id: "mcu".into(),
+        max_reach: MAX_REACH,
+        corner_radius: 0.0,
+        opening,
+    }];
+    (bodies, automatic)
+}
+
+#[test]
+fn fit_openings_merges_a_single_body_port_a_film_above_the_seam_into_the_seam() {
+    // Port bottom 0.1 mm above the top body's base (the parting seam) would
+    // leave an unprintable 0.1 mm floor; the cut extends to the seam instead.
+    let (mut bodies, automatic) = distributed_top_port(3.6, 4.0);
+    let mut findings = Vec::new();
+    fit_openings(
+        &mut bodies,
+        &automatic,
+        &[],
+        false,
+        &configuration("board"),
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_close(clips(&bodies[1])[0].z, 3.5);
+    assert_close(clips(&bodies[1])[0].height, 4.1);
+}
+
+#[test]
+fn fit_openings_merges_a_single_body_port_a_film_below_the_top_face_into_it() {
+    // Top body spans 3.5..11.0; a port ending 0.1 mm below its top merges up.
+    let (mut bodies, automatic) = distributed_top_port(6.9, 4.0);
+    let mut findings = Vec::new();
+    fit_openings(
+        &mut bodies,
+        &automatic,
+        &[],
+        false,
+        &configuration("board"),
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_close(clips(&bodies[1])[0].z, 6.9);
+    assert_close(clips(&bodies[1])[0].height, 4.1);
+}
+
+#[test]
+fn fit_openings_keeps_a_single_body_port_with_a_printable_floor() {
+    // A 1.0 mm floor above the seam is printable stock, not a film.
+    let (mut bodies, automatic) = distributed_top_port(4.5, 4.0);
+    let mut findings = Vec::new();
+    fit_openings(
+        &mut bodies,
+        &automatic,
+        &[],
+        false,
+        &configuration("board"),
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert_close(clips(&bodies[1])[0].z, 4.5);
+    assert_close(clips(&bodies[1])[0].height, 4.0);
+}
+
+#[test]
+fn fit_openings_snap_leaves_another_port_at_the_same_height_alone() {
+    // A second port cut at the same z span elsewhere in the body is not this
+    // port's cut and must keep its own floor.
+    let (mut bodies, automatic) = distributed_top_port(3.6, 4.0);
+    let mut other = top_body_port(3.6, 4.0);
+    for point in &mut other.points {
+        point.x += 30.0;
+    }
+    bodies[1].body.openings.as_mut().unwrap().push(other);
+    bodies[1]
+        .body
+        .feature_semantics
+        .insert("opening:1".into(), FeatureSemantic::PortCutout);
+    let mut findings = Vec::new();
+    fit_openings(
+        &mut bodies,
+        &automatic,
+        &[],
+        false,
+        &configuration("board"),
+        &mut findings,
+    );
+    assert_close(clips(&bodies[1])[0].z, 3.5);
+    assert_close(clips(&bodies[1])[1].z, 3.6);
+    assert_close(clips(&bodies[1])[1].height, 4.0);
+}
+
+#[test]
+fn attachment_port_a_film_above_the_seam_merges_into_the_seam() {
+    // Attachment ports (daughterboard USB-C corridors) take the same snap as
+    // automatic ports instead of leaving a 0.1 mm floor above the seam.
+    let mut bodies = vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
+    ];
+    let extra = vec![AutoPort {
+        part_id: "daughterboard-usb".into(),
+        max_reach: MAX_REACH,
+        corner_radius: 0.0,
+        opening: top_body_port(3.6, 4.0),
+    }];
+    let mut findings = Vec::new();
+    apply_extra_ports(
+        &mut bodies,
+        &extra,
+        &[],
+        false,
+        &configuration("board"),
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    let cut = clips(&bodies[1]).last().unwrap();
+    assert_close(cut.z, 3.5);
+    assert_close(cut.height, 4.1);
 }
 
 #[test]

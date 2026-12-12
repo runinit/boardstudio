@@ -20,9 +20,7 @@ use boardstudio_model::model::{
 };
 use boardstudio_web_ui_model::try_use_app_store;
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
-use boardstudio_web_ui_shared::inspector_primitives::{
-    ItemCard, StatusBadge, StatusBadgeTone,
-};
+use boardstudio_web_ui_shared::inspector_primitives::{ItemCard, StatusBadge, StatusBadgeTone};
 use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonSize, ButtonVariant},
     callout::{Callout, CalloutVariant},
@@ -843,7 +841,6 @@ fn mount_style_label(mount: MountStyle) -> &'static str {
     }
 }
 
-
 fn plate_design_label(plate: PlateDesign) -> &'static str {
     match plate {
         PlateDesign::Separate => "Separate plate",
@@ -1033,7 +1030,6 @@ fn TwoPieceSection(
                 unit: "mm",
                 value: two_piece.bezel_margin,
                 min: 0.0,
-                max: 10.0,
                 step: 0.1,
                 on_commit: two_piece_commit(send, &architecture, |spec, v| spec.bezel_margin = v),
             }
@@ -1044,8 +1040,8 @@ fn TwoPieceSection(
                 unit: "mm",
                 value: two_piece.bezel_overhang,
                 min: 0.0,
-                max: 10.0,
                 step: 0.5,
+                description: "Applies the largest inset that still leaves an opening; a warning reports when your value was reduced or has no further effect.",
                 on_commit: two_piece_commit(send, &architecture, |spec, v| spec.bezel_overhang = v),
             }
         }

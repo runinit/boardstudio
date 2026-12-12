@@ -49,6 +49,8 @@ pub(super) struct FeatureShape {
     pub(super) notices: Vec<String>,
     pub(super) bridges: Vec<crate::model::OutlineBridge>,
     pub(super) gaps: Vec<crate::model::OutlineGap>,
+    /// World component bodies (courtyards) that corner finishing must not cut into.
+    pub(super) protected: Vec<Path>,
 }
 
 #[derive(Default)]
@@ -346,9 +348,10 @@ pub fn fallback_case_contours(doc: &ProjectDoc, board_id: &str) -> Result<Vec<Co
         ..Default::default()
     };
     let margin = if board.part_ids.len() > 1 { 7.0 } else { 4.0 };
-    let FeatureShape { shapes, .. } =
-        envelope(doc, None, &board.part_ids, margin, &settings, &[], None)?;
-    let shapes = match finish(shapes.clone(), &settings) {
+    let FeatureShape {
+        shapes, protected, ..
+    } = envelope(doc, None, &board.part_ids, margin, &settings, &[], None)?;
+    let shapes = match finish(shapes.clone(), &settings, &protected) {
         Ok((finished, _, _)) => finished,
         Err(_) => {
             validate_finished_shapes(&shapes)?;
@@ -396,6 +399,7 @@ pub(super) fn envelope(
             notices: vec![],
             bridges: vec![],
             gaps: vec![],
+            protected: vec![],
         });
     }
     if feature_id.is_some() {
@@ -411,7 +415,7 @@ pub(super) fn envelope(
     }
     let feature = feature_id.unwrap_or("case-fallback");
     let mut clipper = OutlineClipper::default();
-    let (mut shapes, notices, envelopes, port_keepouts) = union_part_envelopes(
+    let (mut shapes, notices, envelopes, port_keepouts, protected) = union_part_envelopes(
         doc,
         &selected,
         &defs,
@@ -461,12 +465,19 @@ pub(super) fn envelope(
         notices,
         bridges,
         gaps,
+        protected,
     })
 }
 
-/// The union, missing-keycap notices, each part's envelope, and the no-fill strips in
-/// front of flushed ports.
-type PartEnvelopes<'a> = (Shapes, Vec<String>, Vec<(&'a str, Shapes)>, Vec<Path>);
+/// The union, missing-keycap notices, each part's envelope, the no-fill strips in
+/// front of flushed ports, and each part's world body.
+type PartEnvelopes<'a> = (
+    Shapes,
+    Vec<String>,
+    Vec<(&'a str, Shapes)>,
+    Vec<Path>,
+    Vec<Path>,
+);
 
 /// Expand every selected part's envelope and union them in selection order,
 /// returning the union, the missing-keycap notices and each part's envelope.
@@ -502,6 +513,7 @@ fn union_part_envelopes<'a>(
     let mut fallback_definitions = BTreeSet::new();
     let mut envelopes = vec![];
     let mut port_keepouts = vec![];
+    let mut bodies = vec![];
     // Ticket 12: envelopes read the evaluated board pose, so half-frame
     // parts outline where the canvas draws them.
     let pose_index = crate::matrix::layout::EvaluatedPartIndex::build(doc);
@@ -545,6 +557,7 @@ fn union_part_envelopes<'a>(
         }
         path.clone_from(&local_path);
         let pose = poses.get(p.id.as_str()).copied().unwrap_or(p.pose);
+        bodies.extend(world_body(p, d, &pose));
         let (sin, cos) = pose.rotation.to_radians().sin_cos();
         for q in &mut path {
             let [x, y] = *q;
@@ -609,7 +622,40 @@ fn union_part_envelopes<'a>(
         );
         snap_shapes(&mut shapes);
     }
-    Ok((shapes, notices, envelopes, port_keepouts))
+    Ok((shapes, notices, envelopes, port_keepouts, bodies))
+}
+
+/// One part's courtyard at its evaluated board pose (mirrored on the back side),
+/// the body the finished outline must keep covering wherever the envelope did.
+/// Only bodies whose overhang the outline validator blocks on are protected:
+/// authored courtyards on parts that do not allow body overhang.
+fn world_body(p: &Part, d: &PartDefinition, pose: &Pose2) -> Option<Path> {
+    let courtyard = d.effective_courtyard(p.keycap);
+    let overhang_allowed = p
+        .outline
+        .as_ref()
+        .is_some_and(|outline| outline.allow_body_overhang);
+    if courtyard.source != CourtyardSource::Authored
+        || overhang_allowed
+        || courtyard.points.len() < 3
+    {
+        return None;
+    }
+    let mirror = matches!(p.side, Side::Back);
+    let (sin, cos) = pose.rotation.to_radians().sin_cos();
+    Some(
+        courtyard
+            .points
+            .iter()
+            .map(|q| {
+                let x = if mirror { -q.x } else { q.x };
+                [
+                    pose.at.x + x * cos - q.y * sin,
+                    pose.at.y + x * sin + q.y * cos,
+                ]
+            })
+            .collect(),
+    )
 }
 
 /// The validated local envelope of one part: its keycap rectangle, or else its
@@ -1022,7 +1068,8 @@ fn rings_intersect(a: &Path, b: &Path) -> bool {
 pub(super) fn finish(
     shapes: Shapes,
     settings: &OutlineSettings,
-) -> Result<(Shapes, Option<f64>, Vec<Vec2>), String> {
+    protected: &[Path],
+) -> Result<(Shapes, Option<CornerReduction>, Vec<Vec2>), String> {
     if !settings.size.is_finite() || settings.size < 0.0 {
         return Err("Corner size must be nonnegative".into());
     }
@@ -1042,12 +1089,39 @@ pub(super) fn finish(
     {
         return Ok((shapes, None, vec![]));
     }
-    let mut reduced: Option<f64> = None;
+    let mut reduced: Option<CornerReduction> = None;
     let mut locations = vec![];
     let mut result = vec![];
+    let bodies: Vec<_> = protected
+        .iter()
+        .filter(|body| body.len() >= 3)
+        .map(|body| (path_bounds(body), body))
+        .collect();
+    let mut clipper = OutlineClipper::default();
+    // A corner cuts a body when the material it removes overlaps that body by more
+    // than the active-outline overhang tolerance.
+    let mut cuts_body = |removed: &Path| {
+        let bounds = path_bounds(removed);
+        bodies.iter().any(|(body_bounds, body)| {
+            body_bounds[0] < bounds[2]
+                && body_bounds[2] > bounds[0]
+                && body_bounds[1] < bounds[3]
+                && body_bounds[3] > bounds[1]
+                && clipper
+                    .intersect(removed, body.as_slice())
+                    .iter()
+                    .flatten()
+                    .map(|ring| path_signed_area(ring).abs())
+                    .sum::<f64>()
+                    > 1e-7
+        })
+    };
     for shape in shapes {
         let mut finished = vec![];
-        for path in shape {
+        for (index, path) in shape.into_iter().enumerate() {
+            // Outer rings hold material inside, holes outside; with the ring's own
+            // winding that tells which side of travel the material is on.
+            let material_left = (index == 0) == (path_signed_area(&path) > 0.0);
             let mut out = finish_ring(
                 &path,
                 settings.corners,
@@ -1055,8 +1129,19 @@ pub(super) fn finish(
                 &progressive_tiers,
                 MAX_CHORD_ERROR_MM,
                 MAX_ARC_SEGMENTS,
-                |actual, [x, y]| {
-                    reduced = Some(reduced.map_or(actual, |old| old.min(actual)));
+                Some((material_left, &mut cuts_body)),
+                |actual, [x, y], by_body| {
+                    let entry = reduced.get_or_insert(CornerReduction {
+                        actual,
+                        edges: false,
+                        bodies: false,
+                    });
+                    entry.actual = entry.actual.min(actual);
+                    if by_body {
+                        entry.bodies = true;
+                    } else {
+                        entry.edges = true;
+                    }
                     locations.push(Vec2 { x, y });
                 },
                 |_, _| {},
@@ -1077,6 +1162,96 @@ pub(super) fn finish(
     Ok((result, reduced, locations))
 }
 
+/// A ring's material side (`true` = left of travel) and the test for whether a
+/// removed corner region cuts into a protected body.
+type CornerGuard<'a> = (bool, &'a mut dyn FnMut(&Path) -> bool);
+
+/// The smallest corner size finishing applied, and what limited it: short
+/// adjacent edges, or component bodies the corner would otherwise cut into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CornerReduction {
+    pub(super) actual: f64,
+    pub(super) edges: bool,
+    pub(super) bodies: bool,
+}
+
+/// The rounded corner at `p` for `tangent`: centre, signed sweep and the
+/// chord-error-segmented arc points `finish_ring` emits, from start to end tangent.
+struct CornerArc {
+    center: [f64; 2],
+    sweep: f64,
+    points: Vec<[f64; 2]>,
+}
+
+fn corner_arc(
+    p: [f64; 2],
+    u: [f64; 2],
+    v: [f64; 2],
+    theta: f64,
+    tangent: f64,
+    chord_error: f64,
+    max_segments: usize,
+) -> CornerArc {
+    let start = [p[0] + u[0] * tangent, p[1] + u[1] * tangent];
+    let end = [p[0] + v[0] * tangent, p[1] + v[1] * tangent];
+    let r = tangent * (theta / 2.0).tan();
+    let bisector = [u[0] + v[0], u[1] + v[1]];
+    let l = length(bisector);
+    let center = [
+        p[0] + bisector[0] / l * r / (theta / 2.0).sin(),
+        p[1] + bisector[1] / l * r / (theta / 2.0).sin(),
+    ];
+    let a0 = (start[1] - center[1]).atan2(start[0] - center[0]);
+    let a1 = (end[1] - center[1]).atan2(end[0] - center[0]);
+    let mut sweep = a1 - a0;
+    while sweep > std::f64::consts::PI {
+        sweep -= std::f64::consts::TAU;
+    }
+    while sweep < -std::f64::consts::PI {
+        sweep += std::f64::consts::TAU;
+    }
+    let step = 2.0 * (1.0 - chord_error / r).clamp(-1.0, 1.0).acos();
+    let segments = ((sweep.abs() / step).ceil() as usize).clamp(1, max_segments);
+    let points = (0..=segments)
+        .map(|j| {
+            let angle = a0 + sweep * j as f64 / segments as f64;
+            [center[0] + r * angle.cos(), center[1] + r * angle.sin()]
+        })
+        .collect();
+    CornerArc {
+        center,
+        sweep,
+        points,
+    }
+}
+
+/// Material a convex corner removes at `tangent`: the corner point, the tangent
+/// points and (for rounded corners) the same segmented arc `finish_ring` emits, so
+/// the tested region is exactly the material the finished ring loses.
+#[allow(clippy::too_many_arguments)]
+fn removed_corner_region(
+    p: [f64; 2],
+    u: [f64; 2],
+    v: [f64; 2],
+    theta: f64,
+    tangent: f64,
+    chamfer: bool,
+    chord_error: f64,
+    max_segments: usize,
+) -> Path {
+    if chamfer {
+        let start = [p[0] + u[0] * tangent, p[1] + u[1] * tangent];
+        let end = [p[0] + v[0] * tangent, p[1] + v[1] * tangent];
+        return vec![p, start, end];
+    }
+    let mut region = vec![p];
+    region.extend(corner_arc(p, u, v, theta, tangent, chord_error, max_segments).points);
+    region
+}
+
+/// Rounds or chamfers every corner of `path`. With `protect`, a corner that
+/// removes material (by the ring's material side) shrinks until it no longer
+/// cuts into a protected body, and the shrink is reported as a reduction.
 #[allow(clippy::too_many_arguments)]
 fn finish_ring(
     path: &[[f64; 2]],
@@ -1085,7 +1260,8 @@ fn finish_ring(
     progressive_tiers: &[f64],
     chord_error: f64,
     max_segments: usize,
-    mut report_reduction: impl FnMut(f64, [f64; 2]),
+    mut protect: Option<CornerGuard<'_>>,
+    mut report_reduction: impl FnMut(f64, [f64; 2], bool),
     mut emit_corner: impl FnMut([f64; 2], Option<RingSegment>),
 ) -> Path {
     let mut out = vec![];
@@ -1124,13 +1300,54 @@ fn finish_ring(
             }
             CornerStyle::Chamfer | CornerStyle::Sharp => (size, size.min(max_tangent)),
         };
+        let edge_tangent = tangent;
+        let mut tangent = tangent;
+        if let Some((material_left, cuts)) = protect.as_mut() {
+            // Travelling prev -> p -> next, a left turn bends around material on the left.
+            let turn = cross([-a[0], -a[1]], b);
+            let chamfer = corners == CornerStyle::Chamfer;
+            if tangent > 0.0
+                && (turn > 0.0) == *material_left
+                && cuts(&removed_corner_region(
+                    p,
+                    u,
+                    v,
+                    theta,
+                    tangent,
+                    chamfer,
+                    chord_error,
+                    max_segments,
+                ))
+            {
+                let (mut lo, mut hi) = (0.0, tangent);
+                for _ in 0..16 {
+                    let mid = (lo + hi) / 2.0;
+                    if cuts(&removed_corner_region(
+                        p,
+                        u,
+                        v,
+                        theta,
+                        mid,
+                        chamfer,
+                        chord_error,
+                        max_segments,
+                    )) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                // Leave room for the 0.001 mm grid snap of the finished ring.
+                tangent = (lo - 0.01).max(0.0);
+            }
+        }
         if tangent + 0.001 < requested {
             let actual = if matches!(corners, CornerStyle::Fillet | CornerStyle::Progressive) {
                 tangent * tan_half
             } else {
                 tangent
             };
-            report_reduction(actual, p);
+            report_reduction(actual, p, tangent < edge_tangent);
         }
         let start = [p[0] + u[0] * tangent, p[1] + u[1] * tangent];
         let end = [p[0] + v[0] * tangent, p[1] + v[1] * tangent];
@@ -1144,26 +1361,14 @@ fn finish_ring(
             emit_corner(p, None);
             continue;
         }
-        let bisector = [u[0] + v[0], u[1] + v[1]];
-        let l = length(bisector);
-        let center = [
-            p[0] + bisector[0] / l * r / (theta / 2.0).sin(),
-            p[1] + bisector[1] / l * r / (theta / 2.0).sin(),
-        ];
-        let a0 = (start[1] - center[1]).atan2(start[0] - center[0]);
-        let a1 = (end[1] - center[1]).atan2(end[0] - center[0]);
-        let mut sweep = a1 - a0;
-        while sweep > std::f64::consts::PI {
-            sweep -= std::f64::consts::TAU;
-        }
-        while sweep < -std::f64::consts::PI {
-            sweep += std::f64::consts::TAU;
-        }
-        let step = 2.0 * (1.0 - chord_error / r).clamp(-1.0, 1.0).acos();
-        let segments = ((sweep.abs() / step).ceil() as usize).clamp(1, max_segments);
+        let CornerArc {
+            center,
+            sweep,
+            points,
+        } = corner_arc(p, u, v, theta, tangent, chord_error, max_segments);
         emit_corner(
             start,
-            (start != end && segments > 1).then_some(RingSegment::Arc {
+            (start != end && points.len() > 2).then_some(RingSegment::Arc {
                 end: Vec2 {
                     x: end[0],
                     y: end[1],
@@ -1175,10 +1380,7 @@ fn finish_ring(
                 ccw: sweep > 0.0,
             }),
         );
-        for j in 0..=segments {
-            let angle = a0 + sweep * j as f64 / segments as f64;
-            out.push([center[0] + r * angle.cos(), center[1] + r * angle.sin()]);
-        }
+        out.extend(points);
     }
     out
 }
@@ -1198,7 +1400,8 @@ pub(crate) fn fillet_case_ring(
         &[],
         CASE_CHORD_ERROR_MM,
         usize::MAX,
-        |_, _| {},
+        None,
+        |_, _, _| {},
         |[x, y], arc| {
             if let Some(ring) = exact.as_deref_mut() {
                 let start = Vec2 { x, y };
@@ -1699,5 +1902,109 @@ mod validation_tests {
         let symmetric = crate::ports::resolve_interfaces(&staggered, &definition);
         assert_eq!(symmetric.len(), 1);
         assert!((symmetric[0].at.x - plain_interfaces[0].at.x).abs() < 1e-9);
+    }
+
+    /// A body whose outer corner sits `inset` inside the ideal fillet arc of the
+    /// 40 mm square's origin corner, at the midpoint of the first emitted chord.
+    fn body_inside_fillet(radius: f64, inset: f64) -> Path {
+        let center = [radius, radius];
+        // The arc runs from 180° to 270°; a 2 mm fillet at 0.05 mm chord error
+        // emits 4 chords, so the first chord's midpoint is at 191.25°.
+        let angle = (180.0f64 + 11.25).to_radians();
+        let d = [angle.cos(), angle.sin()];
+        let q = [
+            center[0] + (radius - inset) * d[0],
+            center[1] + (radius - inset) * d[1],
+        ];
+        let inward = [-d[0], -d[1]];
+        let rotate = |v: [f64; 2], a: f64| {
+            let (sin, cos) = a.sin_cos();
+            [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos]
+        };
+        let side = 0.5;
+        let a = rotate(inward, std::f64::consts::FRAC_PI_4);
+        let b = rotate(inward, -std::f64::consts::FRAC_PI_4);
+        vec![
+            q,
+            [q[0] + a[0] * side, q[1] + a[1] * side],
+            [
+                q[0] + inward[0] * side * std::f64::consts::SQRT_2,
+                q[1] + inward[1] * side * std::f64::consts::SQRT_2,
+            ],
+            [q[0] + b[0] * side, q[1] + b[1] * side],
+        ]
+    }
+
+    #[test]
+    fn protected_corner_never_cuts_a_body_with_the_emitted_chords() {
+        // The emitted 4-chord arc sags 0.038 mm inside the true arc; a body
+        // 0.02 mm inside it is clear of a finely sampled arc but not of the
+        // chords finishing actually emits.
+        let square: Path = vec![[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]];
+        let body = body_inside_fillet(2.0, 0.02);
+        let settings = OutlineSettings {
+            corners: CornerStyle::Fillet,
+            size: 2.0,
+            ..Default::default()
+        };
+        let (finished, reduced, _) =
+            finish(vec![vec![square]], &settings, std::slice::from_ref(&body)).unwrap();
+        let mut clipper = OutlineClipper::default();
+        let uncovered: f64 = clipper
+            .difference(body.as_slice(), &finished)
+            .iter()
+            .flatten()
+            .map(|ring| path_signed_area(ring).abs())
+            .sum();
+        assert!(uncovered < 1e-6, "body cut by {uncovered} mm²");
+        let reduction = reduced.expect("the corner must shrink to clear the body");
+        assert!(reduction.bodies && !reduction.edges, "{reduction:?}");
+    }
+
+    #[test]
+    fn corner_protection_matches_the_validator_blocking_rule() {
+        let authored: PartDefinition = serde_json::from_value(serde_json::json!({
+            "id": "authored", "name": "Authored", "kind": "custom",
+            "courtyard": [{"x": -1, "y": -1}, {"x": 1, "y": -1}, {"x": 1, "y": 1}, {"x": -1, "y": 1}],
+            "pads": []
+        }))
+        .unwrap();
+        let derived: PartDefinition = serde_json::from_value(serde_json::json!({
+            "id": "derived", "name": "Derived", "kind": "custom", "courtyard": [],
+            "pads": [{"id": "p0", "number": "1", "at": {"x": 0, "y": 0},
+                      "size": {"x": 1, "y": 1}, "shape": "rect"}]
+        }))
+        .unwrap();
+        let part = |definition: &str, allow: bool| -> Part {
+            let mut part: Part = serde_json::from_value(serde_json::json!({
+                "id": "p", "definitionId": definition, "reference": "P1",
+                "pose": {"at": {"x": 0, "y": 0}, "rotation": 0}, "side": "front"
+            }))
+            .unwrap();
+            if allow {
+                part.outline = Some(PartOutline {
+                    allow_body_overhang: true,
+                    ..Default::default()
+                });
+            }
+            part
+        };
+        let pose = Pose2 {
+            at: Vec2 { x: 0.0, y: 0.0 },
+            rotation: 0.0,
+        };
+        assert!(world_body(&part("authored", false), &authored, &pose).is_some());
+        assert!(
+            world_body(&part("authored", true), &authored, &pose).is_none(),
+            "allowed body overhang never blocks, so it is not protected"
+        );
+        assert_ne!(
+            derived.effective_courtyard(None).source,
+            CourtyardSource::Authored
+        );
+        assert!(
+            world_body(&part("derived", false), &derived, &pose).is_none(),
+            "only authored courtyards block validation"
+        );
     }
 }

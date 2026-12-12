@@ -82,6 +82,7 @@ pub(super) fn feature_geometry_with_reuse(
         notices: vec![],
         bridges: vec![],
         gaps: vec![],
+        protected: vec![],
     })
 }
 
@@ -336,6 +337,7 @@ fn split_envelope_across_axes(
     let mut warnings = vec![];
     let mut bridges = vec![];
     let mut gaps = vec![];
+    let mut protected = vec![];
     for (group, ids) in &groups {
         let connections = grouped_connections
             .get(group)
@@ -354,12 +356,14 @@ fn split_envelope_across_axes(
         warnings.extend(half.notices);
         bridges.extend(half.bridges);
         gaps.extend(half.gaps);
+        protected.extend(half.protected);
     }
     Ok(FeatureShape {
         shapes,
         notices: warnings,
         bridges,
         gaps,
+        protected,
     })
 }
 
@@ -660,11 +664,19 @@ fn pure_mirror_envelope(
             authored: bridge.authored,
         });
     }
+    // Mirrored bodies keep their protection on the reflected half.
+    let mut protected = half.protected.clone();
+    protected.extend(half.protected.iter().map(|body| {
+        body.iter()
+            .map(|p| point(pair::forward(pair.mapping, Vec2 { x: p[0], y: p[1] })))
+            .collect::<Path>()
+    }));
     Some(Ok(FeatureShape {
         shapes,
         notices: half.notices,
         bridges,
         gaps: half.gaps,
+        protected,
     }))
 }
 

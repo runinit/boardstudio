@@ -480,6 +480,7 @@ fn compile_joints_ports_and_modules(
             &compiled_phase.all_auto_ports,
             &resolver.config.attachments.port_inserts,
             gasket,
+            resolver.config,
             &mut resolver.result.diagnostics,
         );
         ports::apply_extra_ports(
@@ -487,6 +488,7 @@ fn compile_joints_ports_and_modules(
             &compiled_phase.extra_ports,
             &resolver.config.attachments.port_inserts,
             gasket,
+            resolver.config,
             &mut resolver.result.diagnostics,
         );
         compilers::top_windows::apply(

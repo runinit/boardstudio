@@ -53,7 +53,9 @@ fn tabbed_board() -> ProjectDoc {
             size: 1.5,
             ..Default::default()
         },
-        margin: 0.0,
+        // Margin beyond the fillet reach, so corner finishing rounds the
+        // envelope without cutting into the body it wraps.
+        margin: 2.0,
         operation: Operation::Add,
     });
     doc.flex_slots.insert(

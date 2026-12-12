@@ -7,6 +7,58 @@ use crate::test_support::{
 };
 use std::collections::BTreeMap;
 
+#[test]
+fn overhang_inset_clamps_to_the_largest_inset_that_leaves_an_opening() {
+    let base = [rectangle(0.0, 0.0, 20.0, 10.0)];
+    let keycap = [rectangle(2.0, 2.0, 18.0, 8.0)];
+    let resolved = overhang_inset(&base, &keycap, 30.0).unwrap();
+    assert!(
+        (4.5..=5.0).contains(&resolved.effective),
+        "effective {}",
+        resolved.effective
+    );
+    assert!(!resolved.inset.is_empty());
+    assert!(resolved.saturated_at.is_none());
+}
+
+#[test]
+fn overhang_inset_reports_saturation_against_keycap_clearance() {
+    let base = [rectangle(0.0, 0.0, 100.0, 40.0)];
+    let keycap = [rectangle(10.0, 10.0, 90.0, 30.0)];
+    // The inset enters the keycap rectangle once it reaches 10 mm.
+    let saturated = overhang_inset(&base, &keycap, 14.0).unwrap();
+    assert!((saturated.effective - 14.0).abs() < 0.01);
+    let at = saturated.saturated_at.expect("saturated");
+    assert!((9.8..=10.3).contains(&at), "saturated_at {at}");
+    // Below that threshold the overhang is fully effective.
+    let plain = overhang_inset(&base, &keycap, 4.0).unwrap();
+    assert!((plain.effective - 4.0).abs() < 0.01);
+    assert!(plain.saturated_at.is_none());
+}
+
+#[test]
+fn grazing_fastener_disc_is_bridged_instead_of_hanging_on_a_hairline() {
+    // A 3 mm boss centred 2.99 mm inside the window edge overlaps the frame by
+    // a ~0.5 mm chord, under the minimum web. It must get the full bridge.
+    let mut windows = vec![rectangle(0.0, 0.0, 100.0, 40.0)];
+    let mut mount = fastener("graze", 50.0, 2.99);
+    mount.boss_diameter = Some(6.0);
+    reserve_fastener_material(&mut windows, &mount, 0.8).unwrap();
+    for x in [49.0, 51.0] {
+        assert!(
+            !inside_outline(Vec2 { x, y: 0.05 }, &windows),
+            "the neck beside the boss at x = {x} must be solid frame material"
+        );
+    }
+    // A disc reaching well past the edge is already solidly joined: only the
+    // disc is reserved, without a bridge stretching across the opening.
+    let mut windows = vec![rectangle(0.0, 0.0, 100.0, 40.0)];
+    let mut mount = fastener("joined", 50.0, 1.0);
+    mount.boss_diameter = Some(6.0);
+    reserve_fastener_material(&mut windows, &mount, 0.8).unwrap();
+    assert!(inside_outline(Vec2 { x: 52.9, y: 0.05 }, &windows));
+}
+
 pub(in crate::compilers) fn spec() -> TwoPieceSpec {
     two_piece_spec(4.0, None, None)
 }
@@ -115,7 +167,9 @@ fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
             .unwrap()
     };
     let lower = profile("lower-skirt", (3.0, 3.5));
-    let upper = profile("top-bezel", (3.5, 8.0));
+    // The rim rises past the requested 8 mm to the receiver height
+    // (plate top 3.5 + seat 3.5 + roof 1.5), covering the blind bosses.
+    let upper = profile("top-bezel", (3.5, 8.5));
     let vertices = |ring: &ExactRing| {
         std::iter::once(ring.start)
             .chain(ring.segments.iter().map(|edge| match edge {
@@ -323,6 +377,44 @@ fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
             "blocker at x={x}"
         );
     }
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+}
+
+#[test]
+fn blocker_windows_merge_instead_of_leaving_sub_web_slivers_on_a_standard_pitch() {
+    // 18 mm keycaps with a 0.5 mm gap make 19 mm windows; on the standard
+    // 19.05 mm pitch neighbours would leave an unprintable 0.05 mm web.
+    // Neighbours closer than the minimum web share one merged window, while
+    // genuinely separate windows keep the material between them.
+    let mut two_piece = spec();
+    two_piece.blocker = Some(BlockerSpec {
+        gap_mm: 0.5,
+        blocked_regions: Vec::new(),
+    });
+    let mut switch = definition("switch", "switch", None);
+    switch.keycap = Some(Vec2 { x: 18.0, y: 18.0 });
+    let mut doc = switch_document(
+        vec![
+            part_at("a", "switch", 20.0, 20.0),
+            part_at("b", "switch", 39.05, 20.0),
+            part_at("c", "switch", 77.15, 20.0),
+        ],
+        vec![switch],
+    );
+    doc.mechanical = document(EnclosureArchitecture::TwoPiece { spec: two_piece }).mechanical;
+    let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 96.0, 40.0)]);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let top = body(&assembly, "top-case");
+    // The 0.05 mm sliver between the first two windows is gone: one window.
+    assert!(
+        !inside_outline(Vec2 { x: 29.525, y: 20.0 }, &top.contours),
+        "merged window between adjacent keys"
+    );
+    // Material between the merged pair and the distant key stays solid.
+    assert!(
+        inside_outline(Vec2 { x: 58.1, y: 20.0 }, &top.contours),
+        "solid material before the separate window"
+    );
     assert!(crate::case::prepare(&assembly.case).is_ok());
 }
 

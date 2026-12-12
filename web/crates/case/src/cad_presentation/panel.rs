@@ -74,6 +74,7 @@ struct CasePanelSettings {
     blocked_owner: Option<ScopedOwner>,
     assembly: Option<(ScopedOwner, PtrRc<MechanicalAssembly>)>,
     error_count: usize,
+    warning_count: usize,
 }
 
 #[cfg(test)]
@@ -161,6 +162,13 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
                     .findings
                     .iter()
                     .filter(|finding| finding.severity == Severity::Error)
+                    .count()
+            }),
+            warning_count: settings.scene.as_ref().map_or(0, |scene| {
+                scene
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.severity == Severity::Warning)
                     .count()
             }),
         }
@@ -310,7 +318,11 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
         "pointer-events-none absolute inset-x-3 bottom-9 z-[6] flex max-w-[min(70%,420px)] flex-col items-start gap-1.5"
     };
     let show_generation_retry = generation_failed && generation_ready && !generation_busy;
-    let mechanical_errors = if generation_ready {
+    let mechanical_warnings = settings.warning_count;
+    // Ready to generate means resolution has no blocking error, so scene errors
+    // alone stay hidden. Once warnings open the popover it lists every scene
+    // finding, so the badge counts those errors too and never under-reports.
+    let mechanical_errors = if generation_ready && mechanical_warnings == 0 {
         0
     } else {
         settings.error_count
@@ -318,6 +330,7 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
     let preview_error = preview.error.filter(|_| !preview.pending);
     let show_transient_overlay = show_generation_retry
         || mechanical_errors > 0
+        || mechanical_warnings > 0
         || preview.pending
         || preview_error.is_some()
         || generation_busy;
@@ -329,10 +342,10 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
                     if show_generation_retry {
                         Button { variant: ButtonVariant::Secondary, class: "pointer-events-auto shadow-sm", onclick: move |_| on_generate.call(()), "Retry generation" }
                     }
-                    if mechanical_errors > 0 || preview_error.is_some() {
+                    if mechanical_errors > 0 || mechanical_warnings > 0 || preview_error.is_some() {
                         CaseDiagnosticsPopover {
                             key: "{settings.blocked_owner.as_ref().map(|owner| owner.scope.scope_epoch).unwrap_or_default()}",
-                            mechanical_errors, preview_error, retry_preview,
+                            mechanical_errors, mechanical_warnings, preview_error, retry_preview,
                         }
                     }
                     if preview.pending {
@@ -387,6 +400,7 @@ pub(super) fn resolve_case_panel_scope(
 #[component]
 fn CaseDiagnosticsPopover(
     mechanical_errors: usize,
+    mechanical_warnings: usize,
     preview_error: Option<String>,
     retry_preview: EventHandler<()>,
 ) -> Element {
@@ -402,16 +416,26 @@ fn CaseDiagnosticsPopover(
             settings.current().on_show_finding.call(id);
         }
     });
-    let count = mechanical_errors + usize::from(preview_error.is_some());
-    let label = if count == 1 {
-        "1 error".to_owned()
+    let errors = mechanical_errors + usize::from(preview_error.is_some());
+    let label = match (errors, mechanical_warnings) {
+        (0, 1) => "1 warning".to_owned(),
+        (0, warnings) => format!("{warnings} warnings"),
+        (1, 0) => "1 error".to_owned(),
+        (errors, 0) => format!("{errors} errors"),
+        (1, 1) => "1 error · 1 warning".to_owned(),
+        (1, warnings) => format!("1 error · {warnings} warnings"),
+        (errors, 1) => format!("{errors} errors · 1 warning"),
+        (errors, warnings) => format!("{errors} errors · {warnings} warnings"),
+    };
+    let trigger_class = if errors > 0 {
+        "border border-border bg-card text-destructive shadow-sm [@media(pointer:coarse)]:min-h-control-touch"
     } else {
-        format!("{count} errors")
+        "border border-border bg-card text-warning shadow-sm [@media(pointer:coarse)]:min-h-control-touch"
     };
     rsx! {
         Popover { class: "pointer-events-auto", is_modal: false, open: Some(open()),
             on_open_change: move |next| open.set(next),
-            PopoverTrigger { class: "border border-border bg-card text-destructive shadow-sm [@media(pointer:coarse)]:min-h-control-touch",
+            PopoverTrigger { class: "{trigger_class}",
                 "data-case-diagnostics-trigger": "",
                 TriangleAlert { class: "size-4" }
                 span { aria_live: "polite", "{label}" }
@@ -427,7 +451,7 @@ fn CaseDiagnosticsPopover(
                     Button { variant: ButtonVariant::Secondary,
                         onclick: move |_| retry_preview.call(()), "Retry PCB preview" }
                 }
-                if mechanical_errors > 0 {
+                if mechanical_errors > 0 || mechanical_warnings > 0 {
                     crate::mechanical_settings::MechanicalDiagnosticsPopup { on_show_finding: show_finding }
                 }
             }

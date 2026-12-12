@@ -427,10 +427,7 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     ..
                 } => {
-                    if let Some(id) = id
-                        .strip_prefix("boss:")
-                        .or_else(|| id.strip_prefix("blind-boss:"))
-                    {
+                    if let Some(id) = id.strip_prefix("boss:") {
                         self.add_mount(
                             id,
                             *at,

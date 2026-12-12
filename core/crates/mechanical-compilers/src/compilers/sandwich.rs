@@ -4,7 +4,7 @@ use super::shared::{
     closure_joint, push_issue, push_opening,
 };
 use super::two_piece::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
-use crate::mechanical::{joints::JointKind, placement, plate_case_ir};
+use crate::mechanical::{dfm, joints::JointKind, placement, plate_case_ir};
 use crate::model::*;
 
 pub(super) struct SandwichCompiler {
@@ -134,7 +134,7 @@ impl ArchitectureCompiler for SandwichCompiler {
             let contours = if role == BodyRole::Plate {
                 ctx.plate_contours.to_vec()
             } else if let Some(inset) = inset {
-                match framed_contours(&outer, inset, &id, &bolts) {
+                match framed_contours(&outer, inset, &id, &bolts, dfm::minimum_web(config)) {
                     Ok(contours) => contours,
                     Err((code, message)) => {
                         push_issue(&mut out, code, Severity::Error, &message, vec![id]);
@@ -231,6 +231,7 @@ fn framed_contours(
     inset: f64,
     id: &str,
     bolts: &[Mount],
+    min_web: f64,
 ) -> Result<Vec<Contour>, (&'static str, String)> {
     if inset <= 0.0 || !inset.is_finite() {
         return Err((
@@ -240,7 +241,8 @@ fn framed_contours(
     }
     let mut windows = inset_windows(outer, inset, id).map_err(|m| ("sandwich-inset", m))?;
     for bolt in bolts {
-        reserve_fastener_material(&mut windows, bolt).map_err(|m| ("sandwich-profile", m))?;
+        reserve_fastener_material(&mut windows, bolt, min_web)
+            .map_err(|m| ("sandwich-profile", m))?;
     }
     Ok(frame_profile(outer, &windows))
 }

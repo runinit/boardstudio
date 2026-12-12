@@ -101,7 +101,10 @@ pub(super) fn CaseBuildSummary(
         .unwrap_or("Default process");
     let detail = match config.architecture.as_ref() {
         Some(EnclosureArchitecture::Gasket { carrier, style, .. }) => {
-            format!("{} · {process}", super::gasket::gasket_summary(*carrier, *style))
+            format!(
+                "{} · {process}",
+                super::gasket::gasket_summary(*carrier, *style)
+            )
         }
         _ => process.to_owned(),
     };

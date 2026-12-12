@@ -1005,6 +1005,114 @@ fn panel_groups_mechanical_blockers_in_one_persistent_popover() {
     );
 }
 
+/// Diagnostics label the panel shows for `warnings` Warning plus `errors` Error
+/// scene findings at the given generation readiness.
+fn diagnostics_banner_texts(generation_ready: bool, errors: usize, warnings: usize) -> Vec<String> {
+    use boardstudio_model::model::{Finding, Scope as FindingScope, Severity};
+
+    let runtime = new_native_runtime();
+    let document = TestDoc::new("case-warning-cap")
+        .board("board", &[])
+        .rect_outline("board", Vec2::default(), Vec2 { x: 20., y: 16. })
+        .build();
+    runtime.open_project(document).unwrap();
+
+    #[component]
+    fn WarningCapHost(generation_ready: bool, errors: usize, warnings: usize) -> Element {
+        use_panel_host_contexts();
+        let finding = |severity: Severity, kind: &str, i: usize| Finding {
+            id: format!("mechanical:{kind}:{i}"),
+            severity,
+            scope: FindingScope::Case,
+            message: format!("{kind} detail {i}"),
+            target_ids: vec![],
+        };
+        let findings: Rc<[Finding]> = Rc::from(
+            (0..errors)
+                .map(|i| finding(Severity::Error, "error", i))
+                .chain((0..warnings).map(|i| finding(Severity::Warning, "warn", i)))
+                .collect::<Vec<_>>(),
+        );
+        let feedback = use_signal(|| Rc::from([]));
+        let settings_state = crate::mechanical_settings::MechanicalSettingsState {
+            generation_ready,
+            status: None,
+            source: None,
+            extract_profile: None,
+            scene: Some(crate::mechanical_settings::MechanicalSceneData {
+                layers: Rc::from([]),
+                gasket_supports: Rc::from([]),
+                fit_parts: Rc::from([]),
+                fit_parts_resolved: false,
+                hardware_mounts: Rc::from([]),
+                suggested_mounts: Rc::from([]),
+                suggested_suspension_mounts: Rc::from([]),
+                findings,
+                assembly: None,
+                quick_fixes: Rc::from([]),
+            }),
+            feedback,
+            hole_error: None,
+            retry_hole: use_callback(|()| {}),
+            resolution_settled: true,
+            hole: None,
+            on_select_layer: use_callback(|_| {}),
+            on_show_finding: use_callback(|_| {}),
+        };
+        let slot = boardstudio_web_ui_model::state::use_reactive_slot_eq(settings_state);
+        use_context_provider(|| crate::mechanical_settings::MechanicalSettingsSlot(slot));
+        let automatic = use_signal(AutomaticCaseGeneration::new);
+        let actions = use_test_case_actions(automatic, None, generation_ready, false);
+        rsx! {
+            CasePanelBody {
+                actions: CasePanelBodyActions(actions),
+                show_inline_controls: false,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(
+        WarningCapHost,
+        WarningCapHostProps {
+            generation_ready,
+            errors,
+            warnings,
+        },
+    );
+    dom.provide_root_context(runtime);
+    dom.rebuild_to_vec();
+    overlay_banners(&dom, dom.base_scope().root_node())
+        .into_iter()
+        .filter(|banner| banner.tag == "button")
+        .flat_map(|banner| banner.texts)
+        .collect()
+}
+
+#[test]
+fn panel_surfaces_mechanical_warnings_without_any_error() {
+    let texts = diagnostics_banner_texts(false, 0, 2);
+    assert!(
+        texts.iter().any(|t| t == "2 warnings"),
+        "warnings alone must surface the diagnostics summary: {texts:?}"
+    );
+}
+
+#[test]
+fn panel_warning_badge_counts_every_error_the_popover_lists() {
+    // Ready to generate hides errors alone, but once warnings open the popover
+    // (which lists every scene finding) the badge must count the error too.
+    let texts = diagnostics_banner_texts(true, 1, 2);
+    assert!(
+        texts.iter().any(|t| t == "1 error · 2 warnings"),
+        "badge must match the popover contents: {texts:?}"
+    );
+    let texts = diagnostics_banner_texts(true, 1, 0);
+    assert!(
+        !texts.iter().any(|t| t.contains("error")),
+        "ready state still hides errors alone: {texts:?}"
+    );
+}
+
 #[test]
 fn panel_scope_prefers_live_scope_epoch_over_retained_preview_when_scene_missing() {
     let runtime = new_native_runtime();

@@ -820,6 +820,7 @@ pub fn apply_extra_ports(
     extra_ports: &[AutoPort],
     port_inserts: &[PortInsertSpec],
     gasket: bool,
+    config: &MechanicalConfiguration,
     findings: &mut Vec<Finding>,
 ) {
     for port in extra_ports {
@@ -850,10 +851,24 @@ pub fn apply_extra_ports(
             continue;
         }
         let (index, overlap_lo, overlap_hi) = straddled[0];
+        // Like automatic ports, an attachment port stopping a film short of a
+        // body face opens at that face instead.
+        let (z, height) = body_z_span(&bodies[index]).map_or(
+            (overlap_lo, overlap_hi - overlap_lo),
+            |(lo, hi)| {
+                snap_span_to_faces(
+                    overlap_lo,
+                    overlap_hi - overlap_lo,
+                    lo,
+                    hi,
+                    min_pocket_floor(&bodies[index], config),
+                )
+            },
+        );
         let mut opening = CaseOpening {
             points: port.opening.points.clone(),
-            z: overlap_lo,
-            height: overlap_hi - overlap_lo,
+            z,
+            height,
         };
         fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
         push_prism_cut(
@@ -868,13 +883,121 @@ pub fn apply_extra_ports(
     }
 }
 
+/// Extend a cut span to a body face when it would otherwise leave a film of
+/// stock thinner than `min_floor` against that face. Returns the adjusted
+/// `(z, height)`; spans already reaching a face, or leaving at least
+/// `min_floor`, are returned unchanged.
+fn snap_span_to_faces(z: f64, height: f64, lo: f64, hi: f64, min_floor: f64) -> (f64, f64) {
+    if !z.is_finite() || !height.is_finite() || height <= 0.0 || min_floor <= 0.0 {
+        return (z, height);
+    }
+    let (mut z, mut height) = (z, height);
+    if z > lo && z - lo < min_floor {
+        height += z - lo;
+        z = lo;
+    }
+    if z + height < hi && hi - (z + height) < min_floor {
+        height = hi - z;
+    }
+    (z, height)
+}
+
+/// The minimum pocket floor the body's process can print.
+fn min_pocket_floor(body: &CaseIR, config: &MechanicalConfiguration) -> f64 {
+    super::dfm::process_profile(config, &body.body.id).map_or(0.8, |profile| {
+        super::dfm::DfmRuleSet::for_profile(profile)
+            .min_pocket_floor
+            .0
+    })
+}
+
+/// A port that lands in a single walled body but stops within the minimum
+/// pocket floor of one of its faces (typically the parting seam every body
+/// face coincides with) would leave an unprintable film of stock there.
+/// Extend the body's actual port cuts to the face instead, so the notch
+/// opens at the face and the mating body provides the floor.
+fn snap_single_body_ports(
+    bodies: &mut [CaseIR],
+    automatic: &[AutoPort],
+    fitted: &[CaseOpening],
+    config: &MechanicalConfiguration,
+) {
+    const EPS: f64 = 1e-6;
+    for (port, current) in automatic.iter().zip(fitted) {
+        let straddled = straddled_bodies(bodies, current, port.max_reach);
+        let [(index, ..)] = straddled.as_slice() else {
+            continue;
+        };
+        let Some((lo, hi)) = body_z_span(&bodies[*index]) else {
+            continue;
+        };
+        let min_floor = min_pocket_floor(&bodies[*index], config);
+        let (z, height) = snap_span_to_faces(current.z, current.height, lo, hi, min_floor);
+        if (z - current.z).abs() <= EPS && (height - current.height).abs() <= EPS {
+            continue;
+        }
+        // Another port at the same height in this body keeps its own cut: only
+        // geometry within this port's (fitted or reserved) footprint moves.
+        let footprint = [
+            points_bounds(&current.points),
+            points_bounds(&port.opening.points),
+        ];
+        let in_footprint = |point: Vec2| {
+            const TOL: f64 = 0.5;
+            footprint.iter().any(|(lo, hi)| {
+                point.x >= lo.x - TOL
+                    && point.x <= hi.x + TOL
+                    && point.y >= lo.y - TOL
+                    && point.y <= hi.y + TOL
+            })
+        };
+        let body = &mut bodies[*index].body;
+        if let Some(openings) = body.openings.as_mut() {
+            for (i, opening) in openings.iter_mut().enumerate() {
+                let tagged = body.feature_semantics.get(&format!("opening:{i}")).copied()
+                    == Some(FeatureSemantic::PortCutout);
+                if tagged
+                    && opening
+                        .points
+                        .first()
+                        .is_some_and(|point| in_footprint(*point))
+                    && (opening.z - current.z).abs() <= EPS
+                    && (opening.height - current.height).abs() <= EPS
+                {
+                    opening.z = z;
+                    opening.height = height;
+                }
+            }
+        }
+        for op in &mut body.ops {
+            if let BodyOp::SubtractPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic: Some(FeatureSemantic::PortCutout),
+                ..
+            } = op
+                && in_footprint(ring.start)
+                && (*z_min - current.z).abs() <= EPS
+                && (*z_max - (current.z + current.height)).abs() <= EPS
+            {
+                *z_min = z;
+                *z_max = z + height;
+            }
+        }
+    }
+}
+
 /// Fit reserved ports to walls extended by the gasket perimeter or CNC corner
-/// clearance, then split any seam-straddling ports across their walled bodies.
+/// clearance, merge single-body ports that stop a film short of a body face
+/// into that face, then split any seam-straddling ports across their walled
+/// bodies.
 pub fn fit_openings(
     bodies: &mut [CaseIR],
     automatic: &[AutoPort],
     port_inserts: &[PortInsertSpec],
     gasket: bool,
+    config: &MechanicalConfiguration,
     findings: &mut Vec<Finding>,
 ) {
     let mut reported = std::collections::BTreeSet::new();
@@ -905,6 +1028,7 @@ pub fn fit_openings(
             true
         });
     }
+    snap_single_body_ports(bodies, automatic, &fitted, config);
     if !gasket {
         for (port, current) in automatic.iter().zip(&fitted) {
             let insert = port_inserts
