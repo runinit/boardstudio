@@ -38,7 +38,7 @@ fn orient(a: &Pt, b: &Pt, c: &Pt) -> Rat {
 }
 
 /// Exact dot product of `prev - here` and `next - here`.
-pub(super) fn dot_at(prev: &Pt, here: &Pt, next: &Pt) -> Rat {
+fn dot_at(prev: &Pt, here: &Pt, next: &Pt) -> Rat {
     let ((px, py), (hx, hy), (nx, ny)) = (prev.rat(), here.rat(), next.rat());
     (px - hx) * (nx - hx) + (py - hy) * (ny - hy)
 }
@@ -61,7 +61,7 @@ fn orient_sign_fast(a: &Pt, b: &Pt, c: &Pt) -> Option<Ordering> {
 
 // Error-bounded f64 dot-product sign filter for adjacent collinear checks.
 // Returns None when rounding or underflow could flip the sign.
-pub(super) fn dot_sign_fast(prev: [f64; 2], here: [f64; 2], next: [f64; 2]) -> Option<Ordering> {
+fn dot_sign_fast(prev: [f64; 2], here: [f64; 2], next: [f64; 2]) -> Option<Ordering> {
     let dx1 = prev[0] - here[0];
     let dy1 = prev[1] - here[1];
     let dx2 = next[0] - here[0];
@@ -131,7 +131,7 @@ fn segments_touch((a, b): (&Pt, &Pt), (c, d): (&Pt, &Pt)) -> bool {
 /// Exact consecutive duplicates and one closing duplicate are dropped from a
 /// local copy; the caller's slice is preserved for diagnostics. The first
 /// non-finite point is returned as the error.
-pub(super) fn normalized_points(p: &[[f64; 2]]) -> Result<Vec<Pt>, [f64; 2]> {
+fn normalized_points(p: &[[f64; 2]]) -> Result<Vec<Pt>, [f64; 2]> {
     if let Some(point) = p.iter().find(|point| point.iter().any(|x| !x.is_finite())) {
         return Err(*point);
     }
@@ -155,8 +155,8 @@ pub(crate) fn ring_has_self_intersection(ring: &[[f64; 2]]) -> bool {
 }
 mod ring;
 
-pub(crate) use ring::normalize_case_profile_region;
 use ring::Ring;
+pub(crate) use ring::normalize_case_profile_region;
 
 #[cfg(test)]
 mod tests;

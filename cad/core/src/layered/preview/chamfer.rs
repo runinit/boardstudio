@@ -204,9 +204,10 @@ fn chamfer_shell(shell: Vec<Triangle>, size: f64, top: bool) -> Option<Vec<Trian
             hole_loops.push(loop_pts);
         }
     }
-    if outer_loops.is_empty() {
+    let [first_loop, ..] = outer_loops.as_slice() else {
         return None;
-    }
+    };
+    let _ = first_loop;
 
     let dz = if top { -size } else { size };
     let mut outer_keys: HashSet<Key> = HashSet::new();

@@ -1,4 +1,7 @@
-use super::{Pt, Rat, area2_sign, dot_at, dot_sign_fast, normalized_points, on_segment, orient_sign, segments_touch};
+use super::{
+    Pt, Rat, area2_sign, dot_at, dot_sign_fast, normalized_points, on_segment, orient_sign,
+    segments_touch,
+};
 use num_traits::Zero;
 use std::cmp::Ordering;
 
@@ -280,4 +283,3 @@ pub(crate) fn normalize_case_profile_region(
         .collect();
     Ok((exterior, holes))
 }
-

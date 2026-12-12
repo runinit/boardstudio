@@ -62,12 +62,6 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
     // pcb_source bodies: regions filled from contours (outer/holes only).
     if let Some(source) = &ir.body.pcb_source {
         let _ = source;
-        if !ir.body.ops.is_empty() {
-            return Err(format!(
-                "Case body '{}' cannot combine BodyOp ops with pcb_source",
-                ir.body.id
-            ));
-        }
         if ir.body.thickness <= 0.0 || !ir.body.thickness.is_finite() {
             return Err(format!(
                 "Case body '{}' thickness must be positive",
@@ -350,9 +344,6 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
     let id = &body.id;
     validate_ops::validate_pose(&body.pose, id)?;
     validate_ops::validate_body_ops(body)?;
-    if body.pcb_source.is_none() && body.ops.is_empty() {
-        // non-pcb bodies handled in prepare_body; allow here
-    }
     if body.z.is_some_and(|z| !z.is_finite()) {
         return Err(format!("Case body '{id}' z must be finite"));
     }
