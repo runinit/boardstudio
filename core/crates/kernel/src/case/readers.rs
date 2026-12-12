@@ -60,6 +60,37 @@ pub struct RegionDetails<'a> {
     pub mounts: Vec<MountDetail<'a>>,
 }
 
+/// A through-drill for a mount, read from a `hole:` [`BodyOp::SubtractCylinder`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MountDrill<'a> {
+    /// Mount id without the `hole:` op prefix.
+    pub id: &'a str,
+    pub at: Vec2,
+    pub diameter: f64,
+}
+
+/// Mount drills a body cuts, in op order. Seats that share the `hole:` prefix
+/// but carry an insert or tapping semantic are features, not drills.
+pub fn body_mount_drills(body: &CaseBody) -> Vec<MountDrill<'_>> {
+    body.ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractCylinder {
+                id,
+                at,
+                radius,
+                semantic,
+                ..
+            } => mount_bore_id(id, *semantic).map(|id| MountDrill {
+                id,
+                at: *at,
+                diameter: radius * 2.0,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 pub struct BodyDetails<'a> {
     pub stock: ZSpan,
     pub regions: Vec<RegionDetails<'a>>,
@@ -96,6 +127,48 @@ impl BodyFrame {
             stock: ZSpan::new(base, base + body.thickness + wall_height),
             cavity_span: ZSpan::new(cavity_base, cavity_base + wall_height),
         }
+    }
+
+    /// BodyOp bodies span exactly the extrusions that build them.
+    fn with_op_stock(self, ops: &[BodyOp]) -> Self {
+        let span = ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::Extrude { z_min, z_max, .. } => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .reduce(|(low, high), (z_min, z_max)| (low.min(z_min), high.max(z_max)));
+        match span {
+            Some((low, high)) => Self {
+                stock: ZSpan::new(low, high),
+                ..self
+            },
+            None => self,
+        }
+    }
+}
+
+/// The stock face a body opens away from: the top of a top case and the
+/// bottom of every other body. Extrusions on it carry the footprint and its
+/// through cuts; holes in extrusions above or below it are cavities.
+#[derive(Clone, Copy)]
+struct ExteriorFace {
+    z: f64,
+    top: bool,
+}
+
+impl ExteriorFace {
+    fn new(body: &CaseBody, stock: ZSpan) -> Self {
+        let top = body.effective_role() == BodyRole::TopCase;
+        Self {
+            z: if top { stock.high } else { stock.low },
+            top,
+        }
+    }
+
+    fn touches(self, z_min: f64, z_max: f64) -> bool {
+        let z = if self.top { z_max } else { z_min };
+        (z - self.z).abs() < Z_EPSILON
     }
 }
 
@@ -200,9 +273,11 @@ impl<'a> BodyDetails<'a> {
         if body.ops.is_empty() {
             return Self::from_source_regions(part, frame);
         }
+        let frame = frame.with_op_stock(&body.ops);
+        let face = ExteriorFace::new(body, frame.stock);
         let mut details = Self::unpopulated(part, frame);
-        details.infer_slab_regions(body, frame);
-        details.read_lowered_ops(body, frame);
+        details.infer_slab_regions(body, face);
+        details.read_lowered_ops(body, face);
         details.attach_blind_bores();
         details
     }
@@ -282,13 +357,12 @@ impl<'a> BodyDetails<'a> {
         details
     }
 
-    /// Self-contained tray and lid ops can omit source contours. The slab
-    /// extrusions at the exterior face supply their footprint and through cuts.
-    fn infer_slab_regions(&mut self, body: &CaseBody, frame: BodyFrame) {
-        if !(self.regions.is_empty() && frame.wall_height > 0.0) {
+    /// Self-contained ops bodies omit source contours. The slab extrusions
+    /// at the exterior face supply their footprint and through cuts.
+    fn infer_slab_regions(&mut self, body: &CaseBody, face: ExteriorFace) {
+        if !self.regions.is_empty() {
             return;
         }
-        let lid = body.kind == CaseKind::Lid;
         self.regions.extend(body.ops.iter().filter_map(|op| {
             let BodyOp::Extrude {
                 outer,
@@ -300,12 +374,7 @@ impl<'a> BodyDetails<'a> {
             else {
                 return None;
             };
-            let distance_to_face = if lid {
-                (z_max - frame.stock.high).abs()
-            } else {
-                (z_min - frame.stock.low).abs()
-            };
-            (distance_to_face < Z_EPSILON).then(|| RegionDetails {
+            face.touches(*z_min, *z_max).then(|| RegionDetails {
                 outer: Cow::Owned(sample(outer)),
                 holes: Cow::Owned(holes.iter().map(sample).collect()),
                 cavities: Vec::new(),
@@ -315,13 +384,7 @@ impl<'a> BodyDetails<'a> {
     }
 
     /// Attach cavities, gasket grooves, openings and mounts from lowered ops.
-    fn read_lowered_ops(&mut self, body: &'a CaseBody, frame: BodyFrame) {
-        let BodyFrame {
-            wall_height,
-            stock,
-            cavity_span,
-            ..
-        } = frame;
+    fn read_lowered_ops(&mut self, body: &'a CaseBody, face: ExteriorFace) {
         for op in &body.ops {
             match op {
                 BodyOp::SubtractPrism {
@@ -349,11 +412,7 @@ impl<'a> BodyDetails<'a> {
                     z_min,
                     z_max,
                     ..
-                } if *z_min < cavity_span.high
-                    && cavity_span.low < *z_max
-                    && wall_height > 0.0
-                    && (body.kind != CaseKind::Tray || *z_min > stock.low + Z_EPSILON) =>
-                {
+                } if !face.touches(*z_min, *z_max) => {
                     for hole in holes {
                         self.add_cavity(
                             hole,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{CaseBody, Gasket, Mount, MountKind};
+use crate::model::{BodyRole, CaseBody, CaseFeature, FeatureSemantic, Gasket, Mount, MountKind};
 use boardstudio_contracts::{BodyOp, ExactRing, Pose3, RingSegment, Vec3};
 
 fn area(points: &[Vec2]) -> f64 {
@@ -1295,4 +1295,422 @@ fn sloped_pocket_validation_rejects_arc_crest_reaching_z_max() {
         err.contains("floor plane at ring arc"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn offset_contours_matches_prepare_clearance_regions() {
+    let contours = vec![
+        rectangle(0.0, 0.0, 20.0, 20.0, false),
+        rectangle(5.0, 5.0, 10.0, 10.0, true),
+        rectangle(30.0, 0.0, 10.0, 10.0, false),
+    ];
+    let mut plate = input(CaseKind::Plate, contours.clone());
+    plate.body.clearance = 1.0;
+    let prepared = prepare(&assembly(plate)).unwrap();
+    let expected: Vec<Contour> = prepared.bodies[0]
+        .regions
+        .iter()
+        .flat_map(|region| {
+            std::iter::once(Contour {
+                points: region.outer.clone(),
+                hole: false,
+            })
+            .chain(region.holes.iter().map(|points| Contour {
+                points: points.clone(),
+                hole: true,
+            }))
+        })
+        .collect();
+    assert_eq!(expected.len(), 3);
+    assert_eq!(
+        offset_contours(&contours, 1.0, "envelope").unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn offset_contours_shrinks_surviving_holes_and_drops_collapsed_ones() {
+    let contours = [
+        rectangle(0.0, 0.0, 20.0, 20.0, false),
+        rectangle(5.0, 5.0, 10.0, 10.0, true),
+        // Its 0.5 mm inradius collapses under a 1 mm clearance.
+        rectangle(2.0, 2.0, 1.0, 1.0, true),
+    ];
+    let offset = offset_contours(&contours, 1.0, "envelope").unwrap();
+    let [exterior, window] = offset.as_slice() else {
+        panic!("expected one exterior and one surviving hole, got {offset:?}");
+    };
+    assert!(!exterior.hole && window.hole);
+    assert!((area(&window.points) - 64.0).abs() < 1e-6);
+    let min_x = exterior
+        .points
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::INFINITY, f64::min);
+    assert!((min_x + 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn offset_contours_at_zero_clearance_returns_the_grouped_input() {
+    let outer = rectangle(0.0, 0.0, 20.0, 20.0, false);
+    let hole = rectangle(5.0, 5.0, 10.0, 10.0, true);
+    let offset = offset_contours(&[hole.clone(), outer.clone()], 0.0, "envelope").unwrap();
+    let [exterior, window] = offset.as_slice() else {
+        panic!("expected the exterior followed by its hole, got {offset:?}");
+    };
+    assert_eq!(
+        (exterior.hole, area(&exterior.points)),
+        (false, area(&outer.points))
+    );
+    assert_eq!(
+        (window.hole, area(&window.points)),
+        (true, area(&hole.points))
+    );
+}
+
+#[test]
+fn offset_contours_rejects_negative_or_nonfinite_clearance() {
+    let outer = rectangle(0.0, 0.0, 20.0, 20.0, false);
+    for amount in [-1.0, f64::NAN, f64::INFINITY] {
+        assert!(
+            offset_contours(std::slice::from_ref(&outer), amount, "envelope")
+                .unwrap_err()
+                .contains("clearance must be non-negative"),
+            "{amount}"
+        );
+    }
+}
+
+fn point(x: f64, y: f64) -> Vec2 {
+    Vec2 { x, y }
+}
+
+/// Counter-clockwise rectangle with circular corner fillets of `radius`.
+fn rounded_ring(x0: f64, y0: f64, x1: f64, y1: f64, radius: f64) -> ExactRing {
+    let r = radius;
+    let line = |x, y| RingSegment::Line { end: point(x, y) };
+    let arc = |x, y, cx, cy| RingSegment::Arc {
+        end: point(x, y),
+        center: point(cx, cy),
+        ccw: true,
+    };
+    ExactRing {
+        start: point(x0 + r, y0),
+        segments: vec![
+            line(x1 - r, y0),
+            arc(x1, y0 + r, x1 - r, y0 + r),
+            line(x1, y1 - r),
+            arc(x1 - r, y1, x1 - r, y1 - r),
+            line(x0 + r, y1),
+            arc(x0, y1 - r, x0 + r, y1 - r),
+            line(x0, y0 + r),
+            arc(x0 + r, y0, x0 + r, y0 + r),
+        ],
+    }
+}
+
+fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> ExactRing {
+    ExactRing::from_polygon(&rectangle(x0, y0, x1 - x0, y1 - y0, false).points)
+}
+
+/// Prepare a self-contained ops body: no contours, no legacy kind (the
+/// default `Plate`), thickness, wall height, or cavity corner radius.
+fn prepare_ops_body(role: BodyRole, ops: Vec<BodyOp>) -> PreparedCaseIR {
+    let body = CaseIR {
+        revision: 7,
+        body: CaseBody {
+            id: "ops-body".into(),
+            name: "Ops body".into(),
+            board_id: "board-a".into(),
+            role: Some(role),
+            ops,
+            ..CaseBody::default()
+        },
+        contours: vec![],
+    };
+    let mut prepared = prepare(&assembly(body)).unwrap();
+    let part = prepared.bodies.remove(0);
+    assert!(part.regions.is_empty() && part.body.cavity_corner_radius.is_none());
+    part
+}
+
+fn extrude(id: &str, outer: ExactRing, holes: Vec<ExactRing>, z_min: f64, z_max: f64) -> BodyOp {
+    BodyOp::Extrude {
+        id: id.into(),
+        outer,
+        holes,
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+fn cylinder(
+    id: &str,
+    at: Vec2,
+    radius: f64,
+    z: (f64, f64),
+    semantic: Option<FeatureSemantic>,
+) -> BodyOp {
+    BodyOp::SubtractCylinder {
+        id: id.into(),
+        at,
+        radius,
+        z_min: z.0,
+        z_max: z.1,
+        semantic,
+    }
+}
+
+/// A bottom case: 2 mm floor with one through cut, a filleted cavity over the
+/// wall band, a bossed mount, a side opening and a heat-set seat.
+fn bottom_case_ops() -> Vec<BodyOp> {
+    vec![
+        extrude(
+            "shell-stock:0",
+            rect_ring(0.0, 0.0, 40.0, 30.0),
+            vec![rect_ring(30.0, 20.0, 34.0, 24.0)],
+            0.0,
+            12.0,
+        ),
+        BodyOp::SubtractPrism {
+            id: "cavity:0:0".into(),
+            ring: rounded_ring(2.0, 2.0, 38.0, 28.0, 1.5),
+            z_min: 2.0,
+            z_max: 12.0,
+            semantic: None,
+        },
+        BodyOp::UnionCylinder {
+            id: "boss:m".into(),
+            at: point(10.0, 10.0),
+            radius: 3.0,
+            z_min: 2.0,
+            z_max: 6.0,
+            semantic: None,
+        },
+        cylinder("hole:m", point(10.0, 10.0), 1.0, (0.0, 6.0), None),
+        BodyOp::SubtractPrism {
+            id: "opening:0:4".into(),
+            ring: rect_ring(-1.0, 10.0, 3.0, 14.0),
+            z_min: 4.0,
+            z_max: 8.0,
+            semantic: None,
+        },
+        cylinder(
+            "seat:a",
+            point(30.0, 10.0),
+            1.5,
+            (2.0, 5.0),
+            Some(FeatureSemantic::HeatSetInsert),
+        ),
+    ]
+}
+
+#[test]
+fn body_details_infer_stock_and_regions_from_slab_extrusions_without_source_regions() {
+    let part = prepare_ops_body(BodyRole::BottomCase, bottom_case_ops());
+    let details = readers::BodyDetails::new(&part);
+    assert_eq!((details.stock.low, details.stock.high), (0.0, 12.0));
+    let [region] = details.regions.as_slice() else {
+        panic!("expected one region from the floor slab");
+    };
+    assert_eq!(area(&region.outer), 1200.0);
+    let [through] = region.holes.as_ref() else {
+        panic!("expected the slab through cut");
+    };
+    assert_eq!(area(through), 16.0);
+}
+
+#[test]
+fn body_details_infer_filleted_cavity_from_ops_without_source_regions() {
+    let part = prepare_ops_body(BodyRole::BottomCase, bottom_case_ops());
+    let details = readers::BodyDetails::new(&part);
+    let [cavity] = details.regions[0].cavities.as_slice() else {
+        panic!("expected the wall-band cavity");
+    };
+    assert_eq!((cavity.span.low, cavity.span.high), (2.0, 12.0));
+    assert_eq!(cavity.corner_radius, Some(1.5));
+}
+
+#[test]
+fn body_details_infer_bossed_mount_from_ops_without_source_regions() {
+    let part = prepare_ops_body(BodyRole::BottomCase, bottom_case_ops());
+    let details = readers::BodyDetails::new(&part);
+    let [mount] = details.regions[0].mounts.as_slice() else {
+        panic!("expected one mount");
+    };
+    assert_eq!((mount.id, mount.at), ("m", point(10.0, 10.0)));
+    let (Some(bore), Some(boss)) = (mount.bore, mount.boss) else {
+        panic!("expected a bore and a boss");
+    };
+    assert_eq!(
+        (bore.diameter, bore.span.low, bore.span.high),
+        (2.0, 0.0, 6.0)
+    );
+    assert_eq!(
+        (boss.diameter, boss.span.low, boss.span.high),
+        (6.0, 2.0, 6.0)
+    );
+}
+
+#[test]
+fn body_details_infer_openings_and_seats_from_ops_without_source_regions() {
+    let part = prepare_ops_body(BodyRole::BottomCase, bottom_case_ops());
+    let details = readers::BodyDetails::new(&part);
+    let [opening] = details.openings.as_slice() else {
+        panic!("expected the side opening");
+    };
+    assert_eq!((opening.opening.z, opening.opening.height), (4.0, 4.0));
+    let [seat] = details.features.as_slice() else {
+        panic!("expected only the heat-set seat");
+    };
+    assert_eq!(seat.semantic, Some(FeatureSemantic::HeatSetInsert));
+    assert!(matches!(
+        seat.feature.as_ref(),
+        CaseFeature::RoundSeat { id, diameter, z, height, .. }
+            if id == "seat:a" && *diameter == 3.0 && *z == 2.0 && *height == 3.0
+    ));
+}
+
+#[test]
+fn body_details_recover_cavity_corner_radius_from_exact_arcs() {
+    for radius in [0.5, 1.5, 4.0] {
+        let part = prepare_ops_body(
+            BodyRole::BottomCase,
+            vec![
+                extrude(
+                    "shell-stock:0",
+                    rect_ring(0.0, 0.0, 40.0, 30.0),
+                    vec![],
+                    0.0,
+                    12.0,
+                ),
+                BodyOp::SubtractPrism {
+                    id: "cavity:0:0".into(),
+                    ring: rounded_ring(2.0, 2.0, 38.0, 28.0, radius),
+                    z_min: 2.0,
+                    z_max: 12.0,
+                    semantic: None,
+                },
+            ],
+        );
+        let details = readers::BodyDetails::new(&part);
+        let corner = details.regions[0].cavities[0].corner_radius;
+        assert!(
+            corner.is_some_and(|corner| (corner - radius).abs() < 1e-9),
+            "{radius}: {corner:?}"
+        );
+    }
+}
+
+#[test]
+fn body_details_read_top_case_footprint_from_its_top_slab() {
+    let window = rect_ring(10.0, 8.0, 30.0, 22.0);
+    let part = prepare_ops_body(
+        BodyRole::TopCase,
+        vec![
+            extrude(
+                "lower-bezel:0",
+                rect_ring(0.0, 0.0, 40.0, 30.0),
+                vec![rounded_ring(2.0, 2.0, 38.0, 28.0, 1.0)],
+                0.0,
+                8.0,
+            ),
+            extrude(
+                "upper-bezel:0",
+                rect_ring(0.0, 0.0, 40.0, 30.0),
+                vec![window],
+                8.0,
+                10.0,
+            ),
+        ],
+    );
+    let details = readers::BodyDetails::new(&part);
+    let [region] = details.regions.as_slice() else {
+        panic!("expected one region from the top slab");
+    };
+    let [hole] = region.holes.as_ref() else {
+        panic!("expected the top window");
+    };
+    assert_eq!(area(hole), 280.0);
+    let [cavity] = region.cavities.as_slice() else {
+        panic!("expected the bezel cavity");
+    };
+    assert_eq!((cavity.span.low, cavity.span.high), (0.0, 8.0));
+    assert_eq!(cavity.corner_radius, Some(1.0));
+}
+
+#[test]
+fn body_details_read_wall_less_plate_mounts_without_source_regions() {
+    let part = prepare_ops_body(
+        BodyRole::Plate,
+        vec![
+            extrude("plate:0", rect_ring(0.0, 0.0, 40.0, 30.0), vec![], 0.0, 1.5),
+            cylinder("hole:left", point(5.0, 5.0), 1.1, (0.0, 1.5), None),
+            cylinder("hole:right", point(35.0, 5.0), 1.1, (0.0, 1.5), None),
+        ],
+    );
+    let details = readers::BodyDetails::new(&part);
+    let [region] = details.regions.as_slice() else {
+        panic!("expected the plate footprint");
+    };
+    assert!(region.cavities.is_empty());
+    let ids: Vec<_> = region.mounts.iter().map(|mount| mount.id).collect();
+    assert_eq!(ids, ["left", "right"]);
+}
+
+#[test]
+fn body_mount_drills_keep_only_hole_prefixed_bore_cuts() {
+    let at = point(4.0, 6.0);
+    let cases = [
+        (cylinder("hole:a", at, 1.0, (0.0, 2.0), None), Some("a")),
+        (
+            cylinder(
+                "hole:b",
+                at,
+                1.0,
+                (0.0, 2.0),
+                Some(FeatureSemantic::AccessHole),
+            ),
+            Some("b"),
+        ),
+        (
+            cylinder(
+                "hole:c",
+                at,
+                1.0,
+                (0.0, 2.0),
+                Some(FeatureSemantic::HeatSetInsert),
+            ),
+            None,
+        ),
+        (cylinder("seat:d", at, 1.0, (0.0, 2.0), None), None),
+        (
+            BodyOp::UnionCylinder {
+                id: "hole:e".into(),
+                at,
+                radius: 1.0,
+                z_min: 0.0,
+                z_max: 2.0,
+                semantic: None,
+            },
+            None,
+        ),
+    ];
+    for (op, expected) in cases {
+        let body = CaseBody {
+            ops: vec![op],
+            ..CaseBody::default()
+        };
+        let drills = readers::body_mount_drills(&body);
+        let expected: Vec<_> = expected
+            .map(|id| readers::MountDrill {
+                id,
+                at,
+                diameter: 2.0,
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(drills, expected, "{:?}", body.ops[0].id());
+    }
 }
