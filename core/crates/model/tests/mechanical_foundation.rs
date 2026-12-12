@@ -222,21 +222,14 @@ fn battery_placement_without_a_yaw_keeps_the_optional_angle_none() {
         angle_deg: None,
     }))
     .expect("serializes");
-    assert!(
-        legacy["battery"]["set-placement"]
-            .get("angleDeg")
-            .is_none()
-    );
+    assert!(legacy["battery"]["set-placement"].get("angleDeg").is_none());
     let turned = to_value(MechanicalChange::Battery(BatteryChange::SetPlacement {
         at: Vec2 { x: 1.0, y: 2.0 },
         cable_exit: Vec2 { x: 3.0, y: 4.0 },
         angle_deg: Some(-90.0),
     }))
     .expect("serializes");
-    assert_eq!(
-        turned["battery"]["set-placement"]["angleDeg"],
-        json!(-90.0)
-    );
+    assert_eq!(turned["battery"]["set-placement"]["angleDeg"], json!(-90.0));
 }
 
 #[test]
