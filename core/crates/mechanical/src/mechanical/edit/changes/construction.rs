@@ -335,23 +335,18 @@ fn try_apply_body_and_architecture(
                     ..
                 },
                 EnclosureArchitecture::Gasket {
-                    closure:
-                        CaseClosureSpec::Screws {
-                            hardware: next, ..
-                        },
+                    closure: CaseClosureSpec::Screws { hardware: next, .. },
                     ..
                 },
             ) = (&configuration.architecture, &mut architecture)
+                && next.fixed_length.is_some()
+                && next.fixed_length == stored.fixed_length
+                && !next
+                    .screw_lengths
+                    .iter()
+                    .any(|length| Some(*length) == next.fixed_length)
             {
-                if next.fixed_length.is_some()
-                    && next.fixed_length == stored.fixed_length
-                    && !next
-                        .screw_lengths
-                        .iter()
-                        .any(|length| Some(*length) == next.fixed_length)
-                {
-                    next.fixed_length = None;
-                }
+                next.fixed_length = None;
             }
             let architecture = &architecture;
             architecture.validate()?;
