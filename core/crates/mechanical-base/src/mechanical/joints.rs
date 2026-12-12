@@ -661,9 +661,7 @@ fn joint_stock_span(body: Option<&CaseIR>, span: MountShellSpan) -> (f64, f64) {
     // seam, but through-drills stop at the seam as they did on legacy shells.
     for op in &body.body.ops {
         if let BodyOp::StepRabbet {
-            z_min: seam,
-            inset,
-            ..
+            z_min: seam, inset, ..
         } = op
             && *inset > 0.0
             && seam.is_finite()

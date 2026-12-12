@@ -90,14 +90,10 @@ pub fn prepare_preview(
             }
             if body_ir.body.pcb_source.is_none() {
                 // Non-PCB bodies emit their extrusion as a BodyOp::Extrude.
-                if let Err(message) =
-                    crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
-                        &mut body_ir,
-                        contours.clone(),
-                    )
-                {
-                    return Err(message);
-                }
+                crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
+                    &mut body_ir,
+                    contours.clone(),
+                )?;
             }
             bodies.push(body_ir);
         }

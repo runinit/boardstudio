@@ -67,6 +67,7 @@ fn push_round_seat(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_conical_seat(
     ops: &mut Vec<BodyOp>,
     id: String,
@@ -1045,7 +1046,7 @@ impl InternalGasket<'_> {
             None,
             self.outer.to_vec(),
         )?;
-        bottom.add_alignment_tongue(&self.outer.to_vec(), step);
+        bottom.add_alignment_tongue(self.outer, step);
         let mut top = ShellBuilder::multi_band_shell(
             self.document.revision,
             "top-case",
@@ -1073,7 +1074,7 @@ impl InternalGasket<'_> {
             self.outer.to_vec()
         } else {
             expanded_outline(
-                &self.outer,
+                self.outer,
                 2.0 * step.radial_clearance,
                 self.document.revision,
             )?

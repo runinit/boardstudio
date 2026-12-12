@@ -464,7 +464,6 @@ fn compile_joints_ports_and_modules(
     resolver: &mut MechanicalResolver<'_>,
     ctx: &compilers::CompileContext<'_>,
     compiled_phase: &mut CompiledPhase,
-    gasket: bool,
     modules: Vec<crate::model::ResolvedModule>,
 ) -> Vec<joints::CompiledPcbRequirement> {
     let mut compiled_joints = joints::compile_joints(
@@ -526,9 +525,8 @@ fn finalize_and_publish_plate(
     now_ms: &impl Fn() -> f64,
     stage4_start: f64,
     timings: &mut MechanicalStageTimings,
-    compiled_phase: &mut CompiledPhase,
 ) -> Option<PreparedCaseAssemblyIR> {
-    let mut prepared = construction::finalize_assembly(
+    let prepared = construction::finalize_assembly(
         resolver,
         contours,
         pcb_requirements,
@@ -726,13 +724,8 @@ fn resolve_inner(
     // Stage 3: Joint Compilation, Ports, and Module Case Geometry.
     let stage3_start = now_ms();
     let compile_ms = (stage3_start - stage2_start).max(0.0);
-    let pcb_requirements = compile_joints_ports_and_modules(
-        &mut resolver,
-        &ctx,
-        &mut compiled_phase,
-        gasket,
-        modules.modules,
-    );
+    let pcb_requirements =
+        compile_joints_ports_and_modules(&mut resolver, &ctx, &mut compiled_phase, modules.modules);
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
     let stage4_start = now_ms();
@@ -752,7 +745,6 @@ fn resolve_inner(
         &now_ms,
         stage4_start,
         &mut timings,
-        &mut compiled_phase,
     );
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.

@@ -1,7 +1,7 @@
 use super::*;
 use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::part_geometry::battery_keepout;
-use crate::mechanical::{plate_case_ir, resolve};
+use crate::mechanical::resolve;
 use crate::test_support::{
     assert_close, assert_prepares, body, body_by_role, configuration, framed_sandwich_layers,
     rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,

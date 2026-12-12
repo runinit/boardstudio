@@ -74,10 +74,10 @@ impl ArchitectureCompiler for GasketCompiler {
                         _ => None,
                     })
                     .collect();
-                if openings.is_empty() {
-                    if let Some(legacy) = &b.body.openings {
-                        openings = legacy.clone();
-                    }
+                if openings.is_empty()
+                    && let Some(legacy) = &b.body.openings
+                {
+                    openings = legacy.clone();
                 }
                 openings
             })

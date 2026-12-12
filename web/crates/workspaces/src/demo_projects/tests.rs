@@ -627,7 +627,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
                 && display_at.y <= cut.max.y
         })
         .collect();
-let through_window = roof_cuts
+    let through_window = roof_cuts
         .iter()
         .find(|cut| (cut.z + cut.height - roof_top).abs() < 1e-4)
         .expect("through viewing window reaching roof top");
