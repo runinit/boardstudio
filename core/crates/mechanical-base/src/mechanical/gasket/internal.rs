@@ -27,6 +27,10 @@ pub struct GasketInputs<'a> {
     pub component_volumes: &'a [(String, CaseOpening)],
     pub keepouts: &'a KeepoutMap,
     pub accepted_contours: &'a [Contour],
+    /// Shell openings (`bottom` body openings) captured before the shells are
+    /// re-planned. Passed explicitly so `generate` no longer reads them back
+    /// off the bottom body mid-build.
+    pub shell_openings: &'a [CaseOpening],
     pub resolve_author: crate::mechanical::inputs::ResolveAuthorAssembly<'a>,
 }
 
@@ -121,6 +125,7 @@ pub(super) fn generate(
         component_volumes,
         keepouts,
         accepted_contours,
+        shell_openings,
         resolve_author,
     } = inputs;
     let style = spec.style;
@@ -149,20 +154,13 @@ pub(super) fn generate(
     if rings.is_empty() {
         return Err("Gasket construction needs a nondegenerate outer contour.".into());
     }
-    let openings = result
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.id == "bottom")
-        .and_then(|b| b.body.openings.clone())
-        .unwrap_or_default();
     let (tabs, planning_rings) = build_planning_rings_and_tabs(
         document,
         config,
         carrier,
         &rings,
         keepouts,
-        &openings,
+        shell_openings,
         Some(result),
     )?;
     let (env, caps) = resolve_internal_envelope(
@@ -262,7 +260,8 @@ pub(super) fn generate(
         suppressed_rail_ids: vec![],
         suppressed_rail_zones: vec![],
         pcb_tabs: &tabs,
-        shell_openings: &openings,
+        shell_openings,
+        two_piece: spec.two_piece,
         env: &env,
     };
     gasket.resolve_closures(&caps, &|_| 0., result)?;
@@ -300,7 +299,7 @@ pub(super) fn generate(
     if result.generation_blocked {
         return Ok(());
     }
-    gasket.build_case(&chosen, openings.clone(), result)?;
+    gasket.build_case(&chosen, shell_openings.to_vec(), result)?;
     // Lane D2 validates motion post-finalization against the real moving PCB
     // body; staging only clears foam overlap here.
     motion::clear_foam(config, settings, travel, result)?;

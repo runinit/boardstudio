@@ -362,7 +362,7 @@ pub(super) fn resolve_internal_envelope(
         .case
         .bodies
         .iter()
-        .find(|b| b.body.id == "bottom")
+        .find(|b| b.body.role == Some(BodyRole::BottomCase))
         .ok_or("Bottom case is missing")?;
     // Apply the motion reserve to occupied layers. A fixed module support
     // can extend below that envelope and already sets the nominal floor.

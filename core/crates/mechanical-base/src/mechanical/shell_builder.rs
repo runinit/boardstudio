@@ -281,6 +281,210 @@ impl ShellBuilder {
         Ok(self)
     }
 
+    /// Append a pre-built `BodyOp` verbatim (used for feature-op emission
+    /// already lowered elsewhere so their IDs survive).
+    pub fn push_op(&mut self, op: BodyOp) {
+        let id = op.id().to_string();
+        let base = unique_op_id(&self.ops, &id);
+        let op = match op {
+            BodyOp::Extrude {
+                outer,
+                holes,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => BodyOp::Extrude {
+                id: base,
+                outer,
+                holes,
+                z_min,
+                z_max,
+                semantic,
+            },
+            BodyOp::UnionPrism {
+                ring,
+                z_min,
+                z_max,
+                allow_exterior,
+                semantic,
+                ..
+            } => BodyOp::UnionPrism {
+                id: base,
+                ring,
+                z_min,
+                z_max,
+                allow_exterior,
+                semantic,
+            },
+            BodyOp::SubtractPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => BodyOp::SubtractPrism {
+                id: base,
+                ring,
+                z_min,
+                z_max,
+                semantic,
+            },
+            BodyOp::UnionCylinder {
+                at,
+                radius,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => BodyOp::UnionCylinder {
+                id: base,
+                at,
+                radius,
+                z_min,
+                z_max,
+                semantic,
+            },
+            BodyOp::SubtractCylinder {
+                at,
+                radius,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => BodyOp::SubtractCylinder {
+                id: base,
+                at,
+                radius,
+                z_min,
+                z_max,
+                semantic,
+            },
+            BodyOp::SubtractCone {
+                at,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => BodyOp::SubtractCone {
+                id: base,
+                at,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                semantic,
+            },
+            other => {
+                // `push_op` is only for stock and feature ops; unreachable for
+                // anything else, so keep the distinct non-stock ops verbatim.
+                let id = base;
+                match other {
+                    BodyOp::StepRabbet {
+                        ring,
+                        z_min,
+                        z_max,
+                        inset,
+                        semantic,
+                        ..
+                    } => BodyOp::StepRabbet {
+                        id,
+                        ring,
+                        z_min,
+                        z_max,
+                        inset,
+                        semantic,
+                    },
+                    BodyOp::ClipPlane {
+                        origin,
+                        normal,
+                        semantic,
+                        ..
+                    } => BodyOp::ClipPlane {
+                        id,
+                        origin,
+                        normal,
+                        semantic,
+                    },
+                    BodyOp::CrossBore {
+                        origin,
+                        axis,
+                        radius,
+                        depth,
+                        semantic,
+                        ..
+                    } => BodyOp::CrossBore {
+                        id,
+                        origin,
+                        axis,
+                        radius,
+                        depth,
+                        semantic,
+                    },
+                    BodyOp::PerimeterChamfer {
+                        size,
+                        top,
+                        semantic,
+                        ..
+                    } => BodyOp::PerimeterChamfer {
+                        id,
+                        size,
+                        top,
+                        semantic,
+                    },
+                    BodyOp::SubtractSlopedPocket {
+                        ring,
+                        z_max,
+                        floor_origin,
+                        floor_normal,
+                        semantic,
+                        ..
+                    } => BodyOp::SubtractSlopedPocket {
+                        id,
+                        ring,
+                        z_max,
+                        floor_origin,
+                        floor_normal,
+                        semantic,
+                    },
+                    BodyOp::Extrude { .. }
+                    | BodyOp::UnionPrism { .. }
+                    | BodyOp::SubtractPrism { .. }
+                    | BodyOp::UnionCylinder { .. }
+                    | BodyOp::SubtractCylinder { .. }
+                    | BodyOp::SubtractCone { .. } => {
+                        unreachable!("non-stock arm only handles sculpting ops")
+                    }
+                }
+            }
+        };
+        self.ops.push(op);
+    }
+
+    /// Append an extruded ring with explicit holes (for interior stock
+    /// restoration inside an alignment groove, which the typed helpers
+    /// cannot express).
+    pub fn extrude_ring(
+        &mut self,
+        id: impl Into<String>,
+        outer: ExactRing,
+        holes: Vec<ExactRing>,
+        z_min: f64,
+        z_max: f64,
+    ) {
+        let base = unique_op_id(&self.ops, &id.into());
+        self.ops.push(BodyOp::Extrude {
+            id: base,
+            outer,
+            holes,
+            z_min,
+            z_max,
+            semantic: None,
+        });
+    }
+
     pub fn subtract_filleted_cavities(
         &mut self,
         id_prefix: &str,

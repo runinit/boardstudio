@@ -1688,6 +1688,7 @@ mod tests {
                 suppressed_rail_zones: Vec::new(),
                 pcb_tabs: &self.tabs,
                 shell_openings: &self.shell_openings,
+                two_piece: None,
                 env: &self.env,
             }
         }

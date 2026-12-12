@@ -55,7 +55,12 @@ fn collect_case_supports(result: &MechanicalAssembly) -> Vec<(Vec<Vec2>, f64, f6
         .case
         .bodies
         .iter()
-        .filter(|body| matches!(body.body.id.as_str(), "bottom" | "top-case"))
+        .filter(|body| {
+            matches!(
+                body.body.role,
+                Some(BodyRole::BottomCase | BodyRole::TopCase)
+            )
+        })
         .flat_map(|body| BodyDetails::read_features(&body.body))
         .filter_map(|detail| match detail.feature.into_owned() {
             CaseFeature::SupportPrism {
@@ -127,7 +132,7 @@ pub fn clear_foam(
         .case
         .bodies
         .iter_mut()
-        .filter(|body| matches!(body.body.id.as_str(), "plate-foam" | "bottom-foam"))
+        .filter(|body| body.body.role == Some(BodyRole::Foam))
     {
         let low = foam.body.z.unwrap_or(0.) - travel;
         let high = foam.body.z.unwrap_or(0.) + foam.body.thickness + travel;
@@ -152,6 +157,13 @@ pub fn clear_foam(
         }
         if !exclusions.is_empty() {
             foam.contours = subtract_foam_exclusions(&foam.contours, &exclusions)?;
+            // Keep the BodyOp extrudes in sync with the carved contours.
+            if !foam.body.ops.is_empty() {
+                let contours = foam.contours.clone();
+                crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
+                    foam, contours,
+                )?;
+            }
         }
     }
     Ok(())

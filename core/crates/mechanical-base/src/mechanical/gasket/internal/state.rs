@@ -32,5 +32,6 @@ pub(super) struct InternalGasket<'a> {
     pub(super) suppressed_rail_zones: Vec<Vec<Vec2>>,
     pub(super) pcb_tabs: &'a [PcbTab],
     pub(super) shell_openings: &'a [CaseOpening],
+    pub(super) two_piece: Option<&'a TwoPieceSpec>,
     pub(super) env: &'a InternalEnvelope,
 }
