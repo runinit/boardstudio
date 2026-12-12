@@ -108,9 +108,9 @@ fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) 
     let label = if !body.name.is_empty() && body.name != body.id {
         body.name.clone()
     } else if role == BodyRole::Foam {
-        match body.id.as_str() {
-            "plate-foam" => "Plate foam".to_string(),
-            "bottom-foam" => "Bottom foam".to_string(),
+        match body.explosion_group {
+            Some(ExplosionGroup::Plate) => "Plate foam".to_string(),
+            Some(ExplosionGroup::BottomShell) => "Bottom foam".to_string(),
             _ => role.default_label().to_string(),
         }
     } else {
@@ -153,15 +153,15 @@ fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) 
                 0.001,
             );
         }
-        BodyRole::Foam => match body.id.as_str() {
-            "plate-foam" => push_field(
+        BodyRole::Foam => match body.explosion_group {
+            Some(ExplosionGroup::Plate) => push_field(
                 &mut editable_fields,
                 D::PlateFoamThickness,
                 "Plate foam",
                 config.plate_foam_thickness,
                 0.0,
             ),
-            "bottom-foam" => push_field(
+            Some(ExplosionGroup::BottomShell) => push_field(
                 &mut editable_fields,
                 D::BottomFoamThickness,
                 "Bottom foam",

@@ -19,7 +19,7 @@ pub use boardstudio_contracts::{
 };
 pub use boardstudio_contracts::{
     BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
-    CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
+    CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
     CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket,
     GasketContactZone, Mount, MountKind, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
     PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RecessSpec,

@@ -111,14 +111,6 @@ fn normalized_z(axis: Vec3) -> Option<f64> {
 /// Horizontal/angled cross-bores or oblique bevels and typing wedges need
 /// multi-setup fixturing or 5-axis CNC machining.
 pub fn requires_multi_setup(body: &CaseBody) -> bool {
-    if body.feature_semantics.values().any(|semantic| {
-        matches!(
-            semantic,
-            FeatureSemantic::CrossBore | FeatureSemantic::TypingWedge
-        )
-    }) {
-        return true;
-    }
     body.ops.iter().any(|op| match op {
         BodyOp::CrossBore { axis, .. } => normalized_z(*axis).is_some_and(|az| az.abs() < 0.99),
         BodyOp::ClipPlane { normal, .. } => {

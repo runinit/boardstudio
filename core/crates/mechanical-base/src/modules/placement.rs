@@ -474,6 +474,9 @@ fn source_profile(placement: Pose2, flipped: bool, source: &CasePcbSource) -> Ca
             slot.geometry = placed_shape(placement, flipped, slot.geometry.clone());
         }
     }
+    for drill in &mut source.drills {
+        drill.at = placed_point(placement, flipped, drill.at);
+    }
     source
 }
 

@@ -25,9 +25,6 @@ struct Process<'a> {
 }
 
 fn process<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> Option<Process<'a>> {
-    if part_id.ends_with("foam") || part_id.starts_with("gasket:") {
-        return None;
-    }
     let record = body_process_record(config, part_id);
     let method = record.map_or(&config.method, |p| &p.method);
     let material = record.map_or_else(|| default_material(part_id, method), |p| &p.material);
@@ -652,7 +649,7 @@ impl BodyCheck<'_> {
             }
             let mut web = if side_access { f64::INFINITY } else { edge };
             if !side_access
-                && self.body.kind == CaseKind::Plate
+                && self.body.role == Some(BodyRole::Plate)
                 && high >= top - EPSILON
                 && opening.z > base + EPSILON
             {
@@ -688,7 +685,15 @@ impl BodyCheck<'_> {
             self.web(Some(&id), web);
         }
         if cavity_depth > 0.0 {
-            self.pocket_tool(cavity_depth, self.body.cavity_corner_radius);
+            let corner_radius = details
+                .regions
+                .iter()
+                .flat_map(|region| &region.cavities)
+                .filter_map(|cavity| cavity.corner_radius)
+                .fold(None, |acc, radius| {
+                    Some(acc.map_or(radius, |current: f64| current.max(radius)))
+                });
+            self.pocket_tool(cavity_depth, corner_radius);
         }
     }
 }
@@ -805,6 +810,9 @@ pub fn check_with_fixes(
     let mut quick_fixes = Vec::new();
     for part in &prepared.bodies {
         let body = &part.body;
+        if body.role.map_or(false, |role| role.is_soft_element()) {
+            continue;
+        }
         let Some(process) = process(config, &body.id) else {
             continue;
         };
@@ -815,7 +823,7 @@ pub fn check_with_fixes(
             rules,
             findings: &mut findings,
         };
-        let wall_height = if body.kind == CaseKind::Plate {
+        let wall_height = if body.role == Some(BodyRole::Plate) {
             0.
         } else {
             body.wall_height.unwrap_or(0.)
@@ -853,7 +861,7 @@ pub fn check_with_fixes(
             "Increase the finished thickness",
         );
         if check.findings.len() > before
-            && let Some(field) = floor_dimension_for_part(&body.id)
+            && let Some(field) = floor_dimension_for_part(body.role, body.explosion_group)
         {
             let target = check.rules.min_floor.1;
             quick_fixes.push(DfmQuickFix {
@@ -879,7 +887,7 @@ pub fn check_with_fixes(
         let base = details.stock.low;
         let top = details.stock.high;
         check.check_geometry(&details.regions);
-        let nut_floor = (body.id == "bottom" && config.architecture.is_gasket()).then_some(floor);
+        let nut_floor = (body.role == Some(BodyRole::BottomCase) && config.architecture.is_gasket()).then_some(floor);
         check.openings(&details, base, top, nut_floor);
         check.seats(&details.features, base, top);
         check.hardware(&assembly.generated_hardware);
@@ -913,14 +921,19 @@ pub fn check_with_fixes(
 }
 
 fn floor_dimension_for_part(
-    part_id: &str,
+    role: Option<BodyRole>,
+    explosion_group: Option<ExplosionGroup>,
 ) -> Option<crate::mechanical::change::MechanicalDimension> {
     use crate::mechanical::change::MechanicalDimension;
-    match part_id {
-        "plate" => Some(MechanicalDimension::PlateThickness),
-        "bottom" => Some(MechanicalDimension::BottomThickness),
-        "plate-foam" => Some(MechanicalDimension::PlateFoamThickness),
-        "bottom-foam" => Some(MechanicalDimension::BottomFoamThickness),
+    match (role, explosion_group) {
+        (Some(BodyRole::Plate), _) => Some(MechanicalDimension::PlateThickness),
+        (Some(BodyRole::BottomCase), _) => Some(MechanicalDimension::BottomThickness),
+        (Some(BodyRole::Foam), Some(ExplosionGroup::Plate)) => {
+            Some(MechanicalDimension::PlateFoamThickness)
+        }
+        (Some(BodyRole::Foam), Some(ExplosionGroup::BottomShell)) => {
+            Some(MechanicalDimension::BottomFoamThickness)
+        }
         _ => None,
     }
 }

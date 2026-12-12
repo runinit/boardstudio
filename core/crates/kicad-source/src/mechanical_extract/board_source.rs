@@ -3,7 +3,7 @@ use super::super::parsed_board::ParsedBoard;
 use super::*;
 use crate::matrix::splay::rotate;
 use crate::model::{
-    CasePcbCircularSupport, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
+    CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
     CasePcbSourcePrimitive, Contour, Mount, MountKind,
 };
 use crate::preview::{OUTLINE_DEVIATION_MM, gasket_tab_diagnostics, gasket_tabs};
@@ -106,7 +106,15 @@ pub fn extract_board_source(
     }
     let mut slots = Vec::new();
     let round_drills = extract_drills(root, center, &mut slots)?;
-    Ok((CasePcbSource { contours, slots, drills: Vec::new() }, round_drills))
+    let drills = round_drills
+        .iter()
+        .map(|mount| CasePcbDrill {
+            id: mount.id.clone(),
+            at: mount.at,
+            diameter: mount.hole_diameter,
+        })
+        .collect();
+    Ok((CasePcbSource { contours, slots, drills }, round_drills))
 }
 
 fn tab_validation_contour(contour: &CasePcbSourceContour) -> Result<Contour, ArtifactError> {
