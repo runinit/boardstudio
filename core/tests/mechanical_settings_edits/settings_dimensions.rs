@@ -543,7 +543,7 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
     assert_eq!(hardware.hole_diameter, 2.2);
     assert_eq!(hardware.head_diameter, 4.0);
     assert_eq!(hardware.head_height, 1.0);
-    let mut rejected = current(&doc);
+    let rejected = current(&doc);
     rejected
         .with_insert_preset("nope")
         .expect_err("an unknown preset is rejected");

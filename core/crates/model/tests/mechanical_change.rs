@@ -72,10 +72,10 @@ fn the_link_lifecycle_vocabulary_round_trips_through_its_wire_shape() {
     let value = serde_json::to_value(&link).unwrap();
     // Externally tagged and kebab-case, like every other change.
     let payload = &value["pair"]["link"];
-    assert_eq!(payload["pair_id"], json!("pair-left-right"));
+    assert_eq!(payload["pairId"], json!("pair-left-right"));
     assert_eq!(payload["members"], json!(["left", "right"]));
     assert_eq!(payload["mapping"]["rotation"], json!(90.0));
-    assert_eq!(payload["construction_source"], json!("left"));
+    assert_eq!(payload["constructionSource"], json!("left"));
     // The correspondence is a standalone struct, so its own fields are camelCase.
     assert_eq!(payload["correspondences"][0]["kind"], json!("mount"));
     assert_eq!(
