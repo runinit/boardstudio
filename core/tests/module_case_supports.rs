@@ -90,13 +90,17 @@ fn above_module_support_bridges_to_case_plate_and_prepares() {
         .iter()
         .find(|body| body["body"]["id"] == "plate")
         .unwrap();
-    let boss = plate["body"]["mounts"]
+    let boss = plate["body"]["ops"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|mount| mount["id"] == "module:module-1:mh1")
+        .find(|op| op["id"] == "boss:module:module-1:mh1")
         .unwrap();
-    assert!((boss["height"].as_f64().unwrap() - 1.0).abs() < 1e-8);
+    assert_eq!(boss["op"], "union-cylinder");
+    assert!(
+        (boss["zMax"].as_f64().unwrap() - boss["zMin"].as_f64().unwrap() - 1.0).abs() < 1e-8,
+        "{boss}"
+    );
     assert!(
         (plate["body"]["z"].as_f64().unwrap() + plate["body"]["thickness"].as_f64().unwrap() - 2.0)
             .abs()
