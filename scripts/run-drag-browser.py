@@ -1802,7 +1802,11 @@ def without_revision(project):
 def mechanical_mounts(project):
     configurations = [project.get("mechanical")]
     configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
-    return [configuration["mount"] for configuration in configurations if configuration is not None]
+    return [
+        configuration["architecture"]["kind"]
+        for configuration in configurations
+        if configuration is not None
+    ]
 
 
 def suspension_mounts(project):
