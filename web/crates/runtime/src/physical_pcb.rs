@@ -52,13 +52,10 @@ pub(crate) fn install_source_pcb(
     }
     // A nominal reference is bare stock: at most the plain extrusions that the
     // source profile is about to replace.
-    if body.features.iter().flatten().next().is_some()
-        || body.openings.iter().flatten().next().is_some()
-        || body
-            .ops
-            .iter()
-            .any(|op| !matches!(op, BodyOp::Extrude { .. }))
-        || body.gasket.is_some()
+    if body
+        .ops
+        .iter()
+        .any(|op| !matches!(op, BodyOp::Extrude { .. }))
         || body.pcb_source.is_some()
     {
         return Err("Imported source cannot replace a modified nominal PCB reference.".into());

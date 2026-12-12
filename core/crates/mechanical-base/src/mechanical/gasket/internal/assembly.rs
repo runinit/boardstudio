@@ -269,7 +269,7 @@ impl InternalGasket<'_> {
             .case
             .bodies
             .iter_mut()
-            .find(|entry| entry.body.role == Some(BodyRole::BottomCase))
+            .find(|entry| entry.body.role == BodyRole::BottomCase)
         else {
             return;
         };
@@ -281,7 +281,7 @@ impl InternalGasket<'_> {
                 disc,
                 env.floor_z,
                 height,
-                semantic_for(&stop_id, &mut bottom.body.feature_semantics),
+                None,
             );
         }
     }
@@ -294,13 +294,7 @@ impl InternalGasket<'_> {
     ) -> Result<(), String> {
         self.prepare_plate_for_gasket(chosen, result)?;
 
-        let bottom_semantics = result
-            .case
-            .bodies
-            .iter()
-            .find(|b| b.body.role == Some(BodyRole::BottomCase))
-            .map(|b| b.body.feature_semantics.clone())
-            .unwrap_or_default();
+        let bottom_semantics: BTreeMap<String, FeatureSemantic> = BTreeMap::new();
         let top_semantics = bottom_semantics.clone();
         let mut shells = ShellAssemblyState {
             top_openings: openings.clone(),
@@ -390,7 +384,7 @@ impl InternalGasket<'_> {
                             .case
                             .bodies
                             .iter_mut()
-                            .find(|entry| entry.body.role == Some(BodyRole::Plate))
+                            .find(|entry| entry.body.role == BodyRole::Plate)
                         {
                             plate.contours = result.plate_contours.clone();
                         }
@@ -846,7 +840,7 @@ impl InternalGasket<'_> {
             .case
             .bodies
             .iter_mut()
-            .find(|b| b.body.role == Some(BodyRole::BottomCase))
+            .find(|b| b.body.role == BodyRole::BottomCase)
         {
             *existing = bottom;
         } else {
@@ -859,7 +853,7 @@ impl InternalGasket<'_> {
             .case
             .bodies
             .iter_mut()
-            .find(|b| b.body.role == Some(BodyRole::MidLayer))
+            .find(|b| b.body.role == BodyRole::MidLayer)
         {
             let middle_z = middle.body.z.unwrap_or(env.floor_z);
             let max_thickness = (env.contact - middle_z).max(0.5);
@@ -1468,8 +1462,8 @@ impl InternalGasket<'_> {
         }
         if self.plate_mode == PlateMode::Plateless {
             result.case.bodies.retain(|entry| {
-                entry.body.role != Some(BodyRole::Plate)
-                    && !(entry.body.role == Some(BodyRole::Foam)
+                entry.body.role != BodyRole::Plate
+                    && !(entry.body.role == BodyRole::Foam
                         && entry.body.explosion_group == Some(ExplosionGroup::Plate))
             });
             result

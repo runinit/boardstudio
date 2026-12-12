@@ -501,21 +501,6 @@ impl<'a> MechanicalResolver<'a> {
                 _ => None,
             })
             .collect();
-        // Transitional legacy read: pre-cutover plate bodies still carry
-        // `CaseOpening`s; `Difference` is idempotent so an opening present in
-        // both forms subtracts once.
-        if let Some(openings) = &plate.body.openings {
-            clips.extend(
-                openings
-                    .iter()
-                    .filter(|o| spans_plate(o.z, o.z + o.height))
-                    .map(|o| {
-                        let path: crate::geometry2d::FloatPath =
-                            o.points.iter().map(|p| [p.x, p.y]).collect();
-                        vec![crate::geometry::ensure_ccw(&path)]
-                    }),
-            );
-        }
         if !clips.is_empty() {
             let subject: Vec<crate::geometry2d::FloatPath> = resolved
                 .iter()

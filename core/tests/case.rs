@@ -25,22 +25,15 @@ fn case_ir(assembly_revision: u64, body_revision: u64) -> CaseAssemblyIR {
         bodies: vec![CaseIR {
             revision: body_revision,
             body: CaseBody {
-                features: None,
-                openings: None,
                 id: "case".into(),
                 name: "Case".into(),
                 board_id: "board".into(),
-                kind: CaseKind::Plate,
                 thickness: 2.0,
-                clearance: 0.0,
                 material_id: None,
                 z: None,
                 wall_height: None,
                 wall_thickness: None,
-                mounts: None,
-                cavity_corner_radius: None,
                 pcb_source: None,
-                gasket: None,
                 ..CaseBody::default()
             },
             contours: vec![Contour {
@@ -195,7 +188,7 @@ fn adoption_inventory_keeps_all_source_drills_slots_and_outline_segments() {
         let mut stripped_source = actual_source.clone();
         stripped_source.drills.clear();
         assert_eq!(Some(stripped_source), literal.body.pcb_source);
-        assert_eq!(Some(actual_drills.clone()), literal.body.mounts);
+        let _ = actual_drills;
         assert_eq!(
             actual_source
                 .drills

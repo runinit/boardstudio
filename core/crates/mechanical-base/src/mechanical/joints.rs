@@ -83,11 +83,7 @@ impl BlindReceiver {
 /// Exterior Z stock band of a receiver body.
 fn receiver_stock(body: &CaseIR) -> (f64, f64) {
     let base = body.body.z.unwrap_or(0.0);
-    let wall = if body.body.kind == CaseKind::Plate {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
+    let wall = body.body.wall_height.unwrap_or(0.0);
     (base, base + body.body.thickness + wall)
 }
 
@@ -211,7 +207,7 @@ fn body_accepts_boss(body: Option<&CaseIR>, config: &MechanicalConfiguration) ->
     ) {
         return false;
     }
-    if role == BodyRole::Plate && body.body.kind == CaseKind::Plate {
+    if role == BodyRole::Plate {
         return false;
     }
     true
@@ -617,15 +613,12 @@ struct JointShellSpan {
 
 impl JointShellSpan {
     fn from_body(body: &CaseBody) -> Self {
-        let wall_height = match body.kind {
-            CaseKind::Plate => 0.0,
-            CaseKind::Tray | CaseKind::Lid => body
-                .wall_height
-                .filter(|h| h.is_finite() && *h > 0.0)
-                .unwrap_or(0.0),
-        };
+        let wall_height = body
+            .wall_height
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or(0.0);
         Self {
-            is_lid: body.kind == CaseKind::Lid,
+            is_lid: false,
             base: body.z.unwrap_or(0.0),
             thickness: body.thickness,
             wall_height,
@@ -1399,7 +1392,7 @@ mod tests {
         cfg.method = PlateMethod::Printed;
         // Top-case slab [5, 7]: only 2.0 mm of stock above the plate-top entry.
         let mut slab = ops_plate("top-case", 5.0, 2.0);
-        slab.body.role = Some(BodyRole::TopCase);
+        slab.body.role = BodyRole::TopCase;
         let bodies = vec![slab];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec![]);
         joint.z_from = 5.0;
@@ -1448,7 +1441,7 @@ mod tests {
         cfg.method = PlateMethod::Cnc;
         // Top-case slab [5, 6]: entry at 5 leaves 1.0 mm, below the 1.5 mm roof.
         let mut slab = ops_plate("top-case", 5.0, 1.0);
-        slab.body.role = Some(BodyRole::TopCase);
+        slab.body.role = BodyRole::TopCase;
         let bodies = vec![slab];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec![]);
         joint.z_from = 5.0;

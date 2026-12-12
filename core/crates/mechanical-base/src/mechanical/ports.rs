@@ -765,7 +765,7 @@ fn emit_port_insert(
     }
     let prefixed = format!("port-insert:{}", insert.id);
     let Some(slot) = bodies.iter_mut().find(|body| {
-        body.body.role == Some(BodyRole::PortInsert)
+        body.body.role == BodyRole::PortInsert
             && (body.body.id == insert.id || body.body.id == prefixed)
     }) else {
         diagnostics.push(super::gasket::case_finding(

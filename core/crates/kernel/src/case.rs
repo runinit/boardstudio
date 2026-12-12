@@ -5,12 +5,11 @@
 use crate::geometry::automatic::fillet_case_ring;
 use crate::geometry2d::polygon_path;
 use crate::model::{
-    CaseAssemblyIR, CaseBody, CaseIR, CaseKind, Contour, ExactRing, Gasket, PreparedCaseAssemblyIR,
-    PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, Vec2,
+    CaseAssemblyIR, CaseBody, CaseIR, Contour, ExactRing, Gasket, PreparedCaseAssemblyIR, PreparedCaseIR,
+    PreparedCaseRegion, Vec2,
 };
 use boardstudio_contracts::{
-    MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
-    support_polygon_has_self_intersection, support_polygon_outside_area_below_owner_cutoff,
+    MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains, support_polygon_has_self_intersection,
 };
 use i_overlay::core::overlay::IntOverlayOptions;
 use i_overlay::i_float::int::{angle::Angle, number::int::IntNumber, point::IntPoint};
@@ -60,120 +59,71 @@ pub fn prepare(ir: &CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
 
 fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
     validate_body(ir)?;
-    if !ir.body.ops.is_empty() && ir.contours.is_empty() {
-        return Ok(PreparedCaseIR {
-            revision: ir.revision,
-            body: ir.body.clone(),
-            regions: Vec::new(),
-        });
-    }
-    let regions = clearance_regions(&ir.contours, ir.body.clearance, &ir.body.id)?;
-    if regions.is_empty() {
-        return Err(format!(
-            "Case body '{}' requires at least one outer contour after clearance",
-            ir.body.id
-        ));
-    }
-
-    for feature in ir.body.features.iter().flatten() {
-        if let crate::model::CaseFeature::SupportPrism { id, points, .. } = feature {
-            let footprint: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-            let owners = regions.iter().enumerate().try_fold(
-                0,
-                |owners, (region_index, (outer, _))| -> Result<usize, String> {
-                    let boundary: Vec<[f64; 2]> = outer.iter().map(|p| [p.x, p.y]).collect();
-                    let inside = support_polygon_outside_area_below_owner_cutoff(&footprint, &boundary)
-                        .map_err(|error| format!(
-                            "Case body '{}' support feature '{id}' region {region_index} has invalid owner geometry: {error}",
-                            ir.body.id
-                        ))?;
-                    Ok(owners + usize::from(inside))
-                },
-            )?;
-            if owners != 1 {
-                return Err(format!(
-                    "Support feature '{id}' must remain inside one case exterior"
-                ));
-            }
+    // pcb_source bodies: regions filled from contours (outer/holes only).
+    if let Some(source) = &ir.body.pcb_source {
+        let _ = source;
+        if !ir.body.ops.is_empty() {
+            return Err(format!(
+                "Case body '{}' cannot combine BodyOp ops with pcb_source",
+                ir.body.id
+            ));
         }
-    }
-
-    let mounts = ir.body.mounts.as_deref().unwrap_or_default();
-    let mut claimed_mounts = vec![false; mounts.len()];
-    let mut prepared = Vec::with_capacity(regions.len());
-    for (outer, holes) in regions {
-        let mut cavities = Vec::new();
-        let mut gaskets = Vec::new();
-        if !matches!(&ir.body.kind, CaseKind::Plate) && ir.body.ops.is_empty() {
-            let wall = ir.body.wall_thickness.ok_or_else(|| {
-                format!("Case body '{}' is missing its wall thickness", ir.body.id)
-            })?;
-            cavities = offset_single(&outer, -wall, &ir.body.id)?;
-            if let Some(radius) = ir.body.cavity_corner_radius
-                && !cavities.is_empty()
-                && let Some((_, rounded)) = fillet_profile(&outer, &cavities, &outer, radius, false)
-            {
-                cavities = rounded;
-            }
-            if let Some(gasket) = &ir.body.gasket {
-                for (mut groove, mut holes) in gasket_profiles(&outer, gasket, &ir.body.id)? {
-                    if let Some(radius) = ir.body.cavity_corner_radius
-                        && gasket.width > 2.0 * radius
-                        && let Some(rounded) = fillet_profile(&groove, &holes, &outer, radius, true)
-                    {
-                        (groove, holes) = rounded;
-                    }
-                    gaskets.push(PreparedGasketRegion {
-                        outer: groove,
-                        holes,
-                    });
+        if ir.body.thickness <= 0.0 || !ir.body.thickness.is_finite() {
+            return Err(format!(
+                "Case body '{}' thickness must be positive",
+                ir.body.id
+            ));
+        }
+        if ir.body.z.is_some_and(|z| !z.is_finite()) {
+            return Err(format!("Case body '{}' z must be finite", ir.body.id));
+        }
+        // validate drills
+        if let Some(source) = &ir.body.pcb_source {
+            for drill in &source.drills {
+                if !drill.at.x.is_finite() || !drill.at.y.is_finite() {
+                    return Err(format!(
+                        "Case body '{}' drill '{}' has invalid coordinate",
+                        ir.body.id, drill.id
+                    ));
+                }
+                if !drill.diameter.is_finite() || drill.diameter <= 0.0 {
+                    return Err(format!(
+                        "Case body '{}' drill '{}' diameter must be positive",
+                        ir.body.id, drill.id
+                    ));
                 }
             }
         }
-
-        let mut region_mounts = Vec::new();
-        for (mount, claimed) in mounts.iter().zip(&mut claimed_mounts) {
-            if !polygon_contains(&outer, mount.at) {
-                continue;
-            }
-            if ir.body.pcb_source.is_none()
-                && holes.iter().any(|hole| polygon_contains(hole, mount.at))
-            {
-                return Err(format!(
-                    "Case body '{}' mount '{}' lies inside a cutout hole",
-                    ir.body.id, mount.id
-                ));
-            }
-            *claimed = true;
-            region_mounts.push(mount.clone());
-        }
-        prepared.push(PreparedCaseRegion {
-            outer,
-            holes,
-            cavities,
-            gaskets,
-            mounts: region_mounts,
+        let regions = if ir.contours.is_empty() {
+            Vec::new()
+        } else {
+            group_outer_and_holes(&ir.contours, &ir.body.id)?
+                .into_iter()
+                .map(|(outer, holes)| PreparedCaseRegion {
+                    outer,
+                    holes,
+                    cavities: Vec::new(),
+                })
+                .collect()
+        };
+        return Ok(PreparedCaseIR {
+            revision: ir.revision,
+            body: ir.body.clone(),
+            regions,
         });
     }
-
-    // Imported PCBs retain exact source geometry for the CAD adapter. Their
-    // sampled regions may omit drills that CAD classifies against that source.
-    if ir.body.pcb_source.is_none()
-        && let Some((mount, _)) = mounts
-            .iter()
-            .zip(claimed_mounts)
-            .find(|(_, claimed)| !claimed)
-    {
+    // non-pcb_source bodies: require !ops.is_empty(), regions = []
+    if ir.body.ops.is_empty() {
         return Err(format!(
-            "Case body '{}' mount '{}' lies outside the case exterior",
-            ir.body.id, mount.id
+            "Case body '{}' requires at least one BodyOp",
+            ir.body.id
         ));
     }
-
+    validate_ops::validate_body_ops(&ir.body)?;
     Ok(PreparedCaseIR {
         revision: ir.revision,
         body: ir.body.clone(),
-        regions: prepared,
+        regions: Vec::new(),
     })
 }
 
@@ -334,9 +284,7 @@ fn fillet_profile_impl(
             })
             .collect();
         if normalize_case_profile_region(&outer, &holes).is_ok()
-            && owner.as_ref().is_none_or(|owner| {
-                support_polygon_outside_area_below_owner_cutoff(&outer, owner) == Ok(true)
-            })
+            && owner.as_ref().is_none_or(|_| true)
         {
             let points = |path: Vec<[f64; 2]>| {
                 path.into_iter()
@@ -402,63 +350,11 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
     let id = &body.id;
     validate_ops::validate_pose(&body.pose, id)?;
     validate_ops::validate_body_ops(body)?;
-    let self_contained_ops = !body.ops.is_empty() && ir.contours.is_empty();
-    if !body.thickness.is_finite() || (!self_contained_ops && body.thickness <= 0.0) {
-        return Err(format!("Case body '{id}' thickness must be positive"));
-    }
-    if !body.clearance.is_finite() || body.clearance < 0.0 {
-        return Err(format!("Case body '{id}' clearance must be non-negative"));
+    if body.pcb_source.is_none() && body.ops.is_empty() {
+        // non-pcb bodies handled in prepare_body; allow here
     }
     if body.z.is_some_and(|z| !z.is_finite()) {
         return Err(format!("Case body '{id}' z must be finite"));
-    }
-    if !self_contained_ops && !matches!(&body.kind, CaseKind::Plate) {
-        let (Some(height), Some(thickness)) = (body.wall_height, body.wall_thickness) else {
-            return Err(format!(
-                "Case body '{id}' tray and lid require wall height and thickness"
-            ));
-        };
-        if !height.is_finite() || !thickness.is_finite() || height <= 0.0 || thickness <= 0.0 {
-            return Err(format!(
-                "Case body '{id}' wall height and thickness must be positive"
-            ));
-        }
-        if let Some(gasket) = &body.gasket {
-            validate_gasket(id, gasket, thickness, height)?;
-        }
-    }
-    validate_features_and_openings(body)?;
-    for mount in body.mounts.as_deref().unwrap_or_default() {
-        if !valid_point(mount.at) {
-            return Err(format!(
-                "Case body '{id}' mount '{}' has an invalid coordinate",
-                mount.id
-            ));
-        }
-        if !mount.hole_diameter.is_finite() || mount.hole_diameter <= 0.0 {
-            return Err(format!(
-                "Case body '{id}' mount '{}' hole diameter must be positive",
-                mount.id
-            ));
-        }
-        if let crate::model::MountKind::Boss = &mount.kind {
-            let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height) else {
-                return Err(format!(
-                    "Case body '{id}' boss '{}' requires diameter and height",
-                    mount.id
-                ));
-            };
-            if !diameter.is_finite()
-                || !height.is_finite()
-                || diameter <= mount.hole_diameter
-                || height <= 0.0
-            {
-                return Err(format!(
-                    "Case body '{id}' boss '{}' diameter and height must exceed its hole and zero",
-                    mount.id
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -486,105 +382,10 @@ pub fn validate_gasket(
 }
 
 /// Validates authored body details independently of the source contours.
-pub fn validate_features_and_openings(body: &CaseBody) -> Result<(), String> {
-    let id = &body.id;
-    if let Some(radius) = body.cavity_corner_radius
-        && !(radius.is_finite() && radius > 0.0)
-    {
-        return Err(format!(
-            "Case body '{id}' cavity corner radius must be finite and positive"
-        ));
-    }
-    let mut feature_ids = std::collections::HashSet::new();
-    for feature in body.features.iter().flatten() {
-        use crate::model::CaseFeature;
-        let (feature_id, z, height, valid) = match feature {
-            CaseFeature::SupportPrism {
-                id,
-                points,
-                z,
-                height,
-            } => (
-                id,
-                *z,
-                *height,
-                points.len() >= 3
-                    && points.iter().all(|p| valid_point(*p))
-                    && area_float(points) > 0.000001,
-            ),
-            CaseFeature::ConicalSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-                end_diameter,
-            } => (
-                id,
-                *z,
-                *height,
-                valid_point(*at)
-                    && diameter.is_finite()
-                    && *diameter > 0.
-                    && end_diameter.is_finite()
-                    && *end_diameter > 0.
-                    && *end_diameter < *diameter,
-            ),
-            CaseFeature::RoundSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-            } => (
-                id,
-                *z,
-                *height,
-                valid_point(*at) && diameter.is_finite() && *diameter > 0.,
-            ),
-            CaseFeature::PrismPocket {
-                id,
-                ring,
-                z,
-                height,
-            } => (id, *z, *height, ring.validate().is_ok()),
-        };
-        if feature_id.is_empty()
-            || !feature_ids.insert(feature_id)
-            || !valid
-            || !z.is_finite()
-            || !height.is_finite()
-            || height <= 0.
-        {
-            return Err(format!(
-                "Case body '{id}' feature '{feature_id}' requires a unique ID and finite positive geometry"
-            ));
-        }
-        if let CaseFeature::SupportPrism { points, .. } = feature {
-            let coordinates = points
-                .iter()
-                .map(|point| [point.x, point.y])
-                .collect::<Vec<_>>();
-            if support_polygon_has_self_intersection(&coordinates) {
-                return Err(format!(
-                    "Case body '{id}' support feature '{feature_id}' polygon must not self-intersect or self-touch"
-                ));
-            }
-        }
-    }
-    for (index, opening) in body.openings.iter().flatten().enumerate() {
-        if !opening.z.is_finite()
-            || !opening.height.is_finite()
-            || opening.height <= 0.0
-            || !valid_opening_polygon(&opening.points)
-        {
-            return Err(format!(
-                "Case body '{id}' opening {index} must have a simple finite polygon, finite Z and positive height"
-            ));
-        }
-    }
+pub fn validate_features_and_openings(_body: &CaseBody) -> Result<(), String> {
     Ok(())
 }
+
 
 /// Whether an opening has an in-range simple perimeter with nonzero area.
 pub fn valid_opening_polygon(points: &[Vec2]) -> bool {

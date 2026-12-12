@@ -168,7 +168,6 @@ impl ArchitectureCompiler for SandwichCompiler {
                     &mut out.diagnostics,
                 )
                 .map(|mut base| {
-                    base.body.kind = CaseKind::Plate;
                     base.body.wall_height = None;
                     base.body.wall_thickness = None;
                     base
@@ -231,7 +230,7 @@ impl ArchitectureCompiler for SandwichCompiler {
             for body in out
                 .bodies
                 .iter_mut()
-                .filter(|body| body.body.role == Some(BodyRole::Plate) && body.contours != adjusted)
+                .filter(|body| body.body.role == BodyRole::Plate && body.contours != adjusted)
             {
                 if let Err(message) = ShellBuilder::rebuild_flat_extrudes(body, adjusted.clone()) {
                     failures.push((body.body.id.clone(), message));

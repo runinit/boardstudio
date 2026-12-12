@@ -472,9 +472,6 @@ fn build_base_bodies(ctx: &CompileContext<'_>, flags: BaseFlags, out: &mut Compi
             &mut out.diagnostics,
         )
         .map(|mut bottom| {
-            if !tray {
-                bottom.body.kind = CaseKind::Plate;
-            }
             bottom.body.wall_height = wall_height;
             if !integrated {
                 push_opening_ops(&mut bottom, &manual, None);
@@ -600,7 +597,6 @@ pub(super) fn flat_shell(
     );
     builder.extrude_band("shell-stock", &contours, z, z + thickness, None)?;
     let mut body = builder.build();
-    body.body.kind = CaseKind::Plate;
     Ok(body)
 }
 
@@ -647,7 +643,6 @@ pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result
         }
     }
     let mut body = builder.build();
-    body.body.cavity_corner_radius = radius;
     Ok(body)
 }
 
@@ -676,7 +671,7 @@ pub(super) fn bottom_shell(
         spec.contours,
     )?
     .build();
-    body.body.role = Some(spec.role);
+    body.body.role = spec.role;
     Ok(body)
 }
 
@@ -832,7 +827,7 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
     )
     .map(|mut frame| {
         frame.body.wall_thickness = Some(config.wall_thickness);
-        frame.body.cavity_corner_radius = cavity_corner_radius;
+        let _ = cavity_corner_radius;
         push_opening_ops(&mut frame, &manual, None);
         frame
     });
@@ -1068,7 +1063,7 @@ fn tray_rim_wall_height(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) -
 /// Whether `body` is the separate flat switch plate (not an integrated
 /// plate frame with walls).
 fn is_flat_plate(body: &CaseBody) -> bool {
-    body.role == Some(BodyRole::Plate) && body.wall_height.unwrap_or(0.0) <= 0.0
+    body.role == BodyRole::Plate && body.wall_height.unwrap_or(0.0) <= 0.0
 }
 
 /// Cuts coaxial driver-access holes into the captive switch plate above each

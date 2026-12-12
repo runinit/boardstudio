@@ -2,7 +2,7 @@
 
 use super::profiles::default_material;
 use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
-use crate::case::readers::{BodyDetails, FeatureDetail, RegionDetails};
+use crate::case::readers::{BodyDetails, OpFeatureDetail as FeatureDetail, OpFeatureKind, RegionDetails};
 use crate::geometry2d::{
     bounds_min_distance, cross, distance, point_ring_distance, point_segment_distance,
     points_bounds, ring_distance,
@@ -388,23 +388,21 @@ impl BodyCheck<'_> {
         for detail in features {
             let sampled_ring;
             let (id, probe, low, height, width, narrow, square_end, arc_radius) =
-                match detail.feature.as_ref() {
-                    CaseFeature::RoundSeat {
-                        id,
+                match &detail.kind {
+                    OpFeatureKind::RoundSeat {
                         at,
                         z,
                         height,
                         diameter,
-                    } => (id, *at, *z, *height, *diameter, *diameter, false, None),
-                    CaseFeature::ConicalSeat {
-                        id,
+                    } => (detail.id, *at, *z, *height, *diameter, *diameter, false, None),
+                    OpFeatureKind::ConicalSeat {
                         at,
                         z,
                         height,
                         diameter,
                         end_diameter,
                     } => (
-                        id,
+                        detail.id,
                         *at,
                         *z,
                         *height,
@@ -413,8 +411,7 @@ impl BodyCheck<'_> {
                         false,
                         None,
                     ),
-                    CaseFeature::PrismPocket {
-                        id,
+                    OpFeatureKind::PrismPocket {
                         ring,
                         z,
                         height,
@@ -442,12 +439,12 @@ impl BodyCheck<'_> {
                             .min_by(f64::total_cmp);
                         let square_end = arc_radius.is_none() || sharp_corner(&sampled_ring);
                         (
-                            id, centroid, *z, *height, narrow, narrow, square_end, arc_radius,
+                            detail.id, centroid, *z, *height, narrow, narrow, square_end, arc_radius,
                         )
                     }
-                    CaseFeature::SupportPrism { .. } => continue,
+                    OpFeatureKind::SupportPrism { .. } => continue,
                 };
-            self.hole(Some(id), narrow);
+            self.hole(Some(detail.id), narrow);
             let high = low + height;
             let semantic = detail.semantic;
             let insert = matches!(
@@ -525,9 +522,9 @@ impl BodyCheck<'_> {
             let mut seat_base = base;
             let mut seat_top = top;
             for feature in features {
-                if let CaseFeature::SupportPrism {
+                if let OpFeatureKind::SupportPrism {
                     points, z, height, ..
-                } = feature.feature.as_ref()
+                } = &feature.kind
                     && polygon_contains(points, probe)
                 {
                     seat_base = seat_base.min(*z);
@@ -649,7 +646,7 @@ impl BodyCheck<'_> {
             }
             let mut web = if side_access { f64::INFINITY } else { edge };
             if !side_access
-                && self.body.role == Some(BodyRole::Plate)
+                && self.body.role == BodyRole::Plate
                 && high >= top - EPSILON
                 && opening.z > base + EPSILON
             {
@@ -810,7 +807,7 @@ pub fn check_with_fixes(
     let mut quick_fixes = Vec::new();
     for part in &prepared.bodies {
         let body = &part.body;
-        if body.role.is_some_and(|role| role.is_soft_element()) {
+        if body.role.is_soft_element() {
             continue;
         }
         let Some(process) = process(config, &body.id) else {
@@ -823,7 +820,7 @@ pub fn check_with_fixes(
             rules,
             findings: &mut findings,
         };
-        let wall_height = if body.role == Some(BodyRole::Plate) {
+        let wall_height = if body.role == BodyRole::Plate {
             0.
         } else {
             body.wall_height.unwrap_or(0.)
@@ -887,7 +884,7 @@ pub fn check_with_fixes(
         let base = details.stock.low;
         let top = details.stock.high;
         check.check_geometry(&details.regions);
-        let nut_floor = (body.role == Some(BodyRole::BottomCase)
+        let nut_floor = (body.role == BodyRole::BottomCase
             && config.architecture.is_gasket())
         .then_some(floor);
         check.openings(&details, base, top, nut_floor);
@@ -923,17 +920,17 @@ pub fn check_with_fixes(
 }
 
 fn floor_dimension_for_part(
-    role: Option<BodyRole>,
+    role: BodyRole,
     explosion_group: Option<ExplosionGroup>,
 ) -> Option<crate::mechanical::change::MechanicalDimension> {
     use crate::mechanical::change::MechanicalDimension;
     match (role, explosion_group) {
-        (Some(BodyRole::Plate), _) => Some(MechanicalDimension::PlateThickness),
-        (Some(BodyRole::BottomCase), _) => Some(MechanicalDimension::BottomThickness),
-        (Some(BodyRole::Foam), Some(ExplosionGroup::Plate)) => {
+        (BodyRole::Plate, _) => Some(MechanicalDimension::PlateThickness),
+        (BodyRole::BottomCase, _) => Some(MechanicalDimension::BottomThickness),
+        (BodyRole::Foam, Some(ExplosionGroup::Plate)) => {
             Some(MechanicalDimension::PlateFoamThickness)
         }
-        (Some(BodyRole::Foam), Some(ExplosionGroup::BottomShell)) => {
+        (BodyRole::Foam, Some(ExplosionGroup::BottomShell)) => {
             Some(MechanicalDimension::BottomFoamThickness)
         }
         _ => None,

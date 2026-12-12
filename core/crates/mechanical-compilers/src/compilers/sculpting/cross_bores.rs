@@ -1,6 +1,5 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
-use crate::mechanical::datums::shell_stock_bands;
 /// Cross-bore pilot radius (M2.2 clearance) shared by every side-panel fastener.
 const CROSS_BORE_RADIUS: f64 = 1.1;
 
@@ -203,18 +202,20 @@ fn panel_host(bodies: &[CaseIR], panel_id: &str) -> Option<usize> {
             let index = shell_index(bodies, role)?;
             let shell = &bodies[index];
             let z0 = shell.body.z.unwrap_or(0.0);
-            let wall = if shell.body.kind == CaseKind::Plate {
-                0.0
-            } else {
-                shell.body.wall_height.unwrap_or(0.0)
-            };
+            let wall = shell.body.wall_height.unwrap_or(0.0);
             let z1 = z0 + shell.body.thickness + wall;
             (mid_z >= z0 - 1e-6 && mid_z <= z1 + 1e-6).then_some(index)
         })
 }
 
 fn bore_stock_band(body: &CaseBody) -> Option<(f64, f64)> {
-    let (slab_z_min, slab_z_max, wall_z_min, wall_z_max) = shell_stock_bands(body)?;
+    let base = body.z.unwrap_or(0.0);
+    let thickness = body.thickness;
+    let wall = body.wall_height.unwrap_or(0.0);
+    let slab_z_min = base;
+    let slab_z_max = base + thickness;
+    let wall_z_min = slab_z_max;
+    let wall_z_max = slab_z_max + wall;
     Some(if wall_z_max > wall_z_min {
         (wall_z_min, wall_z_max)
     } else {

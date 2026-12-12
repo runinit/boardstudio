@@ -43,7 +43,7 @@ impl ArchitectureCompiler for GasketCompiler {
             .case
             .bodies
             .iter()
-            .find(|b| b.body.role == Some(BodyRole::BottomCase))
+            .find(|b| b.body.role == BodyRole::BottomCase)
             .map(|b| {
                 let mut openings: Vec<crate::model::CaseOpening> = b
                     .body
@@ -74,11 +74,6 @@ impl ArchitectureCompiler for GasketCompiler {
                         _ => None,
                     })
                     .collect();
-                if openings.is_empty()
-                    && let Some(legacy) = &b.body.openings
-                {
-                    openings = legacy.clone();
-                }
                 openings
             })
             .unwrap_or_default();

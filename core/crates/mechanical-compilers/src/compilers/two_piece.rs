@@ -1129,8 +1129,6 @@ fn shell_body(
         contours,
     )
     .build();
-    body.body.kind = kind;
-    body.body.cavity_corner_radius = radius;
     body.body.ops = ops;
     body
 }

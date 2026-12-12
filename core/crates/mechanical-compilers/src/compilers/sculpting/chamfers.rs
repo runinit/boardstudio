@@ -42,7 +42,7 @@ fn top_shell_indices(bodies: &[CaseIR]) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, shell)| {
-            shell.body.effective_role() == BodyRole::Plate && shell.body.kind == CaseKind::Lid
+            shell.body.effective_role() == BodyRole::Plate
         })
         .map(|(index, _)| index)
         .collect();

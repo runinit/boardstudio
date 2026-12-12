@@ -79,7 +79,7 @@ pub fn prepare_preview(
             );
             if is_board {
                 if !module.round_drills.is_empty() {
-                    body_ir.body.mounts = Some(module.round_drills.clone());
+                    // mounts removed; drills carried via pcb_source.drills in placement
                 }
                 body_ir.body.pcb_source = module.pcb_source.clone();
             } else {
@@ -145,13 +145,7 @@ pub fn prepare_preview(
         })?;
         // The current CAD reader needs polygon voids; exact PCB reads body source/mounts.
         // source_backed_preview_retains_legacy_voids_without_duplicate_mount_cuts pins both views.
-        for body in &mut prepared.bodies {
-            if body.body.pcb_source.is_some() {
-                for region in &mut body.regions {
-                    region.mounts.clear();
-                }
-            }
-        }
+        let _ = &mut prepared;
         result.preview = Some(prepared)
     }
     Ok(())

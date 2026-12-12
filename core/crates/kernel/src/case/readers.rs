@@ -43,8 +43,35 @@ pub struct MountDetail<'a> {
     pub boss: Option<RoundSection>,
 }
 
-pub struct FeatureDetail<'a> {
-    pub feature: Cow<'a, CaseFeature>,
+pub enum OpFeatureKind<'a> {
+    RoundSeat {
+        at: Vec2,
+        z: f64,
+        height: f64,
+        diameter: f64,
+    },
+    ConicalSeat {
+        at: Vec2,
+        z: f64,
+        height: f64,
+        diameter: f64,
+        end_diameter: f64,
+    },
+    SupportPrism {
+        points: Vec<Vec2>,
+        z: f64,
+        height: f64,
+    },
+    PrismPocket {
+        ring: &'a ExactRing,
+        z: f64,
+        height: f64,
+    },
+}
+
+pub struct OpFeatureDetail<'a> {
+    pub id: &'a str,
+    pub kind: OpFeatureKind<'a>,
     pub semantic: Option<FeatureSemantic>,
 }
 
@@ -94,7 +121,7 @@ pub fn body_mount_drills(body: &CaseBody) -> Vec<MountDrill<'_>> {
 pub struct BodyDetails<'a> {
     pub stock: ZSpan,
     pub regions: Vec<RegionDetails<'a>>,
-    pub features: Vec<FeatureDetail<'a>>,
+    pub features: Vec<OpFeatureDetail<'a>>,
     pub openings: Vec<OpeningDetail<'a>>,
     pub gasket_groove_depth: Option<f64>,
 }
@@ -111,16 +138,8 @@ struct BodyFrame {
 impl BodyFrame {
     fn new(body: &CaseBody) -> Self {
         let base = body.z.unwrap_or(0.0);
-        let wall_height = if body.kind == CaseKind::Plate {
-            0.0
-        } else {
-            body.wall_height.unwrap_or(0.0)
-        };
-        let cavity_base = if body.kind == CaseKind::Tray {
-            base + body.thickness
-        } else {
-            base
-        };
+        let wall_height = body.wall_height.unwrap_or(0.0);
+        let cavity_base = base + body.thickness;
         Self {
             base,
             wall_height,
@@ -174,19 +193,9 @@ impl ExteriorFace {
 
 impl<'a> BodyDetails<'a> {
     /// Read supports and seats independently of the body's planar regions.
-    pub fn read_features(body: &'a CaseBody) -> impl Iterator<Item = FeatureDetail<'a>> {
-        let legacy = body.features.iter().flatten().map(|feature| {
-            let (CaseFeature::SupportPrism { id, .. }
-            | CaseFeature::RoundSeat { id, .. }
-            | CaseFeature::ConicalSeat { id, .. }
-            | CaseFeature::PrismPocket { id, .. }) = feature;
-            FeatureDetail {
-                feature: Cow::Borrowed(feature),
-                semantic: body.feature_semantics.get(id).copied(),
-            }
-        });
-        let lowered = body.ops.iter().enumerate().filter_map(|(index, op)| {
-            let (feature, semantic) = match op {
+    pub fn read_features(body: &'a CaseBody) -> impl Iterator<Item = OpFeatureDetail<'a>> {
+        body.ops.iter().enumerate().filter_map(|(index, op)| {
+            let (id_str, kind, semantic) = match op {
                 BodyOp::SubtractCylinder {
                     id,
                     at,
@@ -195,8 +204,8 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     semantic,
                 } if mount_bore_id(id, *semantic).is_none() => (
-                    CaseFeature::RoundSeat {
-                        id: feature_id(id, index).into(),
+                    feature_id(id, index),
+                    OpFeatureKind::RoundSeat {
                         at: *at,
                         z: *z_min,
                         height: z_max - z_min,
@@ -213,8 +222,8 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     semantic,
                 } => (
-                    CaseFeature::ConicalSeat {
-                        id: feature_id(id, index).into(),
+                    feature_id(id, index),
+                    OpFeatureKind::ConicalSeat {
                         at: *at,
                         z: *z_min,
                         height: z_max - z_min,
@@ -231,8 +240,8 @@ impl<'a> BodyDetails<'a> {
                     semantic,
                     allow_exterior: false,
                 } => (
-                    CaseFeature::SupportPrism {
-                        id: feature_id(id, index).into(),
+                    feature_id(id, index),
+                    OpFeatureKind::SupportPrism {
                         points: sample(ring),
                         z: *z_min,
                         height: z_max - z_min,
@@ -247,9 +256,9 @@ impl<'a> BodyDetails<'a> {
                     semantic:
                         semantic @ Some(FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket),
                 } => (
-                    CaseFeature::PrismPocket {
-                        id: feature_id(id, index).into(),
-                        ring: ring.clone(),
+                    feature_id(id, index),
+                    OpFeatureKind::PrismPocket {
+                        ring,
                         z: *z_min,
                         height: z_max - z_min,
                     },
@@ -257,12 +266,12 @@ impl<'a> BodyDetails<'a> {
                 ),
                 _ => return None,
             };
-            Some(FeatureDetail {
-                feature: Cow::Owned(feature),
+            Some(OpFeatureDetail {
+                id: id_str,
+                kind,
                 semantic,
             })
-        });
-        legacy.chain(lowered)
+        })
     }
 
     /// Project construction details onto the case footprints for planar checks.
@@ -300,60 +309,16 @@ impl<'a> BodyDetails<'a> {
                 .collect(),
             features: Self::read_features(body).collect(),
             openings: Vec::new(),
-            gasket_groove_depth: body.gasket.as_ref().map(|gasket| gasket.depth),
+            gasket_groove_depth: None,
         }
     }
 
     /// Bodies without lowered ops carry their cavities, mounts and openings
     /// directly on the source regions.
     fn from_source_regions(part: &'a PreparedCaseIR, frame: BodyFrame) -> Self {
-        let body = &part.body;
+        let _ = frame;
         let mut details = Self::unpopulated(part, frame);
-        for (region, source) in details.regions.iter_mut().zip(&part.regions) {
-            region
-                .cavities
-                .extend(source.cavities.iter().map(|points| Cavity {
-                    points: Cow::Borrowed(points),
-                    span: frame.cavity_span,
-                    corner_radius: body.cavity_corner_radius,
-                }));
-            region.mounts.extend(source.mounts.iter().map(|mount| {
-                let boss = mount
-                    .boss_diameter
-                    .zip(mount.height)
-                    .filter(|_| mount.kind == MountKind::Boss)
-                    .map(|(diameter, height)| {
-                        let low = if body.kind == CaseKind::Lid {
-                            frame.base + frame.wall_height - height
-                        } else {
-                            frame.base + body.thickness
-                        };
-                        RoundSection {
-                            diameter,
-                            span: ZSpan::new(low, low + height),
-                        }
-                    });
-                MountDetail {
-                    id: &mount.id,
-                    at: mount.at,
-                    bore: Some(RoundSection {
-                        diameter: mount.hole_diameter,
-                        span: frame.stock,
-                    }),
-                    boss,
-                }
-            }));
-        }
-        details.openings.extend(
-            body.openings
-                .iter()
-                .flatten()
-                .enumerate()
-                .map(|(i, opening)| OpeningDetail {
-                    opening: Cow::Borrowed(opening),
-                    semantic: body.feature_semantics.get(&format!("opening:{i}")).copied(),
-                }),
-        );
+        let _ = &mut details;
         details
     }
 
@@ -396,7 +361,7 @@ impl<'a> BodyDetails<'a> {
                 } if id.starts_with("cavity:")
                     || *semantic == Some(FeatureSemantic::AcousticCavity) =>
                 {
-                    self.add_cavity(ring, ZSpan::new(*z_min, *z_max), body.cavity_corner_radius);
+                    self.add_cavity(ring, ZSpan::new(*z_min, *z_max), None);
                 }
                 BodyOp::SubtractPrism {
                     id, z_min, z_max, ..
@@ -417,7 +382,7 @@ impl<'a> BodyDetails<'a> {
                         self.add_cavity(
                             hole,
                             ZSpan::new(*z_min, *z_max),
-                            body.cavity_corner_radius,
+                            None,
                         );
                     }
                 }
@@ -606,29 +571,27 @@ impl<'a> BodyDetails<'a> {
     }
 }
 
-fn blind_bore(detail: &FeatureDetail<'_>, center: Vec2) -> Option<(bool, RoundSection)> {
+fn blind_bore(detail: &OpFeatureDetail<'_>, center: Vec2) -> Option<(bool, RoundSection)> {
     let lead = match detail.semantic? {
         FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole => false,
         FeatureSemantic::HeatSetInsertLead => true,
         _ => return None,
     };
-    let (at, diameter, z, height) = match detail.feature.as_ref() {
-        CaseFeature::RoundSeat {
+    let (at, diameter, z, height) = match &detail.kind {
+        OpFeatureKind::RoundSeat {
             at,
             diameter,
             z,
             height,
-            ..
         } => (*at, *diameter, *z, *height),
-        CaseFeature::ConicalSeat {
+        OpFeatureKind::ConicalSeat {
             at,
             diameter,
             end_diameter,
             z,
             height,
-            ..
         } => (*at, diameter.max(*end_diameter), *z, *height),
-        CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => return None,
+        OpFeatureKind::SupportPrism { .. } | OpFeatureKind::PrismPocket { .. } => return None,
     };
     ((at.x - center.x).abs() < 1e-9 && (at.y - center.y).abs() < 1e-9).then_some((
         lead,
@@ -694,31 +657,9 @@ pub fn body_work(part: &PreparedCaseIR) -> (usize, usize) {
     if part.body.ops.is_empty() {
         for region in &part.regions {
             add(region.outer.len(), 1);
-            for ring in region.holes.iter().chain(&region.cavities) {
+            for ring in region.holes.iter() {
                 add(ring.len(), 1);
             }
-            for gasket in &region.gaskets {
-                add(gasket.outer.len(), 1);
-                for hole in &gasket.holes {
-                    add(hole.len(), 0);
-                }
-            }
-        }
-        for mount in part.body.mounts.iter().flatten() {
-            add(4, 1);
-            if mount.kind == MountKind::Boss {
-                add(4, 1);
-            }
-        }
-        for feature in part.body.features.iter().flatten() {
-            match feature {
-                CaseFeature::SupportPrism { points, .. } => add(points.len(), 1),
-                CaseFeature::PrismPocket { ring, .. } => add(ring.segments.len(), 1),
-                CaseFeature::RoundSeat { .. } | CaseFeature::ConicalSeat { .. } => add(4, 1),
-            }
-        }
-        for opening in part.body.openings.iter().flatten() {
-            add(opening.points.len(), 1);
         }
     } else {
         for op in &part.body.ops {

@@ -472,15 +472,9 @@ pub fn check_specifications(
     for specification in config.hardware.iter().flatten() {
         let target_exists = assembly.bodies.iter().any(|part| {
             part.body.id == specification.part_id
-                && (part
-                    .body
-                    .mounts
+                && crate::case::readers::body_mount_drills(&part.body)
                     .iter()
-                    .flatten()
-                    .any(|mount| mount.id == specification.feature_id)
-                    || crate::case::readers::body_mount_drills(&part.body)
-                        .iter()
-                        .any(|drill| drill.id == specification.feature_id))
+                    .any(|drill| drill.id == specification.feature_id)
         });
         if specification.id.trim().is_empty()
             || !ids.insert(specification.id.clone())

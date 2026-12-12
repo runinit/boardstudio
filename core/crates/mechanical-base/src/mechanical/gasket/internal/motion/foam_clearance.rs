@@ -1,6 +1,6 @@
 use super::super::super::shared::*;
 use super::super::constants::*;
-use crate::case::readers::BodyDetails;
+use crate::case::readers::{BodyDetails, OpFeatureKind};
 use crate::geometry2d::{aabbs_overlap, contour_bounds, points_bounds};
 use crate::mechanical::foam::subtract_foam_exclusions;
 use crate::mechanical::types::expanded_outline;
@@ -58,14 +58,14 @@ fn collect_case_supports(result: &MechanicalAssembly) -> Vec<(Vec<Vec2>, f64, f6
         .filter(|body| {
             matches!(
                 body.body.role,
-                Some(BodyRole::BottomCase | BodyRole::TopCase)
+                BodyRole::BottomCase | BodyRole::TopCase
             )
         })
         .flat_map(|body| BodyDetails::read_features(&body.body))
-        .filter_map(|detail| match detail.feature.into_owned() {
-            CaseFeature::SupportPrism {
+        .filter_map(|detail| match &detail.kind {
+            OpFeatureKind::SupportPrism {
                 points, z, height, ..
-            } => Some((points, z, z + height)),
+            } => Some((points.clone(), *z, z + height)),
             _ => None,
         })
         .collect()
@@ -132,7 +132,7 @@ pub fn clear_foam(
         .case
         .bodies
         .iter_mut()
-        .filter(|body| body.body.role == Some(BodyRole::Foam))
+        .filter(|body| body.body.role == BodyRole::Foam)
     {
         let low = foam.body.z.unwrap_or(0.) - travel;
         let high = foam.body.z.unwrap_or(0.) + foam.body.thickness + travel;

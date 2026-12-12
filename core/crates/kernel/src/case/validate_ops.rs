@@ -12,14 +12,9 @@ pub(super) fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
         return Ok(());
     }
     let body_id = &body.id;
-    if body.pcb_source.is_some()
-        || body.gasket.is_some()
-        || body.features.as_ref().is_some_and(|f| !f.is_empty())
-        || body.openings.as_ref().is_some_and(|o| !o.is_empty())
-        || body.mounts.as_ref().is_some_and(|m| !m.is_empty())
-    {
+    if body.pcb_source.is_some() {
         return Err(format!(
-            "Case body '{body_id}' cannot combine BodyOp ops with legacy features, openings, mounts, gasket, or pcb_source"
+            "Case body '{body_id}' cannot combine BodyOp ops with pcb_source"
         ));
     }
     let mut seen_ids = std::collections::BTreeSet::new();

@@ -889,7 +889,7 @@ pub fn apply_plate_tabs(
         .case
         .bodies
         .iter_mut()
-        .find(|b| b.body.role == Some(BodyRole::Plate))
+        .find(|b| b.body.role == BodyRole::Plate)
         .ok_or("Plate is missing")?
         .contours = result.plate_contours.clone();
     Ok(())
@@ -942,15 +942,9 @@ pub fn subtract_plate_cuts(
         .case
         .bodies
         .iter_mut()
-        .find(|b| b.body.role == Some(BodyRole::Plate))
+        .find(|b| b.body.role == BodyRole::Plate)
         .ok_or("Plate is missing")?;
     plate.contours = result.plate_contours.clone();
-    for id in slot_semantics {
-        plate
-            .body
-            .feature_semantics
-            .insert(id.clone(), FeatureSemantic::ReliefSlot);
-    }
     Ok(())
 }
 
@@ -996,7 +990,7 @@ pub fn push_gasket_element_body(
             vec![],
         )
     });
-    body.body.role = Some(BodyRole::GasketElement);
+    body.body.role = BodyRole::GasketElement;
     result.case.bodies.push(body);
     result.stack.push(MechanicalStackLayer { id, z, thickness });
 }

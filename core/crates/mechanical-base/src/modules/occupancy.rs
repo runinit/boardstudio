@@ -1,5 +1,5 @@
 use super::*;
-use crate::case::readers::BodyDetails;
+use crate::case::readers::{BodyDetails, OpFeatureKind};
 use crate::geometry2d::{intersect_contours, regular_polygon, subtract_polygon as subtract};
 
 struct Solid {
@@ -235,12 +235,15 @@ fn case_overlaps(
             ))
         });
         let supports = details.features.iter().filter_map(|detail| {
-            let CaseFeature::SupportPrism {
+            let OpFeatureKind::SupportPrism {
                 points, z, height, ..
-            } = detail.feature.as_ref()
+            } = &detail.kind
             else {
                 return None;
             };
+            let points = points.clone();
+            let z = *z;
+            let height = *height;
             let clipped = intersect_contours(
                 &[Contour {
                     points: points.clone(),
@@ -248,7 +251,7 @@ fn case_overlaps(
                 }],
                 &shell[..1],
             );
-            (!clipped.is_empty()).then(|| (points.clone(), *z, z + height, false))
+            (!clipped.is_empty()).then(|| (points.clone(), z, z + height, false))
         });
         for (points, low, high, drilled) in bosses.chain(supports) {
             let mut elevations = vec![low, high, base.clamp(low, high), top.clamp(low, high)];
@@ -322,11 +325,7 @@ pub fn attach_case_supports(
                     return false;
                 }
                 let base = body.body.z.unwrap_or(0.0);
-                let boss_z = if body.body.kind == CaseKind::Lid {
-                    base + body.body.wall_height.unwrap_or(0.0) - support.height
-                } else {
-                    base + body.body.thickness
-                };
+                let boss_z = base + body.body.thickness;
                 (boss_z - support.z).abs() <= 1e-5
                     && body.body.thickness.is_finite()
                     && body.body.thickness > 0.0
@@ -356,14 +355,11 @@ pub fn attach_case_supports(
             }
             let entry = &mut bodies[candidates[0]];
             let base = entry.body.z.unwrap_or(0.0);
-            let wall = match entry.body.kind {
-                CaseKind::Plate => 0.0,
-                CaseKind::Tray | CaseKind::Lid => entry
+            let wall = entry
                     .body
                     .wall_height
                     .filter(|height| height.is_finite() && *height > 0.0)
-                    .unwrap_or(0.0),
-            };
+                    .unwrap_or(0.0);
             let mut stock = (base, base + entry.body.thickness + wall);
             for op in &entry.body.ops {
                 if let BodyOp::Extrude { z_min, z_max, .. } = op
@@ -538,7 +534,7 @@ pub fn attach_board_supports(
                     },
                 ],
             );
-            standoff.body.role = Some(BodyRole::Spacer);
+            standoff.body.role = BodyRole::Spacer;
             bodies.push(standoff);
         }
     }

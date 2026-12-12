@@ -95,7 +95,7 @@ pub(super) fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledE
             0.0,
             Vec::new(),
         );
-        shell.body.role = Some(BodyRole::PortInsert);
+        shell.body.role = BodyRole::PortInsert;
         out.bodies.push(shell);
     }
 }

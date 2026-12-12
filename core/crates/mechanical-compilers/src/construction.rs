@@ -117,11 +117,7 @@ fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) 
         role.default_label().to_string()
     };
     let z_min = body.z.unwrap_or(0.0);
-    let wall_height = if body.kind == CaseKind::Plate {
-        0.0
-    } else {
-        body.wall_height.unwrap_or(0.0)
-    };
+    let wall_height = body.wall_height.unwrap_or(0.0);
     let z_max = z_min + body.thickness + wall_height;
     let process_configurable = crate::mechanical::rules::is_mechanical_process_target(&body.id);
     let preset_configurable = process_configurable && !role.is_soft_element();

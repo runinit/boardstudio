@@ -42,11 +42,7 @@ pub fn gasket_seam_z(plate_top: f64, foam: &GasketFoam) -> f64 {
 /// The plate stock starts above the skirt when the legacy plate is also the lid.
 pub fn plate_stock_range(body: &CaseBody) -> (f64, f64) {
     let base = body.z.unwrap_or(0.0);
-    let bottom = if body.kind == CaseKind::Lid {
-        base + body.wall_height.unwrap_or(0.0)
-    } else {
-        base
-    };
+    let bottom = base;
     (bottom, bottom + body.thickness)
 }
 
@@ -74,44 +70,12 @@ pub fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
         return Some(span);
     }
     let z = body.body.z?;
-    let wall_height = if body.body.kind == CaseKind::Plate {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
+    let wall_height = body.body.wall_height.unwrap_or(0.0);
     let top = z + body.body.thickness + wall_height;
     (top > z).then_some((z, top))
 }
 
 /// Returns `(slab_z_min, slab_z_max, wall_z_min, wall_z_max)` for a legacy shell.
-/// Matches `cad/core/src/layered.rs`: `Tray` puts the floor slab below its walls,
-/// `Lid` puts its walls below the roof slab, and `Plate` has only the slab.
-pub fn shell_stock_bands(body: &CaseBody) -> Option<(f64, f64, f64, f64)> {
-    let thickness = body.thickness;
-    let base = body.z.unwrap_or(0.0);
-    if !thickness.is_finite() || thickness <= 0.0 || !base.is_finite() {
-        return None;
-    }
-    let raw_wall = match body.kind {
-        CaseKind::Plate => 0.0,
-        _ => body.wall_height.unwrap_or(0.0),
-    };
-    let wall_height = if raw_wall.is_finite() && raw_wall > 0.0 {
-        raw_wall
-    } else {
-        0.0
-    };
-    Some(match body.kind {
-        CaseKind::Lid => {
-            let wall_top = base + wall_height;
-            (wall_top, wall_top + thickness, base, wall_top)
-        }
-        CaseKind::Tray | CaseKind::Plate => {
-            let floor_top = base + thickness;
-            (base, floor_top, floor_top, floor_top + wall_height)
-        }
-    })
-}
 
 /// Derive the stock Z span `(z_min, z_max)` of a body from its additive
 /// `BodyOp`s (`Extrude`, `UnionPrism`, `UnionCylinder`, `StepRabbet`).

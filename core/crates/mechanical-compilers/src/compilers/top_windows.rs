@@ -210,7 +210,7 @@ impl Cutter<'_> {
             (
                 lo,
                 hi,
-                body_ir.body.kind == CaseKind::Tray,
+                body_ir.body.wall_height.unwrap_or(0.0) > 0.0,
                 body_ir.contours.iter().any(|c| c.hole),
                 body_ir.body.id.clone(),
             )
@@ -496,22 +496,11 @@ fn roof_band(body: &CaseIR) -> Option<(f64, f64)> {
     if !z.is_finite() || !thickness.is_finite() || thickness <= 0.0 {
         return None;
     }
-    match body.body.kind {
-        CaseKind::Plate => Some((z, z + thickness)),
-        CaseKind::Lid => {
-            let wall = body.body.wall_height.unwrap_or(0.0);
-            if !wall.is_finite() || wall < 0.0 {
-                return None;
-            }
-            Some((z + wall, z + wall + thickness))
-        }
-        CaseKind::Tray => {
-            let wall = body.body.wall_height.unwrap_or(0.0);
-            if !wall.is_finite() || wall <= 0.0 {
-                return None;
-            }
-            Some((z + thickness, z + thickness + wall))
-        }
+    let wall = body.body.wall_height.unwrap_or(0.0);
+    if wall.is_finite() && wall > 0.0 {
+        Some((z + thickness, z + thickness + wall))
+    } else {
+        Some((z, z + thickness))
     }
 }
 

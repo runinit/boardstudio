@@ -248,22 +248,15 @@ pub fn plate_case_ir(
         revision,
         contours,
         body: CaseBody {
-            features: None,
-            openings: None,
             id: id.into(),
             name: name.into(),
             board_id: board_id.into(),
-            kind: CaseKind::Plate,
             thickness,
-            clearance: 0.0,
             material_id: None,
             z,
             wall_height: None,
             wall_thickness: None,
-            mounts: None,
-            cavity_corner_radius: None,
             pcb_source: None,
-            gasket: None,
             ..CaseBody::default()
         },
     }

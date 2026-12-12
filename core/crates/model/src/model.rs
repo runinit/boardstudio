@@ -18,11 +18,11 @@ pub use boardstudio_contracts::{
     validate_affine_row_transform,
 };
 pub use boardstudio_contracts::{
-    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
+    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR,
     CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket,
-    GasketContactZone, Mount, MountKind, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
-    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RecessSpec,
+    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic,
+    GasketContactZone, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
     RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
 pub use boardstudio_contracts::{
@@ -56,3 +56,76 @@ pub use self::enclosure::*;
 pub use self::export::*;
 pub use self::mechanical::*;
 pub use self::protocol::*;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MountKind {
+    Hole,
+    Boss,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mount {
+    pub id: String,
+    pub at: Vec2,
+    pub kind: MountKind,
+    #[serde(rename = "holeDiameter")]
+    pub hole_diameter: f64,
+    #[serde(rename = "bossDiameter", skip_serializing_if = "Option::is_none")]
+    pub boss_diameter: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaseOpening {
+    pub points: Vec<Vec2>,
+    pub z: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Gasket {
+    pub inset: f64,
+    pub width: f64,
+    pub depth: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaseKind {
+    Plate,
+    Tray,
+    Lid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CaseFeature {
+    SupportPrism {
+        id: String,
+        points: Vec<Vec2>,
+        z: f64,
+        height: f64,
+    },
+    RoundSeat {
+        id: String,
+        at: Vec2,
+        z: f64,
+        height: f64,
+        diameter: f64,
+    },
+    ConicalSeat {
+        id: String,
+        at: Vec2,
+        z: f64,
+        height: f64,
+        diameter: f64,
+        end_diameter: f64,
+    },
+    PrismPocket {
+        id: String,
+        ring: ExactRing,
+        z: f64,
+        height: f64,
+    },
+}

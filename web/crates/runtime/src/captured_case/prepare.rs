@@ -358,7 +358,7 @@ fn nominal_pcb_reference(
             id: "pcb-reference".into(),
             name: "PCB reference — unpopulated".into(),
             board_id: configuration.board_id.clone(),
-            role: Some(BodyRole::Plate),
+            role: BodyRole::Plate,
             allow_multi_shell: ops.len() > 1,
             ops,
             thickness,

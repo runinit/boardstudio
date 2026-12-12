@@ -3,7 +3,7 @@
 use crate::geometry2d::{polygon_distance, ring_distance as edge_distance, segments_cross};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
-use boardstudio_core_kernel::case::readers::BodyDetails;
+use boardstudio_core_kernel::case::readers::{BodyDetails, OpFeatureDetail, OpFeatureKind};
 mod edits;
 mod spec;
 use edits::color_valid;
@@ -259,7 +259,7 @@ fn check_case_clearance(
     };
     for (body, details) in cases {
         for feature in &details.features {
-            let (id, points, z, height) = feature_footprint(feature.feature.as_ref());
+            let (id, points, z, height) = feature_footprint(feature);
             if z + height >= min_z
                 && z <= max_z
                 && polygon_distance(&points, footprint) < clearance.max(1e-6)
@@ -290,41 +290,37 @@ fn check_case_clearance(
 }
 
 /// `(id, plan boundary, z, height)` of a case feature's solid.
-fn feature_footprint(feature: &CaseFeature) -> (&String, Vec<Vec2>, f64, f64) {
-    match feature {
-        CaseFeature::SupportPrism {
-            id,
+fn feature_footprint<'a>(feature: &'a OpFeatureDetail<'a>) -> (&'a str, Vec<Vec2>, f64, f64) {
+    match &feature.kind {
+        OpFeatureKind::SupportPrism {
             points,
             z,
             height,
-        } => (id, points.clone(), *z, *height),
-        CaseFeature::PrismPocket {
-            id,
+        } => (feature.id, points.clone(), *z, *height),
+        OpFeatureKind::PrismPocket {
             ring,
             z,
             height,
         } => (
-            id,
+            feature.id,
             boardstudio_core_kernel::geometry::tessellate_exact_ring(ring, 0.05),
             *z,
             *height,
         ),
-        CaseFeature::RoundSeat {
-            id,
+        OpFeatureKind::RoundSeat {
             at,
             z,
             height,
             diameter,
-        } => (id, round_boundary(*at, *diameter), *z, *height),
-        CaseFeature::ConicalSeat {
-            id,
+        } => (feature.id, round_boundary(*at, *diameter), *z, *height),
+        OpFeatureKind::ConicalSeat {
             at,
             z,
             height,
             diameter,
             end_diameter,
         } => (
-            id,
+            feature.id,
             round_boundary(*at, diameter.max(*end_diameter)),
             *z,
             *height,
@@ -344,7 +340,7 @@ fn case_shell_collision(
         return false;
     }
     details.regions.iter().any(|region| {
-        let in_cavity = body.kind == CaseKind::Tray
+        let in_cavity = false
             && region.cavities.iter().any(|cavity| {
                 cavity.span.low < min_z
                     && cavity.span.high >= stock.high.min(max_z)
