@@ -1429,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn magnetic_rails_closure_round_trips_and_defaults_format9_fields() {
+    fn magnetic_rails_closure_round_trips_and_defaults_optional_fields() {
         let minimal = json!({
             "kind": "magnetic-rails",
             "stripWidthMm": 3.0,

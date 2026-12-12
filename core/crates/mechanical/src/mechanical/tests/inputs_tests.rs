@@ -35,7 +35,7 @@ fn canonical_configuration_resolves_to_itself() {
 }
 
 #[test]
-fn pair_instance_uses_the_pairs_shared_construction() {
+fn pair_instance_uses_the_pairs_construction() {
     let mut local = configuration("board");
     local.method = PlateMethod::Printed;
     local.plate_thickness = 1.0;
@@ -54,7 +54,7 @@ fn pair_instance_uses_the_pairs_shared_construction() {
         "pair-left-right",
         ["left", "right"],
         pose(0.0, 0.0, 0.0),
-        pair_construction(),
+        pair_construction_fixture(),
         vec![],
     ));
     let document = document_with(board("board", vec![], 1.6), hardware_with_pair);
@@ -90,7 +90,7 @@ fn pair_instance_uses_the_pairs_shared_construction() {
         "pair-a-b",
         ["a", "b"],
         pose(0.0, 0.0, 0.0),
-        pair_construction(),
+        pair_construction_fixture(),
         vec![],
     ));
     let document = document_with(board("board", vec![], 1.6), hardware_with_pair);
@@ -369,7 +369,7 @@ fn linked_fit_document(
         "pair-left-right",
         members,
         pose(0.0, 0.0, 0.0),
-        pair_construction(),
+        pair_construction_fixture(),
         vec![MechanicalFeature {
             id: id.into(),
             kind,

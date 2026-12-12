@@ -602,7 +602,7 @@ fn an_eligible_setup_proposal_establishes_its_pair_on_the_proposed_document() {
     );
     assert_eq!(
         pair.construction,
-        boardstudio_core_mechanical_compilers::mechanical::features::shared_construction(
+        boardstudio_core_mechanical_compilers::mechanical::features::pair_construction(
             &mechanical(&doc, 4.2)
         ),
         "Core derives the pair's shared construction from the reviewed source"
@@ -706,7 +706,7 @@ fn stored_pair(doc: &ProjectDoc, id: &str, first: &str, second: &str) -> Mechani
             rotation: 0.0,
         },
         construction:
-            boardstudio_core_mechanical_compilers::mechanical::features::shared_construction(
+            boardstudio_core_mechanical_compilers::mechanical::features::pair_construction(
                 &mechanical(doc, 4.2),
             ),
         construction_source: first.into(),

@@ -24,9 +24,7 @@
 //!   shared subset, because that member's own configuration stays authoritative.
 //!   A [`MechanicalConstructionOwnership::Pair`] member takes the pair
 //!   construction as authority, so its stored shared subset is only an overlay
-//!   base and may differ. [`MechanicalConstructionOwnership::Legacy`] members
-//!   resolve their shared subset through the legacy overlay in [`super::inputs`],
-//!   which this module does not re-derive, so they are not compared here.
+//!   base and may differ.
 //!
 //! # Stored frames
 //!
@@ -250,31 +248,31 @@ pub fn mirror_rail(mapping: Pose2, rail: &ResolvedMagneticRail) -> ResolvedMagne
 
 /// The shared construction subset of a mechanical configuration.
 ///
-/// Shared by a pair: plate/case `method` and `mount`, `integrated_plate_frame`,
-/// `bottom_style`, `middle_frame`, the dimensional and foam settings
-/// (`plate_thickness`, `plate_foam_thickness`, `bottom_foam_thickness`,
-/// `bottom_thickness`, `plate_to_pcb`, `wall_thickness`, `clearance`), the common
-/// gasket dimensions/material (`gasket`, `gasket_travel`, `opening_allowance`,
-/// `internal_gasket`), manufacturing processes (`part_processes`) and the gasket
-/// layout's common settings.
+/// Shared by a pair: plate/case `method` and `architecture` (which carries the
+/// tray profile/rim, rigid frame flags, and gasket style/compression/closure/
+/// tuning/pad), the dimensional and foam settings (`plate_thickness`,
+/// `plate_foam_thickness`, `bottom_foam_thickness`, `bottom_thickness`,
+/// `plate_to_pcb`, `wall_thickness`, `clearance`), `opening_allowance`,
+/// `attachments`, `exterior_profile`, and manufacturing processes
+/// (`part_processes`).
 ///
-/// Local to each member: `board_id`/`pcb_thickness`, `battery`/`battery_height`,
-/// `mounts`, `closure_mounts`, `openings`, `stabilizers`, `profiles`,
-/// `hardware` and `critical_fits`. The gasket layout's `supports` are local too,
-/// because each half resolves its own anchors against its own contours; they are
-/// not captured here.
-pub fn shared_construction(configuration: &MechanicalConfiguration) -> SharedEnclosureSpec {
+/// Local to each member: `board_id`/`pcb_thickness`, `battery`, `mounts`,
+/// `closure_mounts`, `openings`, `stabilizers`, `profiles`, `hardware` and
+/// `critical_fits`. The gasket `gasket_supports` anchors are local too, because
+/// each half resolves its own anchors against its own contours; they are not
+/// captured here.
+pub fn pair_construction(configuration: &MechanicalConfiguration) -> SharedEnclosureSpec {
     SharedEnclosureSpec::from_configuration(configuration)
 }
 
 /// Writes a pair's shared construction subset onto a member configuration.
 ///
-/// Only the fields captured by [`shared_construction`] are written. Board
+/// Only the fields captured by [`pair_construction`] are written. Board
 /// identity and thickness, batteries, mounts, closure mounts, openings,
 /// stabilizers, profiles, hardware specifications and critical fits are left
-/// untouched, and the member's own gasket supports are preserved. An absent
-/// optional field in `construction` leaves the member's stored value in place,
-/// matching the pair read path in [`super::inputs`].
+/// untouched, and the member's own gasket supports are preserved. Every shared
+/// field is copied unconditionally, so an absent optional field in
+/// `construction` clears the member's stored value.
 pub fn apply_construction(
     configuration: &mut MechanicalConfiguration,
     construction: &SharedEnclosureSpec,

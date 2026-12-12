@@ -245,10 +245,14 @@ pub(super) fn link_pair_closure_proposals(
 }
 
 fn unique_pair_closure_id(base: &str, used: &std::collections::BTreeSet<String>) -> String {
-    (2usize..)
-        .map(|suffix| format!("{base}_{suffix}"))
-        .find(|candidate| !used.contains(candidate))
-        .unwrap_or_else(|| base.to_owned())
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
 }
 
 /// The pair an instance target belongs to, by its index in the document's pairs.

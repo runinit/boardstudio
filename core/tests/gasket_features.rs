@@ -1865,8 +1865,7 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
             mechanical_disabled: false,
             mechanical_identity_reservation: None,
         };
-    let shared_construction =
-        boardstudio_core::mechanical::features::shared_construction(&left_cfg);
+    let pair_construction = boardstudio_core::mechanical::features::pair_construction(&left_cfg);
     doc.hardware = Some(HardwareConfiguration {
         topology: HardwareTopology::Split,
         transport: HardwareTransport::None,
@@ -1883,7 +1882,7 @@ fn asymmetric_physical_hardware_pair_resolves_magnetic_rails_across_both_halves(
                 rotation: 0.0,
             },
             construction_source: "left".into(),
-            construction: shared_construction,
+            construction: pair_construction,
             halves: None,
             features: Vec::new(),
         }],

@@ -59,7 +59,7 @@ fn consistent_pair(features: Vec<MechanicalFeature>) -> MechanicalMirrorPair {
         "pair-left-right",
         ["left", "right"],
         pose(0.0, 0.0, 0.0),
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         features,
     )
 }
@@ -121,7 +121,7 @@ fn validate_rejects_each_inconsistent_pair_shape() {
         "pair-right-third",
         ["right", "third"],
         pose(0.0, 0.0, 0.0),
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         vec![],
     );
     let two_pairs = doc(
@@ -182,7 +182,7 @@ fn validate_rejects_each_inconsistent_pair_shape() {
             "pair-left-right",
             ["left", "right"],
             mapping,
-            shared_construction(&configuration("board")),
+            pair_construction(&configuration("board")),
             vec![],
         );
         cases.push(("non-finite mapping", pair_doc(pair)));
@@ -265,7 +265,7 @@ fn linked_mount_derives_the_reflected_counterpart_at_the_mapped_point() {
         "pair-left-right",
         ["left", "right"],
         mapping,
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         vec![feature.clone()],
     );
 
@@ -312,7 +312,7 @@ fn asymmetric_opening_keeps_vertex_ids_reverses_winding_and_preserves_z_and_heig
         "pair-left-right",
         ["left", "right"],
         mapping,
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         vec![feature.clone()],
     );
 
@@ -382,7 +382,7 @@ fn forward_and_inverse_maps_round_trip_an_asymmetric_feature() {
         "pair-left-right",
         ["left", "right"],
         mapping,
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         vec![feature.clone()],
     );
 
@@ -420,7 +420,7 @@ fn forward_and_inverse_maps_round_trip_an_asymmetric_feature() {
         "pair-left-right",
         ["left", "right"],
         mapping,
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         vec![mount_feature.clone()],
     );
     let derived = counterpart(&pair, &mount_feature, "right")
@@ -454,7 +454,7 @@ fn same_pcb_opposite_flip_and_distinct_pcb_mappings_reflect_the_counterpart() {
         "pair-reused",
         ["left", "right"],
         pose(80.0, 0.0, 0.0),
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         vec![],
     );
     let feature = linked_mount_feature("feature-1", "left", "mount-1", Vec2 { x: 10.0, y: 5.0 });
@@ -469,7 +469,7 @@ fn same_pcb_opposite_flip_and_distinct_pcb_mappings_reflect_the_counterpart() {
         "pair-distinct",
         ["left", "right"],
         pose(120.0, -5.0, 90.0),
-        shared_construction(&configuration("board")),
+        pair_construction(&configuration("board")),
         vec![],
     );
     let derived = counterpart(&distinct, &feature, "left").unwrap().unwrap();
@@ -618,7 +618,7 @@ fn mirror_rail_mirrors_resolved_geometry_tangent_normal_and_disc_centers() {
 }
 
 #[test]
-fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_untouched() {
+fn pair_construction_round_trips_the_shared_subset_and_leaves_local_fields_untouched() {
     let mut configuration = configuration("board");
     configuration.method = PlateMethod::Cnc;
     configuration.plate_thickness = 7.0;
@@ -686,7 +686,7 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     configuration.hardware = Some(vec![hardware_specification("hardware-1")]);
     configuration.critical_fits = Some(vec![critical_fit("fit-1")]);
 
-    let construction = shared_construction(&configuration);
+    let construction = pair_construction(&configuration);
     assert_eq!(construction.method, PlateMethod::Cnc);
     assert_eq!(construction.architecture, architecture);
     assert_eq!(construction.plate_thickness, 7.0);
@@ -711,7 +711,7 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     applied.exterior_profile = ExteriorProfileSpec::default();
     apply_construction(&mut applied, &construction);
 
-    assert_eq!(shared_construction(&applied), construction);
+    assert_eq!(pair_construction(&applied), construction);
     // Local fields, including the member's own gasket supports, are untouched.
     assert_eq!(applied.board_id, configuration.board_id);
     assert_eq!(applied.pcb_thickness, configuration.pcb_thickness);
@@ -731,6 +731,18 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     apply_construction(&mut without_supports, &construction);
     assert!(without_supports.gasket_supports.is_empty());
     assert_eq!(without_supports.battery, configuration.battery);
+
+    // An absent optional shared field clears the member's stored value, so a
+    // pair edit that removes it reads back identically on both halves.
+    let mut cleared = construction.clone();
+    cleared.opening_allowance = None;
+    cleared.part_processes = None;
+    let mut member = configuration.clone();
+    member.opening_allowance = Some(9.0);
+    apply_construction(&mut member, &cleared);
+    assert_eq!(member.opening_allowance, None);
+    assert_eq!(member.part_processes, None);
+    assert_eq!(pair_construction(&member), cleared);
 }
 
 #[test]

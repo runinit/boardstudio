@@ -400,7 +400,7 @@ pub struct MechanicalBattery {
     pub angle_deg: f64,
     /// Whether solid wedged cases carve a pocket below the flat floor so the
     /// cell tucks into the typing-angle wedge rather than deepening the whole
-    /// case. Defaults to `true` (and is omitted in v9 JSON when `true`).
+    /// case. Defaults to `true` (and is omitted in JSON when `true`).
     #[serde(
         default = "crate::model::components::default_true",
         skip_serializing_if = "crate::model::components::is_true"

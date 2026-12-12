@@ -391,7 +391,7 @@ pub fn mirror_pair(
 }
 
 /// Pair construction used by the inputs-suite overlay tests.
-pub fn pair_construction() -> SharedEnclosureSpec {
+pub fn pair_construction_fixture() -> SharedEnclosureSpec {
     serde_json::from_value(json!({
         "method": "cnc",
         "architecture": { "kind": "rigid", "integratedPlateFrame": true },

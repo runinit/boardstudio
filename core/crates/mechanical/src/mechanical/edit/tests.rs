@@ -557,7 +557,7 @@ fn linking_a_pair_shares_construction_and_sets_both_ownerships() {
     // The source's shared construction excludes its board-local mounts.
     assert_eq!(
         pair.construction,
-        features::shared_construction(&edit_configuration())
+        features::pair_construction(&edit_configuration())
     );
     assert_eq!(pair.features.len(), 1);
     assert_eq!(pair.features[0].author, "left");
@@ -2268,7 +2268,7 @@ fn assert_foreign_pair_initializes(
         id: "pair-left-right".into(),
         members: ["left".into(), "right".into()],
         mapping: pose(0.0, 0.0, 0.0),
-        construction: features::shared_construction(&edit_configuration()),
+        construction: features::pair_construction(&edit_configuration()),
         construction_source: "left".into(),
         halves: None,
         features: Vec::new(),
@@ -2658,7 +2658,7 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         id: "pair-left-right".into(),
         members: ["left".into(), "right".into()],
         mapping: pose(0.0, 0.0, 0.0),
-        construction: features::shared_construction(&edit_configuration()),
+        construction: features::pair_construction(&edit_configuration()),
         construction_source: "left".into(),
         halves: None,
         features: vec![MechanicalFeature {

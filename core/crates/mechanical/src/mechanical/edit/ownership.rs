@@ -154,8 +154,8 @@ pub(super) fn persist_paired_feature_edit(
             remove_feature(local, kind, &id);
         }
     }
-    let before_shared = features::shared_construction(before);
-    let after_shared = features::shared_construction(after);
+    let before_shared = features::pair_construction(before);
+    let after_shared = features::pair_construction(after);
     if before_shared != after_shared {
         pair_touched = true;
         pair_mut_at(doc, pair_index)?.construction = after_shared;
@@ -564,7 +564,7 @@ pub(super) fn link_mirror_pair(
         .configuration,
     ];
     let source_index = usize::from(construction_source != first);
-    let construction = features::shared_construction(&configurations[source_index]);
+    let construction = features::pair_construction(&configurations[source_index]);
 
     let mut pair = MechanicalMirrorPair {
         id: pair_id.clone(),

@@ -558,7 +558,7 @@ mod tests {
         let mut doc = adoption_fixture();
         let mut cfg = doc.mechanical.take().unwrap();
         cfg.closure_mounts = Some(Vec::new());
-        let shared = boardstudio_core_mechanical::mechanical::features::shared_construction(&cfg);
+        let shared = boardstudio_core_mechanical::mechanical::features::pair_construction(&cfg);
         let stale_magnet = boardstudio_model::model::Mount {
             id: "magnet:outline-0:0".into(),
             at: Vec2 { x: 10.0, y: 10.0 },

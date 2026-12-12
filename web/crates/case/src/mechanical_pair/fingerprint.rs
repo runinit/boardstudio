@@ -171,8 +171,8 @@ fn link_fingerprint(
         quoted(&members[0]),
         quoted(&members[1]),
         format!("flipped:{first_flipped}:{second_flipped}"),
-        encoded(&features::shared_construction(&first))?,
-        encoded(&features::shared_construction(&second))?,
+        encoded(&features::pair_construction(&first))?,
+        encoded(&features::pair_construction(&second))?,
         matched.join(","),
     ]
     .join("|"))

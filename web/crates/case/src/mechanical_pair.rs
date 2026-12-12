@@ -842,7 +842,7 @@ mod magnetic_rail_tests {
                 at: Vec2 { x: 0.0, y: 0.0 },
                 rotation: 0.0,
             },
-            construction: features::shared_construction(&left),
+            construction: features::pair_construction(&left),
             construction_source: "left".into(),
             halves: None,
             features: vec![

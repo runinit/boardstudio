@@ -4,7 +4,7 @@ use crate::geometry2d::{add, points_bounds, scale};
 use crate::mechanical::build_live_snapshot;
 use crate::test_support::{
     assert_close, assert_point, edit_configuration, hardware, mirror_pair, mounting_hole_template,
-    pair_construction, part_at, pose, rect_points as rect, rectangle, switch_document,
+    pair_construction_fixture, part_at, pose, rect_points as rect, rectangle, switch_document,
 };
 use boardstudio_model::mechanical::change::MechanicalTarget;
 use serde_json::json;
@@ -237,7 +237,7 @@ fn tadpole_geometry_asymmetric_mirror_and_lowering() {
         "pair",
         ["left", "right"],
         mapping,
-        pair_construction(),
+        pair_construction_fixture(),
         vec![],
     ));
     document.hardware = Some(hw);
@@ -660,7 +660,7 @@ fn mirrored_partner_coordinates_follow_the_pair_map_from_either_member() {
         "pair",
         ["left", "right"],
         mapping,
-        pair_construction(),
+        pair_construction_fixture(),
         vec![],
     ));
     document.hardware = Some(hardware);
@@ -2177,7 +2177,7 @@ fn mirror_partner_respects_pair_feature_membership_and_partner_feature_ids() {
             members: ["left".into(), "right".into()],
             mapping: pose(125.0, 0.0, 0.0),
             construction_source: "left".into(),
-            construction: pair_construction(),
+            construction: pair_construction_fixture(),
             halves: None,
             features: vec![
                 MechanicalFeature {

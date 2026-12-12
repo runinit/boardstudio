@@ -159,7 +159,7 @@ mod tests {
             "pair",
             ["left", "right"],
             pose(200.0, 0.0, 0.0),
-            pair_construction(),
+            pair_construction_fixture(),
             vec![],
         );
         pair.construction_source = "left".into();
