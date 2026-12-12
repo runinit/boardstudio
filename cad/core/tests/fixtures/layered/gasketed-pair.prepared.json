@@ -7,104 +7,183 @@
         "id": "gasket-tray",
         "name": "gasket-tray",
         "boardId": "bench",
-        "kind": "tray",
         "thickness": 2.0,
-        "clearance": 0.0,
         "z": 0.0,
         "wallHeight": 6.0,
         "wallThickness": 4.0,
-        "gasket": {
-          "inset": 1.0,
-          "width": 1.0,
-          "depth": 0.5
-        }
-      },
-      "regions": [
-        {
-          "outer": [
-            {
-              "x": 0.0,
-              "y": 0.0
-            },
-            {
-              "x": 60.0,
-              "y": 0.0
-            },
-            {
-              "x": 60.0,
-              "y": 40.0
-            },
-            {
-              "x": 0.0,
-              "y": 40.0
-            }
-          ],
-          "holes": [],
-          "cavities": [
-            [
-              {
-                "x": 4.0,
-                "y": 36.0
+        "role": "bottom-case",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "stock",
+            "outer": {
+              "start": {
+                "x": 0.0,
+                "y": 0.0
               },
-              {
-                "x": 4.0,
-                "y": 4.0
-              },
-              {
-                "x": 56.0,
-                "y": 4.0
-              },
-              {
-                "x": 56.0,
-                "y": 36.0
-              }
-            ]
-          ],
-          "gaskets": [
-            {
-              "outer": [
+              "segments": [
                 {
-                  "x": 1.0,
-                  "y": 39.0
+                  "kind": "line",
+                  "end": {
+                    "x": 60.0,
+                    "y": 0.0
+                  }
                 },
                 {
-                  "x": 1.0,
-                  "y": 1.0
+                  "kind": "line",
+                  "end": {
+                    "x": 60.0,
+                    "y": 40.0
+                  }
                 },
                 {
-                  "x": 59.0,
-                  "y": 1.0
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 40.0
+                  }
                 },
                 {
-                  "x": 59.0,
-                  "y": 39.0
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
                 }
-              ],
-              "holes": [
-                [
-                  {
-                    "x": 2.0,
-                    "y": 38.0
-                  },
-                  {
+              ]
+            },
+            "zMin": 0.0,
+            "zMax": 8.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "gasket-0",
+            "ring": {
+              "start": {
+                "x": 1.0,
+                "y": 39.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 59.0,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 59.0,
+                    "y": 39.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 1.0,
+                    "y": 39.0
+                  }
+                }
+              ]
+            },
+            "zMin": 7.5,
+            "zMax": 8.0
+          },
+          {
+            "op": "union-prism",
+            "id": "gasket-0:island-0",
+            "ring": {
+              "start": {
+                "x": 2.0,
+                "y": 38.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
                     "x": 2.0,
                     "y": 2.0
-                  },
-                  {
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
                     "x": 58.0,
                     "y": 2.0
-                  },
-                  {
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
                     "x": 58.0,
                     "y": 38.0
                   }
-                ]
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 2.0,
+                    "y": 38.0
+                  }
+                }
               ]
-            }
-          ],
-          "mounts": []
-        }
-      ]
+            },
+            "zMin": 7.5,
+            "zMax": 8.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "cavity-0",
+            "ring": {
+              "start": {
+                "x": 4.0,
+                "y": 36.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.0,
+                    "y": 36.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.0,
+                    "y": 36.0
+                  }
+                }
+              ]
+            },
+            "zMin": 2.0,
+            "zMax": 8.0
+          }
+        ]
+      },
+      "regions": []
     },
     {
       "revision": 1,
@@ -112,104 +191,183 @@
         "id": "gasket-lid",
         "name": "gasket-lid",
         "boardId": "bench",
-        "kind": "lid",
         "thickness": 2.0,
-        "clearance": 0.0,
         "z": 12.0,
         "wallHeight": 6.0,
         "wallThickness": 4.0,
-        "gasket": {
-          "inset": 1.0,
-          "width": 1.0,
-          "depth": 0.5
-        }
-      },
-      "regions": [
-        {
-          "outer": [
-            {
-              "x": 0.0,
-              "y": 0.0
-            },
-            {
-              "x": 60.0,
-              "y": 0.0
-            },
-            {
-              "x": 60.0,
-              "y": 40.0
-            },
-            {
-              "x": 0.0,
-              "y": 40.0
-            }
-          ],
-          "holes": [],
-          "cavities": [
-            [
-              {
-                "x": 4.0,
-                "y": 36.0
+        "role": "top-case",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "stock",
+            "outer": {
+              "start": {
+                "x": 0.0,
+                "y": 0.0
               },
-              {
-                "x": 4.0,
-                "y": 4.0
-              },
-              {
-                "x": 56.0,
-                "y": 4.0
-              },
-              {
-                "x": 56.0,
-                "y": 36.0
-              }
-            ]
-          ],
-          "gaskets": [
-            {
-              "outer": [
+              "segments": [
                 {
-                  "x": 1.0,
-                  "y": 39.0
+                  "kind": "line",
+                  "end": {
+                    "x": 60.0,
+                    "y": 0.0
+                  }
                 },
                 {
-                  "x": 1.0,
-                  "y": 1.0
+                  "kind": "line",
+                  "end": {
+                    "x": 60.0,
+                    "y": 40.0
+                  }
                 },
                 {
-                  "x": 59.0,
-                  "y": 1.0
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 40.0
+                  }
                 },
                 {
-                  "x": 59.0,
-                  "y": 39.0
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
                 }
-              ],
-              "holes": [
-                [
-                  {
-                    "x": 2.0,
-                    "y": 38.0
-                  },
-                  {
+              ]
+            },
+            "zMin": 12.0,
+            "zMax": 20.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "gasket-0",
+            "ring": {
+              "start": {
+                "x": 1.0,
+                "y": 39.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 59.0,
+                    "y": 1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 59.0,
+                    "y": 39.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 1.0,
+                    "y": 39.0
+                  }
+                }
+              ]
+            },
+            "zMin": 12.0,
+            "zMax": 12.5
+          },
+          {
+            "op": "union-prism",
+            "id": "gasket-0:island-0",
+            "ring": {
+              "start": {
+                "x": 2.0,
+                "y": 38.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
                     "x": 2.0,
                     "y": 2.0
-                  },
-                  {
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
                     "x": 58.0,
                     "y": 2.0
-                  },
-                  {
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
                     "x": 58.0,
                     "y": 38.0
                   }
-                ]
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 2.0,
+                    "y": 38.0
+                  }
+                }
               ]
-            }
-          ],
-          "mounts": []
-        }
-      ]
+            },
+            "zMin": 12.0,
+            "zMax": 12.5
+          },
+          {
+            "op": "subtract-prism",
+            "id": "cavity-0",
+            "ring": {
+              "start": {
+                "x": 4.0,
+                "y": 36.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 56.0,
+                    "y": 36.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 4.0,
+                    "y": 36.0
+                  }
+                }
+              ]
+            },
+            "zMin": 12.0,
+            "zMax": 18.0
+          }
+        ]
+      },
+      "regions": []
     }
   ]
 }

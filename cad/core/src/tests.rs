@@ -259,7 +259,7 @@ fn self_crossing_profiles_are_rejected_as_invalid_contours() {
                 vec![],
             )],
         )),
-        "self-intersecting",
+        "self-touching",
         "crossing contour must not create a solid",
     );
 
@@ -276,7 +276,7 @@ fn self_crossing_profiles_are_rejected_as_invalid_contours() {
                 vec![],
             )],
         )),
-        "zero-area ring",
+        "self-touching",
         "zero-area bow-tie must not create a solid",
     );
 }
@@ -291,7 +291,7 @@ fn non_finite_contours_are_rejected() {
                 vec![],
             )],
         )),
-        "non-finite",
+        "endpoint is invalid",
         "non-finite contour must not create a solid",
     );
 }
@@ -315,7 +315,7 @@ fn holes_must_be_strictly_inside_and_disjoint() {
             ProfileKind::Plate,
             vec![region(outer.clone(), vec![outside])],
         )),
-        "strictly inside",
+        "no fully containing material owner",
         "outside hole must be rejected",
     );
 
@@ -336,7 +336,7 @@ fn holes_must_be_strictly_inside_and_disjoint() {
             ProfileKind::Plate,
             vec![region(outer, vec![first, nested])],
         )),
-        "must not be nested",
+        "hole interiors overlap or touch",
         "nested holes must be rejected",
     );
 }

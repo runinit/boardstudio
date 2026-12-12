@@ -126,20 +126,70 @@ fn step_products(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn holed_plate() -> PreparedCaseIR {
+type Polygon = Vec<boardstudio_contracts::Vec2>;
+
+/// The holed-plate fixture's outer and hole contours.
+fn holed_plate_contours() -> (Polygon, Vec<Polygon>) {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../test/fixtures/holed-plate.json")).unwrap();
+    let contours = fixture["bodies"][0]["contours"].as_array().unwrap();
+    let points = |c: &serde_json::Value| serde_json::from_value(c["points"].clone()).unwrap();
+    let outer = points(contours.iter().find(|c| c["hole"] == false).unwrap());
+    let holes = contours
+        .iter()
+        .filter(|c| c["hole"] == true)
+        .map(points)
+        .collect();
+    (outer, holes)
+}
+
+/// The holed-plate fixture body, re-authored as one 2 mm `Extrude` of `outer` and `holes`.
+fn plate_ir(outer: &[boardstudio_contracts::Vec2], holes: &[Polygon]) -> PreparedCaseIR {
+    use boardstudio_contracts::{BodyOp, BodyRole, ExactRing};
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../../../test/fixtures/holed-plate.json")).unwrap();
     let body = &fixture["bodies"][0];
-    assert_eq!(body["body"]["kind"], "plate");
-    assert_eq!(body["body"]["clearance"], 0);
-    let contours = body["contours"].as_array().unwrap();
-    let outer = contours.iter().find(|c| c["hole"] == false).unwrap()["points"].clone();
-    let holes: Vec<_> = contours
-        .iter()
-        .filter(|c| c["hole"] == true)
-        .map(|c| c["points"].clone())
-        .collect();
-    serde_json::from_value(serde_json::json!({"revision":body["revision"],"body":body["body"],"regions":[{"outer":outer,"holes":holes,"cavities":[],"gaskets":[],"mounts":[]}]})).unwrap()
+    let mut ir: PreparedCaseIR = serde_json::from_value(
+        serde_json::json!({"revision": body["revision"], "body": body["body"], "regions": []}),
+    )
+    .unwrap();
+    assert_eq!(ir.body.role, BodyRole::Plate);
+    ir.body.ops = vec![BodyOp::Extrude {
+        id: "stock".into(),
+        outer: ExactRing::from_polygon(outer),
+        holes: holes
+            .iter()
+            .map(|hole| ExactRing::from_polygon(hole))
+            .collect(),
+        z_min: 0.,
+        z_max: ir.body.thickness,
+        semantic: None,
+    }];
+    ir
+}
+
+fn holed_plate() -> PreparedCaseIR {
+    let (outer, holes) = holed_plate_contours();
+    plate_ir(&outer, &holes)
+}
+
+/// Move the stock extrude to `z..z + thickness`, keeping the body fields in step.
+fn set_stock_span(ir: &mut PreparedCaseIR, z: f64, thickness: f64) {
+    let boardstudio_contracts::BodyOp::Extrude { z_min, z_max, .. } = &mut ir.body.ops[0] else {
+        panic!("stock extrude");
+    };
+    (*z_min, *z_max) = (z, z + thickness);
+    ir.body.z = Some(z);
+    ir.body.thickness = thickness;
+}
+
+/// Flip the stock ring's first coordinate to -0 without changing geometry.
+fn sign_flip_zero(ir: &mut PreparedCaseIR) {
+    let boardstudio_contracts::BodyOp::Extrude { outer, .. } = &mut ir.body.ops[0] else {
+        panic!("stock extrude");
+    };
+    assert_eq!(outer.start.x, 0.);
+    outer.start.x = -0.;
 }
 
 fn mesh_volume(mesh: &MeshData) -> f64 {
@@ -174,8 +224,9 @@ fn exact_consumers_upgrade_mesh_only_layered_case_entries() {
     assert_upgrades(tray, None);
 
     let mut two_piece = plain_plate();
-    let outer = ExactRing::from_polygon(&two_piece.regions[0].outer);
-    let pocket = ExactRing::from_polygon(&holed_plate().regions[0].holes[0]);
+    let (outer, holes) = holed_plate_contours();
+    let outer = ExactRing::from_polygon(&outer);
+    let pocket = ExactRing::from_polygon(&holes[0]);
     two_piece.body.ops = vec![
         BodyOp::Extrude {
             id: "stock".into(),
@@ -509,8 +560,7 @@ fn warm_hits_share_geometry_without_rebuilding() {
     edited.body.name = "New name".into();
     edited.body.board_id = "another-board".into();
     edited.body.material_id = Some("brass".into());
-    edited.body.clearance = -0.;
-    edited.regions[0].outer[0].x = -0.;
+    sign_flip_zero(&mut edited);
     assert!(cache::same_geometry(&body, &edited));
     let second = preview_body_data(&edited, scope, false, |phase| panic!("unexpected {phase}"))
         .unwrap()
@@ -542,8 +592,7 @@ fn analysis_reuses_preview_geometry_across_visual_identity_and_signed_zero() {
     let mut edited = body;
     edited.body.board_id = "another-board".into();
     edited.body.material_id = Some("brass".into());
-    edited.body.clearance = -0.;
-    edited.regions[0].outer[0].x = -0.;
+    sign_flip_zero(&mut edited);
     let analysis = cache::analysis_body(&edited).unwrap();
     assert!(std::rc::Rc::ptr_eq(
         preview.model.as_ref().unwrap(),
@@ -583,7 +632,7 @@ fn unscoped_exact_consumers_prefer_exact_geometry_over_newer_preview_meshes() {
 fn caller_key_cannot_override_geometry_or_scope_identity() {
     let first = holed_plate();
     let mut changed = first.clone();
-    changed.body.thickness = 3.;
+    set_stock_span(&mut changed, 0., 3.);
     let a = preview_body_data(&first, "untrusted-key", false, |_| Ok(()))
         .unwrap()
         .0;
@@ -704,9 +753,7 @@ fn stale_assembly_and_unsafe_revision_fail_even_with_warm_cache() {
 }
 
 fn plain_plate() -> PreparedCaseIR {
-    let mut body = holed_plate();
-    body.regions[0].holes.clear();
-    body
+    plate_ir(&holed_plate_contours().0, &[])
 }
 
 #[test]
@@ -738,7 +785,7 @@ fn an_assembly_retains_all_models_while_its_cache_evicts_earlier_bodies() {
     let mut keys = Vec::new();
     for i in 0..65 {
         let mut body = plain_plate();
-        body.body.z = Some(i as f64 * 3.);
+        set_stock_span(&mut body, i as f64 * 3., 2.);
         body.body.id = format!("body-{i}");
         body.body.name = format!("Body{i}");
         ir.bodies.push(body);
@@ -765,15 +812,26 @@ fn an_assembly_retains_all_models_while_its_cache_evicts_earlier_bodies() {
 
 #[test]
 fn the_solid_budget_refuses_to_retain_a_257_component_model() {
+    use boardstudio_contracts::{BodyOp, ExactRing};
+    let (outer, _) = holed_plate_contours();
     let mut body = plain_plate();
-    let region = body.regions.remove(0);
-    for i in 0..257 {
-        let mut next = region.clone();
-        for p in &mut next.outer {
-            p.x += i as f64 * 200.;
-        }
-        body.regions.push(next);
-    }
+    body.body.ops = (0..257)
+        .map(|i| {
+            let mut next = outer.clone();
+            for p in &mut next {
+                p.x += i as f64 * 200.;
+            }
+            BodyOp::Extrude {
+                id: format!("stock-{i}"),
+                outer: ExactRing::from_polygon(&next),
+                holes: vec![],
+                z_min: 0.,
+                z_max: body.body.thickness,
+                semantic: None,
+            }
+        })
+        .collect();
+    body.body.allow_multi_shell = true;
     let entry = cache::body(&body, "solid-budget", false, &mut |_| Ok(())).unwrap();
     assert!(
         entry.exact_model().unwrap().cache_complexity().0 > 256,
@@ -788,8 +846,7 @@ fn the_solid_budget_refuses_to_retain_a_257_component_model() {
 }
 
 fn dense_plate(vertices: usize) -> PreparedCaseIR {
-    let mut body = plain_plate();
-    body.regions[0].outer = (0..vertices)
+    let outer: Polygon = (0..vertices)
         .map(|i| {
             let a = std::f64::consts::TAU * i as f64 / vertices as f64;
             boardstudio_contracts::Vec2 {
@@ -798,7 +855,7 @@ fn dense_plate(vertices: usize) -> PreparedCaseIR {
             }
         })
         .collect();
-    body
+    plate_ir(&outer, &[])
 }
 
 #[test]

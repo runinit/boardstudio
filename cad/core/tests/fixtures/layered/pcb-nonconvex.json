@@ -4,70 +4,99 @@
     "id": "pcb-nonconvex",
     "name": "pcb-nonconvex",
     "boardId": "pcb-board",
-    "kind": "plate",
     "thickness": 1.6,
-    "clearance": 0.0
+    "role": "plate",
+    "ops": [
+      {
+        "op": "extrude",
+        "id": "stock",
+        "outer": {
+          "start": {
+            "x": 0,
+            "y": 0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 30,
+                "y": 0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 30,
+                "y": 10
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 15,
+                "y": 10
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 10,
+                "y": 20
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 0,
+                "y": 20
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          ]
+        },
+        "zMin": 0.0,
+        "zMax": 1.6
+      },
+      {
+        "op": "subtract-cylinder",
+        "id": "hole:drill-a",
+        "at": {
+          "x": 5,
+          "y": 5
+        },
+        "radius": 1.0,
+        "zMin": 0.0,
+        "zMax": 1.6
+      },
+      {
+        "op": "subtract-cylinder",
+        "id": "hole:drill-b",
+        "at": {
+          "x": 25,
+          "y": 5
+        },
+        "radius": 0.5,
+        "zMin": 0.0,
+        "zMax": 1.6
+      },
+      {
+        "op": "subtract-cylinder",
+        "id": "hole:drill-c",
+        "at": {
+          "x": 5,
+          "y": 15
+        },
+        "radius": 0.75,
+        "zMin": 0.0,
+        "zMax": 1.6
+      }
+    ]
   },
-  "regions": [
-    {
-      "outer": [
-        {
-          "x": 0,
-          "y": 0
-        },
-        {
-          "x": 30,
-          "y": 0
-        },
-        {
-          "x": 30,
-          "y": 10
-        },
-        {
-          "x": 15,
-          "y": 10
-        },
-        {
-          "x": 10,
-          "y": 20
-        },
-        {
-          "x": 0,
-          "y": 20
-        }
-      ],
-      "holes": [],
-      "cavities": [],
-      "gaskets": [],
-      "mounts": [
-        {
-          "id": "drill-a",
-          "kind": "hole",
-          "at": {
-            "x": 5,
-            "y": 5
-          },
-          "holeDiameter": 2
-        },
-        {
-          "id": "drill-b",
-          "kind": "hole",
-          "at": {
-            "x": 25,
-            "y": 5
-          },
-          "holeDiameter": 1
-        },
-        {
-          "id": "drill-c",
-          "kind": "hole",
-          "at": {
-            "x": 5,
-            "y": 15
-          },
-          "holeDiameter": 1.5
-        }
-      ]
-    }
-  ]
+  "regions": []
 }

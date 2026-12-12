@@ -3,7 +3,9 @@ pub(super) mod ring;
 use super::feature::{Feature, circle};
 use super::region;
 use cavalier_contours::{core::math::Vector2, polyline::*};
-pub(super) use parse::{cavity_polygon, exact_ring_to_ring, polygon};
+pub(super) use parse::exact_ring_to_ring;
+#[cfg(test)]
+pub(super) use parse::polygon;
 pub(in crate::layered) use ring::{
     AABB_DISJOINT_EPS, POSITION_EPS, aabb_disjoint, along, ccw, collapse_micro_segments, cross,
     dot, line_ring, sub,
@@ -721,39 +723,6 @@ pub(super) fn offset_ring(ring: &Ring, signed_distance: f64, id: &str) -> Result
 pub(super) fn subtract_profile(a: &Profile, b: &Profile) -> Result<Profile, String> {
     region::subtract_profile(a, b)
 }
-pub(super) fn check_cone_opening(
-    cone: &Feature,
-    opening: &Feature,
-    low: f64,
-    high: f64,
-) -> Result<(), String> {
-    let context = || {
-        format!(
-            "opening '{}' and conical seat '{}' at z={low}..{high}",
-            opening.id, cone.id
-        )
-    };
-    let (center, _, _) = cone.cone.ok_or("missing conical support")?;
-    let (r0, r1) = (cone.radius_at(low), cone.radius_at(high));
-    let max_circle = circle(center, r0.max(r1), &cone.id);
-    let (overlap, _, relation) = pair(&max_circle, &opening.ring, BooleanOp::And)
-        .map_err(|error| format!("{}: {error}", context()))?;
-    if overlap.is_empty() || matches!(relation, BooleanResultInfo::Pline1InsidePline2) {
-        return Ok(());
-    }
-    // A cutter wholly inside the smallest section is redundant throughout this band.
-    if matches!(relation, BooleanResultInfo::Pline2InsidePline1)
-        && contained(&circle(center, r0.min(r1), &cone.id), &opening.ring)
-            .map_err(|error| format!("{}: {error}", context()))?
-    {
-        return Ok(());
-    }
-    Err(format!(
-        "opening '{}' clips conical seat '{}' in z={low}..{high}",
-        opening.id, cone.id
-    ))
-}
-
 pub(super) fn check_contained_cone(
     p: &Profile,
     f: &Feature,

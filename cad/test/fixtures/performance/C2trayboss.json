@@ -4,461 +4,617 @@
     {
       "revision": 1,
       "body": {
-        "openings": [
-          {
-            "points": [
-              {
-                "x": 8.0,
-                "y": -1.0
-              },
-              {
-                "x": 16.0,
-                "y": -1.0
-              },
-              {
-                "x": 16.0,
-                "y": 4.0
-              },
-              {
-                "x": 8.0,
-                "y": 4.0
-              }
-            ],
-            "z": 3.0,
-            "height": 3.0
-          },
-          {
-            "points": [
-              {
-                "x": 26.0,
-                "y": -1.0
-              },
-              {
-                "x": 34.0,
-                "y": -1.0
-              },
-              {
-                "x": 34.0,
-                "y": 4.0
-              },
-              {
-                "x": 26.0,
-                "y": 4.0
-              }
-            ],
-            "z": 3.0,
-            "height": 3.0
-          },
-          {
-            "points": [
-              {
-                "x": 44.0,
-                "y": -1.0
-              },
-              {
-                "x": 52.0,
-                "y": -1.0
-              },
-              {
-                "x": 52.0,
-                "y": 4.0
-              },
-              {
-                "x": 44.0,
-                "y": 4.0
-              }
-            ],
-            "z": 3.0,
-            "height": 3.0
-          },
-          {
-            "points": [
-              {
-                "x": 62.0,
-                "y": -1.0
-              },
-              {
-                "x": 70.0,
-                "y": -1.0
-              },
-              {
-                "x": 70.0,
-                "y": 4.0
-              },
-              {
-                "x": 62.0,
-                "y": 4.0
-              }
-            ],
-            "z": 3.0,
-            "height": 3.0
-          },
-          {
-            "points": [
-              {
-                "x": 80.0,
-                "y": -1.0
-              },
-              {
-                "x": 88.0,
-                "y": -1.0
-              },
-              {
-                "x": 88.0,
-                "y": 4.0
-              },
-              {
-                "x": 80.0,
-                "y": 4.0
-              }
-            ],
-            "z": 3.0,
-            "height": 3.0
-          },
-          {
-            "points": [
-              {
-                "x": 98.0,
-                "y": -1.0
-              },
-              {
-                "x": 106.0,
-                "y": -1.0
-              },
-              {
-                "x": 106.0,
-                "y": 4.0
-              },
-              {
-                "x": 98.0,
-                "y": 4.0
-              }
-            ],
-            "z": 3.0,
-            "height": 3.0
-          }
-        ],
         "id": "boss-tray",
         "name": "boss-tray",
         "boardId": "bench",
-        "kind": "tray",
         "thickness": 2.0,
-        "clearance": 0.0,
         "wallHeight": 8.0,
         "wallThickness": 3.0,
-        "mounts": [
+        "role": "bottom-case",
+        "ops": [
           {
-            "id": "m0-0",
+            "op": "extrude",
+            "id": "stock",
+            "outer": {
+              "start": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 120.0,
+                    "y": 0.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 120.0,
+                    "y": 80.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 80.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                }
+              ]
+            },
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "cavity-0",
+            "ring": {
+              "start": {
+                "x": 3.0,
+                "y": 77.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 3.0,
+                    "y": 3.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 117.0,
+                    "y": 3.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 117.0,
+                    "y": 77.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 3.0,
+                    "y": 77.0
+                  }
+                }
+              ]
+            },
+            "zMin": 2.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m0-0",
             "at": {
               "x": 16.0,
               "y": 16.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m0-1",
+            "op": "subtract-cylinder",
+            "id": "hole:m0-0",
+            "at": {
+              "x": 16.0,
+              "y": 16.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m0-1",
             "at": {
               "x": 44.0,
               "y": 16.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m0-2",
+            "op": "subtract-cylinder",
+            "id": "hole:m0-1",
+            "at": {
+              "x": 44.0,
+              "y": 16.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m0-2",
             "at": {
               "x": 72.0,
               "y": 16.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m0-3",
+            "op": "subtract-cylinder",
+            "id": "hole:m0-2",
+            "at": {
+              "x": 72.0,
+              "y": 16.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m0-3",
             "at": {
               "x": 100.0,
               "y": 16.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m1-0",
+            "op": "subtract-cylinder",
+            "id": "hole:m0-3",
+            "at": {
+              "x": 100.0,
+              "y": 16.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m1-0",
             "at": {
               "x": 16.0,
               "y": 40.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m1-1",
+            "op": "subtract-cylinder",
+            "id": "hole:m1-0",
+            "at": {
+              "x": 16.0,
+              "y": 40.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m1-1",
             "at": {
               "x": 44.0,
               "y": 40.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m1-2",
+            "op": "subtract-cylinder",
+            "id": "hole:m1-1",
+            "at": {
+              "x": 44.0,
+              "y": 40.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m1-2",
             "at": {
               "x": 72.0,
               "y": 40.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m1-3",
+            "op": "subtract-cylinder",
+            "id": "hole:m1-2",
+            "at": {
+              "x": 72.0,
+              "y": 40.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m1-3",
             "at": {
               "x": 100.0,
               "y": 40.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m2-0",
+            "op": "subtract-cylinder",
+            "id": "hole:m1-3",
+            "at": {
+              "x": 100.0,
+              "y": 40.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m2-0",
             "at": {
               "x": 16.0,
               "y": 64.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m2-1",
+            "op": "subtract-cylinder",
+            "id": "hole:m2-0",
+            "at": {
+              "x": 16.0,
+              "y": 64.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m2-1",
             "at": {
               "x": 44.0,
               "y": 64.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m2-2",
+            "op": "subtract-cylinder",
+            "id": "hole:m2-1",
+            "at": {
+              "x": 44.0,
+              "y": 64.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m2-2",
             "at": {
               "x": 72.0,
               "y": 64.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
           },
           {
-            "id": "m2-3",
+            "op": "subtract-cylinder",
+            "id": "hole:m2-2",
+            "at": {
+              "x": 72.0,
+              "y": 64.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "union-cylinder",
+            "id": "boss:m2-3",
             "at": {
               "x": 100.0,
               "y": 64.0
             },
-            "kind": "boss",
-            "holeDiameter": 2.0,
-            "bossDiameter": 6.0,
-            "height": 5.0
+            "radius": 3.0,
+            "zMin": 2.0,
+            "zMax": 7.0
+          },
+          {
+            "op": "subtract-cylinder",
+            "id": "hole:m2-3",
+            "at": {
+              "x": 100.0,
+              "y": 64.0
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 10.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening-0",
+            "ring": {
+              "start": {
+                "x": 8.0,
+                "y": -1.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 16.0,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 16.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 8.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 8.0,
+                    "y": -1.0
+                  }
+                }
+              ]
+            },
+            "zMin": 3.0,
+            "zMax": 6.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening-1",
+            "ring": {
+              "start": {
+                "x": 26.0,
+                "y": -1.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 34.0,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 34.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 26.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 26.0,
+                    "y": -1.0
+                  }
+                }
+              ]
+            },
+            "zMin": 3.0,
+            "zMax": 6.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening-2",
+            "ring": {
+              "start": {
+                "x": 44.0,
+                "y": -1.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 52.0,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 52.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 44.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 44.0,
+                    "y": -1.0
+                  }
+                }
+              ]
+            },
+            "zMin": 3.0,
+            "zMax": 6.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening-3",
+            "ring": {
+              "start": {
+                "x": 62.0,
+                "y": -1.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 70.0,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 70.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 62.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 62.0,
+                    "y": -1.0
+                  }
+                }
+              ]
+            },
+            "zMin": 3.0,
+            "zMax": 6.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening-4",
+            "ring": {
+              "start": {
+                "x": 80.0,
+                "y": -1.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 88.0,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 88.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 80.0,
+                    "y": -1.0
+                  }
+                }
+              ]
+            },
+            "zMin": 3.0,
+            "zMax": 6.0
+          },
+          {
+            "op": "subtract-prism",
+            "id": "opening-5",
+            "ring": {
+              "start": {
+                "x": 98.0,
+                "y": -1.0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 106.0,
+                    "y": -1.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 106.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 98.0,
+                    "y": 4.0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 98.0,
+                    "y": -1.0
+                  }
+                }
+              ]
+            },
+            "zMin": 3.0,
+            "zMax": 6.0
           }
         ]
       },
-      "regions": [
-        {
-          "outer": [
-            {
-              "x": 0.0,
-              "y": 0.0
-            },
-            {
-              "x": 120.0,
-              "y": 0.0
-            },
-            {
-              "x": 120.0,
-              "y": 80.0
-            },
-            {
-              "x": 0.0,
-              "y": 80.0
-            }
-          ],
-          "holes": [],
-          "cavities": [
-            [
-              {
-                "x": 3.0,
-                "y": 77.0
-              },
-              {
-                "x": 3.0,
-                "y": 3.0
-              },
-              {
-                "x": 117.0,
-                "y": 3.0
-              },
-              {
-                "x": 117.0,
-                "y": 77.0
-              }
-            ]
-          ],
-          "gaskets": [],
-          "mounts": [
-            {
-              "id": "m0-0",
-              "at": {
-                "x": 16.0,
-                "y": 16.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m0-1",
-              "at": {
-                "x": 44.0,
-                "y": 16.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m0-2",
-              "at": {
-                "x": 72.0,
-                "y": 16.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m0-3",
-              "at": {
-                "x": 100.0,
-                "y": 16.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m1-0",
-              "at": {
-                "x": 16.0,
-                "y": 40.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m1-1",
-              "at": {
-                "x": 44.0,
-                "y": 40.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m1-2",
-              "at": {
-                "x": 72.0,
-                "y": 40.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m1-3",
-              "at": {
-                "x": 100.0,
-                "y": 40.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m2-0",
-              "at": {
-                "x": 16.0,
-                "y": 64.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m2-1",
-              "at": {
-                "x": 44.0,
-                "y": 64.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m2-2",
-              "at": {
-                "x": 72.0,
-                "y": 64.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            },
-            {
-              "id": "m2-3",
-              "at": {
-                "x": 100.0,
-                "y": 64.0
-              },
-              "kind": "boss",
-              "holeDiameter": 2.0,
-              "bossDiameter": 6.0,
-              "height": 5.0
-            }
-          ]
-        }
-      ]
+      "regions": []
     }
   ],
   "stepOnly": true

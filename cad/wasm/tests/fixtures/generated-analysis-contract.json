@@ -5,53 +5,263 @@
       "id": "contract-plate",
       "name": "Contract plate",
       "boardId": "contract-board",
-      "kind": "plate",
       "thickness": 2.0,
-      "clearance": 0.0,
-      "z": 0.0
+      "z": 0.0,
+      "role": "plate",
+      "ops": [
+        {
+          "op": "extrude",
+          "id": "stock",
+          "outer": {
+            "start": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "segments": [
+              {
+                "kind": "line",
+                "end": {
+                  "x": 20.0,
+                  "y": 0.0
+                }
+              },
+              {
+                "kind": "line",
+                "end": {
+                  "x": 20.0,
+                  "y": 10.0
+                }
+              },
+              {
+                "kind": "line",
+                "end": {
+                  "x": 0.0,
+                  "y": 10.0
+                }
+              },
+              {
+                "kind": "line",
+                "end": {
+                  "x": 0.0,
+                  "y": 0.0
+                }
+              }
+            ]
+          },
+          "zMin": 0.0,
+          "zMax": 2.0
+        }
+      ]
     },
-    "regions": [{
-      "outer": [{"x": 0.0, "y": 0.0}, {"x": 20.0, "y": 0.0}, {"x": 20.0, "y": 10.0}, {"x": 0.0, "y": 10.0}],
-      "holes": [], "cavities": [], "gaskets": [], "mounts": []
-    }]
+    "regions": []
   },
   "options": {},
-  "refinementOptions": {"targetDeflectionMm": 0.01},
-  "expectedBoundsMm": {"min": [0.0, 0.0, 0.0], "max": [20.0, 10.0, 2.0]},
+  "refinementOptions": {
+    "targetDeflectionMm": 0.01
+  },
+  "expectedBoundsMm": {
+    "min": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "max": [
+      20.0,
+      10.0,
+      2.0
+    ]
+  },
   "workerGeometryIdentityPrefix": "m1/generated-analysis-v1/",
   "directPayload": {
     "bodyId": "contract-plate",
     "revision": 7,
     "surfacePositionsMmF64": [
-      0,0,0, 20,10,0, 20,0,0,
-      0,0,0, 0,10,0, 20,10,0,
-      0,0,2, 20,0,2, 20,10,2,
-      0,0,2, 20,10,2, 0,10,2,
-      0,0,0, 20,0,0, 20,0,2,
-      0,0,0, 20,0,2, 0,0,2,
-      20,10,0, 0,10,0, 0,10,2,
-      20,10,0, 0,10,2, 20,10,2,
-      20,0,0, 20,10,0, 20,10,2,
-      20,0,0, 20,10,2, 20,0,2,
-      0,10,0, 0,0,0, 0,0,2,
-      0,10,0, 0,0,2, 0,10,2
+      0,
+      0,
+      0,
+      20,
+      10,
+      0,
+      20,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      10,
+      0,
+      20,
+      10,
+      0,
+      0,
+      0,
+      2,
+      20,
+      0,
+      2,
+      20,
+      10,
+      2,
+      0,
+      0,
+      2,
+      20,
+      10,
+      2,
+      0,
+      10,
+      2,
+      0,
+      0,
+      0,
+      20,
+      0,
+      0,
+      20,
+      0,
+      2,
+      0,
+      0,
+      0,
+      20,
+      0,
+      2,
+      0,
+      0,
+      2,
+      20,
+      10,
+      0,
+      0,
+      10,
+      0,
+      0,
+      10,
+      2,
+      20,
+      10,
+      0,
+      0,
+      10,
+      2,
+      20,
+      10,
+      2,
+      20,
+      0,
+      0,
+      20,
+      10,
+      0,
+      20,
+      10,
+      2,
+      20,
+      0,
+      0,
+      20,
+      10,
+      2,
+      20,
+      0,
+      2,
+      0,
+      10,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0,
+      10,
+      0,
+      0,
+      0,
+      2,
+      0,
+      10,
+      2
     ],
-    "triangleFaceOccurrenceIndices": [0,0,1,1,2,2,3,3,4,4,5,5],
+    "triangleFaceOccurrenceIndices": [
+      0,
+      0,
+      1,
+      1,
+      2,
+      2,
+      3,
+      3,
+      4,
+      4,
+      5,
+      5
+    ],
     "sourceFaces": [
-      {"solidIndex": 0, "shellIndex": 0, "faceIndex": 0, "supportKind": "PLANE"},
-      {"solidIndex": 0, "shellIndex": 0, "faceIndex": 1, "supportKind": "PLANE"},
-      {"solidIndex": 0, "shellIndex": 0, "faceIndex": 2, "supportKind": "PLANE"},
-      {"solidIndex": 0, "shellIndex": 0, "faceIndex": 3, "supportKind": "PLANE"},
-      {"solidIndex": 0, "shellIndex": 0, "faceIndex": 4, "supportKind": "PLANE"},
-      {"solidIndex": 0, "shellIndex": 0, "faceIndex": 5, "supportKind": "PLANE"}
+      {
+        "solidIndex": 0,
+        "shellIndex": 0,
+        "faceIndex": 0,
+        "supportKind": "PLANE"
+      },
+      {
+        "solidIndex": 0,
+        "shellIndex": 0,
+        "faceIndex": 1,
+        "supportKind": "PLANE"
+      },
+      {
+        "solidIndex": 0,
+        "shellIndex": 0,
+        "faceIndex": 2,
+        "supportKind": "PLANE"
+      },
+      {
+        "solidIndex": 0,
+        "shellIndex": 0,
+        "faceIndex": 3,
+        "supportKind": "PLANE"
+      },
+      {
+        "solidIndex": 0,
+        "shellIndex": 0,
+        "faceIndex": 4,
+        "supportKind": "PLANE"
+      },
+      {
+        "solidIndex": 0,
+        "shellIndex": 0,
+        "faceIndex": 5,
+        "supportKind": "PLANE"
+      }
     ],
     "faceOccurrences": [
-      {"sourceFaceIndex": 0, "solidOccurrenceIndex": 0},
-      {"sourceFaceIndex": 1, "solidOccurrenceIndex": 0},
-      {"sourceFaceIndex": 2, "solidOccurrenceIndex": 0},
-      {"sourceFaceIndex": 3, "solidOccurrenceIndex": 0},
-      {"sourceFaceIndex": 4, "solidOccurrenceIndex": 0},
-      {"sourceFaceIndex": 5, "solidOccurrenceIndex": 0}
+      {
+        "sourceFaceIndex": 0,
+        "solidOccurrenceIndex": 0
+      },
+      {
+        "sourceFaceIndex": 1,
+        "solidOccurrenceIndex": 0
+      },
+      {
+        "sourceFaceIndex": 2,
+        "solidOccurrenceIndex": 0
+      },
+      {
+        "sourceFaceIndex": 3,
+        "solidOccurrenceIndex": 0
+      },
+      {
+        "sourceFaceIndex": 4,
+        "solidOccurrenceIndex": 0
+      },
+      {
+        "sourceFaceIndex": 5,
+        "solidOccurrenceIndex": 0
+      }
     ],
     "analysisErrorBoundMm": null,
     "meshClosedOriented": true,
@@ -70,7 +280,10 @@
     "sourcePrecisionMm": 0.01,
     "maximumDirectBoundMm": 1e-10,
     "pair": {
-      "nominalSourceDistanceMm": [1, 1],
+      "nominalSourceDistanceMm": [
+        1,
+        1
+      ],
       "maximumMeshIntervalWidthMm": 1e-10,
       "clearanceThresholdMm": 0.5,
       "defaultRequestedAccuracyMm": null,
@@ -78,10 +291,22 @@
       "expectedDefaultRelation": "clear",
       "expectedTightRelation": "unknown",
       "containmentMethod": "slab",
-      "contactMustIncludeLeftPointMm": [-0.625, -2, 0],
-      "contactMustIncludeRightPointMm": [-0.625, -1, 0],
+      "contactMustIncludeLeftPointMm": [
+        -0.625,
+        -2,
+        0
+      ],
+      "contactMustIncludeRightPointMm": [
+        -0.625,
+        -1,
+        0
+      ],
       "coordinateFrame": "native part frame before STEP assembly placement",
-      "nativeXTranslationMm": [3, 0, 0],
+      "nativeXTranslationMm": [
+        3,
+        0,
+        0
+      ],
       "worldQueryOperandOrder": "translated instance first, original instance second for ordered +Y slab",
       "contactCoordinateFrame": "world frame; source-inflated region includes nominal native end-face points"
     },
@@ -130,7 +355,10 @@
         "state": "bounded",
         "lowerMm": 0.999999999999999,
         "upperMm": 1.000000000000001,
-        "witnessTriangles": [0, 0]
+        "witnessTriangles": [
+          0,
+          0
+        ]
       },
       "containment": {
         "state": "ruledOut",
@@ -141,16 +369,35 @@
       },
       "contactRegion": {
         "state": "boxes",
-        "sourceInflationMm": [0.010000000100001002, 0.010000000100000002],
+        "sourceInflationMm": [
+          0.010000000100001002,
+          0.010000000100000002
+        ],
         "pairs": [
           {
             "leftMm": [
-              [-0.635000001, -4.010000001, -0.010000001],
-              [0.635000001, -1.989999999, 1.360000001]
+              [
+                -0.635000001,
+                -4.010000001,
+                -0.010000001
+              ],
+              [
+                0.635000001,
+                -1.989999999,
+                1.360000001
+              ]
             ],
             "rightMm": [
-              [-0.635000001, -1.010000001, -0.010000001],
-              [0.635000001, 1.010000001, 1.360000001]
+              [
+                -0.635000001,
+                -1.010000001,
+                -0.010000001
+              ],
+              [
+                0.635000001,
+                1.010000001,
+                1.360000001
+              ]
             ]
           }
         ]
@@ -246,8 +493,42 @@
             "cornerSnapDistanceSquaredMm2": 1e-16
           }
         },
-        "leftRowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7.4940054162198e-16, -3, 0, 1],
-        "rightRowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+        "leftRowTransformF64": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          7.4940054162198e-16,
+          -3,
+          0,
+          1
+        ],
+        "rightRowTransformF64": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
         "clearanceThresholdMm": 0.5,
         "requestedAccuracyMm": null
       },
@@ -285,7 +566,9 @@
     },
     "unknownExample": {
       "state": "unknown",
-      "reasons": ["source or query proof unavailable"]
+      "reasons": [
+        "source or query proof unavailable"
+      ]
     },
     "invalidMutations": [
       {
@@ -324,26 +607,66 @@
       "composition": "parentFrame * inverse(childFrame)",
       "childFrameId": "552",
       "parentFrameId": "583",
-      "childOrigin": ["0", "0", "0"],
-      "childAxis": ["0", "0", "1"],
-      "childRefDirection": ["1", "0", "0"],
-      "parentOrigin": ["0", "0", "0"],
-      "parentAxis": ["0", "0", "1"],
-      "parentRefDirection": ["2.4980018054066e-16", "-1", "0"],
+      "childOrigin": [
+        "0",
+        "0",
+        "0"
+      ],
+      "childAxis": [
+        "0",
+        "0",
+        "1"
+      ],
+      "childRefDirection": [
+        "1",
+        "0",
+        "0"
+      ],
+      "parentOrigin": [
+        "0",
+        "0",
+        "0"
+      ],
+      "parentAxis": [
+        "0",
+        "0",
+        "1"
+      ],
+      "parentRefDirection": [
+        "2.4980018054066e-16",
+        "-1",
+        "0"
+      ],
       "normalization": "exact sqrt enclosure; frame order checked independently",
       "expectedWorldNativeXTranslationMm": [
-        [7.494005416219798e-16, 7.494005416219802e-16],
-        [-3, -2.999999999999999],
-        [0, 0]
+        [
+          7.494005416219798e-16,
+          7.494005416219802e-16
+        ],
+        [
+          -3,
+          -2.999999999999999
+        ],
+        [
+          0,
+          0
+        ]
       ],
-      "privateSuppliedWorldTranslationMm": [7.4940054162198e-16, -3, 0]
+      "privateSuppliedWorldTranslationMm": [
+        7.4940054162198e-16,
+        -3,
+        0
+      ]
     },
     "activation": {
       "version": 1,
       "status": "active v2 producer/worker/consumer; active v1 unchanged",
       "inspectedParentTransport": "2dd3b87d9f62c622a8c709ca6624b494d500660a; unchanged relevant files through ec4712647",
       "acceptedGeneratedPrivateProof": "b03cc0951dfe4c91f7c8fb395e8dc218a656d452",
-      "untrustedPredecessors": ["5bc56d35bc77", "14cde"],
+      "untrustedPredecessors": [
+        "5bc56d35bc77",
+        "14cde"
+      ],
       "snapshot": {
         "token": "11",
         "sessionEpoch": "2",
@@ -560,7 +883,9 @@
             "accounting": "direct-includes-conversion-repair-trims-evaluation"
           }
         },
-        "providerOnlyFields": ["analysisHandle"],
+        "providerOnlyFields": [
+          "analysisHandle"
+        ],
         "expectedProviderKeys": [
           "bodyId",
           "revision",
@@ -608,7 +933,11 @@
       },
       "directVendorRecipe": {
         "originalAsset": "ergogen/library/vendor/infused-kim/3d_models/SMD_0805_Capacitor.step",
-        "expectedRootKeys": ["mesh", "bounds", "vendorStep"],
+        "expectedRootKeys": [
+          "mesh",
+          "bounds",
+          "vendorStep"
+        ],
         "expectedVendorStepKeys": [
           "sourceSha256",
           "importOptions",
@@ -704,12 +1033,36 @@
         },
         "requiresActualProviderHandle": true
       },
-      "queryMetadataKeys": ["left", "right", "clearanceThresholdMm", "requestedAccuracyMm", "qualificationLimits"],
-      "qualifiedProviderKeys": ["observation", "queryQualification"],
-      "qualifiedWorkerKeys": ["revision", "collision", "queryQualification"],
-      "operandAdditionalKeys": ["analysisRef", "analysisMesh"],
-      "bufferKeys": ["leftPositions", "leftTags", "rightPositions", "rightTags"],
-      "contextKeys": ["snapshot", "workerGeneration"],
+      "queryMetadataKeys": [
+        "left",
+        "right",
+        "clearanceThresholdMm",
+        "requestedAccuracyMm",
+        "qualificationLimits"
+      ],
+      "qualifiedProviderKeys": [
+        "observation",
+        "queryQualification"
+      ],
+      "qualifiedWorkerKeys": [
+        "revision",
+        "collision",
+        "queryQualification"
+      ],
+      "operandAdditionalKeys": [
+        "analysisRef",
+        "analysisMesh"
+      ],
+      "bufferKeys": [
+        "leftPositions",
+        "leftTags",
+        "rightPositions",
+        "rightTags"
+      ],
+      "contextKeys": [
+        "snapshot",
+        "workerGeneration"
+      ],
       "opaqueHandleRules": {
         "publicConstructor": false,
         "jsonDeserializable": false,
@@ -724,7 +1077,10 @@
           "state": "bounded",
           "lowerMm": 1,
           "upperMm": 1,
-          "witnessTriangles": [2, 0]
+          "witnessTriangles": [
+            2,
+            0
+          ]
         },
         "containment": {
           "state": "ruledOut",
@@ -735,16 +1091,35 @@
         },
         "contactRegion": {
           "state": "boxes",
-          "sourceInflationMm": [0.0, 0.0],
+          "sourceInflationMm": [
+            0.0,
+            0.0
+          ],
           "pairs": [
             {
               "leftMm": [
-                [0, 0, 0],
-                [20, 10, 2]
+                [
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  20,
+                  10,
+                  2
+                ]
               ],
               "rightMm": [
-                [0, 0, 3],
-                [20, 10, 5]
+                [
+                  0,
+                  0,
+                  3
+                ],
+                [
+                  20,
+                  10,
+                  5
+                ]
               ]
             }
           ]
@@ -822,8 +1197,42 @@
               "maximumMagnitude": 1000000000000.0
             }
           },
-          "leftRowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
-          "rightRowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1],
+          "leftRowTransformF64": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "rightRowTransformF64": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            3,
+            1
+          ],
           "clearanceThresholdMm": 0.5,
           "requestedAccuracyMm": null
         },
@@ -864,7 +1273,10 @@
           "state": "bounded",
           "lowerMm": 0.99999999999999,
           "upperMm": 1.00000000000001,
-          "witnessTriangles": [0, 0]
+          "witnessTriangles": [
+            0,
+            0
+          ]
         },
         "containment": {
           "state": "ruledOut",
@@ -875,16 +1287,35 @@
         },
         "contactRegion": {
           "state": "boxes",
-          "sourceInflationMm": [0.010000000100000002, 1e-14],
+          "sourceInflationMm": [
+            0.010000000100000002,
+            1e-14
+          ],
           "pairs": [
             {
               "leftMm": [
-                [-0.635000001, -1.010000001, -0.010000001],
-                [0.635000001, 1.010000001, 1.360000001]
+                [
+                  -0.635000001,
+                  -1.010000001,
+                  -0.010000001
+                ],
+                [
+                  0.635000001,
+                  1.010000001,
+                  1.360000001
+                ]
               ],
               "rightMm": [
-                [-1e-12, -1e-12, 2.349999999999],
-                [20.000000000001, 10.000000000001, 4.350000000001]
+                [
+                  -1e-12,
+                  -1e-12,
+                  2.349999999999
+                ],
+                [
+                  20.000000000001,
+                  10.000000000001,
+                  4.350000000001
+                ]
               ]
             }
           ]
@@ -971,8 +1402,42 @@
               "maximumMagnitude": 1000000000000.0
             }
           },
-          "leftRowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
-          "rightRowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 2.35, 1],
+          "leftRowTransformF64": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
+          "rightRowTransformF64": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            2.35,
+            1
+          ],
           "clearanceThresholdMm": 0.5,
           "requestedAccuracyMm": null
         },
@@ -1013,7 +1478,10 @@
           "id": "vendor-native-x-gap",
           "queryFixturePointer": "/qualificationV2/queryExamples",
           "nominalSourceDistanceMm": 1,
-          "expectedSourceIntervalMm": [0.979999999799998, 1.0200000002000023],
+          "expectedSourceIntervalMm": [
+            0.979999999799998,
+            1.0200000002000023
+          ],
           "expectedAssessment": "supported-band",
           "expectedRelation": "clear",
           "expectedContact": "boxes",
@@ -1024,7 +1492,10 @@
           "id": "generated-20x10x2-gap",
           "queryFixturePointer": "/qualificationV2/activation/generatedPlaneQuery",
           "nominalSourceDistanceMm": 1,
-          "expectedSourceIntervalMm": [1.0, 1.0],
+          "expectedSourceIntervalMm": [
+            1.0,
+            1.0
+          ],
           "expectedAssessment": "supported-band",
           "expectedRelation": "clear",
           "expectedContact": "boxes",
@@ -1035,7 +1506,10 @@
           "id": "vendor-generated-gap",
           "queryFixturePointer": "/qualificationV2/activation/mixedVendorGeneratedQuery",
           "nominalSourceDistanceMm": 1,
-          "expectedSourceIntervalMm": [0.98999999989998, 1.01000000010002],
+          "expectedSourceIntervalMm": [
+            0.98999999989998,
+            1.01000000010002
+          ],
           "expectedAssessment": "supported-band",
           "expectedRelation": "clear",
           "expectedContact": "boxes",
@@ -1054,7 +1528,9 @@
           "baseCase": "generated-20x10x2-gap",
           "containment": {
             "state": "unknown",
-            "reasons": ["no global correspondence or separating slab"]
+            "reasons": [
+              "no global correspondence or separating slab"
+            ]
           },
           "expectedAssessment": "supported-band",
           "expectedRelation": "uncertain"
@@ -1064,7 +1540,9 @@
           "baseCase": "generated-20x10x2-gap",
           "contactRegion": {
             "state": "unknown",
-            "reasons": ["contact traversal cap"]
+            "reasons": [
+              "contact traversal cap"
+            ]
           },
           "expectedAssessment": "unknown",
           "reason": "contact-region-unavailable"
@@ -1074,7 +1552,9 @@
           "baseCase": "vendor-native-x-gap",
           "meshDistance": {
             "state": "unknown",
-            "reasons": ["exact pair cap"]
+            "reasons": [
+              "exact pair cap"
+            ]
           },
           "expectedAssessment": "unknown",
           "reason": "query-resource-cap",
@@ -1086,7 +1566,9 @@
           "id": "unsupported-cone-or-nonplanar-trim",
           "sourceQualification": {
             "state": "unknown",
-            "reasons": ["unsupported-source-class"]
+            "reasons": [
+              "unsupported-source-class"
+            ]
           },
           "expectedAssessment": "unknown"
         },
@@ -1094,7 +1576,9 @@
           "id": "complete-retained-mixed-presentation",
           "sourceQualification": {
             "state": "unknown",
-            "reasons": ["unsupported-complete-source-class"]
+            "reasons": [
+              "unsupported-complete-source-class"
+            ]
           },
           "maxRepairDisplacementMm": null,
           "expectedAssessment": "unknown"
@@ -1105,11 +1589,16 @@
             "state": "bounded",
             "lowerMm": 3,
             "upperMm": 3,
-            "witnessTriangles": [0, 0]
+            "witnessTriangles": [
+              0,
+              0
+            ]
           },
           "containment": {
             "state": "unknown",
-            "reasons": ["parity-ineligible"]
+            "reasons": [
+              "parity-ineligible"
+            ]
           },
           "expectedRelation": "uncertain",
           "clearForbidden": true,
@@ -1138,7 +1627,9 @@
           "expectedSourceBounds": "bounded",
           "expectedContainment": {
             "state": "unknown",
-            "reasons": ["no world-axis separating slab; parity unqualified"]
+            "reasons": [
+              "no world-axis separating slab; parity unqualified"
+            ]
           },
           "expectedRelation": "uncertain"
         }
@@ -1160,7 +1651,11 @@
               }
             ]
           },
-          "appliesToCaseIds": ["default-r1", "refined-r1-still-too-wide", "finer-target-needs-actual-proof"]
+          "appliesToCaseIds": [
+            "default-r1",
+            "refined-r1-still-too-wide",
+            "finer-target-needs-actual-proof"
+          ]
         },
         "authoredRadiusMm": 1,
         "authoredHeightMm": 2,
@@ -1196,7 +1691,9 @@
             "requestedAccuracyMm": 0.01,
             "sourceQualification": {
               "state": "unknown",
-              "reasons": ["refinement-proof-unavailable"]
+              "reasons": [
+                "refinement-proof-unavailable"
+              ]
             },
             "expectedAssessment": "unknown",
             "allowDeflectionAsCertificate": false,
@@ -1221,7 +1718,16 @@
               "initialPrivateInput": "drilled_input(1.0, 2.0)",
               "retainedEmissionTargetDeflectionMm": 0.01,
               "mutationTiming": "after checked_trace; retain original emitted mesh and trace; replace actual shared native source trim only",
-              "rawKnotsDecimal": ["0", "0", "0", "0.00008", "0.00015", "1000000000000", "1000000000000", "1000000000000"],
+              "rawKnotsDecimal": [
+                "0",
+                "0",
+                "0",
+                "0.00008",
+                "0.00015",
+                "1000000000000",
+                "1000000000000",
+                "1000000000000"
+              ],
               "sharedEdgeSelection": "first backward-oriented edge of first RevolutionSurface; matching edge id used forward by a Plane cap hole",
               "orientationRule": "extract raw retained knots/weights before any f64 oriented_curve preprocessing; reverse in exact arithmetic",
               "controlPointsAndWitness": "exact construction in immutable helper; witness (10+sx*47/64, 5+sy*47/64, z)",
@@ -1288,7 +1794,12 @@
           "expected": "reject"
         }
       ],
-      "rejectedQueryKeys": ["sourceQualification", "analysisHandle", "containment", "sourceBounds"],
+      "rejectedQueryKeys": [
+        "sourceQualification",
+        "analysisHandle",
+        "containment",
+        "sourceBounds"
+      ],
       "invalidMutations": [
         {
           "example": "vendor-native-x-gap",
@@ -1381,7 +1892,10 @@
             "state": "ruledOut",
             "method": "parity",
             "correspondenceVersion": "caller-says-closed",
-            "componentCount": [1, 1]
+            "componentCount": [
+              1,
+              1
+            ]
           },
           "reason": "no-owned-global-correspondence-proof"
         },
@@ -1406,29 +1920,59 @@
               "faceOccurrenceIndex": 0
             }
           },
-          "point1Mm": [0, 0, 2],
-          "point2Mm": [0, 0, 3]
+          "point1Mm": [
+            0,
+            0,
+            2
+          ],
+          "point2Mm": [
+            0,
+            0,
+            3
+          ]
         }
       },
       "qualifiedProviderRecipe": {
         "observationFixturePointer": "/qualificationV2/activation/rawObservationExample",
         "qualificationFixturePointer": "/qualificationV2/activation/generatedPlaneQuery",
-        "expectedKeys": ["observation", "queryQualification"]
+        "expectedKeys": [
+          "observation",
+          "queryQualification"
+        ]
       },
       "qualifiedWorkerRecipe": {
         "revision": 7,
         "collisionFixturePointer": "/qualificationV2/activation/rawObservationExample",
         "qualificationFixturePointer": "/qualificationV2/activation/generatedPlaneQuery",
-        "expectedKeys": ["revision", "collision", "queryQualification"]
+        "expectedKeys": [
+          "revision",
+          "collision",
+          "queryQualification"
+        ]
       },
       "generatedQueryMetadata": {
         "left": {
           "modelId": "contract-left",
           "generatedGeometryIdentity": "m1/generated-analysis-v2/5214070f03c90de8996f530860e0870919c7a5ac5fd4f149001cb418e09eceee",
-          "importOptions": {
-
-          },
-          "rowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          "importOptions": {},
+          "rowTransformF64": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1
+          ],
           "analysisRef": {
             "workerGeneration": "fixture-worker-generation-1",
             "meshIdentity": "final-f64-v1/fixture-plane",
@@ -1461,10 +2005,25 @@
         "right": {
           "modelId": "contract-right",
           "generatedGeometryIdentity": "m1/generated-analysis-v2/5214070f03c90de8996f530860e0870919c7a5ac5fd4f149001cb418e09eceee",
-          "importOptions": {
-
-          },
-          "rowTransformF64": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1],
+          "importOptions": {},
+          "rowTransformF64": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            3,
+            1
+          ],
           "analysisRef": {
             "workerGeneration": "fixture-worker-generation-1",
             "meshIdentity": "final-f64-v1/fixture-plane",
@@ -1550,8 +2109,16 @@
             "originalAsset": "cad/core/tests/fixtures/zero-repair-cuboid-mm.step",
             "expectedImport": "success",
             "expectedBoundsMm": [
-              [0, 0, 0],
-              [2, 4, 8]
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                4,
+                8
+              ]
             ],
             "expectedMaxRepairDisplacementMm": 0,
             "expectedAnalysisErrorBoundMm": null
@@ -1593,13 +2160,19 @@
         "arithmetic": "exact rational interpretation of canonical coordinates and f64 row entries",
         "distanceProof": "parallel horizontal plane lower bound equals feasible common-XY vertex upper bound; raw witness belongs to named triangles",
         "oldInvalidSeed": {
-          "witnessTriangles": [0, 0],
+          "witnessTriangles": [
+            0,
+            0
+          ],
           "exactDistanceMm": 3,
           "claimedUpperMm": 1,
           "expected": "reject infeasible upper bound"
         },
         "correctedSeed": {
-          "witnessTriangles": [2, 0],
+          "witnessTriangles": [
+            2,
+            0
+          ],
           "exactDistanceMm": 1,
           "claimedUpperMm": 1,
           "expected": "accept feasible upper bound"
@@ -1621,7 +2194,10 @@
             "emission": "&GeneratedAnalysisMesh",
             "face_occurrences": "&[PreparedGeneratedFaceOccurrence]"
           },
-          "occurrenceFields": ["source_face_index", "solid_occurrence_index"],
+          "occurrenceFields": [
+            "source_face_index",
+            "solid_occurrence_index"
+          ],
           "occurrenceRule": "one sealed occurrence per source face; source_face_index resolves that face, solid_occurrence_index equals its solid_index",
           "emitterCallsPerResult": 1,
           "sourceOfPayload": "same retained emission; never call mesh_profile_for_analysis or generated_body_analysis_data again"
@@ -1648,7 +2224,13 @@
           "separateTransferCapStillApplies": true,
           "peakMemoryOrTimingGuarantee": false
         },
-        "forbidden": ["public mutator", "certificate constructor/deserializer", "source AST/trace access", "existing member visibility widening", "second tessellation"]
+        "forbidden": [
+          "public mutator",
+          "certificate constructor/deserializer",
+          "source AST/trace access",
+          "existing member visibility widening",
+          "second tessellation"
+        ]
       }
     }
   }

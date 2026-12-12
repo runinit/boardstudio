@@ -75,8 +75,7 @@ fn pcb_nonconvex_polygon_with_diagonal_and_multiple_drills_is_exact() {
 }
 #[test]
 fn out_of_range_body_interval_is_rejected_before_layer_assembly() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
+    let mut input = without_hole(plate());
     input.body.id = "collapsed-pcb-elevation".into();
     input.body.z = Some(1e17);
     input.body.thickness = 1.;
@@ -126,7 +125,7 @@ fn prepared_concave_gasket_pair_keeps_nested_material_and_notch() {
     // L-shaped area3900; cavity72*52-30*30=2844; groove3624-3356=268.
     for input in assembly.bodies {
         let z = input.body.z.unwrap();
-        let groove_z = if input.body.kind == CaseKind::Tray {
+        let groove_z = if input.body.role == BodyRole::BottomCase {
             7.75
         } else {
             12.25
@@ -181,7 +180,13 @@ fn prepared_internal_gasket_inventory() {
                     match build_layered_case(&input) {
                         Ok(model) => {
                             let expected = &expectations["fixtures"][name][&input.body.id];
-                            assert_eq!(model.test_solids().len(), input.regions.len());
+                            let stocks = input
+                                .body
+                                .ops
+                                .iter()
+                                .filter(|op| matches!(op, BodyOp::Extrude { .. }))
+                                .count();
+                            assert_eq!(model.test_solids().len(), stocks);
                             let mut meshes = vec![];
                             for solid in model.test_solids() {
                                 check_solid(solid);
@@ -251,33 +256,18 @@ fn prepared_internal_gasket_inventory() {
 
 #[test]
 fn near_concentric_distinct_sources_are_not_declared_coincident() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![
-        CaseFeature::RoundSeat {
-            id: "first-circle".into(),
-            at: Vec2 { x: 10., y: 8. },
-            z: 0.,
-            height: 4.,
-            diameter: 2.,
-        },
-        CaseFeature::RoundSeat {
-            id: "distinct-circle".into(),
-            at: Vec2 { x: 10., y: 8. },
-            z: 0.,
-            height: 4.,
-            diameter: 2. + 1e-11,
-        },
+    let mut input = without_hole(plate());
+    input.body.ops.extend([
+        subtract_cylinder("first-circle", 10., 8., 1., 0., 4.),
+        subtract_cylinder("distinct-circle", 10., 8., 1. + 0.5e-11, 0., 4.),
     ]);
     let error = build_layered_case(&input)
         .err()
         .expect("distinct authored circles must not be silently coincident");
     assert!(error.contains("unproved coincidence"), "{error}");
-    if let Some(features) = &mut input.body.features
-        && let CaseFeature::RoundSeat { at, diameter, .. } = &mut features[1]
-    {
+    if let Some(BodyOp::SubtractCylinder { at, radius, .. }) = input.body.ops.last_mut() {
         at.x += 1e-11;
-        *diameter = 2.;
+        *radius = 1.;
     }
     let error = build_layered_case(&input)
         .err()
@@ -287,23 +277,10 @@ fn near_concentric_distinct_sources_are_not_declared_coincident() {
 
 #[test]
 fn exactly_coincident_authored_seats_keep_one_native_cylinder() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![
-        CaseFeature::RoundSeat {
-            id: "first".into(),
-            at: Vec2 { x: 10., y: 8. },
-            z: 0.,
-            height: 4.,
-            diameter: 2.,
-        },
-        CaseFeature::RoundSeat {
-            id: "second".into(),
-            at: Vec2 { x: 10., y: 8. },
-            z: 0.,
-            height: 4.,
-            diameter: 2.,
-        },
+    let mut input = without_hole(plate());
+    input.body.ops.extend([
+        subtract_cylinder("first", 10., 8., 1., 0., 4.),
+        subtract_cylinder("second", 10., 8., 1., 0., 4.),
     ]);
     verify(
         &input,
@@ -324,20 +301,17 @@ fn rotated_notched_wall_is_one_authored_plane() {
         point.x = x * cosine - y * sine;
         point.y = x * sine + y * cosine;
     };
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    for point in &mut input.regions[0].outer {
+    let mut input = without_hole(plate());
+    let mut outer = rectangle(0., 0., 20., 16.);
+    for point in &mut outer {
         rotate(point);
     }
     let mut at = Vec2 { x: 10., y: 0. };
     rotate(&mut at);
-    input.body.features = Some(vec![CaseFeature::RoundSeat {
-        id: "rotated-wall-notch".into(),
-        at,
-        z: 1.,
-        height: 2.,
-        diameter: 2.,
-    }]);
+    input.body.ops = vec![
+        extrude("stock", ExactRing::from_polygon(&outer), 0., 4.),
+        subtract_cylinder("rotated-wall-notch", at.x, at.y, 1., 1., 3.),
+    ];
     let retained: PreparedCaseIR = serde_json::from_str(include_str!(
         "../../../tests/fixtures/layered/rotated-wall-notch.json"
     ))

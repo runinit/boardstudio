@@ -4,9 +4,9 @@ use boardstudio_cad::{
     qualification::prepare_vendor_analysis,
 };
 use boardstudio_contracts::{
-    BodyOp, CaseFeature, CaseKind, CaseOpening, ExactRing, ExportMeshOptions, ExportMeshQuality,
-    FeatureSemantic, Gasket, Mount, MountKind, PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment,
-    StlVerificationReport, Vec2, polygon_signed_area,
+    BodyOp, BodyRole, ExactRing, ExportMeshOptions, ExportMeshQuality, FeatureSemantic,
+    PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment, StlVerificationReport, Vec2,
+    polygon_signed_area,
 };
 use cgmath::{InnerSpace, Point3};
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
     // Captured from CoreEngine::prepare_case in
     // the_mechanical_configuration_matrix_prepares_all_valid_split_cases.
     // These valid rows span the structural variants and both physical orientations.
-    let cases: [(serde_json::Value, PreparedCaseAssemblyIR); 6] = serde_json::from_str(
+    let cases: Vec<(serde_json::Value, PreparedCaseAssemblyIR)> = serde_json::from_str(
         include_str!("fixtures/layered/mechanical-matrix.prepared.json"),
     )
     .unwrap();
@@ -42,70 +42,6 @@ fn core_mechanical_matrix_builds_meshes_and_exports_in_cad() {
             let (bytes, report) = export_stl_with_report(&model, ExportMeshOptions::default())
                 .unwrap_or_else(|error| panic!("{context}: STL: {error}"));
             verify_binary_stl(&bytes, &report);
-        }
-    }
-}
-
-#[test]
-fn matrix_housings_preserve_legacy_geometry() {
-    // Prepared housing inputs captured from the same matrix before BodyOp lowering.
-    let legacy: [(serde_json::Value, Vec<PreparedCaseIR>); 6] = serde_json::from_str(include_str!(
-        "fixtures/layered/mechanical-matrix.legacy-housings.json"
-    ))
-    .unwrap();
-    let lowered: Vec<(serde_json::Value, PreparedCaseAssemblyIR)> = serde_json::from_str(
-        include_str!("fixtures/layered/mechanical-matrix.prepared.json"),
-    )
-    .unwrap();
-    for (configuration, legacy_bodies) in legacy {
-        let (_, assembly) = lowered
-            .iter()
-            .find(|(key, _)| *key == configuration)
-            .unwrap();
-        for legacy_body in legacy_bodies {
-            let id = &legacy_body.body.id;
-            let context = format!("{configuration} / {id}");
-            let ops_body = assembly
-                .bodies
-                .iter()
-                .find(|body| body.body.id == *id)
-                .unwrap();
-            // build_case dispatches to build_regions and build_ops, respectively.
-            assert!(legacy_body.body.ops.is_empty(), "{context}");
-            assert!(!ops_body.body.ops.is_empty(), "{context}");
-            let [legacy, ops] = [&legacy_body, ops_body].map(|body| {
-                let model = build_case(body).unwrap_or_else(|error| panic!("{context}: {error}"));
-                let mesh = mesh_profile_for_analysis(&model, Some(1e-4))
-                    .unwrap_or_else(|error| panic!("{context}: {error}"));
-                assert!(mesh.mesh_closed_oriented, "{context}");
-                mesh
-            });
-            for (a, b) in legacy
-                .bounds
-                .iter()
-                .flatten()
-                .zip(ops.bounds.iter().flatten())
-            {
-                assert!((a - b).abs() < 1e-7, "{context}: bound {a} vs {b}");
-            }
-            let area = |mesh: &GeneratedAnalysisMesh| {
-                analysis_triangles(mesh)
-                    .map(|triangle| {
-                        let [a, b, c] = triangle.map(Point3::from);
-                        (b - a).cross(c - a).magnitude() / 2.
-                    })
-                    .sum::<f64>()
-            };
-            for (quantity, a, b) in [
-                (
-                    "volume",
-                    signed_volume(analysis_triangles(&legacy)),
-                    signed_volume(analysis_triangles(&ops)),
-                ),
-                ("face area", area(&legacy), area(&ops)),
-            ] {
-                assert!((a - b).abs() < 1e-3, "{context}: {quantity} {a} vs {b}");
-            }
         }
     }
 }
@@ -181,20 +117,117 @@ fn adoption_cone_checks_only_the_height_band_intersecting_material() {
     assert_eq!(step.matches("CONICAL_SURFACE(").count(), 1);
 }
 
-fn plate() -> PreparedCaseIR {
-    let mut input: PreparedCaseIR =
-        serde_json::from_str(include_str!("fixtures/layered/pcb-simple.json")).unwrap();
+/// A 2 mm plate over `outer` with through `holes`, at `z..z + 2`.
+fn plate_over(outer: &[Vec2], holes: &[Vec<Vec2>], z: f64, mut ops: Vec<BodyOp>) -> PreparedCaseIR {
+    ops.insert(0, extrude("stock", outer, holes, z, z + 2.));
+    let mut input = ops_body_ir("plate", BodyRole::Plate, ops);
     input.body.thickness = 2.;
-    input.regions[0].mounts.clear();
+    input.body.z = Some(z);
     input
 }
 
-fn tray() -> PreparedCaseIR {
-    let mut input = plate();
-    input.body.kind = CaseKind::Tray;
+/// A tray with a 2 mm floor and 4 mm walls: `stock` 0..6 minus `cavities` 2..6.
+fn tray(outer: &[Vec2], holes: &[Vec<Vec2>], cavities: Vec<ExactRing>) -> Vec<BodyOp> {
+    let mut ops = vec![extrude("stock", outer, holes, 0., 6.)];
+    ops.extend(
+        cavities
+            .into_iter()
+            .enumerate()
+            .map(|(i, ring)| subtract_prism(&format!("cavity-{i}"), ring, 2., 6.)),
+    );
+    ops
+}
+
+fn tray_ir(ops: Vec<BodyOp>) -> PreparedCaseIR {
+    let mut input = ops_body_ir("tray", BodyRole::BottomCase, ops);
+    input.body.thickness = 2.;
     input.body.wall_height = Some(4.);
-    input.body.wall_thickness = Some(2.);
     input
+}
+
+fn extrude(id: &str, outer: &[Vec2], holes: &[Vec<Vec2>], z_min: f64, z_max: f64) -> BodyOp {
+    BodyOp::Extrude {
+        id: id.into(),
+        outer: ExactRing::from_polygon(outer),
+        holes: holes
+            .iter()
+            .map(|hole| ExactRing::from_polygon(hole))
+            .collect(),
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+fn subtract_prism(id: &str, ring: ExactRing, z_min: f64, z_max: f64) -> BodyOp {
+    BodyOp::SubtractPrism {
+        id: id.into(),
+        ring,
+        z_min,
+        z_max,
+        semantic: None,
+    }
+}
+
+fn cylinder(id: &str, at: Vec2, radius: f64, [z_min, z_max]: [f64; 2], union: bool) -> BodyOp {
+    let id = id.into();
+    if union {
+        BodyOp::UnionCylinder {
+            id,
+            at,
+            radius,
+            z_min,
+            z_max,
+            semantic: None,
+        }
+    } else {
+        BodyOp::SubtractCylinder {
+            id,
+            at,
+            radius,
+            z_min,
+            z_max,
+            semantic: None,
+        }
+    }
+}
+
+/// A 1 mm through hole in a 6 mm tray.
+fn hole(id: &str, x: f64, y: f64) -> BodyOp {
+    cylinder(id, Vec2 { x, y }, 0.5, [0., 6.], false)
+}
+
+/// Exact rounded-rectangle ring with corner radius `r`.
+fn rounded_rect_ring(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> ExactRing {
+    let corners = [
+        [x1 - r, y0 + r, x1, y0 + r, x1, y1 - r],
+        [x1 - r, y1 - r, x1 - r, y1, x0 + r, y1],
+        [x0 + r, y1 - r, x0, y1 - r, x0, y0 + r],
+        [x0 + r, y0 + r, x0 + r, y0, x0 + r, y0],
+    ];
+    ExactRing {
+        start: Vec2 { x: x0 + r, y: y0 },
+        segments: std::iter::once(RingSegment::Line {
+            end: Vec2 { x: x1 - r, y: y0 },
+        })
+        .chain(
+            corners
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &[cx, cy, ex, ey, lx, ly])| {
+                    let arc = RingSegment::Arc {
+                        end: Vec2 { x: ex, y: ey },
+                        center: Vec2 { x: cx, y: cy },
+                        ccw: true,
+                    };
+                    let line = (i < 3).then_some(RingSegment::Line {
+                        end: Vec2 { x: lx, y: ly },
+                    });
+                    std::iter::once(arc).chain(line)
+                }),
+        )
+        .collect(),
+    }
 }
 
 fn ring<const N: usize>(points: [[f64; 2]; N]) -> Vec<Vec2> {
@@ -203,17 +236,6 @@ fn ring<const N: usize>(points: [[f64; 2]; N]) -> Vec<Vec2> {
 
 fn rectangle(left: f64, bottom: f64, right: f64, top: f64) -> Vec<Vec2> {
     ring([[left, bottom], [right, bottom], [right, top], [left, top]])
-}
-
-fn hole(id: &str, x: f64, y: f64) -> Mount {
-    Mount {
-        id: id.into(),
-        at: Vec2 { x, y },
-        kind: MountKind::Hole,
-        hole_diameter: 1.,
-        boss_diameter: None,
-        height: None,
-    }
 }
 
 fn analysis_triangles(mesh: &GeneratedAnalysisMesh) -> impl Iterator<Item = [[f64; 3]; 3]> + '_ {
@@ -330,56 +352,29 @@ fn check_circular_chords(edges: &[StlEdge], center: [f64; 2], radius: f64, z: f6
 #[test]
 fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
     let standard = ExportMeshQuality::StandardPrint.options();
-    let mut plate: PreparedCaseIR =
-        serde_json::from_str(include_str!("fixtures/layered/pcb-simple.json")).unwrap();
-    plate.body.thickness = 2.;
-    plate.body.z = Some(-0.);
     // This radius is large enough for deflection to require more segments than
     // the angular tolerance alone.
-    plate.regions[0].outer = rectangle(0., 0., 80., 70.);
-    plate.regions[0].mounts[0].at = Vec2 { x: 40., y: 35. };
-    plate.regions[0].mounts[0].hole_diameter = 50.;
-    let mut tray = tray();
-    tray.body.cavity_corner_radius = Some(1.5);
-    tray.body.gasket = Some(Gasket {
-        inset: 0.125,
-        width: 4.,
-        depth: 1.,
-    });
-    tray.regions[0].outer = rectangle(0., 0., 30., 26.);
-    // Prepared cavity arrives as 0.005 mm chord samples between tangent lines.
-    let rounded = |[[left, bottom], [right, top]]: [[f64; 2]; 2]| {
-        let r = 1.5;
-        [
-            [right - r, top - r],
-            [left + r, top - r],
-            [left + r, bottom + r],
-            [right - r, bottom + r],
-        ]
-        .into_iter()
-        .enumerate()
-        .flat_map(|(corner, [cx, cy])| {
-            (0..=10).map(move |i| {
-                let angle = (corner as f64 + f64::from(i) / 10.) * std::f64::consts::FRAC_PI_2;
-                Vec2 {
-                    x: cx + r * angle.cos(),
-                    y: cy + r * angle.sin(),
-                }
-            })
-        })
-        .collect()
-    };
-    tray.regions[0].cavities = vec![rounded([[6., 6.], [24., 20.]])];
-    tray.regions[0].gaskets = vec![boardstudio_contracts::PreparedGasketRegion {
-        outer: rounded([[0.125, 0.125], [29.875, 25.875]]),
-        holes: vec![rounded([[4.125, 4.125], [25.875, 21.875]])],
-    }];
-    tray.regions[0].mounts = vec![Mount {
-        kind: MountKind::Boss,
-        boss_diameter: Some(4.),
-        height: Some(2.),
-        ..hole("boss", 14., 12.)
-    }];
+    let center = Vec2 { x: 40., y: 35. };
+    let drill = cylinder("drill", center, 25., [-0., 2.], false);
+    let plate = plate_over(&rectangle(0., 0., 80., 70.), &[], -0., vec![drill]);
+    // Gasket groove 5..6 around the island, then a filleted cavity and a floor boss.
+    let rounded = |x0, y0, x1, y1| rounded_rect_ring(x0, y0, x1, y1, 1.5);
+    let mut ops = tray(&rectangle(0., 0., 30., 26.), &[], vec![]);
+    ops.extend([
+        subtract_prism("gasket", rounded(0.125, 0.125, 29.875, 25.875), 5., 6.),
+        BodyOp::UnionPrism {
+            id: "gasket:island".into(),
+            ring: rounded(4.125, 4.125, 25.875, 21.875),
+            z_min: 5.,
+            z_max: 6.,
+            allow_exterior: false,
+            semantic: None,
+        },
+        subtract_prism("cavity", rounded(6., 6., 24., 20.), 2., 6.),
+        cylinder("boss", Vec2 { x: 14., y: 12. }, 2., [2., 4.], true),
+        cylinder("boss-hole", Vec2 { x: 14., y: 12. }, 0.5, [0., 6.], false),
+    ]);
+    let tray = tray_ir(ops);
 
     for (input, expected_bounds) in [
         (plate, [[0., 0., 0.], [80., 70., 2.]]),
@@ -395,7 +390,7 @@ fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
         let print = mesh_profile_for_export(&model, standard).unwrap();
         assert_eq!(print.positions.len() / 9, report.triangles as usize);
         assert!(print.positions.len() > preview.positions.len());
-        if input.body.kind == CaseKind::Plate {
+        if input.body.role == BodyRole::Plate {
             check_circular_chords(&edges, [40., 35.], 25., 2., 72);
         } else {
             check_circular_chords(&edges, [14., 12.], 2., 4., 72);
@@ -409,10 +404,14 @@ fn standard_print_resolves_holes_bosses_and_cavity_fillets() {
 
 #[test]
 fn manufacturing_tessellation_rejects_invalid_options_and_collapsed_stl_facets() {
-    let mut input = plate();
-    input.body.z = Some(900_000.);
-    input.body.thickness = 0.01;
-    let model = build_case(&input).unwrap();
+    let stock = extrude(
+        "stock",
+        &rectangle(0., 0., 20., 16.),
+        &[],
+        900_000.,
+        900_000.01,
+    );
+    let model = build_case(&ops_body_ir("plate", BodyRole::Plate, vec![stock])).unwrap();
     let defaults = ExportMeshOptions::default();
     for value in [0., -0.01, f64::INFINITY, f64::NAN] {
         for options in [
@@ -487,23 +486,21 @@ fn rotated_rectangular_and_concave_trays_keep_their_features() {
                 x: cos * p.x - sin * p.y,
                 y: sin * p.x + cos * p.y,
             };
-            let rotate_ring = |points: &[Vec2]| points.iter().copied().map(rotate).collect();
-            let mut input = tray();
-            let region = &mut input.regions[0];
-            region.outer = rotate_ring(&outer);
-            region.cavities = vec![rotate_ring(&cavity)];
-            region.holes = vec![rotate_ring(&rectangle(4., 16., 5., 18.))];
-            let mut boss = hole("closure-boss", 8., 8.);
-            boss.at = rotate(boss.at);
-            boss.kind = MountKind::Boss;
-            boss.boss_diameter = Some(4.);
-            boss.height = Some(2.);
-            region.mounts = vec![boss];
-            input.body.openings = Some(vec![CaseOpening {
-                points: rotate_ring(&rectangle(-1., 5., 3., 9.)),
-                z: 3.,
-                height: 2.,
-            }]);
+            let rotate_ring =
+                |points: &[Vec2]| -> Vec<Vec2> { points.iter().copied().map(rotate).collect() };
+            let exact = |points: &[Vec2]| ExactRing::from_polygon(&rotate_ring(points));
+            let boss = rotate(Vec2 { x: 8., y: 8. });
+            let mut ops = tray(
+                &rotate_ring(&outer),
+                &[rotate_ring(&rectangle(4., 16., 5., 18.))],
+                vec![exact(&cavity)],
+            );
+            ops.extend([
+                cylinder("closure-boss", boss, 2., [2., 4.], true),
+                cylinder("closure-hole", boss, 0.5, [0., 6.], false),
+                subtract_prism("opening", exact(&rectangle(-1., 5., 3., 9.)), 3., 5.),
+            ]);
+            let input = tray_ir(ops);
             let model = build_case(&input).unwrap_or_else(|error| panic!("{context}: {error}"));
             assert_eq!(model.cache_complexity().0, 1, "{context}");
             let mesh = checked_meshes(&model, &context);
@@ -529,7 +526,6 @@ fn rotated_rectangular_and_concave_trays_keep_their_features() {
 fn grazing_cutouts_preserve_micro_slivers_in_f64() {
     for gap in [1e-4, 1e-7] {
         let context = format!("{gap:e} mm clearance");
-        let mut input = plate();
         let near_wall = 20. - gap;
         let between_cutouts = 16. + gap;
         // The short chords along the rounded top-right corner graze the exterior wall.
@@ -553,16 +549,15 @@ fn grazing_cutouts_preserve_micro_slivers_in_f64() {
                     .iter()
                     .map(|cutout| polygon_signed_area(cutout))
                     .sum::<f64>());
-        input.body.openings = Some(
-            cutouts
-                .into_iter()
-                .map(|points| CaseOpening {
-                    points,
-                    z: 0.,
-                    height: 2.,
-                })
-                .collect(),
-        );
+        let openings = cutouts.iter().enumerate().map(|(i, points)| {
+            subtract_prism(
+                &format!("opening-{i}"),
+                ExactRing::from_polygon(points),
+                0.,
+                2.,
+            )
+        });
+        let input = plate_over(&rectangle(0., 0., 20., 16.), &[], 0., openings.collect());
         let model = build_case(&input).unwrap_or_else(|error| panic!("{context}: {error}"));
         let mesh = checked_meshes(&model, &context);
         assert!(
@@ -582,32 +577,33 @@ fn grazing_cutouts_preserve_micro_slivers_in_f64() {
 }
 
 #[test]
-fn close_seat_and_body_tops_snap_to_the_authored_body_top() {
+fn close_seat_and_body_tops_snap_to_one_level() {
     for delta in [-1e-8, -1e-14, 1e-14, 1e-8] {
-        let mut input = plate();
         let base = 3.;
-        let top = base + input.body.thickness;
-        input.body.z = Some(base);
+        let top = base + 2.;
         let z = 4.;
-        let height = top - z + delta;
-        assert_ne!(z + height, top);
-        input.body.features = Some(vec![CaseFeature::RoundSeat {
-            id: "flush-seat".into(),
-            at: Vec2 { x: 10., y: 8. },
-            z,
-            height,
-            diameter: 2.,
-        }]);
+        let seat_top = top + delta;
+        assert_ne!(seat_top, top);
+        let seat = cylinder(
+            "flush-seat",
+            Vec2 { x: 10., y: 8. },
+            1.,
+            [z, seat_top],
+            false,
+        );
+        let input = plate_over(&rectangle(0., 0., 20., 16.), &[], base, vec![seat]);
         let context = format!("seat top offset {delta:e} mm");
         let model = build_case(&input).unwrap_or_else(|error| panic!("{context}: {error}"));
         let mesh = checked_meshes(&model, &context);
         let points = mesh.positions_mm_f64.as_chunks::<3>().0;
+        // Ends within Z_EPS share the lowest authored level.
+        let level = top.min(seat_top);
         assert!(
-            points.iter().all(|p| [base, z, top].contains(&p[2])),
+            points.iter().all(|p| [base, z, level].contains(&p[2])),
             "{context}"
         );
         assert!(
-            points.contains(&[11., 8., top]),
+            points.contains(&[11., 8., level]),
             "{context}: the seat must open through the cap"
         );
     }
@@ -616,15 +612,11 @@ fn close_seat_and_body_tops_snap_to_the_authored_body_top() {
 #[test]
 fn collapsed_and_split_prepared_cavities_preserve_the_tray_and_closure_holes() {
     // Offset generation belongs to case preparation. These fixtures supply its zero- and two-cavity outputs.
-    let mut collapsed = tray();
-    collapsed.body.wall_thickness = Some(5.);
-    collapsed.regions[0].outer = rectangle(0., 0., 8., 8.);
-    collapsed.regions[0].mounts = vec![hole("closure", 4., 4.)];
+    let mut collapsed = tray(&rectangle(0., 0., 8., 8.), &[], vec![]);
+    collapsed.push(hole("closure", 4., 4.));
+    let collapsed = tray_ir(collapsed);
 
-    let mut split = tray();
-    split.body.wall_thickness = Some(1.1);
-    let region = &mut split.regions[0];
-    region.outer = ring([
+    let outer = ring([
         [0., 0.],
         [10., 0.],
         [10., 4.],
@@ -638,11 +630,20 @@ fn collapsed_and_split_prepared_cavities_preserve_the_tray_and_closure_holes() {
         [10., 10.],
         [0., 10.],
     ]);
-    region.cavities = vec![
+    let cavities = [
         rectangle(1.1, 1.1, 8.9, 8.9),
         rectangle(21.1, 1.1, 28.9, 8.9),
     ];
-    region.mounts = vec![hole("left-closure", 5., 5.), hole("right-closure", 25., 5.)];
+    let mut split = tray(
+        &outer,
+        &[],
+        cavities
+            .iter()
+            .map(|c| ExactRing::from_polygon(c))
+            .collect(),
+    );
+    split.extend([hole("left-closure", 5., 5.), hole("right-closure", 25., 5.)]);
+    let split = tray_ir(split);
 
     for (context, input, cylinders, expected) in [
         ("collapsed", collapsed, 1, 384. - 1.5 * std::f64::consts::PI),
@@ -673,8 +674,8 @@ fn collapsed_and_split_prepared_cavities_preserve_the_tray_and_closure_holes() {
 
 #[test]
 fn planar_multi_ring_step_round_trips_and_qualifies() {
-    let mut input = plate();
-    input.regions[0].holes = vec![rectangle(3., 4., 6., 8.), rectangle(11., 6., 16., 9.)];
+    let holes = [rectangle(3., 4., 6., 8.), rectangle(11., 6., 16., 9.)];
+    let input = plate_over(&rectangle(0., 0., 20., 16.), &holes, 0., vec![]);
     let model = build_case(&input).unwrap();
     let ap214 = String::from_utf8(export_step(&model).unwrap()).unwrap();
     let schema = "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));";
@@ -785,8 +786,7 @@ fn ops_body_ir(
             id: id.into(),
             name: id.into(),
             board_id: "board".into(),
-            kind: CaseKind::Plate,
-            role: Some(role),
+            role,
             ops,
             ..boardstudio_contracts::CaseBody::default()
         },

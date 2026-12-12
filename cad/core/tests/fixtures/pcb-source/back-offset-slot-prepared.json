@@ -4,9 +4,7 @@
     "id": "back-offset-slot",
     "name": "Back offset slot",
     "boardId": "fixture-board",
-    "kind": "plate",
     "thickness": 1.6,
-    "clearance": 0.0,
     "z": 0.0,
     "pcb_source": {
       "contours": [
@@ -127,9 +125,7 @@
         }
       ],
       "holes": [],
-      "cavities": [],
-      "gaskets": [],
-      "mounts": []
+      "cavities": []
     }
   ]
 }

@@ -1,5 +1,7 @@
 use num_rational::BigRational;
-use num_traits::{One, Zero};
+#[cfg(test)]
+use num_traits::One;
+use num_traits::Zero;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 
@@ -45,6 +47,7 @@ impl Pt {
         Pt::from_exact(x - bx, y - by)
     }
 
+    #[cfg(test)]
     fn add_scaled(&self, v: &Pt, t: &Rat) -> Pt {
         let (x, y) = self.rat();
         let (vx, vy) = v.rat();
@@ -105,6 +108,7 @@ fn orient_sign(a: &Pt, b: &Pt, c: &Pt) -> Ordering {
     orient_sign_fast(a, b, c).unwrap_or_else(|| orient(a, b, c).cmp(&Rat::zero()))
 }
 
+#[cfg(test)]
 fn half() -> Rat {
     Rat::new(1.into(), 2.into())
 }

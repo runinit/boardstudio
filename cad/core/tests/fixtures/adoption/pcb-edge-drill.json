@@ -4,9 +4,7 @@
     "id": "pcb-edge-drill",
     "name": "pcb-edge-drill",
     "boardId": "adoption-board",
-    "kind": "plate",
     "thickness": 1.6,
-    "clearance": 0.0,
     "pcb_source": {
       "contours": [
         {
@@ -80,19 +78,18 @@
           ]
         }
       ],
-      "slots": []
-    },
-    "mounts": [
-      {
-        "id": "footprint/pad-0",
-        "kind": "hole",
-        "at": {
-          "x": 0,
-          "y": 8
-        },
-        "holeDiameter": 2.0
-      }
-    ]
+      "slots": [],
+      "drills": [
+        {
+          "id": "footprint/pad-0",
+          "at": {
+            "x": 0,
+            "y": 8
+          },
+          "diameter": 2.0
+        }
+      ]
+    }
   },
   "regions": [
     {
@@ -115,9 +112,7 @@
         }
       ],
       "holes": [],
-      "cavities": [],
-      "gaskets": [],
-      "mounts": []
+      "cavities": []
     }
   ]
 }

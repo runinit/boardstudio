@@ -14,7 +14,7 @@ use boardstudio_cad::{
     preview_layered_mesh,
 };
 use boardstudio_contracts::{
-    BodyOp, CaseFeature, ExportMeshOptions, PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment,
+    BodyOp, ExportMeshOptions, PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment,
 };
 use std::{
     ffi::OsStr,
@@ -126,38 +126,6 @@ fn demo_rows(dir: &Path) -> Vec<(String, Vec<PreparedCaseIR>)> {
 }
 
 fn segments(input: &PreparedCaseIR) -> (usize, usize) {
-    if input.body.ops.is_empty() {
-        let region_lines = input.regions.iter().map(|region| {
-            std::iter::once(&region.outer)
-                .chain(&region.holes)
-                .chain(&region.cavities)
-                .chain(
-                    region
-                        .gaskets
-                        .iter()
-                        .flat_map(|gasket| std::iter::once(&gasket.outer).chain(&gasket.holes)),
-                )
-                .map(Vec::len)
-                .sum::<usize>()
-        });
-        let openings = input
-            .body
-            .openings
-            .iter()
-            .flatten()
-            .map(|opening| opening.points.len());
-        let supports = input
-            .body
-            .features
-            .iter()
-            .flatten()
-            .filter_map(|feature| match feature {
-                CaseFeature::SupportPrism { points, .. } => Some(points.len()),
-                _ => None,
-            });
-        return (region_lines.chain(openings).chain(supports).sum(), 0);
-    }
-
     let mut lines = 0;
     let mut arcs = 0;
     for op in &input.body.ops {

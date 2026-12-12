@@ -7,9 +7,918 @@
         "id": "holed-plate",
         "name": "holed-plate",
         "boardId": "bench",
-        "kind": "plate",
         "thickness": 2,
-        "clearance": 0
+        "role": "plate",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "stock",
+            "outer": {
+              "start": {
+                "x": 0,
+                "y": 0
+              },
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 120,
+                    "y": 0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 120,
+                    "y": 80
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0,
+                    "y": 80
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0,
+                    "y": 0
+                  }
+                }
+              ]
+            },
+            "holes": [
+              {
+                "start": {
+                  "x": 10,
+                  "y": 10
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 10
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 28,
+                  "y": 10
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 10
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 46,
+                  "y": 10
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 10
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 64,
+                  "y": 10
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 10
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 82,
+                  "y": 10
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 10
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 100,
+                  "y": 10
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 10
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 20
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 10
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 10,
+                  "y": 28
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 28
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 28
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 28,
+                  "y": 28
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 28
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 28
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 46,
+                  "y": 28
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 28
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 28
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 64,
+                  "y": 28
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 28
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 28
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 82,
+                  "y": 28
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 28
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 28
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 100,
+                  "y": 28
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 28
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 38
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 28
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 10,
+                  "y": 46
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 46
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 46
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 28,
+                  "y": 46
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 46
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 46
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 46,
+                  "y": 46
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 46
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 46
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 64,
+                  "y": 46
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 46
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 46
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 82,
+                  "y": 46
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 46
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 46
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 100,
+                  "y": 46
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 46
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 56
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 46
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 10,
+                  "y": 64
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 64
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 20,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 10,
+                      "y": 64
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 28,
+                  "y": 64
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 64
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 38,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 28,
+                      "y": 64
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 46,
+                  "y": 64
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 64
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 56,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 46,
+                      "y": 64
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 64,
+                  "y": 64
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 64
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 74,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 64,
+                      "y": 64
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 82,
+                  "y": 64
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 64
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 92,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 82,
+                      "y": 64
+                    }
+                  }
+                ]
+              },
+              {
+                "start": {
+                  "x": 100,
+                  "y": 64
+                },
+                "segments": [
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 64
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 110,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 74
+                    }
+                  },
+                  {
+                    "kind": "line",
+                    "end": {
+                      "x": 100,
+                      "y": 64
+                    }
+                  }
+                ]
+              }
+            ],
+            "zMin": 0.0,
+            "zMax": 2.0
+          }
+        ]
       },
       "contours": [
         {

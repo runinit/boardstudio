@@ -1,16 +1,15 @@
 //! Shared 2.5D band helpers: Z snapping, bit-key canonicalization, and band merging.
 //!
-//! `build_regions`, `build_ops`, and `preview` evaluate the same snapped Z-bands;
-//! the snapping, merging, and connectivity helpers live here so the three
-//! pipelines cannot drift apart.
-use super::feature::Feature;
+//! `build_ops` and `preview` evaluate the same snapped Z-bands; the snapping,
+//! merging, and connectivity helpers live here so the two pipelines cannot
+//! drift apart.
 use std::{collections::HashMap, rc::Rc};
 
 pub(super) use crate::vec3::canonical_f64_bits;
 
 pub(super) const Z_EPS: f64 = 1e-7;
 
-pub(super) fn snap_spans(spans: &mut [[f64; 2]], preserve_first: bool) -> Vec<f64> {
+pub(super) fn snap_spans(spans: &mut [[f64; 2]]) -> Vec<f64> {
     let mut levels: Vec<_> = spans
         .iter()
         .enumerate()
@@ -34,32 +33,12 @@ pub(super) fn snap_spans(spans: &mut [[f64; 2]], preserve_first: bool) -> Vec<f6
         }
         let (cluster, rest) = remaining.split_at(count);
         remaining = rest;
-        let level = if preserve_first {
-            // Preserve the authored body bounds when a feature ends at nearly the same height.
-            cluster
-                .iter()
-                .find(|&&(_, span, _)| span == 0)
-                .map_or(first, |entry| entry.0)
-        } else {
-            first
-        };
-        heights.push(level);
+        heights.push(first);
         for &(_, span, end) in cluster {
-            spans[span][end] = level;
+            spans[span][end] = first;
         }
     }
     heights
-}
-
-pub(super) fn snap_heights(body: [f64; 2], features: &mut [Feature]) -> (Vec<f64>, [f64; 2]) {
-    let mut spans = vec![body];
-    spans.extend(features.iter().map(|feature| [feature.low, feature.high]));
-    let heights = snap_spans(&mut spans, true);
-    for (feature, &[low, high]) in features.iter_mut().zip(&spans[1..]) {
-        feature.low = low;
-        feature.high = high;
-    }
-    (heights, spans[0])
 }
 
 /// Band profiles keyed by `[has_base, mask[..=i]]` for each applied active feature `i`.

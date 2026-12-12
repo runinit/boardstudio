@@ -2,8 +2,7 @@
 //! tests exercise `build_case` and not a second builder.
 use crate::{layered::build_layered_case as build_case, profile::ExactModel};
 use boardstudio_contracts::{
-    BodyOp, CaseBody, CaseFeature, CaseKind, ExactRing, Mount, MountKind, PreparedCaseIR,
-    PreparedCaseRegion, RingSegment, Vec2, Vec3,
+    BodyOp, BodyRole, CaseBody, ExactRing, PreparedCaseIR, RingSegment, Vec2, Vec3,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,45 +29,38 @@ pub struct ProfileInput {
 
 /// Builds the plain extrusion of each region through `build_case`.
 pub fn build_profile(input: ProfileInput) -> Result<ExactModel, String> {
-    let kind = match input.kind {
-        ProfileKind::Plate => CaseKind::Plate,
-        ProfileKind::Tray => CaseKind::Tray,
-        ProfileKind::Lid => CaseKind::Lid,
+    let (role, wall) = match input.kind {
+        ProfileKind::Plate => (BodyRole::Plate, 0.),
+        ProfileKind::Tray => (BodyRole::BottomCase, input.wall_height),
+        ProfileKind::Lid => (BodyRole::TopCase, input.wall_height),
     };
-    let plate = input.kind == ProfileKind::Plate;
-    let case = PreparedCaseIR {
-        revision: 1,
-        body: CaseBody {
-            id: "fixture".into(),
-            name: "Fixture".into(),
-            board_id: "board".into(),
-            kind,
-            thickness: input.thickness,
-            clearance: 0.,
-            material_id: None,
-            z: Some(input.base_z),
-            wall_height: (!plate).then_some(input.wall_height),
-            wall_thickness: None,
-            mounts: None,
-            cavity_corner_radius: None,
-            pcb_source: None,
-            gasket: None,
-            features: None,
-            openings: None,
-            ..CaseBody::default()
-        },
-        regions: input
-            .regions
-            .into_iter()
-            .map(|region| PreparedCaseRegion {
-                outer: region.outer,
-                holes: region.holes,
-                cavities: vec![],
-                gaskets: vec![],
-                mounts: vec![],
-            })
-            .collect(),
-    };
+    let z_max = input.base_z + input.thickness + wall;
+    let multi = input.regions.len() > 1;
+    let ops = input
+        .regions
+        .iter()
+        .enumerate()
+        .map(|(index, region)| {
+            extrude_holed(
+                &format!("region-{index}"),
+                ExactRing::from_polygon(&region.outer),
+                region
+                    .holes
+                    .iter()
+                    .map(|hole| ExactRing::from_polygon(hole))
+                    .collect(),
+                input.base_z,
+                z_max,
+            )
+        })
+        .collect();
+    let mut case = ops_case(ops, multi);
+    case.body.id = "fixture".into();
+    case.body.name = "Fixture".into();
+    case.body.role = role;
+    case.body.thickness = input.thickness;
+    case.body.z = Some(input.base_z);
+    case.body.wall_height = (wall > 0.).then_some(wall);
     build_case(&case)
 }
 
@@ -91,80 +83,19 @@ pub fn rectangle(x: f64, y: f64, w: f64, h: f64) -> Vec<Vec2> {
         .into()
 }
 
-/// A through-hole mount at `(x, y)`.
-pub fn hole_mount(id: &str, x: f64, y: f64, diameter: f64) -> Mount {
-    Mount {
-        id: id.into(),
-        at: Vec2 { x, y },
-        kind: MountKind::Hole,
-        hole_diameter: diameter,
-        boss_diameter: None,
-        height: None,
-    }
-}
-
 /// A 20x16x4 plate with one central through-hole, the layered-case fixture.
 pub fn plate() -> PreparedCaseIR {
-    PreparedCaseIR {
-        revision: 1,
-        body: CaseBody {
-            id: "plate".into(),
-            name: "Plate".into(),
-            board_id: "board".into(),
-            kind: CaseKind::Plate,
-            thickness: 4.,
-            clearance: 0.,
-            material_id: None,
-            z: None,
-            wall_height: None,
-            wall_thickness: None,
-            mounts: None,
-            cavity_corner_radius: None,
-            pcb_source: None,
-            gasket: None,
-            features: None,
-            openings: None,
-            ..CaseBody::default()
-        },
-        regions: vec![PreparedCaseRegion {
-            outer: rectangle(0., 0., 20., 16.),
-            holes: vec![],
-            cavities: vec![],
-            gaskets: vec![],
-            mounts: vec![hole_mount("through-hole", 10., 8., 2.)],
-        }],
-    }
-}
-
-/// A cylindrical `RoundSeat` cutout at `(x, y)` spanning `z..z + height`.
-pub fn round_seat(id: &str, x: f64, y: f64, z: f64, height: f64, diameter: f64) -> CaseFeature {
-    CaseFeature::RoundSeat {
-        id: id.into(),
-        at: Vec2 { x, y },
-        z,
-        height,
-        diameter,
-    }
-}
-
-/// A conical `ConicalSeat` cutout at `(x, y)` spanning `z..z + height`.
-pub fn conical_seat(
-    id: &str,
-    x: f64,
-    y: f64,
-    z: f64,
-    height: f64,
-    diameter: f64,
-    end_diameter: f64,
-) -> CaseFeature {
-    CaseFeature::ConicalSeat {
-        id: id.into(),
-        at: Vec2 { x, y },
-        z,
-        height,
-        diameter,
-        end_diameter,
-    }
+    let mut case = ops_case(
+        vec![
+            extrude("plate", exact_rect(0., 0., 20., 16.), 0., 4.),
+            subtract_cylinder("through-hole", 10., 8., 1., 0., 4.),
+        ],
+        false,
+    );
+    case.body.id = "plate".into();
+    case.body.name = "Plate".into();
+    case.body.thickness = 4.;
+    case
 }
 
 /// Asserts a builder rejects its input with an error containing every fragment.
@@ -263,7 +194,7 @@ pub fn ops_case(ops: Vec<BodyOp>, allow_multi_shell: bool) -> PreparedCaseIR {
             id: "ops-body".into(),
             name: "Ops Body".into(),
             board_id: "board".into(),
-            kind: CaseKind::Plate,
+            role: BodyRole::Plate,
             ops,
             allow_multi_shell,
             ..CaseBody::default()

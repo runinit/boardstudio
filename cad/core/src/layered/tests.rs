@@ -3,10 +3,9 @@ use super::build::preview_flat_sheet_mesh;
 use super::*;
 use crate::export_tests::{StepRecords, assert_step_round_trip, id, list, num, step_text};
 use crate::test_support::{
-    assert_rejected, assert_rejected_all, clip_plane, conical_seat, cross_bore, exact_rect,
-    exact_ring, exact_rounded_rect, extrude, extrude_holed, hole_mount, ops_case, plate, rectangle,
-    round_seat, step_rabbet, subtract_cone, subtract_cylinder, subtract_prism, union_cylinder,
-    union_prism,
+    assert_rejected, assert_rejected_all, clip_plane, cross_bore, exact_rect, exact_ring,
+    exact_rounded_rect, extrude, extrude_holed, ops_case, plate, rectangle, step_rabbet,
+    subtract_cone, subtract_cylinder, subtract_prism, union_cylinder, union_prism,
 };
 use crate::{mesh::MeshBuffers, profile::ExactModel};
 use boardstudio_contracts::*;
@@ -58,29 +57,17 @@ fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
         include_str!("../../tests/fixtures/layered/mechanical-matrix.prepared.json"),
     )
     .unwrap();
-    let mut plate = matrix[1]
+    let mut plate = matrix[0]
         .1
         .bodies
         .iter()
         .find(|ir| ir.body.id == "plate")
         .unwrap()
         .clone();
-    let region = plate.regions.remove(0);
-    let z_min = plate.body.z.unwrap();
-    let z_max = z_min + plate.body.thickness;
-    // Test the compiled plate's sheet stock in isolation from legacy mount cuts.
-    plate.body.mounts = None;
-    plate.body.ops = vec![extrude_holed(
-        "compiled-plate",
-        ExactRing::from_polygon(&region.outer),
-        region
-            .holes
-            .iter()
-            .map(|ring| ExactRing::from_polygon(ring))
-            .collect(),
-        z_min,
-        z_max,
-    )];
+    assert!(matches!(
+        plate.body.ops.as_slice(),
+        [BodyOp::Extrude { .. }]
+    ));
 
     let preview = preview_flat_sheet_mesh(&plate).unwrap().unwrap();
     let exact =
@@ -104,20 +91,28 @@ fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
     assert!((fast_area - exact_area).abs() < 1e-3);
     assert!((fast_volume - exact_volume).abs() < 1e-3);
 
-    let BodyOp::Extrude { holes, .. } = &mut plate.body.ops[0] else {
+    let BodyOp::Extrude {
+        id, outer, holes, ..
+    } = &mut plate.body.ops[0]
+    else {
         unreachable!()
     };
-    let left = region
-        .outer
+    let id = id.clone();
+    let (left, bottom) = outer
+        .segments
         .iter()
-        .map(|p| p.x)
-        .fold(f64::INFINITY, f64::min);
-    holes.push(ExactRing::from_polygon(&rectangle(left, 0., 2., 2.)));
+        .map(|segment| match segment {
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => *end,
+        })
+        .fold((f64::INFINITY, f64::INFINITY), |(x, y), p| {
+            (x.min(p.x), y.min(p.y))
+        });
+    holes.push(ExactRing::from_polygon(&rectangle(left, bottom, 2., 2.)));
     assert!(preview_flat_sheet_mesh(&plate).unwrap().is_none());
     let error = crate::layered::build_layered_case(&plate)
         .err()
         .expect("exact builder rejects the touching hole");
-    assert!(error.contains("Extrude 'compiled-plate'"), "{error}");
+    assert!(error.contains(&format!("Extrude '{id}'")), "{error}");
 }
 
 pub(super) fn check_solid<'a>(solid: impl std::borrow::Borrow<Solid<'a>>) {
@@ -244,44 +239,42 @@ pub(super) fn direct_analysis(model: &ExactModel, target: Option<f64>) -> Vec<Ve
     solids
 }
 
+/// 20x16 tray: 2 mm floor, 4 mm wall, one 16x12 cavity, and the plate's through-hole.
 fn tray_input() -> PreparedCaseIR {
     let mut input = plate();
-    make_tray(&mut input);
+    input.body.role = BodyRole::BottomCase;
+    input.body.thickness = 2.;
+    input.body.wall_height = Some(4.);
+    input.body.ops = vec![
+        extrude("tray", exact_rect(0., 0., 20., 16.), 0., 6.),
+        subtract_prism("cavity-0", exact_rect(2., 2., 18., 14.), 2., 6.),
+        subtract_cylinder("through-hole", 10., 8., 1., 0., 6.),
+    ];
     input
 }
 
-fn make_tray(input: &mut PreparedCaseIR) {
-    input.body.kind = CaseKind::Tray;
-    input.body.thickness = 2.;
-    input.body.wall_height = Some(4.);
-    input.regions[0].cavities = vec![rectangle(2., 2., 16., 12.)];
-}
-
+/// Replaces the through-hole with a `boss_diameter` boss and a 1 mm bore.
 fn set_boss(input: &mut PreparedCaseIR, boss_diameter: f64) {
-    let mount = &mut input.regions[0].mounts[0];
-    mount.kind = MountKind::Boss;
-    mount.hole_diameter = 1.;
-    mount.boss_diameter = Some(boss_diameter);
-    mount.height = Some(3.);
+    let floor = input.body.thickness;
+    let top = input.body.ops.iter().fold(floor, |top, op| match op {
+        BodyOp::Extrude { z_max, .. } => top.max(*z_max),
+        _ => top,
+    });
+    input.body.ops.retain(|op| op.id() != "through-hole");
+    input.body.ops.extend([
+        union_cylinder("boss", 10., 8., boss_diameter / 2., floor, floor + 3.),
+        subtract_cylinder("through-hole", 10., 8., 0.5, 0., top.max(floor + 3.)),
+    ]);
 }
 
-fn wall_opening(x: f64, y: f64, w: f64, h: f64, z: f64, height: f64) -> CaseOpening {
-    CaseOpening {
-        points: rectangle(x, y, w, h),
-        z,
-        height,
-    }
+fn without_hole(mut input: PreparedCaseIR) -> PreparedCaseIR {
+    input.body.ops.retain(|op| op.id() != "through-hole");
+    input
 }
 
-fn boss_mount_at(id: &str, x: f64, y: f64, hole: f64, boss: f64, height: f64) -> Mount {
-    Mount {
-        id: id.into(),
-        at: Vec2 { x, y },
-        kind: MountKind::Boss,
-        hole_diameter: hole,
-        boss_diameter: Some(boss),
-        height: Some(height),
-    }
+/// Rectangular access opening subtracted through `z..z + height`.
+fn wall_opening(id: &str, x: f64, y: f64, w: f64, h: f64, z: f64, height: f64) -> BodyOp {
+    subtract_prism(id, exact_rect(x, y, x + w, y + h), z, z + height)
 }
 
 macro_rules! prepared_input {
@@ -325,17 +318,17 @@ fn one_periodic_cylindrical_hole_face_is_closed_meshable_and_exact_step() {
 
 #[test]
 fn original_round_seat_chain_matches_independent_volume_and_material() {
-    let mut input = tray_input();
-    input.regions[0].mounts.clear();
-    input.regions[0].holes = vec![rectangle(8., 6., 4., 4.)];
-    input.body.features = Some(vec![
-        CaseFeature::SupportPrism {
-            id: "support".into(),
-            points: rectangle(3., 3., 3., 3.),
-            z: 1.,
-            height: 4.,
-        },
-        round_seat("round", 4.5, 4.5, 3., 4., 1.4),
+    let mut input = without_hole(tray_input());
+    input.body.ops[0] = extrude_holed(
+        "tray",
+        exact_rect(0., 0., 20., 16.),
+        vec![exact_rect(8., 6., 12., 10.)],
+        0.,
+        6.,
+    );
+    input.body.ops.extend([
+        union_prism("support", exact_rect(3., 3., 6., 6.), 1., 5., false),
+        subtract_cylinder("round", 4.5, 4.5, 0.7, 3., 7.),
     ]);
     verify(
         &input,
@@ -467,10 +460,11 @@ fn boss_through_hole_merges_one_exact_cylinder_across_floor_and_boss() {
 fn direct_band_walls_follow_independent_boss_hole_and_cone_sections() {
     let mut boss = tray_input();
     set_boss(&mut boss, 4.);
-    let mut cone = plate();
-    cone.regions[0].mounts.clear();
-    cone.body.features = Some(vec![conical_seat("countersink", 10., 8., 2., 2., 4., 2.)]);
-    let is_cone = |input: &PreparedCaseIR| input.body.kind == CaseKind::Plate;
+    let mut cone = without_hole(plate());
+    cone.body
+        .ops
+        .push(subtract_cone("countersink", 10., 8., 2., 1., 2., 4.));
+    let is_cone = |input: &PreparedCaseIR| input.body.role == BodyRole::Plate;
     for (input, exact_volume, test_points) in [
         (
             boss,
@@ -553,7 +547,10 @@ fn direct_band_walls_follow_independent_boss_hole_and_cone_sections() {
 fn opening_subdivides_a_boss_arc_and_its_horizontal_caps() {
     let mut input = plate();
     set_boss(&mut input, 6.);
-    input.body.openings = Some(vec![wall_opening(11., 4., 4., 8., 5., 1.)]);
+    input
+        .body
+        .ops
+        .push(wall_opening("opening-0", 11., 4., 4., 8., 5., 1.));
 
     let model = crate::layered::build_layered_case(&input)
         .expect("opening clips the circular wall in one band");
@@ -577,7 +574,7 @@ fn opening_subdivides_a_boss_arc_and_its_horizontal_caps() {
     }
 
     // One sub-angular arc and its chord bound each cap in this thin cut.
-    input.body.openings.as_mut().unwrap()[0].points = rectangle(6., 10.95, 8., 4.);
+    *input.body.ops.last_mut().unwrap() = wall_opening("opening-0", 6., 10.95, 8., 4., 5., 1.);
     let thin = crate::layered::build_layered_case(&input).unwrap();
     let direct = direct_analysis(&thin, None);
     assert_eq!(direct.len(), 1);
@@ -585,19 +582,6 @@ fn opening_subdivides_a_boss_arc_and_its_horizontal_caps() {
     assert!(mesh_winding(&direct[0], Point3::new(10., 10.975, 5.5)).abs() < 1e-8);
 }
 
-#[test]
-fn boss_no_wider_than_its_hole_is_rejected() {
-    let mut input = plate();
-    let mount = &mut input.regions[0].mounts[0];
-    mount.kind = MountKind::Boss;
-    mount.boss_diameter = Some(mount.hole_diameter);
-    mount.height = Some(3.);
-    assert_rejected(
-        build_layered_case(&input),
-        "wider than its hole",
-        "boss without a wall was built",
-    );
-}
 #[test]
 fn far_near_collinear_hole_is_an_error_not_a_panic() {
     let dx = 11_463_935_597_161.09_f64;
@@ -607,14 +591,18 @@ fn far_near_collinear_hole_is_an_error_not_a_panic() {
     let lower_y = f64::from_bits(inside_y.to_bits() - 5);
     let upper_y = f64::from_bits(lower_y.to_bits() + 1);
     let v = |x, y| Vec2 { x, y };
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.regions[0].outer = vec![v(0., 0.), v(2. * dx, 2. * dy), v(-2. * dy, 2. * dx)];
-    input.regions[0].holes = vec![vec![
-        v(dx, inside_y),
-        v(hole_x, lower_y),
-        v(hole_x, upper_y),
-    ]];
+    let mut input = without_hole(plate());
+    input.body.ops[0] = extrude_holed(
+        "plate",
+        ExactRing::from_polygon(&[v(0., 0.), v(2. * dx, 2. * dy), v(-2. * dy, 2. * dx)]),
+        vec![ExactRing::from_polygon(&[
+            v(dx, inside_y),
+            v(hole_x, lower_y),
+            v(hole_x, upper_y),
+        ])],
+        0.,
+        4.,
+    );
     assert_rejected(
         build_layered_case(&input),
         "'plate'",
@@ -630,93 +618,94 @@ enum CoordExpectation {
 #[test]
 fn coordinate_limits_accept_boundary_and_reject_invalid_inputs() {
     type Case = (&'static str, fn(&mut PreparedCaseIR), CoordExpectation);
-    let cases: [Case; 10] = [
+    let cases: [Case; 9] = [
         (
             "non-finite ring point",
-            |input| input.regions[0].outer[0].x = f64::NAN,
+            |input| {
+                input.body.ops[0] = extrude(
+                    "plate",
+                    exact_ring(&[(f64::NAN, 0.), (20., 0.), (20., 16.), (0., 16.)]),
+                    0.,
+                    4.,
+                )
+            },
             CoordExpectation::Reject(&[]),
         ),
         (
             "out-of-range hole point",
             |input| {
-                input.regions[0].holes = vec![vec![
-                    Vec2 { x: 1., y: 1. },
-                    Vec2 {
-                        x: 2_000_000.,
-                        y: 1.,
-                    },
-                    Vec2 { x: 1., y: 2. },
-                ]];
+                input.body.ops[0] = extrude_holed(
+                    "plate",
+                    exact_rect(0., 0., 20., 16.),
+                    vec![exact_ring(&[(1., 1.), (2_000_000., 1.), (1., 2.)])],
+                    0.,
+                    4.,
+                )
             },
             CoordExpectation::Reject(&["'plate'"]),
         ),
         (
-            "non-finite mount",
-            |input| input.regions[0].mounts[0].at = Vec2 { x: f64::NAN, y: 8. },
+            "non-finite hole",
+            |input| input.body.ops[1] = subtract_cylinder("through-hole", f64::NAN, 8., 1., 0., 4.),
             CoordExpectation::Reject(&["'plate'"]),
         ),
         (
-            "out-of-range mount",
+            "out-of-range hole",
             |input| {
-                input.regions[0].mounts[0].at = Vec2 {
-                    x: 10.,
-                    y: 2_000_000.,
-                }
+                input.body.ops[1] = subtract_cylinder("through-hole", 10., 2_000_000., 1., 0., 4.)
             },
             CoordExpectation::Reject(&["'plate'"]),
         ),
         (
             "invalid-seat",
             |input| {
-                input.body.features =
-                    Some(vec![round_seat("invalid-seat", f64::NAN, 8., 1., 1., 2.)])
+                input
+                    .body
+                    .ops
+                    .push(subtract_cylinder("invalid-seat", f64::NAN, 8., 1., 1., 2.))
             },
             CoordExpectation::Reject(&["plate", "invalid-seat"]),
         ),
         (
             "opening-0",
             |input| {
-                input.body.openings = Some(vec![wall_opening(2., 2., 4., 4., 1., f64::INFINITY)])
+                input
+                    .body
+                    .ops
+                    .push(wall_opening("opening-0", 2., 2., 4., 4., 1., f64::INFINITY))
             },
             CoordExpectation::Reject(&["plate", "opening-0"]),
         ),
         (
-            "body-mount",
-            |input| {
-                input.body.mounts = Some(vec![hole_mount(
-                    "body-mount",
-                    2. * MAX_COORDINATE_MM,
-                    8.,
-                    1.,
-                )])
-            },
-            CoordExpectation::Reject(&["plate", "body-mount"]),
-        ),
-        (
             "invalid-support",
             |input| {
-                input.body.features = Some(vec![CaseFeature::SupportPrism {
-                    id: "invalid-support".into(),
-                    points: rectangle(2., 3., 2., 2.),
-                    z: MAX_COORDINATE_MM,
-                    height: 1.,
-                }])
+                input.body.ops.push(union_prism(
+                    "invalid-support",
+                    exact_rect(2., 3., 4., 5.),
+                    MAX_COORDINATE_MM,
+                    MAX_COORDINATE_MM + 1.,
+                    false,
+                ))
             },
             CoordExpectation::Reject(&["plate", "invalid-support"]),
         ),
         (
-            "mount exactly at limit",
+            "hole exactly at limit",
             |input| {
-                input.regions[0].outer = rectangle(0., 0., 1_000_000., 16.);
-                input.regions[0].mounts[0].at.x = 1_000_000.;
+                input.body.ops[0] = extrude("plate", exact_rect(0., 0., 1_000_000., 16.), 0., 4.);
+                input.body.ops[1] = subtract_cylinder("through-hole", 1_000_000., 8., 1., 0., 4.);
             },
             CoordExpectation::PassCoordCheck,
         ),
         (
             "ring vertex exactly at limit",
             |input| {
-                input.regions[0].mounts.clear();
-                input.regions[0].outer = rectangle(0., 0., 1_000_000., 16.);
+                input.body.ops = vec![extrude(
+                    "plate",
+                    exact_rect(0., 0., 1_000_000., 16.),
+                    0.,
+                    4.,
+                )];
             },
             CoordExpectation::BuildOk,
         ),
@@ -745,9 +734,11 @@ fn coordinate_limits_accept_boundary_and_reject_invalid_inputs() {
 }
 #[test]
 fn round_seat_touching_plate_top_preserves_material_without_boolean() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![round_seat("flush-top", 10., 8., 4., 2., 2.)]);
+    let mut input = without_hole(plate());
+    input
+        .body
+        .ops
+        .push(subtract_cylinder("flush-top", 10., 8., 1., 4., 6.));
     verify(
         &input,
         1280.,
@@ -759,9 +750,11 @@ fn round_seat_touching_plate_top_preserves_material_without_boolean() {
 }
 #[test]
 fn countersink_uses_exact_cone_and_independent_frustum_integral() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![conical_seat("countersink", 10., 8., 2., 2., 4., 2.)]);
+    let mut input = without_hole(plate());
+    input
+        .body
+        .ops
+        .push(subtract_cone("countersink", 10., 8., 2., 1., 2., 4.));
     let (_, step) = verify(
         &input,
         1280. - 14. * std::f64::consts::PI / 3.,
@@ -800,9 +793,11 @@ fn countersink_uses_exact_cone_and_independent_frustum_integral() {
 }
 #[test]
 fn cavity_and_wall_opening_keep_exact_horizontal_profile_differences() {
-    let mut input = tray_input();
-    input.regions[0].mounts.clear();
-    input.body.openings = Some(vec![wall_opening(-1., 6., 4., 4., 3., 2.)]);
+    let mut input = without_hole(tray_input());
+    input
+        .body
+        .ops
+        .push(wall_opening("opening-0", -1., 6., 4., 4., 3., 2.));
     verify(
         &input,
         1136.,
@@ -821,17 +816,11 @@ fn cavity_and_wall_opening_keep_exact_horizontal_profile_differences() {
 }
 #[test]
 fn cone_crossing_vertical_wall_is_rejected_with_feature_identity() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![conical_seat(
-        "wall-crossing-seat",
-        0.5,
-        8.,
-        2.,
-        2.,
-        4.,
-        2.,
-    )]);
+    let mut input = without_hole(plate());
+    input
+        .body
+        .ops
+        .push(subtract_cone("wall-crossing-seat", 0.5, 8., 2., 1., 2., 4.));
     assert_rejected_all(
         build_layered_case(&input),
         &["wall-crossing-seat", "vertical wall"],
@@ -841,6 +830,16 @@ fn cone_crossing_vertical_wall_is_rejected_with_feature_identity() {
 
 fn ring_island_input() -> PreparedCaseIR {
     prepared_input!("../../tests/fixtures/adoption/opening-ring-island.json")
+}
+
+/// Splits the ring-island stock from its authored `opening-*` cuts.
+fn split_openings(input: &PreparedCaseIR) -> (Vec<BodyOp>, Vec<BodyOp>) {
+    input
+        .body
+        .ops
+        .iter()
+        .cloned()
+        .partition(|op| !op.id().starts_with("opening-"))
 }
 
 #[test]
@@ -929,10 +928,16 @@ fn adoption_ring_island_product_removes_only_the_authored_blind_union() {
 #[test]
 fn adoption_ring_island_through_cut_reports_two_explicit_material_solids() {
     let mut input = ring_island_input();
-    for opening in input.body.openings.as_mut().unwrap() {
-        opening.z = 0.;
-        opening.height = 4.;
+    for op in &mut input.body.ops {
+        if let BodyOp::SubtractPrism {
+            id, z_min, z_max, ..
+        } = op
+            && id.starts_with("opening-")
+        {
+            (*z_min, *z_max) = (0., 4.);
+        }
     }
+    input.body.allow_multi_shell = true;
     let model =
         crate::layered::build_layered_case(&input).expect("legitimate post-opening material split");
     assert_solid_volumes(&model, &[128., 824.], 1e-8);
@@ -954,18 +959,23 @@ fn adoption_ring_island_through_cut_reports_two_explicit_material_solids() {
 #[test]
 fn adoption_ring_island_retains_disjoint_cuts_in_either_authoring_order() {
     let mut holes_input = ring_island_input();
-    holes_input.regions[0]
-        .mounts
-        .push(hole_mount("disjoint-round-through-hole", 18., 8., 1.));
-    let rect_opening = wall_opening(1., 1., 1., 1., 0., 4.);
-    let ring_openings = holes_input.body.openings.clone().unwrap();
+    let (mut stock, ring_openings) = split_openings(&holes_input);
+    stock.push(subtract_cylinder(
+        "disjoint-round-through-hole",
+        18.,
+        8.,
+        0.5,
+        0.,
+        4.,
+    ));
+    let rect_opening = wall_opening("opening-rect", 1., 1., 1., 1., 0., 4.);
     for &(reverse_ring, rectangle_first) in &[(false, true), (true, false)] {
         let mut openings = ring_openings.clone();
         if reverse_ring {
             openings.reverse();
         }
         openings.insert(if rectangle_first { 0 } else { 2 }, rect_opening.clone());
-        holes_input.body.openings = Some(openings);
+        holes_input.body.ops = stock.iter().cloned().chain(openings).collect();
         verify(
             &holes_input,
             1116. - std::f64::consts::PI - 4., // Independent Ø1 × 4 mm bore and 1 × 1 × 4 mm cut.
@@ -987,13 +997,10 @@ fn adoption_ring_island_retains_disjoint_cuts_in_either_authoring_order() {
     }
 
     let mut owned_input = ring_island_input();
-    owned_input
-        .body
-        .openings
-        .as_mut()
-        .unwrap()
-        .push(wall_opening(8., 7., 4., 2., 2., 2.));
+    let (stock, mut openings) = split_openings(&owned_input);
+    openings.push(wall_opening("opening-island", 8., 7., 4., 2., 2., 2.));
     for _ in 0..2 {
+        owned_input.body.ops = stock.iter().cloned().chain(openings.clone()).collect();
         verify(
             &owned_input,
             1100., // Original 164 mm³ cut plus an independent 8 mm² * 2 mm island pocket.
@@ -1007,7 +1014,7 @@ fn adoption_ring_island_retains_disjoint_cuts_in_either_authoring_order() {
             0,
             0,
         );
-        owned_input.body.openings.as_mut().unwrap().reverse();
+        openings.reverse();
     }
 }
 
@@ -1062,10 +1069,16 @@ fn inspect_cone_step(text: &str, center: [f64; 2], low: f64, high: f64, r0: f64,
 
 #[test]
 fn authored_close_height_boundaries_are_retained_exactly() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
+    let mut input = without_hole(plate());
     let low = 4. - 0.0001;
-    input.body.features = Some(vec![round_seat("thin-depth", 10., 8., low, 0.0001, 2.)]);
+    input.body.ops.push(subtract_cylinder(
+        "thin-depth",
+        10.,
+        8.,
+        1.,
+        low,
+        low + 0.0001,
+    ));
     let model = build_layered_case(&input).expect("authored thin cut");
     let vertices: Vec<_> = model.test_solids()[0]
         .boundaries()
@@ -1080,9 +1093,11 @@ fn authored_close_height_boundaries_are_retained_exactly() {
 }
 #[test]
 fn enclosed_void_is_refused_instead_of_emitting_a_second_body() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![round_seat("sealed-seat", 10., 8., 1., 1., 2.)]);
+    let mut input = without_hole(plate());
+    input
+        .body
+        .ops
+        .push(subtract_cylinder("sealed-seat", 10., 8., 1., 1., 2.));
     assert_rejected(
         build_layered_case(&input),
         "disconnected",
@@ -1134,8 +1149,7 @@ fn exact_step_cylinder_face_senses_match_holes_and_boss_material() {
         &[(1., false)],
         "through-hole cylinder must point into its void",
     );
-    let mut input = input;
-    make_tray(&mut input);
+    let mut input = tray_input();
     set_boss(&mut input, 4.);
     let model = build_layered_case(&input).unwrap();
     assert_cylinder_senses(
@@ -1147,11 +1161,12 @@ fn exact_step_cylinder_face_senses_match_holes_and_boss_material() {
 
 #[test]
 fn reviewed_authored_mount_order_preserves_later_boss_hole() {
-    let mut input = plate();
-    input.regions[0].mounts = vec![
-        hole_mount("first-hole", 10., 8., 3.),
-        boss_mount_at("later-boss", 10., 8., 1., 4., 2.),
-    ];
+    let mut input = without_hole(plate());
+    input.body.ops.extend([
+        subtract_cylinder("first-hole", 10., 8., 1.5, 0., 4.),
+        union_cylinder("later-boss", 10., 8., 2., 4., 6.),
+        subtract_cylinder("later-boss-hole", 10., 8., 0.5, 0., 6.),
+    ]);
     let model = build_layered_case(&input).expect("authored mixed mount sequence");
     let solid = &model.test_solids()[0];
     let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
@@ -1163,32 +1178,43 @@ fn reviewed_authored_mount_order_preserves_later_boss_hole() {
     assert_cylinder_senses(&model, &[(0.5, false), (1.5, false), (2., true)], "");
 }
 #[test]
-fn reviewed_sealed_opening_is_refused_with_opening_context() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.openings = Some(vec![wall_opening(8., 6., 4., 4., 1., 1.)]);
+fn reviewed_sealed_opening_is_refused() {
+    let mut input = without_hole(plate());
+    input
+        .body
+        .ops
+        .push(wall_opening("opening-0", 8., 6., 4., 4., 1., 1.));
     assert_rejected_all(
         build_layered_case(&input),
-        &["opening-0", "sealed"],
+        &["sealed void", "nonpositive volume"],
         "sealed void must never become a material body",
     );
 }
 #[test]
 fn reviewed_unrepresentable_positive_span_is_refused_with_feature_context() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![round_seat("collapsed-depth", 10., 8., 1., 1e-17, 2.)]);
+    let mut input = without_hole(plate());
+    input.body.ops.push(subtract_cylinder(
+        "collapsed-depth",
+        10.,
+        8.,
+        1.,
+        1.,
+        1. + 1e-17,
+    ));
     assert_rejected_all(
         build_layered_case(&input),
-        &["collapsed-depth", "height"],
+        &["collapsed-depth", "z_max > z_min"],
         "positive authored height cannot disappear",
     );
 }
 #[test]
 fn outward_material_split_by_opening_remains_two_valid_solids() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.openings = Some(vec![wall_opening(8., -1., 4., 18., 0., 4.)]);
+    let mut input = without_hole(plate());
+    input.body.allow_multi_shell = true;
+    input
+        .body
+        .ops
+        .push(wall_opening("opening-0", 8., -1., 4., 18., 0., 4.));
     let model = build_layered_case(&input).expect("valid outward split bodies");
     let direct = direct_analysis(&model, None);
     assert_eq!(direct.len(), 2);
@@ -1206,15 +1232,17 @@ mod prepared_geometry;
 
 #[test]
 fn near_coincident_feature_and_body_tops_make_one_cap_level() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
+    let mut input = without_hole(plate());
     input.body.z = Some(0.1);
     input.body.thickness = 0.2;
     let top = 0.1_f64 + 0.2;
     let seat_height = 0.1_f64.next_down();
     let seat_top = 0.2 + seat_height;
     assert_ne!(top, seat_top);
-    input.body.features = Some(vec![round_seat("open-seat", 10., 8., 0.2, seat_height, 2.)]);
+    input.body.ops = vec![
+        extrude("plate", exact_rect(0., 0., 20., 16.), 0.1, top),
+        subtract_cylinder("open-seat", 10., 8., 1., 0.2, seat_top),
+    ];
     let model = build_layered_case(&input).unwrap();
     let (_, faces) = model.shells().next().unwrap();
     let caps = faces
@@ -1225,7 +1253,10 @@ fn near_coincident_feature_and_body_tops_make_one_cap_level() {
         .filter(|face| face.strips.is_empty())
         .collect::<Vec<_>>();
     assert_eq!(caps.len(), 1);
-    assert!(matches!(caps[0].support, brep::Support::Plane { origin, .. } if origin.z == top));
+    // Ops snap near-coincident levels to the lowest authored value of the cluster.
+    assert!(
+        matches!(caps[0].support, brep::Support::Plane { origin, .. } if origin.z == top.min(seat_top))
+    );
     assert_eq!(caps[0].rings.len(), 2, "seat opens through the top cap");
     assert!(
         crate::profile::mesh_profile_for_analysis(&model, None)
@@ -1236,91 +1267,18 @@ fn near_coincident_feature_and_body_tops_make_one_cap_level() {
 
 #[test]
 fn neighboring_mount_hole_stops_at_the_body_even_with_a_tall_boss() {
-    let mut input = plate();
-    input.regions[0].mounts = vec![
-        boss_mount_at("tall", 10., 8., 1., 6., 4.),
-        hole_mount("neighbor", 12., 8., 0.5),
-    ];
+    let mut input = without_hole(plate());
+    input.body.ops.extend([
+        union_cylinder("tall", 10., 8., 3., 4., 8.),
+        subtract_cylinder("tall-hole", 10., 8., 0.5, 0., 8.),
+        subtract_cylinder("neighbor", 12., 8., 0.25, 0., 4.),
+    ]);
     let model = build_layered_case(&input).unwrap();
     let solid = &model.test_solids()[0];
     let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
     material(&mesh, [12., 8., 2.], false);
     material(&mesh, [12., 8., 6.], true);
     material(&mesh, [10., 8., 6.], false);
-}
-
-#[test]
-fn invalid_outer_ring_is_reported_before_support_ownership() {
-    let mut input = plate();
-    input.regions[0].outer.swap(1, 2);
-    input.body.features = Some(vec![CaseFeature::SupportPrism {
-        id: "unrelated-support".into(),
-        points: rectangle(3., 3., 2., 2.),
-        z: 3.,
-        height: 2.,
-    }]);
-    let error = build_layered_case(&input).err().unwrap();
-    assert!(error.contains("plate") && error.contains("Region 0") && error.contains("exterior"));
-    assert!(!error.contains("unrelated-support"));
-}
-
-#[test]
-fn opening_that_clips_a_conical_wall_identifies_both_features() {
-    let mut input = plate();
-    input.regions[0].mounts.clear();
-    input.body.features = Some(vec![conical_seat("taper", 10., 8., 0., 4., 4., 2.)]);
-    for (opening, section) in [
-        (wall_opening(11.8, 7.5, 1., 1., 0., 1.), "wide bottom"),
-        (wall_opening(10.8, 7.5, 1., 1., 3., 1.), "narrow top"),
-        (
-            wall_opening(10.85, 7.9, 0.25, 0.2, 3., 1.),
-            "narrow top with the opening inside the wider disc",
-        ),
-    ] {
-        input.body.openings = Some(vec![opening]);
-        assert_rejected_all(
-            build_layered_case(&input),
-            &["opening-0", "taper", "clips"],
-            section,
-        );
-    }
-
-    for opening in [
-        // The bottom clip's XY footprint clears the cone when moved to the top band.
-        wall_opening(11.8, 7.5, 1., 1., 3., 1.),
-        // An opening wholly inside the narrowest disc leaves the cone intact.
-        wall_opening(9.75, 7.75, 0.5, 0.5, 0., 4.),
-    ] {
-        input.body.openings = Some(vec![opening]);
-        let model = build_layered_case(&input).expect("opening leaves the cone intact");
-        assert!(
-            crate::profile::mesh_profile_for_analysis(&model, None)
-                .unwrap()
-                .mesh_closed_oriented
-        );
-        assert_eq!(step_text(&model).matches("CONICAL_SURFACE(").count(), 1);
-    }
-
-    input.body.openings = Some(vec![wall_opening(7.5, 5.5, 5., 5., 0., 4.)]);
-    verify(
-        &input,
-        1180.,
-        [[0., 0., 0.], [20., 16., 4.]],
-        &[
-            ([10., 8., 1.], false),
-            ([12.25, 8., 3.], false),
-            ([13., 8., 1.], true),
-        ],
-        0,
-        0,
-    );
-
-    input.body.features = Some(vec![conical_seat("upward-flare", 10., 8., 0., 4., 2., 4.)]);
-    assert_rejected_all(
-        build_layered_case(&input),
-        &["upward-flare", "dimensions"],
-        "a conical seat cannot flare upward",
-    );
 }
 
 fn check_ops_model_volume(model: &ExactModel, expected_volume: f64) -> PolygonMesh {
@@ -1600,8 +1558,8 @@ fn ops_allow_multi_shell_gates_disconnected_extrusions() {
 }
 
 #[test]
-fn ops_reject_constrained_union_without_extrude_mixed_legacy_and_duplicate_ids() {
-    // M1: allow_exterior=false without Extrude; M2: mixed ops + legacy; L5: duplicate ids; L2: touching multi-shells.
+fn ops_reject_constrained_union_without_extrude_pcb_source_mix_and_duplicate_ids() {
+    // M1: allow_exterior=false without Extrude; M2: ops + pcb_source or neither; L5: duplicate ids; L2: touching multi-shells.
     let cases = [
         (
             "allow_exterior=false without Extrude must error",
@@ -1615,16 +1573,25 @@ fn ops_reject_constrained_union_without_extrude_mixed_legacy_and_duplicate_ids()
             "requires at least one Extrude",
         ),
         (
-            "mixed ops + legacy openings must error",
+            "ops + pcb_source must error",
             {
                 let mut mixed = ops_case(
                     vec![extrude("base", exact_rect(0., 0., 20., 10.), 0., 4.)],
                     false,
                 );
-                mixed.body.openings = Some(vec![wall_opening(2., 2., 4., 4., 0., 4.)]);
+                mixed.body.pcb_source = Some(CasePcbSource {
+                    contours: vec![],
+                    slots: vec![],
+                    drills: vec![],
+                });
                 mixed
             },
-            "cannot combine BodyOp ops with legacy",
+            "cannot combine pcb_source with op 'base'",
+        ),
+        (
+            "a body without ops or pcb_source must error",
+            ops_case(vec![], false),
+            "Case body has no ops",
         ),
         (
             "duplicate op ids must error",
@@ -1777,23 +1744,27 @@ fn brep3d_clip_and_cross_bore_validation_and_hollowed_cavity_cut() {
 }
 
 #[test]
-fn blind_and_non_blind_seats_enforce_roof_and_drill_bounds() {
-    type ValidBlindCase = (
+fn blind_and_through_seat_ops_build_exact_cylinders() {
+    type SeatCase = (
         fn() -> PreparedCaseIR,
         f64,
         [[f64; 3]; 2],
         &'static [([f64; 3], bool)],
         usize,
     );
-    let cases: [ValidBlindCase; 3] = [
+    let cases: [SeatCase; 3] = [
         (
             || {
-                let mut input = plate();
-                input.body.features = Some(vec![round_seat("seat:insert", 10., 8., 0., 2., 3.2)]);
-                input
-                    .body
-                    .feature_semantics
-                    .insert("seat:insert".into(), FeatureSemantic::HeatSetInsert);
+                // A blind heat-set seat replaces the through drill.
+                let mut input = without_hole(plate());
+                input.body.ops.push(BodyOp::SubtractCylinder {
+                    id: "seat:insert".into(),
+                    at: Vec2 { x: 10., y: 8. },
+                    radius: 1.6,
+                    z_min: 0.,
+                    z_max: 2.,
+                    semantic: Some(FeatureSemantic::HeatSetInsert),
+                });
                 input
             },
             1280. - 5.12 * std::f64::consts::PI,
@@ -1808,13 +1779,18 @@ fn blind_and_non_blind_seats_enforce_roof_and_drill_bounds() {
         ),
         (
             || {
-                let mut input = tray_input();
-                set_boss(&mut input, 4.);
-                input.body.features = Some(vec![round_seat("seat:post", 10., 8., 3.5, 1.5, 2.5)]);
-                input
-                    .body
-                    .feature_semantics
-                    .insert("seat:post".into(), FeatureSemantic::TappedHole);
+                let mut input = without_hole(tray_input());
+                input.body.ops.extend([
+                    union_cylinder("boss", 10., 8., 2., 2., 5.),
+                    BodyOp::SubtractCylinder {
+                        id: "seat:post".into(),
+                        at: Vec2 { x: 10., y: 8. },
+                        radius: 1.25,
+                        z_min: 3.5,
+                        z_max: 5.,
+                        semantic: Some(FeatureSemantic::TappedHole),
+                    },
+                ]);
                 input
             },
             1152. + 9.65625 * std::f64::consts::PI,
@@ -1830,9 +1806,12 @@ fn blind_and_non_blind_seats_enforce_roof_and_drill_bounds() {
         ),
         (
             || {
+                // A plain pocket keeps the through clearance below it.
                 let mut input = plate();
-                // No blind semantic: a plain pocket keeps its through clearance.
-                input.body.features = Some(vec![round_seat("pocket", 10., 8., 2., 2., 4.)]);
+                input
+                    .body
+                    .ops
+                    .push(subtract_cylinder("pocket", 10., 8., 2., 2., 4.));
                 input
             },
             1280. - 10. * std::f64::consts::PI,
@@ -1848,51 +1827,6 @@ fn blind_and_non_blind_seats_enforce_roof_and_drill_bounds() {
     ];
     for (build, expected, bounds, samples, cylinders) in cases {
         verify(&build(), expected, bounds, samples, cylinders, 0);
-    }
-}
-
-#[test]
-fn blind_seats_violating_solid_roof_are_rejected() {
-    type RejectedBlindCase = (
-        fn() -> PreparedCaseIR,
-        &'static [&'static str],
-        &'static str,
-    );
-    let cases: [RejectedBlindCase; 2] = [
-        (
-            || {
-                let mut input = plate();
-                input.body.features = Some(vec![round_seat("seat:deep", 10., 8., 0., 3.5, 3.2)]);
-                input
-                    .body
-                    .feature_semantics
-                    .insert("seat:deep".into(), FeatureSemantic::HeatSetInsert);
-                input
-            },
-            &["Blind seat 'seat:deep'", "solid roof"],
-            "blind bore must keep 1.5 mm roof",
-        ),
-        (
-            || {
-                let mut input = plate();
-                input.body.role = Some(boardstudio_contracts::BodyRole::TopCase);
-                input.body.z = Some(3.5);
-                input.body.thickness = 4.5; // 3.5..8.0 mm
-                // Seat at 6.5..8.0 breaks the visible top exterior face despite 3.0 mm below.
-                input.body.features =
-                    Some(vec![round_seat("seat:top-break", 10., 8., 6.5, 1.5, 3.2)]);
-                input
-                    .body
-                    .feature_semantics
-                    .insert("seat:top-break".into(), FeatureSemantic::HeatSetInsert);
-                input
-            },
-            &["Blind seat 'seat:top-break'", "solid roof"],
-            "top-case blind seat must not punch through the top exterior bezel",
-        ),
-    ];
-    for (build, fragments, context) in cases {
-        assert_rejected_all(build_layered_case(&build()), fragments, context);
     }
 }
 
@@ -2127,36 +2061,42 @@ pub(super) fn stadium_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: b
 }
 
 #[test]
-fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind_roof() {
+fn magnet_prism_pockets_subtract_square_and_stadium_channels_and_validate_blind_roof() {
+    let magnet =
+        |id: &str, ring: ExactRing, z_min: f64, z_max: f64, semantic| BodyOp::SubtractPrism {
+            id: id.into(),
+            ring,
+            z_min,
+            z_max,
+            semantic: Some(semantic),
+        };
+    let bottom = |ops| {
+        let mut input = ops_case(ops, false);
+        input.body.role = BodyRole::BottomCase;
+        input
+    };
     for (rounded, expected_area, expected_cylinders) in [
         (false, 20.0 * 3.2, 0usize),
         (true, 3.2 * 16.8 + 1.6 * 1.6 * std::f64::consts::PI, 2usize),
     ] {
-        let mut input = tray_input();
-        input.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
-        input.regions[0].outer = rectangle(0., 0., 40., 24.);
-        input.regions[0].cavities = vec![rectangle(2., 2., 36., 20.)];
-        input.regions[0].mounts.clear();
-        input.body.thickness = 2.0;
-        input.body.wall_height = Some(4.0); // stock 0..6
-        input.body.features = Some(vec![
-            CaseFeature::SupportPrism {
-                id: "magnet-rail-land:0".into(),
-                points: rectangle(6., 2., 28., 8.),
-                z: 2.0,
-                height: 4.0,
-            },
-            CaseFeature::PrismPocket {
-                id: "magnet-rail-lower:0".into(),
-                ring: stadium_ring(20., 6., 20., 3.2, rounded),
-                z: 3.9,
-                height: 2.1,
-            },
+        let input = bottom(vec![
+            extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
+            subtract_prism("cavity-0", exact_rect(2., 2., 38., 22.), 2., 6.),
+            union_prism(
+                "magnet-rail-land:0",
+                exact_rect(6., 2., 34., 10.),
+                2.,
+                6.,
+                false,
+            ),
+            magnet(
+                "magnet-rail-lower:0",
+                stadium_ring(20., 6., 20., 3.2, rounded),
+                3.9,
+                6.0,
+                FeatureSemantic::MagnetRail,
+            ),
         ]);
-        input
-            .body
-            .feature_semantics
-            .insert("magnet-rail-lower:0".into(), FeatureSemantic::MagnetRail);
 
         // Floor (40*24*2 = 1920) + outer walls ((960 - 36*20)*4 = 960) +
         // rail land (28*8*4 = 896) = 3776 minus pocket 2.1*area.
@@ -2178,64 +2118,55 @@ fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind
     }
 
     // Blind MagnetRail and MagnetPocket enforce >= 1.0 mm roof/floor and containment,
-    // while invalid PrismPocket coordinates fail validation cleanly.
-    let mut bad_floor = tray_input();
-    bad_floor.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
-    bad_floor.regions[0].outer = rectangle(0., 0., 40., 24.);
-    bad_floor.regions[0].mounts.clear();
-    bad_floor.body.features = Some(vec![CaseFeature::PrismPocket {
-        id: "magnet-rail-lower:thin".into(),
-        ring: stadium_ring(20., 6., 20., 3.2, true),
-        z: 0.5,
-        height: 5.5,
-    }]);
-    bad_floor
-        .body
-        .feature_semantics
-        .insert("magnet-rail-lower:thin".into(), FeatureSemantic::MagnetRail);
+    // while invalid pocket coordinates fail validation cleanly.
+    let bad_floor = bottom(vec![
+        extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
+        subtract_prism("cavity-0", exact_rect(2., 2., 18., 14.), 2., 6.),
+        magnet(
+            "magnet-rail-lower:thin",
+            stadium_ring(20., 6., 20., 3.2, true),
+            0.5,
+            6.0,
+            FeatureSemantic::MagnetRail,
+        ),
+    ]);
     assert_rejected_all(
         build_layered_case(&bad_floor),
         &["Blind seat 'magnet-rail-lower:thin'", "solid roof"],
         "bottom magnet rail must preserve 1.0 mm floor",
     );
 
-    let mut bad_top_roof = plate();
-    bad_top_roof.body.role = Some(boardstudio_contracts::BodyRole::TopCase);
-    bad_top_roof.body.z = Some(2.0);
-    bad_top_roof.body.thickness = 4.0; // 2..6
-    bad_top_roof.regions[0].mounts.clear();
-    bad_top_roof.body.features = Some(vec![round_seat(
-        "magnet-pocket-upper:0",
-        10.,
-        8.,
-        2.0,
-        3.2,
-        3.1,
-    )]);
-    bad_top_roof.body.feature_semantics.insert(
-        "magnet-pocket-upper:0".into(),
-        FeatureSemantic::MagnetPocket,
+    let mut bad_top_roof = ops_case(
+        vec![
+            extrude("plate", exact_rect(0., 0., 20., 16.), 2., 6.),
+            BodyOp::SubtractCylinder {
+                id: "magnet-pocket-upper:0".into(),
+                at: Vec2 { x: 10., y: 8. },
+                radius: 1.55,
+                z_min: 2.0,
+                z_max: 5.2,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+            },
+        ],
+        false,
     );
+    bad_top_roof.body.role = BodyRole::TopCase;
     assert_rejected_all(
         build_layered_case(&bad_top_roof),
         &["Blind seat 'magnet-pocket-upper:0'", "solid roof"],
         "top magnet pocket must preserve 1.0 mm roof",
     );
 
-    let mut out_of_stock = tray_input();
-    out_of_stock.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
-    out_of_stock.regions[0].outer = rectangle(0., 0., 40., 24.);
-    out_of_stock.regions[0].mounts.clear();
-    out_of_stock.body.features = Some(vec![CaseFeature::PrismPocket {
-        id: "magnet-rail-lower:oob".into(),
-        ring: stadium_ring(20., 6., 20., 3.2, false),
-        z: 4.0,
-        height: 3.0, // 4..7 exceeds 0..6
-    }]);
-    out_of_stock
-        .body
-        .feature_semantics
-        .insert("magnet-rail-lower:oob".into(), FeatureSemantic::MagnetRail);
+    let out_of_stock = bottom(vec![
+        extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
+        magnet(
+            "magnet-rail-lower:oob",
+            stadium_ring(20., 6., 20., 3.2, false),
+            4.0,
+            7.0, // 4..7 exceeds 0..6
+            FeatureSemantic::MagnetRail,
+        ),
+    ]);
     assert_rejected_all(
         build_layered_case(&out_of_stock),
         &["Blind pocket 'magnet-rail-lower:oob'", "outside body stock"],
@@ -2243,7 +2174,7 @@ fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind
     );
 
     let mut bad_coord = plate();
-    bad_coord.body.features = Some(vec![CaseFeature::PrismPocket {
+    bad_coord.body.ops.push(BodyOp::SubtractPrism {
         id: "nan-pocket".into(),
         ring: ExactRing {
             start: Vec2 { x: f64::NAN, y: 0. },
@@ -2259,9 +2190,10 @@ fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind
                 },
             ],
         },
-        z: 1.0,
-        height: 2.0,
-    }]);
+        z_min: 1.0,
+        z_max: 3.0,
+        semantic: None,
+    });
     assert!(build_layered_case(&bad_coord).is_err());
 
     // Disjoint multi-region BodyOp containment + reflected rounded stadium manifold build.
@@ -2279,7 +2211,7 @@ fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind
         ],
         true,
     );
-    disjoint_short_oob.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    disjoint_short_oob.body.role = BodyRole::BottomCase;
     assert!(
         build_layered_case(&disjoint_short_oob)
             .err()
@@ -2300,7 +2232,7 @@ fn legacy_prism_pocket_subtracts_square_and_stadium_channels_and_validates_blind
         ],
         false,
     );
-    reflected_stadium_body.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    reflected_stadium_body.body.role = BodyRole::BottomCase;
     let model = build_layered_case(&reflected_stadium_body).unwrap();
     let expected_area = 3.2 * 16.8 + 1.6 * 1.6 * std::f64::consts::PI;
     check_ops_model_volume(&model, 40.0 * 24.0 * 6.0 - 2.1 * expected_area);

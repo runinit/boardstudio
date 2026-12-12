@@ -4,28 +4,27 @@ use crate::mesh::MeshBuffers;
 
 fn sheet() -> PreparedCaseIR {
     let mut input = plate();
-    input.regions[0].mounts.clear();
+    input.body.ops.truncate(1);
     input
 }
 
-fn lower(input: &mut PreparedCaseIR) {
-    let region = input.regions.remove(0);
-    input.body.ops = vec![BodyOp::Extrude {
-        id: "sheet".into(),
-        outer: ExactRing::from_polygon(&region.outer),
-        holes: region
-            .holes
+fn sheet_with(outer: &[Vec2], holes: &[Vec<Vec2>], z_min: f64, z_max: f64) -> PreparedCaseIR {
+    let mut input = sheet();
+    input.body.ops = vec![extrude_holed(
+        "sheet",
+        ExactRing::from_polygon(outer),
+        holes
             .iter()
             .map(|hole| ExactRing::from_polygon(hole))
             .collect(),
-        z_min: 0.5,
-        z_max: 2.,
-        semantic: None,
-    }];
+        z_min,
+        z_max,
+    )];
+    input
 }
 
 #[test]
-fn fast_preview_eligibility_is_limited_to_unfeatured_linear_plates() {
+fn fast_preview_eligibility_is_limited_to_one_linear_extrude() {
     for (id, role) in [
         ("plate", BodyRole::Plate),
         ("plate-foam", BodyRole::Foam),
@@ -35,20 +34,13 @@ fn fast_preview_eligibility_is_limited_to_unfeatured_linear_plates() {
     ] {
         let mut input = sheet();
         input.body.id = id.into();
-        input.body.role = Some(role);
-        input.body.features = Some(vec![]);
-        input.body.openings = Some(vec![]);
-        input.body.mounts = Some(vec![]);
+        input.body.role = role;
         assert!(is_pure_flat_sheet(&input), "{id}");
-        lower(&mut input);
-        assert!(is_pure_flat_sheet(&input), "lowered {id}");
     }
 
     type IneligibleSheet = (&'static str, fn(&mut PreparedCaseIR));
-    let excluded: [IneligibleSheet; 13] = [
-        ("tray", |ir| ir.body.kind = CaseKind::Tray),
-        ("lid", |ir| ir.body.kind = CaseKind::Lid),
-        ("empty", |ir| ir.regions.clear()),
+    let excluded: [IneligibleSheet; 7] = [
+        ("empty", |ir| ir.body.ops.clear()),
         ("PCB", |ir| {
             ir.body.pcb_source = Some(CasePcbSource {
                 contours: vec![],
@@ -56,43 +48,27 @@ fn fast_preview_eligibility_is_limited_to_unfeatured_linear_plates() {
                 drills: vec![],
             })
         }),
-        ("gasket dimensions", |ir| {
-            ir.body.gasket = Some(Gasket {
-                inset: 1.,
-                width: 1.,
-                depth: 1.,
-            })
-        }),
-        ("gasket region", |ir| {
-            ir.regions[0].gaskets.push(PreparedGasketRegion {
-                outer: rectangle(1., 1., 2., 2.),
-                holes: vec![],
-            })
+        ("second extrude", |ir| {
+            ir.body
+                .ops
+                .push(extrude("upper", exact_rect(0., 0., 20., 16.), 4., 6.))
         }),
         ("cavity", |ir| {
-            ir.regions[0].cavities.push(rectangle(1., 1., 2., 2.))
-        }),
-        ("region mount", |ir| {
-            ir.regions[0].mounts.push(hole_mount("hole", 4., 4., 2.))
-        }),
-        ("body mount", |ir| {
-            ir.body.mounts = Some(vec![hole_mount("hole", 4., 4., 2.)])
+            ir.body
+                .ops
+                .push(subtract_prism("cavity", exact_rect(1., 1., 3., 3.), 2., 4.))
         }),
         ("blind seat", |ir| {
-            ir.body.features = Some(vec![round_seat("seat", 4., 4., 0., 2., 2.)]);
-            ir.body
-                .feature_semantics
-                .insert("seat".into(), FeatureSemantic::HeatSetInsert);
-        }),
-        ("opening", |ir| {
-            ir.body.openings = Some(vec![CaseOpening {
-                points: rectangle(1., 1., 2., 2.),
-                z: 0.,
-                height: 2.,
-            }])
+            ir.body.ops.push(BodyOp::SubtractCylinder {
+                id: "seat".into(),
+                at: Vec2 { x: 4., y: 4. },
+                radius: 1.,
+                z_min: 0.,
+                z_max: 2.,
+                semantic: Some(FeatureSemantic::HeatSetInsert),
+            })
         }),
         ("clip", |ir| {
-            lower(ir);
             ir.body.ops.push(BodyOp::ClipPlane {
                 id: "clip".into(),
                 origin: Vec3::default(),
@@ -101,7 +77,6 @@ fn fast_preview_eligibility_is_limited_to_unfeatured_linear_plates() {
             });
         }),
         ("cross bore", |ir| {
-            lower(ir);
             ir.body.ops.push(BodyOp::CrossBore {
                 id: "bore".into(),
                 origin: Vec3::default(),
@@ -119,9 +94,12 @@ fn fast_preview_eligibility_is_limited_to_unfeatured_linear_plates() {
     }
 
     for arc_in_hole in [false, true] {
-        let mut input = sheet();
-        input.regions[0].holes.push(rectangle(2., 2., 2., 2.));
-        lower(&mut input);
+        let mut input = sheet_with(
+            &rectangle(0., 0., 20., 16.),
+            &[rectangle(2., 2., 2., 2.)],
+            0.,
+            4.,
+        );
         let BodyOp::Extrude { outer, holes, .. } = &mut input.body.ops[0] else {
             unreachable!()
         };
@@ -140,12 +118,13 @@ fn fast_preview_eligibility_is_limited_to_unfeatured_linear_plates() {
 
 #[test]
 fn fast_preview_matches_exact_sheet_bounds_volume_and_cap_planes() {
-    let mut plate = sheet();
-    plate.regions[0].holes = vec![rectangle(2., 2., 3., 2.), rectangle(9., 3., 2., 4.)];
-    plate.regions[0].outer.reverse();
-    let mut pad = plate.clone();
+    let mut outer = rectangle(0., 0., 20., 16.);
+    outer.reverse();
+    let holes = [rectangle(2., 2., 3., 2.), rectangle(9., 3., 2., 4.)];
+    let plate = sheet_with(&outer, &holes, 0., 4.);
+    let mut pad = sheet_with(&outer, &holes, 0.5, 2.);
     pad.body.id = "gasket:test:upper".into();
-    pad.body.role = Some(BodyRole::GasketElement);
+    pad.body.role = BodyRole::GasketElement;
     // Tilt 30 degrees about X and translate to exercise placement of caps and walls.
     let (sin, cos) = (std::f64::consts::PI / 6.).sin_cos();
     pad.body.pose = Pose3 {
@@ -166,7 +145,6 @@ fn fast_preview_matches_exact_sheet_bounds_volume_and_cap_planes() {
         },
         ..Pose3::IDENTITY
     };
-    lower(&mut pad);
     let tolerance = 1e-4;
     for (input, levels) in [(plate, [0., 4.]), (pad, [0.5, 2.])] {
         let fast = preview_flat_sheet_mesh(&input).unwrap().unwrap();

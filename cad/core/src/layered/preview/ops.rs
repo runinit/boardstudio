@@ -1,18 +1,16 @@
-//! Feature-to-band evaluation and region/op preview builders.
+//! Feature-to-band evaluation and `BodyOp` preview builder.
 use super::super::{
-    bands::{PrefixCache, prefix_profile, snap_heights, snap_spans},
-    build::{blind_magnet_op_roof, region_features, region_inputs},
-    contours,
-    feature::Feature,
-    region,
+    bands::{PrefixCache, prefix_profile, snap_spans},
+    build::blind_magnet_op_roof,
+    contours, region,
 };
 use super::mesh::{Band, mesh_bands};
 use super::ring::{
     PreviewRegion, PreviewRing, Profile, Triangle, checked_region, circle_steps, contains,
     disjoint, pair, same_profile,
 };
-use super::surface::{Components, surface_components};
-use boardstudio_contracts::{BodyOp, BodyRole, CaseKind, PreparedCaseIR};
+use super::surface::surface_components;
+use boardstudio_contracts::{BodyOp, BodyRole, PreparedCaseIR};
 use cavalier_contours::polyline::{BooleanOp, BooleanResultInfo, PlineSource};
 use std::rc::Rc;
 
@@ -209,23 +207,15 @@ fn apply(
 
 fn bands(
     heights: &[f64],
-    initial: Option<([f64; 2], &[PreviewRegion])>,
     features: &[FeatureOp],
-    // Features at index >= limit are forced inactive. The pre-opening pass
-    // passes the FULL feature list with a limit so its masks have the same
-    // length as the full pass's — a sliced list made every shared-cache
-    // key miss (Vec<bool> length mismatch).
-    limit: usize,
     profiles: &mut PrefixCache<Profile>,
 ) -> Option<Vec<Band>> {
     let mut bands: Vec<Band> = vec![];
     for window in heights.windows(2) {
         let [low, high] = [window[0], window[1]];
-        let base = initial.filter(|([base, top], _)| low >= *base && high <= *top);
         let mask: Vec<_> = features
             .iter()
-            .enumerate()
-            .map(|(index, f)| index < limit && low >= f.span[0] && high <= f.span[1])
+            .map(|f| low >= f.span[0] && high <= f.span[1])
             .collect();
         let first_cone = features
             .iter()
@@ -234,9 +224,9 @@ fn bands(
         // Only the active tapers and the features after them need the band endpoints.
         let prefix = prefix_profile(
             profiles,
-            base.is_some(),
+            false,
             &mask[..first_cone.unwrap_or(mask.len())],
-            || Rc::new(base.map_or(&[][..], |(_, profile)| profile).to_vec()),
+            || Rc::new(Vec::new()),
             |profile, i| {
                 apply(profile.clone(), &features[i..=i], &[true], [low, high], low).ok_or(())
             },
@@ -272,87 +262,6 @@ fn bands(
         });
     }
     Some(bands)
-}
-
-fn region_from_feature(feature: Feature) -> Option<FeatureOp> {
-    let operation = if let Some((center, r0, r1)) = feature.cone {
-        Operation::Taper(Cone {
-            center,
-            radii: [r0, r1],
-        })
-    } else {
-        let ring = PreviewRing::new(feature.ring.pline().clone())?;
-        if feature.add {
-            Operation::Add(vec![PreviewRegion::filled(ring)])
-        } else {
-            Operation::Bore(ring)
-        }
-    };
-    Some(FeatureOp {
-        span: [feature.low, feature.high],
-        operation,
-    })
-}
-
-pub(super) fn preview_regions(input: &PreparedCaseIR) -> Option<Vec<Triangle>> {
-    let prepared = region_inputs(input).ok()?;
-    let mut triangles = vec![];
-    for (i, (outer, holes)) in prepared.normalized.iter().enumerate() {
-        let outer = PreviewRing::polygon(outer.iter().copied())?;
-        let holes = holes
-            .iter()
-            .map(|hole| PreviewRing::polygon(hole.iter().copied()))
-            .collect::<Option<_>>()?;
-        let initial = [checked_region(outer, holes)?];
-        let (mut features, before_openings) = region_features(input, &prepared, i, true).ok()?;
-        let (heights, span) = snap_heights(
-            [prepared.base, prepared.base + prepared.total],
-            &mut features,
-        );
-        let mut features = features
-            .into_iter()
-            .map(region_from_feature)
-            .collect::<Option<Vec<_>>>()?;
-        let region = &input.regions[i];
-        if input.body.kind != CaseKind::Plate {
-            let gaskets = &mut features[region.cavities.len()..][..region.gaskets.len()];
-            for (feature, gasket) in gaskets.iter_mut().zip(&region.gaskets) {
-                let Operation::Bore(outer) = &feature.operation else {
-                    return None;
-                };
-                let mut cutter = vec![PreviewRegion::filled(outer.clone())];
-                for hole in &gasket.holes {
-                    let ring = PreviewRing::new(contours::polygon(hole).ok()?.pline().clone())?;
-                    cutter = region::difference_profile(&cutter, &ring).ok()?;
-                }
-                feature.operation = Operation::Cut(cutter);
-            }
-        }
-        let stock = Some((span, initial.as_slice()));
-        // One shared profile cache: the pre-opening connectivity bands reuse the
-        // full pass's `apply` evaluations instead of re-running 2D CSG per Z-span.
-        let mut profiles = PrefixCache::new();
-        let layers = bands(&heights, stock, &features, features.len(), &mut profiles)?;
-        if !input.body.allow_multi_shell
-            && before_openings < features.len()
-            && !connected(&bands(
-                &heights,
-                stock,
-                &features,
-                before_openings,
-                &mut profiles,
-            )?)?
-        {
-            return None;
-        }
-        let start = triangles.len();
-        mesh_bands(&layers, &mut triangles)?;
-        let require_single = !input.body.allow_multi_shell && before_openings == features.len();
-        if !surface_components(&triangles[start..], require_single) {
-            return None;
-        }
-    }
-    Some(triangles)
 }
 
 fn op_ring(exact: &boardstudio_contracts::ExactRing, id: &str, hole: bool) -> Option<PreviewRing> {
@@ -505,12 +414,12 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
         }
     }
     let mut spans: Vec<_> = features.iter().map(|f| f.span).collect();
-    let heights = snap_spans(&mut spans, false);
+    let heights = snap_spans(&mut spans);
     for (feature, span) in features.iter_mut().zip(spans) {
         feature.span = span;
     }
     let mut profiles = PrefixCache::new();
-    let layers = bands(&heights, None, &features, features.len(), &mut profiles)?;
+    let layers = bands(&heights, &features, &mut profiles)?;
     validate_blind_ops_preview(
         input.body.effective_role(),
         ops,
@@ -561,12 +470,12 @@ fn validate_blind_ops_preview(
     heights: &[f64],
     layers: &[Band],
 ) -> Option<()> {
-    let blind_ops: Vec<(usize, f64)> = ops
+    let blind: Vec<(usize, f64)> = ops
         .iter()
         .enumerate()
         .filter_map(|(index, op)| blind_magnet_op_roof(op).map(|roof| (index, roof)))
         .collect();
-    if blind_ops.is_empty() {
+    if blind.is_empty() {
         return Some(());
     }
     let stock_features: Vec<FeatureOp> = features
@@ -576,14 +485,8 @@ fn validate_blind_ops_preview(
         .map(|(_, feature)| feature.clone())
         .collect();
     let mut stock_profiles = PrefixCache::new();
-    let stock_layers = bands(
-        heights,
-        None,
-        &stock_features,
-        stock_features.len(),
-        &mut stock_profiles,
-    )?;
-    for (index, min_roof) in blind_ops {
+    let stock_layers = bands(heights, &stock_features, &mut stock_profiles)?;
+    for (index, min_roof) in blind {
         let feature = &features[index];
         let pocket = match &feature.operation {
             Operation::Bore(ring) => vec![PreviewRegion::filled(ring.clone())],
@@ -607,40 +510,4 @@ fn validate_blind_ops_preview(
         }
     }
     Some(())
-}
-
-// A solid's bands join through an area of common material at their shared Z.
-// Count components without constructing B-rep shells.
-fn connected(bands: &[Band]) -> Option<bool> {
-    let mut components = Components::default();
-    let mut previous: &[PreviewRegion] = &[];
-    let mut previous_ids = vec![];
-    for band in bands {
-        if band.lower.len() != band.upper.len() {
-            return None;
-        }
-        let ids: Vec<_> = band.lower.iter().map(|_| components.add()).collect();
-        for (lower, &id) in band.lower.iter().zip(&ids) {
-            for (upper, &old) in previous.iter().zip(&previous_ids) {
-                if disjoint(lower.outer(), upper.outer()) {
-                    continue;
-                }
-                if lower.outer().same_path(upper.outer()) {
-                    // Strictly interior holes cannot remove the shared outer collar.
-                    components.join(id, old);
-                    continue;
-                }
-                let mut overlap = region::intersect_region(lower, upper.outer()).ok()?;
-                for hole in upper.holes() {
-                    overlap = region::difference_profile(&overlap, hole).ok()?;
-                }
-                if !overlap.is_empty() {
-                    components.join(id, old);
-                }
-            }
-        }
-        previous = &band.upper;
-        previous_ids = ids;
-    }
-    Some(components.count == 1)
 }

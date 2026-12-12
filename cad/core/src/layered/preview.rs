@@ -11,7 +11,7 @@ use super::{
 };
 use crate::mesh::{MeshBuffers, Point3, Vector3, place_triangle, push_generated_triangle};
 use boardstudio_contracts::{BodyOp, PreparedCaseIR};
-use ops::{preview_ops, preview_regions};
+use ops::preview_ops;
 use surface::{ClipError, clip, surface_components};
 
 fn clip_plane_straddles_cone(ops: &[BodyOp], clips: &[BodyOp]) -> bool {
@@ -82,22 +82,18 @@ pub fn build(input: &PreparedCaseIR) -> Result<Option<MeshBuffers>, String> {
     if is_pure_flat_sheet(input) {
         return Ok(preview_flat_sheet_mesh(input).ok().flatten());
     }
-    let (triangles, clips) = if input.body.ops.is_empty() {
-        (preview_regions(input), &[][..])
-    } else {
-        let Ok((ops, clips)) = layered_and_3d_ops(input) else {
-            return Ok(None);
-        };
-        // The exact B-rep trimmer rejects any ClipPlane that trims a conical
-        // surface (brep3d/clip.rs), while the faceted preview would silently
-        // succeed. Defer when a trailing plane cuts a cone envelope so preview
-        // never disagrees with exact.
-        if clip_plane_straddles_cone(ops, clips) {
-            return Ok(None);
-        }
-        (preview_ops(input, ops), clips)
+    let Ok((ops, clips)) = layered_and_3d_ops(input) else {
+        return Ok(None);
     };
-    let Some(mut triangles) = triangles.filter(|triangles| !triangles.is_empty()) else {
+    // The exact B-rep trimmer rejects any ClipPlane that trims a conical
+    // surface (brep3d/clip.rs), while the faceted preview would silently
+    // succeed. Defer when a trailing plane cuts a cone envelope so preview
+    // never disagrees with exact.
+    if clip_plane_straddles_cone(ops, clips) {
+        return Ok(None);
+    }
+    let Some(mut triangles) = preview_ops(input, ops).filter(|triangles| !triangles.is_empty())
+    else {
         return Ok(None);
     };
     for op in clips {
