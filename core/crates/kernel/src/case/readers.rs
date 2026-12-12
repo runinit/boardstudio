@@ -126,45 +126,23 @@ pub struct BodyDetails<'a> {
     pub gasket_groove_depth: Option<f64>,
 }
 
-/// Vertical frame of a case body, derived once from its kind and dimensions.
-#[derive(Clone, Copy)]
-struct BodyFrame {
-    base: f64,
-    wall_height: f64,
-    stock: ZSpan,
-    cavity_span: ZSpan,
-}
-
-impl BodyFrame {
-    fn new(body: &CaseBody) -> Self {
-        let base = body.z.unwrap_or(0.0);
-        let wall_height = body.wall_height.unwrap_or(0.0);
-        let cavity_base = base + body.thickness;
-        Self {
-            base,
-            wall_height,
-            stock: ZSpan::new(base, base + body.thickness + wall_height),
-            cavity_span: ZSpan::new(cavity_base, cavity_base + wall_height),
-        }
-    }
-
-    /// BodyOp bodies span exactly the extrusions that build them.
-    fn with_op_stock(self, ops: &[BodyOp]) -> Self {
-        let span = ops
-            .iter()
-            .filter_map(|op| match op {
-                BodyOp::Extrude { z_min, z_max, .. } => Some((*z_min, *z_max)),
-                _ => None,
-            })
-            .reduce(|(low, high), (z_min, z_max)| (low.min(z_min), high.max(z_max)));
-        match span {
-            Some((low, high)) => Self {
-                stock: ZSpan::new(low, high),
-                ..self
-            },
-            None => self,
-        }
-    }
+/// BodyOp bodies span exactly the extrusions that build them; `pcb_source`
+/// bodies span their plate thickness and wall height.
+fn body_stock(body: &CaseBody) -> ZSpan {
+    body.ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::Extrude { z_min, z_max, .. } => Some(ZSpan::new(*z_min, *z_max)),
+            _ => None,
+        })
+        .reduce(|a, b| ZSpan::new(a.low.min(b.low), a.high.max(b.high)))
+        .unwrap_or_else(|| {
+            let base = body.z.unwrap_or(0.0);
+            ZSpan::new(
+                base,
+                base + body.thickness + body.wall_height.unwrap_or(0.0),
+            )
+        })
 }
 
 /// The stock face a body opens away from: the top of a top case and the
@@ -195,7 +173,7 @@ impl<'a> BodyDetails<'a> {
     /// Read supports and seats independently of the body's planar regions.
     pub fn read_features(body: &'a CaseBody) -> impl Iterator<Item = OpFeatureDetail<'a>> {
         body.ops.iter().enumerate().filter_map(|(index, op)| {
-            let (id_str, kind, semantic) = match op {
+            let (kind, semantic) = match op {
                 BodyOp::SubtractCylinder {
                     id,
                     at,
@@ -204,7 +182,6 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     semantic,
                 } if mount_bore_id(id, *semantic).is_none() => (
-                    feature_id(id, index),
                     OpFeatureKind::RoundSeat {
                         at: *at,
                         z: *z_min,
@@ -214,15 +191,14 @@ impl<'a> BodyDetails<'a> {
                     *semantic,
                 ),
                 BodyOp::SubtractCone {
-                    id,
                     at,
                     r_bottom,
                     r_top,
                     z_min,
                     z_max,
                     semantic,
+                    ..
                 } => (
-                    feature_id(id, index),
                     OpFeatureKind::ConicalSeat {
                         at: *at,
                         z: *z_min,
@@ -233,14 +209,13 @@ impl<'a> BodyDetails<'a> {
                     *semantic,
                 ),
                 BodyOp::UnionPrism {
-                    id,
                     ring,
                     z_min,
                     z_max,
                     semantic,
                     allow_exterior: false,
+                    ..
                 } => (
-                    feature_id(id, index),
                     OpFeatureKind::SupportPrism {
                         points: sample(ring),
                         z: *z_min,
@@ -249,14 +224,13 @@ impl<'a> BodyDetails<'a> {
                     *semantic,
                 ),
                 BodyOp::SubtractPrism {
-                    id,
                     ring,
                     z_min,
                     z_max,
                     semantic:
                         semantic @ Some(FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket),
+                    ..
                 } => (
-                    feature_id(id, index),
                     OpFeatureKind::PrismPocket {
                         ring,
                         z: *z_min,
@@ -267,7 +241,7 @@ impl<'a> BodyDetails<'a> {
                 _ => return None,
             };
             Some(OpFeatureDetail {
-                id: id_str,
+                id: feature_id(op.id(), index),
                 kind,
                 semantic,
             })
@@ -278,25 +252,10 @@ impl<'a> BodyDetails<'a> {
     /// CAD still consumes the original op sequence.
     pub fn new(part: &'a PreparedCaseIR) -> Self {
         let body = &part.body;
-        let frame = BodyFrame::new(body);
-        if body.ops.is_empty() {
-            return Self::from_source_regions(part, frame);
-        }
-        let frame = frame.with_op_stock(&body.ops);
-        let face = ExteriorFace::new(body, frame.stock);
-        let mut details = Self::unpopulated(part, frame);
-        details.infer_slab_regions(body, face);
-        details.read_lowered_ops(body, face);
-        details.attach_blind_bores();
-        details
-    }
-
-    /// Source footprints and body features, before any cavities, mounts or
-    /// openings are attached.
-    fn unpopulated(part: &'a PreparedCaseIR, frame: BodyFrame) -> Self {
-        let body = &part.body;
-        Self {
-            stock: frame.stock,
+        let stock = body_stock(body);
+        let face = ExteriorFace::new(body, stock);
+        let mut details = Self {
+            stock,
             regions: part
                 .regions
                 .iter()
@@ -310,15 +269,10 @@ impl<'a> BodyDetails<'a> {
             features: Self::read_features(body).collect(),
             openings: Vec::new(),
             gasket_groove_depth: None,
-        }
-    }
-
-    /// Bodies without lowered ops carry their cavities, mounts and openings
-    /// directly on the source regions.
-    fn from_source_regions(part: &'a PreparedCaseIR, frame: BodyFrame) -> Self {
-        let _ = frame;
-        let mut details = Self::unpopulated(part, frame);
-        let _ = &mut details;
+        };
+        details.infer_slab_regions(body, face);
+        details.read_lowered_ops(body, face);
+        details.attach_blind_bores();
         details
     }
 
@@ -358,19 +312,31 @@ impl<'a> BodyDetails<'a> {
                     z_min,
                     z_max,
                     semantic,
-                } if id.starts_with("cavity:")
-                    || *semantic == Some(FeatureSemantic::AcousticCavity) =>
-                {
-                    self.add_cavity(ring, ZSpan::new(*z_min, *z_max), None);
-                }
-                BodyOp::SubtractPrism {
-                    id, z_min, z_max, ..
-                } if id.starts_with("gasket-groove:") => {
-                    let depth = z_max - z_min;
-                    self.gasket_groove_depth = Some(
-                        self.gasket_groove_depth
-                            .map_or(depth, |other| depth.max(other)),
-                    );
+                } => {
+                    let span = ZSpan::new(*z_min, *z_max);
+                    if id.starts_with("cavity:")
+                        || *semantic == Some(FeatureSemantic::AcousticCavity)
+                    {
+                        self.add_cavity(ring, span);
+                    } else if id.starts_with("gasket-groove:") {
+                        let depth = z_max - z_min;
+                        self.gasket_groove_depth = Some(
+                            self.gasket_groove_depth
+                                .map_or(depth, |other| depth.max(other)),
+                        );
+                    } else if id.starts_with("opening:")
+                        || matches!(
+                            semantic,
+                            Some(
+                                FeatureSemantic::BatteryPocket
+                                    | FeatureSemantic::PortCutout
+                                    | FeatureSemantic::WeightPocket
+                                    | FeatureSemantic::ReliefSlot
+                            )
+                        )
+                    {
+                        self.add_opening(sample(ring), span, *semantic);
+                    }
                 }
                 BodyOp::Extrude {
                     holes,
@@ -379,33 +345,8 @@ impl<'a> BodyDetails<'a> {
                     ..
                 } if !face.touches(*z_min, *z_max) => {
                     for hole in holes {
-                        self.add_cavity(
-                            hole,
-                            ZSpan::new(*z_min, *z_max),
-                            None,
-                        );
+                        self.add_cavity(hole, ZSpan::new(*z_min, *z_max));
                     }
-                }
-                BodyOp::SubtractPrism {
-                    id,
-                    ring,
-                    z_min,
-                    z_max,
-                    semantic,
-                } if id.starts_with("opening:")
-                    || *semantic == Some(FeatureSemantic::BatteryPocket)
-                    || *semantic == Some(FeatureSemantic::PortCutout)
-                    || *semantic == Some(FeatureSemantic::WeightPocket)
-                    || *semantic == Some(FeatureSemantic::ReliefSlot) =>
-                {
-                    self.openings.push(OpeningDetail {
-                        opening: Cow::Owned(CaseOpening {
-                            points: sample(ring),
-                            z: *z_min,
-                            height: z_max - z_min,
-                        }),
-                        semantic: *semantic,
-                    });
                 }
                 BodyOp::SubtractSlopedPocket {
                     id,
@@ -437,14 +378,7 @@ impl<'a> BodyDetails<'a> {
                     } else {
                         floor_origin.z
                     };
-                    self.openings.push(OpeningDetail {
-                        opening: Cow::Owned(CaseOpening {
-                            points,
-                            z: min_floor_z,
-                            height: (z_max - min_floor_z).max(0.0),
-                        }),
-                        semantic: *semantic,
-                    });
+                    self.add_opening(points, ZSpan::new(min_floor_z, *z_max), *semantic);
                 }
                 BodyOp::UnionCylinder {
                     id,
@@ -455,15 +389,7 @@ impl<'a> BodyDetails<'a> {
                     ..
                 } => {
                     if let Some(id) = id.strip_prefix("boss:") {
-                        self.add_mount(
-                            id,
-                            *at,
-                            RoundSection {
-                                diameter: radius * 2.0,
-                                span: ZSpan::new(*z_min, *z_max),
-                            },
-                            true,
-                        );
+                        self.add_mount(id, *at, round_section(*radius, *z_min, *z_max), true);
                     }
                 }
                 BodyOp::SubtractCylinder {
@@ -475,15 +401,7 @@ impl<'a> BodyDetails<'a> {
                     semantic,
                 } => {
                     if let Some(id) = mount_bore_id(id, *semantic) {
-                        self.add_mount(
-                            id,
-                            *at,
-                            RoundSection {
-                                diameter: radius * 2.0,
-                                span: ZSpan::new(*z_min, *z_max),
-                            },
-                            false,
-                        );
+                        self.add_mount(id, *at, round_section(*radius, *z_min, *z_max), false);
                     }
                 }
                 _ => {}
@@ -510,7 +428,18 @@ impl<'a> BodyDetails<'a> {
         }
     }
 
-    fn add_cavity(&mut self, ring: &ExactRing, span: ZSpan, corner_radius: Option<f64>) {
+    fn add_opening(&mut self, points: Vec<Vec2>, span: ZSpan, semantic: Option<FeatureSemantic>) {
+        self.openings.push(OpeningDetail {
+            opening: Cow::Owned(CaseOpening {
+                points,
+                z: span.low,
+                height: (span.high - span.low).max(0.0),
+            }),
+            semantic,
+        });
+    }
+
+    fn add_cavity(&mut self, ring: &ExactRing, span: ZSpan) {
         if let Some(region) = self
             .regions
             .iter_mut()
@@ -528,17 +457,16 @@ impl<'a> BodyDetails<'a> {
             // (battery dips, narrow necks) clamp below the requested radius
             // while intact corners keep it. Report the largest fitted arc so
             // tooling follows the designed radius instead of a clamped remnant.
-            let corner_radius = corner_radius.or_else(|| {
-                ring.segments
-                    .iter()
-                    .filter_map(|segment| match segment {
-                        RingSegment::Arc { end, center, .. } => {
-                            Some((end.x - center.x).hypot(end.y - center.y))
-                        }
-                        RingSegment::Line { .. } => None,
-                    })
-                    .max_by(f64::total_cmp)
-            });
+            let corner_radius = ring
+                .segments
+                .iter()
+                .filter_map(|segment| match segment {
+                    RingSegment::Arc { end, center, .. } => {
+                        Some((end.x - center.x).hypot(end.y - center.y))
+                    }
+                    RingSegment::Line { .. } => None,
+                })
+                .max_by(f64::total_cmp);
             region.cavities.push(Cavity {
                 points: Cow::Owned(points),
                 span,
@@ -604,6 +532,13 @@ fn blind_bore(detail: &OpFeatureDetail<'_>, center: Vec2) -> Option<(bool, Round
             span: ZSpan::new(z, z + height),
         },
     ))
+}
+
+fn round_section(radius: f64, z_min: f64, z_max: f64) -> RoundSection {
+    RoundSection {
+        diameter: radius * 2.0,
+        span: ZSpan::new(z_min, z_max),
+    }
 }
 
 fn sample(ring: &ExactRing) -> Vec<Vec2> {
@@ -674,10 +609,10 @@ pub fn body_work(part: &PreparedCaseIR) -> (usize, usize) {
                         add(hole.segments.len(), 1);
                     }
                 }
-                UnionPrism { ring, .. } | SubtractPrism { ring, .. } | StepRabbet { ring, .. } => {
-                    add(ring.segments.len(), 1);
-                }
-                SubtractSlopedPocket { ring, .. } => add(ring.segments.len(), 1),
+                UnionPrism { ring, .. }
+                | SubtractPrism { ring, .. }
+                | StepRabbet { ring, .. }
+                | SubtractSlopedPocket { ring, .. } => add(ring.segments.len(), 1),
                 UnionCylinder { .. }
                 | SubtractCylinder { .. }
                 | SubtractCone { .. }

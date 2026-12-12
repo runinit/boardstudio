@@ -41,9 +41,7 @@ fn top_shell_indices(bodies: &[CaseIR]) -> Vec<usize> {
     let integrated_lids: Vec<usize> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, shell)| {
-            shell.body.effective_role() == BodyRole::Plate
-        })
+        .filter(|(_, shell)| shell.body.effective_role() == BodyRole::Plate)
         .map(|(index, _)| index)
         .collect();
     if !integrated_lids.is_empty() {
@@ -99,10 +97,6 @@ fn chamfer_shell_perimeter(
     let Some(size) = clamp_chamfer(ctx, shell, requested, label, diagnostics) else {
         return;
     };
-    if shell.body.ops.is_empty() {
-        push_lower_warning(shell, diagnostics);
-        return;
-    }
     let (lo, hi) = contour_bounds(&shell.contours);
     if hi.x <= lo.x || hi.y <= lo.y {
         return;
@@ -144,10 +138,6 @@ pub(super) fn apply_cherry_lip(
         return;
     };
     let shell = &mut bodies[index];
-    if shell.body.ops.is_empty() {
-        push_lower_warning(shell, diagnostics);
-        return;
-    }
     let (lo, hi) = contour_bounds(&shell.contours);
     if hi.x <= lo.x || hi.y <= lo.y {
         return;
