@@ -1,6 +1,6 @@
 //! Dimensional limits for the versioned JLCPCB capability profiles.
 
-use crate::model::{BodyOp, CaseBody, FeatureSemantic, ManufacturingProcessProfile, Vec3};
+use crate::model::{BodyOp, CaseBody, ManufacturingProcessProfile, Vec3};
 use std::f64::consts::FRAC_1_SQRT_2;
 
 #[derive(Clone, Copy)]

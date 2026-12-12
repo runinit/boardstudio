@@ -810,7 +810,7 @@ pub fn check_with_fixes(
     let mut quick_fixes = Vec::new();
     for part in &prepared.bodies {
         let body = &part.body;
-        if body.role.map_or(false, |role| role.is_soft_element()) {
+        if body.role.is_some_and(|role| role.is_soft_element()) {
             continue;
         }
         let Some(process) = process(config, &body.id) else {
