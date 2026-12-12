@@ -44,7 +44,11 @@ pub fn build_profile(input: ProfileInput) -> Result<ExactModel, String> {
             extrude_holed(
                 &format!("region-{index}"),
                 ExactRing::from_polygon(&region.outer),
-                region.holes.iter().map(|hole| ExactRing::from_polygon(hole)).collect(),
+                region
+                    .holes
+                    .iter()
+                    .map(|hole| ExactRing::from_polygon(hole))
+                    .collect(),
                 input.base_z,
                 z_max,
             )

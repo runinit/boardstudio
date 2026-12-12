@@ -7,8 +7,8 @@ use super::{
 };
 use crate::model::ExactModel;
 use boardstudio_contracts::{
-    CasePcbCircularSupport, CasePcbSourceContour, CasePcbSourcePrimitive,
-    MechanicalShape, PreparedCaseIR, Vec2,
+    CasePcbCircularSupport, CasePcbSourceContour, CasePcbSourcePrimitive, MechanicalShape,
+    PreparedCaseIR, Vec2,
 };
 use cavalier_contours::polyline::{PlineSource, PlineVertex};
 use std::collections::{BTreeMap, BTreeSet};

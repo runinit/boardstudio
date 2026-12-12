@@ -212,7 +212,12 @@ pub(super) fn preview_flat_sheet_mesh(
     preview().map_err(|error: String| format!("Case body '{}': {error}", body.id))
 }
 
-fn apply_feature(p: &Profile, f: &Feature, [low, high]: [f64; 2], z: f64) -> Result<Profile, String> {
+fn apply_feature(
+    p: &Profile,
+    f: &Feature,
+    [low, high]: [f64; 2],
+    z: f64,
+) -> Result<Profile, String> {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = {
         use crate::bench_timing::{Stage, Timer};

@@ -203,4 +203,3 @@ pub(in crate::layered) fn exact_ring_to_ring(
 pub(in crate::layered) fn polygon(points: &[Vec2]) -> Result<Ring, String> {
     super::ring::line_ring(points.iter().map(|p| [p.x, p.y]))
 }
-
