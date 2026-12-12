@@ -1,8 +1,6 @@
-use crate::case::readers::BodyDetails;
 use crate::geometry2d::inside_outline;
 use crate::mechanical::gasket::internal::motion::*;
 use crate::model::*;
-use crate::test_support::{prepare_body, rectangle};
 
 fn support(id: &str, points: &[Vec2], z_min: f64, z_max: f64) -> BodyOp {
     BodyOp::UnionPrism {
