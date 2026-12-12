@@ -201,11 +201,10 @@ pub enum MechanicalChange {
         value: f64,
     },
     SetMethod(PlateMethod),
-    SetMount(MechanicalMount),
     AddMount {
         collection: MechanicalMountCollection,
     },
-    AddSuggestedClosureMounts(Vec<Mount>),
+    AddSuggestedClosureMounts(Vec<ClosureMount>),
     SetMountCollection {
         collection: MechanicalMountCollection,
         mounts: Vec<Mount>,
@@ -230,13 +229,8 @@ pub enum MechanicalChange {
         collection: MechanicalMountCollection,
         mount_id: String,
     },
-    AdoptClosurePositions(Vec<Mount>),
-    SetBottomStyle(MechanicalBottomStyle),
-    SetMiddleFrame(bool),
-    SetIntegratedPlateFrame(bool),
-    SetTrayProfile(TrayProfile),
-    SetTrayRimHeight(Option<f64>),
-    SetArchitecture(Option<EnclosureArchitecture>),
+    AdoptClosurePositions(Vec<ClosureMount>),
+    SetArchitecture(EnclosureArchitecture),
     SetAttachments(ModularAttachments),
     SetExteriorProfile(ExteriorProfileSpec),
     SetDimension {

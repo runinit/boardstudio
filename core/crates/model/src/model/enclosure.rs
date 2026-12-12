@@ -2,7 +2,6 @@
 //!
 //! Introduced under ADR-0042 (formatVersion 9) to replace flat interacting booleans,
 //! string-keyed body-ID branching, and JSON-roundtrip pair overlays.
-use super::components::is_false;
 use super::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +125,9 @@ pub enum CaseClosureSpec {
     Screws {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hardware_id: Option<String>,
+        /// Complete screw/insert dimensions; boxed to keep `CaseClosureSpec` compact.
+        #[serde(default = "default_screw_hardware")]
+        hardware: Box<InternalClosureHardware>,
     },
     /// Cherish-75-style magnetic closure pockets + interlocking step lip.
     Magnets {
@@ -162,7 +164,27 @@ pub enum CaseClosureSpec {
     },
 }
 
+fn default_screw_hardware() -> Box<InternalClosureHardware> {
+    Box::new(InternalClosureHardware::default_m2())
+}
+
 impl CaseClosureSpec {
+    /// Default outboard screw closure with the curated M2 heat-set hardware.
+    pub fn default_screws() -> Self {
+        Self::Screws {
+            hardware_id: None,
+            hardware: default_screw_hardware(),
+        }
+    }
+
+    /// The screw/insert hardware of a screw closure; `None` for screwless closures.
+    pub fn screw_hardware(&self) -> Option<&InternalClosureHardware> {
+        match self {
+            Self::Screws { hardware, .. } => Some(hardware),
+            _ => None,
+        }
+    }
+
     /// Default continuous magnetic rail closure (3.0 × 2.1 mm bar strip, 3.0 mm step lip).
     pub fn default_magnetic_rails() -> Self {
         Self::MagneticRails {
@@ -179,7 +201,7 @@ impl CaseClosureSpec {
 
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Screws { .. } => Ok(()),
+            Self::Screws { hardware, .. } => hardware.validate(),
             Self::Magnets {
                 diameter_mm,
                 depth_mm,
@@ -268,22 +290,157 @@ pub fn min_magnetic_rail_disc_pitch_mm(
     strip_width_mm + 2.0 * recess_clearance_mm + min_wall_mm
 }
 
-/// Whether a saved `closure_mounts` entry belongs to the active closure kind.
-pub fn closure_mount_matches_architecture(
-    architecture: Option<&EnclosureArchitecture>,
-    mount_id: &str,
-) -> bool {
-    let is_magnet_id = mount_id.starts_with("magnet:") || mount_id.starts_with("magnet-");
-    match architecture {
-        Some(EnclosureArchitecture::Gasket {
-            closure: Some(CaseClosureSpec::MagneticRails { .. }),
-            ..
-        }) => false,
-        Some(EnclosureArchitecture::Gasket {
-            closure: Some(CaseClosureSpec::Magnets { .. }),
-            ..
-        }) => is_magnet_id,
-        _ => !is_magnet_id,
+/// Typed discriminator for authored closure mounts; replaces closure-id prefix sniffing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClosureMountKind {
+    /// Standard enclosure closure screw (Tray, Rigid, TwoPiece, Sandwich).
+    #[default]
+    Screw,
+    /// Internal-gasket perimeter screw closure on an eligible gasket closure track.
+    GasketScrew,
+    /// Internal-gasket discrete magnet pocket closure.
+    Magnet,
+}
+
+/// One authored closure mount on `MechanicalConfiguration`.
+///
+/// Wraps `contracts::Mount` without modifying `contracts/rust` (Track 1 seam). The
+/// discriminator serializes as `closureKind` because the flattened `Mount` already
+/// owns the `kind` key (hole or boss).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosureMount {
+    #[serde(default, rename = "closureKind")]
+    pub kind: ClosureMountKind,
+    /// Case region a generated gasket closure belongs to; `None` for hand-added
+    /// closures, which may sit on any region's eligible sites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_id: Option<String>,
+    #[serde(flatten)]
+    pub mount: Mount,
+}
+
+impl ClosureMount {
+    /// A closure mount of `kind` outside any generated gasket region.
+    pub fn new(kind: ClosureMountKind, mount: Mount) -> Self {
+        Self {
+            kind,
+            region_id: None,
+            mount,
+        }
+    }
+}
+
+fn default_gasket_minimum_wall() -> f64 {
+    2.0
+}
+
+fn default_gasket_support_count() -> usize {
+    4
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_gasket_pad_length() -> f64 {
+    80.0
+}
+
+fn default_gasket_pad_width() -> f64 {
+    3.0
+}
+
+/// Shared gasket structural layout parameters (formerly `InternalGasketConfiguration`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasketTuningSpec {
+    #[serde(default = "default_gasket_minimum_wall")]
+    pub minimum_wall_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_clearance_mm: Option<f64>,
+    #[serde(default = "default_gasket_support_count")]
+    pub support_count: usize,
+    #[serde(default = "default_true")]
+    pub auto_count: bool,
+}
+
+impl Default for GasketTuningSpec {
+    fn default() -> Self {
+        Self {
+            minimum_wall_mm: default_gasket_minimum_wall(),
+            support_clearance_mm: None,
+            support_count: default_gasket_support_count(),
+            auto_count: true,
+        }
+    }
+}
+
+impl GasketTuningSpec {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        require_finite_positive(self.minimum_wall_mm, "Gasket minimum_wall_mm")?;
+        if let Some(clearance) = self.support_clearance_mm {
+            require_finite_nonnegative(clearance, "Gasket support_clearance_mm")?;
+        }
+        if !(2..=64).contains(&self.support_count) {
+            return Err(format!(
+                "Gasket support_count ({}) must be within 2..=64.",
+                self.support_count
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Shared gasket foam pad sizing and material; board-local support anchors live on
+/// `MechanicalConfiguration::gasket_supports`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasketPadSpec {
+    #[serde(default = "default_true")]
+    pub auto_size: bool,
+    #[serde(default = "default_gasket_pad_length")]
+    pub length_mm: f64,
+    #[serde(default = "default_gasket_pad_width")]
+    pub width_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adhesive_thickness_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<GasketFoamPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+}
+
+impl Default for GasketPadSpec {
+    fn default() -> Self {
+        Self {
+            auto_size: true,
+            length_mm: default_gasket_pad_length(),
+            width_mm: default_gasket_pad_width(),
+            adhesive_thickness_mm: None,
+            preset_id: None,
+            material: None,
+        }
+    }
+}
+
+impl GasketPadSpec {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        require_finite_positive(self.length_mm, "Gasket pad length_mm")?;
+        require_finite_positive(self.width_mm, "Gasket pad width_mm")?;
+        if let Some(adhesive) = self.adhesive_thickness_mm {
+            require_finite_nonnegative(adhesive, "Gasket pad adhesive_thickness_mm")?;
+        }
+        Ok(())
     }
 }
 
@@ -390,16 +547,23 @@ pub enum TrayProfile {
     LowProfile,
 }
 
+/// The single, non-optional authority for an enclosure's construction style (ADR-0043).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 #[serde(rename_all_fields = "camelCase")]
 pub enum EnclosureArchitecture {
-    Tray,
+    Tray {
+        #[serde(default)]
+        profile: TrayProfile,
+        /// Explicit rim height above the PCB; `None` follows the profile's automatic height.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rim_height_mm: Option<f64>,
+    },
     Rigid {
         #[serde(default)]
         integrated_plate_frame: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        bottom_style: Option<MechanicalBottomStyle>,
+        #[serde(default)]
+        bottom_style: MechanicalBottomStyle,
         #[serde(default)]
         middle_frame: bool,
     },
@@ -421,16 +585,30 @@ pub enum EnclosureArchitecture {
         carrier: GasketCarrier,
         #[serde(default)]
         plate_mode: PlateMode,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        compression: Option<GasketCompressionSpec>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        closure: Option<CaseClosureSpec>,
+        #[serde(default = "GasketCompressionSpec::poron_default")]
+        compression: GasketCompressionSpec,
+        #[serde(default = "CaseClosureSpec::default_screws")]
+        closure: CaseClosureSpec,
+        #[serde(default, skip_serializing_if = "GasketTuningSpec::is_default")]
+        tuning: GasketTuningSpec,
+        #[serde(default, skip_serializing_if = "GasketPadSpec::is_default")]
+        pad: GasketPadSpec,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         two_piece: Option<TwoPieceSpec>,
     },
     TwoPiece {
         spec: TwoPieceSpec,
     },
+}
+
+impl Default for EnclosureArchitecture {
+    /// The automatic Case default: a recessed tray at its automatic rim height.
+    fn default() -> Self {
+        Self::Tray {
+            profile: TrayProfile::Recessed,
+            rim_height_mm: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -736,8 +914,10 @@ impl EnclosureArchitecture {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Pcb,
             plate_mode: PlateMode::Plated,
-            compression: Some(GasketCompressionSpec::poron_default()),
-            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
         }
     }
@@ -749,9 +929,44 @@ impl EnclosureArchitecture {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: Some(GasketCompressionSpec::poron_default()),
-            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
+        }
+    }
+
+    pub fn is_gasket(&self) -> bool {
+        matches!(self, Self::Gasket { .. })
+    }
+
+    pub fn is_tray(&self) -> bool {
+        matches!(self, Self::Tray { .. })
+    }
+
+    /// The gasket pad compression spec; `None` for rigid (non-gasket) architectures.
+    pub fn gasket_compression(&self) -> Option<&GasketCompressionSpec> {
+        match self {
+            Self::Gasket { compression, .. } => Some(compression),
+            _ => None,
+        }
+    }
+
+    /// The closure-mount kind this architecture consumes; `None` when it has no
+    /// discrete closure mounts (continuous magnetic rails).
+    pub fn expected_closure_mount_kind(&self) -> Option<ClosureMountKind> {
+        match self {
+            Self::Gasket {
+                closure: CaseClosureSpec::MagneticRails { .. },
+                ..
+            } => None,
+            Self::Gasket {
+                closure: CaseClosureSpec::Magnets { .. },
+                ..
+            } => Some(ClosureMountKind::Magnet),
+            Self::Gasket { .. } => Some(ClosureMountKind::GasketScrew),
+            _ => Some(ClosureMountKind::Screw),
         }
     }
 
@@ -792,7 +1007,13 @@ impl EnclosureArchitecture {
 
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Tray | Self::Rigid { .. } => Ok(()),
+            Self::Tray { rim_height_mm, .. } => {
+                if let Some(height) = rim_height_mm {
+                    require_finite_positive(*height, "The tray rim height")?;
+                }
+                Ok(())
+            }
+            Self::Rigid { .. } => Ok(()),
             Self::TopMount { two_piece }
             | Self::BottomMount { two_piece }
             | Self::IntegratedPlate { two_piece }
@@ -803,6 +1024,8 @@ impl EnclosureArchitecture {
                 plate_mode,
                 compression,
                 closure,
+                tuning,
+                pad,
                 two_piece,
             } => {
                 if !Self::gasket_style_supported_for_carrier(*style, *carrier) {
@@ -815,12 +1038,10 @@ impl EnclosureArchitecture {
                         "Plate mode {plate_mode:?} is not supported for carrier {carrier:?} with gasket style {style:?}; plateless builds suspend the PCB itself or use the O-ring style."
                     ));
                 }
-                if let Some(closure) = closure {
-                    closure.validate()?;
-                }
-                if let Some(compression) = compression {
-                    compression.validate()?;
-                }
+                closure.validate()?;
+                compression.validate()?;
+                tuning.validate()?;
+                pad.validate()?;
                 if let Some(spec) = two_piece {
                     spec.validate()?;
                 }
@@ -915,30 +1136,7 @@ impl ModularAttachments {
 #[serde(rename_all = "camelCase")]
 pub struct SharedEnclosureSpec {
     pub method: PlateMethod,
-    pub mount: MechanicalMount,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub architecture: Option<EnclosureArchitecture>,
-    #[serde(default)]
-    pub integrated_plate_frame: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bottom_style: Option<MechanicalBottomStyle>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub middle_frame: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tray_profile: Option<TrayProfile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tray_rim_height: Option<f64>,
-    /// Whether `tray_profile`/`tray_rim_height` above are authoritative for
-    /// the pair. Tray values have no default worth distinguishing from a
-    /// user clearing them back to auto (`None`), so unlike the other
-    /// optional overlays they cannot use absence as "leave the member's
-    /// stored value". Specs built by [`Self::from_configuration`] set this,
-    /// making cleared tray values propagate to both halves. It is absent
-    /// (`false`) only on pairs saved before tray construction was shared,
-    /// where each member's stored tray values still win until the first
-    /// shared-construction edit rebuilds the spec and migrates the pair.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub tray_shared: bool,
+    pub architecture: EnclosureArchitecture,
     pub plate_thickness: f64,
     pub plate_foam_thickness: f64,
     pub bottom_foam_thickness: f64,
@@ -947,17 +1145,9 @@ pub struct SharedEnclosureSpec {
     pub wall_thickness: f64,
     pub clearance: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket: Option<Gasket>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket_travel: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening_allowance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_processes: Option<Vec<MechanicalPartProcess>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub internal_gasket: Option<InternalGasketConfiguration>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket_layout: Option<MechanicalGasketLayout>,
     #[serde(default, skip_serializing_if = "ModularAttachments::is_empty")]
     pub attachments: ModularAttachments,
     #[serde(default, skip_serializing_if = "ExteriorProfileSpec::is_default")]
@@ -966,24 +1156,10 @@ pub struct SharedEnclosureSpec {
 
 impl SharedEnclosureSpec {
     /// Extract the shared construction subset from a `MechanicalConfiguration`.
-    ///
-    /// Local gasket support anchors belong to each half and are cleared here.
     pub fn from_configuration(config: &MechanicalConfiguration) -> Self {
-        let gasket_layout = config.gasket_layout.as_ref().map(|layout| {
-            let mut shared = layout.clone();
-            shared.supports.clear();
-            shared
-        });
         Self {
             method: config.method.clone(),
-            mount: config.mount.clone(),
             architecture: config.architecture.clone(),
-            integrated_plate_frame: config.integrated_plate_frame,
-            bottom_style: config.bottom_style.clone(),
-            middle_frame: config.middle_frame,
-            tray_profile: config.tray_profile,
-            tray_rim_height: config.tray_rim_height,
-            tray_shared: true,
             plate_thickness: config.plate_thickness,
             plate_foam_thickness: config.plate_foam_thickness,
             bottom_foam_thickness: config.bottom_foam_thickness,
@@ -991,29 +1167,23 @@ impl SharedEnclosureSpec {
             plate_to_pcb: config.plate_to_pcb,
             wall_thickness: config.wall_thickness,
             clearance: config.clearance,
-            gasket: config.gasket.clone(),
-            gasket_travel: config.gasket_travel,
             opening_allowance: config.opening_allowance,
             part_processes: config.part_processes.clone(),
-            internal_gasket: config.internal_gasket.clone(),
-            gasket_layout,
             attachments: config.attachments.clone(),
             exterior_profile: config.exterior_profile.clone(),
         }
     }
 
-    /// Overlay only the shared construction fields onto `target`, keeping board-local
+    /// Overlay every shared construction field onto `target`, keeping board-local
     /// fields (`board_id`, `pcb_thickness`, `battery`, `mounts`, `closure_mounts`,
     /// `openings`, `disabled_auto_ports`, `stabilizers`, `hardware`, `critical_fits`,
-    /// `profiles`, local gasket supports, and identity counters) untouched.
+    /// `profiles`, `gasket_supports`, and identity counters) untouched.
     ///
-    /// Absent optional legacy fields leave `target`'s stored values in place,
-    /// matching the pair read path.
+    /// Every field copies unconditionally so a cleared optional (`None`) on one
+    /// split half clears it on the other half too.
     pub fn apply_to(&self, target: &mut MechanicalConfiguration) {
         target.method = self.method.clone();
-        target.mount = self.mount.clone();
         target.architecture = self.architecture.clone();
-        target.integrated_plate_frame = self.integrated_plate_frame;
         target.plate_thickness = self.plate_thickness;
         target.plate_foam_thickness = self.plate_foam_thickness;
         target.bottom_foam_thickness = self.bottom_foam_thickness;
@@ -1021,43 +1191,8 @@ impl SharedEnclosureSpec {
         target.plate_to_pcb = self.plate_to_pcb;
         target.wall_thickness = self.wall_thickness;
         target.clearance = self.clearance;
-        if self.bottom_style.is_some() {
-            target.bottom_style = self.bottom_style.clone();
-        }
-        if self.middle_frame.is_some() {
-            target.middle_frame = self.middle_frame;
-        }
-        // Tray values copy unconditionally once shared (see `tray_shared`):
-        // a cleared profile/rim on one half must clear the other half too.
-        if self.tray_shared {
-            target.tray_profile = self.tray_profile;
-            target.tray_rim_height = self.tray_rim_height;
-        }
-        if self.gasket.is_some() {
-            target.gasket = self.gasket.clone();
-        }
-        if self.gasket_travel.is_some() {
-            target.gasket_travel = self.gasket_travel;
-        }
-        if self.opening_allowance.is_some() {
-            target.opening_allowance = self.opening_allowance;
-        }
-        if self.part_processes.is_some() {
-            target.part_processes = self.part_processes.clone();
-        }
-        if self.internal_gasket.is_some() {
-            target.internal_gasket = self.internal_gasket.clone();
-        }
-        if let Some(layout) = self.gasket_layout.as_ref() {
-            let local_supports = target
-                .gasket_layout
-                .as_ref()
-                .map(|existing| existing.supports.clone())
-                .unwrap_or_default();
-            let mut merged = layout.clone();
-            merged.supports = local_supports;
-            target.gasket_layout = Some(merged);
-        }
+        target.opening_allowance = self.opening_allowance;
+        target.part_processes = self.part_processes.clone();
         target.attachments = self.attachments.clone();
         target.exterior_profile = self.exterior_profile.clone();
     }
@@ -1123,52 +1258,68 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn legacy_gasket_json_without_orthogonal_axes_still_deserializes() {
-        let legacy = json!({
+    fn minimal_gasket_json_fills_curated_defaults() {
+        let parsed: EnclosureArchitecture = serde_json::from_value(json!({
             "kind": "gasket",
             "style": "poron-strip",
             "twoPiece": {
                 "bezelTopHeight": 8.0,
                 "bezelMargin": 2.0,
             },
-        });
-        let parsed: EnclosureArchitecture = serde_json::from_value(legacy).unwrap();
+        }))
+        .unwrap();
         let EnclosureArchitecture::Gasket {
-            style,
             carrier,
             plate_mode,
             compression,
             closure,
+            tuning,
+            pad,
             two_piece,
+            ..
         } = &parsed
         else {
-            panic!("legacy gasket keeps its kind");
+            panic!("gasket keeps its kind");
         };
-        assert_eq!(*style, GasketStyle::PoronStrip);
         assert_eq!(*carrier, GasketCarrier::Plate);
         assert_eq!(*plate_mode, PlateMode::Plated);
-        assert_eq!(*compression, None);
-        assert_eq!(*closure, None);
+        assert_eq!(*compression, GasketCompressionSpec::poron_default());
+        assert_eq!(*closure, CaseClosureSpec::default_screws());
+        assert_eq!(*tuning, GasketTuningSpec::default());
+        assert_eq!(*pad, GasketPadSpec::default());
         assert_eq!(two_piece.as_ref().unwrap().bezel_top_height, 8.0);
         parsed.validate().unwrap();
+        // Default tuning and pad stay out of the wire form.
+        let encoded = serde_json::to_value(&parsed).unwrap();
+        assert!(encoded.get("tuning").is_none());
+        assert!(encoded.get("pad").is_none());
+        assert_eq!(
+            serde_json::from_value::<EnclosureArchitecture>(encoded).unwrap(),
+            parsed
+        );
+    }
 
-        let minimal: EnclosureArchitecture = serde_json::from_value(json!({
-            "kind": "gasket",
-            "style": "tadpole",
-        }))
-        .unwrap();
-        assert!(matches!(
-            minimal,
-            EnclosureArchitecture::Gasket {
-                carrier: GasketCarrier::Plate,
-                plate_mode: PlateMode::Plated,
-                compression: None,
-                closure: None,
-                two_piece: None,
-                ..
-            }
-        ));
-        minimal.validate().unwrap();
+    #[test]
+    fn tray_architecture_carries_profile_and_validates_rim_height() {
+        let tray = EnclosureArchitecture::Tray {
+            profile: TrayProfile::LowProfile,
+            rim_height_mm: Some(2.5),
+        };
+        let encoded = serde_json::to_value(&tray).unwrap();
+        assert_eq!(encoded["profile"], "low-profile");
+        assert_eq!(encoded["rimHeightMm"], 2.5);
+        assert_eq!(
+            serde_json::from_value::<EnclosureArchitecture>(json!({ "kind": "tray" })).unwrap(),
+            EnclosureArchitecture::default()
+        );
+        tray.validate().unwrap();
+        for height in [0.0, -1.0, f64::NAN] {
+            let invalid = EnclosureArchitecture::Tray {
+                profile: TrayProfile::Recessed,
+                rim_height_mm: Some(height),
+            };
+            assert!(invalid.validate().is_err(), "rim height {height}");
+        }
     }
 
     #[test]
@@ -1177,23 +1328,16 @@ mod tests {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Pcb,
             plate_mode: PlateMode::Plateless,
-            compression: Some(GasketCompressionSpec {
-                free_thickness_mm: 2.0,
-                preload_ratio: 0.15,
-                downward_travel_mm: 0.25,
-                upward_travel_mm: 0.2,
-                tolerance_mm: 0.05,
-                max_compression_ratio: 0.5,
-                lateral_clearance_mm: 0.5,
-                hard_stop_clearance_mm: 0.4,
-            }),
-            closure: Some(CaseClosureSpec::Magnets {
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.15,
                 min_per_half: 4,
-            }),
+            },
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
         };
         let encoded = serde_json::to_value(&architecture).unwrap();
@@ -1227,12 +1371,11 @@ mod tests {
         serde_json::from_value(json!({
             "boardId": board_id,
             "method": "printed",
-            "mount": "tray",
+            "architecture": { "kind": "tray" },
             "plateThickness": 1.5,
             "plateFoamThickness": 0.5,
             "pcbThickness": 1.6,
             "bottomFoamThickness": 0.5,
-            "batteryHeight": 0.0,
             "bottomThickness": 2.0,
             "plateToPcb": 3.5,
             "wallThickness": 2.0,
@@ -1243,42 +1386,42 @@ mod tests {
     }
 
     #[test]
-    fn shared_enclosure_spec_keeps_split_pair_tray_parity() {
+    fn shared_enclosure_spec_apply_to_propagates_values_and_clears() {
         let mut left = split_pair_configuration("left");
-        left.tray_profile = Some(TrayProfile::LowProfile);
-        left.tray_rim_height = Some(2.5);
+        left.architecture = EnclosureArchitecture::Tray {
+            profile: TrayProfile::LowProfile,
+            rim_height_mm: Some(2.5),
+        };
+        left.opening_allowance = Some(0.4);
+        left.part_processes = Some(Vec::new());
         let shared = SharedEnclosureSpec::from_configuration(&left);
-        assert_eq!(shared.tray_profile, Some(TrayProfile::LowProfile));
-        assert_eq!(shared.tray_rim_height, Some(2.5));
-        // Split-pair parity: the shared overlay carries both halves' tray rim
-        // onto a half that never set them, while keeping that half's local fields.
+        // Split-pair parity: the shared overlay carries the tray rim onto a half
+        // that never set it, while keeping that half's local fields.
         let mut right = split_pair_configuration("right");
-        assert_eq!(right.tray_profile, None);
+        right.gasket_supports.push(MechanicalGasketAnchor {
+            length: None,
+            width: None,
+            placement: None,
+            id: "local".into(),
+            region_id: "region".into(),
+            outline_key: "outer".into(),
+            anchor: 0.5,
+            unlinked: false,
+        });
         shared.apply_to(&mut right);
         assert_eq!(right.board_id, "right");
-        assert_eq!(right.tray_profile, Some(TrayProfile::LowProfile));
-        assert_eq!(right.tray_rim_height, Some(2.5));
-        // Pairs saved before tray construction was shared (`tray_shared`
-        // absent) keep each member's stored tray values.
-        let mut legacy = split_pair_configuration("legacy");
-        legacy.tray_profile = Some(TrayProfile::Recessed);
-        legacy.tray_rim_height = Some(6.0);
-        let mut bare = SharedEnclosureSpec::from_configuration(&split_pair_configuration("bare"));
-        bare.tray_profile = None;
-        bare.tray_rim_height = None;
-        bare.tray_shared = false;
-        bare.apply_to(&mut legacy);
-        assert_eq!(legacy.tray_profile, Some(TrayProfile::Recessed));
-        assert_eq!(legacy.tray_rim_height, Some(6.0));
-        // Once shared, clearing the tray values on one half clears the other.
-        bare.tray_shared = true;
-        bare.apply_to(&mut legacy);
-        assert_eq!(legacy.tray_profile, None);
-        assert_eq!(legacy.tray_rim_height, None);
-        // JSON round-trip preserves the split-pair fields.
+        assert_eq!(right.architecture, left.architecture);
+        assert_eq!(right.opening_allowance, Some(0.4));
+        assert_eq!(right.gasket_supports.len(), 1);
+        // A `None` clear on one half clears the other half too.
+        let cleared = SharedEnclosureSpec::from_configuration(&split_pair_configuration("bare"));
+        cleared.apply_to(&mut right);
+        assert_eq!(right.architecture, EnclosureArchitecture::default());
+        assert_eq!(right.opening_allowance, None);
+        assert_eq!(right.part_processes, None);
+        // JSON round-trip preserves the shared fields.
         let encoded = serde_json::to_value(&shared).unwrap();
-        assert_eq!(encoded["trayProfile"], "low-profile");
-        assert_eq!(encoded["trayRimHeight"], 2.5);
+        assert_eq!(encoded["architecture"]["rimHeightMm"], 2.5);
         assert_eq!(
             serde_json::from_value::<SharedEnclosureSpec>(encoded).unwrap(),
             shared
@@ -1361,83 +1504,88 @@ mod tests {
     }
 
     #[test]
-    fn closure_mount_architecture_partition_and_effective_mounts() {
-        let magnets = EnclosureArchitecture::Gasket {
+    fn closure_mount_kind_partition_and_effective_mounts() {
+        let gasket_with = |closure: CaseClosureSpec| EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Pcb,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::Magnets {
-                diameter_mm: 3.0,
-                depth_mm: 2.1,
-                step_height_mm: 3.0,
-                radial_clearance_mm: 0.15,
-                min_per_half: 4,
-            }),
+            compression: GasketCompressionSpec::poron_default(),
+            closure,
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
         };
-        let screws = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Pcb,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
-            two_piece: None,
-        };
-        let rails = EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Pcb,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::default_magnetic_rails()),
-            two_piece: None,
-        };
+        let magnets = gasket_with(CaseClosureSpec::Magnets {
+            diameter_mm: 3.0,
+            depth_mm: 2.1,
+            step_height_mm: 3.0,
+            radial_clearance_mm: 0.15,
+            min_per_half: 4,
+        });
+        let screws = gasket_with(CaseClosureSpec::default_screws());
+        let rails = gasket_with(CaseClosureSpec::default_magnetic_rails());
+        assert_eq!(
+            magnets.expected_closure_mount_kind(),
+            Some(ClosureMountKind::Magnet)
+        );
+        assert_eq!(
+            screws.expected_closure_mount_kind(),
+            Some(ClosureMountKind::GasketScrew)
+        );
+        assert_eq!(rails.expected_closure_mount_kind(), None);
+        assert_eq!(
+            EnclosureArchitecture::default().expected_closure_mount_kind(),
+            Some(ClosureMountKind::Screw)
+        );
 
-        for id in [
-            "auto-closure/left-front",
-            "mount-proposal-0",
-            "case-mechanical-mount-1",
-            "closure:outline-0:0",
-        ] {
-            assert!(!closure_mount_matches_architecture(Some(&magnets), id));
-            assert!(closure_mount_matches_architecture(Some(&screws), id));
-            assert!(closure_mount_matches_architecture(None, id));
-            assert!(!closure_mount_matches_architecture(Some(&rails), id));
-        }
-        for id in ["magnet:outline-0:0", "magnet-0"] {
-            assert!(closure_mount_matches_architecture(Some(&magnets), id));
-            assert!(!closure_mount_matches_architecture(Some(&screws), id));
-            assert!(!closure_mount_matches_architecture(None, id));
-            assert!(!closure_mount_matches_architecture(Some(&rails), id));
-        }
-
-        let make_mount = |id: &str| Mount {
-            id: id.into(),
-            at: Vec2 { x: 1.0, y: 2.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 2.2,
-            boss_diameter: None,
-            height: None,
+        let closure = |id: &str, kind: ClosureMountKind| {
+            ClosureMount::new(
+                kind,
+                Mount {
+                    id: id.into(),
+                    at: Vec2 { x: 1.0, y: 2.0 },
+                    kind: MountKind::Hole,
+                    hole_diameter: 2.2,
+                    boss_diameter: None,
+                    height: None,
+                },
+            )
         };
         let mut cfg = split_pair_configuration("board");
-        cfg.architecture = Some(screws.clone());
+        cfg.architecture = screws;
         cfg.closure_mounts = None;
         assert_eq!(cfg.effective_closure_mounts(), None);
 
         cfg.closure_mounts = Some(Vec::new());
         assert_eq!(cfg.effective_closure_mounts(), Some(Vec::new()));
 
-        cfg.closure_mounts = Some(vec![make_mount("magnet:outline-0:0")]);
+        // Ids carry no meaning: only the typed kind partitions saved closures.
+        let magnet = closure("closure:outline-0:0", ClosureMountKind::Magnet);
+        cfg.closure_mounts = Some(vec![magnet.clone()]);
+        assert_eq!(cfg.effective_closure_mounts(), None);
+        assert_eq!(cfg.active_closure_mounts().count(), 0);
+
+        cfg.architecture = magnets;
+        cfg.closure_mounts = Some(vec![
+            closure("magnet:left-front", ClosureMountKind::GasketScrew),
+            magnet.clone(),
+        ]);
+        assert_eq!(cfg.effective_closure_mounts(), Some(vec![magnet.clone()]));
+        assert_eq!(cfg.active_closure_mounts().collect::<Vec<_>>(), vec![&magnet]);
+
+        cfg.architecture = rails;
         assert_eq!(cfg.effective_closure_mounts(), None);
 
-        cfg.architecture = Some(magnets);
-        cfg.closure_mounts = Some(vec![
-            make_mount("auto-closure/left-front"),
-            make_mount("magnet:outline-0:0"),
-        ]);
+        // The closure discriminator never collides with the flattened mount kind.
+        let mut typed = closure("closure:region-a:0", ClosureMountKind::GasketScrew);
+        typed.region_id = Some("region-a".into());
+        let encoded = serde_json::to_value(&typed).unwrap();
+        assert_eq!(encoded["closureKind"], "gasket-screw");
+        assert_eq!(encoded["kind"], "hole");
+        assert_eq!(encoded["regionId"], "region-a");
         assert_eq!(
-            cfg.effective_closure_mounts(),
-            Some(vec![make_mount("magnet:outline-0:0")])
+            serde_json::from_value::<ClosureMount>(encoded).unwrap(),
+            typed
         );
     }
 
@@ -1452,8 +1600,10 @@ mod tests {
             style,
             carrier,
             plate_mode,
-            compression,
-            closure,
+            compression: compression.unwrap_or_else(GasketCompressionSpec::poron_default),
+            closure: closure.unwrap_or_else(CaseClosureSpec::default_screws),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
         }
     }

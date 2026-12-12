@@ -11,18 +11,6 @@ pub enum PlateMethod {
     CutSheet,
 }
 
-fn unset_mechanical_dimension() -> f64 {
-    -1.0
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MechanicalMount {
-    Tray,
-    Rigid,
-    Gasket,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalPartProfile {
@@ -46,28 +34,6 @@ pub struct MechanicalPartProfile {
     pub source: String,
     pub cutouts: Vec<Vec<Vec2>>,
     pub plate_to_pcb: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MechanicalGasketLayout {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_size: Option<bool>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub adhesive_thickness: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub minimum_foam_thickness: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preset_id: Option<GasketFoamPreset>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub material: Option<String>,
-    pub length: f64,
-    pub width: f64,
-    pub thickness: f64,
-    pub compression: f64,
-    #[serde(default)]
-    pub supports: Vec<MechanicalGasketAnchor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,43 +158,54 @@ pub struct MechanicalClosureSite {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalConfiguration {
+    pub board_id: String,
+    // --- Shared enclosure construction (mirrored identically in `SharedEnclosureSpec`) ---
+    pub method: PlateMethod,
+    /// The single authority for the enclosure construction style (ADR-0043).
+    pub architecture: EnclosureArchitecture,
+    #[serde(default, skip_serializing_if = "ModularAttachments::is_empty")]
+    pub attachments: ModularAttachments,
+    #[serde(default, skip_serializing_if = "ExteriorProfileSpec::is_default")]
+    pub exterior_profile: ExteriorProfileSpec,
+    pub plate_thickness: f64,
+    pub plate_foam_thickness: f64,
+    pub bottom_foam_thickness: f64,
+    pub bottom_thickness: f64,
+    pub plate_to_pcb: f64,
+    pub wall_thickness: f64,
+    pub clearance: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub internal_gasket: Option<InternalGasketConfiguration>,
+    pub opening_allowance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket_layout: Option<MechanicalGasketLayout>,
+    pub part_processes: Option<Vec<MechanicalPartProcess>>,
+
+    // --- Board-local fields ---
+    pub pcb_thickness: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hardware: Option<Vec<MechanicalHardwareSpecification>>,
+    pub battery: Option<MechanicalBattery>,
+    #[serde(default)]
+    pub mounts: Vec<Mount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub critical_fits: Option<Vec<MechanicalCriticalFit>>,
+    pub closure_mounts: Option<Vec<ClosureMount>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bottom_style: Option<MechanicalBottomStyle>,
+    pub pinned_closure_mount_ids: Option<Vec<String>>,
+    /// Board-local gasket support anchors; shared pad sizing lives in
+    /// `EnclosureArchitecture::Gasket::pad`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gasket_supports: Vec<MechanicalGasketAnchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub middle_frame: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tray_profile: Option<TrayProfile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tray_rim_height: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket_travel: Option<f64>,
+    pub magnetic_rails: Option<Vec<MagneticRailAnchor>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openings: Option<Vec<MechanicalOpening>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_auto_ports: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opening_allowance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stabilizers: Option<Vec<MechanicalStabilizerOverride>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub part_processes: Option<Vec<MechanicalPartProcess>>,
+    pub hardware: Option<Vec<MechanicalHardwareSpecification>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gasket: Option<Gasket>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub closure_mounts: Option<Vec<Mount>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pinned_closure_mount_ids: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub magnetic_rails: Option<Vec<MagneticRailAnchor>>,
-    pub board_id: String,
+    pub critical_fits: Option<Vec<MechanicalCriticalFit>>,
+    pub profiles: Vec<MechanicalPartProfile>,
     /// Monotonic reservation for authored opening identities.
     ///
     /// Zero means nothing has been reserved yet: the first allocation normalizes to
@@ -250,30 +227,6 @@ pub struct MechanicalConfiguration {
     pub next_hardware_identity: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub next_mount_identity: u64,
-    #[serde(default)]
-    pub integrated_plate_frame: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub battery: Option<MechanicalBattery>,
-    #[serde(default)]
-    pub mounts: Vec<Mount>,
-    pub method: PlateMethod,
-    pub mount: MechanicalMount,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub architecture: Option<EnclosureArchitecture>,
-    #[serde(default, skip_serializing_if = "ModularAttachments::is_empty")]
-    pub attachments: ModularAttachments,
-    #[serde(default, skip_serializing_if = "ExteriorProfileSpec::is_default")]
-    pub exterior_profile: ExteriorProfileSpec,
-    pub plate_thickness: f64,
-    pub plate_foam_thickness: f64,
-    pub pcb_thickness: f64,
-    pub bottom_foam_thickness: f64,
-    pub battery_height: f64,
-    pub bottom_thickness: f64,
-    pub plate_to_pcb: f64,
-    pub wall_thickness: f64,
-    pub clearance: f64,
-    pub profiles: Vec<MechanicalPartProfile>,
 }
 
 // Field-wise clone identical to the former derive, kept out of line for the
@@ -282,57 +235,55 @@ impl Clone for MechanicalConfiguration {
     #[inline(never)]
     fn clone(&self) -> Self {
         Self {
-            internal_gasket: self.internal_gasket.clone(),
-            gasket_layout: self.gasket_layout.clone(),
-            hardware: self.hardware.clone(),
-            critical_fits: self.critical_fits.clone(),
-            bottom_style: self.bottom_style.clone(),
-            middle_frame: self.middle_frame,
-            tray_profile: self.tray_profile,
-            tray_rim_height: self.tray_rim_height,
-            gasket_travel: self.gasket_travel,
-            openings: self.openings.clone(),
-            disabled_auto_ports: self.disabled_auto_ports.clone(),
-            opening_allowance: self.opening_allowance,
-            stabilizers: self.stabilizers.clone(),
-            part_processes: self.part_processes.clone(),
-            gasket: self.gasket.clone(),
-            closure_mounts: self.closure_mounts.clone(),
-            pinned_closure_mount_ids: self.pinned_closure_mount_ids.clone(),
-            magnetic_rails: self.magnetic_rails.clone(),
             board_id: self.board_id.clone(),
-            next_opening_identity: self.next_opening_identity,
-            next_critical_fit_identity: self.next_critical_fit_identity,
-            next_hardware_identity: self.next_hardware_identity,
-            next_mount_identity: self.next_mount_identity,
-            integrated_plate_frame: self.integrated_plate_frame,
-            battery: self.battery.clone(),
-            mounts: self.mounts.clone(),
             method: self.method.clone(),
-            mount: self.mount.clone(),
             architecture: self.architecture.clone(),
             attachments: self.attachments.clone(),
             exterior_profile: self.exterior_profile.clone(),
             plate_thickness: self.plate_thickness,
             plate_foam_thickness: self.plate_foam_thickness,
-            pcb_thickness: self.pcb_thickness,
             bottom_foam_thickness: self.bottom_foam_thickness,
-            battery_height: self.battery_height,
             bottom_thickness: self.bottom_thickness,
             plate_to_pcb: self.plate_to_pcb,
             wall_thickness: self.wall_thickness,
             clearance: self.clearance,
+            opening_allowance: self.opening_allowance,
+            part_processes: self.part_processes.clone(),
+            pcb_thickness: self.pcb_thickness,
+            battery: self.battery.clone(),
+            mounts: self.mounts.clone(),
+            closure_mounts: self.closure_mounts.clone(),
+            pinned_closure_mount_ids: self.pinned_closure_mount_ids.clone(),
+            gasket_supports: self.gasket_supports.clone(),
+            magnetic_rails: self.magnetic_rails.clone(),
+            openings: self.openings.clone(),
+            disabled_auto_ports: self.disabled_auto_ports.clone(),
+            stabilizers: self.stabilizers.clone(),
+            hardware: self.hardware.clone(),
+            critical_fits: self.critical_fits.clone(),
             profiles: self.profiles.clone(),
+            next_opening_identity: self.next_opening_identity,
+            next_critical_fit_identity: self.next_critical_fit_identity,
+            next_hardware_identity: self.next_hardware_identity,
+            next_mount_identity: self.next_mount_identity,
         }
     }
 }
 
 impl MechanicalConfiguration {
-    /// Saved `closure_mounts` entries belonging to the active enclosure/closure architecture.
-    pub fn active_closure_mounts(&self) -> impl Iterator<Item = &Mount> {
-        self.closure_mounts.iter().flatten().filter(|mount| {
-            closure_mount_matches_architecture(self.architecture.as_ref(), &mount.id)
-        })
+    /// Derived battery height; there is no separately stored height to drift from
+    /// `battery.size.z`.
+    pub fn battery_height(&self) -> f64 {
+        self.battery.as_ref().map_or(0.0, |battery| battery.size.z)
+    }
+
+    /// Saved `closure_mounts` entries of the kind the active architecture consumes.
+    pub fn active_closure_mounts(&self) -> impl Iterator<Item = &ClosureMount> {
+        let expected = self.architecture.expected_closure_mount_kind();
+        self.closure_mounts
+            .iter()
+            .flatten()
+            .filter(move |entry| expected == Some(entry.kind))
     }
 
     /// Authored `closure_mounts` filtered for `architecture`.
@@ -340,23 +291,24 @@ impl MechanicalConfiguration {
     /// while preserving an explicitly authored empty list (`Some(vec![])`).
     pub fn effective_closure_mounts_for(
         &self,
-        architecture: Option<&EnclosureArchitecture>,
-    ) -> Option<Vec<Mount>> {
+        architecture: &EnclosureArchitecture,
+    ) -> Option<Vec<ClosureMount>> {
         let mounts = self.closure_mounts.as_ref()?;
         if mounts.is_empty() {
             return Some(Vec::new());
         }
-        let active: Vec<Mount> = mounts
+        let expected = architecture.expected_closure_mount_kind()?;
+        let active: Vec<ClosureMount> = mounts
             .iter()
-            .filter(|mount| closure_mount_matches_architecture(architecture, &mount.id))
+            .filter(|entry| entry.kind == expected)
             .cloned()
             .collect();
         (!active.is_empty()).then_some(active)
     }
 
     /// Authored `closure_mounts` filtered for this configuration's active architecture.
-    pub fn effective_closure_mounts(&self) -> Option<Vec<Mount>> {
-        self.effective_closure_mounts_for(self.architecture.as_ref())
+    pub fn effective_closure_mounts(&self) -> Option<Vec<ClosureMount>> {
+        self.effective_closure_mounts_for(&self.architecture)
     }
 }
 
@@ -599,8 +551,10 @@ pub struct MechanicalPartProcess {
     pub method: PlateMethod,
     #[serde(default)]
     pub material: String,
-    #[serde(default = "unset_mechanical_dimension")]
-    pub thickness: f64,
+    /// Explicit override thickness; `None` inherits from the stack scalar or the
+    /// resolved envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f64>,
     #[serde(default)]
     pub constraints_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -692,9 +646,10 @@ pub struct MechanicalPcbHole {
     pub diameter: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MechanicalBottomStyle {
+    #[default]
     Shell,
     Sheet,
 }
@@ -728,28 +683,6 @@ pub struct MechanicalCriticalFit {
     pub tolerance: String,
 }
 
-/// Opt-in construction; absence retains the legacy gasket generator.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum GasketConstructionVersion {
-    InternalV1,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InternalGasketConfiguration {
-    pub version: GasketConstructionVersion,
-    #[serde(default = "default_internal_minimum_wall")]
-    pub minimum_wall: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub support_clearance: Option<f64>,
-    pub tolerance: f64,
-    pub support_count: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_count: Option<bool>,
-    pub hardware: InternalClosureHardware,
-}
-
 /// Complete custom geometry. Catalog provenance and process approval are separate from geometry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -781,6 +714,263 @@ pub struct InternalClosureHardware {
     pub bottoming_clearance: f64,
     pub roof: f64,
     pub surround: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosureInsertPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub thread_diameter: f64,
+    pub pitch: f64,
+    pub insert_length: f64,
+    pub insert_diameter: f64,
+}
+
+/// Supported heat-set insert presets for screw closures.
+pub const CLOSURE_INSERT_PRESETS: [ClosureInsertPreset; 6] = [
+    ClosureInsertPreset {
+        id: "m2-3",
+        label: "M2 × L3 × OD3.2",
+        thread_diameter: 2.0,
+        pitch: 0.4,
+        insert_length: 3.0,
+        insert_diameter: 3.2,
+    },
+    ClosureInsertPreset {
+        id: "m2-4",
+        label: "M2 × L4 × OD3.2",
+        thread_diameter: 2.0,
+        pitch: 0.4,
+        insert_length: 4.0,
+        insert_diameter: 3.2,
+    },
+    ClosureInsertPreset {
+        id: "m2.5-3",
+        label: "M2.5 × L3 × OD3.5",
+        thread_diameter: 2.5,
+        pitch: 0.45,
+        insert_length: 3.0,
+        insert_diameter: 3.5,
+    },
+    ClosureInsertPreset {
+        id: "m2.5-4",
+        label: "M2.5 × L4 × OD3.5",
+        thread_diameter: 2.5,
+        pitch: 0.45,
+        insert_length: 4.0,
+        insert_diameter: 3.5,
+    },
+    ClosureInsertPreset {
+        id: "m2.5-5",
+        label: "M2.5 × L5 × OD3.5",
+        thread_diameter: 2.5,
+        pitch: 0.45,
+        insert_length: 5.0,
+        insert_diameter: 3.5,
+    },
+    ClosureInsertPreset {
+        id: "m3-3",
+        label: "M3 × L3 × OD4.2",
+        thread_diameter: 3.0,
+        pitch: 0.5,
+        insert_length: 3.0,
+        insert_diameter: 4.2,
+    },
+];
+
+pub fn closure_insert_preset(id: &str) -> Option<&'static ClosureInsertPreset> {
+    CLOSURE_INSERT_PRESETS.iter().find(|preset| preset.id == id)
+}
+
+impl InternalClosureHardware {
+    /// The curated M2 × L3 heat-set screw closure default.
+    pub fn default_m2() -> Self {
+        Self {
+            id: "custom-m2".into(),
+            thread: "M2 × 0.4".into(),
+            screw_lengths: vec![8.0, 10.0, 12.0, 14.0, 15.0, 16.0],
+            thread_diameter: 2.0,
+            pitch: 0.4,
+            drive: ScrewDrive::Hex,
+            installation: InsertInstallation::HeatSet,
+            length_datum: ScrewLengthDatum::UnderHead,
+            head_profile: ScrewHeadProfile::Flat,
+            fixed_length: None,
+            head_diameter: 4.0,
+            head_height: 1.0,
+            hole_diameter: 2.2,
+            insert_diameter: 3.2,
+            insert_length: 3.0,
+            seat_diameter: 2.8,
+            seat_depth: 3.5,
+            engagement: 2.5,
+            thread_start: 0.2,
+            tip_allowance: 0.1,
+            bottoming_clearance: 0.5,
+            roof: 1.5,
+            surround: 1.5,
+            seat_lead_depth: 0.25,
+            seat_lead_diameter: 3.0,
+            bearing_thickness: 1.5,
+        }
+    }
+
+    /// Resizes the insert, seat, and screw head to the named insert preset,
+    /// clamping the thread start and lead-in so the hardware stays valid.
+    pub fn with_insert_preset(&self, id: &str) -> Result<Self, String> {
+        let preset = closure_insert_preset(id)
+            .ok_or_else(|| "The selected insert preset is unavailable.".to_owned())?;
+        let mut hardware = self.clone();
+        hardware.id = format!("custom-{id}");
+        hardware.thread = format!("M{} × {}", preset.thread_diameter, preset.pitch);
+        hardware.thread_diameter = preset.thread_diameter;
+        hardware.pitch = preset.pitch;
+        hardware.insert_length = preset.insert_length;
+        hardware.insert_diameter = preset.insert_diameter;
+        hardware.seat_diameter = preset.insert_diameter - 0.4;
+        hardware.seat_lead_diameter = preset.insert_diameter - 0.2;
+        hardware.seat_depth = preset.insert_length + hardware.bottoming_clearance;
+        // A shorter insert must not strand the thread start past the insert end
+        // or the lead-in at/below the seat floor: clamp both so `engagement > 0`
+        // and `seat_lead_depth < seat_depth` remain valid.
+        if !hardware.thread_start.is_finite() || hardware.thread_start < 0.0 {
+            hardware.thread_start = 0.0;
+        }
+        let max_thread_start = (preset.insert_length - 0.5).max(0.0);
+        hardware.thread_start = hardware.thread_start.min(max_thread_start);
+        hardware.engagement =
+            (preset.insert_length - 0.5).min(preset.insert_length - hardware.thread_start);
+        if !hardware.seat_lead_depth.is_finite() || hardware.seat_lead_depth <= 0.0 {
+            hardware.seat_lead_depth = 0.25;
+        }
+        let max_lead_depth = (hardware.seat_depth - 0.05).max(0.05);
+        hardware.seat_lead_depth = hardware.seat_lead_depth.min(max_lead_depth);
+        hardware.hole_diameter = preset.thread_diameter + 0.2;
+        hardware.head_diameter = preset.thread_diameter * 2.0;
+        hardware.head_height = preset.thread_diameter / 2.0;
+        Ok(hardware)
+    }
+
+    /// Process-independent geometry rules shared by the editor and the compiler.
+    pub fn validate(&self) -> Result<(), String> {
+        for (value, label) in [
+            (self.head_diameter, "Closure hardware head_diameter"),
+            (self.head_height, "Closure hardware head_height"),
+            (self.hole_diameter, "Closure hardware hole_diameter"),
+            (self.insert_diameter, "Closure hardware insert_diameter"),
+            (self.seat_diameter, "Closure hardware seat_diameter"),
+            (self.seat_depth, "Closure hardware seat_depth"),
+            (self.engagement, "Closure hardware engagement"),
+            (
+                self.bottoming_clearance,
+                "Closure hardware bottoming_clearance",
+            ),
+            (self.roof, "Closure hardware roof"),
+            (self.surround, "Closure hardware surround"),
+            (self.thread_diameter, "Closure hardware thread_diameter"),
+            (self.pitch, "Closure hardware pitch"),
+            (self.insert_length, "Closure hardware insert_length"),
+            (self.seat_lead_depth, "Closure hardware seat_lead_depth"),
+            (self.seat_lead_diameter, "Closure hardware seat_lead_diameter"),
+            (self.bearing_thickness, "Closure hardware bearing_thickness"),
+        ] {
+            require_finite_positive(value, label)?;
+        }
+        require_finite_nonnegative(self.thread_start, "Closure hardware thread_start")?;
+        require_finite_nonnegative(self.tip_allowance, "Closure hardware tip_allowance")?;
+        if self.screw_lengths.is_empty() {
+            return Err("Closure hardware screw_lengths must list at least one screw length.".into());
+        }
+        if let Some(bad) = self
+            .screw_lengths
+            .iter()
+            .find(|v| !v.is_finite() || **v <= 0.)
+        {
+            return Err(format!(
+                "Closure hardware screw_lengths ({bad}) must be finite and positive."
+            ));
+        }
+        if self.id.is_empty() {
+            return Err("Closure hardware id must not be empty.".into());
+        }
+        if self.thread.trim().is_empty() {
+            return Err("Closure hardware thread designation must not be empty.".into());
+        }
+        if self.hole_diameter <= self.thread_diameter {
+            return Err(format!(
+                "Closure hole_diameter ({:.2} mm) must exceed thread_diameter ({:.2} mm) so the screw shank clears the lid.",
+                self.hole_diameter, self.thread_diameter
+            ));
+        }
+        if self.installation == InsertInstallation::Tapped && self.pitch >= self.thread_diameter {
+            return Err(format!(
+                "Tapped closure pitch ({:.2} mm) must be smaller than thread_diameter ({:.2} mm).",
+                self.pitch, self.thread_diameter
+            ));
+        }
+        if self.thread_start + self.engagement > self.insert_length {
+            return Err(format!(
+                "Closure thread_start ({:.2} mm) + engagement ({:.2} mm) exceeds insert_length ({:.2} mm).",
+                self.thread_start, self.engagement, self.insert_length
+            ));
+        }
+        if self.seat_depth < self.insert_length + self.bottoming_clearance {
+            return Err(format!(
+                "Closure seat_depth ({:.2} mm) must be at least insert_length ({:.2} mm) + bottoming_clearance ({:.2} mm).",
+                self.seat_depth, self.insert_length, self.bottoming_clearance
+            ));
+        }
+        if self.seat_lead_depth >= self.seat_depth {
+            return Err(format!(
+                "Closure seat_lead_depth ({:.2} mm) must be smaller than seat_depth ({:.2} mm).",
+                self.seat_lead_depth, self.seat_depth
+            ));
+        }
+        if self.seat_lead_diameter <= self.seat_diameter {
+            return Err(format!(
+                "Closure seat_lead_diameter ({:.2} mm) must exceed seat_diameter ({:.2} mm) so the lead-in guides the insert.",
+                self.seat_lead_diameter, self.seat_diameter
+            ));
+        }
+        if self.seat_lead_diameter > self.insert_diameter {
+            return Err(format!(
+                "Closure seat_lead_diameter ({:.2} mm) must not exceed insert_diameter ({:.2} mm).",
+                self.seat_lead_diameter, self.insert_diameter
+            ));
+        }
+        if let Some(fixed) = self.fixed_length {
+            if !fixed.is_finite() || fixed <= 0. {
+                return Err(format!(
+                    "Closure fixed_length ({fixed}) must be finite and positive."
+                ));
+            }
+            if !self.screw_lengths.contains(&fixed) {
+                return Err(format!(
+                    "Closure fixed_length ({fixed:.1} mm) is not in screw_lengths ({:?}); choose a listed length or automatic length.",
+                    self.screw_lengths
+                ));
+            }
+        }
+        if self.head_diameter <= self.hole_diameter {
+            return Err(format!(
+                "Closure head_diameter ({:.2} mm) must exceed hole_diameter ({:.2} mm) so the screw head bears on the lid.",
+                self.head_diameter, self.hole_diameter
+            ));
+        }
+        if self.seat_diameter >= self.insert_diameter {
+            return Err(format!(
+                "Closure seat_diameter ({:.2} mm) must be smaller than insert_diameter ({:.2} mm) so the seat grips the insert.",
+                self.seat_diameter, self.insert_diameter
+            ));
+        }
+        if self.engagement + self.bottoming_clearance > self.seat_depth {
+            return Err(format!(
+                "Closure engagement ({:.2} mm) + bottoming_clearance ({:.2} mm) exceeds seat_depth ({:.2} mm).",
+                self.engagement, self.bottoming_clearance, self.seat_depth
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -849,10 +1039,6 @@ pub struct MechanicalMaterialSpecification {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
     pub notes: String,
-}
-
-fn default_internal_minimum_wall() -> f64 {
-    2.0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -938,12 +1124,11 @@ mod tests {
         let base_json = serde_json::json!({
             "boardId": "board",
             "method": "printed",
-            "mount": "tray",
+            "architecture": { "kind": "tray" },
             "plateThickness": 1.5,
             "plateFoamThickness": 0.0,
             "pcbThickness": 1.6,
             "bottomFoamThickness": 0.0,
-            "batteryHeight": 0.0,
             "bottomThickness": 3.0,
             "plateToPcb": 3.5,
             "wallThickness": 2.0,

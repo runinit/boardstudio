@@ -186,7 +186,6 @@ pub struct HardwareConfiguration {
     pub transport: HardwareTransport,
     pub instances: Vec<PhysicalBoardInstance>,
     pub boards: Vec<ElectricalBoardConfiguration>,
-    pub shared_construction: Option<MechanicalConfiguration>,
     /// Explicit mechanical mirror pairs between physical instances.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<MechanicalMirrorPair>,
@@ -327,10 +326,8 @@ pub struct ElectricalHandoffBaseline {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MechanicalConstructionOwnership {
-    /// Shared construction overlay with first-instance fallback.
-    #[default]
-    Legacy,
     /// The instance's own mechanical configuration is authoritative.
+    #[default]
     Local,
     /// A [`MechanicalMirrorPair`]'s construction is authoritative.
     Pair,
@@ -348,10 +345,8 @@ pub struct MechanicalMirrorPair {
     /// convention, and the exact inverse maps the second member back to the first.
     pub mapping: Pose2,
     pub construction: SharedEnclosureSpec,
-    /// The member whose geometry authors the pair's construction and closure proposals. Absent
-    /// on pairs linked before format 5, where the first member is the source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub construction_source: Option<String>,
+    /// The member whose geometry authors the pair's construction and closure proposals.
+    pub construction_source: String,
     /// The mirrored-half record (ADR-0010). Absent means the pair links mechanical features only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halves: Option<MirroredHalves>,
@@ -527,7 +522,6 @@ pub struct MirroredHalfLabels {
 pub struct MirroredHalfPhysicalSetup {
     pub topology: HardwareTopology,
     pub transport: HardwareTransport,
-    pub shared_construction: MechanicalConfiguration,
     pub source_instance: PhysicalBoardInstance,
 }
 
@@ -606,7 +600,10 @@ pub enum MechanicalFeatureState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MechanicalFeatureValue {
+    /// A suspension mount.
     Mount { mount: Mount },
+    /// A typed closure mount carrying its closure kind and gasket region.
+    ClosureMount { closure: ClosureMount },
     Opening { opening: MechanicalOpening },
     GasketSupport { anchor: MechanicalGasketAnchor },
     MagneticRail { rail: MagneticRailAnchor },

@@ -468,9 +468,10 @@ fn state_name(state: MirroredExceptionState) -> &'static str {
 /// The map from the pair's construction source to its other member: the stored map when the
 /// source is the first member, its exact inverse when the source is the second.
 fn source_mapping(pair: &MechanicalMirrorPair) -> Result<Pose2, String> {
-    match pair.construction_source.as_deref() {
-        Some(source) if source == pair.members[0] => Ok(pair.mapping),
-        Some(source) if source == pair.members[1] => {
+    let source = pair.construction_source.as_str();
+    match source {
+        _ if source == pair.members[0] => Ok(pair.mapping),
+        _ if source == pair.members[1] => {
             Ok(crate::mechanical::features::inverse_pose(pair.mapping))
         }
         _ => Err(format!(

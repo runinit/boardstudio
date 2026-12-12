@@ -43,6 +43,7 @@ gets the next number and a row here; `scripts/check-adr-index.py` (part of
 | [0040](0040-part-anchoring-column-vocabulary.md) | Independent parts anchor to a key of their own layout with Follow plus carried Spread/Stagger/Splay and local Offset/Rotation; mirrors share values through a mapped target. | part anchor, anchored part, counterpart key, carried values |
 | [0041](0041-auto-buildable-case-and-process-dfm.md) | Synthesize Case inputs for incomplete boards and verify exports against process and mesh requirements. | Case lifecycle, fallback outlines, DFM and STL export |
 | [0042](0042-extensible-enclosure-ir-and-format-v9.md) | Adopt typed enclosure/body/feature IR and format v9; retire legacy `OuterGasket` and manual `case_bodies`. | Mechanical IR, Case bodies, DFM semantics, format version |
+| [0043](0043-enclosure-architecture-only-and-format-v10.md) | Make `EnclosureArchitecture` the only construction authority, type closure mounts, drop legacy pair ownership, and bump to format v10. | Mechanical configuration, split-pair construction, closure mounts, format version |
 
 ## Superseded and deprecated records
 
