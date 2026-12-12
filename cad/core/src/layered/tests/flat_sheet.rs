@@ -13,7 +13,10 @@ fn sheet_with(outer: &[Vec2], holes: &[Vec<Vec2>], z_min: f64, z_max: f64) -> Pr
     input.body.ops = vec![extrude_holed(
         "sheet",
         ExactRing::from_polygon(outer),
-        holes.iter().map(|hole| ExactRing::from_polygon(hole)).collect(),
+        holes
+            .iter()
+            .map(|hole| ExactRing::from_polygon(hole))
+            .collect(),
         z_min,
         z_max,
     )];
@@ -91,7 +94,12 @@ fn fast_preview_eligibility_is_limited_to_one_linear_extrude() {
     }
 
     for arc_in_hole in [false, true] {
-        let mut input = sheet_with(&rectangle(0., 0., 20., 16.), &[rectangle(2., 2., 2., 2.)], 0., 4.);
+        let mut input = sheet_with(
+            &rectangle(0., 0., 20., 16.),
+            &[rectangle(2., 2., 2., 2.)],
+            0.,
+            4.,
+        );
         let BodyOp::Extrude { outer, holes, .. } = &mut input.body.ops[0] else {
             unreachable!()
         };

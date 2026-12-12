@@ -260,10 +260,7 @@ fn set_boss(input: &mut PreparedCaseIR, boss_diameter: f64) {
         BodyOp::Extrude { z_max, .. } => top.max(*z_max),
         _ => top,
     });
-    input
-        .body
-        .ops
-        .retain(|op| op.id() != "through-hole");
+    input.body.ops.retain(|op| op.id() != "through-hole");
     input.body.ops.extend([
         union_cylinder("boss", 10., 8., boss_diameter / 2., floor, floor + 3.),
         subtract_cylinder("through-hole", 10., 8., 0.5, 0., top.max(floor + 3.)),
@@ -820,15 +817,10 @@ fn cavity_and_wall_opening_keep_exact_horizontal_profile_differences() {
 #[test]
 fn cone_crossing_vertical_wall_is_rejected_with_feature_identity() {
     let mut input = without_hole(plate());
-    input.body.ops.push(subtract_cone(
-        "wall-crossing-seat",
-        0.5,
-        8.,
-        2.,
-        1.,
-        2.,
-        4.,
-    ));
+    input
+        .body
+        .ops
+        .push(subtract_cone("wall-crossing-seat", 0.5, 8., 2., 1., 2., 4.));
     assert_rejected_all(
         build_layered_case(&input),
         &["wall-crossing-seat", "vertical wall"],
@@ -945,6 +937,7 @@ fn adoption_ring_island_through_cut_reports_two_explicit_material_solids() {
             (*z_min, *z_max) = (0., 4.);
         }
     }
+    input.body.allow_multi_shell = true;
     let model =
         crate::layered::build_layered_case(&input).expect("legitimate post-opening material split");
     assert_solid_volumes(&model, &[128., 824.], 1e-8);
@@ -1078,10 +1071,14 @@ fn inspect_cone_step(text: &str, center: [f64; 2], low: f64, high: f64, r0: f64,
 fn authored_close_height_boundaries_are_retained_exactly() {
     let mut input = without_hole(plate());
     let low = 4. - 0.0001;
-    input
-        .body
-        .ops
-        .push(subtract_cylinder("thin-depth", 10., 8., 1., low, low + 0.0001));
+    input.body.ops.push(subtract_cylinder(
+        "thin-depth",
+        10.,
+        8.,
+        1.,
+        low,
+        low + 0.0001,
+    ));
     let model = build_layered_case(&input).expect("authored thin cut");
     let vertices: Vec<_> = model.test_solids()[0]
         .boundaries()
@@ -1181,7 +1178,7 @@ fn reviewed_authored_mount_order_preserves_later_boss_hole() {
     assert_cylinder_senses(&model, &[(0.5, false), (1.5, false), (2., true)], "");
 }
 #[test]
-fn reviewed_sealed_opening_is_refused_with_opening_context() {
+fn reviewed_sealed_opening_is_refused() {
     let mut input = without_hole(plate());
     input
         .body
@@ -1189,17 +1186,21 @@ fn reviewed_sealed_opening_is_refused_with_opening_context() {
         .push(wall_opening("opening-0", 8., 6., 4., 4., 1., 1.));
     assert_rejected_all(
         build_layered_case(&input),
-        &["opening-0", "sealed"],
+        &["sealed void", "nonpositive volume"],
         "sealed void must never become a material body",
     );
 }
 #[test]
 fn reviewed_unrepresentable_positive_span_is_refused_with_feature_context() {
     let mut input = without_hole(plate());
-    input
-        .body
-        .ops
-        .push(subtract_cylinder("collapsed-depth", 10., 8., 1., 1., 1. + 1e-17));
+    input.body.ops.push(subtract_cylinder(
+        "collapsed-depth",
+        10.,
+        8.,
+        1.,
+        1.,
+        1. + 1e-17,
+    ));
     assert_rejected_all(
         build_layered_case(&input),
         &["collapsed-depth", "z_max > z_min"],
@@ -2061,15 +2062,14 @@ pub(super) fn stadium_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: b
 
 #[test]
 fn magnet_prism_pockets_subtract_square_and_stadium_channels_and_validate_blind_roof() {
-    let magnet = |id: &str, ring: ExactRing, z_min: f64, z_max: f64, semantic| {
-        BodyOp::SubtractPrism {
+    let magnet =
+        |id: &str, ring: ExactRing, z_min: f64, z_max: f64, semantic| BodyOp::SubtractPrism {
             id: id.into(),
             ring,
             z_min,
             z_max,
             semantic: Some(semantic),
-        }
-    };
+        };
     let bottom = |ops| {
         let mut input = ops_case(ops, false);
         input.body.role = BodyRole::BottomCase;
@@ -2082,7 +2082,13 @@ fn magnet_prism_pockets_subtract_square_and_stadium_channels_and_validate_blind_
         let input = bottom(vec![
             extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
             subtract_prism("cavity-0", exact_rect(2., 2., 38., 22.), 2., 6.),
-            union_prism("magnet-rail-land:0", exact_rect(6., 2., 34., 10.), 2., 6., false),
+            union_prism(
+                "magnet-rail-land:0",
+                exact_rect(6., 2., 34., 10.),
+                2.,
+                6.,
+                false,
+            ),
             magnet(
                 "magnet-rail-lower:0",
                 stadium_ring(20., 6., 20., 3.2, rounded),

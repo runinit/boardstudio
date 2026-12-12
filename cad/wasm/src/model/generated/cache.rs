@@ -514,20 +514,10 @@ mod tests {
             serde_json::from_str(include_str!("../../../../test/fixtures/holed-plate.json"))
                 .unwrap();
         let body = &fixture["bodies"][0];
-        let contours = body["contours"].as_array().unwrap();
-        let outer = contours.iter().find(|c| c["hole"] == false).unwrap()["points"].clone();
-        let holes: Vec<_> = contours
-            .iter()
-            .filter(|c| c["hole"] == true)
-            .map(|c| c["points"].clone())
-            .collect();
         serde_json::from_value(serde_json::json!({
             "revision": body["revision"],
             "body": body["body"],
-            "regions": [{
-                "outer": outer, "holes": holes,
-                "cavities": [], "gaskets": [], "mounts": [],
-            }],
+            "regions": [],
         }))
         .unwrap()
     }

@@ -98,8 +98,17 @@ fn source_circle_metadata_is_authoritative_through_public_build_case() {
         "../../tests/fixtures/pcb-source/circle-tracer.json"
     ))
     .unwrap();
+    // The compatibility projection authored as a plain Extrude of the region polygon.
     let mut polygon_only = input.clone();
     polygon_only.body.pcb_source = None;
+    polygon_only.body.ops = vec![boardstudio_contracts::BodyOp::Extrude {
+        id: "projection".into(),
+        outer: boardstudio_contracts::ExactRing::from_polygon(&input.regions[0].outer),
+        holes: vec![],
+        z_min: 0.,
+        z_max: input.body.thickness,
+        semantic: None,
+    }];
     let legacy =
         crate::layered::build_layered_case(&polygon_only).expect("unchanged polygon-only input");
     let legacy_mesh =
@@ -286,39 +295,6 @@ fn direct_pcb_reflex_arc_covers_the_major_segment() {
 }
 
 #[test]
-fn source_drills_take_precedence_over_mounts_with_identical_geometry() {
-    use boardstudio_contracts::{CasePcbDrill, Mount, MountKind, Vec2};
-    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
-        "../../tests/fixtures/pcb-source/circle-tracer.json"
-    ))
-    .unwrap();
-    // Same drill authored via source.drills: identical STEP geometry expected.
-    input.body.pcb_source.as_mut().unwrap().drills = vec![CasePcbDrill {
-        id: "drill-outside-diamond".into(),
-        at: Vec2 { x: 11.3, y: 9.3 },
-        diameter: 0.2,
-    }];
-    // A fallback mount pointing elsewhere must be ignored when drills is non-empty.
-    input.body.mounts = Some(vec![Mount {
-        id: "should-be-ignored".into(),
-        at: Vec2 { x: 10., y: 8. },
-        kind: MountKind::Hole,
-        hole_diameter: 4.,
-        boss_diameter: None,
-        height: None,
-    }]);
-    let model = crate::layered::build_layered_case(&input).expect("source drills precedence");
-    let solid = &model.test_solids()[0];
-    check_solid(solid);
-    assert_eq!(solid.boundaries()[0].len(), 4);
-    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
-    assert!((mesh.volume() - 7.98 * std::f64::consts::PI).abs() < 0.065);
-    material(&mesh, [11.3, 9.3, 1.], false);
-    let step = step_text(&model);
-    assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 2);
-}
-
-#[test]
 fn source_body_round_drills_do_not_use_polygon_region_filtering() {
     use boardstudio_contracts::{CasePcbDrill, Vec2};
     let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
@@ -330,7 +306,6 @@ fn source_body_round_drills_do_not_use_polygon_region_filtering() {
         at: Vec2 { x: 11.3, y: 9.3 },
         diameter: 0.2,
     }];
-    assert!(input.regions[0].mounts.is_empty());
     let model =
         crate::layered::build_layered_case(&input).expect("complete authored body drill inventory");
     assert_eq!(model.test_solids().len(), 1);
@@ -365,7 +340,7 @@ fn source_vik_splitter_public_prepare_fixture_preserves_all_authored_geometry() 
     let source = input.body.pcb_source.as_ref().unwrap();
     assert_eq!(source.contours.len(), 1);
     assert_eq!(source.contours[0].primitives.len(), 8);
-    let drills = input.body.mounts.as_ref().unwrap();
+    let drills = &source.drills;
     assert_eq!(drills.len(), 38);
     let mut expected_cylinders = Vec::new();
     for primitive in &source.contours[0].primitives {
@@ -401,10 +376,10 @@ fn source_vik_splitter_public_prepare_fixture_preserves_all_authored_geometry() 
             (drill.at.y - (110.727271 - decimal(&expected["center_kicad_mm"][1]))).abs() < 5e-12
         );
         assert_eq!(
-            (drill.hole_diameter / 2.).to_bits(),
+            (drill.diameter / 2.).to_bits(),
             decimal(&expected["radius_mm"]).to_bits()
         );
-        expected_cylinders.push(([drill.at.x, drill.at.y], drill.hole_diameter / 2.));
+        expected_cylinders.push(([drill.at.x, drill.at.y], drill.diameter / 2.));
     }
     let model = crate::layered::build_layered_case(&input)
         .expect("actual Core PrepareCase VIK source fixture");
@@ -649,14 +624,11 @@ fn source_declared_owner_is_not_silently_reassigned_to_nested_island() {
         "{error}"
     );
     let mut erased = input.clone();
-    erased.body.mounts = Some(vec![boardstudio_contracts::Mount {
+    erased.body.pcb_source.as_mut().unwrap().drills = vec![boardstudio_contracts::CasePcbDrill {
         id: "erase-board".into(),
         at: boardstudio_contracts::Vec2 { x: 10., y: 8. },
-        kind: boardstudio_contracts::MountKind::Hole,
-        hole_diameter: 100.,
-        boss_diameter: None,
-        height: None,
-    }]);
+        diameter: 100.,
+    }];
     let error = crate::layered::build_layered_case(&erased)
         .err()
         .expect("source ownership must be checked before cuts");
@@ -721,7 +693,7 @@ fn adoption_pcb_slot_preserves_both_material_components() {
         "../../tests/fixtures/adoption/pcb-drill-in-slot.json"
     ))
     .unwrap();
-    input.body.mounts = None;
+    input.body.pcb_source.as_mut().unwrap().drills.clear();
     let boardstudio_contracts::MechanicalShape::Drill { size, .. } =
         &mut input.body.pcb_source.as_mut().unwrap().slots[0].geometry
     else {
@@ -845,13 +817,14 @@ fn prepared_source_bits(input: &PreparedCaseIR) {
         let id = record["id"].as_str().unwrap();
         let drill = input
             .body
-            .mounts
+            .pcb_source
             .as_ref()
             .unwrap()
+            .drills
             .iter()
             .find(|drill| drill.id == id)
             .unwrap();
-        check(id, &[drill.at.x, drill.at.y, drill.hole_diameter], record);
+        check(id, &[drill.at.x, drill.at.y, drill.diameter], record);
     }
 }
 
@@ -892,12 +865,12 @@ fn close_concentric_boundaries_refine_the_cap_and_wall_chords_together() {
         panic!("expected a circular contour");
     };
     end.x = support.center.x + support.radius_mm;
-    input.body.mounts = Some(vec![crate::test_support::hole_mount(
-        "concentric",
-        support.center.x,
-        support.center.y,
-        2. * 11.67,
-    )]);
+    let center = support.center;
+    input.body.pcb_source.as_mut().unwrap().drills = vec![boardstudio_contracts::CasePcbDrill {
+        id: "concentric".into(),
+        at: center,
+        diameter: 2. * 11.67,
+    }];
     let model = crate::layered::build_layered_case(&input).unwrap();
     let analysis = crate::profile::mesh_profile_for_analysis(&model, None).unwrap();
     assert!(analysis.mesh_closed_oriented);
@@ -950,9 +923,8 @@ fn pcb_line_arc_loop_allows_only_one_ulp_of_endpoint_roundoff() {
 #[test]
 fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
     use boardstudio_contracts::{
-        CaseBody, CaseKind, CasePcbCircularSupport, CasePcbSource, CasePcbSourceContour,
-        CasePcbSourcePrimitive, MechanicalShape, Mount, MountKind, PreparedCaseIR,
-        PreparedCaseRegion, Vec2,
+        CaseBody, CasePcbCircularSupport, CasePcbDrill, CasePcbSource, CasePcbSourceContour,
+        CasePcbSourcePrimitive, MechanicalShape, PreparedCaseIR, PreparedCaseRegion, Vec2,
     };
 
     let rotate = |p: [f64; 2], s: f64, c: f64| Vec2 {
@@ -1026,27 +998,14 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
         let input = PreparedCaseIR {
             revision: 1,
             body: CaseBody {
-                features: None,
-                openings: None,
                 id: format!("rounded-{step}"),
                 name: "Rounded".into(),
                 board_id: "board".into(),
-                kind: CaseKind::Plate,
                 thickness: 1.6,
-                clearance: 0.0,
                 material_id: None,
                 z: None,
                 wall_height: None,
                 wall_thickness: None,
-                mounts: Some(vec![Mount {
-                    id: "edge-drill".into(),
-                    at: drill,
-                    kind: MountKind::Hole,
-                    hole_diameter: 2.0,
-                    boss_diameter: None,
-                    height: None,
-                }]),
-                cavity_corner_radius: None,
                 pcb_source: Some(CasePcbSource {
                     contours: vec![CasePcbSourceContour {
                         id: "outer".into(),
@@ -1054,17 +1013,18 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
                         primitives,
                     }],
                     slots: vec![],
-                    drills: vec![],
+                    drills: vec![CasePcbDrill {
+                        id: "edge-drill".into(),
+                        at: drill,
+                        diameter: 2.0,
+                    }],
                 }),
-                gasket: None,
                 ..CaseBody::default()
             },
             regions: vec![PreparedCaseRegion {
                 outer,
                 holes: vec![],
                 cavities: vec![],
-                gaskets: vec![],
-                mounts: vec![],
             }],
         };
         let model = crate::layered::build_layered_case(&input)
@@ -1077,9 +1037,8 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
 #[test]
 fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
     use boardstudio_contracts::{
-        CaseBody, CaseKind, CasePcbCircularSupport, CasePcbSource, CasePcbSourceContour,
-        CasePcbSourcePrimitive, MechanicalShape, Mount, MountKind, PreparedCaseIR,
-        PreparedCaseRegion, Vec2,
+        CaseBody, CasePcbCircularSupport, CasePcbDrill, CasePcbSource, CasePcbSourceContour,
+        CasePcbSourcePrimitive, MechanicalShape, PreparedCaseIR, PreparedCaseRegion, Vec2,
     };
 
     let round6 = |v: f64| (v * 1_000_000.0).round() / 1_000_000.0;
@@ -1173,27 +1132,14 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
         let input = PreparedCaseIR {
             revision: 1,
             body: CaseBody {
-                features: None,
-                openings: None,
                 id: format!("kicad-{w}x{h}"),
                 name: "KiCad rounded".into(),
                 board_id: "board".into(),
-                kind: CaseKind::Plate,
                 thickness: 1.6,
-                clearance: 0.0,
                 material_id: None,
                 z: None,
                 wall_height: None,
                 wall_thickness: None,
-                mounts: Some(vec![Mount {
-                    id: "edge-drill".into(),
-                    at: pt(w / 2.0, 0.0),
-                    kind: MountKind::Hole,
-                    hole_diameter: 2.0,
-                    boss_diameter: None,
-                    height: None,
-                }]),
-                cavity_corner_radius: None,
                 pcb_source: Some(CasePcbSource {
                     contours: vec![CasePcbSourceContour {
                         id: "outer".into(),
@@ -1201,17 +1147,18 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
                         primitives,
                     }],
                     slots: vec![],
-                    drills: vec![],
+                    drills: vec![CasePcbDrill {
+                        id: "edge-drill".into(),
+                        at: pt(w / 2.0, 0.0),
+                        diameter: 2.0,
+                    }],
                 }),
-                gasket: None,
                 ..CaseBody::default()
             },
             regions: vec![PreparedCaseRegion {
                 outer,
                 holes: vec![],
                 cavities: vec![],
-                gaskets: vec![],
-                mounts: vec![],
             }],
         };
         let model = crate::layered::build_layered_case(&input)

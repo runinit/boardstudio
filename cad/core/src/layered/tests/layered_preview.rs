@@ -386,7 +386,13 @@ fn preview_magnetic_rails_and_discrete_magnets_match_exact_with_step_rabbet() {
             vec![
                 extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
                 subtract_prism("cavity-0", exact_rect(2., 2., 38., 22.), 2., 6.),
-                union_prism("magnet-rail-land:0", exact_rect(6., 2., 34., 10.), 2., 6., false),
+                union_prism(
+                    "magnet-rail-land:0",
+                    exact_rect(6., 2., 34., 10.),
+                    2.,
+                    6.,
+                    false,
+                ),
                 BodyOp::SubtractPrism {
                     id: "magnet-rail-lower:0".into(),
                     ring: stadium_ring(20., 6., 20., 3.2, rounded),

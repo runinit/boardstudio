@@ -414,7 +414,7 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
         }
     }
     let mut spans: Vec<_> = features.iter().map(|f| f.span).collect();
-    let heights = snap_spans(&mut spans, false);
+    let heights = snap_spans(&mut spans);
     for (feature, span) in features.iter_mut().zip(spans) {
         feature.span = span;
     }

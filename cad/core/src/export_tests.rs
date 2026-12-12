@@ -716,8 +716,7 @@ fn original_holed_and_large_plate_manifests_keep_all_authored_holes() {
         let bodies = input["bodies"].as_array().unwrap();
         assert_eq!(bodies.len(), 1);
         let body = &bodies[0]["body"];
-        assert_eq!(body["kind"], "plate");
-        assert_eq!(body["clearance"].as_f64().unwrap(), 0.0);
+        assert_eq!(body["role"], "plate");
         let contours = bodies[0]["contours"].as_array().unwrap();
         let points = |contour: &serde_json::Value| -> Vec<Vec2> {
             contour["points"]
@@ -909,7 +908,7 @@ fn ops_model(ops: Vec<boardstudio_contracts::BodyOp>) -> crate::profile::ExactMo
     let mut ir = ops_case(ops, false);
     ir.body.id = "tier-b".into();
     ir.body.name = "Tier B".into();
-    ir.body.kind = boardstudio_contracts::CaseKind::Tray;
+    ir.body.role = boardstudio_contracts::BodyRole::BottomCase;
     ir.body.thickness = 20.0;
     crate::layered::build_layered_case(&ir).expect("build tier-b ops")
 }
@@ -1295,34 +1294,8 @@ fn cross_bore_rejects_tilted_face_at_rim_overhang() {
 }
 
 #[test]
-fn lowered_lid_matches_legacy_lid_volume_and_accepts_top_chamfers() {
-    use boardstudio_contracts::{CaseBody, CaseKind, PreparedCaseIR, PreparedCaseRegion};
-    // Legacy Lid: base=2.0, wall_height=8.0 (z=2..10), roof thickness=3.0 (z=10..13).
-    let legacy_ir = PreparedCaseIR {
-        revision: 1,
-        body: CaseBody {
-            id: "legacy-lid".into(),
-            name: "Legacy Lid".into(),
-            board_id: "board".into(),
-            kind: CaseKind::Lid,
-            z: Some(2.0),
-            thickness: 3.0,
-            wall_height: Some(8.0),
-            wall_thickness: Some(4.0),
-            ..CaseBody::default()
-        },
-        regions: vec![PreparedCaseRegion {
-            outer: rect_poly(0.0, 0.0, 80.0, 40.0),
-            holes: vec![rect_poly(10.0, 10.0, 60.0, 20.0)],
-            cavities: vec![rect_poly(4.0, 4.0, 72.0, 32.0)],
-            gaskets: vec![],
-            mounts: vec![],
-        }],
-    };
-    let legacy = crate::layered::build_layered_case(&legacy_ir).expect("build legacy lid");
-    let (lt, lf) = legacy.shells().next().unwrap();
-    let legacy_vol = crate::layered::brep::shell_signed_volume(lt, lf).unwrap();
-
+fn lowered_lid_matches_analytic_lid_volume_and_accepts_top_chamfers() {
+    // Lid: walls z=2..10 around a 72x32 cavity, roof slab z=10..13 with a 60x20 window.
     // Lowered Lid ops emitted by sculpting.rs: walls at z=2..10, roof slab at z=10..13.
     let lowered_ops = vec![
         extrude_holed(
@@ -1343,17 +1316,22 @@ fn lowered_lid_matches_legacy_lid_volume_and_accepts_top_chamfers() {
     let lowered = ops_model(lowered_ops.clone());
     let (nt, nf) = lowered.shells().next().unwrap();
     let lowered_vol = crate::layered::brep::shell_signed_volume(nt, nf).unwrap();
+    // Roof (3200 - 1200) * 3 + walls (3200 - 2304) * 8.
+    let analytic_vol = 2000. * 3. + 896. * 8.;
     assert!(
-        (legacy_vol - lowered_vol).abs() < 1e-9,
-        "lowered lid volume {lowered_vol} != legacy lid volume {legacy_vol}"
+        (analytic_vol - lowered_vol).abs() < 1e-9,
+        "lowered lid volume {lowered_vol} != analytic lid volume {analytic_vol}"
     );
-    let legacy_bounds = crate::step::import_step(step_text(&legacy).into_bytes())
-        .unwrap()
-        .bounds();
     let lowered_bounds = crate::step::import_step(step_text(&lowered).into_bytes())
         .unwrap()
         .bounds();
-    assert_eq!(legacy_bounds, lowered_bounds);
+    for (actual, expected) in lowered_bounds
+        .into_iter()
+        .flatten()
+        .zip([0., 0., 2., 80., 40., 13.])
+    {
+        assert!((actual - expected).abs() < 1e-6, "{lowered_bounds:?}");
+    }
 
     // Now apply 4 top chamfers at z=13.0 and verify watertight STL & STEP round-trip.
     let h = std::f64::consts::FRAC_1_SQRT_2;
@@ -1551,7 +1529,7 @@ fn sloped_pocket_typing_wedge_and_compound_tenting_exact_volume_round_trip() {
             let mut ir = ops_case(ops, false);
             ir.body.id = format!("sloped-{label}");
             ir.body.name = "Sloped Pocket".into();
-            ir.body.kind = boardstudio_contracts::CaseKind::Tray;
+            ir.body.role = boardstudio_contracts::BodyRole::BottomCase;
             ir.body.thickness = 20.0;
             ir
         };

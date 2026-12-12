@@ -351,7 +351,9 @@ fn plane(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::round_seat;
+    use crate::test_support::{
+        exact_rect, extrude, subtract_cone, subtract_cylinder, union_cylinder,
+    };
     use crate::{
         layered::brep::EdgeUse,
         profile::mesh_profile_for_analysis,
@@ -363,7 +365,7 @@ mod tests {
             },
         },
     };
-    use boardstudio_contracts::{CaseFeature, MountKind, PreparedCaseIR, Vec2};
+    use boardstudio_contracts::{BodyOp, CasePcbDrill, PreparedCaseIR, Vec2};
 
     fn prepared_plate() -> PreparedCaseIR {
         serde_json::from_str(include_str!(
@@ -379,14 +381,12 @@ mod tests {
         .unwrap();
         input.body.thickness = thickness;
         input.body.z = Some(elevation);
-        input.body.mounts = Some(vec![boardstudio_contracts::Mount {
+        let source = input.body.pcb_source.as_mut().unwrap();
+        source.drills = vec![CasePcbDrill {
             id: "authored-drill".into(),
-            kind: MountKind::Hole,
             at: Vec2 { x: 10., y: 8. },
-            hole_diameter: 1.,
-            boss_diameter: None,
-            height: None,
-        }]);
+            diameter: 1.,
+        }];
         input
     }
 
@@ -423,14 +423,25 @@ mod tests {
         })
     }
 
-    fn drilled_plate() -> PreparedCaseIR {
+    fn stock(thickness: f64) -> BodyOp {
+        extrude("stock", exact_rect(0., 0., 20., 16.), 0., thickness)
+    }
+
+    fn plate_with(thickness: f64, ops: Vec<BodyOp>) -> PreparedCaseIR {
         let mut input = prepared_plate();
-        input.body.thickness = 2.;
-        let drill = &mut input.regions[0].mounts[0];
-        drill.kind = MountKind::Hole;
-        drill.hole_diameter = 2.;
-        drill.at = Vec2 { x: 10., y: 8. };
+        input.body.thickness = thickness;
+        input.body.ops = ops;
         input
+    }
+
+    /// A 20x16x`thickness` plate with a 2 mm through drill at `(x, 8)`.
+    fn drilled_plate_at(x: f64, thickness: f64) -> PreparedCaseIR {
+        let drill = subtract_cylinder("drill", x, 8., 1., 0., thickness);
+        plate_with(thickness, vec![stock(thickness), drill])
+    }
+
+    fn drilled_plate() -> PreparedCaseIR {
+        drilled_plate_at(10., 2.)
     }
 
     fn bounded(model: &ExactModel, target: Option<f64>) -> f64 {
@@ -604,18 +615,18 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_same_support_sub_f32_break_retessellates_and_a_real_shallow_cut_keeps_its_floor() {
-        let mut input = drilled_plate();
-        input.body.thickness = 8.;
+        let mut input = drilled_plate_at(10., 8.);
+        let base = input.body.ops.clone();
         let original = crate::layered::build_layered_case(&input).unwrap();
         let original_mesh = mesh_profile_for_analysis(&original, None).unwrap();
         let top = 8.0_f64;
         // Distinct authored elevations beyond the Z snap budget, all within one f32 rounding interval.
         let breaks = [top - 1.1e-7, top - 2.2e-7];
         assert!(breaks.iter().all(|&z| z < top && z as f32 == top as f32));
-        let cut = |x, z| round_seat(&format!("sub-ulp-seat-{z}"), x, 5., z, top - z, 2.);
+        let cut = |x, z| subtract_cylinder(&format!("sub-ulp-seat-{z}"), x, 5., 1., z, top);
         // Two outside cutters introduce consecutive collapsed strips without
         // changing material. Both rectangle walls and the bore traverse them.
-        input.body.features = Some(breaks.map(|z| cut(40., z)).into());
+        input.body.ops = [base.clone(), breaks.map(|z| cut(40., z)).into()].concat();
         let split = crate::layered::build_layered_case(&input).unwrap();
         let (topology, faces) = split.shells().next().unwrap();
         for round in [true, false] {
@@ -648,7 +659,7 @@ mod tests {
         assert_eq!(bounded(&split, None), bounded(&original, None));
 
         // A cutter inside adds a real floor and a cylindrical wall that survives in f64.
-        input.body.features = Some(vec![cut(5., breaks[0])]);
+        input.body.ops = [base, vec![cut(5., breaks[0])]].concat();
         let deformed = crate::layered::build_layered_case(&input).unwrap();
         let mesh = mesh_profile_for_analysis(&deformed, None).unwrap();
         assert!(mesh.mesh_closed_oriented);
@@ -664,20 +675,15 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_boss_counterbore_and_annular_caps_enclose_the_final_chords() {
-        let mut input = drilled_plate();
-        let mount = &mut input.regions[0].mounts[0];
-        mount.kind = MountKind::Boss;
-        mount.boss_diameter = Some(4.);
-        mount.height = Some(5.);
-        mount.hole_diameter = 1.;
-        input.body.features = Some(vec![round_seat(
-            "counterbore",
-            mount.at.x,
-            mount.at.y,
-            5.,
+        let input = plate_with(
             2.,
-            2.,
-        )]);
+            vec![
+                stock(2.),
+                union_cylinder("boss", 10., 8., 2., 2., 7.),
+                subtract_cylinder("hole", 10., 8., 0.5, 0., 7.),
+                subtract_cylinder("counterbore", 10., 8., 1., 5., 7.),
+            ],
+        );
         let model = crate::layered::build_layered_case(&input).unwrap();
         let (topology, faces) = model.shells().next().unwrap();
         let prepared = prepare_generated_analysis(&model, Some(0.01)).unwrap();
@@ -787,8 +793,7 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_narrow_hole_refuses_coarse_band_and_publishes_refined_bound() {
-        let mut input = drilled_plate();
-        input.regions[0].mounts[0].at.x = 1.03125;
+        let input = drilled_plate_at(1.03125, 2.);
         let model = crate::layered::build_layered_case(&input).unwrap();
         let coarse = prepare_generated_analysis(&model, None).unwrap();
         assert!(emission(&coarse).mesh_closed_oriented);
@@ -840,13 +845,8 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_same_support_tag_swap_and_closed_flag_are_independently_checked() {
-        let mut input = drilled_plate();
-        input.regions[0].mounts.clear();
-        input.body.features = Some(
-            [5., 15.]
-                .map(|x| round_seat(&format!("seat-{x}"), x, 8., 1., 1., 2.))
-                .into(),
-        );
+        let seat = |x| subtract_cylinder(&format!("seat-{x}"), x, 8., 1., 1., 2.);
+        let input = plate_with(2., vec![stock(2.), seat(5.), seat(15.)]);
         let model = crate::layered::build_layered_case(&input).unwrap();
         let prepared = prepare_generated_analysis(&model, None).unwrap();
         assert!(prepared.source_qualification().total_bound_mm().is_some());
@@ -1014,13 +1014,9 @@ mod tests {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn native_disjoint_planar_shells_publish_zero_and_cone_refuses() {
-        let mut input = drilled_plate();
-        input.regions[0].mounts.clear();
-        let mut other = input.regions[0].clone();
-        for p in &mut other.outer {
-            p.x += 32.;
-        }
-        input.regions.push(other);
+        let other = extrude("other", exact_rect(32., 0., 52., 16.), 0., 2.);
+        let mut input = plate_with(2., vec![stock(2.), other]);
+        input.body.allow_multi_shell = true;
         let model = crate::layered::build_layered_case(&input).unwrap();
         assert_eq!(model.shells().count(), 2);
         let prepared = prepare_generated_analysis(&model, None).unwrap();
@@ -1034,15 +1030,10 @@ mod tests {
             );
         }
 
-        input.regions.pop();
-        input.body.features = Some(vec![CaseFeature::ConicalSeat {
-            id: "countersink".into(),
-            at: Vec2 { x: 10., y: 8. },
-            z: 1.,
-            height: 1.,
-            diameter: 4.,
-            end_diameter: 2.,
-        }]);
+        input.body.ops = vec![
+            stock(2.),
+            subtract_cone("countersink", 10., 8., 2., 1., 1., 2.),
+        ];
         let cone = crate::layered::build_layered_case(&input).unwrap();
         let prepared = prepare_generated_analysis(&cone, None).unwrap();
         assert!(emission(&prepared).mesh_closed_oriented);

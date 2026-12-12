@@ -545,7 +545,7 @@ fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>),
         spans.push([feature.low, feature.high]);
         features.push(feature);
     }
-    let heights = snap_spans(&mut spans, false);
+    let heights = snap_spans(&mut spans);
     for (feature, &[low, high]) in features.iter_mut().zip(&spans) {
         if high <= low {
             return Err(format!("Op '{}' has collapsed Z span", feature.id));

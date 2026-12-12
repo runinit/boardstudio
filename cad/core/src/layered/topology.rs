@@ -1007,22 +1007,6 @@ mod tests {
         .unwrap()
     }
 
-    fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Ring {
-        poly(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
-    }
-
-    fn band(low: f64, high: f64, profile: Profile) -> Band {
-        let profile = Rc::new(profile);
-        Band {
-            low,
-            high,
-            initial: false,
-            active: vec![],
-            lower: profile.clone(),
-            upper: profile,
-        }
-    }
-
     fn cap_at(z: f64, ring: Ring) -> Cap {
         Cap {
             z,

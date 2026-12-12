@@ -1,5 +1,5 @@
 {
-  "fixture_sha256": "390fa5fd5da3522875c333d0422da878f4503b56c0183ab9f8c0fff4c78de052",
+  "fixture_sha256": "28893aa0fc12e9be87428d8c5b3237e38528ae0d8a20acf55134bf4fef7740d8",
   "method": "Independent offline Decimal(raw JSON literal) -> correctly rounded binary64; native tests consume fixed strings only.",
   "arc_supports": [
     {
