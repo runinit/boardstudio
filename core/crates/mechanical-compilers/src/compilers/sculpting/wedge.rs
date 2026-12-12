@@ -114,12 +114,7 @@ pub(super) fn apply_typing_wedge(
     )?;
     // BottomEntry holes, seats, and countersinks arrive pre-extended to the
     // tilt stock floor (`z_deepest - 1.0`) from joint lowering; sculpting only
-    // clips and pockets, so a shell without ops has nothing to sculpt.
-    if bodies[index].body.ops.is_empty() {
-        let shell = &bodies[index];
-        push_lower_warning(shell, diagnostics);
-        return None;
-    }
+    // clips and pockets.
     let body_id = bodies[index].body.id.clone();
 
     // A pocket is only needed when the solver actually recessed the cell below
@@ -133,8 +128,10 @@ pub(super) fn apply_typing_wedge(
     let min_floor = dfm::bottom_rules(ctx.config)
         .map_or(1.0, |rules| rules.min_pocket_floor.0)
         .max(1.0);
-    let mut pocket_ring: Option<ExactRing> = None;
-    let mut pocket_points: Option<Vec<Vec2>> = None;
+    let pocket_tool =
+        dfm::bottom_rules(ctx.config).is_some_and(|rules| rules.pocket_tool.is_some());
+    let battery_ceiling_z = ctx.datums.battery_z + ctx.datums.battery_height;
+    let mut pocket: Option<(ExactRing, Vec<Vec2>)> = None;
     let mut max_front_for_battery: Option<f64> = None;
     let sloped_mode = ctx.datums.battery_sloped;
     let footprint_sloped = sloped_mode.then_some(&sloped_zero);
@@ -146,7 +143,7 @@ pub(super) fn apply_typing_wedge(
         );
         let mut points = keepout.clone();
         let mut ring = ExactRing::from_polygon(&keepout);
-        if dfm::bottom_rules(ctx.config).is_some_and(|rules| rules.pocket_tool.is_some()) {
+        if pocket_tool {
             let depth = floor_top - ctx.datums.battery_z;
             if let Some(radius) = dfm::cavity_corner_radius(ctx.config, &body_id, depth) {
                 let expanded_margin = dfm::cavity_clearance(ctx.config.clearance, Some(radius));
@@ -184,7 +181,6 @@ pub(super) fn apply_typing_wedge(
         // between the pocket floor and the sloped underside at the pocket entry
         // (or between the tilted cell top and the battery ceiling).
         max_front_for_battery = Some(if sloped_mode {
-            let battery_ceiling_z = ctx.datums.battery_z + ctx.datums.battery_height;
             sloped_zero.max_origin_z_for_sloped_pocket(
                 battery_ceiling_z,
                 floor_top,
@@ -197,8 +193,7 @@ pub(super) fn apply_typing_wedge(
                 - sloped_zero.max_height_under_polygon(&points)
                 - min_floor / sloped_zero.cos
         });
-        pocket_ring = Some(ring);
-        pocket_points = Some(points);
+        pocket = Some((ring, points));
     }
 
     // Resolve the final wedge plane through the shared underside helper so
@@ -217,92 +212,78 @@ pub(super) fn apply_typing_wedge(
     let sloped = resolved.plane;
     let z_front = resolved.z_front;
     let z_deepest = resolved.z_deepest;
+    // Plane frame: local `+Z` (`up`) is the inward plane normal.
+    let (plane_x, plane_y, up) = sloped.sloped_frame();
 
     let mut battery_pose = None;
     let mut pocket_to_cut: Option<BatteryPocketCut> = None;
-    if let (Some(battery), Some(ring), Some(points)) =
-        (battery_recess, pocket_ring.take(), pocket_points.take())
-    {
+    if let (Some(battery), Some((ring, points))) = (battery_recess, pocket) {
         let center = Vec2 {
             x: (lo.x + hi.x) / 2.0,
             y: (lo.y + hi.y) / 2.0,
         };
-        if sloped_mode {
-            let battery_ceiling_z = ctx.datums.battery_z + ctx.datums.battery_height;
+        // Perpendicular stock left below the pocket floor along the tilted underside.
+        let floor_stock = if sloped_mode {
             let top_offset = sloped.sloped_battery_top_offset(battery);
             let stock_for_ceiling =
                 (battery_ceiling_z - top_offset - sloped.height_at(battery.at)) * sloped.cos;
             let stock_for_entry =
                 (floor_top - 1e-3 - sloped.max_height_under_polygon(&points)) * sloped.cos;
-            let floor_stock = ctx
-                .config
+            ctx.config
                 .bottom_thickness
                 .min(stock_for_ceiling)
-                .min(stock_for_entry);
-            if !floor_stock.is_finite() || floor_stock < min_floor - 1e-6 {
-                push_finding(
+                .min(stock_for_entry)
+        } else {
+            sloped.perpendicular_thickness(&points, ctx.datums.battery_z)
+        };
+        if !floor_stock.is_finite() || floor_stock < min_floor - 1e-6 {
+            let (label, underside) = if sloped_mode {
+                ("sloped battery pocket", "tilted")
+            } else {
+                ("battery pocket", "sloped")
+            };
+            push_finding(
+                diagnostics,
+                "battery-tilt-clearance",
+                Severity::Error,
+                format!(
+                    "The {label} would leave only {floor_stock:.2} mm of perpendicular floor \
+                     below the {underside} underside; {min_floor:.2} mm is required. The pocket \
+                     was not cut."
+                ),
+                vec!["battery".into(), body_id.clone()],
+            );
+        } else if !sloped_mode {
+            check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Warning);
+            pocket_to_cut = Some(BatteryPocketCut::Horizontal {
+                ring,
+                z_min: ctx.datums.battery_z,
+                z_max: floor_top,
+            });
+        } else if !check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Error) {
+            let floor_origin = Vec3 {
+                x: sloped.origin.x + up.x * floor_stock,
+                y: sloped.origin.y + up.y * floor_stock,
+                z: sloped.origin.z + up.z * floor_stock,
+            };
+            let floor_z_at_center = sloped.height_at(battery.at) + floor_stock / sloped.cos;
+            battery_pose = Some(sloped.battery_pose_on_floor(battery, floor_z_at_center));
+            pocket_to_cut = Some(BatteryPocketCut::Sloped {
+                ring,
+                z_max: floor_top,
+                floor_origin,
+                floor_normal: sloped.normal,
+            });
+            if pocket_tool {
+                push_warning(
                     diagnostics,
-                    "battery-tilt-clearance",
-                    Severity::Error,
-                    format!(
-                        "The sloped battery pocket would leave only {floor_stock:.2} mm of \
-                         perpendicular floor below the tilted underside; {min_floor:.2} mm is \
-                         required. The pocket was not cut."
-                    ),
-                    vec!["battery".into(), body_id.clone()],
-                );
-            } else if !check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Error) {
-                let up = Vec3 {
-                    x: -sloped.normal.x,
-                    y: -sloped.normal.y,
-                    z: -sloped.normal.z,
-                };
-                let floor_origin = Vec3 {
-                    x: sloped.origin.x + up.x * floor_stock,
-                    y: sloped.origin.y + up.y * floor_stock,
-                    z: sloped.origin.z + up.z * floor_stock,
-                };
-                let floor_z_at_center = sloped.height_at(battery.at) + floor_stock / sloped.cos;
-                battery_pose = Some(sloped.battery_pose_on_floor(battery, floor_z_at_center));
-                pocket_to_cut = Some(BatteryPocketCut::Sloped {
-                    ring,
-                    z_max: floor_top,
-                    floor_origin,
-                    floor_normal: sloped.normal,
-                });
-                if dfm::bottom_rules(ctx.config).is_some_and(|rules| rules.pocket_tool.is_some()) {
-                    push_warning(
-                        diagnostics,
-                        "battery-sloped-cnc",
-                        "Sloped internal battery pocket follows the underside tilt and requires \
+                    "battery-sloped-cnc",
+                    "Sloped internal battery pocket follows the underside tilt and requires \
                          3D printing or 5-axis CNC; uncheck 'Follow underside slope' for a 3-axis \
                          horizontal pocket."
-                            .into(),
-                        vec!["battery".into(), body_id.clone()],
-                    );
-                }
-            }
-        } else {
-            let perpendicular = sloped.perpendicular_thickness(&points, ctx.datums.battery_z);
-            if perpendicular < min_floor - 1e-6 {
-                push_finding(
-                    diagnostics,
-                    "battery-tilt-clearance",
-                    Severity::Error,
-                    format!(
-                        "The battery pocket would leave only {perpendicular:.2} mm of perpendicular \
-                         floor below the sloped underside; {min_floor:.2} mm is required. The pocket \
-                         was not cut."
-                    ),
+                        .into(),
                     vec!["battery".into(), body_id.clone()],
                 );
-            } else {
-                check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Warning);
-                pocket_to_cut = Some(BatteryPocketCut::Horizontal {
-                    ring,
-                    z_min: ctx.datums.battery_z,
-                    z_max: floor_top,
-                });
             }
         }
     }
@@ -385,10 +366,9 @@ pub(super) fn apply_typing_wedge(
         );
     }
     // Seat exposed underside weights flush against the sloped underside plane:
-    // build the plane frame so local `+Z` aligns with the plane normal, with
-    // the weight's top mating face landing cleanly on the sloped underside
-    // (zero solid overlap).
-    let (plane_x, plane_y, up) = sloped.sloped_frame();
+    // the plane frame's local `+Z` aligns with the plane normal, with the
+    // weight's top mating face landing cleanly on the sloped underside (zero
+    // solid overlap).
     for spec in ctx
         .config
         .attachments

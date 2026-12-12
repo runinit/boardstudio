@@ -57,18 +57,6 @@ fn push_warning(diagnostics: &mut Vec<Finding>, code: &str, message: String, tar
     push_finding(diagnostics, code, Severity::Warning, message, targets);
 }
 
-fn push_lower_warning(shell: &CaseIR, diagnostics: &mut Vec<Finding>) {
-    push_warning(
-        diagnostics,
-        "sculpting-lower",
-        format!(
-            "Case body '{}' keeps its legacy shell; the requested exterior sculpting was skipped.",
-            shell.body.id
-        ),
-        vec![shell.body.id.clone()],
-    );
-}
-
 fn shell_index(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
     bodies
         .iter()

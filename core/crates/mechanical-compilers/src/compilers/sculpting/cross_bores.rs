@@ -303,10 +303,6 @@ pub(super) fn apply_side_panel_cross_bores(
             continue;
         };
         let shell = &mut bodies[index];
-        if shell.body.ops.is_empty() {
-            push_lower_warning(shell, diagnostics);
-            continue;
-        }
         let (lo, hi) = contour_bounds(&shell.contours);
         if hi.x <= lo.x || hi.y <= lo.y {
             continue;
