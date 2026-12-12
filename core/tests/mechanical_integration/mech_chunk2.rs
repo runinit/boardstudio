@@ -784,7 +784,7 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     "rigid" => EnclosureArchitecture::Rigid {
                         integrated_plate_frame: integrated,
                         bottom_style: bottom_style.clone(),
-                        middle_frame: middle_frame,
+                        middle_frame,
                     },
                     _ => EnclosureArchitecture::Tray {
                         profile: TrayProfile::Recessed,
