@@ -57,22 +57,21 @@ flowchart TD
         SELECT --> SANDWICH --> ATTACH
     end
 
-    subgraph S3["Stage 3 · Joints, Ports, Modules, Lowering & Sculpting"]
+    subgraph S3["Stage 3 · Joints, Ports, Modules & Sculpting"]
         JOINTS["compile_joints & apply_compiled_joints (joints.rs): bores, seats, bosses & PCB drills"]
         BLOCKED{"generation_blocked?"}
         PORTS["ports::fit_openings, apply_extra_ports (ports.rs) & top_windows::apply"]
         MODCASE["attach_module_case_geometry: module supports & access cuts"]
-        LOWER["lower_pending_exact_shells (two_piece.rs): exact BodyOp lowering"]
         SCULPT["compile_sculpting (compilers/sculpting.rs): typing/tenting wedge, horizontal or SubtractSlopedPocket BatteryPocket, battery_pose, chamfers, cross-bores"]
 
         ATTACH --> JOINTS --> BLOCKED
         BLOCKED -- No --> PORTS --> MODCASE
         BLOCKED -- Yes --> MODCASE
-        MODCASE --> LOWER --> SCULPT
+        MODCASE --> SCULPT
     end
 
     subgraph S45["Stage 4 & 5 · Preparation, DFM, Descriptors & 3D Projection"]
-        PREP["case::prepare (construction.rs: finalize_assembly): PreparedCaseAssemblyIR regions & cavities"]
+        PREP["case::prepare (construction.rs: finalize_assembly): PreparedCaseIR regions only for pcb_source; BodyOp bodies carry their geometry in ops"]
         DFM["validate_gasket_motion + dfm::check_with_fixes (dfm.rs) + modules::case_findings + mechanical_checks"]
         DESC["part_descriptors + reconcile_pcb_requirements + finalize_plate"]
         SCENE["project_case (ui-shared/viewport_3d/host/scene/case_projection.rs): bodies, mechanicalStack & battery (angleDeg, optional pose) + BodyPatch::plan"]
@@ -212,9 +211,11 @@ flowchart TD
   is already true (since Stage 2 gasket shell expansion and Stage 3
   `ports::fit_openings` are skipped on blocked assemblies), preventing spurious
   cascade `dfm:web:bottom` errors on placeholder walls.
-- Stage 4 (`construction::finalize_assembly`) runs `case::prepare` (including
-  `BatteryPocket` openings surfaced by `BodyDetails::read_lowered_ops` for both
-  `SubtractPrism` and `SubtractSlopedPocket`), gasket motion checks (`sculpted_profile`
+- Stage 4 (`construction::finalize_assembly`) runs `case::prepare`, which fills
+  `PreparedCaseIR::regions` only for authored `pcb_source` bodies; every other body
+  keeps `regions: Vec::new()` and its regions, cavities, openings and drills are
+  read straight from `BodyOp`s (`BodyDetails::new`; including `BatteryPocket`
+  openings for both `SubtractPrism` and `SubtractSlopedPocket`), gasket motion checks (`sculpted_profile`
   subtracts `SubtractSlopedPocket` in bands above `max_floor_z`), `dfm::check_with_fixes`
   (`requires_multi_setup` flags `SubtractSlopedPocket`, and `battery_pocket_floor`
   measures exact perpendicular floor thickness against `TypingWedge` for both
