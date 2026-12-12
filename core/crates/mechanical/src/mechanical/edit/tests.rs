@@ -3159,10 +3159,12 @@ fn closure_thread_rejects_empty_designations() {
     // empty or blank designation is rejected by hardware validation.
     fn with_thread(thread: &str) -> EnclosureArchitecture {
         let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
-        if let EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
-            if let CaseClosureSpec::Screws { hardware, .. } = closure {
-                hardware.thread = thread.to_owned();
-            }
+        if let EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Screws { hardware, .. },
+            ..
+        } = &mut architecture
+        {
+            hardware.thread = thread.to_owned();
         }
         architecture
     }

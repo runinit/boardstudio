@@ -14,7 +14,7 @@ use boardstudio_core::artifact::kicad;
 use boardstudio_core::generators;
 use boardstudio_core::mechanical::change::{
     MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalFeatureCorrespondence,
-    MechanicalTarget, MountChange, MountCollection, PairChange,
+    MechanicalTarget, PairChange,
 };
 use boardstudio_core::model::{
     Board, ClosureMount, ClosureMountKind, Contour, ExportTarget, HardwareConfiguration,

@@ -11,9 +11,9 @@ use crate::support::session::{
     board_target, both_instance_inputs, instance_target, mechanical_doc, paired_instance,
 };
 use boardstudio_core::mechanical::change::{
-    BatteryChange, CriticalFitChange, GasketSupportChange, HardwareChange, MechanicalChange,
-    MechanicalDimension, MechanicalEdit, MechanicalFeatureCorrespondence, MechanicalTarget,
-    MountChange, MountCollection, OpeningChange, PairChange, ProcessChange, ProfileChange,
+    BatteryChange, MechanicalChange, MechanicalDimension, MechanicalEdit,
+    MechanicalFeatureCorrespondence, MechanicalTarget, MountChange, MountCollection, OpeningChange,
+    PairChange,
 };
 #[path = "mechanical_integration/mech_chunk0.rs"]
 mod mech_chunk0;

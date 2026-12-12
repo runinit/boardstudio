@@ -8,9 +8,8 @@ use crate::support::session::{
     sparse_mechanical_doc,
 };
 use boardstudio_core::mechanical::change::{
-    CriticalFitChange, HardwareChange, MechanicalChange, MechanicalCriticalFitTextField,
-    MechanicalDimension, MechanicalHardwareTextField, MountChange, MountCollection, OpeningChange,
-    PairChange,
+    CriticalFitChange, HardwareChange, MechanicalChange, MechanicalHardwareTextField, MountChange,
+    MountCollection, OpeningChange,
 };
 use boardstudio_core::model::*;
 
