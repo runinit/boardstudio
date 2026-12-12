@@ -44,6 +44,7 @@ gets the next number and a row here; `scripts/check-adr-index.py` (part of
 | [0041](0041-auto-buildable-case-and-process-dfm.md) | Synthesize Case inputs for incomplete boards and verify exports against process and mesh requirements. | Case lifecycle, fallback outlines, DFM and STL export |
 | [0042](0042-extensible-enclosure-ir-and-format-v9.md) | Adopt typed enclosure/body/feature IR and format v9; retire legacy `OuterGasket` and manual `case_bodies`. | Mechanical IR, Case bodies, DFM semantics, format version |
 | [0043](0043-enclosure-architecture-only-and-format-v10.md) | Make `EnclosureArchitecture` the only construction authority, type closure mounts, drop legacy pair ownership, and bump to format v10. | Mechanical configuration, split-pair construction, closure mounts, format version |
+| [0044](0044-single-bodyop-case-ir.md) | Make the `BodyOp` IR the only case representation: single-`Extrude` ops sources move into `cad/core`, authored `pcb_source` stays exact, and legacy region writers move to `BodyOp`. | Case IR, body ops, CAD build routing, PCB source exactness |
 
 ## Superseded and deprecated records
 

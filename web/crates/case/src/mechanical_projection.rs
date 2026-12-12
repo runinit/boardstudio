@@ -3,8 +3,8 @@
 use crate::mechanical_rules::dimension_range;
 use boardstudio_core_mechanical::mechanical::change::MechanicalDimension;
 use boardstudio_model::model::{
-    BodyRole, DfmQuickFix, EnclosureArchitecture, ManufacturingProcessProfile, MechanicalAssembly,
-    MechanicalConfiguration, MechanicalPartProcess, MechanicalPartProfile,
+    BodyOp, BodyRole, DfmQuickFix, EnclosureArchitecture, ManufacturingProcessProfile,
+    MechanicalAssembly, MechanicalConfiguration, MechanicalPartProcess, MechanicalPartProfile,
     MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount, MountKind, Part, PartDescriptor,
     PartFieldDescriptor, ProjectDoc, Vec2,
 };
@@ -85,6 +85,14 @@ pub struct MountChoice {
     pub kind: MountKind,
     pub x: f64,
     pub y: f64,
+}
+
+fn mount_kind_from_id(id: &str) -> MountKind {
+    if id.starts_with("boss:") {
+        MountKind::Boss
+    } else {
+        MountKind::Hole
+    }
 }
 
 /// Generated parts and mounts the hardware and critical-fit selectors offer.
@@ -171,17 +179,21 @@ pub fn project_scene_rows(
         hardware_mounts: bodies()
             .flat_map(|body| {
                 body.body
-                    .mounts
+                    .ops
                     .iter()
-                    .flatten()
-                    .map(move |mount| MountChoice {
-                        part_id: body.body.id.clone(),
-                        part_name: part_name(&body.body),
-                        feature_id: mount.id.clone(),
-                        kind: mount.kind.clone(),
-                        x: mount.at.x,
-                        y: mount.at.y,
+                    .filter_map(|op| match op {
+                        BodyOp::SubtractCylinder { id, at, .. }
+                        | BodyOp::UnionCylinder { id, at, .. } => Some(MountChoice {
+                            part_id: body.body.id.clone(),
+                            part_name: part_name(&body.body),
+                            feature_id: id.clone(),
+                            kind: mount_kind_from_id(id),
+                            x: at.x,
+                            y: at.y,
+                        }),
+                        _ => None,
                     })
+                    .collect::<Vec<_>>()
             })
             .collect(),
     })

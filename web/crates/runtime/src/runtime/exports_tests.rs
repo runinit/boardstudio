@@ -70,7 +70,7 @@ fn case_preview_dispatches_only_changed_bodies_and_preserves_mesh_fidelity() {
             let mut ir = template.clone();
             ir.body.id = id.into();
             ir.body.name = id.into();
-            ir.body.role = Some(role);
+            ir.body.role = role;
             ir
         })
         .collect();
@@ -229,39 +229,29 @@ fn blocked_preparation_preserves_the_preview_worker_slot() {
 }
 
 fn synthetic_body(id: &str, role: BodyRole, outer_points: usize) -> PreparedCaseIR {
-    use boardstudio_model::model::{CaseBody, CaseKind, PreparedCaseRegion};
+    use boardstudio_model::model::{CaseBody, PreparedCaseRegion};
     PreparedCaseIR {
         revision: 1,
         body: CaseBody {
-            role: Some(role),
+            role,
             explosion_group: None,
             pose: Default::default(),
             ops: Vec::new(),
             allow_multi_shell: false,
-            feature_semantics: Default::default(),
-            features: None,
-            openings: None,
             id: id.into(),
             name: id.into(),
             board_id: "board".into(),
-            kind: CaseKind::Tray,
             thickness: 2.0,
-            clearance: 0.4,
             material_id: None,
             z: None,
             wall_height: None,
             wall_thickness: None,
-            cavity_corner_radius: None,
-            mounts: None,
             pcb_source: None,
-            gasket: None,
         },
         regions: vec![PreparedCaseRegion {
             outer: vec![Vec2::default(); outer_points],
             holes: Vec::new(),
             cavities: Vec::new(),
-            gaskets: Vec::new(),
-            mounts: Vec::new(),
         }],
     }
 }
@@ -276,25 +266,7 @@ fn body_cost_matches_lowered_tray_and_counts_additional_ops() {
     let outer = rectangle(0., 30.);
     let cavity = rectangle(2., 28.);
     let at = Vec2 { x: 10., y: 10. };
-    let mount = Mount {
-        id: "post".into(),
-        at,
-        kind: MountKind::Boss,
-        hole_diameter: 2.,
-        boss_diameter: Some(6.),
-        height: Some(2.),
-    };
-    let mut legacy = synthetic_body("bottom", BodyRole::BottomCase, 0);
-    legacy.body.wall_height = Some(6.);
-    legacy.body.mounts = Some(vec![mount.clone()]);
-    legacy.regions[0].outer = outer.clone();
-    legacy.regions[0].cavities.push(cavity.clone());
-    legacy.regions[0].mounts.push(mount);
-
-    let mut exact = legacy.clone();
-    exact.body.mounts = None;
-    exact.regions[0].mounts.clear();
-    exact.regions[0].cavities.clear();
+    let mut exact = synthetic_body("bottom", BodyRole::BottomCase, 0);
     exact.body.ops = vec![
         BodyOp::Extrude {
             id: "stock".into(),
@@ -328,7 +300,7 @@ fn body_cost_matches_lowered_tray_and_counts_additional_ops() {
             semantic: None,
         },
     ];
-    let cost = estimate_body_cost_ms(&legacy);
+    let cost = estimate_body_cost_ms(&exact);
     assert!(cost > BASE_BODY_IPC_MS);
     assert_eq!(estimate_body_cost_ms(&exact), cost);
     exact.regions.clear();

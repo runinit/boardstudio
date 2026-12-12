@@ -286,21 +286,6 @@ fn cut_bounds(points: &[Vec2]) -> (Vec2, Vec2) {
 fn tagged_cuts(body: &boardstudio_model::model::CaseBody) -> Vec<TaggedCut> {
     use boardstudio_model::model::{BodyOp, RingSegment};
     let mut out = Vec::new();
-    if let Some(openings) = body.openings.as_ref() {
-        for (index, opening) in openings.iter().enumerate() {
-            let key = format!("opening:{index}");
-            if let Some(semantic) = body.feature_semantics.get(&key) {
-                let (min, max) = cut_bounds(&opening.points);
-                out.push(TaggedCut {
-                    semantic: *semantic,
-                    min,
-                    max,
-                    z: opening.z,
-                    height: opening.height,
-                });
-            }
-        }
-    }
     for op in &body.ops {
         if let BodyOp::SubtractPrism {
             ring,
@@ -810,10 +795,8 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
         for body in &prepared.bodies {
             if !body.body.ops.is_empty() {
                 assert!(
-                    body.regions.iter().all(|r| r.cavities.is_empty()
-                        && r.mounts.is_empty()
-                        && r.gaskets.is_empty()),
-                    "{label}: BodyOp body '{}' must not carry legacy region cavities/mounts/gaskets",
+                    body.regions.iter().all(|r| r.cavities.is_empty()),
+                    "{label}: BodyOp body '{}' must not carry legacy region cavities",
                     body.body.id
                 );
             }

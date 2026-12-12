@@ -2219,7 +2219,7 @@ mod tests {
                     revision: 7,
                     body: CaseBody {
                         id: body_id.into(),
-                        role: Some(role),
+                        role,
                         explosion_group: group,
                         z: Some(1.0),
                         thickness: 2.0,

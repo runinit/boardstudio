@@ -496,6 +496,6 @@ mod tests {
             bodies: vec![reference],
         })
         .unwrap();
-        assert_eq!(prepared.bodies[0].regions.len(), 2);
+        assert!(prepared.bodies[0].regions.is_empty());
     }
 }

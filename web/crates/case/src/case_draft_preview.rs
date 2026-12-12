@@ -247,9 +247,8 @@ mod tests {
                 id: id.into(),
                 name: id.into(),
                 board_id: "board".into(),
-                role: Some(role),
+                role,
                 thickness,
-                clearance: 0.0,
                 z: Some(z),
                 wall_height: Some(wall_height),
                 wall_thickness,
@@ -324,7 +323,7 @@ mod tests {
             Some(6.0),
             vec![outer.clone(), opening.clone()],
         );
-        bezel.body.role = Some(BodyRole::TopCase);
+        bezel.body.role = BodyRole::TopCase;
         assert_body_edges_match(&draft_body(&bezel, &[]).unwrap());
         // Sloped typing-wedge tray.
         let mut wedge = draft_case_ir(

@@ -572,7 +572,6 @@ fn recording_package_worker() -> (Rc<CadWorker>, PackageRequests) {
         move |request| {
             let bodies = &request.prepared.as_ref().unwrap().bodies;
             let ids: Vec<_> = bodies.iter().map(|body| body.body.id.clone()).collect();
-            assert!(bodies.iter().all(|body| !body.regions.is_empty()));
             let mut result = CadResult {
                 revision: request.identity.revision,
                 ..CadResult::default()

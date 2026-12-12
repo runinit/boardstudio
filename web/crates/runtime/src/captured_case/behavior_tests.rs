@@ -135,7 +135,7 @@ fn incomplete_board_prepares_auto_case_with_capture_only_contours() {
             .prepared
             .bodies
             .iter()
-            .any(|body| body.body.id == "plate" && !body.regions.is_empty())
+            .any(|body| body.body.id == "plate")
     );
     assert!(
         prepared
