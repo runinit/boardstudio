@@ -1,8 +1,8 @@
 //! Tray-mount enclosure architecture compiler.
 use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, add_tray_plate_driver_holes,
-    apply_opening_allowance, build_base_enclosure, emit_suspension_and_closure_joints,
-    emit_tray_monolithic_joints, push_spacer_bodies, raise_tray_rim,
+    apply_opening_allowance, build_tray_enclosure, emit_suspension_and_closure_joints,
+    emit_tray_monolithic_joints, push_spacer_bodies,
 };
 use crate::mechanical::joints::JointKind;
 
@@ -20,12 +20,9 @@ impl ArchitectureCompiler for TrayCompiler {
             crate::mechanical::rules::rigid_flags(ctx.config);
         let has_middle_frame = sheet_bottom && middle_frame && !integrated;
 
-        build_base_enclosure(ctx, false, integrated, sheet_bottom, middle_frame, &mut out);
-        if !integrated && !sheet_bottom {
-            // Monolithic tub: raise the perimeter wall to the configured rim
-            // top instead of stopping flush at the plate underside.
-            raise_tray_rim(ctx, &mut out);
-        }
+        // A monolithic tub raises its perimeter wall to the configured rim
+        // top instead of stopping flush at the plate underside.
+        build_tray_enclosure(ctx, integrated, sheet_bottom, middle_frame, &mut out);
         if sheet_bottom {
             push_spacer_bodies(ctx, &mut out);
         }

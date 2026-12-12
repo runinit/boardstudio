@@ -1,11 +1,12 @@
 //! Consecutive sandwich layers with a shared through-bolt pattern.
 use super::shared::{
-    ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance, clip_z,
-    closure_joint, push_issue, push_opening,
+    ArchitectureCompiler, CompileContext, CompiledEnclosure, ShellSpec, apply_opening_allowance,
+    bottom_shell, closure_joint, flat_body, flat_shell, push_built, push_issue, push_opening_ops,
 };
 use super::two_piece::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
-use crate::mechanical::{dfm, joints::JointKind, placement, plate_case_ir};
+use crate::mechanical::{dfm, joints::JointKind, placement};
 use crate::model::*;
+use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 pub(super) struct SandwichCompiler {
     pub(super) layers: Vec<StackLayerSpec>,
@@ -80,7 +81,7 @@ impl ArchitectureCompiler for SandwichCompiler {
 
         for (index, spec) in self.layers.iter().enumerate() {
             let last = index == self.layers.len() - 1;
-            let (id, role, inset) = match spec.kind {
+            let (id, role, inset): (String, BodyRole, Option<f64>) = match spec.kind {
                 StackLayerKind::ClosedPlate if index == 0 => {
                     ("bottom".into(), BodyRole::BottomCase, None)
                 }
@@ -145,29 +146,47 @@ impl ArchitectureCompiler for SandwichCompiler {
             } else {
                 outer.clone()
             };
-            let mut layer = plate_case_ir(
-                ctx.document.revision,
-                &id,
-                &spec.name,
-                &config.board_id,
-                Some(z),
-                spec.thickness,
-                contours,
-            );
-            layer.body.role = Some(role);
-            layer.body.explosion_group = match role {
-                BodyRole::TopCase => Some(ExplosionGroup::TopShell),
-                BodyRole::Plate => Some(ExplosionGroup::Plate),
-                BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
-                _ => None,
-            };
-            // Clip manual/profile openings into each overlapping sandwich layer (B2).
-            for opening in &manual_openings {
-                if let Some((lo, hi)) = clip_z(opening, z, z + spec.thickness) {
-                    push_opening(&mut layer, opening.points.clone(), lo, hi);
+            let layer = match role {
+                BodyRole::Plate => {
+                    flat_body(ctx, &id, &spec.name, role, z, spec.thickness, contours)
                 }
+                // The base layer is a flat floor slab that still follows any
+                // underside tilt.
+                BodyRole::BottomCase => bottom_shell(
+                    ctx,
+                    ShellSpec {
+                        id: &id,
+                        name: &spec.name,
+                        role,
+                        z,
+                        thickness: spec.thickness,
+                        wall_height: 0.0,
+                        wall_thickness: config.wall_thickness,
+                        radius: None,
+                        contours,
+                    },
+                    &mut out.diagnostics,
+                )
+                .map(|mut base| {
+                    base.body.kind = CaseKind::Plate;
+                    base.body.wall_height = None;
+                    base.body.wall_thickness = None;
+                    base
+                }),
+                _ => flat_shell(ctx, &id, &spec.name, role, z, spec.thickness, contours),
             }
-            out.bodies.push(layer);
+            .map(|mut layer| {
+                layer.body.explosion_group = match role {
+                    BodyRole::TopCase => Some(ExplosionGroup::TopShell),
+                    BodyRole::Plate => Some(ExplosionGroup::Plate),
+                    BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
+                    _ => None,
+                };
+                // Clip manual/profile openings into each overlapping sandwich layer (B2).
+                push_opening_ops(&mut layer, &manual_openings, Some((z, z + spec.thickness)));
+                layer
+            });
+            push_built(&mut out, &id, layer);
             out.stack.push(MechanicalStackLayer {
                 id,
                 z,
@@ -175,9 +194,8 @@ impl ArchitectureCompiler for SandwichCompiler {
             });
         }
 
-        // Single-layer automatic ports are clipped directly here; ports straddling
-        // two or more layers are split across all straddled layers in Stage 3.
-        clip_auto_ports(ctx, &mut out);
+        // Automatic ports are fitted, snapped, and split across the layers
+        // they straddle in Stage 3.
 
         let pcb_thickness = (ctx.datums.pcb_top - ctx.datums.pcb_bottom).max(0.0);
         if pcb_thickness > 0.0 {
@@ -208,13 +226,25 @@ impl ArchitectureCompiler for SandwichCompiler {
             out.joints.push(joint);
         }
         apply_opening_allowance(ctx, &mut out);
-        if let Some(adjusted) = &out.plate_contours {
+        if let Some(adjusted) = out.plate_contours.clone() {
+            let mut failures = Vec::new();
             for body in out
                 .bodies
                 .iter_mut()
-                .filter(|body| body.body.role == Some(BodyRole::Plate))
+                .filter(|body| body.body.role == Some(BodyRole::Plate) && body.contours != adjusted)
             {
-                body.contours.clone_from(adjusted);
+                if let Err(message) = ShellBuilder::rebuild_flat_extrudes(body, adjusted.clone()) {
+                    failures.push((body.body.id.clone(), message));
+                }
+            }
+            for (id, message) in failures {
+                push_issue(
+                    &mut out,
+                    &format!("shell-lowering:{id}"),
+                    Severity::Error,
+                    &message,
+                    vec![id.clone()],
+                );
             }
         }
         out
@@ -246,35 +276,6 @@ fn framed_contours(
             .map_err(|m| ("sandwich-profile", m))?;
     }
     Ok(frame_profile(outer, &windows))
-}
-
-fn clip_auto_ports(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
-    for port in ctx.auto_openings {
-        let opening = &port.opening;
-        let mut overlapping: Vec<(usize, f64, f64)> = out
-            .bodies
-            .iter()
-            .enumerate()
-            .filter_map(|(i, body)| {
-                if !matches!(
-                    body.body.role,
-                    Some(BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer)
-                ) {
-                    return None;
-                }
-                clip_z(opening, body.body.z?, body.body.z? + body.body.thickness)
-                    .map(|(lo, hi)| (i, lo, hi))
-            })
-            .collect();
-        if overlapping.len() == 1 {
-            let (idx, lo, hi) = overlapping.remove(0);
-            let pos = push_opening(&mut out.bodies[idx], opening.points.clone(), lo, hi);
-            out.bodies[idx]
-                .body
-                .feature_semantics
-                .insert(format!("opening:{pos}"), FeatureSemantic::PortCutout);
-        }
-    }
 }
 
 #[cfg(test)]
