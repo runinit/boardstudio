@@ -1,36 +1,31 @@
 //! Mounts, closure mounts and hardware, and critical-fit changes.
 use super::super::identity::{IdentityFloor, identity_index_for, reserve_identity};
-use super::super::processes::{critical_fit_mut, hardware_mut, resize_closure_insert};
+use super::super::processes::{critical_fit_mut, hardware_mut};
 use super::super::validation::closure_hardware_mut;
 use super::super::validation::{
-    coordinate_is_valid, find_item_mut, mount_collection_mut, validate_dimension, validate_mounts,
+    coordinate_is_valid, find_item_mut, validate_dimension, validate_mounts,
 };
 use super::types::{MOUNT_UNAVAILABLE, remove_item};
-use crate::mechanical::types::is_gasket_architecture;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{
     MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension,
     MechanicalHardwareTextField, MechanicalMountCollection,
 };
 
+/// Drops the gasket-only closure mounts (gasket screws and magnet pockets) when the
+/// enclosure leaves the gasket architecture.
 pub(super) fn cleanup_gasket_state(configuration: &mut MechanicalConfiguration) {
-    configuration.internal_gasket = None;
     if let Some(closures) = configuration.closure_mounts.as_mut() {
         closures.retain(|entry| {
-            !(entry.id.starts_with("closure:")
-                || entry.id.starts_with("auto-closure/closure:")
-                || entry.id.starts_with("magnet:")
-                || entry.id.starts_with("magnet-")
-                || entry.id.starts_with("auto-closure/magnet:")
-                || entry.id.starts_with("auto-closure/magnet-"))
+            !matches!(
+                entry.kind,
+                ClosureMountKind::GasketScrew | ClosureMountKind::Magnet
+            )
         });
         if closures.is_empty() {
             configuration.closure_mounts = None;
         }
     }
-    configuration
-        .mounts
-        .retain(|entry| !entry.id.starts_with("closure:"));
 }
 
 fn mount_mut<'a>(
@@ -38,11 +33,27 @@ fn mount_mut<'a>(
     collection: MechanicalMountCollection,
     id: &str,
 ) -> Result<&'a mut Mount, String> {
-    find_item_mut(
-        mount_collection_mut(configuration, collection),
-        |mount| mount.id == id,
-        MOUNT_UNAVAILABLE,
-    )
+    match collection {
+        MechanicalMountCollection::Suspension => find_item_mut(
+            &mut configuration.mounts,
+            |mount| mount.id == id,
+            MOUNT_UNAVAILABLE,
+        ),
+        MechanicalMountCollection::Closure => find_item_mut(
+            configuration.closure_mounts.as_deref_mut().unwrap_or_default(),
+            |closure| closure.mount.id == id,
+            MOUNT_UNAVAILABLE,
+        )
+        .map(|closure| &mut closure.mount),
+    }
+}
+
+/// The closure-mount kind new entries take under the active architecture.
+fn new_closure_kind(configuration: &MechanicalConfiguration) -> ClosureMountKind {
+    configuration
+        .architecture
+        .expected_closure_mount_kind()
+        .unwrap_or_default()
 }
 
 /// Whether the active closure is a magnetic rail. Rail runs are carved from the
@@ -50,10 +61,10 @@ fn mount_mut<'a>(
 fn gasket_rail_closure(configuration: &MechanicalConfiguration) -> bool {
     matches!(
         configuration.architecture,
-        Some(EnclosureArchitecture::Gasket {
-            closure: Some(CaseClosureSpec::MagneticRails { .. }),
+        EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::MagneticRails { .. },
             ..
-        })
+        }
     )
 }
 
@@ -83,7 +94,8 @@ fn try_apply_closure_hardware(
 ) -> Result<Option<()>, String> {
     match change {
         MechanicalChange::SetClosureInsertPreset(id) => {
-            resize_closure_insert(closure_hardware_mut(configuration)?, id)?;
+            let hardware = closure_hardware_mut(configuration)?;
+            *hardware = hardware.with_insert_preset(id)?;
         }
         MechanicalChange::SetClosureDrive(drive) => {
             closure_hardware_mut(configuration)?.drive = drive.clone();
@@ -337,38 +349,9 @@ fn try_apply_mounts(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::SetMount(mount) => {
-            let was_gasket = configuration.mount == MechanicalMount::Gasket
-                || matches!(
-                    configuration.architecture,
-                    Some(EnclosureArchitecture::Gasket { .. })
-                );
-            configuration.architecture = None;
-            configuration.mount = mount.clone();
-            if *mount == MechanicalMount::Gasket {
-                if let Some(closures) = &mut configuration.closure_mounts {
-                    closures.retain(|entry| !entry.id.starts_with("auto-closure/"));
-                }
-                configuration
-                    .gasket_layout
-                    .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout);
-                if configuration.internal_gasket.is_none() {
-                    configuration.gasket_travel = Some(0.1);
-                }
-                configuration
-                    .internal_gasket
-                    .get_or_insert_with(crate::mechanical::profiles::default_internal_gasket);
-                configuration.integrated_plate_frame = false;
-                configuration.bottom_style = Some(MechanicalBottomStyle::Shell);
-                configuration.middle_frame = Some(false);
-            } else if was_gasket {
-                cleanup_gasket_state(configuration);
-            }
-        }
         MechanicalChange::AddMount { collection } => {
             if *collection == MechanicalMountCollection::Closure
-                && (configuration.internal_gasket.is_some()
-                    || is_gasket_architecture(configuration))
+                && configuration.architecture.is_gasket()
             {
                 // Gasket closures only build on eligible closure-track sites,
                 // which a free-form mount at the origin never is.
@@ -380,7 +363,13 @@ fn try_apply_mounts(
             let highest = configuration
                 .mounts
                 .iter()
-                .chain(configuration.closure_mounts.iter().flatten())
+                .chain(
+                    configuration
+                        .closure_mounts
+                        .iter()
+                        .flatten()
+                        .map(|closure| &closure.mount),
+                )
                 .map(|mount| &mount.id)
                 .chain(document.parts.iter().map(|part| &part.id))
                 .filter_map(|id| identity_index_for(id, "case-mechanical-mount"))
@@ -393,50 +382,55 @@ fn try_apply_mounts(
                 "case-mechanical-mount",
                 "Mount",
             )?;
-            mount_collection_mut(configuration, *collection).push(Mount {
+            let mount = Mount {
                 id: id.clone(),
                 at: Vec2 { x: 0.0, y: 0.0 },
                 kind: MountKind::Hole,
                 hole_diameter: 2.5,
                 boss_diameter: Some(5.0),
                 height: Some(5.0),
-            });
+            };
+            match collection {
+                MechanicalMountCollection::Suspension => configuration.mounts.push(mount),
+                MechanicalMountCollection::Closure => {
+                    let kind = new_closure_kind(configuration);
+                    configuration
+                        .closure_mounts
+                        .get_or_insert_with(Vec::new)
+                        .push(ClosureMount::new(kind, mount));
+                }
+            }
             changed.push(id);
         }
         MechanicalChange::AddSuggestedClosureMounts(suggestions) => {
-            if configuration.internal_gasket.is_some()
-                || configuration.mount == MechanicalMount::Gasket
-                || matches!(
-                    configuration.architecture,
-                    Some(EnclosureArchitecture::Gasket { .. })
-                )
-            {
+            if configuration.architecture.is_gasket() {
                 return Err("Adding closure screws is unavailable for a gasket enclosure.".into());
             }
             let height = configuration.plate_to_pcb
                 + configuration.pcb_thickness
                 + configuration
                     .bottom_foam_thickness
-                    .max(configuration.battery_height);
+                    .max(configuration.battery_height());
             let mounts = configuration.closure_mounts.get_or_insert_with(Vec::new);
             for suggestion in suggestions {
-                let id = format!("auto-closure/{}", suggestion.id);
-                if mounts.iter().any(|mount| {
-                    mount.id == id
-                        || mount.id == suggestion.id
-                        || crate::geometry2d::distance(mount.at, suggestion.at) < 0.01
+                let suggested = &suggestion.mount;
+                let id = format!("auto-closure/{}", suggested.id);
+                if mounts.iter().any(|closure| {
+                    closure.mount.id == id
+                        || closure.mount.id == suggested.id
+                        || crate::geometry2d::distance(closure.mount.at, suggested.at) < 0.01
                 }) {
                     continue;
                 }
-                let mut mount = suggestion.clone();
-                mount.id = id.clone();
-                mount.kind = MountKind::Boss;
-                mount.hole_diameter = 2.2;
-                mount.height = Some(height);
-                mounts.push(mount);
+                let mut closure = suggestion.clone();
+                closure.mount.id = id.clone();
+                closure.mount.kind = MountKind::Boss;
+                closure.mount.hole_diameter = 2.2;
+                closure.mount.height = Some(height);
+                mounts.push(closure);
                 changed.push(id);
             }
-            validate_mounts(mounts)?;
+            validate_mounts(mounts.iter().map(|closure| &closure.mount))?;
         }
         MechanicalChange::SetClosureMountPins { pinned_ids } => {
             if pinned_ids.iter().any(|id| id.is_empty()) {
@@ -453,7 +447,7 @@ fn try_apply_mounts(
             configuration.pinned_closure_mount_ids = Some(deduped);
         }
         MechanicalChange::SetMountCollection { collection, mounts } => {
-            validate_mounts(mounts)?;
+            validate_mounts(mounts.iter())?;
             match collection {
                 MechanicalMountCollection::Suspension => {
                     configuration.mounts = mounts.clone();
@@ -462,15 +456,12 @@ fn try_apply_mounts(
                     // Magnetic rails are carved from the gasket ring and cannot
                     // take free-form ids; magnet pockets and screw closures are
                     // ordinary editable collections.
-                    if (configuration.internal_gasket.is_some()
-                        || is_gasket_architecture(configuration))
-                        && gasket_rail_closure(configuration)
-                    {
+                    if gasket_rail_closure(configuration) {
                         let existing = configuration
                             .closure_mounts
                             .iter()
                             .flatten()
-                            .map(|mount| mount.id.as_str())
+                            .map(|closure| closure.mount.id.as_str())
                             .collect::<std::collections::HashSet<_>>();
                         if mounts
                             .iter()
@@ -482,22 +473,30 @@ fn try_apply_mounts(
                             );
                         }
                     }
-                    configuration.closure_mounts = Some(mounts.clone());
+                    // Entries keep their saved kind and region by id; new
+                    // entries take the active architecture's closure kind.
+                    let kind = new_closure_kind(configuration);
+                    let saved = configuration.closure_mounts.take().unwrap_or_default();
+                    let closures = mounts
+                        .iter()
+                        .map(|mount| match saved.iter().find(|c| c.mount.id == mount.id) {
+                            Some(existing) => ClosureMount {
+                                mount: mount.clone(),
+                                ..existing.clone()
+                            },
+                            None => ClosureMount::new(kind, mount.clone()),
+                        })
+                        .collect();
+                    configuration.closure_mounts = Some(closures);
                     prune_closure_pins(configuration);
                 }
             }
         }
         MechanicalChange::AdoptClosurePositions(mounts) => {
-            if configuration.internal_gasket.is_none()
-                && configuration.mount != MechanicalMount::Gasket
-                && !matches!(
-                    configuration.architecture,
-                    Some(EnclosureArchitecture::Gasket { .. })
-                )
-            {
+            if !configuration.architecture.is_gasket() {
                 return Err("Closure positions can only be adopted for an internal gasket.".into());
             }
-            validate_mounts(mounts)?;
+            validate_mounts(mounts.iter().map(|closure| &closure.mount))?;
             configuration.closure_mounts = Some(mounts.clone());
             prune_closure_pins(configuration);
         }
@@ -550,19 +549,28 @@ fn try_apply_mounts(
             if mount_id.is_empty() {
                 return Err(MOUNT_UNAVAILABLE.into());
             }
-            if *collection == MechanicalMountCollection::Suspension
-                && is_gasket_architecture(configuration)
-            {
-                return Err("Suspension mounts are unavailable for a gasket mount.".into());
-            }
-            let removed = remove_item(
-                Some(mount_collection_mut(configuration, *collection)),
-                |mount| mount.id == *mount_id,
-                MOUNT_UNAVAILABLE,
-            )?;
-            if *collection == MechanicalMountCollection::Closure {
-                prune_closure_pins(configuration);
-            }
+            let removed = match collection {
+                MechanicalMountCollection::Suspension => {
+                    if configuration.architecture.is_gasket() {
+                        return Err("Suspension mounts are unavailable for a gasket mount.".into());
+                    }
+                    remove_item(
+                        Some(&mut configuration.mounts),
+                        |mount| mount.id == *mount_id,
+                        MOUNT_UNAVAILABLE,
+                    )?
+                }
+                MechanicalMountCollection::Closure => {
+                    let removed = remove_item(
+                        configuration.closure_mounts.as_mut(),
+                        |closure| closure.mount.id == *mount_id,
+                        MOUNT_UNAVAILABLE,
+                    )?
+                    .mount;
+                    prune_closure_pins(configuration);
+                    removed
+                }
+            };
             changed.push(removed.id);
         }
         _ => return Ok(None),
@@ -578,7 +586,7 @@ fn prune_closure_pins(configuration: &mut MechanicalConfiguration) {
         .closure_mounts
         .iter()
         .flatten()
-        .map(|mount| mount.id.as_str())
+        .map(|closure| closure.mount.id.as_str())
         .collect();
     pinned.retain(|id| live.contains(id.as_str()));
 }

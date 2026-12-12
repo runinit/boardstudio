@@ -169,9 +169,7 @@ pub(super) fn persist_paired_feature_edit(
 /// Persists an edited effective configuration to the ownership that owns each part.
 ///
 /// Pair-owned features and shared construction route through
-/// [`persist_paired_feature_edit`]; a `Legacy` member's overlay change is written
-/// to the shared source so the next effective read returns it, and every other
-/// field stays local.
+/// [`persist_paired_feature_edit`]; every other field stays local.
 pub(super) fn persist_edit(
     doc: &mut ProjectDoc,
     target: &MechanicalTarget,
@@ -180,61 +178,18 @@ pub(super) fn persist_edit(
     changed: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut local = after.clone();
-    if let MechanicalTarget::Instance { instance_id } = target {
-        let pair_index = doc.hardware.as_ref().and_then(|hardware| {
-            hardware
-                .pairs
-                .iter()
-                .position(|pair| pair.members.contains(instance_id))
-        });
-        match pair_index {
-            Some(pair_index) => {
-                persist_paired_feature_edit(
-                    doc,
-                    instance_id,
-                    pair_index,
-                    before,
-                    &after,
-                    &mut local,
-                    changed,
-                )?;
-            }
-            None => {
-                let ownership = doc
-                    .hardware
-                    .as_ref()
-                    .and_then(|hardware| {
-                        hardware
-                            .instances
-                            .iter()
-                            .find(|instance| instance.id == *instance_id)
-                    })
-                    .map(|instance| instance.construction_ownership);
-                let before_shared = features::shared_construction(before);
-                let after_shared = features::shared_construction(&after);
-                if ownership == Some(MechanicalConstructionOwnership::Legacy)
-                    && before_shared != after_shared
-                    && let Some(hardware) = doc.hardware.as_mut()
-                {
-                    // Legacy reads use the explicit shared construction, or the
-                    // first configured instance when it is absent. Write the same
-                    // owner so the next effective read retains the edit.
-                    if let Some(shared) = hardware.shared_construction.as_mut() {
-                        features::apply_construction(shared, &after_shared);
-                    } else if let Some((source_id, shared)) =
-                        hardware.instances.iter_mut().find_map(|instance| {
-                            instance
-                                .mechanical
-                                .as_mut()
-                                .map(|configuration| (instance.id.clone(), configuration))
-                        })
-                    {
-                        features::apply_construction(shared, &after_shared);
-                        changed.push(source_id);
-                    }
-                }
-            }
-        }
+    if let MechanicalTarget::Instance { instance_id } = target
+        && let Some(pair_index) = pair_index(doc, instance_id)
+    {
+        persist_paired_feature_edit(
+            doc,
+            instance_id,
+            pair_index,
+            before,
+            &after,
+            &mut local,
+            changed,
+        )?;
     }
     persist(doc, target, local)
 }
@@ -262,10 +217,10 @@ pub(super) fn enable(
     if let Ok(inputs) = &inputs
         && (inputs.automatic || matches!(target, MechanicalTarget::Instance { .. }))
     {
-        // A legacy second half can inherit construction while still needing
+        // A paired second half can inherit construction while still needing
         // its own closure list (generator-parameters ticket 06, finding B).
         if inputs.configuration.effective_closure_mounts().is_none()
-            && inputs.configuration.mount != MechanicalMount::Gasket
+            && !inputs.configuration.architecture.is_gasket()
         {
             return initialize_closures(doc, board_contours, target, board_id, edit);
         }
@@ -376,7 +331,7 @@ pub(super) fn disable(
 ///
 /// Only the active scope's stored configuration resets. Another board's canonical
 /// configuration, sibling halves, a pair's linked features and shared construction,
-/// the legacy shared construction other halves inherit, and every PCB/layout part
+/// and every PCB/layout part
 /// (including auto-placed gasket tabs and part socket properties) stay as they are.
 /// An unpaired target resolves in Auto again; a paired half keeps a default local
 /// base because pair ownership requires one; a half Auto cannot resolve (no usable
@@ -405,17 +360,13 @@ pub(super) fn reset_to_defaults(
         MechanicalTarget::Instance { instance_id } => {
             let defaults = default_configuration(doc, board_id)?;
             let paired = pair_index(doc, instance_id).is_some();
-            if !paired {
-                preserve_legacy_shared_source(doc, instance_id)?;
-            }
             let instance = physical_hardware_mut(doc)?
                 .instances
                 .iter_mut()
                 .find(|instance| instance.id == *instance_id)
                 .ok_or("The selected physical instance is unavailable")?;
             let stored = instance.mechanical.as_ref();
-            let legacy = instance.construction_ownership == MechanicalConstructionOwnership::Legacy;
-            if stored.is_none() && !legacy || paired && stored == Some(&defaults) {
+            if stored.is_none() || paired && stored == Some(&defaults) {
                 return Ok(Vec::new());
             }
             // Removed opening and vertex identities stay reserved, exactly as on
@@ -445,39 +396,6 @@ pub(super) fn reset_to_defaults(
         &mut changed,
     )?;
     Ok(changed)
-}
-
-/// Freezes an instance's stored configuration as the explicit legacy shared
-/// construction when it is the implicit source other `Legacy` halves inherit,
-/// so resetting it leaves those halves reading exactly what they read before.
-fn preserve_legacy_shared_source(doc: &mut ProjectDoc, instance_id: &str) -> Result<(), String> {
-    let hardware = physical_hardware_mut(doc)?;
-    if hardware.shared_construction.is_some() {
-        return Ok(());
-    }
-    let Some(source_index) = hardware
-        .instances
-        .iter()
-        .position(|entry| entry.mechanical.is_some())
-    else {
-        return Ok(());
-    };
-    // An earlier inheriting half can also take over as implicit source if
-    // the reset must persist explicit defaults for an outline-less board.
-    if !hardware.instances[..=source_index]
-        .iter()
-        .any(|entry| entry.id == instance_id)
-    {
-        return Ok(());
-    }
-    let inherited = hardware.instances.iter().any(|instance| {
-        instance.id != instance_id
-            && instance.construction_ownership == MechanicalConstructionOwnership::Legacy
-    });
-    if inherited {
-        hardware.shared_construction = hardware.instances[source_index].mechanical.clone();
-    }
-    Ok(())
 }
 
 fn has_projected_hole_drift(
@@ -521,9 +439,8 @@ pub(super) fn initialize_closures(
     let inputs = effective_inputs_inner(doc, board_contours, target, false)?;
     let (effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
     let assembly = crate::mechanical::resolve::resolve(&effective, &contours);
-    let effective_mount = inputs.configuration.mount.clone();
     let needs_closure_init = inputs.configuration.effective_closure_mounts().is_none()
-        && effective_mount != MechanicalMount::Gasket;
+        && !inputs.configuration.architecture.is_gasket();
     let has_hole_drift = has_projected_hole_drift(doc, board_contours, board_id, target, &assembly);
     if !needs_closure_init && !assembly.closure_holes_blocking_fabrication() && !has_hole_drift {
         return Err("The current stack no longer needs mounting-location initialization.".into());
@@ -654,7 +571,7 @@ pub(super) fn link_mirror_pair(
         members: members.clone(),
         mapping: *mapping,
         construction,
-        construction_source: Some(construction_source.clone()),
+        construction_source: construction_source.clone(),
         halves: None,
         features: Vec::new(),
     };

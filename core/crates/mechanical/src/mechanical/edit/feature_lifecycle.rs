@@ -559,9 +559,9 @@ pub(super) fn find_feature_value(
             .closure_mounts
             .as_ref()?
             .iter()
-            .find(|mount| mount.id == feature_id)
+            .find(|closure| closure.mount.id == feature_id)
             .cloned()
-            .map(|mount| MechanicalFeatureValue::Mount { mount }),
+            .map(|closure| MechanicalFeatureValue::ClosureMount { closure }),
         MechanicalFeatureKind::Opening => configuration
             .openings
             .as_ref()?
@@ -570,9 +570,7 @@ pub(super) fn find_feature_value(
             .cloned()
             .map(|opening| MechanicalFeatureValue::Opening { opening }),
         MechanicalFeatureKind::GasketSupport => configuration
-            .gasket_layout
-            .as_ref()?
-            .supports
+            .gasket_supports
             .iter()
             .find(|anchor| anchor.id == feature_id)
             .cloned()

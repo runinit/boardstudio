@@ -140,12 +140,6 @@ pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
         | MechanicalChange::ResetMagneticRailPlacement => (false, true),
         // Pure settings that normalize without moving generated holes.
         MechanicalChange::SetMethod(_)
-        | MechanicalChange::SetMount(_)
-        | MechanicalChange::SetBottomStyle(_)
-        | MechanicalChange::SetMiddleFrame(_)
-        | MechanicalChange::SetIntegratedPlateFrame(_)
-        | MechanicalChange::SetTrayProfile(_)
-        | MechanicalChange::SetTrayRimHeight(_)
         | MechanicalChange::SetArchitecture(_)
         | MechanicalChange::SetAttachments(_)
         | MechanicalChange::SetExteriorProfile(_)

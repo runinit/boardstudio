@@ -68,6 +68,9 @@ pub struct LiveClearanceSnapshot {
     /// Compiler-published eligible gasket closure sites (screws or magnets).
     pub(super) closure_sites: Vec<MechanicalClosureSite>,
     pub(super) mounts: Vec<(Mount, MechanicalMountCollection)>,
+    /// Typed case region of each region-bound closure mount, keyed by mount id.
+    /// Hand-added closures carry no region and may sit on any region's sites.
+    pub(super) closure_regions: std::collections::BTreeMap<String, String>,
     pub(super) battery: Option<MechanicalBattery>,
     pub(super) clearance: f64,
     pub(super) gasket_pad_inner: f64,

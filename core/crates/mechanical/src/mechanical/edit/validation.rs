@@ -1,16 +1,18 @@
 //! Profile, mount, opening and dimension validation.
 
-use super::super::change::{MechanicalDimension, MechanicalMountCollection};
+use super::super::change::MechanicalDimension;
 use crate::model::*;
 
 pub(super) fn closure_hardware_mut(
     configuration: &mut MechanicalConfiguration,
 ) -> Result<&mut InternalClosureHardware, String> {
-    configuration
-        .internal_gasket
-        .as_mut()
-        .map(|settings| &mut settings.hardware)
-        .ok_or_else(|| "Internal gasket closure hardware is no longer available.".into())
+    match &mut configuration.architecture {
+        EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Screws { hardware, .. },
+            ..
+        } => Ok(hardware),
+        _ => Err("Internal gasket closure hardware is no longer available.".into()),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -86,17 +88,6 @@ pub(super) fn upsert_item<T>(items: &mut Vec<T>, value: T, key: impl Fn(&T) -> &
     }
 }
 
-pub(super) fn mount_collection_mut(
-    configuration: &mut MechanicalConfiguration,
-    collection: MechanicalMountCollection,
-) -> &mut Vec<Mount> {
-    match collection {
-        MechanicalMountCollection::Suspension => &mut configuration.mounts,
-        MechanicalMountCollection::Closure => {
-            configuration.closure_mounts.get_or_insert_with(Vec::new)
-        }
-    }
-}
 pub(super) fn validate_gasket_anchor_selection(
     support_id: &str,
     anchors: &[MechanicalGasketAnchor],
@@ -168,7 +159,7 @@ pub(super) fn validate_gasket_support_anchors(
     Ok(())
 }
 
-pub(super) fn validate_mounts(mounts: &[Mount]) -> Result<(), String> {
+pub(super) fn validate_mounts<'a>(mounts: impl IntoIterator<Item = &'a Mount>) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for mount in mounts {
         if mount.id.is_empty() || !ids.insert(mount.id.as_str()) {

@@ -3,7 +3,7 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     ClosureProposalCache, DEFAULT_BOTTOM_FOAM_THICKNESS, MechanicalChange, MechanicalEdit,
     MechanicalInputs, MechanicalTarget, SlopedUnderside, auto_port_candidates, battery_edge_exits,
     battery_keepout, battery_local_frame, builtin_profile, change, clearance,
-    default_gasket_layout, default_internal_gasket, default_layer_process, default_material,
+    default_layer_process, default_material,
     default_plate_foam_thickness, default_plate_thickness, effective_battery_keepout,
     expanded_outline, features, halves, inside_outline, magnetic_rail_disc_centers, mounting_datum,
     pair, part_mounting_candidates, resized_battery_exit, rotated_battery_exit, rules,

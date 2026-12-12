@@ -41,17 +41,17 @@ pub(super) fn normalize_processes(
             }
             process.method = method;
             process.thickness = match process.part_id.as_str() {
-                "plate" => configuration.plate_thickness,
-                "plate-foam" => configuration.plate_foam_thickness,
-                "bottom-foam" => configuration.bottom_foam_thickness,
-                "bottom" => configuration.bottom_thickness,
+                "plate" => Some(configuration.plate_thickness),
+                "plate-foam" => Some(configuration.plate_foam_thickness),
+                "bottom-foam" => Some(configuration.bottom_foam_thickness),
+                "bottom" => Some(configuration.bottom_thickness),
                 _ => process.thickness,
             };
         }
         normalize_process_profile(process);
     }
     if top_level_method_change
-        || matches!(change, MechanicalChange::SetMount(MechanicalMount::Gasket))
+        || matches!(change, MechanicalChange::SetArchitecture(architecture) if architecture.is_gasket())
         || matches!(
             change,
             MechanicalChange::SetManufacturingPreset { part_id, .. }
@@ -176,40 +176,4 @@ pub(super) fn hardware_mut<'a>(
         |entry| entry.id == hardware_id,
         "The selected hardware entry is no longer available.",
     )
-}
-
-pub(super) fn resize_closure_insert(
-    hardware: &mut InternalClosureHardware,
-    id: &str,
-) -> Result<(), String> {
-    let preset = crate::mechanical::rules::closure_insert_preset(id)
-        .ok_or_else(|| "The selected insert preset is unavailable.".to_owned())?;
-    hardware.id = format!("custom-{id}");
-    hardware.thread = format!("M{} × {}", preset.thread_diameter, preset.pitch);
-    hardware.thread_diameter = preset.thread_diameter;
-    hardware.pitch = preset.pitch;
-    hardware.insert_length = preset.insert_length;
-    hardware.insert_diameter = preset.insert_diameter;
-    hardware.seat_diameter = preset.insert_diameter - 0.4;
-    hardware.seat_lead_diameter = preset.insert_diameter - 0.2;
-    hardware.seat_depth = preset.insert_length + hardware.bottoming_clearance;
-    // A shorter insert must not strand the thread start past the insert end
-    // or the lead-in at/below the seat floor: clamp both so `engagement > 0`
-    // and `seat_lead_depth < seat_depth` remain valid.
-    if !hardware.thread_start.is_finite() || hardware.thread_start < 0.0 {
-        hardware.thread_start = 0.0;
-    }
-    let max_thread_start = (preset.insert_length - 0.5).max(0.0);
-    hardware.thread_start = hardware.thread_start.min(max_thread_start);
-    hardware.engagement =
-        (preset.insert_length - 0.5).min(preset.insert_length - hardware.thread_start);
-    if !hardware.seat_lead_depth.is_finite() || hardware.seat_lead_depth <= 0.0 {
-        hardware.seat_lead_depth = 0.25;
-    }
-    let max_lead_depth = (hardware.seat_depth - 0.05).max(0.05);
-    hardware.seat_lead_depth = hardware.seat_lead_depth.min(max_lead_depth);
-    hardware.hole_diameter = preset.thread_diameter + 0.2;
-    hardware.head_diameter = preset.thread_diameter * 2.0;
-    hardware.head_height = preset.thread_diameter / 2.0;
-    Ok(())
 }

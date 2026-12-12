@@ -18,12 +18,9 @@ pub(super) fn auto_suspension_mounts(
     configuration: &MechanicalConfiguration,
 ) -> Result<Vec<Mount>, String> {
     if !configuration.mounts.is_empty()
-        || !matches!(
-            configuration.mount,
-            MechanicalMount::Tray | MechanicalMount::Rigid
-        )
+        || configuration.architecture.is_gasket()
         || super::super::rules::uses_sheet_bottom(configuration)
-        || configuration.integrated_plate_frame
+        || super::super::rules::integrated_plate_frame(configuration)
     {
         return Ok(Vec::new());
     }
@@ -99,7 +96,7 @@ pub(super) fn initialize_closure_mounts(
     doc: &ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
-) -> Result<Vec<Mount>, String> {
+) -> Result<Vec<ClosureMount>, String> {
     let (effective, contours) = effective_document_with_contours(doc, target, board_contours)?;
     let assembly = resolve(&effective, &contours);
     // Only the suggested mounts come from the resolved assembly: the caller's edited
@@ -108,11 +105,11 @@ pub(super) fn initialize_closure_mounts(
     Ok(closure_proposals(assembly.suggested_mounts))
 }
 
-pub(super) fn closure_proposals(mut mounts: Vec<Mount>) -> Vec<Mount> {
-    for mount in &mut mounts {
-        mount.id = format!("{AUTO_CLOSURE_PREFIX}{}", mount.id);
+pub(super) fn closure_proposals(mut closures: Vec<ClosureMount>) -> Vec<ClosureMount> {
+    for closure in &mut closures {
+        closure.mount.id = format!("{AUTO_CLOSURE_PREFIX}{}", closure.mount.id);
     }
-    mounts
+    closures
 }
 
 /// The closure list an initialization stores on the target's own configuration.
@@ -126,7 +123,7 @@ pub(super) fn initialize_target_closures(
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
     changed: &mut Vec<String>,
-) -> Result<Vec<Mount>, String> {
+) -> Result<Vec<ClosureMount>, String> {
     if let Some(pair_index) = paired_index(doc, target) {
         if link_pair_closure_proposals(doc, board_contours, pair_index)? {
             changed.extend(pair_owner_ids(doc, pair_index)?);
@@ -155,31 +152,29 @@ pub(super) fn link_pair_closure_proposals(
         .as_ref()
         .and_then(|hardware| hardware.pairs.get(pair_index))
         .ok_or("The mechanical pair is unavailable.")?;
-    let source = pair
-        .construction_source
-        .clone()
-        .unwrap_or_else(|| pair.members[0].clone());
+    let source = pair.construction_source.clone();
     let target = MechanicalTarget::Instance {
         instance_id: source.clone(),
     };
     let configuration = effective_inputs_inner(doc, board_contours, &target, false)?.configuration;
-    if configuration.mount == MechanicalMount::Gasket {
+    if configuration.architecture.is_gasket() {
         return Ok(false);
     }
+    let expected_kind = configuration.architecture.expected_closure_mount_kind();
     let has_active_linked_closure = doc
         .hardware
         .as_ref()
         .and_then(|hardware| hardware.pairs.get(pair_index))
         .is_some_and(|pair| {
             pair.features.iter().any(|feature| {
-                feature.kind == MechanicalFeatureKind::ClosureMount
-                    && feature.members.iter().any(|member| {
-                        member.state == MechanicalFeatureState::Linked
-                            && closure_mount_matches_architecture(
-                                configuration.architecture.as_ref(),
-                                &member.feature_id,
-                            )
-                    })
+                matches!(
+                    &feature.value,
+                    MechanicalFeatureValue::ClosureMount { closure }
+                        if Some(closure.kind) == expected_kind
+                ) && feature
+                    .members
+                    .iter()
+                    .any(|member| member.state == MechanicalFeatureState::Linked)
             })
         });
     if has_active_linked_closure {
@@ -214,13 +209,13 @@ pub(super) fn link_pair_closure_proposals(
                 })
                 .filter_map(|instance| instance.mechanical.as_ref())
                 .filter_map(|config| config.closure_mounts.as_ref())
-                .flat_map(|mounts| mounts.iter().map(|mount| mount.id.clone()));
+                .flat_map(|closures| closures.iter().map(|closure| closure.mount.id.clone()));
             Some(pair_ids.chain(other_local_closure_ids).collect())
         })
         .unwrap_or_default();
     let mut all_used = pair_taken.clone();
-    for mount in &mounts {
-        all_used.insert(mount.id.clone());
+    for closure in &mounts {
+        all_used.insert(closure.mount.id.clone());
     }
     instance_configuration_mut(doc, &source)?.closure_mounts = Some(Vec::new());
     let pair = &mut doc
@@ -228,21 +223,20 @@ pub(super) fn link_pair_closure_proposals(
         .as_mut()
         .ok_or("Physical instances are unavailable")?
         .pairs[pair_index];
-    for mut mount in mounts {
-        if pair_taken.contains(&mount.id) {
-            mount.id =
-                unique_pair_closure_id(&mount.id, configuration.architecture.as_ref(), &all_used);
+    for mut closure in mounts {
+        if pair_taken.contains(&closure.mount.id) {
+            closure.mount.id = unique_pair_closure_id(&closure.mount.id, &all_used);
         }
-        pair_taken.insert(mount.id.clone());
-        all_used.insert(mount.id.clone());
-        let id = mount.id.clone();
+        pair_taken.insert(closure.mount.id.clone());
+        all_used.insert(closure.mount.id.clone());
+        let id = closure.mount.id.clone();
         features::add_linked_feature(
             pair,
             MechanicalFeature {
                 id,
                 kind: MechanicalFeatureKind::ClosureMount,
                 author: source.clone(),
-                value: MechanicalFeatureValue::Mount { mount },
+                value: MechanicalFeatureValue::ClosureMount { closure },
                 members: Vec::new(),
             },
         )?;
@@ -250,22 +244,11 @@ pub(super) fn link_pair_closure_proposals(
     Ok(true)
 }
 
-fn unique_pair_closure_id(
-    base: &str,
-    architecture: Option<&EnclosureArchitecture>,
-    used: &std::collections::BTreeSet<String>,
-) -> String {
-    let expected_match = closure_mount_matches_architecture(architecture, base);
-    let mut suffix = 2usize;
-    loop {
-        let candidate = format!("{base}_{suffix}");
-        if !used.contains(&candidate)
-            && closure_mount_matches_architecture(architecture, &candidate) == expected_match
-        {
-            return candidate;
-        }
-        suffix += 1;
-    }
+fn unique_pair_closure_id(base: &str, used: &std::collections::BTreeSet<String>) -> String {
+    (2usize..)
+        .map(|suffix| format!("{base}_{suffix}"))
+        .find(|candidate| !used.contains(candidate))
+        .unwrap_or_else(|| base.to_owned())
 }
 
 /// The pair an instance target belongs to, by its index in the document's pairs.

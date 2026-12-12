@@ -8,7 +8,7 @@ use crate::mechanical::gasket::shared as gasket;
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::outline_prep::{self, gasket_board_outline};
-use crate::mechanical::profiles::{default_internal_gasket, empty_assembly};
+use crate::mechanical::profiles::empty_assembly;
 use crate::mechanical::stack;
 use crate::mechanical::types::{MechanicalResolver, expanded_outline};
 use crate::model::*;
@@ -38,18 +38,8 @@ pub(super) fn build_live_snapshot_impl(
         },
         None => &inputs.board_contours,
     };
-    let default_settings;
-    let settings = match config.internal_gasket.as_ref() {
-        Some(settings) => settings,
-        None => {
-            default_settings = default_internal_gasket();
-            &default_settings
-        }
-    };
-    let closure_spec = match &config.architecture {
-        Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.clone(),
-        _ => None,
-    };
+    let gasket_spec = gasket::GasketSpec::of(&config.architecture);
+    let closure_spec = gasket_spec.map(|spec| spec.closure.clone());
     let (keepout_map, frame) = match board {
         Some(board) => {
             let mut resolver = MechanicalResolver {
@@ -75,9 +65,8 @@ pub(super) fn build_live_snapshot_impl(
     // and auto-closure bezel expansion included), falling back to the closure's
     // minimum exterior offset when compilation is blocked before bodies emit.
     let outer = assembly_outer_rings(assembly).unwrap_or_else(|| {
-        closure_spec
-            .as_ref()
-            .and_then(|closure| fallback_outer_offset(&config, settings, closure))
+        gasket_spec
+            .and_then(|spec| fallback_outer_offset(&config, spec))
             .filter(|offset| *offset > config.wall_thickness + config.clearance)
             .and_then(|offset| expanded_outline(contours, offset, document.revision).ok())
             .unwrap_or(frame)
@@ -113,16 +102,10 @@ pub(super) fn build_live_snapshot_impl(
             magnetic_rails.push(rail.clone());
         }
     }
-    // Mirror the compiler's style selection: authored architecture style, or
-    // the legacy gasket mount's Poron strip.
-    let gasket_style = match &config.architecture {
-        Some(EnclosureArchitecture::Gasket { style, .. }) => Some(*style),
-        Some(_) => None,
-        None => (config.mount == MechanicalMount::Gasket).then_some(GasketStyle::PoronStrip),
-    };
-    let is_gasket = gasket_style.is_some();
-    let magnetic_shell = closure_spec.as_ref().and_then(|spec| {
-        derive_magnetic_shell(&config, settings, assembly, spec, &outer, document.revision)
+    let gasket_style = gasket_spec.map(|spec| spec.style);
+    let is_gasket = gasket_spec.is_some();
+    let magnetic_shell = gasket_spec.and_then(|spec| {
+        derive_magnetic_shell(&config, spec, assembly, &outer, document.revision)
     });
     let mut mounts: Vec<(Mount, MechanicalMountCollection)> = config
         .mounts
@@ -131,59 +114,49 @@ pub(super) fn build_live_snapshot_impl(
         .map(|mount| (mount, MechanicalMountCollection::Suspension))
         .collect();
     let effective_closures = config.effective_closure_mounts();
-    let mut closure_mounts: Vec<Mount> = effective_closures.clone().unwrap_or_default();
+    let mut closure_mounts: Vec<ClosureMount> = effective_closures.clone().unwrap_or_default();
     // Mirror `resolve` (auto closures are adopted and added as keepouts when
     // none are authored) and the internal gasket compiler (its closures are
     // compiled shell bosses): adopt the resolved assembly's closure mounts
     // so dragging into one is never a false green.
     if effective_closures.is_none() || is_gasket {
-        for mount in &assembly.suggested_mounts {
-            if let Some(existing) = closure_mounts.iter_mut().find(|m| m.id == mount.id) {
-                existing.clone_from(mount);
+        for closure in &assembly.suggested_mounts {
+            if let Some(existing) = closure_mounts
+                .iter_mut()
+                .find(|entry| entry.mount.id == closure.mount.id)
+            {
+                existing.clone_from(closure);
             } else {
-                closure_mounts.push(mount.clone());
+                closure_mounts.push(closure.clone());
             }
         }
     }
+    let mut closure_regions = std::collections::BTreeMap::new();
     if !matches!(closure_spec, Some(CaseClosureSpec::MagneticRails { .. })) {
-        mounts.extend(
-            closure_mounts
-                .into_iter()
-                .map(|mount| (mount, MechanicalMountCollection::Closure)),
-        );
+        for closure in closure_mounts {
+            if let Some(region_id) = closure.region_id {
+                closure_regions.insert(closure.mount.id.clone(), region_id);
+            }
+            mounts.push((closure.mount, MechanicalMountCollection::Closure));
+        }
     }
-    let (travel_down, travel_up, travel_tolerance) = if !is_gasket {
-        (0.0, 0.0, 0.0)
-    } else if let Some(EnclosureArchitecture::Gasket {
-        compression: Some(spec),
-        ..
-    }) = &config.architecture
-        && [
-            spec.downward_travel_mm,
-            spec.upward_travel_mm,
-            spec.tolerance_mm,
-        ]
-        .iter()
-        .all(|value| value.is_finite() && *value >= 0.0)
-    {
+    let (travel_down, travel_up, travel_tolerance) = gasket_spec.map_or((0.0, 0.0, 0.0), |spec| {
+        let compression = spec.compression;
         (
-            spec.downward_travel_mm,
-            spec.upward_travel_mm,
-            spec.tolerance_mm,
+            sanitized(compression.downward_travel_mm),
+            sanitized(compression.upward_travel_mm),
+            sanitized(compression.tolerance_mm),
         )
-    } else {
-        let travel = sanitized(
-            config
-                .gasket_travel
-                .unwrap_or(gasket::INTERNAL_GASKET_TRAVEL),
-        );
-        (travel, travel, sanitized(settings.tolerance))
-    };
-    let is_tray = match &config.architecture {
-        Some(architecture) => matches!(architecture, EnclosureArchitecture::Tray),
-        None => config.mount == MechanicalMount::Tray,
-    };
-    let tray_driver_radius = if is_tray {
+    });
+    // Rigid architectures keep the internal-gasket defaults for wall checks.
+    let (minimum_wall, tolerance) = gasket_spec.map_or(
+        (
+            GasketTuningSpec::default().minimum_wall_mm,
+            GasketCompressionSpec::poron_default().tolerance_mm,
+        ),
+        |spec| (spec.tuning.minimum_wall_mm, spec.compression.tolerance_mm),
+    );
+    let tray_driver_radius = if config.architecture.is_tray() {
         let radius = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
             + crate::mechanical::dfm::minimum_web(&config);
         (radius.is_finite() && radius > 0.0).then_some(radius)
@@ -196,23 +169,11 @@ pub(super) fn build_live_snapshot_impl(
         tadpole_stem: gasket_tadpole_stem,
     } = derive_gasket_pads(assembly, &supports);
     let gasket_pad_inner = derived_pad_inner.unwrap_or_else(|| {
-        if is_gasket {
-            // No compiled pad bodies (e.g. O-ring cord or a blocked build):
-            // fall back to the envelope front offset plus the tab margin.
-            let lateral = match &config.architecture {
-                Some(EnclosureArchitecture::Gasket {
-                    compression: Some(spec),
-                    ..
-                }) => spec.lateral_clearance_mm,
-                _ => 0.0,
-            };
-            let front = (settings.support_clearance.unwrap_or(config.clearance)
-                + settings.tolerance)
-                .max(lateral);
-            sanitized(front) + SUPPORT_END_GAP_MM
-        } else {
-            0.0
-        }
+        // No compiled pad bodies (e.g. O-ring cord or a blocked build):
+        // fall back to the envelope front offset plus the tab margin.
+        gasket_spec.map_or(0.0, |spec| {
+            sanitized(envelope_front(&config, spec)) + SUPPORT_END_GAP_MM
+        })
     });
     LiveClearanceSnapshot {
         keepouts,
@@ -226,14 +187,15 @@ pub(super) fn build_live_snapshot_impl(
         magnetic_shell,
         closure_sites: assembly.closure_sites.clone(),
         mounts,
+        closure_regions,
         battery: config.battery.clone(),
         clearance: sanitized(config.clearance),
         gasket_pad_inner,
         gasket_upper_z,
         gasket_style,
         gasket_tadpole_stem,
-        minimum_wall: sanitized(settings.minimum_wall) + sanitized(settings.tolerance),
-        settings_tolerance: sanitized(settings.tolerance),
+        minimum_wall: sanitized(minimum_wall) + sanitized(tolerance),
+        settings_tolerance: sanitized(tolerance),
         pcb_bottom: keepout_map.pcb_bottom(),
         plate_bottom: keepout_map.plate_bottom(),
         suspension_top: keepout_map.suspension_top(),
@@ -265,59 +227,37 @@ struct GasketEnvelopeDims {
     bezel_top: f64,
 }
 
+/// Gasket envelope front offset: support clearance plus tolerance, at least
+/// the compression's lateral clearance.
+fn envelope_front(config: &MechanicalConfiguration, spec: gasket::GasketSpec<'_>) -> f64 {
+    let compression = spec.compression;
+    (spec.tuning.support_clearance_mm.unwrap_or(config.clearance) + compression.tolerance_mm)
+        .max(compression.lateral_clearance_mm)
+}
+
 fn gasket_envelope_dims(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
-    closure: &CaseClosureSpec,
+    spec: gasket::GasketSpec<'_>,
 ) -> GasketEnvelopeDims {
-    let (style, plate_mode, carrier, compression, two_piece) = match &config.architecture {
-        Some(EnclosureArchitecture::Gasket {
-            style,
-            plate_mode,
-            carrier,
-            compression,
-            two_piece,
-            ..
-        }) => (
-            Some(*style),
-            *plate_mode,
-            *carrier,
-            compression.as_ref(),
-            two_piece.as_ref(),
-        ),
-        _ => (None, PlateMode::Plated, GasketCarrier::Plate, None, None),
-    };
-    let foam = config
-        .gasket_layout
-        .clone()
-        .unwrap_or_else(crate::mechanical::profiles::default_gasket_layout);
-    let clearance = config.clearance.max(settings.tolerance).max(0.0);
-    let compressed = compression
-        .map(|spec| spec.free_thickness_mm * (1.0 - spec.preload_ratio))
-        .unwrap_or_else(|| crate::mechanical::datums::gasket_compressed_thickness(&foam));
-    let travel = compression.map(|spec| spec.downward_travel_mm).unwrap_or(
-        config
-            .gasket_travel
-            .unwrap_or(gasket::INTERNAL_GASKET_TRAVEL),
-    );
-    let lateral = compression.map_or(0.0, |spec| spec.lateral_clearance_mm);
-    let front =
-        (settings.support_clearance.unwrap_or(config.clearance) + settings.tolerance).max(lateral);
-    let o_ring_cs = if style == Some(GasketStyle::ORing) {
-        compression.map_or_else(
-            || {
-                if config.gasket_layout.is_some() {
-                    foam.width.clamp(1.5, 4.0)
-                } else {
-                    2.0
-                }
-            },
-            |spec| spec.free_thickness_mm.clamp(1.5, 4.0),
-        )
+    let gasket::GasketSpec {
+        style,
+        plate_mode,
+        carrier,
+        compression,
+        closure,
+        two_piece,
+        ..
+    } = spec;
+    let clearance = config.clearance.max(compression.tolerance_mm).max(0.0);
+    let compressed = compression.free_thickness_mm * (1.0 - compression.preload_ratio);
+    let travel = compression.downward_travel_mm;
+    let front = envelope_front(config, spec);
+    let o_ring_cs = if style == GasketStyle::ORing {
+        compression.free_thickness_mm.clamp(1.5, 4.0)
     } else {
         0.0
     };
-    let rail_inner = if style == Some(GasketStyle::ORing) {
+    let rail_inner = if style == GasketStyle::ORing {
         front + o_ring_cs + clearance
     } else {
         front
@@ -340,8 +280,7 @@ fn gasket_envelope_dims(
             _ => None,
         });
     let groove_inner_offset = step_dims.map_or(0.0, |(w, rc)| (wall + rc).max(w + rc + 0.4));
-    let effective_carrier =
-        if plate_mode == PlateMode::Plateless && style == Some(GasketStyle::ORing) {
+    let effective_carrier = if plate_mode == PlateMode::Plateless && style == GasketStyle::ORing {
             GasketCarrier::Pcb
         } else {
             carrier
@@ -372,11 +311,10 @@ fn gasket_envelope_dims(
 
 fn fallback_outer_offset(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
-    closure: &CaseClosureSpec,
+    spec: gasket::GasketSpec<'_>,
 ) -> Option<f64> {
-    let env = gasket_envelope_dims(config, settings, closure);
-    let offset = match closure {
+    let env = gasket_envelope_dims(config, spec);
+    let offset = match spec.closure {
         CaseClosureSpec::Magnets { diameter_mm, .. } => {
             env.rail_inner
                 + 1.0
@@ -407,12 +345,12 @@ fn fallback_outer_offset(
 
 fn derive_magnetic_shell(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
+    spec: gasket::GasketSpec<'_>,
     assembly: &MechanicalAssembly,
-    closure: &CaseClosureSpec,
     outer: &[Contour],
     revision: u64,
 ) -> Option<MagneticShell> {
+    let closure = spec.closure;
     if !matches!(
         closure,
         CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }
@@ -429,7 +367,8 @@ fn derive_magnetic_shell(
     let bottom = case("bottom").map(|entry| &entry.body);
     let top_case = case("top-case");
     let top = top_case.map(|entry| &entry.body);
-    let env = gasket_envelope_dims(config, settings, closure);
+    let env = gasket_envelope_dims(config, spec);
+    let settings = gasket::GasketSettings::resolve(spec);
     let seam = top
         .and_then(|body| body.z)
         .or_else(|| {
@@ -451,7 +390,7 @@ fn derive_magnetic_shell(
                 .fold(-config.pcb_thickness, f64::min);
             crate::mechanical::datums::gasket_floor_and_bottom(
                 config,
-                settings,
+                &settings,
                 -config.pcb_thickness,
                 occupied_bottom,
                 env.travel,
@@ -572,13 +511,7 @@ fn derive_magnetic_shell(
             .unwrap_or_default(),
         gasket_tower: bottom
             .and_then(|bottom| derive_gasket_tower(bottom, &assembly.gasket_supports)),
-        gasket_grooves: if matches!(
-            config.architecture,
-            Some(EnclosureArchitecture::Gasket {
-                style: GasketStyle::ORing,
-                ..
-            })
-        ) {
+        gasket_grooves: if spec.style == GasketStyle::ORing {
             [bottom, top]
                 .into_iter()
                 .flatten()

@@ -8,10 +8,10 @@ const RAILS_UNAVAILABLE: &str = "The current configuration no longer uses magnet
 fn has_magnetic_rail_closure(configuration: &MechanicalConfiguration) -> bool {
     matches!(
         configuration.architecture,
-        Some(EnclosureArchitecture::Gasket {
-            closure: Some(CaseClosureSpec::MagneticRails { .. }),
+        EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::MagneticRails { .. },
             ..
-        })
+        }
     )
 }
 

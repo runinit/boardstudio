@@ -57,10 +57,6 @@ pub struct GasketTabRegionSummary {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MechanicalDependentChange {
     ArchitectureChanged,
-    MountChanged {
-        from: MechanicalMount,
-        to: MechanicalMount,
-    },
     TrayProfileReset,
     TrayRimHeightReset,
     IntegratedPlateFrameCleared,
@@ -304,6 +300,20 @@ fn edit_precheck(
     None
 }
 
+/// A tray's non-default profile and explicit rim height; `None` when unset or not a tray.
+fn tray_overrides(architecture: &EnclosureArchitecture) -> (Option<TrayProfile>, Option<f64>) {
+    match architecture {
+        EnclosureArchitecture::Tray {
+            profile,
+            rim_height_mm,
+        } => (
+            (*profile != TrayProfile::default()).then_some(*profile),
+            *rim_height_mm,
+        ),
+        _ => (None, None),
+    }
+}
+
 fn collect_dependent_changes(
     before_doc: &ProjectDoc,
     before_config: Option<&MechanicalConfiguration>,
@@ -317,19 +327,17 @@ fn collect_dependent_changes(
         if before.architecture != after.architecture {
             changes.push(MechanicalDependentChange::ArchitectureChanged);
         }
-        if before.mount != after.mount {
-            changes.push(MechanicalDependentChange::MountChanged {
-                from: before.mount.clone(),
-                to: after.mount.clone(),
-            });
-        }
-        if before.tray_profile.is_some() && after.tray_profile.is_none() {
+        let (before_profile, before_rim) = tray_overrides(&before.architecture);
+        let (after_profile, after_rim) = tray_overrides(&after.architecture);
+        if before_profile.is_some() && after_profile.is_none() {
             changes.push(MechanicalDependentChange::TrayProfileReset);
         }
-        if before.tray_rim_height.is_some() && after.tray_rim_height.is_none() {
+        if before_rim.is_some() && after_rim.is_none() {
             changes.push(MechanicalDependentChange::TrayRimHeightReset);
         }
-        if before.integrated_plate_frame && !after.integrated_plate_frame {
+        if super::rules::integrated_plate_frame(before)
+            && !super::rules::integrated_plate_frame(after)
+        {
             changes.push(MechanicalDependentChange::IntegratedPlateFrameCleared);
         }
         let is_direct_process_edit = edits.iter().any(|edit| {

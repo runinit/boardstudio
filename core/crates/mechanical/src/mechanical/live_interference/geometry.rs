@@ -497,12 +497,12 @@ fn check_closure_site(
     if *collection != MechanicalMountCollection::Closure || snapshot.closure_sites.is_empty() {
         return;
     }
-    let mount_region = crate::mechanical::gasket::closure_mount_region_id(&mount.id);
+    let mount_region = snapshot.closure_regions.get(&mount.id);
     let mut best_deficit = f64::INFINITY;
     for site in snapshot
         .closure_sites
         .iter()
-        .filter(|site| mount_region.is_none_or(|region| site.region_id == region))
+        .filter(|site| mount_region.is_none_or(|region| site.region_id == *region))
     {
         let delta = sub(mount.at, site.center);
         let normal_off = (delta.x * site.normal.x + delta.y * site.normal.y).abs();

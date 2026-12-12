@@ -144,6 +144,7 @@ pub(super) fn reserved_identity_floor(
         .filter_map(|(feature, member)| {
             let mount_id = match &feature.value {
                 MechanicalFeatureValue::Mount { mount } => Some(mount.id.as_str()),
+                MechanicalFeatureValue::ClosureMount { closure } => Some(closure.mount.id.as_str()),
                 _ => None,
             };
             identity_index_for(&member.feature_id, "case-mechanical-mount")
@@ -580,7 +581,13 @@ pub(super) fn merge_identity_floor(
     let highest_live_mount = configuration
         .mounts
         .iter()
-        .chain(configuration.closure_mounts.iter().flatten())
+        .chain(
+            configuration
+                .closure_mounts
+                .iter()
+                .flatten()
+                .map(|closure| &closure.mount),
+        )
         .filter_map(|mount| identity_index_for(&mount.id, "case-mechanical-mount"))
         .max()
         .unwrap_or(0);

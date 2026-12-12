@@ -77,14 +77,12 @@ fn try_apply_battery(
                     target,
                     configuration,
                 )?;
-                configuration.battery_height = battery.size.z;
                 configuration.battery = Some(battery);
             } else {
                 if configuration.battery.is_none() {
                     return Err("There is no battery envelope to remove.".into());
                 }
                 configuration.battery = None;
-                configuration.battery_height = 0.0;
             }
         }
         MechanicalChange::SetBatteryPreset(preset) => {
@@ -120,7 +118,6 @@ fn try_apply_battery(
                     });
             }
             battery.preset = preset.clone();
-            configuration.battery_height = battery.size.z;
             configuration.battery = Some(battery);
         }
         MechanicalChange::SetBatteryPlacement {
@@ -241,90 +238,25 @@ fn try_apply_body_and_architecture(
 ) -> Result<Option<()>, String> {
     match change {
         MechanicalChange::SetMethod(method) => configuration.method = method.clone(),
-        MechanicalChange::SetBottomStyle(style) => {
-            configuration.bottom_style = Some(style.clone());
-        }
-        MechanicalChange::SetMiddleFrame(enabled) => {
-            configuration.middle_frame = Some(*enabled);
-        }
-        MechanicalChange::SetIntegratedPlateFrame(enabled) => {
-            configuration.integrated_plate_frame = *enabled;
-        }
-        MechanicalChange::SetTrayProfile(profile) => {
-            configuration.tray_profile = Some(*profile);
-            configuration.tray_rim_height = None;
-        }
-        MechanicalChange::SetTrayRimHeight(height) => {
-            if let Some(height) = height
-                && (!height.is_finite() || *height <= 0.0)
-            {
-                return Err("The tray rim height must be finite and positive.".into());
-            }
-            configuration.tray_rim_height = *height;
-        }
         MechanicalChange::SetArchitecture(architecture) => {
-            let was_gasket = configuration.mount == MechanicalMount::Gasket
-                || matches!(
-                    configuration.architecture,
-                    Some(EnclosureArchitecture::Gasket { .. })
-                );
-            let was_pcb_tabs = configuration
-                .architecture
-                .as_ref()
-                .is_some_and(|arch| arch.uses_pcb_gasket_tabs());
-            if let Some(arch) = architecture {
-                arch.validate()?;
-                match arch {
-                    EnclosureArchitecture::Tray => {
-                        configuration.mount = MechanicalMount::Tray;
-                        configuration.tray_profile = None;
-                        configuration.tray_rim_height = None;
-                    }
-                    EnclosureArchitecture::Rigid {
-                        integrated_plate_frame,
-                        bottom_style,
-                        middle_frame,
-                    } => {
-                        configuration.mount = MechanicalMount::Rigid;
-                        configuration.integrated_plate_frame = *integrated_plate_frame;
-                        if bottom_style.is_some() {
-                            configuration.bottom_style = bottom_style.clone();
-                        }
-                        configuration.middle_frame = Some(*middle_frame);
-                    }
-                    EnclosureArchitecture::Gasket { .. } => {
-                        configuration.mount = MechanicalMount::Gasket;
-                        configuration.integrated_plate_frame = false;
-                    }
-                    EnclosureArchitecture::TopMount { .. }
-                    | EnclosureArchitecture::BottomMount { .. }
-                    | EnclosureArchitecture::IntegratedPlate { .. }
-                    | EnclosureArchitecture::Sandwich { .. }
-                    | EnclosureArchitecture::TwoPiece { .. } => {
-                        configuration.mount = MechanicalMount::Rigid;
-                    }
-                }
-                if was_gasket && !matches!(arch, EnclosureArchitecture::Gasket { .. }) {
-                    super::mounts::cleanup_gasket_state(configuration);
-                }
+            architecture.validate()?;
+            let was_pcb_tabs = configuration.architecture.uses_pcb_gasket_tabs();
+            if configuration.architecture.is_gasket() && !architecture.is_gasket() {
+                super::mounts::cleanup_gasket_state(configuration);
             }
             configuration.architecture = architecture.clone();
             // Decision 1: leaving the PCB gasket carrier removes the
             // auto-placed tabs in this same edit (one Undo step restores
             // them); hand-placed and promoted tabs are never removed.
-            if was_pcb_tabs
-                && !architecture
-                    .as_ref()
-                    .is_some_and(|arch| arch.uses_pcb_gasket_tabs())
-            {
+            if was_pcb_tabs && !architecture.uses_pcb_gasket_tabs() {
                 remove_auto_placed_gasket_tabs(document, board_id, changed);
             }
             if matches!(
                 architecture,
-                Some(EnclosureArchitecture::Gasket {
+                EnclosureArchitecture::Gasket {
                     carrier: GasketCarrier::Pcb,
                     ..
-                })
+                }
             ) {
                 auto_place_gasket_tabs(document, configuration, board_contours, board_id, changed)?;
             }
@@ -455,7 +387,9 @@ fn try_apply_process(
             let thickness = process_default_thickness(configuration, part_id);
             let processes = configuration.part_processes.get_or_insert_with(Vec::new);
             let existing = processes.iter().find(|process| process.part_id == *part_id);
-            let thickness = existing.map_or(thickness, |process| process.thickness);
+            let thickness = existing
+                .and_then(|process| process.thickness)
+                .unwrap_or(thickness);
             let material = existing
                 .filter(|process| {
                     ManufacturingProcessProfile::from_material(&method, &process.material)
@@ -471,7 +405,7 @@ fn try_apply_process(
                     part_id: part_id.clone(),
                     method: method.clone(),
                     material,
-                    thickness,
+                    thickness: Some(thickness),
                     constraints_version: crate::mechanical::dfm::JLC_VERSION.into(),
                     profile: Some(*profile),
                 },
@@ -504,7 +438,7 @@ fn try_apply_process(
                 "plate-foam" => configuration.plate_foam_thickness = *thickness,
                 "bottom-foam" => configuration.bottom_foam_thickness = *thickness,
                 "bottom" => configuration.bottom_thickness = *thickness,
-                _ => process_mut(configuration, part_id)?.thickness = *thickness,
+                _ => process_mut(configuration, part_id)?.thickness = Some(*thickness),
             }
             changed.push(part_id.clone());
         }

@@ -29,7 +29,7 @@ use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
 use crate::mechanical::gasket::{
-    apply_rail_pose, clip_polygon_to_band, closure_mount_region_id, current_straight_rail_run,
+    apply_rail_pose, clip_polygon_to_band, current_straight_rail_run,
     rail_channel_offset, straight_rail_runs, subtract_intervals,
 };
 use crate::mechanical::inputs::MechanicalInputs;
@@ -505,21 +505,23 @@ impl PlacementDraft {
     /// Seeds the draft with accepted mounts and resolved closure and gasket geometry.
     pub fn from_resolved(config: &MechanicalConfiguration, assembly: &MechanicalAssembly) -> Self {
         let closure = match &config.architecture {
-            Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.as_ref(),
+            EnclosureArchitecture::Gasket { closure, .. } => Some(closure),
             _ => None,
         };
+        let suggested: Vec<Mount> = assembly
+            .suggested_mounts
+            .iter()
+            .map(|closure| closure.mount.clone())
+            .collect();
         let authored_closures: Option<Vec<Mount>> = config
             .effective_closure_mounts()
-            .filter(|mounts| !mounts.is_empty() || assembly.suggested_mounts.is_empty());
+            .map(|closures| closures.into_iter().map(|closure| closure.mount).collect())
+            .filter(|mounts: &Vec<Mount>| !mounts.is_empty() || suggested.is_empty());
         let magnets = matches!(closure, Some(CaseClosureSpec::Magnets { .. }));
         let closures: Vec<Mount> = match closure {
             Some(CaseClosureSpec::MagneticRails { .. }) => Vec::new(),
-            _ if magnets && !assembly.suggested_mounts.is_empty() => {
-                assembly.suggested_mounts.clone()
-            }
-            _ => authored_closures
-                .clone()
-                .unwrap_or_else(|| assembly.suggested_mounts.clone()),
+            _ if magnets && !suggested.is_empty() => suggested,
+            _ => authored_closures.clone().unwrap_or(suggested),
         };
         let mut candidates: Vec<PlacementCandidate> = config
             .mounts
@@ -1153,12 +1155,12 @@ impl PlacementEvaluator {
         if sites.is_empty() {
             return None;
         }
-        let mount_region = closure_mount_region_id(mount_id);
+        let mount_region = self.snapshot.closure_regions.get(mount_id);
         let mut best: Option<(f64, Vec2)> = None;
         for (idx, site) in sites
             .iter()
             .enumerate()
-            .filter(|(_, site)| mount_region.is_none_or(|region| site.region_id == region))
+            .filter(|(_, site)| mount_region.is_none_or(|region| site.region_id == *region))
         {
             let continues = |other: &MechanicalClosureSite, dir: f64| {
                 other.region_id == site.region_id

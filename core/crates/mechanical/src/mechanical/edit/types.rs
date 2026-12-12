@@ -43,7 +43,7 @@ pub(super) fn feature_ids(
             .closure_mounts
             .iter()
             .flatten()
-            .map(|mount| mount.id.clone())
+            .map(|closure| closure.mount.id.clone())
             .collect(),
         MechanicalFeatureKind::Opening => configuration
             .openings
@@ -52,9 +52,8 @@ pub(super) fn feature_ids(
             .map(|opening| opening.id.clone())
             .collect(),
         MechanicalFeatureKind::GasketSupport => configuration
-            .gasket_layout
+            .gasket_supports
             .iter()
-            .flat_map(|layout| layout.supports.iter())
             .map(|anchor| anchor.id.clone())
             .collect(),
         MechanicalFeatureKind::MagneticRail => configuration

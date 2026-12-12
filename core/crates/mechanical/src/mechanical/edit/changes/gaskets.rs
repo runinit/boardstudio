@@ -3,7 +3,6 @@ use super::super::validation::{
     upsert_item, validate_dimension, validate_gasket_anchor_selection,
     validate_gasket_support_anchors,
 };
-use crate::mechanical::types::is_gasket_architecture;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalDimension};
 
@@ -14,17 +13,14 @@ fn upsert_gasket_anchors(
     mutate: impl Fn(&mut MechanicalGasketAnchor),
     changed: &mut Vec<String>,
 ) -> Result<(), String> {
-    if !is_gasket_architecture(configuration) {
+    if !configuration.architecture.is_gasket() {
         return Err("The current configuration no longer contains gasket supports.".into());
     }
-    let layout = configuration
-        .gasket_layout
-        .get_or_insert_with(crate::mechanical::profiles::default_gasket_layout);
     for source in anchors {
         let mut anchor = source.clone();
         mutate(&mut anchor);
         anchor.placement = Some(GasketPlacement::User);
-        upsert_item(&mut layout.supports, anchor, |entry| &entry.id);
+        upsert_item(&mut configuration.gasket_supports, anchor, |entry| &entry.id);
     }
     changed.push(support_id.to_owned());
     Ok(())
@@ -105,12 +101,10 @@ pub(super) fn try_apply(
             )?;
         }
         MechanicalChange::ResetGasketPlacement => {
-            if !is_gasket_architecture(configuration) {
+            if !configuration.architecture.is_gasket() {
                 return Err("The current configuration no longer contains gasket supports.".into());
             }
-            if let Some(layout) = &mut configuration.gasket_layout {
-                layout.supports.clear();
-            }
+            configuration.gasket_supports.clear();
         }
         _ => return Ok(None),
     };
