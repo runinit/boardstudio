@@ -379,6 +379,9 @@ fn build_base_bodies(ctx: &CompileContext<'_>, flags: BaseFlags, out: &mut Compi
             )
             .map(|mut plate| {
                 push_opening_ops(&mut plate, &manual, None);
+                // The integrated frame cavity can leave the switch plate as
+                // a separate island from its surrounding frame band.
+                plate.body.allow_multi_shell = true;
                 plate
             })
         } else {
