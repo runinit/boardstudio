@@ -5,7 +5,13 @@ use boardstudio_core::model::ExteriorProfileSpec;
 fn battery_follow_underside_toggles_and_requires_an_envelope() {
     let mut doc = document();
     // No envelope yet: the change is rejected and mutates nothing.
-    assert!(apply_change(&mut doc, MechanicalChange::SetBatteryFollowUnderside(true),).is_err());
+    assert!(
+        apply_change(
+            &mut doc,
+            MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
+        )
+        .is_err()
+    );
     assert!(stored(&doc).battery.is_none());
 
     doc.mechanical.as_mut().unwrap().battery = Some(MechanicalBattery {
@@ -23,11 +29,18 @@ fn battery_follow_underside_toggles_and_requires_an_envelope() {
         preset: None,
     });
     assert_eq!(
-        apply_change(&mut doc, MechanicalChange::SetBatteryFollowUnderside(true),).unwrap(),
+        apply_change(
+            &mut doc,
+            MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
+        )
+        .unwrap(),
         vec!["board"]
     );
     assert!(stored(&doc).battery.as_ref().unwrap().follow_underside);
-    set(&mut doc, MechanicalChange::SetBatteryFollowUnderside(false));
+    set(
+        &mut doc,
+        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(false)),
+    );
     assert!(!stored(&doc).battery.as_ref().unwrap().follow_underside);
 }
 
@@ -138,27 +151,26 @@ fn malformed_dimensions_error_and_mutate_nothing() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::BatteryWidth,
-                value: 30.0,
-            },
+            MechanicalChange::Battery(BatteryChange::SetSize(Vec3 {
+                x: 30.0,
+                y: 6.0,
+                z: 0.0,
+            })),
         )
         .is_err(),
-        "a battery dimension with no envelope errors"
+        "a battery size with no envelope errors"
     );
     assert_eq!(stored(&doc), &before);
 
-    set(&mut doc, MechanicalChange::AddOpening);
+    set(&mut doc, MechanicalChange::Opening(OpeningChange::Add));
     let before = stored(&doc).clone();
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetOpeningDimension {
+            MechanicalChange::Opening(OpeningChange::SetHeight {
                 opening_id: "missing".into(),
-                vertex_id: None,
-                field: MechanicalDimension::OpeningHeight,
-                value: 4.0,
-            },
+                height: 4.0,
+            }),
         )
         .is_err()
     );
@@ -212,7 +224,10 @@ fn enabling_a_wired_battery_uses_reference_defaults_and_preserves_other_settings
     let mut doc = document();
     let before = stored(&doc).clone();
 
-    set(&mut doc, MechanicalChange::SetBatteryEnabled(true));
+    set(
+        &mut doc,
+        MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+    );
 
     let after = stored(&doc);
     assert_eq!(
@@ -262,7 +277,11 @@ fn removing_a_battery_preserves_all_non_battery_settings() {
     });
     let before = stored(&doc).clone();
 
-    let changed = apply_change(&mut doc, MechanicalChange::SetBatteryEnabled(false)).unwrap();
+    let changed = apply_change(
+        &mut doc,
+        MechanicalChange::Battery(BatteryChange::SetEnabled(false)),
+    )
+    .unwrap();
 
     assert_eq!(changed, vec!["board"]);
     let after = stored(&doc);
@@ -301,18 +320,38 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
         follow_underside: false,
         preset: None,
     });
-    for (field, value) in [
-        (MechanicalDimension::BatteryWidth, 31.0),
-        (MechanicalDimension::BatteryDepth, 21.0),
-        (MechanicalDimension::BatteryHeight, 7.0),
-        (MechanicalDimension::BatteryCableWidth, 2.5),
-        (MechanicalDimension::BatteryPositionX, -12.0),
-        (MechanicalDimension::BatteryPositionY, 13.0),
-        (MechanicalDimension::BatteryCableExitX, 30.0),
-        (MechanicalDimension::BatteryCableExitY, -5.0),
-    ] {
-        set(&mut doc, MechanicalChange::SetDimension { field, value });
-    }
+    // The 52-variant flat dimensions collapse into the typed variants:
+    // size fields fold into one `SetSize`, position/exit into `SetPlacement`.
+    let size = stored(&doc).battery.as_ref().unwrap().size;
+    set(
+        &mut doc,
+        MechanicalChange::Battery(BatteryChange::SetSize(Vec3 {
+            x: 31.0,
+            y: 21.0,
+            z: 7.0,
+        })),
+    );
+    set(
+        &mut doc,
+        MechanicalChange::Battery(BatteryChange::SetCableWidth(2.5)),
+    );
+    set(
+        &mut doc,
+        MechanicalChange::Battery(BatteryChange::SetPlacement {
+            at: Vec2 { x: -12.0, y: 13.0 },
+            cable_exit: Vec2 { x: 30.0, y: -5.0 },
+            angle_deg: None,
+        }),
+    );
+    assert_eq!(
+        stored(&doc).battery.as_ref().unwrap().size,
+        Vec3 {
+            x: 31.0,
+            y: 21.0,
+            z: 7.0,
+        }
+    );
+    debug_assert!(size.x == 30.0);
     assert_eq!(
         stored(&doc).battery,
         Some(MechanicalBattery {
@@ -335,10 +374,11 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::BatteryWidth,
-                value: 0.0,
-            },
+            MechanicalChange::Battery(BatteryChange::SetSize(Vec3 {
+                x: 0.0,
+                y: 21.0,
+                z: 7.0,
+            })),
         )
         .is_err(),
         "a non-positive envelope dimension is rejected"
@@ -349,13 +389,14 @@ fn battery_dimensions_update_their_own_fields_and_reject_invalid_values() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetDimension {
-                field: MechanicalDimension::BatteryWidth,
-                value: 1.0,
-            },
+            MechanicalChange::Battery(BatteryChange::SetSize(Vec3 {
+                x: 1.0,
+                y: 21.0,
+                z: 7.0,
+            })),
         )
         .unwrap_err()
-        .contains("removed")
+        .contains("envelope")
     );
 }
 
@@ -372,9 +413,12 @@ fn wireless_transport_rejects_a_manual_battery_toggle() {
     });
 
     assert!(
-        apply_change(&mut doc, MechanicalChange::SetBatteryEnabled(true))
-            .unwrap_err()
-            .contains("Wireless")
+        apply_change(
+            &mut doc,
+            MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+        )
+        .unwrap_err()
+        .contains("Wireless")
     );
     assert!(stored(&doc).battery.is_none());
 }
@@ -398,10 +442,7 @@ fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
     });
     let turned = set(
         &mut doc,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::BatteryAngle,
-            value: 270.0,
-        },
+        MechanicalChange::Battery(BatteryChange::SetAngle(270.0)),
     )
     .battery
     .unwrap();
@@ -419,10 +460,7 @@ fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
     );
     let wrapped = set(
         &mut doc,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::BatteryAngle,
-            value: 360.0,
-        },
+        MechanicalChange::Battery(BatteryChange::SetAngle(360.0)),
     )
     .battery
     .unwrap();
@@ -435,10 +473,7 @@ fn battery_angle_edits_co_rotate_the_cable_exit_and_reject_out_of_range() {
         assert!(
             apply_change(
                 &mut doc,
-                MechanicalChange::SetDimension {
-                    field: MechanicalDimension::BatteryAngle,
-                    value: bad,
-                },
+                MechanicalChange::Battery(BatteryChange::SetAngle(bad)),
             )
             .is_err(),
             "angle {bad} must be rejected"
@@ -452,19 +487,48 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
     let mut doc = document();
     switch_to_gasket(&mut doc);
 
-    assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureDrive(ScrewDrive::Torx),
-        ))
-        .drive,
-        ScrewDrive::Torx
-    );
+    // The 8 retired `SetClosure*` field setters now ride on `SetArchitecture`:
+    // every hardware field is authored inside the gasket closure spec, and the
+    // architecture validation rejects out-of-range values in the same commit.
+    fn architecture_with(mutate: impl FnOnce(&mut InternalClosureHardware)) -> MechanicalChange {
+        let mut hardware = CaseClosureSpec::default_screws()
+            .screw_hardware()
+            .expect("default screw hardware")
+            .clone();
+        mutate(&mut hardware);
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Screws {
+                hardware_id: None,
+                hardware: Box::new(hardware),
+            },
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: None,
+        })
+    }
+    fn current(doc: &ProjectDoc) -> InternalClosureHardware {
+        screw_hardware_of(stored(doc)).clone()
+    }
+    fn apply_hardware(
+        doc: &mut ProjectDoc,
+        mutate: impl FnOnce(&mut InternalClosureHardware),
+    ) -> MechanicalConfiguration {
+        set(doc, architecture_with(mutate))
+    }
 
-    set(
-        &mut doc,
-        MechanicalChange::SetClosureInsertPreset("m2-4".into()),
-    );
+    apply_hardware(&mut doc, |hardware| hardware.drive = ScrewDrive::Torx);
+    assert_eq!(screw_hardware_of(stored(&doc)).drive, ScrewDrive::Torx);
+
+    apply_hardware(&mut doc, |hardware| {
+        *hardware = hardware
+            .clone()
+            .with_insert_preset("m2-4")
+            .expect("m2-4 insert preset is known");
+    });
     let hardware = screw_hardware_of(stored(&doc));
     assert_eq!(hardware.id, "custom-m2-4");
     assert_eq!(hardware.thread, "M2 × 0.4");
@@ -479,81 +543,84 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
     assert_eq!(hardware.hole_diameter, 2.2);
     assert_eq!(hardware.head_diameter, 4.0);
     assert_eq!(hardware.head_height, 1.0);
+    let mut rejected = current(&doc);
+    rejected
+        .with_insert_preset("nope")
+        .expect_err("an unknown preset is rejected");
+    // The preset is gone from the vocabulary, so the equivalent invalid
+    // architecture is an empty offered screw-length set.
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetClosureInsertPreset("nope".into()),
+            architecture_with(|hardware| {
+                hardware.screw_lengths = vec![];
+            })
         )
         .is_err()
     );
 
+    apply_hardware(&mut doc, |hardware| {
+        hardware.installation = InsertInstallation::Tapped;
+    });
     assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureInstallation(InsertInstallation::Tapped),
-        ))
-        .installation,
+        screw_hardware_of(stored(&doc)).installation,
         InsertInstallation::Tapped
     );
+    apply_hardware(&mut doc, |hardware| hardware.thread = "M3 × 0.5".into());
+    assert_eq!(screw_hardware_of(stored(&doc)).thread, "M3 × 0.5");
+    apply_hardware(&mut doc, |hardware| {
+        hardware.head_profile = ScrewHeadProfile::Countersunk;
+    });
     assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureThread("M3 × 0.5".into()),
-        ))
-        .thread,
-        "M3 × 0.5"
-    );
-    assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureHeadProfile(ScrewHeadProfile::Countersunk),
-        ))
-        .head_profile,
+        screw_hardware_of(stored(&doc)).head_profile,
         ScrewHeadProfile::Countersunk
     );
+    apply_hardware(&mut doc, |hardware| {
+        hardware.length_datum = ScrewLengthDatum::Overall;
+    });
     assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureLengthDatum(ScrewLengthDatum::Overall),
-        ))
-        .length_datum,
+        screw_hardware_of(stored(&doc)).length_datum,
         ScrewLengthDatum::Overall
     );
 
+    apply_hardware(&mut doc, |hardware| {
+        hardware.screw_lengths = vec![9.0, 11.0];
+    });
     assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureScrewLengths(vec![9.0, 11.0]),
-        ))
-        .screw_lengths,
+        screw_hardware_of(stored(&doc)).screw_lengths,
         vec![9.0, 11.0]
     );
+    apply_hardware(&mut doc, |hardware| hardware.fixed_length = Some(9.0));
+    assert_eq!(screw_hardware_of(stored(&doc)).fixed_length, Some(9.0));
+    apply_hardware(&mut doc, |hardware| {
+        hardware.screw_lengths = vec![10.0, 12.0];
+        hardware.fixed_length = Some(9.0);
+    });
     assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureFixedLength(Some(9.0)),
-        ))
-        .fixed_length,
-        Some(9.0)
-    );
-    assert_eq!(
-        screw_hardware_of(&set(
-            &mut doc,
-            MechanicalChange::SetClosureScrewLengths(vec![10.0, 12.0]),
-        ))
-        .fixed_length,
+        screw_hardware_of(stored(&doc)).fixed_length,
         None,
         "a length no longer offered clears the fixed choice"
     );
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetClosureFixedLength(Some(13.0)),
+            architecture_with(|hardware| {
+                hardware.screw_lengths = vec![10.0, 12.0];
+                hardware.fixed_length = Some(13.0);
+            })
         )
         .is_err(),
         "a length outside the offered set is rejected"
     );
-    assert!(apply_change(&mut doc, MechanicalChange::SetClosureScrewLengths(vec![]),).is_err());
+    assert!(
+        apply_change(
+            &mut doc,
+            architecture_with(|hardware| {
+                hardware.screw_lengths = vec![];
+            })
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -562,9 +629,9 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddCriticalFit {
+            MechanicalChange::CriticalFit(CriticalFitChange::Add {
                 part_id: "plate".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "case-critical-fit-1"]
@@ -578,11 +645,10 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetCriticalFitText {
+            MechanicalChange::CriticalFit(CriticalFitChange::SetLabel {
                 fit_id: "case-critical-fit-1".into(),
-                field: MechanicalCriticalFitTextField::Label,
                 value: "Width".into(),
-            },
+            }),
         )
         .critical_fits
         .as_ref()
@@ -593,11 +659,10 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetCriticalFitPoint {
+            MechanicalChange::CriticalFit(CriticalFitChange::SetTo {
                 fit_id: "case-critical-fit-1".into(),
-                field: MechanicalDimension::CriticalFitToX,
-                value: 15.0,
-            },
+                at: Vec2 { x: 15.0, y: 0.0 },
+            }),
         )
         .critical_fits
         .as_ref()
@@ -609,9 +674,9 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveCriticalFit {
+            MechanicalChange::CriticalFit(CriticalFitChange::Remove {
                 fit_id: "case-critical-fit-1".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "case-critical-fit-1"]
@@ -621,10 +686,10 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddHardware {
+            MechanicalChange::Hardware(HardwareChange::Add {
                 part_id: "plate".into(),
                 feature_id: "feature".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "case-mechanical-hardware-1"]
@@ -637,11 +702,10 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetHardwareDimension {
+            MechanicalChange::Hardware(HardwareChange::SetQuantity {
                 hardware_id: "case-mechanical-hardware-1".into(),
-                field: MechanicalDimension::HardwareQuantity,
-                value: 6.0,
-            },
+                value: 6,
+            }),
         )
         .unwrap(),
         vec!["board", "case-mechanical-hardware-1"]
@@ -650,11 +714,11 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetHardwareText {
+            MechanicalChange::Hardware(HardwareChange::SetText {
                 hardware_id: "case-mechanical-hardware-1".into(),
                 field: MechanicalHardwareTextField::Designation,
                 value: "M2 screw".into(),
-            },
+            }),
         )
         .hardware
         .as_ref()
@@ -665,9 +729,9 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveHardware {
+            MechanicalChange::Hardware(HardwareChange::Remove {
                 hardware_id: "case-mechanical-hardware-1".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "case-mechanical-hardware-1"]
@@ -676,9 +740,9 @@ fn critical_fits_and_hardware_apply_and_report_their_own_ids() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveHardware {
+            MechanicalChange::Hardware(HardwareChange::Remove {
                 hardware_id: "missing".into(),
-            },
+            }),
         )
         .is_err()
     );

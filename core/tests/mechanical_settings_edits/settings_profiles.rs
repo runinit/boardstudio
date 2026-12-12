@@ -21,10 +21,10 @@ fn the_first_switch_profile_assignment_counts_as_a_family_change() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::AssignSwitchProfile {
+            MechanicalChange::Profile(ProfileChange::AssignSwitch {
                 definition_id: "switch-mx".into(),
                 family: MechanicalSwitchFamily::ChocV1,
-            },
+            }),
         )
         .plate_thickness,
         1.3,
@@ -34,10 +34,10 @@ fn the_first_switch_profile_assignment_counts_as_a_family_change() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::AssignSwitchProfile {
+            MechanicalChange::Profile(ProfileChange::AssignSwitch {
                 definition_id: "switch-mx-2".into(),
                 family: MechanicalSwitchFamily::ChocV1,
-            },
+            }),
         )
         .plate_thickness,
         1.3,
@@ -63,10 +63,10 @@ fn stabilizer_profile_and_kind_apply() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::AssignStabilizerProfile {
+            MechanicalChange::Profile(ProfileChange::AssignStabilizer {
                 definition_id: "stab-mx-2u".into(),
                 source: MechanicalBuiltinProfile::MxStab2u,
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "stab-mx-2u"]
@@ -104,10 +104,10 @@ fn a_placed_custom_stabilizer_definition_accepts_a_profile() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::AssignStabilizerProfile {
+            MechanicalChange::Profile(ProfileChange::AssignStabilizer {
                 definition_id: "stab-mx-2u".into(),
                 source: MechanicalBuiltinProfile::MxStab2u,
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "stab-mx-2u"]
@@ -152,9 +152,9 @@ fn profile_update_and_removal_follow_the_current_definition() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::AssignImportedGeometryProfile {
+            MechanicalChange::Profile(ProfileChange::AssignImportedGeometry {
                 definition_id: "imported".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "imported"]
@@ -175,7 +175,11 @@ fn profile_update_and_removal_follow_the_current_definition() {
         source_ids: vec!["geometry-70".into()],
     });
     assert_eq!(
-        apply_change(&mut doc, MechanicalChange::UpdateProfile(updated.clone())).unwrap(),
+        apply_change(
+            &mut doc,
+            MechanicalChange::Profile(ProfileChange::Update(updated.clone())),
+        )
+        .unwrap(),
         vec!["board", "imported"]
     );
     assert_eq!(stored(&doc).profiles[1], updated);
@@ -183,9 +187,9 @@ fn profile_update_and_removal_follow_the_current_definition() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveProfile {
+            MechanicalChange::Profile(ProfileChange::Remove {
                 definition_id: "imported".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "imported"]
@@ -194,9 +198,9 @@ fn profile_update_and_removal_follow_the_current_definition() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveProfile {
+            MechanicalChange::Profile(ProfileChange::Remove {
                 definition_id: "imported".into(),
-            },
+            }),
         )
         .unwrap_err()
         .contains("no longer assigned")
@@ -204,9 +208,9 @@ fn profile_update_and_removal_follow_the_current_definition() {
 
     set(
         &mut doc,
-        MechanicalChange::RemoveProfile {
+        MechanicalChange::Profile(ProfileChange::Remove {
             definition_id: "library-switch".into(),
-        },
+        }),
     );
     assert!(stored(&doc).profiles.is_empty());
 }
@@ -228,10 +232,10 @@ fn profile_assignment_rejects_a_part_on_another_board_and_a_duplicate_target() {
     assert!(
         apply_change(
             &mut other,
-            MechanicalChange::AssignSwitchProfile {
+            MechanicalChange::Profile(ProfileChange::AssignSwitch {
                 definition_id: "switch-mx".into(),
                 family: MechanicalSwitchFamily::Mx,
-            },
+            }),
         )
         .unwrap_err()
         .contains("not available")
@@ -269,10 +273,10 @@ fn profile_assignment_rejects_a_part_on_another_board_and_a_duplicate_target() {
     assert!(
         apply_change(
             &mut duplicate,
-            MechanicalChange::AssignSwitchProfile {
+            MechanicalChange::Profile(ProfileChange::AssignSwitch {
                 definition_id: "switch-mx".into(),
                 family: MechanicalSwitchFamily::Mx,
-            },
+            }),
         )
         .unwrap_err()
         .contains("already assigned")
@@ -376,7 +380,7 @@ fn outline_classification_covers_the_projection_changes() {
             false,
         ),
         (MechanicalChange::Enable, true),
-        (MechanicalChange::AddOpening, true),
+        (MechanicalChange::Opening(OpeningChange::Add), true),
         (
             MechanicalChange::SetDimension {
                 field: MechanicalDimension::Clearance,
@@ -385,10 +389,10 @@ fn outline_classification_covers_the_projection_changes() {
             true,
         ),
         (
-            MechanicalChange::AssignSwitchProfile {
+            MechanicalChange::Profile(ProfileChange::AssignSwitch {
                 definition_id: "switch-mx".into(),
                 family: MechanicalSwitchFamily::Mx,
-            },
+            }),
             true,
         ),
     ] {

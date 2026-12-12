@@ -12,8 +12,10 @@
 use crate::support::fixture;
 use crate::support::session;
 use boardstudio_core::mechanical::change::{
-    MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension, MechanicalEdit,
-    MechanicalHardwareTextField, MechanicalMountCollection, MechanicalTarget,
+    BatteryChange, CriticalFitChange, GasketSupportChange, HardwareChange, MechanicalChange,
+    MechanicalCriticalFitTextField, MechanicalDimension, MechanicalEdit,
+    MechanicalHardwareTextField, MechanicalTarget, MountChange, MountCollection, OpeningChange,
+    PairChange, PartMountingChange, ProcessChange, ProfileChange,
 };
 use boardstudio_core::mechanical::default_plate_foam_thickness;
 use boardstudio_core::mechanical::edit::{affects_outline, apply, requires_projection};

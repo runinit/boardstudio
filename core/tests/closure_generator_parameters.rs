@@ -14,7 +14,7 @@ use boardstudio_core::artifact::kicad;
 use boardstudio_core::generators;
 use boardstudio_core::mechanical::change::{
     MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalFeatureCorrespondence,
-    MechanicalTarget,
+    MechanicalTarget, MountChange, MountCollection, PairChange,
 };
 use boardstudio_core::model::{
     Board, ClosureMount, ClosureMountKind, Contour, ExportTarget, HardwareConfiguration,
@@ -248,7 +248,7 @@ fn a_boss_diameter_that_is_not_a_clean_decimal_renders_on_a_flipped_linked_pair(
     });
     apply(
         &mut document,
-        MechanicalChange::LinkMirrorPair {
+        MechanicalChange::Pair(PairChange::Link {
             pair_id: "pair-left-right".into(),
             members: ["left".into(), "right".into()],
             mapping: Pose2 {
@@ -262,7 +262,7 @@ fn a_boss_diameter_that_is_not_a_clean_decimal_renders_on_a_flipped_linked_pair(
                 second_feature_id: "closure-1".into(),
                 source_instance_id: None,
             }],
-        },
+        }),
     );
     assert!(
         generated_parts(&document).len() >= 2,

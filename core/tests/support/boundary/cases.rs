@@ -120,10 +120,25 @@ pub fn core_requests() -> Vec<Value> {
         "command": { "baseRevision": 14, "transactionId": "mechanical-enable", "phase": "commit", "targetIds": ["board"],
             "operation": mechanical_operation(json!("enable")) },
     }));
-    let closure = json!({ "add-suggested-closure-mounts": [
-        { "id": "left-front", "at": { "x": -30, "y": 25 }, "kind": "hole", "holeDiameter": 2.2 },
-        { "id": "left-back", "at": { "x": 12.5, "y": -7.25 }, "kind": "hole", "holeDiameter": 2.2 },
-    ] });
+    // Domain-scoped vocabulary: the mount-domain editor wraps its own
+    // sub-command, and suggested closures carry the typed `ClosureMount`
+    // envelope (`closureKind` + flattened `mount`).
+    let closure = json!({ "mount": { "add-suggested-closures": [
+        {
+            "closureKind": "screw",
+            "id": "left-front",
+            "at": { "x": -30, "y": 25 },
+            "kind": "hole",
+            "holeDiameter": 2.2,
+        },
+        {
+            "closureKind": "screw",
+            "id": "left-back",
+            "at": { "x": 12.5, "y": -7.25 },
+            "kind": "hole",
+            "holeDiameter": 2.2,
+        },
+    ] } });
     for phase in ["preview", "commit"] {
         requests.push(json!({
             "id": format!("mechanical-closure-{phase}"), "kind": "edit",
