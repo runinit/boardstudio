@@ -3436,3 +3436,76 @@ fn screw_hardware(doc: &ProjectDoc) -> &InternalClosureHardware {
 }
 
 mod reset_tests;
+
+#[test]
+fn removing_a_paired_half_raises_the_survivors_identity_floor_like_unlink() {
+    // An opening added on the left half joins the pair, so the right half shows an
+    // identity its own counter never issued.
+    let mut doc = linked_document();
+    apply_instance(&mut doc, MechanicalChange::Opening(OpeningChange::Add)).unwrap();
+    let own = stored_instance(&doc, "right").next_opening_identity;
+    assert!(own < stored_instance(&doc, "left").next_opening_identity);
+    let mut unlinked = doc.clone();
+    apply_instance(
+        &mut unlinked,
+        MechanicalChange::Pair(PairChange::Unlink {
+            instance_id: "left".into(),
+        }),
+    )
+    .unwrap();
+    apply_instance(
+        &mut doc,
+        MechanicalChange::Pair(PairChange::RemovePhysicalInstance),
+    )
+    .unwrap();
+    let survivor = stored_instance(&doc, "right").next_opening_identity;
+    assert!(
+        survivor > own,
+        "the survivor reserves the pair's identities"
+    );
+    assert_eq!(
+        survivor,
+        stored_instance(&unlinked, "right").next_opening_identity,
+        "Remove physical instance and Unlink materialize the same identity floor"
+    );
+}
+
+#[test]
+fn leaving_a_gasket_from_a_paired_half_deletes_linked_gasket_closures_from_the_pair() {
+    let mut doc = linked_document();
+    let pair = &mut doc.hardware.as_mut().unwrap().pairs[0];
+    pair.construction.architecture = snug_plate_tab_gasket();
+    features::add_linked_feature(
+        pair,
+        crate::model::MechanicalFeature {
+            id: "closure-1".into(),
+            kind: MechanicalFeatureKind::ClosureMount,
+            author: "left".into(),
+            value: MechanicalFeatureValue::ClosureMount {
+                closure: crate::model::ClosureMount::new(
+                    crate::model::ClosureMountKind::GasketScrew,
+                    mount("closure-1", 4.0, 3.0),
+                ),
+            },
+            members: Vec::new(),
+        },
+    )
+    .unwrap();
+    // The architecture edit is scoped to shared construction, but leaving the
+    // gasket prunes its screw closures, so the linked closure is deleted too.
+    // Without a template no closure initialization widens the sync on its own.
+    let changed = apply_plain(
+        &mut doc,
+        instance_target(),
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::default()),
+    )
+    .unwrap();
+    let pair = &pairs(&doc)[0];
+    assert!(pair.construction.architecture.is_tray());
+    assert!(
+        pair.features
+            .iter()
+            .all(|feature| feature.kind != MechanicalFeatureKind::ClosureMount)
+    );
+    assert!(changed.iter().any(|id| id == "right"), "{changed:?}");
+}

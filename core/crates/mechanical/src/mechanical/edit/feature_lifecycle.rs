@@ -4,6 +4,7 @@ use super::super::features;
 use super::super::inputs::{effective_document_with_contours, effective_inputs};
 use super::projection::project_changed;
 use super::types::{instance_configuration_mut, pair_at, pair_owner_ids, physical_hardware};
+use crate::mechanical::gasket::shared;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{
     MechanicalChange, MechanicalEdit, MechanicalTarget, PairChange,
@@ -379,9 +380,13 @@ pub(super) fn feature_member_id<'a>(
 ///
 /// Magnetic rails authored on one half carry the author's `region_id`,
 /// `outline_key`, and perimeter `anchor`. When materialized on the derived half
-/// (make-local, authorship transfer, rejoin, unlink, or dissolve), resolve
-/// the destination assembly on its contours so the local `MagneticRailAnchor`
-/// targets the destination region and re-resolves cleanly without corner errors.
+/// (make-local, authorship transfer, rejoin, unlink, or dissolve), the rail's
+/// reflected position - resolved once on the author's contours, live or
+/// suppressed - is projected onto the destination assembly's gasket tracks, so
+/// the local `MagneticRailAnchor` targets the destination region and re-resolves
+/// cleanly without corner errors. This is the same projection the destination
+/// resolver applies to a live reflected rail. Every other feature, and a rail
+/// that cannot be reflected or projected, keeps its visible value.
 pub(super) fn materialize_feature_value(
     doc: &ProjectDoc,
     board_contours: &[BoardContours],
@@ -392,126 +397,78 @@ pub(super) fn materialize_feature_value(
     let Some(visible) = feature_visible_value(pair, feature, instance_id)? else {
         return Ok(None);
     };
-    if feature.kind == MechanicalFeatureKind::MagneticRail && feature.author != instance_id {
-        let target = MechanicalTarget::Instance {
-            instance_id: instance_id.to_owned(),
-        };
-        let (effective_doc, contours) =
-            effective_document_with_contours(doc, &target, board_contours)?;
-        if !contours.is_empty()
-            && let Some(member_feature_id) = feature_member_id(feature, instance_id)
-        {
-            let (unlinked, suppressed) = match &feature.value {
-                MechanicalFeatureValue::MagneticRail { rail } => (rail.unlinked, rail.suppressed),
-                _ => (false, false),
-            };
-            let assembly = crate::mechanical::resolve(&effective_doc, &contours);
-            if let Some(resolved) = assembly
-                .magnetic_rails
-                .iter()
-                .find(|rail| rail.id == member_feature_id)
-            {
-                return Ok(Some(MechanicalFeatureValue::MagneticRail {
-                    rail: MagneticRailAnchor {
-                        id: resolved.id.clone(),
-                        region_id: resolved.region_id.clone(),
-                        outline_key: resolved.outline_key.clone(),
-                        anchor: resolved.anchor,
-                        length: Some(resolved.length),
-                        placement: Some(GasketPlacement::User),
-                        unlinked,
-                        suppressed,
-                    },
-                }));
-            }
-            let project_onto_destination = |at: Vec2, fallback_key: String| {
-                let (dest_region_id, dest_anchor) =
-                    crate::mechanical::gasket::shared::project_anchor_on_tracks(
-                        &assembly.gasket_tracks,
-                        at,
-                    )?;
-                let nominal = if !assembly.nominal_plate_contours.is_empty() {
-                    assembly.nominal_plate_contours.as_slice()
-                } else {
-                    contours.as_slice()
-                };
-                let dest_rings = crate::mechanical::gasket::shared::outer_rings(nominal);
-                let board_id = effective_doc
-                    .mechanical
-                    .as_ref()
-                    .map(|cfg| cfg.board_id.as_str())
-                    .unwrap_or_default();
-                let dest_outline_key = dest_rings
-                    .iter()
-                    .enumerate()
-                    .find(|(index, ring)| {
-                        crate::mechanical::gasket::shared::region_id(
-                            &effective_doc,
-                            board_id,
-                            ring,
-                            *index,
-                        ) == dest_region_id
-                    })
-                    .map(|(_, ring)| crate::mechanical::gasket::shared::outline_key(ring))
-                    .unwrap_or(fallback_key);
-                Some((dest_region_id, dest_outline_key, dest_anchor))
-            };
-            if suppressed
-                && let Some(config) = effective_doc.mechanical.as_ref()
-                && let Ok(pair_features) = crate::mechanical::inputs::resolved_pair_gasket_features(
-                    doc,
-                    board_contours,
-                    &target,
-                    config,
-                )
-                && let Some(reflected_sup) = pair_features
-                    .suppressed_magnetic_rails
-                    .into_iter()
-                    .find(|sup| sup.id == member_feature_id)
-                && let Some((dest_region_id, dest_outline_key, dest_anchor)) =
-                    project_onto_destination(reflected_sup.at, String::new())
-            {
-                return Ok(Some(MechanicalFeatureValue::MagneticRail {
-                    rail: MagneticRailAnchor {
-                        id: reflected_sup.id,
-                        region_id: dest_region_id,
-                        outline_key: dest_outline_key,
-                        anchor: dest_anchor,
-                        length: reflected_sup.length,
-                        placement: Some(GasketPlacement::User),
-                        unlinked,
-                        suppressed: true,
-                    },
-                }));
-            }
-            // When author contours were supplied externally via `board_contours`
-            // (distinct two-board pairs without stored `doc.outlines`), resolve the
-            // reflected rail through `effective_inputs` and project it onto this
-            // half's resolved perimeter tracks.
-            if let Ok(inputs) = effective_inputs(doc, board_contours, &target)
-                && let Some(reflected) = inputs
-                    .magnetic_rails
-                    .into_iter()
-                    .find(|rail| rail.id == member_feature_id)
-                && let Some((dest_region_id, dest_outline_key, dest_anchor)) =
-                    project_onto_destination(reflected.at, reflected.outline_key)
-            {
-                return Ok(Some(MechanicalFeatureValue::MagneticRail {
-                    rail: MagneticRailAnchor {
-                        id: reflected.id,
-                        region_id: dest_region_id,
-                        outline_key: dest_outline_key,
-                        anchor: dest_anchor,
-                        length: Some(reflected.length),
-                        placement: Some(GasketPlacement::User),
-                        unlinked,
-                        suppressed,
-                    },
-                }));
-            }
-        }
+    let (MechanicalFeatureValue::MagneticRail { rail: authored }, Some(member_feature_id)) =
+        (&feature.value, feature_member_id(feature, instance_id))
+    else {
+        return Ok(Some(visible));
+    };
+    if feature.author == instance_id {
+        return Ok(Some(visible));
     }
-    Ok(Some(visible))
+    let target = MechanicalTarget::Instance {
+        instance_id: instance_id.to_owned(),
+    };
+    let (effective_doc, contours) = effective_document_with_contours(doc, &target, board_contours)?;
+    let Some(configuration) = effective_doc.mechanical.as_ref() else {
+        return Ok(Some(visible));
+    };
+    if contours.is_empty() {
+        return Ok(Some(visible));
+    }
+    let Ok(reflected) = crate::mechanical::inputs::resolved_pair_gasket_features(
+        doc,
+        board_contours,
+        &target,
+        configuration,
+    ) else {
+        return Ok(Some(visible));
+    };
+    let reflected = if authored.suppressed {
+        reflected
+            .suppressed_magnetic_rails
+            .into_iter()
+            .find(|rail| rail.id == member_feature_id)
+            .map(|rail| (rail.at, rail.length, String::new()))
+    } else {
+        reflected
+            .magnetic_rails
+            .into_iter()
+            .find(|rail| rail.id == member_feature_id)
+            .map(|rail| (rail.at, Some(rail.length), rail.outline_key))
+    };
+    let Some((at, length, fallback_key)) = reflected else {
+        return Ok(Some(visible));
+    };
+    let assembly = crate::mechanical::resolve(&effective_doc, &contours);
+    let Some((region_id, anchor)) = shared::project_anchor_on_tracks(&assembly.gasket_tracks, at)
+    else {
+        return Ok(Some(visible));
+    };
+    let nominal = if assembly.nominal_plate_contours.is_empty() {
+        contours.as_slice()
+    } else {
+        assembly.nominal_plate_contours.as_slice()
+    };
+    let board_id = configuration.board_id.as_str();
+    let outline_key = shared::outer_rings(nominal)
+        .iter()
+        .enumerate()
+        .find(|(index, ring)| {
+            shared::region_id(&effective_doc, board_id, ring, *index) == region_id
+        })
+        .map_or(fallback_key, |(_, ring)| shared::outline_key(ring));
+    Ok(Some(MechanicalFeatureValue::MagneticRail {
+        rail: MagneticRailAnchor {
+            id: member_feature_id.to_owned(),
+            region_id,
+            outline_key,
+            anchor,
+            length,
+            placement: Some(GasketPlacement::User),
+            unlinked: authored.unlinked,
+            suppressed: authored.suppressed,
+        },
+    }))
 }
 
 /// One half's visible geometry for a linked feature, or `None` when that half

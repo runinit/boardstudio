@@ -5,7 +5,7 @@ use super::super::inputs::{effective_document_with_contours, effective_inputs_in
 use super::super::resolve::resolve;
 use super::types::{
     AUTO_CLOSURE_PREFIX, GENERATED_DEFINITION_PREFIX, GENERATED_PART_PREFIX,
-    instance_configuration_mut, pair_index, pair_owner_ids,
+    instance_configuration_mut, pair_index, pair_owner_ids, persist,
 };
 use crate::mechanical::types::resolve_target;
 use crate::model::*;
@@ -89,10 +89,10 @@ pub(super) fn project_changed(
 /// Resolves the assembly from the proposed document and materializes its
 /// suggested closure mounts onto the proposed configuration.
 ///
-/// The caller must already have persisted the proposed configuration into the
-/// target slot so [`effective_document_with_contours`] resolves the same stack the user is
+/// `doc` must hold the proposed configuration in the target slot so
+/// [`effective_document_with_contours`] resolves the same stack the user is
 /// configuring. Persisted mounts keep the resolver's dimensions and positions.
-pub(super) fn initialize_closure_mounts(
+fn initialize_closure_mounts(
     doc: &ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
@@ -118,19 +118,25 @@ pub(super) fn closure_proposals(mut closures: Vec<ClosureMount>) -> Vec<ClosureM
 /// proposes for itself: the pair's closure mounts are proposed once, from its construction
 /// source, and linked to the pair (see [`link_pair_closure_proposals`]), so the half stores an
 /// empty list of its own. `changed` gains the pair's ids when the pair gains closure mounts.
+///
+/// Proposals resolve from `configuration`, the edit's proposed stack, as if it were already
+/// stored in the target slot; the caller persists it once with the returned list.
 pub(super) fn initialize_target_closures(
     doc: &mut ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
+    configuration: &MechanicalConfiguration,
     changed: &mut Vec<String>,
 ) -> Result<Vec<ClosureMount>, String> {
+    let mut proposed = doc.clone();
+    persist(&mut proposed, target, configuration.clone())?;
     if let Some(pair_index) = paired_index(doc, target) {
-        if link_pair_closure_proposals(doc, board_contours, pair_index)? {
+        if link_pair_closure_proposals(doc, &proposed, board_contours, pair_index)? {
             changed.extend(pair_owner_ids(doc, pair_index)?);
         }
         return Ok(Vec::new());
     }
-    initialize_closure_mounts(doc, board_contours, target)
+    initialize_closure_mounts(&proposed, board_contours, target)
 }
 
 /// Proposes a pair's closure mounts once, from its construction source, and links them.
@@ -142,12 +148,16 @@ pub(super) fn initialize_target_closures(
 /// stored twice. The other half's stored closure list is left as it is: it is hardware that half
 /// carries, and linking does not delete it. A pair that already has closure mounts proposes
 /// nothing, and neither does a pair whose source is a gasket. Returns whether mounts were linked.
-pub(super) fn link_pair_closure_proposals(
+///
+/// The proposals read `proposed`, the document with the edit's stack in its target slot; the
+/// linked mounts and the source's empty list are written to `doc`.
+fn link_pair_closure_proposals(
     doc: &mut ProjectDoc,
+    proposed: &ProjectDoc,
     board_contours: &[BoardContours],
     pair_index: usize,
 ) -> Result<bool, String> {
-    let pair = doc
+    let pair = proposed
         .hardware
         .as_ref()
         .and_then(|hardware| hardware.pairs.get(pair_index))
@@ -156,12 +166,13 @@ pub(super) fn link_pair_closure_proposals(
     let target = MechanicalTarget::Instance {
         instance_id: source.clone(),
     };
-    let configuration = effective_inputs_inner(doc, board_contours, &target, false)?.configuration;
+    let configuration =
+        effective_inputs_inner(proposed, board_contours, &target, false)?.configuration;
     if configuration.architecture.is_gasket() {
         return Ok(false);
     }
     let expected_kind = configuration.architecture.expected_closure_mount_kind();
-    let has_active_linked_closure = doc
+    let has_active_linked_closure = proposed
         .hardware
         .as_ref()
         .and_then(|hardware| hardware.pairs.get(pair_index))
@@ -182,9 +193,9 @@ pub(super) fn link_pair_closure_proposals(
     }
     let mounts = match configuration.effective_closure_mounts() {
         Some(mounts) => mounts,
-        None => initialize_closure_mounts(doc, board_contours, &target)?,
+        None => initialize_closure_mounts(proposed, board_contours, &target)?,
     };
-    let mut pair_taken: std::collections::BTreeSet<String> = doc
+    let mut pair_taken: std::collections::BTreeSet<String> = proposed
         .hardware
         .as_ref()
         .and_then(|hardware| {

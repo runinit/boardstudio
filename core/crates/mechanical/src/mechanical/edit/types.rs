@@ -1,6 +1,7 @@
 //! Shared constants, disposition types, and document accessors for mechanical edits.
 
 use crate::model::*;
+use boardstudio_model::mechanical::change::MechanicalTarget;
 
 pub(super) const GENERATED_PART_PREFIX: &str = "case-closure/";
 pub(super) const GENERATED_DEFINITION_PREFIX: &str = "assembly-closure/definition/";
@@ -62,6 +63,40 @@ pub(super) fn feature_ids(
             .flatten()
             .map(|rail| rail.id.clone())
             .collect(),
+    }
+}
+
+/// Writes the effective configuration back to the target's stored slot.
+///
+/// Canonical edits write `doc.mechanical`; instance edits write that instance's
+/// `mechanical`. The stored value is the effective configuration the patch
+/// produced, matching the adapter's `prepare_document` + `persist_configuration`
+/// sequence.
+pub(super) fn persist(
+    doc: &mut ProjectDoc,
+    target: &MechanicalTarget,
+    configuration: MechanicalConfiguration,
+) -> Result<(), String> {
+    match target {
+        MechanicalTarget::Board { board_id } => {
+            if !doc.boards.iter().any(|board| board.id == *board_id) {
+                return Err("Board is unavailable".into());
+            }
+            doc.mechanical = Some(configuration);
+            doc.mechanical_disabled = false;
+            Ok(())
+        }
+        MechanicalTarget::Instance { instance_id } => {
+            let hardware = physical_hardware_mut(doc)?;
+            let instance = hardware
+                .instances
+                .iter_mut()
+                .find(|instance| instance.id == *instance_id)
+                .ok_or("The selected physical instance is unavailable")?;
+            instance.mechanical = Some(configuration);
+            instance.mechanical_disabled = false;
+            Ok(())
+        }
     }
 }
 
