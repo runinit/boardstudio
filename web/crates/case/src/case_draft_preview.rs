@@ -190,7 +190,7 @@ mod tests {
     use super::*;
     use crate::draft_mesh::{analytic_edge_set, triangle_feature_edge_set};
     use boardstudio_application::{CoreEngine, SessionEpoch, SnapshotToken};
-    use boardstudio_model::model::{EnclosureArchitecture, ProjectDoc, TwoPieceSpec};
+    use boardstudio_model::model::{EnclosureArchitecture, TwoPieceSpec};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, empty_scene};
     use std::sync::Arc;
 
