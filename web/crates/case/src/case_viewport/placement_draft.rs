@@ -15,11 +15,13 @@ use crate::case_gesture_math::{
     move_gasket_support, move_magnetic_rail, rail_length_bounds, resize_gasket_support,
     resize_magnetic_rail, supports_equal_positions, validate_gasket_support_length,
 };
-use crate::mechanical_settings::MechanicalMountCollection as Collection;
+use crate::mechanical_settings::MountCollection as Collection;
 use crate::runtime::Runtime;
 use crate::shared_viewer::{TransientView, TransientViewSnapshot, Viewport3dControlBridge};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
-use boardstudio_core_mechanical::mechanical::change::MechanicalTarget;
+use boardstudio_core_mechanical::mechanical::change::{
+    MechanicalChange, MechanicalEdit, MechanicalTarget, MountChange,
+};
 use boardstudio_core_mechanical::mechanical::edit::{MechanicalEditDisposition, preview_edits};
 use boardstudio_core_mechanical::mechanical::gasket::{
     current_straight_rail_run, straight_rail_runs,
@@ -30,10 +32,10 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 };
 use boardstudio_core_mechanical::mechanical::resolve;
 use boardstudio_model::model::{
-    BoardContours, CaseClosureSpec, Contour, EditOperation, EnclosureArchitecture,
-    ExteriorProfileSpec, MagneticRailAnchor, MechanicalAssembly, MechanicalConfiguration,
-    MechanicalGasketSupport, MechanicalGasketTrack, ModularAttachments, PartDefinition,
-    PlateMethod, ProjectDoc, Vec2,
+    BoardContours, CaseClosureSpec, ClosureMount, ClosureMountKind, Contour, EditOperation,
+    EnclosureArchitecture, ExteriorProfileSpec, MagneticRailAnchor, MechanicalAssembly,
+    MechanicalConfiguration, MechanicalGasketSupport, MechanicalGasketTrack, ModularAttachments,
+    PartDefinition, PlateMethod, ProjectDoc, Vec2,
 };
 use boardstudio_web_runtime::captured_case::{
     captured_case_inputs_cached, effective_inputs_cached, live_clearance_snapshot_cached,
@@ -160,6 +162,9 @@ pub(crate) struct PlacementDraftSession {
     pub evaluator: PlacementEvaluator,
     pub tracks: Vec<MechanicalGasketTrack>,
     pub config: MechanicalConfiguration,
+    /// Typed closure mounts behind the draft's closure items, by mount id: the draft itself
+    /// carries bare `Mount`s, so Apply re-attaches `kind` and `region_id` from here.
+    pub closure_sources: BTreeMap<String, ClosureMount>,
     pub part_references: BTreeMap<String, String>,
     pub mirror: Option<MirrorPartner>,
     pub mirror_transform: Option<[f64; 16]>,
@@ -235,6 +240,14 @@ impl PlacementDraftSession {
             evaluator,
             tracks: assembly.gasket_tracks.clone(),
             config: config.clone(),
+            // Saved entries come last so they win over suggestions with the same id.
+            closure_sources: assembly
+                .suggested_mounts
+                .iter()
+                .cloned()
+                .chain(config.effective_closure_mounts().unwrap_or_default())
+                .map(|closure| (closure.mount.id.clone(), closure))
+                .collect(),
             part_references,
             mirror,
             mirror_transform,
@@ -1193,7 +1206,7 @@ impl PlacementDraftController {
             .map(|session| session.draft.removed_rails().to_vec())
             .unwrap_or_default();
         let board_contours = board_contours_for_scope(&captured.1.board_contours, scope);
-        let suggestions = build_regeneration_suggestions(
+        let (suggestions, generated_closures) = build_regeneration_suggestions(
             &captured.0,
             board_contours,
             &inputs.configuration,
@@ -1219,6 +1232,17 @@ impl PlacementDraftController {
         .with_mirror(mirror.clone())
         .with_mirror_snapshot(mirror_snapshot);
         let regenerated = session.draft.regenerate_unpinned(&evaluator, suggestions);
+        for closure in generated_closures {
+            let pinned = session
+                .draft
+                .get(&closure.mount.id)
+                .is_some_and(|c| c.pinned);
+            if !pinned {
+                session
+                    .closure_sources
+                    .insert(closure.mount.id.clone(), closure);
+            }
+        }
 
         session.scope = scope.clone();
         session.base_token = accepted.token;
@@ -1263,7 +1287,7 @@ impl PlacementDraftController {
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         };
-        let (scope, base_revision, target, owner_id, draft, base_draft, view_snapshot) = {
+        let (scope, base_revision, target, owner_id, draft, base_draft, view_snapshot, closures) = {
             let mut guard = self.session.write();
             let Some(session) = guard.as_mut() else {
                 let msg = "No active hardware placement session.".to_owned();
@@ -1286,6 +1310,14 @@ impl PlacementDraftController {
                 session.draft.clone(),
                 session.base_draft.clone(),
                 session.view_snapshot,
+                (
+                    session.closure_sources.clone(),
+                    session
+                        .config
+                        .architecture
+                        .expected_closure_mount_kind()
+                        .unwrap_or_default(),
+                ),
             )
         };
         if scope.session_epoch != accepted.session_epoch {
@@ -1294,7 +1326,12 @@ impl PlacementDraftController {
             return Err(msg);
         }
         let hole = self.mounting_hole.read().clone();
-        let edits = draft.commit_edits(&base_draft, &target, hole.as_deref());
+        let (closure_sources, new_closure_kind) = closures;
+        let edits = type_mount_edits(
+            draft.commit_edits(&base_draft, &target, hole.as_deref()),
+            &closure_sources,
+            new_closure_kind,
+        );
         if edits.is_empty() {
             self.session.set(None);
             restore_view_and_mode(
@@ -1561,13 +1598,47 @@ fn board_contours_for_scope<'a>(
         .map_or(&[][..], |entry| entry.contours.as_slice())
 }
 
+/// Core lowers a placement draft to untyped `SetMountCollection` edits. Commit the typed
+/// collection commands instead, so every closure keeps its generated `kind` and `region_id`.
+fn type_mount_edits(
+    mut edits: Vec<MechanicalEdit>,
+    closure_sources: &BTreeMap<String, ClosureMount>,
+    new_closure_kind: ClosureMountKind,
+) -> Vec<MechanicalEdit> {
+    for edit in &mut edits {
+        let MechanicalChange::Mount(MountChange::SetMountCollection { collection, mounts }) =
+            &mut edit.change
+        else {
+            continue;
+        };
+        let mounts = std::mem::take(mounts);
+        edit.change = MechanicalChange::Mount(match collection {
+            Collection::Suspension => MountChange::SetSuspensionMounts(mounts),
+            Collection::Closure => MountChange::SetClosureMounts(
+                mounts
+                    .into_iter()
+                    .map(|mount| match closure_sources.get(&mount.id) {
+                        Some(source) => ClosureMount {
+                            mount,
+                            ..source.clone()
+                        },
+                        None => ClosureMount::new(new_closure_kind, mount),
+                    })
+                    .collect(),
+            ),
+        });
+    }
+    edits
+}
+
+/// Fresh placement suggestions, plus the typed closure mounts behind the closure items.
 fn build_regeneration_suggestions(
     effective_doc: &ProjectDoc,
     board_contours: &[Contour],
     current_config: &MechanicalConfiguration,
     current_assembly: &MechanicalAssembly,
     suppressed_rails: &[MagneticRailAnchor],
-) -> Vec<PlacementItem> {
+) -> (Vec<PlacementItem>, Vec<ClosureMount>) {
     let mut synthetic_doc = effective_doc.clone();
     synthetic_doc.mechanical_auto = true;
     let mut cleared_config = current_config.clone();
@@ -1600,29 +1671,18 @@ fn build_regeneration_suggestions(
             ..
         }
     );
-    let closures: Vec<boardstudio_model::model::Mount> = if is_rail_closure {
+    let closures: Vec<ClosureMount> = if is_rail_closure {
         Vec::new()
     } else if !fresh.suggested_mounts.is_empty() || !fresh.generation_blocked {
-        fresh
-            .suggested_mounts
-            .into_iter()
-            .map(|entry| entry.mount)
-            .collect()
+        fresh.suggested_mounts
     } else {
         current_config
             .effective_closure_mounts()
-            .map(|mounts| mounts.into_iter().map(|entry| entry.mount).collect())
-            .unwrap_or_else(|| {
-                current_assembly
-                    .suggested_mounts
-                    .iter()
-                    .map(|entry| entry.mount.clone())
-                    .collect()
-            })
+            .unwrap_or_else(|| current_assembly.suggested_mounts.clone())
     };
-    for mount in closures {
+    for closure in &closures {
         suggestions.push(PlacementItem::Mount {
-            mount,
+            mount: closure.mount.clone(),
             collection: Collection::Closure,
         });
     }
@@ -1644,7 +1704,7 @@ fn build_regeneration_suggestions(
     for rail in rails {
         suggestions.push(PlacementItem::MagneticRail { rail });
     }
-    suggestions
+    (suggestions, closures)
 }
 
 fn compute_diff_summary(base: &PlacementDraft, current: &PlacementDraft) -> PlacementDiffSummary {
@@ -2489,7 +2549,7 @@ mod tests {
             boardstudio_core_mechanical::mechanical::profiles::empty_assembly(doc.revision, &[]);
         current_assembly.suggested_mounts = vec![fallback_mount.clone()];
 
-        let suggestions =
+        let (suggestions, _) =
             build_regeneration_suggestions(&doc, &[], &config, &current_assembly, &[]);
         let closure_ids: Vec<String> = suggestions
             .into_iter()
@@ -2502,6 +2562,54 @@ mod tests {
             })
             .collect();
         assert_eq!(closure_ids, vec![fallback_mount.mount.id]);
+    }
+
+    #[test]
+    fn applied_closure_placement_keeps_typed_kind_and_region() {
+        let mount = |id: &str| Mount {
+            id: id.into(),
+            at: Vec2 { x: 1.0, y: 2.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.5),
+            height: Some(3.0),
+        };
+        let mut generated = ClosureMount::new(ClosureMountKind::GasketScrew, mount("generated"));
+        generated.region_id = Some("region-a".into());
+        let sources = BTreeMap::from([("generated".to_owned(), generated.clone())]);
+        let set = |collection, ids: &[&str]| MechanicalEdit {
+            target: MechanicalTarget::Board {
+                board_id: "board".into(),
+            },
+            change: MechanicalChange::Mount(MountChange::SetMountCollection {
+                collection,
+                mounts: ids.iter().map(|id| mount(id)).collect(),
+            }),
+            mounting_hole: None,
+        };
+
+        let changes: Vec<_> = type_mount_edits(
+            vec![
+                set(Collection::Closure, &["generated", "hand-added"]),
+                set(Collection::Suspension, &[]),
+            ],
+            &sources,
+            ClosureMountKind::GasketScrew,
+        )
+        .into_iter()
+        .map(|edit| edit.change)
+        .collect();
+
+        assert_eq!(
+            changes,
+            vec![
+                MechanicalChange::Mount(MountChange::SetClosureMounts(vec![
+                    generated,
+                    ClosureMount::new(ClosureMountKind::GasketScrew, mount("hand-added")),
+                ])),
+                MechanicalChange::Mount(MountChange::SetSuspensionMounts(Vec::new())),
+            ]
+        );
     }
 
     #[test]

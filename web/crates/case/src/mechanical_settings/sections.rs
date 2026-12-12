@@ -2,9 +2,18 @@ use super::visual_cards::{
     CaseSectionDiagram, CaseSectionPreview, VisualChoice, VisualChoicePicker,
 };
 use super::*;
+use crate::mechanical_rules::{BATTERY_ANGLE, COORDINATE, POSITIVE, SIZE};
+use boardstudio_core_mechanical::mechanical::change::{
+    BatteryChange, GasketSupportChange, MountChange, OpeningChange, PartMountingChange,
+};
 use boardstudio_model::model::{
     BATTERY_PRESETS, CaseClosureSpec, ClosureMount, EnclosureArchitecture, Vec3,
 };
+
+type SizeAxis = fn(&mut Vec3) -> &mut f64;
+const SIZE_X: SizeAxis = |size| &mut size.x;
+const SIZE_Y: SizeAxis = |size| &mut size.y;
+const SIZE_Z: SizeAxis = |size| &mut size.z;
 
 /// Hardware Placement review panel; bound to the scoped placement-draft controller in Pass XD.
 #[path = "hardware_placement.rs"]
@@ -317,7 +326,7 @@ pub(super) fn OpeningsHardwareSection(
             }
             if !config.architecture.is_gasket() {
                 MountSection {
-                    collection: MechanicalMountCollection::Suspension,
+                    collection: MountCollection::Suspension,
                     label: "Suspension mounts",
                     mounts: if config.mounts.is_empty()
                         && mechanical_state == MechanicalState::Auto
@@ -337,7 +346,7 @@ pub(super) fn OpeningsHardwareSection(
             }
             if !is_magnetic_rails {
                 MountSection {
-                    collection: MechanicalMountCollection::Closure,
+                    collection: MountCollection::Closure,
                     label: closure_label,
                     mounts: config
                         .active_closure_mounts()
@@ -369,7 +378,7 @@ pub(super) fn OpeningsHardwareSection(
                 ..
             } = &config.architecture
             {
-                ClosureHardwareSection { hardware: (**hardware).clone(), editable, send }
+                ClosureHardwareSection { architecture: config.architecture.clone(), hardware: (**hardware).clone(), editable, send }
             }
             HardwareAndFitsSection {
                 configuration: config.clone(),
@@ -465,35 +474,42 @@ fn BatteryBody(
         || config.exterior_profile.tenting_angle_deg != 0.0;
     rsx! {
         Fields { editable,
-            ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), disabled_reason: wireless_battery, on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)) }
+            ToggleField { label: "Include a battery envelope", checked: config.battery.is_some(), disabled_reason: wireless_battery, on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetEnabled(v))) }
             if let Some(battery) = config.battery.clone() {
                 SelectField::<Option<String>> { label: "Battery size", value: battery.preset.clone(), options: battery_size_options(),
-                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryPreset(v)) }
-                Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AutoPlaceBattery), "Auto-place" }
-                for (label, field, value) in [
-                    ("Width", MechanicalDimension::BatteryWidth, battery.size.x),
-                    ("Depth", MechanicalDimension::BatteryDepth, battery.size.y),
-                    ("Height", MechanicalDimension::BatteryHeight, battery.size.z),
-                    ("Cable width", MechanicalDimension::BatteryCableWidth, battery.cable_width.unwrap_or(2.0)),
-                    ("Position X", MechanicalDimension::BatteryPositionX, battery.at.x),
-                    ("Position Y", MechanicalDimension::BatteryPositionY, battery.at.y),
-                    ("Cable exit X", MechanicalDimension::BatteryCableExitX, battery.cable_exit.x),
-                    ("Cable exit Y", MechanicalDimension::BatteryCableExitY, battery.cable_exit.y),
-                    ("Angle", MechanicalDimension::BatteryAngle, battery.angle_deg),
-                ] {
-                    {dimension(label, field, value, move |value| send.send(MechanicalSettingsPatch::SetDimension { field, value }))}
+                    on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetPreset(v))) }
+                Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::Battery(BatteryChange::AutoPlace)), "Auto-place" }
+                for (label, axis) in [("Width", SIZE_X), ("Depth", SIZE_Y), ("Height", SIZE_Z)] {
+                    {number(label, "mm", SIZE, *axis(&mut battery.size.clone()), { let size = battery.size; move |value| {
+                        let mut next = size;
+                        *axis(&mut next) = value;
+                        send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetSize(next)))
+                    } })}
                 }
+                {number("Cable width", "mm", SIZE, battery.cable_width.unwrap_or(2.0), move |value| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetCableWidth(value))))}
+                for (label, point, is_exit, axis) in [
+                    ("Position X", battery.at, false, AXIS_X),
+                    ("Position Y", battery.at, false, AXIS_Y),
+                    ("Cable exit X", battery.cable_exit, true, AXIS_X),
+                    ("Cable exit Y", battery.cable_exit, true, AXIS_Y),
+                ] {
+                    {number(label, "mm", COORDINATE, *axis(&mut point.clone()), move |value| {
+                        let at = with_axis(point, axis, value);
+                        send.send(MechanicalSettingsPatch::Battery(if is_exit { BatteryChange::SetCableExit(at) } else { BatteryChange::SetPosition(at) }))
+                    })}
+                }
+                {number("Angle", "°", BATTERY_ANGLE, battery.angle_deg, move |value| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetAngle(value))))}
                 if has_tilt {
                     ToggleField {
                         label: "Recess into sloped underside",
                         checked: battery.recess_in_wedge,
-                        on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryRecessInWedge(v)),
+                        on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetRecessInWedge(v))),
                     }
                     if battery.recess_in_wedge {
                         ToggleField {
                             label: "Follow underside slope",
                             checked: battery.follow_underside,
-                            on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryFollowUnderside(v)),
+                            on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetFollowUnderside(v))),
                         }
                     }
                 }
@@ -517,30 +533,29 @@ fn CaseOpeningsBody(
                 p { class: "od-hint", "Enabled openings are generated where the port can reach the case wall with clearance." }
                 for port in auto_ports.iter().cloned() {
                     ToggleField { key: "{port.part_id}", label: port.label, checked: port.enabled,
-                        on_commit: move |enabled| send.send(MechanicalSettingsPatch::SetAutoPortEnabled { part_id: port.part_id.clone(), enabled }) }
+                        on_commit: move |enabled| send.send(MechanicalSettingsPatch::PartMounting(PartMountingChange::SetAutoPortEnabled { part_id: port.part_id.clone(), enabled })) }
                 }
             }
-            Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddOpening), "Add volume" }
+            Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::Opening(OpeningChange::Add)), "Add volume" }
             for (index, opening) in openings.iter().enumerate() {
                 ItemCard { key: "{opening.id}", title: format!("Volume {}", index + 1),
-                    for (label, field, value) in [("Bottom Z", MechanicalDimension::OpeningBottomZ, opening.z), ("Height", MechanicalDimension::OpeningHeight, opening.height)] {
-                        {dimension(label, field, value, { let id = opening.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: None, field, value }) })}
-                    }
+                    {number("Bottom Z", "mm", COORDINATE, opening.z, { let id = opening.id.clone(); move |z| send.send(MechanicalSettingsPatch::Opening(OpeningChange::SetBottomZ { opening_id: id.clone(), z })) })}
+                    {number("Height", "mm", SIZE, opening.height, { let id = opening.id.clone(); move |height| send.send(MechanicalSettingsPatch::Opening(OpeningChange::SetHeight { opening_id: id.clone(), height })) })}
                     for (point, vertex) in opening.vertices.iter().cloned().enumerate() {
                         div { key: "{vertex.id}", class: "grid gap-1",
                             span { "Vertex {point + 1}" }
-                            for (label, field, value) in [("X", MechanicalDimension::OpeningPointX, vertex.point.x), ("Y", MechanicalDimension::OpeningPointY, vertex.point.y)] {
-                                {dimension(label, field, value, { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |value| send.send(MechanicalSettingsPatch::SetOpeningDimension { opening_id: id.clone(), vertex_id: Some(vertex_id.clone()), field, value }) })}
+                            for (label, axis) in [("X", AXIS_X), ("Y", AXIS_Y)] {
+                                {number(label, "mm", COORDINATE, *axis(&mut vertex.point.clone()), { let (id, vertex_id, point) = (opening.id.clone(), vertex.id.clone(), vertex.point); move |value| send.send(MechanicalSettingsPatch::Opening(OpeningChange::SetVertexPosition { opening_id: id.clone(), vertex_id: vertex_id.clone(), at: with_axis(point, axis, value) })) })}
                             }
                             Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, disabled: opening.vertices.len() <= 3, aria_label: "Remove access opening {index + 1} vertex {point + 1}",
-                                onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::RemoveOpeningVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() }) }, "Remove vertex" }
+                                onclick: { let (id, vertex_id) = (opening.id.clone(), vertex.id.clone()); move |_| send.send(MechanicalSettingsPatch::Opening(OpeningChange::RemoveVertex { opening_id: id.clone(), vertex_id: vertex_id.clone() })) }, "Remove vertex" }
                         }
                     }
                     if opening.vertices.len() < 3 { Alert { variant: AlertVariant::Destructive, "An opening footprint needs at least three vertices." } }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add vertex to volume {index + 1}",
-                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::AddOpeningVertex { opening_id: id.clone() }) }, "Add vertex" }
+                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::Opening(OpeningChange::AddVertex { opening_id: id.clone() })) }, "Add vertex" }
                     Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove volume {index + 1}",
-                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveOpening { opening_id: id.clone() }) }, "Remove" }
+                        onclick: { let id = opening.id.clone(); move |_| send.send(MechanicalSettingsPatch::Opening(OpeningChange::Remove { opening_id: id.clone() })) }, "Remove" }
                 }
             }
         }
@@ -561,10 +576,10 @@ fn SuggestedMountsBody(
             } else {
                 for (index, mount) in suggested.iter().enumerate() { span { key: "{mount.mount.id}", class: "text-xs tabular-nums", "{index + 1}: X {mount.mount.at.x:.1}, Y {mount.mount.at.y:.1} mm" } }
                 if is_gasket {
-                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AdoptClosurePositions(mounts.clone())) }, "Adopt closure positions" }
+                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::Mount(MountChange::AdoptClosurePositions(mounts.clone()))) }, "Adopt closure positions" }
                 } else {
-                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection: MechanicalMountCollection::Suspension, mounts: mounts.iter().map(|mount| mount.mount.clone()).collect() }) }, "Adopt suggested mounts" }
-                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AddSuggestedClosureMounts(mounts.clone())) }, "Add suggested closure screws" }
+                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::Mount(MountChange::SetSuspensionMounts(mounts.iter().map(|mount| mount.mount.clone()).collect()))) }, "Adopt suggested mounts" }
+                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::Mount(MountChange::AddSuggestedClosures(mounts.clone()))) }, "Add suggested closure screws" }
                 }
             }
         }
@@ -580,7 +595,7 @@ fn GasketSupportsBody(
 ) -> Element {
     rsx! {
         Fields { editable,
-            Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::ResetGasketPlacement), "Reset gasket placement" }
+            Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::GasketSupport(GasketSupportChange::Reset)), "Reset gasket placement" }
             p { class: "od-hint", "Reset releases manually positioned supports. Closure positions stay fixed." }
             for (index, support) in gasket_supports.iter().enumerate() {
                 Button { key: "{support.id}", variant: ButtonVariant::Ghost, class: "justify-start",
@@ -622,7 +637,7 @@ pub(super) fn ManufacturingFindings(
 
 #[component]
 fn MountSection(
-    collection: MechanicalMountCollection,
+    collection: MountCollection,
     label: &'static str,
     mounts: Vec<Mount>,
     allow_add: bool,
@@ -631,8 +646,8 @@ fn MountSection(
     send: Sender,
 ) -> Element {
     let finding_key = match collection {
-        MechanicalMountCollection::Closure => "closure",
-        MechanicalMountCollection::Suspension => "suspension",
+        MountCollection::Closure => "closure",
+        MountCollection::Suspension => "suspension",
     }
     .to_owned();
     let has_multiple = mounts.len() > 1;
@@ -651,24 +666,28 @@ fn MountSection(
                         if !magnet_pockets {
                             SelectField::<MountKind> { label: "Mount type", value: mount.kind.clone(),
                                 options: vec![(MountKind::Hole, "Hole".into()), (MountKind::Boss, "Boss".into())],
-                                on_commit: { let id = mount.id.clone(); move |kind| send.send(MechanicalSettingsPatch::SetMountKind { collection, mount_id: id.clone(), kind }) } }
+                                on_commit: { let id = mount.id.clone(); move |kind| send.send(MechanicalSettingsPatch::Mount(MountChange::SetKind { collection, mount_id: id.clone(), kind })) } }
                         }
-                        for (label, field, value, show) in [
-                            ("Position X", MechanicalDimension::MountPositionX, mount.at.x, true),
-                            ("Position Y", MechanicalDimension::MountPositionY, mount.at.y, true),
-                            ("Hole diameter", MechanicalDimension::MountHoleDiameter, mount.hole_diameter, !magnet_pockets),
-                            ("Boss diameter", MechanicalDimension::MountBossDiameter, mount.boss_diameter.unwrap_or(5.0), !magnet_pockets),
-                            ("Boss height", MechanicalDimension::MountBossHeight, mount.height.unwrap_or(5.0), !magnet_pockets && mount.kind == MountKind::Boss),
-                        ] {
-                            if show { {dimension(label, field, value, { let id = mount.id.clone(); move |value| send.send(MechanicalSettingsPatch::SetMountDimension { collection, mount_id: id.clone(), field, value }) })} }
+                        for (label, axis) in [("Position X", AXIS_X), ("Position Y", AXIS_Y)] {
+                            {number(label, "mm", COORDINATE, *axis(&mut mount.at.clone()), { let (id, point) = (mount.id.clone(), mount.at); move |value| send.send(MechanicalSettingsPatch::Mount(MountChange::SetPosition { collection, mount_id: id.clone(), at: with_axis(point, axis, value) })) })}
+                        }
+                        if !magnet_pockets {
+                            {number("Hole diameter", "mm", POSITIVE, mount.hole_diameter, { let id = mount.id.clone(); move |value| send.send(MechanicalSettingsPatch::Mount(MountChange::SetHoleDiameter { collection, mount_id: id.clone(), value })) })}
+                            {number("Boss diameter", "mm", POSITIVE, mount.boss_diameter.unwrap_or(5.0), { let id = mount.id.clone(); move |value| send.send(MechanicalSettingsPatch::Mount(MountChange::SetBossDiameter { collection, mount_id: id.clone(), value })) })}
+                        }
+                        if !magnet_pockets && mount.kind == MountKind::Boss {
+                            {number("Boss height", "mm", POSITIVE, mount.height.unwrap_or(5.0), { let id = mount.id.clone(); move |value| send.send(MechanicalSettingsPatch::Mount(MountChange::SetBossHeight { collection, mount_id: id.clone(), value })) })}
                         }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove mount {index + 1}",
-                            onclick: { let id = mount.id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveMount { collection, mount_id: id.clone() }) }, "Remove" }
+                            onclick: { let id = mount.id.clone(); move |_| send.send(MechanicalSettingsPatch::Mount(MountChange::Remove { collection, mount_id: id.clone() })) }, "Remove" }
                     }
                 }
                 div { class: "flex flex-wrap gap-2",
-                    if allow_add { Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::AddMount { collection }), "Add {label.trim_end_matches('s').to_lowercase()}" } }
-                    if has_multiple { Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection, mounts: Vec::new() }), "Clear all" } }
+                    if allow_add { Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::Mount(MountChange::Add { collection })), "Add {label.trim_end_matches('s').to_lowercase()}" } }
+                    if has_multiple { Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| send.send(MechanicalSettingsPatch::Mount(match collection {
+                        MountCollection::Suspension => MountChange::SetSuspensionMounts(Vec::new()),
+                        MountCollection::Closure => MountChange::SetClosureMounts(Vec::new()),
+                    })), "Clear all" } }
                 }
             }
         }

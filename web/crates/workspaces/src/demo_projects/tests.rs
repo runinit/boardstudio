@@ -2,6 +2,7 @@
 use super::keymaps::{kp, mo};
 use super::*;
 use boardstudio_core_kernel::document_format::CURRENT_VERSION;
+use boardstudio_core_mechanical_compilers::mechanical::change::{BatteryChange, ProcessChange};
 use boardstudio_model::{matrix::member_id, mirrored_half::mirrored_part_id};
 use std::collections::BTreeSet;
 
@@ -847,7 +848,7 @@ fn demo_battery_toggle_regenerates_a_deeper_case() {
             .commit(EditOperation::ApplyMechanicalEdit {
                 edit: Box::new(MechanicalEdit {
                     target: target.clone(),
-                    change: MechanicalChange::SetBatteryEnabled(true),
+                    change: MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
                     mounting_hole: None,
                 }),
             })
@@ -920,11 +921,13 @@ fn assert_demo_battery_presets_fit_or_explain_filtered(
         }
         let mut builder = DemoBuilder::open(doc_base.clone()).expect("open demo");
         builder
-            .commit(change(MechanicalChange::SetBatteryEnabled(true)))
+            .commit(change(MechanicalChange::Battery(
+                BatteryChange::SetEnabled(true),
+            )))
             .expect("enable battery");
         let (doc, _) = builder
-            .commit(change(MechanicalChange::SetBatteryPreset(Some(
-                preset.id.into(),
+            .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
+                Some(preset.id.into()),
             ))))
             .expect("a preset is always selectable");
         let (effective, contours) =
@@ -952,7 +955,7 @@ fn assert_demo_battery_presets_fit_or_explain_filtered(
             preset.id
         );
         let refused = builder
-            .commit(change(MechanicalChange::AutoPlaceBattery))
+            .commit(change(MechanicalChange::Battery(BatteryChange::AutoPlace)))
             .expect_err("auto-place must explain a misfit");
         assert!(
             format!("{refused:?}").contains("No clear underside fits"),
@@ -1049,11 +1052,13 @@ fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_er
     };
     let mut builder = DemoBuilder::open(doc).expect("open Split 42");
     builder
-        .commit(change(MechanicalChange::SetBatteryEnabled(true)))
+        .commit(change(MechanicalChange::Battery(
+            BatteryChange::SetEnabled(true),
+        )))
         .expect("enable battery");
     let (thin_doc, _) = builder
-        .commit(change(MechanicalChange::SetBatteryPreset(Some(
-            "301230".into(),
+        .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
+            Some("301230".into()),
         ))))
         .expect("301230");
     let (thin_eff, contours) =
@@ -1065,8 +1070,8 @@ fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_er
     // 503450 (5.0 x 34 x 50 mm) is wider than the MCU bay, so it stacks below
     // the Kailh hotswap sockets inside a split half and drops the case floor.
     let (wide_doc, _) = builder
-        .commit(change(MechanicalChange::SetBatteryPreset(Some(
-            "503450".into(),
+        .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
+            Some("503450".into()),
         ))))
         .expect("503450");
     let (wide_eff, contours) =
@@ -1084,14 +1089,16 @@ fn split42_wide_battery_deepens_case_below_hotswap_and_cnc_avoids_cascade_web_er
     // Oversized YDL546280 under CNC metal must report only battery containment
     // errors, never a spurious cascade `dfm:web:bottom` on an un-fitted port.
     builder
-        .commit(change(MechanicalChange::SetManufacturingPreset {
-            part_id: "bottom".into(),
-            profile: ManufacturingProcessProfile::JlcCncMetal,
-        }))
+        .commit(change(MechanicalChange::Process(
+            ProcessChange::SetPreset {
+                part_id: "bottom".into(),
+                profile: ManufacturingProcessProfile::JlcCncMetal,
+            },
+        )))
         .expect("cnc preset");
     let (oversized_doc, _) = builder
-        .commit(change(MechanicalChange::SetBatteryPreset(Some(
-            "YDL546280".into(),
+        .commit(change(MechanicalChange::Battery(BatteryChange::SetPreset(
+            Some("YDL546280".into()),
         ))))
         .expect("YDL546280");
     let (ov_eff, contours) =
@@ -1820,11 +1827,15 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
                 .expect("tilt");
         }
         builder
-            .commit(change(MechanicalChange::SetBatteryEnabled(true)))
+            .commit(change(MechanicalChange::Battery(
+                BatteryChange::SetEnabled(true),
+            )))
             .expect("enable battery");
         if follow {
             let (nudged_doc, _) = builder
-                .commit(change(MechanicalChange::SetBatteryFollowUnderside(true)))
+                .commit(change(MechanicalChange::Battery(
+                    BatteryChange::SetFollowUnderside(true),
+                )))
                 .expect("enable follow_underside");
             let (eff, contours) =
                 effective_document_with_contours(&nudged_doc, &target, &accepted).expect("eff");
@@ -1836,7 +1847,7 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
             );
         }
         let (final_doc, _) = builder
-            .commit(change(MechanicalChange::AutoPlaceBattery))
+            .commit(change(MechanicalChange::Battery(BatteryChange::AutoPlace)))
             .expect("auto-place must succeed");
         let (eff, contours) =
             effective_document_with_contours(&final_doc, &target, &accepted).expect("eff");

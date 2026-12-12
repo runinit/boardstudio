@@ -23,12 +23,15 @@ use crate::case_live_preview::{
     worst_callout,
 };
 use crate::mechanical_settings::{
-    self, MechanicalMountCollection as Collection, MechanicalSettingsPatchExt,
-    MechanicalSettingsState as Settings, gasket_anchor,
+    self, MechanicalSettingsPatchExt, MechanicalSettingsState as Settings,
+    MountCollection as Collection, gasket_anchor,
 };
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
 use crate::viewport_camera::Drag;
+use boardstudio_core_mechanical::mechanical::change::{
+    BatteryChange, GasketSupportChange, MountChange,
+};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementCandidate, PlacementItem, PlacementObstacle,
 };
@@ -759,10 +762,12 @@ fn draft_patch(draft: CaseGestureDraft) -> Option<mechanical_settings::Mechanica
             } else {
                 let anchors = changed_anchors(&before, &pending).collect::<Vec<_>>();
                 (!anchors.is_empty()).then_some(
-                    mechanical_settings::MechanicalSettingsPatch::SetGasketSupportPlacement {
-                        support_id,
-                        anchors,
-                    },
+                    mechanical_settings::MechanicalSettingsPatch::GasketSupport(
+                        GasketSupportChange::SetPlacement {
+                            support_id,
+                            anchors,
+                        },
+                    ),
                 )
             }
         }
@@ -779,13 +784,13 @@ fn draft_patch(draft: CaseGestureDraft) -> Option<mechanical_settings::Mechanica
             .filter(|(next, old)| {
                 (next.at.x - old.at.x).abs() > 1e-7 || (next.at.y - old.at.y).abs() > 1e-7
             })
-            .map(
-                |(mount, _)| mechanical_settings::MechanicalSettingsPatch::SetMountPosition {
+            .map(|(mount, _)| {
+                mechanical_settings::MechanicalSettingsPatch::Mount(MountChange::SetPosition {
                     collection: target,
                     mount_id,
                     at: mount.at,
-                },
-            ),
+                })
+            }),
         CaseGestureDraft::Placement { .. } => None,
         CaseGestureDraft::Battery {
             before, pending, ..
@@ -794,13 +799,13 @@ fn draft_patch(draft: CaseGestureDraft) -> Option<mechanical_settings::Mechanica
             || (pending.angle_deg - before.angle_deg).abs() > 1e-7
             || (pending.cable_exit.x - before.cable_exit.x).abs() > 1e-7
             || (pending.cable_exit.y - before.cable_exit.y).abs() > 1e-7)
-            .then_some(
-                mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
+            .then_some(mechanical_settings::MechanicalSettingsPatch::Battery(
+                BatteryChange::SetPlacement {
                     at: pending.at,
                     cable_exit: pending.cable_exit,
                     angle_deg: Some(pending.angle_deg),
                 },
-            ),
+            )),
     }
 }
 
@@ -1046,11 +1051,13 @@ mod tests {
         assert!((pending.angle_deg - 90.0).abs() < 1e-9);
         assert_ne!(pending.cable_exit, before.cable_exit);
         match draft_patch(draft) {
-            Some(mechanical_settings::MechanicalSettingsPatch::SetBatteryPlacement {
-                at,
-                cable_exit,
-                angle_deg,
-            }) => {
+            Some(mechanical_settings::MechanicalSettingsPatch::Battery(
+                BatteryChange::SetPlacement {
+                    at,
+                    cable_exit,
+                    angle_deg,
+                },
+            )) => {
                 assert_eq!(at, before.at);
                 assert_eq!(cable_exit, pending.cable_exit);
                 assert_eq!(angle_deg, Some(pending.angle_deg));

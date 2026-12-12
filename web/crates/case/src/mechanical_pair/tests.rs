@@ -325,15 +325,15 @@ fn the_reviewed_choices_become_the_link_payload_the_review_shows() {
     };
     let change = reviewed_link_change(&explicit, Some(mapping), true, &sources)
         .expect("the entered map makes the payload");
-    let MechanicalChange::LinkMirrorPair {
+    let MechanicalChange::Pair(PairChange::Link {
         members,
         mapping: payload_mapping,
         construction_source,
         correspondences,
         ..
-    } = change
+    }) = change
     else {
-        panic!("a reviewed link is a LinkMirrorPair");
+        panic!("a reviewed link is a pair Link");
     };
     assert_eq!(members, ["left".to_string(), "right".to_string()]);
     assert_eq!(payload_mapping, mapping);
@@ -352,13 +352,13 @@ fn the_reviewed_choices_become_the_link_payload_the_review_shows() {
     sources.insert("mount-1".to_owned(), "right".to_owned());
     let change =
         reviewed_link_change(&option, None, false, &sources).expect("a derived map is enough");
-    let MechanicalChange::LinkMirrorPair {
+    let MechanicalChange::Pair(PairChange::Link {
         construction_source,
         correspondences,
         ..
-    } = change
+    }) = change
     else {
-        panic!("a reviewed link is a LinkMirrorPair");
+        panic!("a reviewed link is a pair Link");
     };
     assert_eq!(construction_source.as_str(), "left");
     assert_eq!(
@@ -369,11 +369,11 @@ fn the_reviewed_choices_become_the_link_payload_the_review_shows() {
 }
 
 fn rejoin(instance_id: &str, feature_id: &str, source: &str) -> MechanicalChange {
-    MechanicalChange::RejoinFeatureMember {
+    MechanicalChange::Pair(PairChange::RejoinFeatureMember {
         feature_id: feature_id.into(),
         instance_id: instance_id.into(),
         source_instance_id: source.into(),
-    }
+    })
 }
 
 #[test]

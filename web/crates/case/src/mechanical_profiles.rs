@@ -3,6 +3,7 @@ use crate::mechanical_projection::{
     MechanicalProcessTarget, MechanicalStabilizerFit, process_material_options,
 };
 use crate::mechanical_settings::{Fields, MechanicalSettingsPatch, Sender, method_options};
+use boardstudio_core_mechanical::mechanical::change::ProcessChange;
 use boardstudio_core_mechanical::mechanical::rules::{
     JLC_DFM_VERSION as JLC_CONSTRAINT_VERSION, LEGACY_DFM_VERSION as CONSTRAINT_VERSION,
 };
@@ -80,7 +81,7 @@ pub(crate) fn ManufacturingSection(
                             options: preset_options(),
                             on_commit: { let part_id = target.part_id.clone(); move |profile| {
                                 if let Some(profile) = profile {
-                                    send.send(MechanicalSettingsPatch::SetManufacturingPreset { part_id: part_id.clone(), profile });
+                                    send.send(MechanicalSettingsPatch::Process(ProcessChange::SetPreset { part_id: part_id.clone(), profile }));
                                 }
                             } },
                         }
@@ -90,28 +91,28 @@ pub(crate) fn ManufacturingSection(
                             output { "Cut sheet" }
                         } else {
                             SelectField::<boardstudio_model::model::PlateMethod> { label: "Method", value: process.method.clone(), options: method_options(),
-                                on_commit: { let id = target.part_id.clone(); move |method| send.send(MechanicalSettingsPatch::SetProcessMethod { part_id: id.clone(), method }) } }
+                                on_commit: { let id = target.part_id.clone(); move |method| send.send(MechanicalSettingsPatch::Process(ProcessChange::SetMethod { part_id: id.clone(), method })) } }
                         }
                         SelectField::<String> { label: "Material", value: process.material.clone(),
                             options: process_material_options(&process),
-                            on_commit: { let id = target.part_id.clone(); move |material| send.send(MechanicalSettingsPatch::SetProcessMaterial { part_id: id.clone(), material }) } }
+                            on_commit: { let id = target.part_id.clone(); move |material| send.send(MechanicalSettingsPatch::Process(ProcessChange::SetMaterial { part_id: id.clone(), material })) } }
                         if target.thickness_configurable {
                             NumericField { label: "Finished thickness", unit: "mm", step: 0.1,
                                 value: process.thickness.unwrap_or(target.default_thickness),
                                 // Core allows a zero-thickness process override only for soft elements.
                                 min: if target.role.is_soft_element() { 0.0 } else { 0.1 },
                                 max: boardstudio_model::model::MAX_COORDINATE_MM,
-                                on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::SetProcessThickness { part_id: id.clone(), thickness }) } }
+                                on_commit: { let id = target.part_id.clone(); move |thickness| send.send(MechanicalSettingsPatch::Process(ProcessChange::SetThickness { part_id: id.clone(), thickness })) } }
                         }
                         p { class: "text-muted-foreground text-sm", "Constraint set " code { "{constraint_version(&process.constraints_version)}" } }
                         if !matches!(process.constraints_version.as_str(), "" | CONSTRAINT_VERSION | JLC_CONSTRAINT_VERSION) {
                             Alert { variant: AlertVariant::Destructive, "Unsupported constraint set. Diagnostics will block export." }
                         }
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Remove process override for {target.name}",
-                            onclick: { let id = target.part_id.clone(); move |_| send.send(MechanicalSettingsPatch::RemoveProcessOverride { part_id: id.clone() }) }, "Remove" }
+                            onclick: { let id = target.part_id.clone(); move |_| send.send(MechanicalSettingsPatch::Process(ProcessChange::RemoveOverride { part_id: id.clone() })) }, "Remove" }
                     } else {
                         Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, aria_label: "Add process override for {target.name}",
-                            onclick: { let id = target.part_id.clone(); move |_| send.send(MechanicalSettingsPatch::AddProcessOverride { part_id: id.clone() }) }, "Add process override" }
+                            onclick: { let id = target.part_id.clone(); move |_| send.send(MechanicalSettingsPatch::Process(ProcessChange::AddOverride { part_id: id.clone() })) }, "Add process override" }
                     }
                 }
             }

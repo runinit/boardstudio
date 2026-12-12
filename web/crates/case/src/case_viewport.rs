@@ -27,6 +27,7 @@ use crate::shared_viewer::{
 };
 use crate::{InstanceSelection, ResolvedAppearance, selection::SelectionAdapter};
 use boardstudio_application::{Scope, SnapshotToken};
+use boardstudio_core_mechanical::mechanical::change::{GasketSupportChange, PairChange};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
 use boardstudio_model::model::MechanicalAssembly;
 use boardstudio_web_runtime::captured_case::{
@@ -646,8 +647,8 @@ fn CaseViewportStage(
                             ]
                         } else {
                             let kind = match collection {
-                                crate::mechanical_settings::MechanicalMountCollection::Closure => "closure",
-                                crate::mechanical_settings::MechanicalMountCollection::Suspension => "suspension",
+                                crate::mechanical_settings::MountCollection::Closure => "closure",
+                                crate::mechanical_settings::MountCollection::Suspension => "suspension",
                             };
                             vec![format!("live-proxy:mount:{kind}/{}", mount.id)]
                         }
@@ -1228,10 +1229,10 @@ fn case_edit_extra(
                 .and_then(|owner| owner.scope.instance_id.as_ref())
                 .filter(|_| support.mirror_axis.is_none() && support.pair_id.is_some());
             let patch = if let Some(instance_id) = physical_member {
-                mechanical_settings::MechanicalSettingsPatch::MakeFeatureLocal {
+                mechanical_settings::MechanicalSettingsPatch::Pair(PairChange::MakeFeatureLocal {
                     feature_id: support.id.clone(),
                     instance_id: instance_id.clone(),
-                }
+                })
             } else {
                 let anchors = supports
                     .iter()
@@ -1242,11 +1243,13 @@ fn case_edit_extra(
                     })
                     .map(mechanical_settings::MechanicalGasketSupportRow::saved_anchor)
                     .collect();
-                mechanical_settings::MechanicalSettingsPatch::SetGasketSupportUnlinked {
-                    support_id: support.id.clone(),
-                    pair_id: support.pair_id.clone(),
-                    anchors,
-                }
+                mechanical_settings::MechanicalSettingsPatch::GasketSupport(
+                    GasketSupportChange::Unlink {
+                        support_id: support.id.clone(),
+                        pair_id: support.pair_id.clone(),
+                        anchors,
+                    },
+                )
             };
             let field_id = patch.field_id();
             let feedback = settings
@@ -1506,7 +1509,7 @@ mod tests {
     fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
         use crate::case_handles::{ViewerHandle, ViewerHandleTarget};
         use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
-        use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+        use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
         use boardstudio_model::model::{Mount, MountKind};
 
         let runtime = new_native_runtime();
@@ -2321,7 +2324,7 @@ mod tests {
     fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
         use crate::case_handles::ViewerHandleTarget;
         use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
-        use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+        use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
         use boardstudio_model::model::{
             CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketCarrier,
             GasketCompressionSpec, GasketStyle, Mount, MountKind, PlateMode,

@@ -13,17 +13,17 @@ pub fn reviewed_fingerprint(
     change: &MechanicalChange,
 ) -> Result<String, String> {
     match change {
-        MechanicalChange::RejoinFeatureMember {
+        MechanicalChange::Pair(PairChange::RejoinFeatureMember {
             feature_id,
             instance_id,
             ..
-        } => rejoin_fingerprint(document, feature_id, instance_id),
-        MechanicalChange::LinkMirrorPair {
+        }) => rejoin_fingerprint(document, feature_id, instance_id),
+        MechanicalChange::Pair(PairChange::Link {
             pair_id,
             members,
             correspondences,
             ..
-        } => link_fingerprint(document, board_contours, pair_id, members, correspondences),
+        }) => link_fingerprint(document, board_contours, pair_id, members, correspondences),
         _ => Err("The reviewed-input fingerprint only covers link and rejoin actions.".into()),
     }
 }
