@@ -606,7 +606,17 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
 
     // The stacked display cuts a window plus a wider, shallower underside
     // recess pocket seating the acrylic ledge in the roof band.
-    let roof_top = top_case.body.z.expect("top z") + top_case.body.thickness;
+    let roof_top = top_case
+        .body
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            boardstudio_model::model::BodyOp::Extrude { z_max, .. }
+            | boardstudio_model::model::BodyOp::UnionPrism { z_max, .. } => Some(*z_max),
+            _ => None,
+        })
+        .reduce(f64::max)
+        .expect("top-case stock ops");
     let roof_cuts: Vec<TaggedCut> = tagged_cuts(&top_case.body)
         .into_iter()
         .filter(|cut| {
@@ -617,7 +627,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
                 && display_at.y <= cut.max.y
         })
         .collect();
-    let through_window = roof_cuts
+let through_window = roof_cuts
         .iter()
         .find(|cut| (cut.z + cut.height - roof_top).abs() < 1e-4)
         .expect("through viewing window reaching roof top");
