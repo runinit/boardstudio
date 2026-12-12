@@ -71,14 +71,3 @@ pub(super) fn feature(
     })
 }
 
-pub(super) fn circular_feature(
-    id: String,
-    center: [f64; 2],
-    radius: f64,
-    low: f64,
-    height: f64,
-    add: bool,
-) -> Result<Feature, String> {
-    let ring = circle(center, radius, &id);
-    feature(id, ring, low, height, add)
-}

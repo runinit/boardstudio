@@ -56,23 +56,15 @@ fn same_body(a: &CaseBody, b: &CaseBody) -> bool {
         pose: a_pose,
         ops: a_ops,
         allow_multi_shell: a_allow_multi_shell,
-        feature_semantics: a_feature_semantics,
-        features: a_features,
-        openings: a_openings,
         id: _,
         name: _,
         board_id: _,
-        kind: a_kind,
         thickness: a_thickness,
-        clearance: a_clearance,
         material_id: _,
         z: a_z,
         wall_height: a_wall_height,
         wall_thickness: a_wall_thickness,
-        cavity_corner_radius: a_cavity_corner_radius,
-        mounts: a_mounts,
         pcb_source: a_pcb_source,
-        gasket: a_gasket,
     } = a;
     let CaseBody {
         role: b_role,
@@ -80,42 +72,26 @@ fn same_body(a: &CaseBody, b: &CaseBody) -> bool {
         pose: b_pose,
         ops: b_ops,
         allow_multi_shell: b_allow_multi_shell,
-        feature_semantics: b_feature_semantics,
-        features: b_features,
-        openings: b_openings,
         id: _,
         name: _,
         board_id: _,
-        kind: b_kind,
         thickness: b_thickness,
-        clearance: b_clearance,
         material_id: _,
         z: b_z,
         wall_height: b_wall_height,
         wall_thickness: b_wall_thickness,
-        cavity_corner_radius: b_cavity_corner_radius,
-        mounts: b_mounts,
         pcb_source: b_pcb_source,
-        gasket: b_gasket,
     } = b;
     a_role == b_role
         && a_explosion_group == b_explosion_group
         && a_pose == b_pose
         && a_ops == b_ops
         && a_allow_multi_shell == b_allow_multi_shell
-        && a_feature_semantics == b_feature_semantics
-        && a_features == b_features
-        && a_openings == b_openings
-        && a_kind == b_kind
         && a_thickness == b_thickness
-        && a_clearance == b_clearance
         && a_z == b_z
         && a_wall_height == b_wall_height
         && a_wall_thickness == b_wall_thickness
-        && a_cavity_corner_radius == b_cavity_corner_radius
-        && a_mounts == b_mounts
         && a_pcb_source == b_pcb_source
-        && a_gasket == b_gasket
 }
 
 /// Zero-clone structural equality: the same geometry the stripped
@@ -143,10 +119,6 @@ pub(super) fn estimated_ir_bytes(ir: &PreparedCaseIR) -> usize {
         .saturating_add(body.board_id.capacity())
         .saturating_add(body.material_id.as_ref().map_or(0, String::capacity))
         .saturating_add(vec_bytes(&body.ops))
-        .saturating_add(body.feature_semantics.len().saturating_mul(64))
-        .saturating_add(body.features.as_ref().map_or(0, vec_bytes))
-        .saturating_add(body.openings.as_ref().map_or(0, vec_bytes))
-        .saturating_add(body.mounts.as_ref().map_or(0, vec_bytes))
         .saturating_add(vec_bytes(&ir.regions))
 }
 
@@ -380,7 +352,7 @@ fn check_revision(ir: &PreparedCaseIR) -> Result<(), String> {
 }
 
 fn matches_candidate(entry: &CachedBody, ir: &PreparedCaseIR) -> bool {
-    entry.geometry.body.kind == ir.body.kind
+    entry.geometry.body.role == ir.body.role
         && entry.geometry.body.ops.len() == ir.body.ops.len()
         && entry.geometry.regions.len() == ir.regions.len()
         && same_geometry(&entry.geometry, ir)

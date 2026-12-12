@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::ExactModel;
 use boardstudio_contracts::{
-    CaseKind, CasePcbCircularSupport, CasePcbDrill, CasePcbSourceContour, CasePcbSourcePrimitive,
+    CasePcbCircularSupport, CasePcbSourceContour, CasePcbSourcePrimitive,
     MechanicalShape, PreparedCaseIR, Vec2,
 };
 use cavalier_contours::polyline::{PlineSource, PlineVertex};
@@ -34,35 +34,21 @@ fn full_turn(sweep: f64) -> bool {
 pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let body = &input.body;
     let source = body.pcb_source.as_ref().ok_or("PCB source is missing")?;
-    if body.kind != CaseKind::Plate
-        || body.clearance != 0.
-        || body.wall_height.is_some_and(|value| value != 0.)
+    if let Some(op) = body.ops.first() {
+        return Err(format!(
+            "PCB '{}' cannot combine pcb_source with op '{}'",
+            body.id,
+            op.id()
+        ));
+    }
+    if body.wall_height.is_some_and(|value| value != 0.)
         || body.wall_thickness.is_some_and(|value| value != 0.)
-        || body.gasket.is_some()
-        || body
-            .features
-            .as_ref()
-            .is_some_and(|values| !values.is_empty())
-        || body
-            .openings
-            .as_ref()
-            .is_some_and(|values| !values.is_empty())
     {
         return Err(format!("PCB '{}' has unsupported body modifiers", body.id));
     }
     if source.contours.is_empty() {
         return Err(format!(
             "PCB '{}' source composition is not supported yet",
-            body.id
-        ));
-    }
-    if input
-        .regions
-        .iter()
-        .any(|region| !region.cavities.is_empty() || !region.gaskets.is_empty())
-    {
-        return Err(format!(
-            "PCB '{}' has unsupported prepared modifiers",
             body.id
         ));
     }
@@ -124,26 +110,7 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     )?;
     let mut cut_ids = BTreeSet::new();
     let mut cuts = Vec::new();
-    // Wave 1C (1C-2) transitional: prefer CasePcbSource::drills. Fall back to
-    // body.mounts (Hole only) only when drills is empty; Wave 1D deletes
-    // body.mounts and this fallback. Both paths produce identical drill
-    // geometry (same circle ring, diameter, position); drills takes precedence.
-    let drills: Vec<CasePcbDrill> = if !source.drills.is_empty() {
-        source.drills.clone()
-    } else {
-        body.mounts
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .filter(|mount| mount.kind == boardstudio_contracts::MountKind::Hole)
-            .map(|mount| CasePcbDrill {
-                id: mount.id.clone(),
-                at: mount.at,
-                diameter: mount.hole_diameter,
-            })
-            .collect()
-    };
-    for drill in drills.iter() {
+    for drill in &source.drills {
         if drill.id.is_empty() || !cut_ids.insert(drill.id.clone()) {
             return Err(format!(
                 "PCB drill '{}' has a missing or duplicate identity",

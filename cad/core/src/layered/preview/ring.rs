@@ -65,14 +65,6 @@ impl PreviewRing {
         })))
     }
 
-    pub(super) fn polygon(points: impl IntoIterator<Item = [f64; 2]>) -> Option<Self> {
-        let mut pline = Polyline::new_closed();
-        for [x, y] in points {
-            pline.add(x, y, 0.);
-        }
-        Self::new(pline)
-    }
-
     pub(super) fn circle(center: [f64; 2], radius: f64, steps: Option<usize>) -> Option<Self> {
         if radius <= contours::POSITION_EPS {
             return None;

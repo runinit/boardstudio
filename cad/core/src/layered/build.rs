@@ -1,78 +1,18 @@
-use super::bands::{PrefixCache, prefix_profile, snap_heights, snap_spans};
+use super::bands::{PrefixCache, prefix_profile, snap_spans};
 use super::brep3d;
-use super::contours::{self, Profile, Ring, difference, from_rings, polygon, union};
-use super::feature::{Feature, circle, circular_feature, feature};
+use super::contours::{self, Profile, Ring, difference, from_rings, union};
+use super::feature::{Feature, circle};
 use super::pcb;
 use super::tessellation;
 use super::topology;
 use super::validation::check_coordinates;
 use crate::{mesh::MeshBuffers, model::ExactModel};
-use boardstudio_contracts::{
-    BodyOp, BodyRole, CaseFeature, CaseKind, FeatureSemantic, MountKind, PreparedCaseIR,
-    RingSegment, Vec2,
-};
+use boardstudio_contracts::{BodyOp, BodyRole, FeatureSemantic, PreparedCaseIR, RingSegment};
 use cavalier_contours::polyline::PlineSource;
 use std::rc::Rc;
 
-/// Minimum solid material between a blind bore end and an exterior face (mm).
-const MIN_BLIND_ROOF_MM: f64 = 1.5;
 /// Minimum solid wall/floor/roof for blind magnet rails and pockets (mm).
 const MIN_MAGNET_BLIND_WALL_MM: f64 = 1.0;
-
-/// Seat and pocket semantics that terminate blind inside the receiver stock.
-fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
-    matches!(
-        semantic,
-        FeatureSemantic::HeatSetInsert
-            | FeatureSemantic::HeatSetInsertLead
-            | FeatureSemantic::TappedHole
-            | FeatureSemantic::MagnetRail
-            | FeatureSemantic::MagnetPocket
-    )
-}
-
-fn min_blind_roof_for_semantic(semantic: FeatureSemantic) -> f64 {
-    match semantic {
-        FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket => MIN_MAGNET_BLIND_WALL_MM,
-        _ => MIN_BLIND_ROOF_MM,
-    }
-}
-
-fn validate_blind_pocket_containment(
-    id: &str,
-    semantic: FeatureSemantic,
-    role: BodyRole,
-    stock_lo: f64,
-    stock_hi: f64,
-    lo: f64,
-    hi: f64,
-) -> Result<(), String> {
-    let min_roof = min_blind_roof_for_semantic(semantic);
-    let bottom_roof = lo - stock_lo;
-    let top_roof = stock_hi - hi;
-    let roof = match role {
-        BodyRole::TopCase => top_roof,
-        BodyRole::BottomCase => bottom_roof,
-        _ => bottom_roof.max(top_roof),
-    };
-    if !roof.is_finite() || roof + 1e-9 < min_roof {
-        return Err(format!(
-            "Blind seat '{id}' leaves only {roof:.2} mm of solid roof; blind receivers \
-             require at least {min_roof:.2} mm before an exterior face."
-        ));
-    }
-    if matches!(
-        semantic,
-        FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket
-    ) && (lo < stock_lo - 1e-9 || hi > stock_hi + 1e-9)
-    {
-        return Err(format!(
-            "Blind pocket '{id}' ({lo:.2}..{hi:.2} mm) extends outside body stock \
-             ({stock_lo:.2}..{stock_hi:.2} mm) without solid roof/floor containment."
-        ));
-    }
-    Ok(())
-}
 
 pub(super) fn blind_magnet_op_roof(op: &BodyOp) -> Option<f64> {
     let semantic = match op {
@@ -85,7 +25,7 @@ pub(super) fn blind_magnet_op_roof(op: &BodyOp) -> Option<f64> {
         semantic,
         FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket
     )
-    .then(|| min_blind_roof_for_semantic(semantic))
+    .then_some(MIN_MAGNET_BLIND_WALL_MM)
 }
 
 fn bands_cover_profile_span(
@@ -122,12 +62,12 @@ fn validate_blind_ops_stock(
     heights: &[f64],
     bands: &[topology::Band],
 ) -> Result<(), String> {
-    let blind_ops: Vec<(usize, f64)> = layered_ops
+    let blind: Vec<(usize, f64)> = layered_ops
         .iter()
         .enumerate()
         .filter_map(|(index, op)| blind_magnet_op_roof(op).map(|roof| (index, roof)))
         .collect();
-    if blind_ops.is_empty() {
+    if blind.is_empty() {
         return Ok(());
     }
     let stock_features: Vec<Feature> = features
@@ -136,15 +76,8 @@ fn validate_blind_ops_stock(
         .filter(|(index, _)| blind_magnet_op_roof(&layered_ops[*index]).is_none())
         .map(|(_, feature)| feature.clone())
         .collect();
-    let (stock_bands, _) = sweep_bands(&SweepConfig {
-        heights,
-        initial: None,
-        features: &stock_features,
-        before_openings: stock_features.len(),
-        check_before: false,
-        region_index: None,
-    })?;
-    for (index, min_roof) in blind_ops {
+    let stock_bands = sweep_bands(heights, &stock_features)?;
+    for (index, min_roof) in blind {
         let feature = &features[index];
         let pocket = from_rings(vec![(feature.ring.clone(), true)])?;
         let lo = feature.low;
@@ -172,19 +105,14 @@ fn validate_blind_ops_stock(
     Ok(())
 }
 
-/// A support prism borrowed from the case body: identity, polygon, base elevation, height.
-type SupportOwner<'a> = (&'a str, &'a [Vec2], f64, f64);
-
 /// Builds prepared case geometry without general 3D Booleans.
 pub fn build_layered_case(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     case_context(input, || {
         check_coordinates(input)?;
-        let model = if !input.body.ops.is_empty() {
-            build_ops(input)?
-        } else if input.body.pcb_source.is_some() {
+        let model = if input.body.pcb_source.is_some() {
             pcb::build(input)?
         } else {
-            build_regions(input)?
+            build_ops(input)?
         };
         Ok(model.with_pose(input.body.pose))
     })
@@ -197,33 +125,18 @@ pub(super) fn case_context<T>(
     build().map_err(|error| format!("Case body '{}': {error}", input.body.id))
 }
 
-fn has_legacy_features(input: &PreparedCaseIR) -> bool {
-    let body = &input.body;
-    body.pcb_source.is_some()
-        || body.gasket.is_some()
-        || body.features.as_ref().is_some_and(|f| !f.is_empty())
-        || body.openings.as_ref().is_some_and(|o| !o.is_empty())
-        || body.mounts.as_ref().is_some_and(|m| !m.is_empty())
-        || input
-            .regions
-            .iter()
-            .any(|r| !r.mounts.is_empty() || !r.cavities.is_empty() || !r.gaskets.is_empty())
-}
-
+/// A plate-role body made of one linear `Extrude` skips the band sweep.
 pub(super) fn is_pure_flat_sheet(input: &PreparedCaseIR) -> bool {
-    if !(input.body.effective_role() == BodyRole::Plate || input.body.kind == CaseKind::Plate)
-        || has_legacy_features(input)
-    {
-        return false;
-    }
-    match input.body.ops.as_slice() {
-        [] => !input.regions.is_empty(),
-        [BodyOp::Extrude { outer, holes, .. }] => std::iter::once(outer)
-            .chain(holes)
-            .flat_map(|ring| &ring.segments)
-            .all(|segment| matches!(segment, RingSegment::Line { .. })),
-        _ => false,
-    }
+    input.body.role == BodyRole::Plate
+        && input.body.pcb_source.is_none()
+        && matches!(
+            input.body.ops.as_slice(),
+            [BodyOp::Extrude { outer, holes, .. }]
+                if std::iter::once(outer)
+                    .chain(holes)
+                    .flat_map(|ring| &ring.segments)
+                    .all(|segment| matches!(segment, RingSegment::Line { .. }))
+        )
 }
 
 pub(super) fn preview_flat_sheet_mesh(
@@ -264,7 +177,7 @@ pub(super) fn preview_flat_sheet_mesh(
             }
             Ok(true)
         };
-        if let [
+        let [
             BodyOp::Extrude {
                 id,
                 outer,
@@ -274,396 +187,32 @@ pub(super) fn preview_flat_sheet_mesh(
                 ..
             },
         ] = body.ops.as_slice()
-        {
-            // Match exact Extrude's closure tolerance before normalizing its linear rings.
-            let vertices = |ring, id: &str, hole| -> Result<Vec<_>, String> {
-                Ok(contours::exact_ring_to_ring(ring, id, hole)?
-                    .iter_vertexes()
-                    .map(|p| [p.x, p.y])
-                    .collect())
-            };
-            let outer = vertices(outer, id, false)?;
-            let holes = holes
-                .iter()
-                .enumerate()
-                .map(|(index, ring)| vertices(ring, &format!("{id}:hole{index}"), true))
-                .collect::<Result<Vec<_>, _>>()?;
-            // Leave ambiguous cap geometry and its diagnostics to the exact builder.
-            if !matches!(append(outer, holes, *z_min, *z_max), Ok(true)) {
-                return Ok(None);
-            }
-        } else {
-            let (low, _, total) = body_dimensions(input)?;
-            let high = low + total;
-            let points = |ring: &[Vec2]| ring.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
-            for region in &input.regions {
-                if !append(
-                    points(&region.outer),
-                    region.holes.iter().map(|hole| points(hole)).collect(),
-                    low,
-                    high,
-                )? {
-                    return Ok(None);
-                }
-            }
+        else {
+            return Ok(None);
+        };
+        // Match exact Extrude's closure tolerance before normalizing its linear rings.
+        let vertices = |ring, id: &str, hole| -> Result<Vec<_>, String> {
+            Ok(contours::exact_ring_to_ring(ring, id, hole)?
+                .iter_vertexes()
+                .map(|p| [p.x, p.y])
+                .collect())
+        };
+        let outer = vertices(outer, id, false)?;
+        let holes = holes
+            .iter()
+            .enumerate()
+            .map(|(index, ring)| vertices(ring, &format!("{id}:hole{index}"), true))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Leave ambiguous cap geometry and its diagnostics to the exact builder.
+        if !matches!(append(outer, holes, *z_min, *z_max), Ok(true)) {
+            return Ok(None);
         }
         Ok(Some(mesh))
     };
     preview().map_err(|error: String| format!("Case body '{}': {error}", body.id))
 }
 
-fn body_dimensions(input: &PreparedCaseIR) -> Result<(f64, f64, f64), String> {
-    let body = &input.body;
-    let base = body.z.unwrap_or(0.);
-    let wall = if body.kind == CaseKind::Plate {
-        0.
-    } else {
-        body.wall_height.unwrap_or(0.)
-    };
-    let total = body.thickness + wall;
-    if !base.is_finite()
-        || !body.thickness.is_finite()
-        || body.thickness <= 0.
-        || !wall.is_finite()
-        || wall < 0.
-        || !(base + total).is_finite()
-        || base + total <= base
-    {
-        return Err(format!(
-            "Case body '{}' has invalid height or elevation",
-            body.id
-        ));
-    }
-    Ok((base, wall, total))
-}
-
-type BlindSeat<'a> = (&'a str, f64, f64, f64, f64);
-
-pub(super) struct RegionInputs<'a> {
-    pub(super) normalized: Vec<boardstudio_contracts::NormalizedProfileRegion>,
-    pub(super) support_owners: Vec<Vec<SupportOwner<'a>>>,
-    pub(super) blind_seats: Vec<BlindSeat<'a>>,
-    pub(super) base: f64,
-    pub(super) wall: f64,
-    pub(super) total: f64,
-}
-
-pub(super) fn region_inputs(input: &PreparedCaseIR) -> Result<RegionInputs<'_>, String> {
-    if input.regions.is_empty() {
-        return Err("Case requires at least one prepared region".into());
-    }
-    let body = &input.body;
-    let (base, wall, total) = body_dimensions(input)?;
-    // Blind receiver seats and magnet pockets terminate inside the stock: their
-    // mount drills stay bounded to the seat bore instead of punching through
-    // the far exterior face, and every blind pocket keeps solid roof/floor.
-    let mut blind_seats: Vec<BlindSeat<'_>> = Vec::new();
-    for item in body.features.iter().flatten() {
-        let (id, at, z, height) = match item {
-            CaseFeature::RoundSeat {
-                id, at, z, height, ..
-            }
-            | CaseFeature::ConicalSeat {
-                id, at, z, height, ..
-            } => (id, Some(*at), *z, *height),
-            CaseFeature::PrismPocket { id, z, height, .. } => (id, None, *z, *height),
-            CaseFeature::SupportPrism { .. } => continue,
-        };
-        let Some(semantic) = body
-            .feature_semantics
-            .get(id)
-            .copied()
-            .filter(|semantic| is_blind_receiver_semantic(*semantic))
-        else {
-            continue;
-        };
-        validate_blind_pocket_containment(
-            id,
-            semantic,
-            body.effective_role(),
-            base,
-            base + total,
-            z,
-            z + height,
-        )?;
-        if let Some(at) = at {
-            blind_seats.push((id.as_str(), at.x, at.y, z, z + height));
-        }
-    }
-    let normalized = input
-        .regions
-        .iter()
-        .enumerate()
-        .map(|(index, region)| {
-            let outer: Vec<_> = region.outer.iter().map(|p| [p.x, p.y]).collect();
-            let holes: Vec<Vec<_>> = region
-                .holes
-                .iter()
-                .map(|hole| hole.iter().map(|p| [p.x, p.y]).collect())
-                .collect();
-            boardstudio_contracts::normalize_case_profile_region(&outer, &holes)
-                .map_err(|error| format!("Region {index}: case profile {error}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut support_owners: Vec<Vec<SupportOwner<'_>>> = vec![Vec::new(); input.regions.len()];
-    for item in body.features.iter().flatten() {
-        if let CaseFeature::SupportPrism {
-            id,
-            points,
-            z,
-            height,
-        } = item
-        {
-            let coords: Vec<_> = points.iter().map(|p| [p.x, p.y]).collect();
-            if boardstudio_contracts::support_polygon_has_self_intersection(&coords) {
-                return Err(format!(
-                    "Support '{id}' polygon must not self-intersect or self-touch"
-                ));
-            }
-            let mut owner = None;
-            for (region_index, (exterior, _)) in normalized.iter().enumerate() {
-                if boardstudio_contracts::support_polygon_outside_area_below_owner_cutoff(
-                    &coords, exterior,
-                )
-                .map_err(|e| format!("Region {region_index}, support '{id}' at z={z}: {e}"))?
-                {
-                    if owner.is_some() {
-                        return Err(format!(
-                            "Support '{id}' must remain inside exactly one case exterior"
-                        ));
-                    }
-                    owner = Some(region_index);
-                }
-            }
-            let Some(owner) = owner else {
-                return Err(format!(
-                    "Support '{id}' must remain inside exactly one case exterior"
-                ));
-            };
-            support_owners[owner].push((id.as_str(), points.as_slice(), *z, *height));
-        }
-    }
-    Ok(RegionInputs {
-        normalized,
-        support_owners,
-        blind_seats,
-        base,
-        wall,
-        total,
-    })
-}
-
-pub(super) fn region_features(
-    input: &PreparedCaseIR,
-    prepared: &RegionInputs<'_>,
-    region_index: usize,
-    preview: bool,
-) -> Result<(Vec<Feature>, usize), String> {
-    let body = &input.body;
-    let region = &input.regions[region_index];
-    let RegionInputs {
-        base, wall, total, ..
-    } = *prepared;
-    let cavity = |points, radius| {
-        if preview {
-            contours::polygon(points)
-        } else {
-            contours::cavity_polygon(points, radius)
-        }
-    };
-    let mut features = Vec::new();
-    if body.kind != CaseKind::Plate {
-        let cavity_z = if body.kind == CaseKind::Tray {
-            base + body.thickness
-        } else {
-            base
-        };
-        for (i, c) in region.cavities.iter().enumerate() {
-            features.push(feature(
-                format!("cavity-{i}"),
-                cavity(c, body.cavity_corner_radius)?,
-                cavity_z,
-                wall,
-                false,
-            )?);
-        }
-        for (i, g) in region.gaskets.iter().enumerate() {
-            let depth = body
-                .gasket
-                .as_ref()
-                .ok_or("Prepared gasket has no body gasket dimensions")?
-                .depth;
-            let z = if body.kind == CaseKind::Tray {
-                base + total - depth
-            } else {
-                base
-            };
-            let fillet = body.gasket.as_ref().and_then(|gasket| {
-                body.cavity_corner_radius
-                    .filter(|radius| gasket.width > 2. * radius)
-            });
-            let mut gasket = feature(
-                format!("gasket-{i}"),
-                cavity(&g.outer, fillet)?,
-                z,
-                depth,
-                false,
-            )?;
-            if !preview {
-                let mut cutter = from_rings(vec![(gasket.ring.clone(), true)])?;
-                for hole in &g.holes {
-                    cutter = difference(&cutter, &contours::cavity_polygon(hole, fillet)?)
-                        .map_err(|error| format!("Gasket 'gasket-{i}': {error}"))?;
-                }
-                gasket.profile = Some(cutter);
-            }
-            features.push(gasket);
-        }
-    }
-    // Preserve authored interleaving; cuts may otherwise widen a later boss hole.
-    for m in &region.mounts {
-        let mut hole_low = base;
-        let mut hole_high = base + total;
-        if m.kind == MountKind::Boss {
-            let height = m
-                .height
-                .ok_or_else(|| format!("Boss '{}' has no height", m.id))?;
-            let diameter = m
-                .boss_diameter
-                .ok_or_else(|| format!("Boss '{}' has no diameter", m.id))?;
-            // A case boss must be wider than its hole, matching core's case preparation.
-            if !diameter.is_finite() || diameter <= m.hole_diameter {
-                return Err(format!("Boss '{}' must be wider than its hole", m.id));
-            }
-            let z = if body.kind == CaseKind::Lid {
-                base + wall - height
-            } else {
-                base + body.thickness
-            };
-            hole_low = hole_low.min(z);
-            hole_high = hole_high.max(z + height);
-            features.push(circular_feature(
-                m.id.clone(),
-                [m.at.x, m.at.y],
-                diameter / 2.,
-                z,
-                height,
-                true,
-            )?);
-        }
-        if !m.hole_diameter.is_finite() || m.hole_diameter <= 0. {
-            return Err(format!("Mount '{}' has invalid diameter", m.id));
-        }
-        // Blind receivers terminate in their bounded seat bore; skip the
-        // full-height drill so it never breaks the far exterior face.
-        let blind = prepared
-            .blind_seats
-            .iter()
-            .any(|(_, x, y, _, _)| (*x - m.at.x).abs() < 1e-9 && (*y - m.at.y).abs() < 1e-9);
-        if blind {
-            continue;
-        }
-        let mut hole = circular_feature(
-            m.id.clone(),
-            [m.at.x, m.at.y],
-            m.hole_diameter / 2.,
-            hole_low,
-            hole_high - hole_low,
-            false,
-        )?;
-        hole.high = hole_high;
-        features.push(hole);
-    }
-    for &(id, points, z, height) in &prepared.support_owners[region_index] {
-        features.push(feature(id.to_owned(), polygon(points)?, z, height, true)?);
-    }
-    for item in body.features.iter().flatten() {
-        match item {
-            CaseFeature::RoundSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-            } => {
-                if !diameter.is_finite() || *diameter <= 0. {
-                    return Err(format!("Seat '{id}' has invalid diameter"));
-                }
-                features.push(circular_feature(
-                    id.clone(),
-                    [at.x, at.y],
-                    diameter / 2.,
-                    *z,
-                    *height,
-                    false,
-                )?);
-            }
-            CaseFeature::ConicalSeat {
-                id,
-                at,
-                z,
-                height,
-                diameter,
-                end_diameter,
-            } => {
-                if !diameter.is_finite()
-                    || !end_diameter.is_finite()
-                    || *end_diameter <= 0.
-                    || diameter <= end_diameter
-                {
-                    return Err(format!("Conical seat '{id}' has invalid dimensions"));
-                }
-                let mut f =
-                    circular_feature(id.clone(), [at.x, at.y], diameter / 2., *z, *height, false)?;
-                f.cone = Some(([at.x, at.y], diameter / 2., end_diameter / 2.));
-                features.push(f);
-            }
-            CaseFeature::SupportPrism { .. } => {}
-            CaseFeature::PrismPocket {
-                id,
-                ring,
-                z,
-                height,
-            } => {
-                features.push(feature(
-                    id.clone(),
-                    contours::exact_ring_to_ring(ring, id, false)?,
-                    *z,
-                    *height,
-                    false,
-                )?);
-            }
-        }
-    }
-    let before_openings = features.len();
-    for (i, o) in body.openings.iter().flatten().enumerate() {
-        features.push(feature(
-            format!("opening-{i}"),
-            polygon(&o.points)?,
-            o.z,
-            o.height,
-            false,
-        )?);
-    }
-    Ok((features, before_openings))
-}
-
-struct SweepConfig<'a> {
-    heights: &'a [f64],
-    initial: Option<([f64; 2], &'a Profile)>,
-    features: &'a [Feature],
-    before_openings: usize,
-    check_before: bool,
-    region_index: Option<usize>,
-}
-
-fn apply_feature(
-    p: &Profile,
-    f: &Feature,
-    [low, high]: [f64; 2],
-    z: f64,
-    region_index: Option<usize>,
-) -> Result<Profile, String> {
+fn apply_feature(p: &Profile, f: &Feature, [low, high]: [f64; 2], z: f64) -> Result<Profile, String> {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = {
         use crate::bench_timing::{Stage, Timer};
@@ -674,13 +223,8 @@ fn apply_feature(
         })
     };
     if f.cone.is_some() {
-        let cone_prefix = if region_index.is_some() {
-            "Conical seat"
-        } else {
-            "SubtractCone"
-        };
         contours::check_contained_cone(p, f, low, high)
-            .map_err(|e| format!("{cone_prefix} '{}': {e}", f.id))?;
+            .map_err(|e| format!("SubtractCone '{}': {e}", f.id))?;
     }
     match (&f.profile, f.add) {
         (Some(profile), true) => contours::union_profile(p, profile),
@@ -688,204 +232,71 @@ fn apply_feature(
         (None, true) => union(p, &f.at(z)),
         (None, false) => difference(p, &f.at(z)),
     }
-    .map_err(|e| match region_index {
-        Some(index) => format!("Region {index}, feature '{}' at z={z}: {e}", f.id),
-        None => format!("Op '{}' at z={z}: {e}", f.id),
-    })
+    .map_err(|e| format!("Op '{}' at z={z}: {e}", f.id))
 }
 
-fn apply_features(
-    mut p: Profile,
-    low: f64,
-    high: f64,
-    z: f64,
-    slice: &[Feature],
-    region_index: Option<usize>,
-) -> Result<Profile, String> {
-    for f in slice {
-        if low >= f.low && high <= f.high {
-            p = apply_feature(&p, f, [low, high], z, region_index)?;
-        }
-    }
-    Ok(p)
-}
-
-fn sweep_bands(
-    cfg: &SweepConfig<'_>,
-) -> Result<(Vec<topology::Band>, Vec<topology::Band>), String> {
+fn sweep_bands(heights: &[f64], features: &[Feature]) -> Result<Vec<topology::Band>, String> {
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     let _timer = crate::bench_timing::Timer::start(crate::bench_timing::Stage::Sweep);
-    let mut bands = Vec::with_capacity(cfg.heights.len().saturating_sub(1));
-    let mut before = Vec::new();
-    // Shared feature prefixes across bands; openings extend the before-openings prefix.
+    let mut bands = Vec::with_capacity(heights.len().saturating_sub(1));
+    // Shared feature prefixes across bands.
     let mut profiles = PrefixCache::<Profile>::new();
-    let (before_features, openings) = cfg.features.split_at(cfg.before_openings);
-    for window in cfg.heights.windows(2) {
+    for window in heights.windows(2) {
         let [low, high] = [window[0], window[1]];
-        let has_initial = cfg
-            .initial
-            .is_some_and(|([base, top], _)| low >= base && high <= top);
-        let active: Vec<_> = cfg
-            .features
+        let active: Vec<_> = features
             .iter()
             .map(|f| low >= f.low && high <= f.high)
             .collect();
-        let (active_before, active_openings) = active.split_at(cfg.before_openings);
-        let first_cone = before_features
+        let first_cone = features
             .iter()
-            .zip(active_before)
+            .zip(&active)
             .position(|(f, &active)| active && f.cone.is_some());
-        let has_cone = first_cone.is_some();
-        let base_profile = || {
-            Rc::new(
-                cfg.initial
-                    .filter(|_| has_initial)
-                    .map_or_else(Vec::new, |(_, profile)| profile.clone()),
-            )
-        };
         // Cone containment and radii depend on the band's endpoints. Only
         // features before the first active cone can share cached profiles.
         let mut cached = |mask: &[bool]| {
-            prefix_profile(&mut profiles, has_initial, mask, base_profile, |p, i| {
-                apply_feature(p, &cfg.features[i], [low, high], low, cfg.region_index)
-            })
+            prefix_profile(
+                &mut profiles,
+                false,
+                mask,
+                || Rc::new(Vec::new()),
+                |p, i| apply_feature(p, &features[i], [low, high], low),
+            )
         };
-        let (lower_before, upper_before) = if let Some(first) = first_cone {
-            let prefix = cached(&active_before[..first])?;
-            let tail = &before_features[first..];
+        let (lower, upper) = if let Some(first) = first_cone {
+            let prefix = cached(&active[..first])?;
             let at = |z| {
-                apply_features((*prefix).clone(), low, high, z, tail, cfg.region_index).map(Rc::new)
+                let mut p = (*prefix).clone();
+                for (f, &active) in features[first..].iter().zip(&active[first..]) {
+                    if active {
+                        p = apply_feature(&p, f, [low, high], z)?;
+                    }
+                }
+                Ok::<_, String>(Rc::new(p))
             };
             (at(low)?, at(high)?)
         } else {
-            let profile = cached(active_before)?;
+            let profile = cached(&active)?;
             (Rc::clone(&profile), profile)
-        };
-        if cfg.check_before {
-            let mut active = active.clone();
-            active[cfg.before_openings..].fill(false);
-            topology::push_merged_band(
-                &mut before,
-                topology::Band {
-                    low,
-                    high,
-                    initial: has_initial,
-                    active,
-                    lower: lower_before.clone(),
-                    upper: upper_before.clone(),
-                },
-            );
-        }
-        let (lower, upper) = if active_openings.iter().any(|&active| active) {
-            if has_cone {
-                for cone in before_features
-                    .iter()
-                    .zip(active_before)
-                    .filter_map(|(f, &active)| (active && f.cone.is_some()).then_some(f))
-                {
-                    for (opening, _) in openings
-                        .iter()
-                        .zip(active_openings)
-                        .filter(|&(_, active)| *active)
-                    {
-                        contours::check_cone_opening(cone, opening, low, high).map_err(
-                            |error| match cfg.region_index {
-                                Some(index) => format!("Region {index}: {error}"),
-                                None => error,
-                            },
-                        )?;
-                    }
-                }
-            }
-            if has_cone {
-                let at = |z, profile: &Profile| {
-                    apply_features(profile.clone(), low, high, z, openings, cfg.region_index)
-                        .map(Rc::new)
-                };
-                (at(low, &lower_before)?, at(high, &upper_before)?)
-            } else {
-                let lower = cached(&active)?;
-                (lower.clone(), lower)
-            }
-        } else {
-            (lower_before, upper_before)
         };
         topology::push_merged_band(
             &mut bands,
             topology::Band {
                 low,
                 high,
-                initial: has_initial,
+                initial: false,
                 active,
                 lower,
                 upper,
             },
         );
     }
-    Ok((bands, before))
-}
-
-fn build_regions(input: &PreparedCaseIR) -> Result<ExactModel, String> {
-    let body = &input.body;
-    let prepared = region_inputs(input)?;
-    let RegionInputs { base, total, .. } = prepared;
-    let mut model = ExactModel::empty();
-    for (region_index, (outer, holes)) in prepared.normalized.iter().enumerate() {
-        let initial = contours::from_normalized_region(outer, holes)
-            .map_err(|error| format!("Region {region_index}: {error}"))?;
-        let (mut features, before_openings) =
-            region_features(input, &prepared, region_index, false)?;
-        let (heights, [base, top]) = snap_heights([base, base + total], &mut features);
-        let check_before = before_openings != features.len() && !body.allow_multi_shell;
-        let (bands, before) = sweep_bands(&SweepConfig {
-            heights: &heights,
-            initial: Some(([base, top], &initial)),
-            features: &features,
-            before_openings,
-            check_before,
-            region_index: Some(region_index),
-        })?;
-        if !body.allow_multi_shell && !before.is_empty() && !topology::bands_connected_2d(&before)?
-        {
-            return Err(format!(
-                "Region {region_index}: features leave disconnected material before openings"
-            ));
-        }
-        let built = topology::assemble(&bands, &features).map_err(|error| {
-            let ids = features
-                .iter()
-                .map(|feature| feature.id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("Region {region_index}, features [{ids}]: {error}")
-        })?;
-        if !body.allow_multi_shell
-            && before_openings == features.len()
-            && !features.is_empty()
-            && built.shells.len() != 1
-        {
-            return Err(format!(
-                "Region {region_index}: features leave disconnected material"
-            ));
-        }
-        model.regions.push(built);
-    }
-    if model.shells().next().is_none() {
-        return Err("Layered case has no material".into());
-    }
-    Ok(model)
+    Ok(bands)
 }
 
 pub(super) fn layered_and_3d_ops(input: &PreparedCaseIR) -> Result<(&[BodyOp], &[BodyOp]), String> {
     let ops = &input.body.ops;
     if ops.is_empty() {
         return Err("Case body has no ops".into());
-    }
-    if has_legacy_features(input) {
-        return Err(
-            "Case body cannot combine BodyOp ops with legacy features, openings, mounts, gasket, or pcb_source"
-                .into(),
-        );
     }
     let mut seen_ids = std::collections::BTreeSet::new();
     let is_3d_op = |op: &BodyOp| {
@@ -1149,14 +560,7 @@ fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>),
 fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
     let (features, heights) = lower_layered_ops(layered_ops)?;
-    let (bands, _) = sweep_bands(&SweepConfig {
-        heights: &heights,
-        initial: None,
-        features: &features,
-        before_openings: features.len(),
-        check_before: false,
-        region_index: None,
-    })?;
+    let bands = sweep_bands(&heights, &features)?;
     validate_blind_ops_stock(
         input.body.effective_role(),
         layered_ops,
