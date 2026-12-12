@@ -459,10 +459,12 @@ fn fr4_stock_and_cam_corner_relief_advise_on_a_real_mx_plate() {
             target: MechanicalTarget::Board {
                 board_id: "board".into(),
             },
-            change: MechanicalChange::SetManufacturingPreset {
-                part_id: "plate".into(),
-                profile: ManufacturingProcessProfile::JlcPcbFr4,
-            },
+            change: MechanicalChange::Process(
+                boardstudio_model::mechanical::change::ProcessChange::SetPreset {
+                    part_id: "plate".into(),
+                    profile: ManufacturingProcessProfile::JlcPcbFr4,
+                },
+            ),
             mounting_hole: None,
         },
     )

@@ -358,15 +358,17 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
         target: MechanicalTarget::Board {
             board_id: "board".into(),
         },
-        change: MechanicalChange::SetAutoPortEnabled {
-            part_id: "mcu".into(),
-            enabled: false,
-        },
+        change: MechanicalChange::PartMounting(
+            boardstudio_model::mechanical::change::PartMountingChange::SetAutoPortEnabled {
+                part_id: "mcu".into(),
+                enabled: false,
+            },
+        ),
         mounting_hole: None,
     };
     assert_eq!(
         serde_json::to_value(&edit.change).unwrap(),
-        json!({"set-auto-port-enabled": {"partId": "mcu", "enabled": false}})
+        json!({"part-mounting": {"set-auto-port-enabled": {"partId": "mcu", "enabled": false}}})
     );
     crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
     let disabled = crate::mechanical::resolve(&doc, &pcb);
@@ -375,10 +377,12 @@ fn edge_nano_has_a_through_wall_opening_with_clear_mounts_and_can_be_disabled() 
         doc.mechanical.as_ref().unwrap().disabled_auto_ports,
         ["mcu"]
     );
-    edit.change = MechanicalChange::SetAutoPortEnabled {
-        part_id: "mcu".into(),
-        enabled: true,
-    };
+    edit.change = MechanicalChange::PartMounting(
+        boardstudio_model::mechanical::change::PartMountingChange::SetAutoPortEnabled {
+            part_id: "mcu".into(),
+            enabled: true,
+        },
+    );
     crate::mechanical::edit::apply(&mut doc, &[], &edit).unwrap();
     let enabled = crate::mechanical::resolve(&doc, &pcb);
     assert_eq!(
@@ -654,10 +658,12 @@ fn internal_default_hardware_follows_the_retainer_process() {
                 target: MechanicalTarget::Board {
                     board_id: "board".into(),
                 },
-                change: MechanicalChange::SetManufacturingPreset {
-                    part_id: "plate".into(),
-                    profile,
-                },
+                change: MechanicalChange::Process(
+                    boardstudio_model::mechanical::change::ProcessChange::SetPreset {
+                        part_id: "plate".into(),
+                        profile,
+                    },
+                ),
                 mounting_hole: None,
             },
         )

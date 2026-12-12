@@ -1304,8 +1304,9 @@ fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_r
     let edits: Vec<MechanicalEdit> = next.commit_edits(&base, &left_target, None);
     assert!(edits.iter().any(|edit| matches!(
         &edit.change,
-        MechanicalChange::SetMagneticRailPlacement { rails }
-            if rails.iter().any(|r| r.id == target_rail.id && r.suppressed)
+        MechanicalChange::MagneticRail(
+            boardstudio_model::mechanical::change::MagneticRailChange::SetPlacement { rails }
+        ) if rails.iter().any(|r| r.id == target_rail.id && r.suppressed)
     )));
     apply_batch_with_ledger(
         &mut document,
@@ -1345,10 +1346,12 @@ fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_r
     // reflected destination anchor so the mirrored run stays suppressed afterwards.
     let make_local_edit = MechanicalEdit {
         target: right_target.clone(),
-        change: MechanicalChange::MakeFeatureLocal {
-            feature_id: target_rail.id.clone(),
-            instance_id: "right".into(),
-        },
+        change: MechanicalChange::Pair(
+            boardstudio_model::mechanical::change::PairChange::MakeFeatureLocal {
+                feature_id: target_rail.id.clone(),
+                instance_id: "right".into(),
+            },
+        ),
         mounting_hole: None,
     };
     apply_batch_with_ledger(

@@ -7,14 +7,14 @@ use crate::model::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum MountCollection {
     Suspension,
     Closure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum MechanicalDimension {
     PlateThickness,
     PlateFoamThickness,
@@ -27,14 +27,14 @@ pub enum MechanicalDimension {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum MechanicalCriticalFitTextField {
     Label,
     Tolerance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum MechanicalHardwareTextField {
     Designation,
     Thread,
@@ -56,7 +56,7 @@ pub struct MechanicalFeatureCorrespondence {
 // --- Domain sub-enums ---
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum BatteryChange {
     SetEnabled(bool),
     SetPreset(Option<String>),
@@ -77,7 +77,7 @@ pub enum BatteryChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum MountChange {
     Add {
         collection: MountCollection,
@@ -123,7 +123,7 @@ pub enum MountChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum OpeningChange {
     Add,
     Remove {
@@ -152,7 +152,7 @@ pub enum OpeningChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum GasketSupportChange {
     SetLength {
         support_id: String,
@@ -177,7 +177,7 @@ pub enum GasketSupportChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum MagneticRailChange {
     SetPlacement { rails: Vec<MagneticRailAnchor> },
     Remove { rail_id: String },
@@ -185,7 +185,7 @@ pub enum MagneticRailChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum CriticalFitChange {
     Add { part_id: String },
     Remove { fit_id: String },
@@ -197,7 +197,7 @@ pub enum CriticalFitChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum HardwareChange {
     Add {
         part_id: String,
@@ -227,7 +227,7 @@ pub enum HardwareChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum ProcessChange {
     AddOverride {
         part_id: String,
@@ -254,7 +254,7 @@ pub enum ProcessChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum ProfileChange {
     AssignSwitch {
         definition_id: String,
@@ -278,7 +278,7 @@ pub enum ProfileChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum PartMountingChange {
     SetAutoPortEnabled {
         part_id: String,
@@ -295,7 +295,7 @@ pub enum PartMountingChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum PairChange {
     Link {
         pair_id: String,
@@ -324,7 +324,7 @@ pub enum PairChange {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum MechanicalChange {
     // --- Lifecycle (4) ---
     Enable,
