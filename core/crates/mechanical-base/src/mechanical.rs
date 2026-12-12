@@ -22,6 +22,7 @@ pub mod ports;
 pub mod profiles;
 pub mod resolver;
 pub mod rules;
+pub mod shell_builder;
 pub mod stack;
 pub mod tilt;
 pub mod types;
@@ -41,5 +42,5 @@ pub use profiles::{
     inferred_switch_family, is_switch_position, material_is_valid, mounting_datum,
     normalize_process_profile, normalized_processes, plate_case_ir, switch_mounting_datum,
 };
-pub use tilt::SlopedUnderside;
+pub use tilt::{ResolvedUnderside, SlopedUnderside};
 pub use types::{MechanicalResolver, builtin_profile, expanded_outline, is_monolithic_tray};

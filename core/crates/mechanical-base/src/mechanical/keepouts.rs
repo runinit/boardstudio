@@ -516,7 +516,10 @@ impl KeepoutMap {
     }
 
     pub fn from_configuration(config: &MechanicalConfiguration) -> Self {
-        let datums = EnclosureDatums::solve(config, -config.pcb_thickness, config.battery_height());
+        let mut __input =
+            crate::mechanical::datums::DatumSolveInput::new(config, -config.pcb_thickness);
+        __input.battery_height = config.battery_height();
+        let datums = EnclosureDatums::solve(__input);
         let stack_range = (datums.bottom_z, datums.enclosure_top_for_config(config));
         let suspension_top = if config.architecture.is_tray() {
             datums.pcb_bottom

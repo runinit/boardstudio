@@ -5,6 +5,7 @@
 //! rear (`+y`). `height_at` returns the sloped underside Z at a world XY point;
 //! points above that plane (`z >= height_at`) stay solid inside the floor slab,
 //! while points below it are clipped away.
+use super::datums::EnclosureDatums;
 use crate::model::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -324,6 +325,121 @@ impl SlopedUnderside {
             - self.max_height_under_polygon(pocket_points)
             - min_floor / self.cos;
         limit_ceiling.min(limit_entry)
+    }
+}
+
+/// Finalized underside tilt plane and stock extension computed from a shell's
+/// actual outer bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedUnderside {
+    pub plane: SlopedUnderside,
+    pub lo: Vec2,
+    pub hi: Vec2,
+    pub z_front: f64,
+    pub z_deepest: f64,
+    /// Bottom Z from which the base stock & bottom-entry through-holes extrude (`z_deepest - 1.0`).
+    pub stock_z_min: f64,
+}
+
+impl ResolvedUnderside {
+    /// Resolve the clamped underside plane for `outer_contours` and nominal
+    /// `[old_base, floor_top]`. Emits chin-clamp / battery-tilt warnings into
+    /// `diagnostics` once, without mutating any ops.
+    pub fn resolve(
+        config: &MechanicalConfiguration,
+        datums: &EnclosureDatums,
+        outer_contours: &[Contour],
+        old_base: f64,
+        floor_top: f64,
+        max_front_for_battery: Option<f64>,
+        body_id: &str,
+        diagnostics: &mut Vec<Finding>,
+    ) -> Option<Self> {
+        if !SlopedUnderside::has_underside_tilt(&config.exterior_profile) {
+            return None;
+        }
+        // Bounds from outer contours.
+        let mut lo = Vec2 {
+            x: f64::INFINITY,
+            y: f64::INFINITY,
+        };
+        let mut hi = Vec2 {
+            x: f64::NEG_INFINITY,
+            y: f64::NEG_INFINITY,
+        };
+        let mut any = false;
+        for contour in outer_contours {
+            if contour.hole {
+                continue;
+            }
+            for p in &contour.points {
+                lo.x = lo.x.min(p.x);
+                lo.y = lo.y.min(p.y);
+                hi.x = hi.x.max(p.x);
+                hi.y = hi.y.max(p.y);
+                any = true;
+            }
+        }
+        if !any || !lo.is_finite() || !hi.is_finite() {
+            return None;
+        }
+
+        let profile = &config.exterior_profile;
+        let enclosure_top = datums.enclosure_top_for_config(config);
+        let mut z_front = old_base;
+        if let Some(chin) = profile
+            .front_chin_height_mm
+            .filter(|chin| chin.is_finite() && *chin > 0.0)
+        {
+            let requested = enclosure_top - chin;
+            let max_front = floor_top - 1.0;
+            z_front = requested.min(max_front);
+            if requested > max_front {
+                diagnostics.push(Finding {
+                    id: "mechanical:typing-wedge-chin".into(),
+                    severity: Severity::Warning,
+                    scope: Scope::Case,
+                    message: format!(
+                        "Front chin height {chin:.2} mm would thin the front floor below 1.0 mm; \
+                         the wedge front was clamped to {max_front:.2} mm."
+                    ),
+                    target_ids: vec![body_id.to_string()],
+                });
+            }
+            if let Some(limit) = max_front_for_battery
+                && z_front > limit + 1e-6
+            {
+                z_front = limit;
+                diagnostics.push(Finding {
+                    id: "mechanical:battery-tilt-clearance".into(),
+                    severity: Severity::Warning,
+                    scope: Scope::Case,
+                    message: format!(
+                        "The requested front chin leaves less than required sloped floor \
+                         above the battery pocket; the wedge front was lowered to {limit:.2} mm."
+                    ),
+                    target_ids: vec!["battery".into(), body_id.to_string()],
+                });
+            }
+        }
+
+        let sloped = SlopedUnderside::from_tilt_angles(
+            profile.typing_angle_deg,
+            profile.tenting_angle_deg,
+            lo,
+            hi,
+            z_front,
+        )?;
+        let z_deepest = sloped.min_height_over_bounds(lo, hi);
+        let stock_z_min = z_deepest - 1.0;
+        Some(Self {
+            plane: sloped,
+            lo,
+            hi,
+            z_front,
+            z_deepest,
+            stock_z_min,
+        })
     }
 }
 

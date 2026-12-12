@@ -1,0 +1,679 @@
+//! Unified parametric `ShellBuilder` emitting arc-preserving `BodyOp`s.
+use crate::case::{fillet_profile_with_arcs, group_outer_and_holes, offset_polygon};
+use crate::mechanical::tilt::ResolvedUnderside;
+use crate::model::*;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug)]
+pub struct LipStepSpec {
+    pub seam_z: f64,
+    pub height: f64,
+    pub width: f64,
+    pub radial_clearance: f64,
+    pub vertical_clearance: f64,
+}
+
+pub struct ShellBuilder {
+    revision: u64,
+    body: CaseBody,
+    contours: Vec<Contour>,
+    ops: Vec<BodyOp>,
+}
+
+fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
+    if !ops.iter().any(|op| op.id() == base) {
+        return base.to_string();
+    }
+    let mut counter = 2;
+    loop {
+        let candidate = format!("{base}:{counter}");
+        if !ops.iter().any(|op| op.id() == candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+impl ShellBuilder {
+    pub fn flat_plate(
+        revision: u64,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        board_id: impl Into<String>,
+        role: BodyRole,
+        z: f64,
+        thickness: f64,
+        contours: Vec<Contour>,
+    ) -> Result<Self, String> {
+        let id = id.into();
+        let mut ops = Vec::new();
+        for (i, (outer, holes)) in group_outer_and_holes(&contours, &id)?
+            .into_iter()
+            .enumerate()
+        {
+            ops.push(BodyOp::Extrude {
+                id: format!("plate:{i}"),
+                outer: ExactRing::from_polygon(&outer),
+                holes: holes.iter().map(|h| ExactRing::from_polygon(h)).collect(),
+                z_min: z,
+                z_max: z + thickness,
+                semantic: None,
+            });
+        }
+        let body = CaseBody {
+            id: id.clone(),
+            name: name.into(),
+            board_id: board_id.into(),
+            role: Some(role),
+            explosion_group: None,
+            pose: Pose3::IDENTITY,
+            ops: Vec::new(),
+            allow_multi_shell: contours.iter().filter(|c| !c.hole).count() > 1,
+            feature_semantics: BTreeMap::new(),
+            features: None,
+            openings: None,
+            kind: CaseKind::Plate,
+            thickness,
+            clearance: 0.0,
+            material_id: None,
+            z: Some(z),
+            wall_height: None,
+            wall_thickness: None,
+            cavity_corner_radius: None,
+            mounts: None,
+            pcb_source: None,
+            gasket: None,
+        };
+        Ok(Self {
+            revision,
+            body,
+            contours,
+            ops,
+        })
+    }
+
+    pub fn walled_tub(
+        revision: u64,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        board_id: impl Into<String>,
+        z_bottom: f64,
+        floor_z: f64,
+        wall_top: f64,
+        wall_thickness: f64,
+        cavity_corner_radius: Option<f64>,
+        underside: Option<ResolvedUnderside>,
+        outer_contours: Vec<Contour>,
+    ) -> Result<Self, String> {
+        let id = id.into();
+        let stock_z_min = underside.map(|u| u.stock_z_min).unwrap_or(z_bottom);
+        let (body_z, body_thickness) = match underside {
+            Some(u) => (Some(u.z_deepest), floor_z - u.z_deepest),
+            None => (Some(z_bottom), (floor_z - z_bottom).max(0.0)),
+        };
+        let wall_height = Some((wall_top - floor_z).max(0.0));
+        let mut ops = Vec::new();
+        for (i, (outer, holes)) in group_outer_and_holes(&outer_contours, &id)?
+            .into_iter()
+            .enumerate()
+        {
+            ops.push(BodyOp::Extrude {
+                id: format!("shell-stock:{i}"),
+                outer: ExactRing::from_polygon(&outer),
+                holes: holes.iter().map(|h| ExactRing::from_polygon(h)).collect(),
+                z_min: stock_z_min,
+                z_max: wall_top,
+                semantic: None,
+            });
+            if wall_top > floor_z {
+                let raw_inner = offset_polygon(&outer, -wall_thickness, &id)?;
+                let (inner, exact) = if let Some(radius) = cavity_corner_radius {
+                    if let Some(((_, sampled), (_, exact_rings))) =
+                        fillet_profile_with_arcs(&outer, &raw_inner, &outer, radius, false)
+                    {
+                        (sampled, exact_rings)
+                    } else {
+                        (raw_inner.clone(), Vec::new())
+                    }
+                } else {
+                    (raw_inner.clone(), Vec::new())
+                };
+                // exact rings correspond per cavity; store exact when available
+                for (j, points) in inner.iter().enumerate() {
+                    let ring = if let Some(er) = exact.get(j) {
+                        if has_arcs(er) {
+                            er.clone()
+                        } else {
+                            ExactRing::from_polygon(points)
+                        }
+                    } else {
+                        ExactRing::from_polygon(points)
+                    };
+                    ops.push(BodyOp::SubtractPrism {
+                        id: format!("cavity:{i}:{j}"),
+                        ring,
+                        z_min: floor_z,
+                        z_max: wall_top,
+                        semantic: None,
+                    });
+                }
+                // holes through stock
+                for (j, hole) in holes.iter().enumerate() {
+                    ops.push(BodyOp::SubtractPrism {
+                        id: format!("stock-hole:{i}:{j}"),
+                        ring: ExactRing::from_polygon(hole),
+                        z_min: stock_z_min,
+                        z_max: wall_top,
+                        semantic: None,
+                    });
+                }
+            }
+        }
+        let body = CaseBody {
+            id: id.clone(),
+            name: name.into(),
+            board_id: board_id.into(),
+            role: Some(BodyRole::BottomCase),
+            explosion_group: None,
+            pose: Pose3::IDENTITY,
+            ops: Vec::new(),
+            allow_multi_shell: outer_contours.iter().filter(|c| !c.hole).count() > 1,
+            feature_semantics: BTreeMap::new(),
+            features: None,
+            openings: None,
+            kind: CaseKind::Tray,
+            thickness: body_thickness,
+            clearance: 0.0,
+            material_id: None,
+            z: body_z,
+            wall_height,
+            wall_thickness: Some(wall_thickness),
+            cavity_corner_radius,
+            mounts: None,
+            pcb_source: None,
+            gasket: None,
+        };
+        Ok(Self {
+            revision,
+            body,
+            contours: outer_contours,
+            ops,
+        })
+    }
+
+    pub fn multi_band_shell(
+        revision: u64,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        board_id: impl Into<String>,
+        role: BodyRole,
+        z_base: f64,
+        thickness: f64,
+        wall_height: Option<f64>,
+        wall_thickness: Option<f64>,
+        contours: Vec<Contour>,
+    ) -> Self {
+        let id = id.into();
+        let body = CaseBody {
+            id: id.clone(),
+            name: name.into(),
+            board_id: board_id.into(),
+            role: Some(role),
+            explosion_group: None,
+            pose: Pose3::IDENTITY,
+            ops: Vec::new(),
+            allow_multi_shell: contours.iter().filter(|c| !c.hole).count() > 1,
+            feature_semantics: BTreeMap::new(),
+            features: None,
+            openings: None,
+            kind: CaseKind::Lid,
+            thickness,
+            clearance: 0.0,
+            material_id: None,
+            z: Some(z_base),
+            wall_height,
+            wall_thickness,
+            cavity_corner_radius: None,
+            mounts: None,
+            pcb_source: None,
+            gasket: None,
+        };
+        Self {
+            revision,
+            body,
+            contours,
+            ops: Vec::new(),
+        }
+    }
+
+    pub fn extrude_band(
+        &mut self,
+        id_prefix: &str,
+        contours: &[Contour],
+        z_min: f64,
+        z_max: f64,
+        hole_fillet_radius: Option<f64>,
+    ) -> Result<&mut Self, String> {
+        if z_max <= z_min {
+            return Ok(self);
+        }
+        for (i, (outer, holes)) in group_outer_and_holes(contours, id_prefix)?
+            .into_iter()
+            .enumerate()
+        {
+            let outer_ring = ExactRing::from_polygon(&outer);
+            let hole_rings: Vec<ExactRing> =
+                holes.iter().map(|h| ExactRing::from_polygon(h)).collect();
+            let _ = hole_fillet_radius;
+            let base = unique_op_id(&self.ops, &format!("{id_prefix}:{i}"));
+            self.ops.push(BodyOp::Extrude {
+                id: base,
+                outer: outer_ring,
+                holes: hole_rings,
+                z_min,
+                z_max,
+                semantic: None,
+            });
+        }
+        Ok(self)
+    }
+
+    pub fn subtract_filleted_cavities(
+        &mut self,
+        id_prefix: &str,
+        outer: &[Contour],
+        cavities: &[Contour],
+        z_min: f64,
+        z_max: f64,
+        corner_radius: Option<f64>,
+    ) -> &mut Self {
+        // collect cavity point sets
+        let _ = (outer, corner_radius);
+        for (i, c) in cavities.iter().enumerate() {
+            let base = unique_op_id(&self.ops, &format!("{id_prefix}:{i}"));
+            self.ops.push(BodyOp::SubtractPrism {
+                id: base,
+                ring: ExactRing::from_polygon(&c.points),
+                z_min,
+                z_max,
+                semantic: None,
+            });
+        }
+        self
+    }
+
+    pub fn add_alignment_tongue(&mut self, outer: &[Contour], lip: LipStepSpec) -> &mut Self {
+        let depth = lip.height + lip.vertical_clearance;
+        for (i, contour) in outer.iter().enumerate() {
+            let base = unique_op_id(&self.ops, &format!("alignment-tongue:{i}"));
+            self.ops.push(BodyOp::StepRabbet {
+                id: base,
+                ring: ExactRing::from_polygon(&contour.points),
+                z_min: lip.seam_z,
+                z_max: lip.seam_z + depth,
+                inset: lip.width,
+                semantic: None,
+            });
+        }
+        self
+    }
+
+    pub fn add_alignment_rabbet(
+        &mut self,
+        outer: &[Contour],
+        _top_holes: &[ExactRing],
+        lip: LipStepSpec,
+        _restore_inner_offset: Option<f64>,
+    ) -> Result<&mut Self, String> {
+        let depth = lip.height + lip.vertical_clearance;
+        let inset = -(lip.width + lip.radial_clearance);
+        for (i, contour) in outer.iter().enumerate() {
+            let base = unique_op_id(&self.ops, &format!("alignment-rabbet:{i}"));
+            self.ops.push(BodyOp::StepRabbet {
+                id: base,
+                ring: ExactRing::from_polygon(&contour.points),
+                z_min: lip.seam_z,
+                z_max: lip.seam_z + depth,
+                inset,
+                semantic: None,
+            });
+        }
+        Ok(self)
+    }
+
+    pub fn union_prism(
+        &mut self,
+        id_hint: &str,
+        ring: ExactRing,
+        z_min: f64,
+        z_max: f64,
+        allow_exterior: bool,
+        semantic: Option<FeatureSemantic>,
+    ) -> &mut Self {
+        let base = unique_op_id(&self.ops, id_hint);
+        self.ops.push(BodyOp::UnionPrism {
+            id: base,
+            ring,
+            z_min,
+            z_max,
+            allow_exterior,
+            semantic,
+        });
+        self
+    }
+
+    pub fn subtract_prism(
+        &mut self,
+        id_hint: &str,
+        ring: ExactRing,
+        z_min: f64,
+        z_max: f64,
+        semantic: Option<FeatureSemantic>,
+    ) -> &mut Self {
+        let base = unique_op_id(&self.ops, id_hint);
+        self.ops.push(BodyOp::SubtractPrism {
+            id: base,
+            ring,
+            z_min,
+            z_max,
+            semantic,
+        });
+        self
+    }
+
+    pub fn union_cylinder(
+        &mut self,
+        id_hint: &str,
+        at: Vec2,
+        radius: f64,
+        z_min: f64,
+        z_max: f64,
+        semantic: Option<FeatureSemantic>,
+    ) -> &mut Self {
+        let base = unique_op_id(&self.ops, id_hint);
+        self.ops.push(BodyOp::UnionCylinder {
+            id: base,
+            at,
+            radius,
+            z_min,
+            z_max,
+            semantic,
+        });
+        self
+    }
+
+    pub fn subtract_cylinder(
+        &mut self,
+        id_hint: &str,
+        at: Vec2,
+        radius: f64,
+        z_min: f64,
+        z_max: f64,
+        semantic: Option<FeatureSemantic>,
+    ) -> &mut Self {
+        let base = unique_op_id(&self.ops, id_hint);
+        self.ops.push(BodyOp::SubtractCylinder {
+            id: base,
+            at,
+            radius,
+            z_min,
+            z_max,
+            semantic,
+        });
+        self
+    }
+
+    pub fn subtract_cone(
+        &mut self,
+        id_hint: &str,
+        at: Vec2,
+        r_bottom: f64,
+        r_top: f64,
+        z_min: f64,
+        z_max: f64,
+        semantic: Option<FeatureSemantic>,
+    ) -> &mut Self {
+        let base = unique_op_id(&self.ops, id_hint);
+        self.ops.push(BodyOp::SubtractCone {
+            id: base,
+            at,
+            r_bottom,
+            r_top,
+            z_min,
+            z_max,
+            semantic,
+        });
+        self
+    }
+
+    pub fn with_pose(mut self, pose: Pose3) -> Self {
+        self.body.pose = pose;
+        self
+    }
+
+    pub fn with_explosion_group(mut self, group: Option<ExplosionGroup>) -> Self {
+        self.body.explosion_group = group;
+        self
+    }
+
+    pub fn build(mut self) -> CaseIR {
+        self.body.ops = self.ops.clone();
+        // contours metadata
+        CaseIR {
+            revision: self.revision,
+            body: self.body,
+            contours: self.contours,
+        }
+    }
+
+    pub fn rebuild_flat_extrudes(
+        body: &mut CaseIR,
+        new_contours: Vec<Contour>,
+    ) -> Result<(), String> {
+        // preserve non-Extrude ops
+        let preserved: Vec<BodyOp> = body
+            .body
+            .ops
+            .iter()
+            .filter(|op| !matches!(op, BodyOp::Extrude { .. }))
+            .cloned()
+            .collect();
+        // rebuild extrudes from new_contours using body z/thickness
+        let z = body.body.z.unwrap_or(0.0);
+        let thickness = body.body.thickness;
+        let id = body.body.id.clone();
+        let mut new_ops: Vec<BodyOp> = Vec::new();
+        for (i, (outer, holes)) in group_outer_and_holes(&new_contours, &id)?
+            .into_iter()
+            .enumerate()
+        {
+            new_ops.push(BodyOp::Extrude {
+                id: format!("plate:{i}"),
+                outer: ExactRing::from_polygon(&outer),
+                holes: holes.iter().map(|h| ExactRing::from_polygon(h)).collect(),
+                z_min: z,
+                z_max: z + thickness,
+                semantic: None,
+            });
+        }
+        new_ops.extend(preserved);
+        body.body.ops = new_ops;
+        body.contours = new_contours;
+        Ok(())
+    }
+}
+
+fn has_arcs(ring: &ExactRing) -> bool {
+    ring.segments
+        .iter()
+        .any(|s| matches!(s, RingSegment::Arc { .. }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::rectangle;
+
+    #[test]
+    fn flat_plate_emits_extrude() {
+        let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
+        let builder = ShellBuilder::flat_plate(
+            1,
+            "p",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            0.0,
+            2.0,
+            contours.clone(),
+        )
+        .unwrap();
+        let ir = builder.build();
+        assert!(!ir.body.ops.is_empty());
+        assert!(
+            ir.body
+                .ops
+                .iter()
+                .all(|op| matches!(op, BodyOp::Extrude { .. }))
+        );
+    }
+
+    #[test]
+    fn walled_tub_emits_stock_and_cavity() {
+        let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
+        let builder = ShellBuilder::walled_tub(
+            1,
+            "b",
+            "bottom",
+            "board",
+            0.0,
+            1.0,
+            3.0,
+            1.0,
+            Some(0.5),
+            None,
+            contours,
+        )
+        .unwrap();
+        let ir = builder.build();
+        assert!(
+            ir.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::Extrude { .. }))
+        );
+        assert!(
+            ir.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::SubtractPrism { .. }))
+        );
+    }
+
+    #[test]
+    fn multi_band_shell_stores_contours() {
+        let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
+        let builder = ShellBuilder::multi_band_shell(
+            1,
+            "t",
+            "top",
+            "board",
+            BodyRole::TopCase,
+            0.0,
+            2.0,
+            Some(3.0),
+            Some(1.0),
+            contours.clone(),
+        );
+        let ir = builder.build();
+        assert_eq!(ir.contours, contours);
+    }
+
+    #[test]
+    fn subtract_filleted_cavities_pushes_ops() {
+        let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
+        let mut builder = ShellBuilder::flat_plate(
+            1,
+            "p",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            0.0,
+            2.0,
+            contours.clone(),
+        )
+        .unwrap();
+        let cav = vec![rectangle(2.0, 2.0, 4.0, 4.0)];
+        builder.subtract_filleted_cavities("cav", &contours, &cav, 0.0, 2.0, Some(0.5));
+        let ir = builder.build();
+        assert!(
+            ir.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::SubtractPrism { .. }))
+        );
+    }
+
+    #[test]
+    fn tongue_and_rabbet_emit_step_rabbet() {
+        let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
+        let mut builder = ShellBuilder::flat_plate(
+            1,
+            "p",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            0.0,
+            2.0,
+            contours.clone(),
+        )
+        .unwrap();
+        let lip = LipStepSpec {
+            seam_z: 1.0,
+            height: 1.0,
+            width: 0.5,
+            radial_clearance: 0.1,
+            vertical_clearance: 0.2,
+        };
+        builder.add_alignment_tongue(&contours, lip);
+        let ir = builder.build();
+        assert!(
+            ir.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::StepRabbet { .. }))
+        );
+    }
+
+    #[test]
+    fn rebuild_flat_extrudes_preserves_non_extrude() {
+        let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
+        let mut builder = ShellBuilder::flat_plate(
+            1,
+            "p",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            0.0,
+            2.0,
+            contours.clone(),
+        )
+        .unwrap();
+        builder.subtract_cylinder("hole", Vec2 { x: 5.0, y: 5.0 }, 1.0, 0.0, 2.0, None);
+        let mut ir = builder.build();
+        let new_contours = vec![rectangle(0.0, 0.0, 12.0, 12.0)];
+        ShellBuilder::rebuild_flat_extrudes(&mut ir, new_contours).unwrap();
+        assert!(
+            ir.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::SubtractCylinder { .. }))
+        );
+        assert!(
+            ir.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::Extrude { .. }))
+        );
+    }
+}

@@ -62,7 +62,13 @@ fn architectures_share_the_pcb_datum_and_resolve_their_seam_and_height() {
         ),
     ] {
         config.architecture = architecture;
-        let datums = EnclosureDatums::solve(&config, -8.0, 4.0);
+        let datums = EnclosureDatums::solve({
+            let mut i = DatumSolveInput::new(
+                &config, -8.0,
+            );
+            i.battery_height = 4.0;
+            i
+        });
         assert!(datums.is_valid());
         assert_eq!(datums.pcb_range(), (-1.6, 0.0));
         assert_eq!(datums.plate_range(), (3.5, 5.0));
@@ -110,8 +116,12 @@ fn datums_match_built_gasket_and_tray_bodies() {
             .iter()
             .find(|body| body.body.id == "bottom")
             .expect("bottom body");
-        let datums =
-            EnclosureDatums::solve(&cfg, -cfg.pcb_thickness - cfg.bottom_foam_thickness, 0.0);
+        let datums = EnclosureDatums::solve(
+            DatumSolveInput::new(
+                &cfg,
+                -cfg.pcb_thickness - cfg.bottom_foam_thickness,
+            ),
+        );
         assert!(
             (bottom.body.z.unwrap() - datums.bottom_z).abs() < 1e-9,
             "{name}: bottom.z={} datums.bottom_z={}",
@@ -159,7 +169,13 @@ fn explicit_battery_starts_at_pcb_bottom_and_sets_the_floor() {
         follow_underside: false,
         preset: None,
     });
-    let datums = EnclosureDatums::solve(&config, -4.0, 6.0);
+    let datums = EnclosureDatums::solve({
+        let mut i = DatumSolveInput::new(
+            &config, -4.0,
+        );
+        i.battery_height = 6.0;
+        i
+    });
     assert!(datums.is_valid());
     assert_eq!(datums.battery_z, -7.6);
     assert_eq!(datums.under_pcb_range(), (-7.6, -1.6));
@@ -183,15 +199,15 @@ fn sloped_battery_flag_tracks_the_recess() {
         preset: None,
     });
     let solve = |wedge_gain_mm, battery_sloped| {
-        EnclosureDatums::solve_with_occupied_and_battery_mode(
-            &config,
-            -8.0,
-            -8.0,
-            -config.pcb_thickness,
-            7.0,
-            wedge_gain_mm,
-            battery_sloped,
-        )
+        let mut i = DatumSolveInput::new(
+            &config, -8.0,
+        );
+        i.occupied_floor_z = -8.0;
+        i.battery_top_z = -config.pcb_thickness;
+        i.battery_height = 7.0;
+        i.wedge_gain_mm = wedge_gain_mm;
+        i.battery_sloped = battery_sloped;
+        EnclosureDatums::solve(i)
     };
     // A following pocket is only sloped when the wedge actually recesses it.
     let recessed = solve(1.0, true);

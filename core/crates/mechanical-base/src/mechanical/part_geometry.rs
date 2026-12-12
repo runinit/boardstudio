@@ -87,7 +87,10 @@ impl<'a> PartGeometryAcc<'a> {
             document,
             config,
             board,
-            datums: super::datums::EnclosureDatums::solve(config, -config.pcb_thickness, 0.0),
+            datums: super::datums::EnclosureDatums::solve(super::datums::DatumSolveInput::new(
+                config,
+                -config.pcb_thickness,
+            )),
             poses: crate::matrix::layout::EvaluatedPartIndex::build(document),
             definitions_by_id,
             profiles_by_def,
