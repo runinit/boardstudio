@@ -191,8 +191,8 @@ class DragBrowserTests(unittest.TestCase):
         self.assertEqual(drag.p95([1.0]), 1.0)
         self.assertEqual(drag.p95([float(value) for value in range(100)]), 95.0)
         project = {"mechanical": None, "hardware": {"instances": [
-            {"mechanical": {"gasketLayout": {"supports": [{"id": "s1", "anchor": 0.4}]}}},
-            {"mechanical": {"gasketLayout": None}},
+            {"mechanical": {"gasketSupports": [{"id": "s1", "anchor": 0.4}]}},
+            {"mechanical": {"gasketSupports": None}},
         ]}}
         self.assertEqual(drag.gasket_anchors(project), {"s1": 0.4})
         self.assertEqual(drag.gasket_anchors({}), {})

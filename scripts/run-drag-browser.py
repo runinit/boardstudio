@@ -1803,7 +1803,7 @@ def mechanical_mounts(project):
     configurations = [project.get("mechanical")]
     configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
     return [
-        configuration["architecture"]["kind"]
+        (configuration.get("architecture") or {}).get("kind")
         for configuration in configurations
         if configuration is not None
     ]
@@ -1882,8 +1882,7 @@ def gasket_anchors(project):
     configurations.extend(instance.get("mechanical") for instance in (project.get("hardware") or {}).get("instances", []))
     anchors = {}
     for configuration in configurations:
-        layout = (configuration or {}).get("gasketLayout") or {}
-        for support in layout.get("supports") or []:
+        for support in (configuration or {}).get("gasketSupports") or []:
             anchors[support["id"]] = support.get("anchor")
     return anchors
 
