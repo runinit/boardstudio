@@ -9,16 +9,6 @@ use super::profiles::plate_case_ir;
 use super::stack::{dimensions_are_valid, resolve_foam_contours};
 use super::types::{MechanicalResolver, push_subtract_prism};
 
-fn exact_ring_points(ring: &ExactRing) -> Vec<Vec2> {
-    let mut points = vec![ring.start];
-    for segment in &ring.segments {
-        points.push(match *segment {
-            RingSegment::Line { end } | RingSegment::Arc { end, .. } => end,
-        });
-    }
-    points
-}
-
 impl<'a> MechanicalResolver<'a> {
     pub fn validate_base_inputs(
         &mut self,
@@ -493,48 +483,58 @@ impl<'a> MechanicalResolver<'a> {
             .find(|entry| entry.body.effective_role() == BodyRole::Plate)?;
         let mut resolved = plate.contours.clone();
         let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
-        let clips: Vec<Vec<crate::geometry2d::FloatPath>> = plate
+        let spans_plate =
+            |z_min: f64, z_max: f64| z_min <= plate_bottom + 1e-6 && z_max >= plate_top - 1e-6;
+        let mut clips: Vec<Vec<crate::geometry2d::FloatPath>> = plate
             .body
             .ops
             .iter()
             .filter_map(|op| match op {
                 BodyOp::SubtractPrism {
-                    ring,
-                    z_min,
-                    z_max,
-                    semantic,
-                    ..
-                } if *semantic == Some(FeatureSemantic::PortCutout)
-                    && *z_min <= plate_bottom + 1e-6
-                    && *z_max >= plate_top - 1e-6 =>
-                {
-                    let points = exact_ring_points(ring);
+                    ring, z_min, z_max, ..
+                } if spans_plate(*z_min, *z_max) => {
+                    let sampled = crate::geometry::tessellate_exact_ring(ring, 0.05);
                     let path: crate::geometry2d::FloatPath =
-                        points.iter().map(|p| [p.x, p.y]).collect();
+                        sampled.iter().map(|p| [p.x, p.y]).collect();
                     Some(vec![crate::geometry::ensure_ccw(&path)])
                 }
                 _ => None,
             })
             .collect();
-        if !clips.is_empty() {
-                let subject: Vec<crate::geometry2d::FloatPath> = resolved
+        // Transitional legacy read: pre-cutover plate bodies still carry
+        // `CaseOpening`s; `Difference` is idempotent so an opening present in
+        // both forms subtracts once.
+        if let Some(openings) = &plate.body.openings {
+            clips.extend(
+                openings
                     .iter()
-                    .map(|contour| {
+                    .filter(|o| spans_plate(o.z, o.z + o.height))
+                    .map(|o| {
                         let path: crate::geometry2d::FloatPath =
-                            contour.points.iter().map(|p| [p.x, p.y]).collect();
-                        if contour.hole {
-                            crate::geometry::ensure_cw(&path)
-                        } else {
-                            crate::geometry::ensure_ccw(&path)
-                        }
-                    })
-                    .collect();
-                resolved =
-                    crate::geometry2d::shapes_ref_to_contours(&crate::geometry::overlay_non_zero(
-                        &subject,
-                        &clips,
-                        crate::geometry::BooleanOverlayRule::Difference,
-                    ));
+                            o.points.iter().map(|p| [p.x, p.y]).collect();
+                        vec![crate::geometry::ensure_ccw(&path)]
+                    }),
+            );
+        }
+        if !clips.is_empty() {
+            let subject: Vec<crate::geometry2d::FloatPath> = resolved
+                .iter()
+                .map(|contour| {
+                    let path: crate::geometry2d::FloatPath =
+                        contour.points.iter().map(|p| [p.x, p.y]).collect();
+                    if contour.hole {
+                        crate::geometry::ensure_cw(&path)
+                    } else {
+                        crate::geometry::ensure_ccw(&path)
+                    }
+                })
+                .collect();
+            resolved =
+                crate::geometry2d::shapes_ref_to_contours(&crate::geometry::overlay_non_zero(
+                    &subject,
+                    &clips,
+                    crate::geometry::BooleanOverlayRule::Difference,
+                ));
         }
         self.result.plate_contours = resolved;
         Some((plate_bottom, plate_top))

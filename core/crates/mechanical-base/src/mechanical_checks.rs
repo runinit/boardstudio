@@ -11,6 +11,7 @@ use crate::geometry2d::{
     segments_cross,
 };
 use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
+use crate::mechanical::shell_builder::ShellBuilder;
 
 const EPSILON: f64 = 1e-7;
 
@@ -58,17 +59,14 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
         .iter_mut()
         .find(|entry| entry.body.effective_role() == BodyRole::Plate)
     {
-        if let Err(message) =
-            crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(plate, adjusted)
-        {
-            assembly.diagnostics.push(Finding {
-                id: "mechanical:opening-allowance".into(),
-                severity: Severity::Error,
-                scope: Scope::Case,
-                message,
-                target_ids: vec!["plate".into()],
-            });
+        // The plate keeps exact-shell ops alongside its contours: rebuild the
+        // flat extrusions from the adjusted outline so CAD matches the allowance.
+        if let Err(error) = ShellBuilder::rebuild_flat_extrudes(plate, adjusted) {
+            assembly.diagnostics.push(failure(format!(
+                "Opening allowance produced plate contours that cannot lower to exact-shell ops ({error}). Reduce the allowance or choose a compatible profile."
+            )));
             assembly.generation_blocked = true;
+            return;
         }
     }
     assembly.diagnostics.push(Finding { id: "mechanical:fit-review".into(), severity: Severity::Warning, scope: Scope::Case, message: format!("An explicit {allowance:+.3} mm radial opening allowance changes nominal functional fit. Verify engagement with a sample; foam retains its nominal exclusions."), target_ids: vec!["plate".into()] });
@@ -474,12 +472,15 @@ pub fn check_specifications(
     for specification in config.hardware.iter().flatten() {
         let target_exists = assembly.bodies.iter().any(|part| {
             part.body.id == specification.part_id
-                && part
+                && (part
                     .body
                     .mounts
                     .iter()
                     .flatten()
                     .any(|mount| mount.id == specification.feature_id)
+                    || crate::case::readers::body_mount_drills(&part.body)
+                        .iter()
+                        .any(|drill| drill.id == specification.feature_id))
         });
         if specification.id.trim().is_empty()
             || !ids.insert(specification.id.clone())
@@ -716,5 +717,110 @@ mod tests {
         assert!(overlap_finding.target_ids.contains(&"dup-b".to_owned()));
         let markers = mount_finding_markers(&rigid, &findings);
         assert_eq!(markers.len(), 2, "{markers:?}");
+    }
+
+    #[test]
+    fn hardware_targets_accept_lowered_mount_drills() {
+        use crate::mechanical::plate_case_ir;
+        use crate::model::{BodyOp, CaseAssemblyIR, MechanicalHardwareSpecification};
+        use crate::test_support::config;
+
+        let mut bottom = plate_case_ir(0, "bottom", "bottom", "board", None, 0.0, vec![]);
+        bottom.body.ops.push(BodyOp::SubtractCylinder {
+            id: "hole:closure-1".into(),
+            at: crate::model::Vec2 { x: 1.0, y: 1.0 },
+            radius: 1.1,
+            z_min: -6.0,
+            z_max: 2.0,
+            semantic: None,
+        });
+        let assembly = CaseAssemblyIR {
+            revision: 0,
+            bodies: vec![bottom],
+        };
+        let spec = |feature_id: &str| MechanicalHardwareSpecification {
+            id: format!("hw-{feature_id}"),
+            part_id: "bottom".into(),
+            feature_id: feature_id.into(),
+            designation: "M2".into(),
+            thread: "M2".into(),
+            length: 6.0,
+            quantity: 1,
+            notes: None,
+            tolerance: None,
+        };
+        let mut cfg = config();
+        cfg.hardware = Some(vec![spec("closure-1"), spec("ghost")]);
+        let findings = check_specifications(&cfg, &assembly);
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.id != "mechanical:hardware:hw-closure-1"),
+            "lowered hole: drill satisfies the target: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.id == "mechanical:hardware:hw-ghost"),
+            "missing feature still errors: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn opening_allowance_rebuilds_plate_extrusions() {
+        use crate::mechanical::profiles::empty_assembly;
+        use crate::mechanical::shell_builder::ShellBuilder;
+        use crate::model::{BodyOp, BodyRole, Contour};
+        use crate::test_support::{config, rectangle};
+
+        let outer = rectangle(0.0, 0.0, 60.0, 40.0);
+        let hole = Contour {
+            points: vec![
+                Vec2 { x: 20.0, y: 20.0 },
+                Vec2 { x: 30.0, y: 20.0 },
+                Vec2 { x: 30.0, y: 30.0 },
+                Vec2 { x: 20.0, y: 30.0 },
+            ],
+            hole: true,
+        };
+        let plate = ShellBuilder::flat_plate(
+            0,
+            "plate",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            3.5,
+            1.5,
+            vec![outer, hole],
+        )
+        .expect("plate shell builds")
+        .build();
+        let mut assembly = empty_assembly(0, &plate.contours);
+        assembly.case.bodies.push(plate);
+        let mut cfg = config();
+        cfg.opening_allowance = Some(0.2);
+        apply_allowance(&cfg, &mut assembly);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        // The adjusted hole grows by the allowance in both the plate contours
+        // and the rebuilt extrusion ops.
+        let grown = assembly
+            .plate_contours
+            .iter()
+            .find(|contour| contour.hole)
+            .expect("adjusted hole contour");
+        let (lo, hi) = crate::geometry2d::iter_bounds(grown.points.iter().copied());
+        let width = hi.x - lo.x;
+        assert!(width > 10.0, "hole grows: {grown:?}");
+        let body = &assembly.case.bodies[0].body;
+        let extrusion = body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::Extrude { holes, .. } => Some(holes),
+                _ => None,
+            })
+            .expect("rebuilt plate extrusion");
+        assert_eq!(extrusion.len(), 1);
+        assert_eq!(assembly.case.bodies[0].contours, assembly.plate_contours);
     }
 }

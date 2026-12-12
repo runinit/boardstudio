@@ -1,5 +1,6 @@
 use super::*;
 use crate::geometry2d::{centered_rect, contour_bounds, overlaps};
+use crate::mechanical::tilt::ResolvedUnderside;
 use crate::mechanical::{dfm, part_geometry};
 use boardstudio_contracts::polygon_contains;
 
@@ -84,7 +85,6 @@ pub(super) fn apply_typing_wedge(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
-    fillet_ops: &mut FilletOps,
 ) -> Option<Pose3> {
     let profile = &ctx.config.exterior_profile;
     if !SlopedUnderside::has_underside_tilt(profile) {
@@ -100,9 +100,11 @@ pub(super) fn apply_typing_wedge(
     if profile.tenting_angle_deg.abs() > 1e-9 && (!span_x.is_finite() || span_x <= 1e-6) {
         return None;
     }
-    let old_base = bodies[index].body.z.unwrap_or(0.0);
-    let floor_top = old_base + bodies[index].body.thickness;
-    let mut z_front = old_base;
+    // The nominal (pre-wedge) base and floor come from the solved datums, not
+    // the shell scalars: the shell builder already tilted `body.z` down to
+    // `z_deepest`, so reading the base from the body would apply the tilt twice.
+    let old_base = ctx.datums.bottom_z;
+    let floor_top = ctx.datums.floor_z;
     let sloped_zero = SlopedUnderside::from_tilt_angles(
         profile.typing_angle_deg,
         profile.tenting_angle_deg,
@@ -110,7 +112,10 @@ pub(super) fn apply_typing_wedge(
         hi,
         0.0,
     )?;
-    if ensure_ops_shell(&mut bodies[index], fillet_ops).is_err() {
+    // BottomEntry holes, seats, and countersinks arrive pre-extended to the
+    // tilt stock floor (`z_deepest - 1.0`) from joint lowering; sculpting only
+    // clips and pockets, so a shell without ops has nothing to sculpt.
+    if bodies[index].body.ops.is_empty() {
         let shell = &bodies[index];
         push_lower_warning(shell, diagnostics);
         return None;
@@ -196,49 +201,22 @@ pub(super) fn apply_typing_wedge(
         pocket_points = Some(points);
     }
 
-    if let Some(chin) = profile
-        .front_chin_height_mm
-        .filter(|chin| chin.is_finite() && *chin > 0.0)
-    {
-        let enclosure_top = ctx.datums.enclosure_top_for_config(ctx.config);
-        let requested = enclosure_top - chin;
-        let max_front = floor_top - 1.0;
-        z_front = requested.min(max_front);
-        if requested > max_front {
-            push_warning(
-                diagnostics,
-                "typing-wedge-chin",
-                format!(
-                    "Front chin height {chin:.2} mm would thin the front floor below 1.0 mm; \
-                     the wedge front was clamped to {max_front:.2} mm."
-                ),
-                vec![body_id.clone()],
-            );
-        }
-        if let Some(limit) = max_front_for_battery
-            && z_front > limit + 1e-6
-        {
-            z_front = limit;
-            push_warning(
-                diagnostics,
-                "battery-tilt-clearance",
-                format!(
-                    "The requested front chin leaves less than {min_floor:.2} mm of sloped floor \
-                     above the battery pocket; the wedge front was lowered to {limit:.2} mm."
-                ),
-                vec!["battery".into(), body_id.clone()],
-            );
-        }
-    }
-
-    let sloped = SlopedUnderside::from_tilt_angles(
-        profile.typing_angle_deg,
-        profile.tenting_angle_deg,
-        lo,
-        hi,
-        z_front,
+    // Resolve the final wedge plane through the shared underside helper so
+    // the clip matches the pre-extended shell stock exactly (same chin clamp,
+    // same battery front limit, same `z_deepest`).
+    let resolved = ResolvedUnderside::resolve(
+        ctx.config,
+        ctx.datums,
+        &bodies[index].contours,
+        old_base,
+        floor_top,
+        max_front_for_battery,
+        &body_id,
+        diagnostics,
     )?;
-    let z_deepest = sloped.min_height_over_bounds(lo, hi);
+    let sloped = resolved.plane;
+    let z_front = resolved.z_front;
+    let z_deepest = resolved.z_deepest;
 
     let mut battery_pose = None;
     let mut pocket_to_cut: Option<BatteryPocketCut> = None;
@@ -329,120 +307,9 @@ pub(super) fn apply_typing_wedge(
         }
     }
 
-    let has_exposed_weight = ctx
-        .config
-        .attachments
-        .weights
-        .iter()
-        .any(|spec| spec.exposed);
-    // Drop the base stock and bottom-entry holes/seats below the deepest wedge
-    // corner so the clip leaves a solid with unobstructed bottom-entry screws.
-    // Remove horizontal underside exposed-weight pockets so they do not turn
-    // into buried internal voids once the wedge extends below `old_base`.
-    let stock_min = bodies[index]
-        .body
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            BodyOp::Extrude { z_min, .. } => Some(*z_min),
-            _ => None,
-        })
-        .fold(f64::INFINITY, f64::min);
-    if stock_min.is_finite() {
-        let extended = z_deepest - 1.0;
-        let mut removed_exposed_pocket = false;
-        let mut cone_extensions: Vec<BodyOp> = Vec::new();
-        let body_ref = &mut bodies[index].body;
-        body_ref.ops.retain(|op| {
-            if has_exposed_weight
-                && let BodyOp::SubtractPrism {
-                    z_min,
-                    semantic: Some(FeatureSemantic::WeightPocket),
-                    ..
-                } = op
-                && (*z_min - stock_min).abs() < 1e-6
-            {
-                removed_exposed_pocket = true;
-                return false;
-            }
-            true
-        });
-        for op in body_ref.ops.iter_mut() {
-            match op {
-                BodyOp::Extrude { z_min, .. }
-                | BodyOp::UnionPrism { z_min, .. }
-                | BodyOp::UnionCylinder { z_min, .. }
-                    if (*z_min - stock_min).abs() < 1e-6 =>
-                {
-                    *z_min = extended;
-                }
-                BodyOp::SubtractCylinder {
-                    z_min, semantic, ..
-                }
-                | BodyOp::SubtractPrism {
-                    z_min, semantic, ..
-                } if !matches!(
-                    *semantic,
-                    Some(FeatureSemantic::WeightPocket | FeatureSemantic::BatteryPocket)
-                ) && *z_min <= stock_min + 1e-6
-                    && *z_min > extended =>
-                {
-                    *z_min = extended;
-                }
-                BodyOp::SubtractCone {
-                    id,
-                    at,
-                    r_bottom,
-                    z_min,
-                    semantic,
-                    ..
-                } if *z_min <= stock_min + 1e-6 && *z_min > extended => {
-                    // Keep the countersink cone angle intact and add a straight
-                    // clearance extension underneath so the wedge cannot bury it.
-                    cone_extensions.push(BodyOp::SubtractCylinder {
-                        id: format!("{id}:wedge-ext"),
-                        at: *at,
-                        radius: *r_bottom,
-                        z_min: extended,
-                        z_max: *z_min,
-                        semantic: *semantic,
-                    });
-                }
-                _ => {}
-            }
-        }
-        for ext in cone_extensions {
-            let ext_id = unique_op_id_in_ops(&body_ref.ops, ext.id());
-            if let BodyOp::SubtractCylinder {
-                at,
-                radius,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } = ext
-            {
-                body_ref.ops.push(BodyOp::SubtractCylinder {
-                    id: ext_id,
-                    at,
-                    radius,
-                    z_min,
-                    z_max,
-                    semantic,
-                });
-            }
-        }
-        if removed_exposed_pocket {
-            push_warning(
-                diagnostics,
-                "typing-wedge-exposed-weight",
-                "Removed horizontal exposed-weight pocket under the typing wedge; \
-                 the weight is seated flush on the sloped underside surface."
-                    .into(),
-                vec![body_ref.id.clone()],
-            );
-        }
-    }
+    // The shell stock already extends to `z_deepest - 1.0` and joint
+    // holes/seats/countersinks arrive pre-extended (Stage 2 + joint lowering),
+    // so the wedge only stamps the reference scalars, pockets, and clip here.
     let body = &mut bodies[index].body;
     body.z = Some(z_deepest);
     body.thickness = floor_top - z_deepest;

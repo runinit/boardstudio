@@ -354,25 +354,55 @@ pub fn attach_case_supports(
                 );
                 continue;
             }
-            let body = &mut bodies[candidates[0]].body;
-            let mount = Mount {
-                id: format!("module:{}:{}", module.id, support.mount_id),
-                at: support.at,
-                kind: MountKind::Boss,
-                hole_diameter: support.hole_diameter,
-                boss_diameter: Some(support.outer_diameter),
-                height: Some(support.height),
+            let entry = &mut bodies[candidates[0]];
+            let base = entry.body.z.unwrap_or(0.0);
+            let wall = match entry.body.kind {
+                CaseKind::Plate => 0.0,
+                CaseKind::Tray | CaseKind::Lid => entry
+                    .body
+                    .wall_height
+                    .filter(|height| height.is_finite() && *height > 0.0)
+                    .unwrap_or(0.0),
             };
-            let span = crate::mechanical::exact_lowering::MountShellSpan::from_body(&*body);
-            let mut ops: Vec<BodyOp> = Vec::new();
-            crate::mechanical::exact_lowering::lower_mounts_to_ops(
-                span,
-                std::slice::from_ref(&mount),
-                &[],
-                &std::collections::BTreeMap::new(),
-                &mut ops,
+            let mut stock = (base, base + entry.body.thickness + wall);
+            for op in &entry.body.ops {
+                if let BodyOp::Extrude { z_min, z_max, .. } = op
+                    && z_min.is_finite()
+                    && z_max.is_finite()
+                    && z_max > z_min
+                {
+                    stock = (stock.0.min(*z_min), stock.1.max(*z_max));
+                }
+            }
+            let body = &mut entry.body;
+            // The annular support is a real boss: union the annulus and drill
+            // the bore through the body's stock, extended over the boss span.
+            let boss_lo = support.z;
+            let boss_hi = support.z + support.height;
+            let boss_id = unique_op_id(
+                &body.ops,
+                &format!("boss:module:{}:{}", module.id, support.mount_id),
             );
-            body.ops.extend(ops);
+            body.ops.push(BodyOp::UnionCylinder {
+                id: boss_id,
+                at: support.at,
+                radius: support.outer_diameter / 2.0,
+                z_min: boss_lo,
+                z_max: boss_hi,
+                semantic: None,
+            });
+            let hole_id = unique_op_id(
+                &body.ops,
+                &format!("hole:module:{}:{}", module.id, support.mount_id),
+            );
+            body.ops.push(BodyOp::SubtractCylinder {
+                id: hole_id,
+                at: support.at,
+                radius: support.hole_diameter / 2.0,
+                z_min: stock.0.min(boss_lo),
+                z_max: stock.1.max(boss_hi),
+                semantic: None,
+            });
         }
     }
     out.finish()
@@ -599,14 +629,38 @@ fn circle(at: Vec2, diameter: f64, positive: bool) -> Vec<Vec2> {
     regular_polygon(at, radius, radius, 128, true)
 }
 
+fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
+    if !ops.iter().any(|op| op.id() == base) {
+        return base.to_string();
+    }
+    let mut counter = 2;
+    loop {
+        let candidate = format!("{base}:{counter}");
+        if !ops.iter().any(|op| op.id() == candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
 fn occupied(volume: &CaseOpening, holes: &[Contour], clearance: f64) -> Result<Solid, String> {
     let mut contours = vec![Contour {
         points: volume.points.clone(),
         hole: false,
     }];
     if clearance > 0.0 {
-        contours.extend_from_slice(holes);
-        contours = crate::case::offset_contours(&contours, clearance, "occupied")?;
+        // A positive offset shrinks holes. If a hole's bounding box is no wider
+        // than twice the offset on either axis, its inradius is at most the
+        // clearance and the prepared contour cannot retain it. Skip those
+        // contours before the expensive offset operation (splitter PCBs have
+        // dozens of sub-millimetre drills that all collapse at 1 mm clearance).
+        contours.extend(
+            holes
+                .iter()
+                .filter(|hole| !hole_collapses_under_clearance(hole, clearance))
+                .cloned(),
+        );
+        contours = crate::case::offset_contours(&contours, clearance, "module-service-envelope")?;
     } else {
         contours.extend_from_slice(holes);
     }
@@ -617,6 +671,19 @@ fn occupied(volume: &CaseOpening, holes: &[Contour], clearance: f64) -> Result<S
     })
 }
 
+fn hole_collapses_under_clearance(hole: &Contour, clearance: f64) -> bool {
+    let Some(first) = hole.points.first() else {
+        return false;
+    };
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
+    for point in &hole.points[1..] {
+        min_x = min_x.min(point.x);
+        max_x = max_x.max(point.x);
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
+    }
+    (max_x - min_x) / 2.0 <= clearance || (max_y - min_y) / 2.0 <= clearance
+}
 
 fn overlap(a: &Solid, b: &Solid, relative_travel: f64) -> Vec<Contour> {
     if a.z - relative_travel < b.z + b.height - 1e-9
@@ -918,5 +985,131 @@ mod tests {
             assert_eq!(!expected.is_empty(), blocked, "{x}, {y}, {z}");
             assert_eq!(case_overlaps(&lowered, solids, 0.), expected);
         }
+    }
+
+    #[test]
+    fn attach_case_supports_emits_boss_and_drill_ops() {
+        use crate::mechanical::profiles::plate_case_ir;
+        use crate::test_support::{rectangle, switch_document};
+
+        let at = Vec2 { x: 10., y: 10. };
+        let mut body = plate_case_ir(
+            0,
+            "bottom",
+            "bottom",
+            "board",
+            Some(-6.0),
+            2.0,
+            vec![rectangle(0., 0., 30., 30.)],
+        );
+        body.body.kind = CaseKind::Tray;
+        body.body.wall_height = Some(6.0);
+        body.body.wall_thickness = Some(2.0);
+        let mut bodies = vec![body];
+        let module = ResolvedModule {
+            id: "mod".into(),
+            definition_id: "def".into(),
+            at,
+            rotation: 0.0,
+            midplane_z: 0.0,
+            flipped: false,
+            board: vec![],
+            board_holes: vec![],
+            pcb_source: None,
+            round_drills: vec![],
+            volumes: vec![],
+            openings: vec![],
+            mounts: vec![MechanicalPcbHole {
+                source_id: "m1".into(),
+                at,
+                diameter: 2.2,
+            }],
+            mount_supports: vec![ModuleSupportGeometry {
+                mount_id: "m1".into(),
+                at,
+                outer_diameter: 6.0,
+                hole_diameter: 2.2,
+                z: -4.0,
+                height: 3.0,
+            }],
+            footprints: vec![],
+            models: vec![],
+            gates: vec![],
+        };
+        let mut doc = switch_document(vec![], vec![]);
+        doc.modules.push(MountedModule {
+            id: "mod".into(),
+            definition_id: "def".into(),
+            host_board_id: "board".into(),
+            host_instance_id: None,
+            host_face: Side::Front,
+            facing_face: Side::Front,
+            at,
+            rotation: 0.0,
+            gap: 0.0,
+            attachment: ModuleAttachment::Case,
+            detached: false,
+            connection: None,
+            service_clearance: 0.0,
+            mount_supports: vec![],
+        });
+        let (findings, _) = attach_case_supports(&doc, "board", &[module], &mut bodies);
+        assert!(findings.is_empty(), "{findings:?}");
+        let ops = &bodies[0].body.ops;
+        assert!(
+            matches!(
+                ops.iter().find(|op| op.id() == "boss:module:mod:m1"),
+                Some(BodyOp::UnionCylinder {
+                    z_min,
+                    z_max,
+                    radius,
+                    ..
+                }) if (*z_min, *z_max, *radius) == (-4.0, -1.0, 3.0)
+            ),
+            "boss union on the floor plane: {ops:?}"
+        );
+        assert!(
+            matches!(
+                ops.iter().find(|op| op.id() == "hole:module:mod:m1"),
+                Some(BodyOp::SubtractCylinder {
+                    z_min,
+                    z_max,
+                    radius,
+                    ..
+                }) if (*z_min, *z_max, *radius) == (-6.0, 2.0, 1.1)
+            ),
+            "bore through the stock: {ops:?}"
+        );
+        assert!(
+            bodies[0].body.mounts.is_none(),
+            "no legacy mounts are staged"
+        );
+    }
+
+    #[test]
+    fn occupied_grows_the_envelope_by_clearance_without_a_dummy_body() {
+        use crate::test_support::rect_points;
+
+        let volume = CaseOpening {
+            points: rect_points(0., 0., 10., 10.),
+            z: 0.0,
+            height: 2.0,
+        };
+        let solid = occupied(&volume, &[], 1.0).expect("envelope offsets");
+        assert_eq!(solid.z, -1.0);
+        assert_eq!(solid.height, 4.0);
+        assert_eq!(solid.contours.len(), 1);
+        let (lo, hi) = crate::geometry2d::iter_bounds(solid.contours[0].points.iter().copied());
+        assert!((lo.x + 1.0).abs() < 1e-6, "grows outward: {lo:?}");
+        assert!((hi.x - 11.0).abs() < 1e-6, "grows outward: {hi:?}");
+        // Sub-millimetre drills collapse under the clearance instead of
+        // surviving as slivers.
+        let drill = Contour {
+            points: rect_points(4., 4., 5., 5.),
+            hole: true,
+        };
+        let solid = occupied(&volume, &[drill], 1.0).expect("envelope offsets");
+        assert_eq!(solid.contours.len(), 1);
+        assert!(!solid.contours[0].hole);
     }
 }

@@ -82,6 +82,11 @@ pub fn prepare_preview(
                     body_ir.body.mounts = Some(module.round_drills.clone());
                 }
                 body_ir.body.pcb_source = module.pcb_source.clone();
+            } else {
+                // Assembly volumes are plain solids: carry them as `Extrude`
+                // ops. PCB bodies stay legacy contour+mount bodies for the
+                // exact-PCB path.
+                push_preview_extrude(&mut body_ir);
             }
             if body_ir.body.pcb_source.is_none() {
                 // Non-PCB bodies emit their extrusion as a BodyOp::Extrude.
@@ -105,7 +110,7 @@ pub fn prepare_preview(
             for support in &module.mount_supports {
                 let outer_r = support.outer_diameter / 2.0;
                 let hole_r = support.hole_diameter / 2.0;
-                bodies.push(crate::mechanical::profiles::plate_case_ir(
+                let mut standoff = crate::mechanical::profiles::plate_case_ir(
                     doc.revision,
                     format!("module-standoff/{}/{}", module.id, support.mount_id),
                     format!("{} · PCB standoff", module.id),
@@ -122,7 +127,9 @@ pub fn prepare_preview(
                             hole: true,
                         },
                     ],
-                ));
+                );
+                push_preview_extrude(&mut standoff);
+                bodies.push(standoff);
             }
         }
         for (index, model) in module.models.iter().enumerate() {
@@ -152,6 +159,33 @@ pub fn prepare_preview(
         result.preview = Some(prepared)
     }
     Ok(())
+}
+
+/// Carry a non-PCB preview solid (assembly volume or standoff) as an `Extrude`
+/// op over its settled contours so exact readers see stock ops.
+fn push_preview_extrude(body_ir: &mut CaseIR) {
+    let mut outer: Option<ExactRing> = None;
+    let mut holes = Vec::new();
+    for contour in &body_ir.contours {
+        if contour.hole {
+            holes.push(ExactRing::from_polygon(&contour.points));
+        } else if outer.is_none() {
+            outer = Some(ExactRing::from_polygon(&contour.points));
+        }
+    }
+    let Some(outer) = outer else {
+        return;
+    };
+    let z = body_ir.body.z.unwrap_or(0.0);
+    let id = format!("preview-extrude:{}", body_ir.body.ops.len());
+    body_ir.body.ops.push(BodyOp::Extrude {
+        id,
+        outer,
+        holes,
+        z_min: z,
+        z_max: z + body_ir.body.thickness,
+        semantic: None,
+    });
 }
 
 fn model_matrix(

@@ -2,16 +2,15 @@ use super::{
     FASTENER_CORNERS, FASTENER_HOLE_DIAMETER, FrameGeometry, body_index_by_role, finite_offset,
     positive_finite,
 };
-use crate::compilers::shared::{
-    CompileContext, CompiledEnclosure, push_issue, push_subtract_prism,
-};
+use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
 use crate::geometry2d::{add, centered_rect, inside_outline};
 use crate::mechanical::joints::{JointKind, JointSpec};
-use crate::mechanical::profiles::plate_case_ir;
+use crate::mechanical::types::push_subtract_prism;
 use crate::model::{
-    BodyRole, Contour, ExactRing, FeatureSemantic, MechanicalStackLayer, Severity,
+    BodyRole, Contour, ExactRing, FeatureSemantic, Finding, MechanicalStackLayer, Scope, Severity,
     Vec2, Vec3,
 };
+use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 const WEIGHT_FASTENER_INSET: f64 = 4.0;
 
@@ -62,34 +61,34 @@ pub(super) fn compile_weights(
         .into_iter()
         .map(|p| add(center, p))
         .collect();
-        let mut body = plate_case_ir(
+        let body = match ShellBuilder::flat_plate(
             ctx.document.revision,
             body_id.clone(),
             spec.name.clone(),
             ctx.config.board_id.clone(),
-            Some(z),
+            BodyRole::Weight,
+            z,
             spec.thickness,
             vec![Contour {
                 points: points.clone(),
                 hole: false,
             }],
-        );
-        body.body.role = Some(BodyRole::Weight);
-        if let Err(message) = boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
-            &mut body,
-            vec![Contour {
-                points: points.clone(),
-                hole: false,
-            }],
         ) {
-            push_issue(
-                out,
-                "weight-shell",
-                Severity::Error,
-                &message,
-                vec![body_id.clone()],
-            );
-        }
+            Ok(shell) => shell.build(),
+            Err(error) => {
+                push_issue(
+                    out,
+                    "weight-geometry",
+                    Severity::Warning,
+                    &format!(
+                        "Weight bay {} has invalid geometry ({error}); it was skipped.",
+                        spec.id
+                    ),
+                    vec![body_id.clone()],
+                );
+                continue;
+            }
+        };
         out.bodies.push(body);
         out.stack.push(MechanicalStackLayer {
             id: body_id.clone(),
@@ -109,21 +108,22 @@ pub(super) fn compile_weights(
                     vec![body_id.clone()],
                 );
             }
+            // A horizontal pocket for an exposed weight would be buried by the
+            // typing-wedge clip, so skip it: the sculpting pass seats the
+            // weight flush on the sloped underside surface instead.
             if spec.exposed && ctx.has_underside_tilt() {
-                push_issue(
-                    out,
-                    "typing-wedge-exposed-weight",
-                    Severity::Warning,
-                    &format!(
-                        "Weight bay {} is exposed under the typing wedge; the horizontal WeightPocket was skipped.",
-                        spec.id
-                    ),
-                    vec![body_id.clone()],
-                );
+                out.diagnostics.push(Finding {
+                    id: "mechanical:typing-wedge-exposed-weight".into(),
+                    severity: Severity::Warning,
+                    scope: Scope::Case,
+                    message: "Skipped the horizontal exposed-weight pocket under the typing wedge; the weight is seated flush on the sloped underside surface."
+                        .into(),
+                    target_ids: vec![out.bodies[bottom].body.id.clone()],
+                });
             } else {
                 push_subtract_prism(
                     &mut out.bodies[bottom].body,
-                    "attachment-pocket",
+                    &format!("weight-pocket:{}", spec.id),
                     ExactRing::from_polygon(&points),
                     z,
                     z + pocket_depth,

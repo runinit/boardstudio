@@ -316,7 +316,12 @@ pub fn is_monolithic_tray(config: &MechanicalConfiguration) -> bool {
     config.architecture.is_tray()
 }
 
-/// Record one prism cut on a body as a `BodyOp::SubtractPrism` op.
+/// Push one [`BodyOp::SubtractPrism`] cut onto a body. Op ids suffix the
+/// running op count (`{hint}:{n}`) so repeated cuts stay unique within the
+/// body. All Stage-3 producers (ports, attachment pockets, module access
+/// openings, component cutouts) cut ops-only: bodies always carry stock
+/// `Extrude` ops by the time cuts apply, so no legacy `CaseOpening` fallback
+/// exists here.
 pub fn push_subtract_prism(
     body: &mut CaseBody,
     id_hint: &str,
@@ -333,4 +338,88 @@ pub fn push_subtract_prism(
         z_max,
         semantic,
     });
+}
+
+/// Legacy-opening policy for [`push_prism_cut`] when the target body carries
+/// no exact-shell ops yet.
+///
+/// 1B-XD COORDINATOR: delete this enum with [`push_prism_cut`] once lane 1B-1
+/// rewrites `top_windows.rs` to emit `BodyOp`s directly (the last caller via
+/// `compilers/shared.rs`). All lane-1B-3 call sites use [`push_subtract_prism`].
+pub enum LegacyCutDedup<'a> {
+    /// Append the opening unconditionally (top-window cuts, attachment pockets).
+    Append,
+    /// Skip the append when an equal opening is already present
+    /// (seam-straddled ports, module access openings).
+    SkipIfPresent,
+    /// Replace an existing opening equal to the pre-fit original, else append
+    /// (fitted ports keep a single entry per wall).
+    ReplaceOriginal(&'a CaseOpening),
+}
+
+/// Record one prism cut on a body: a [`BodyOp::SubtractPrism`] op when the
+/// body already carries ops, else a legacy [`CaseOpening`] tagged in
+/// `feature_semantics`. Op ids suffix the running op count (`{hint}:{n}`) so
+/// repeated cuts stay unique within the body. Shared by top-window cuts,
+/// attachment pockets, port cuts, and module access openings. A `None`
+/// semantic leaves legacy openings untagged (module access openings carry no
+/// `feature_semantics` entry).
+///
+/// 1B-XD COORDINATOR: deprecated dual-mode shim kept only for `top_windows.rs`
+/// (lane 1B-1, via `compilers/shared.rs`). Delete with [`LegacyCutDedup`].
+pub fn push_prism_cut(
+    body: &mut CaseBody,
+    id_hint: &str,
+    ring: ExactRing,
+    opening: CaseOpening,
+    // Ops-path `SubtractPrism` semantic and legacy-path `feature_semantics`
+    // tag are separate: module access openings tag only the ops path.
+    // Callers validate opening geometry upstream (ports via
+    // `straddled_bodies`, attachments via spec checks); no guard here.
+    semantic: Option<FeatureSemantic>,
+    legacy_semantic: Option<FeatureSemantic>,
+    dedup: LegacyCutDedup<'_>,
+) {
+    if !body.ops.is_empty() {
+        let id = format!("{id_hint}:{}", body.ops.len());
+        body.ops.push(BodyOp::SubtractPrism {
+            id,
+            ring,
+            z_min: opening.z,
+            z_max: opening.z + opening.height,
+            semantic,
+        });
+        return;
+    }
+    let tag = |body: &mut CaseBody, position: usize| {
+        if let Some(semantic) = legacy_semantic {
+            body.feature_semantics
+                .insert(format!("opening:{position}"), semantic);
+        }
+    };
+    let openings = body.openings.get_or_insert_with(Vec::new);
+    match dedup {
+        LegacyCutDedup::Append => {
+            let position = openings.len();
+            openings.push(opening);
+            tag(body, position);
+        }
+        LegacyCutDedup::SkipIfPresent => {
+            if !openings.contains(&opening) {
+                let position = openings.len();
+                openings.push(opening);
+                tag(body, position);
+            }
+        }
+        LegacyCutDedup::ReplaceOriginal(original) => {
+            if let Some(position) = openings.iter().position(|existing| existing == original) {
+                openings[position] = opening;
+                tag(body, position);
+            } else {
+                let position = openings.len();
+                openings.push(opening);
+                tag(body, position);
+            }
+        }
+    }
 }
