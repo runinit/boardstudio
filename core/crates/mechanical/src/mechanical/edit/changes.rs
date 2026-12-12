@@ -9,6 +9,7 @@ use super::processes::{initial_switch_family, normalize_processes, profile_famil
 pub use crate::mechanical::profiles::default_configuration;
 use crate::model::*;
 
+pub(super) mod battery;
 pub(super) mod construction;
 pub(super) mod gaskets;
 pub(super) mod magnetic_rails;
@@ -37,16 +38,18 @@ pub(super) fn apply_change(
     // else is a lifecycle change, which the staged apply routes elsewhere.
     // Construction alone mutates the document (gasket-tab auto-placement and
     // part socket/stack mounting properties).
-    let handled = construction::try_apply(
-        configuration,
-        change,
-        &mut *document,
-        board_contours,
-        target,
-        board_id,
-        changed,
-    )?
-    .is_some()
+    let handled = battery::try_apply(configuration, change, document, board_contours, target)?
+        .is_some()
+        || construction::try_apply(
+            configuration,
+            change,
+            &mut *document,
+            board_contours,
+            target,
+            board_id,
+            changed,
+        )?
+        .is_some()
         || mounts::try_apply(configuration, change, document, identity_floor, changed)?.is_some()
         || openings::try_apply(configuration, change, identity_floor, changed)?.is_some()
         || gaskets::try_apply(configuration, change, changed)?.is_some()
