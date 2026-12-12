@@ -286,20 +286,50 @@ fn direct_pcb_reflex_arc_covers_the_major_segment() {
 }
 
 #[test]
-fn source_body_round_drills_do_not_use_polygon_region_filtering() {
-    use boardstudio_contracts::{Mount, MountKind, Vec2};
+fn source_drills_take_precedence_over_mounts_with_identical_geometry() {
+    use boardstudio_contracts::{CasePcbDrill, Mount, MountKind, Vec2};
     let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
         "../../tests/fixtures/pcb-source/circle-tracer.json"
     ))
     .unwrap();
-    input.body.mounts = Some(vec![Mount {
+    // Same drill authored via source.drills: identical STEP geometry expected.
+    input.body.pcb_source.as_mut().unwrap().drills = vec![CasePcbDrill {
         id: "drill-outside-diamond".into(),
         at: Vec2 { x: 11.3, y: 9.3 },
+        diameter: 0.2,
+    }];
+    // A fallback mount pointing elsewhere must be ignored when drills is non-empty.
+    input.body.mounts = Some(vec![Mount {
+        id: "should-be-ignored".into(),
+        at: Vec2 { x: 10., y: 8. },
         kind: MountKind::Hole,
-        hole_diameter: 0.2,
+        hole_diameter: 4.,
         boss_diameter: None,
         height: None,
     }]);
+    let model = crate::layered::build_layered_case(&input).expect("source drills precedence");
+    let solid = &model.test_solids()[0];
+    check_solid(solid);
+    assert_eq!(solid.boundaries()[0].len(), 4);
+    let mesh = shell_to_polygon_strict(&solid.boundaries()[0], 1e-3).unwrap();
+    assert!((mesh.volume() - 7.98 * std::f64::consts::PI).abs() < 0.065);
+    material(&mesh, [11.3, 9.3, 1.], false);
+    let step = step_text(&model);
+    assert_eq!(step.matches("CYLINDRICAL_SURFACE(").count(), 2);
+}
+
+#[test]
+fn source_body_round_drills_do_not_use_polygon_region_filtering() {
+    use boardstudio_contracts::{CasePcbDrill, Vec2};
+    let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
+        "../../tests/fixtures/pcb-source/circle-tracer.json"
+    ))
+    .unwrap();
+    input.body.pcb_source.as_mut().unwrap().drills = vec![CasePcbDrill {
+        id: "drill-outside-diamond".into(),
+        at: Vec2 { x: 11.3, y: 9.3 },
+        diameter: 0.2,
+    }];
     assert!(input.regions[0].mounts.is_empty());
     let model =
         crate::layered::build_layered_case(&input).expect("complete authored body drill inventory");
@@ -647,21 +677,18 @@ fn source_declared_owner_is_not_silently_reassigned_to_nested_island() {
 
 #[test]
 fn source_crossing_and_tangent_drills_are_named_refusals() {
-    use boardstudio_contracts::{Mount, MountKind, Vec2};
+    use boardstudio_contracts::{CasePcbDrill, Vec2};
     // Retain the registered test name; regular crossings now have positive geometry checks.
     for (x, tangent) in [(11.5, true), (11.6, false)] {
         let mut input: PreparedCaseIR = serde_json::from_str(include_str!(
             "../../tests/fixtures/pcb-source/circle-tracer.json"
         ))
         .unwrap();
-        input.body.mounts = Some(vec![Mount {
+        input.body.pcb_source.as_mut().unwrap().drills = vec![CasePcbDrill {
             id: "boundary-drill".into(),
             at: Vec2 { x, y: 8. },
-            kind: MountKind::Hole,
-            hole_diameter: 1.,
-            boss_diameter: None,
-            height: None,
-        }]);
+            diameter: 1.,
+        }];
         if tangent {
             let error = crate::layered::build_layered_case(&input)
                 .err()
@@ -747,7 +774,11 @@ fn adoption_pcb_cuts_cannot_return_empty_success() {
         "../../tests/fixtures/adoption/pcb-edge-drill.json"
     ))
     .unwrap();
-    input.body.mounts.as_mut().unwrap()[0].hole_diameter = 100.;
+    input.body.pcb_source.as_mut().unwrap().drills = vec![boardstudio_contracts::CasePcbDrill {
+        id: "footprint/pad-0".into(),
+        at: boardstudio_contracts::Vec2 { x: 0., y: 8. },
+        diameter: 100.,
+    }];
     let error = crate::layered::build_layered_case(&input)
         .err()
         .expect("whole-board removal must refuse");
@@ -1023,6 +1054,7 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
                         primitives,
                     }],
                     slots: vec![],
+                    drills: vec![],
                 }),
                 gasket: None,
                 ..CaseBody::default()
@@ -1169,6 +1201,7 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
                         primitives,
                     }],
                     slots: vec![],
+                    drills: vec![],
                 }),
                 gasket: None,
                 ..CaseBody::default()

@@ -4,7 +4,8 @@
 //! and `preview.rs` share one contract before calling planar predicates.
 use super::contours::ring::Ring;
 use boardstudio_contracts::{
-    CaseFeature, CaseKind, MechanicalShape, Mount, Pose3, PreparedCaseIR, RingSegment, Vec2,
+    CaseFeature, CaseKind, CasePcbDrill, MechanicalShape, Mount, Pose3, PreparedCaseIR,
+    RingSegment, Vec2,
 };
 
 pub(super) fn check_values(
@@ -54,6 +55,16 @@ pub(super) fn check_mount(context: &str, mount: &Mount) -> Result<(), String> {
             .chain(mount.boss_diameter)
             .chain(mount.height),
     )
+}
+
+pub(super) fn check_pcb_drill(context: &str, drill: &CasePcbDrill) -> Result<(), String> {
+    let context = format!("{context}, PCB drill '{}'", drill.id);
+    check_points(&context, [&drill.at])?;
+    check_values(&context, [drill.diameter])?;
+    if !drill.diameter.is_finite() || drill.diameter <= 0. {
+        return Err(format!("{context}: diameter must be finite and positive"));
+    }
+    Ok(())
 }
 
 pub(super) fn check_shape(context: &str, shape: &MechanicalShape) -> Result<(), String> {
@@ -243,6 +254,9 @@ pub(super) fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
                 &format!("{context}, PCB slot '{}'", slot.id),
                 &slot.geometry,
             )?;
+        }
+        for drill in &source.drills {
+            check_pcb_drill(context, drill)?;
         }
     }
     for op in &body.ops {
