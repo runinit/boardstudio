@@ -4,7 +4,7 @@
 //! keep current nested specs when the kind is unchanged and supply valid
 //! defaults when it changes.
 use super::gasket::{GasketSection, default_compression, with_carrier};
-use super::tray::TraySection;
+use super::tray::{TraySection, tray_with_profile};
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
 use super::{MechanicalSettingsEdit, MechanicalSettingsPatch, Sender, submit_settings_request};
 use boardstudio_application::{AcceptedSnapshot, Scope};
@@ -30,10 +30,6 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArchitectureKind {
-    /// Wave 2D deletes this (nothing constructs it anymore); it stays until
-    /// then so the picker match arms keep compiling.
-    #[allow(dead_code)]
-    Auto,
     Tray,
     Rigid,
     Gasket,
@@ -55,14 +51,6 @@ pub(crate) fn architecture_kind(architecture: &EnclosureArchitecture) -> Archite
         EnclosureArchitecture::Sandwich { .. } => ArchitectureKind::Sandwich,
         EnclosureArchitecture::TwoPiece { .. } => ArchitectureKind::TwoPiece,
     }
-}
-
-/// Effective architecture kind shown in the unified picker. The stored
-/// architecture is the single authority (ADR-0043), so this is a direct read.
-/// (`ArchitectureKind::Auto` is retained for the Wave 2D final cleanup and is
-/// no longer produced here.)
-pub(crate) fn effective_architecture_kind(config: &MechanicalConfiguration) -> ArchitectureKind {
-    architecture_kind(&config.architecture)
 }
 
 pub(crate) fn default_two_piece() -> TwoPieceSpec {
@@ -142,14 +130,12 @@ pub(crate) fn default_gasket() -> EnclosureArchitecture {
     }
 }
 
-/// Test-only presets until the picker commits whole architectures directly
-/// (Wave 2D); production paths use [`default_tray`], [`default_gasket`] and
-/// the `with_*` axis helpers.
+/// Test-only presets per kind; production paths use [`default_tray`],
+/// [`default_gasket`] and the `with_*` axis helpers.
 #[cfg(test)]
 pub(crate) fn default_architecture(kind: ArchitectureKind) -> EnclosureArchitecture {
     use ArchitectureKind::*;
     match kind {
-        Auto => default_tray(),
         Tray => default_tray(),
         Rigid => EnclosureArchitecture::Rigid {
             integrated_plate_frame: false,
@@ -298,12 +284,6 @@ pub(crate) enum PlateDesign {
     Separate,
     Integrated,
     Plateless,
-}
-
-/// The stored architecture is the single authority (ADR-0043): no legacy
-/// flat-field fallback.
-pub(crate) fn effective_architecture(config: &MechanicalConfiguration) -> EnclosureArchitecture {
-    config.architecture.clone()
 }
 
 pub(crate) fn construction_axes(
@@ -577,21 +557,15 @@ pub(crate) struct ConstructionDraft {
     pub(crate) architecture: EnclosureArchitecture,
 }
 
-pub(crate) fn draft_patches(
+/// Single-authority construction (ADR-0043): tray profile and rim height live
+/// inside `EnclosureArchitecture::Tray`, so one `SetArchitecture` patch carries
+/// every construction change.
+pub(crate) fn draft_patch(
     config: &MechanicalConfiguration,
     draft: &ConstructionDraft,
-) -> Vec<MechanicalSettingsPatch> {
-    // Single-authority construction (ADR-0043): tray profile and rim height
-    // live inside `EnclosureArchitecture::Tray`, so one `SetArchitecture`
-    // patch carries every construction change. (Wave 2D finalizes the
-    // `ArchitectureKind::Auto` deletion and the single-patch UX cleanup.)
-    if draft.architecture == effective_architecture(config) {
-        Vec::new()
-    } else {
-        vec![MechanicalSettingsPatch::SetArchitecture(
-            draft.architecture.clone(),
-        )]
-    }
+) -> Option<MechanicalSettingsPatch> {
+    (draft.architecture != config.architecture)
+        .then(|| MechanicalSettingsPatch::SetArchitecture(draft.architecture.clone()))
 }
 
 pub(crate) fn has_dependent_side_effects(preview: &MechanicalEditPreview) -> bool {
@@ -688,67 +662,37 @@ fn target_for_scope(scope: &Scope) -> MechanicalTarget {
     }
 }
 
-fn preview_construction_patches(
+fn preview_construction_patch(
     accepted: &AcceptedSnapshot,
     scope: &Scope,
     base_revision: u64,
-    patches: &[MechanicalSettingsPatch],
+    patch: &MechanicalSettingsPatch,
 ) -> Result<MechanicalEditPreview, String> {
-    let target = target_for_scope(scope);
-    let edits: Vec<MechanicalEdit> = patches
-        .iter()
-        .cloned()
-        .map(|change| MechanicalEdit {
-            target: target.clone(),
-            change,
-            mounting_hole: None,
-        })
-        .collect();
+    let edit = MechanicalEdit {
+        target: target_for_scope(scope),
+        change: patch.clone(),
+        mounting_hole: None,
+    };
     preview_edits(
         &accepted.document,
         &accepted.scene.board_contours,
         base_revision,
-        &edits,
+        &[edit],
     )
 }
 
-fn submit_patches(
-    send: Sender,
-    mut patches: Vec<MechanicalSettingsPatch>,
-    expected_revision: Option<u64>,
-) {
+/// Submit against the revision the draft was staged on, not the current one.
+fn submit_draft_patch(send: Sender, patch: MechanicalSettingsPatch, base_revision: u64) {
     let mut identity = send.identity.peek().clone();
-    if let Some(revision) = expected_revision {
-        identity.revision = revision;
-    }
-    match patches.len() {
-        0 => {}
-        1 => {
-            if let Some(patch) = patches.pop() {
-                let field_id = super::MechanicalSettingsPatchExt::field_id(&patch);
-                submit_settings_request(
-                    &identity,
-                    send.sequence,
-                    send.on_request,
-                    field_id,
-                    MechanicalSettingsEdit::Change(patch),
-                );
-            }
-        }
-        _ => {
-            let field_id = patches.first().map_or_else(
-                || "SetArchitecture".to_owned(),
-                super::MechanicalSettingsPatchExt::field_id,
-            );
-            submit_settings_request(
-                &identity,
-                send.sequence,
-                send.on_request,
-                field_id,
-                MechanicalSettingsEdit::Sequence(patches),
-            );
-        }
-    }
+    identity.revision = base_revision;
+    let field_id = super::MechanicalSettingsPatchExt::field_id(&patch);
+    submit_settings_request(
+        &identity,
+        send.sequence,
+        send.on_request,
+        field_id,
+        MechanicalSettingsEdit::Change(patch),
+    );
 }
 
 fn layer_kind_options() -> Vec<(StackLayerKind, String)> {
@@ -838,7 +782,7 @@ fn plate_design_label(plate: PlateDesign) -> &'static str {
 
 /// Short "Case style · Mounting style" label for collapsed headers and the build summary.
 pub(crate) fn construction_summary(config: &MechanicalConfiguration) -> String {
-    let (case_style, mount_style, _) = construction_axes(&effective_architecture(config));
+    let (case_style, mount_style, _) = construction_axes(&config.architecture);
     format!(
         "{} · {}",
         case_style_label(case_style),
@@ -848,7 +792,7 @@ pub(crate) fn construction_summary(config: &MechanicalConfiguration) -> String {
 
 /// Cross-section diagram for the case style of `config`.
 pub(crate) fn construction_diagram(config: &MechanicalConfiguration) -> CaseSectionDiagram {
-    let (case_style, ..) = construction_axes(&effective_architecture(config));
+    let (case_style, ..) = construction_axes(&config.architecture);
     CASE_STYLE_CARDS
         .into_iter()
         .find_map(|(style, _, _, diagram)| (style == case_style).then_some(diagram))
@@ -1201,10 +1145,9 @@ pub(crate) fn ConstructionEditor(
     }));
 
     let current_draft = draft();
-    let active_arch = current_draft.as_ref().map_or_else(
-        || effective_architecture(&config),
-        |d| d.architecture.clone(),
-    );
+    let active_arch = current_draft
+        .as_ref()
+        .map_or_else(|| config.architecture.clone(), |d| d.architecture.clone());
     let (case_style, mount_style, plate_design) = construction_axes(&active_arch);
 
     let stage_or_commit = {
@@ -1219,17 +1162,16 @@ pub(crate) fn ConstructionEditor(
                 base_revision,
                 architecture: next_arch,
             };
-            let patches = draft_patches(&config, &candidate);
-            if patches.is_empty() {
+            let Some(patch) = draft_patch(&config, &candidate) else {
                 draft.set(None);
                 return;
-            }
+            };
             if compact || draft.peek().is_some() {
                 draft.set(Some(candidate));
                 return;
             }
             if let Some(snap) = accepted.as_ref() {
-                match preview_construction_patches(snap, &scope, base_revision, &patches) {
+                match preview_construction_patch(snap, &scope, base_revision, &patch) {
                     Ok(preview) if has_dependent_side_effects(&preview) => {
                         draft.set(Some(candidate));
                         return;
@@ -1241,7 +1183,7 @@ pub(crate) fn ConstructionEditor(
                     Ok(_) => {}
                 }
             }
-            submit_patches(send, patches, Some(base_revision));
+            submit_draft_patch(send, patch, base_revision);
         }
     };
 
@@ -1259,11 +1201,12 @@ pub(crate) fn ConstructionEditor(
         .collect();
 
     let preview_state = current_draft.as_ref().map(|d| {
-        let patches = draft_patches(&config, d);
+        let patch = draft_patch(&config, d);
         let preview = accepted
             .as_ref()
-            .map(|snap| preview_construction_patches(snap, &scope, d.base_revision, &patches));
-        (d.clone(), patches, preview)
+            .zip(patch.as_ref())
+            .map(|(snap, patch)| preview_construction_patch(snap, &scope, d.base_revision, patch));
+        (d.clone(), patch, preview)
     });
 
     rsx! {
@@ -1322,15 +1265,8 @@ pub(crate) fn ConstructionEditor(
                     ],
                     disabled: !editable,
                     on_commit: {
-                        let active_arch = active_arch.clone();
                         let mut stage_or_commit = stage_or_commit.clone();
-                        move |profile| {
-                            let (_, rim_height_mm) = tray_settings_of(&active_arch);
-                            stage_or_commit(EnclosureArchitecture::Tray {
-                                profile,
-                                rim_height_mm,
-                            });
-                        }
+                        move |profile| stage_or_commit(tray_with_profile(profile))
                     },
                 }
             }
@@ -1355,7 +1291,7 @@ pub(crate) fn ConstructionEditor(
                     },
                 }
             }
-            if let Some((staged, patches, preview)) = preview_state {
+            if let Some((staged, patch, preview)) = preview_state {
                 div { class: "od-relation-card grid gap-2", role: "region", aria_label: "Construction preview",
                     div { class: "flex items-center justify-between gap-2",
                         strong { class: "text-xs font-semibold", "Dependent changes" }
@@ -1389,11 +1325,9 @@ pub(crate) fn ConstructionEditor(
                                     size: ButtonSize::Sm,
                                     disabled: !editable || preview.disposition != MechanicalEditDisposition::Changed,
                                     onclick: move |_| {
-                                        submit_patches(
-                                            send,
-                                            patches.clone(),
-                                            Some(staged.base_revision),
-                                        );
+                                        if let Some(patch) = patch.clone() {
+                                            submit_draft_patch(send, patch, staged.base_revision);
+                                        }
                                         draft.set(None);
                                     },
                                     "Apply"
@@ -1412,13 +1346,11 @@ pub(crate) fn ConstructionEditor(
                                 Button {
                                     variant: ButtonVariant::Default,
                                     size: ButtonSize::Sm,
-                                    disabled: !editable || patches.is_empty(),
+                                    disabled: !editable || patch.is_none(),
                                     onclick: move |_| {
-                                        submit_patches(
-                                            send,
-                                            patches.clone(),
-                                            Some(staged.base_revision),
-                                        );
+                                        if let Some(patch) = patch.clone() {
+                                            submit_draft_patch(send, patch, staged.base_revision);
+                                        }
                                         draft.set(None);
                                     },
                                     "Apply"
@@ -1439,7 +1371,7 @@ pub(crate) fn ConstructionEditor(
                     class: "case-construction-details",
                     aria_label: "Construction details",
                     disabled: !editable || current_draft.is_some(),
-                    match effective_architecture_kind(&config) {
+                    match architecture_kind(&config.architecture) {
                         ArchitectureKind::Tray => {
                             let (profile, rim_height_mm) =
                                 tray_settings_of(&config.architecture);
@@ -1452,14 +1384,10 @@ pub(crate) fn ConstructionEditor(
                             }
                         }
                         ArchitectureKind::Gasket => {
-                            let gasket_arch = match &config.architecture {
-                                arch @ EnclosureArchitecture::Gasket { .. } => arch.clone(),
-                                _ => default_gasket(),
-                            };
                             let mut stage_for_gasket = stage_or_commit.clone();
                             rsx! {
                                 GasketSection {
-                                    architecture: gasket_arch,
+                                    architecture: config.architecture.clone(),
                                     send,
                                     on_architecture_change: move |next| {
                                         stage_for_gasket(next);
@@ -1482,7 +1410,6 @@ pub(crate) fn ConstructionEditor(
                             let arch = config.architecture.clone();
                             rsx! { SandwichSection { arch, send } }
                         }
-                        ArchitectureKind::Auto => rsx! {},
                     }
                 }
             }

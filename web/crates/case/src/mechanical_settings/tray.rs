@@ -20,6 +20,15 @@ pub(crate) fn default_rim_height(profile: TrayProfile) -> f64 {
     }
 }
 
+/// Choosing a profile drops the custom rim height: an authored value belongs to
+/// the profile it was set for.
+pub(crate) fn tray_with_profile(profile: TrayProfile) -> EnclosureArchitecture {
+    EnclosureArchitecture::Tray {
+        profile,
+        rim_height_mm: None,
+    }
+}
+
 /// Tray profile selector with the optional rim height override. Rendered inside
 /// the Construction fields so the surrounding fieldset owns editability.
 #[component]
@@ -47,12 +56,9 @@ pub(crate) fn TraySection(
             label: "Tray profile",
             selected: Some(profile),
             options,
-            on_select: move |next| send.send(MechanicalSettingsPatch::SetArchitecture(
-                EnclosureArchitecture::Tray {
-                    profile: next,
-                    rim_height_mm: None,
-                },
-            )),
+            on_select: move |next| {
+                send.send(MechanicalSettingsPatch::SetArchitecture(tray_with_profile(next)));
+            },
         }
         ToggleField {
             label: "Custom rim height",

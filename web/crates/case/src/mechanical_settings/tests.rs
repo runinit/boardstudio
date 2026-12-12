@@ -65,11 +65,6 @@ fn architecture_kind_switching_preserves_nested_specs() {
         CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
         PlateMode, StackLayerKind,
     };
-    assert_eq!(
-        default_architecture(ArchitectureKind::Auto),
-        default_architecture(ArchitectureKind::Tray),
-        "Auto resolves to the default tray until Wave 2D removes it"
-    );
     for kind in [
         ArchitectureKind::Tray,
         ArchitectureKind::Rigid,
@@ -1374,7 +1369,7 @@ fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
 
     // The default board config is a recessed tray.
     let config = default_mech_config("board");
-    let tray = effective_architecture(&config);
+    let tray = config.architecture.clone();
     assert_eq!(tray, default_tray());
     assert_eq!(
         construction_axes(&tray),
@@ -1616,9 +1611,10 @@ fn unified_construction_editor_and_lazy_accordions_mount_in_setup_and_case() {
 }
 
 #[test]
-fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
+fn construction_draft_detects_dependent_side_effects_and_commits_one_patch() {
     use super::architecture::*;
     use super::gasket::with_carrier;
+    use super::tray::tray_with_profile;
     use boardstudio_application::{Scope, SnapshotToken};
     use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
     use boardstudio_core_mechanical::mechanical::edit::preview_edits;
@@ -1641,15 +1637,20 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
     let scope: Scope = runtime.scope().unwrap();
     let token: SnapshotToken = accepted.token;
 
-    // Resetting to Tray clears the custom rim height; helper flags side effects.
+    // Switching profile clears the custom rim height; helper flags side effects.
     let reset_draft = ConstructionDraft {
         base_revision: accepted.document.revision,
-        architecture: EnclosureArchitecture::Tray {
+        architecture: tray_with_profile(TrayProfile::Recessed),
+    };
+    assert_eq!(
+        reset_draft.architecture,
+        EnclosureArchitecture::Tray {
             profile: TrayProfile::Recessed,
             rim_height_mm: None,
-        },
-    };
-    let reset_patches = draft_patches(&config, &reset_draft);
+        }
+    );
+    let reset_patches: Vec<_> = draft_patch(&config, &reset_draft).into_iter().collect();
+    assert_eq!(reset_patches.len(), 1);
     let reset_edits: Vec<_> = reset_patches
         .iter()
         .cloned()
@@ -1682,8 +1683,10 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
         base_revision: accepted.document.revision,
         architecture: gasket_arch.clone(),
     };
-    let gasket_patches = draft_patches(&config, &gasket_draft);
-    assert_eq!(gasket_patches.len(), 1);
+    assert!(matches!(
+        draft_patch(&config, &gasket_draft),
+        Some(MechanicalSettingsPatch::SetArchitecture(next)) if next == gasket_arch
+    ));
 
     // Single-patch commit applies the Tray transition cleanly.
     let mut current_identity = ScopedOwner::new(scope, token, accepted.document.revision);
@@ -1873,7 +1876,7 @@ fn gasket_tab_preview_summary_formats_mirrored_single_and_multi_region_counts() 
 #[test]
 fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal() {
     use super::architecture::{
-        ConstructionDraft, dependent_change_summary, draft_patches, has_dependent_side_effects,
+        ConstructionDraft, dependent_change_summary, draft_patch, has_dependent_side_effects,
     };
     use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
     use boardstudio_core_mechanical::mechanical::edit::preview_edits;
@@ -1941,7 +1944,7 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
             base_revision: accepted.document.revision,
             architecture: next_arch.clone(),
         };
-        let patches = draft_patches(&config, &draft);
+        let patches: Vec<_> = draft_patch(&config, &draft).into_iter().collect();
         assert!(!patches.is_empty());
         let edits: Vec<MechanicalEdit> = patches
             .iter()
@@ -2179,9 +2182,7 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
 // the accepted configuration and applies it as one atomic
 // `EditOperation::ApplyMechanicalEdits` batch: one revision, one Undo step.
 mod placement_draft_case {
-    use super::super::architecture::{
-        MountStyle, construction_axes, effective_architecture, with_mount_style,
-    };
+    use super::super::architecture::{MountStyle, construction_axes, with_mount_style};
     use super::super::state::{MechanicalSettingsEdit, MechanicalSettingsRequest, plan_patch};
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
@@ -2272,7 +2273,7 @@ mod placement_draft_case {
     /// style, case style, plate design) moves the fingerprint even when the
     /// mounts themselves are untouched, so a recorded draft goes stale.
     fn construction_fingerprint(config: &MechanicalConfiguration) -> String {
-        format!("{:?}", construction_axes(&effective_architecture(config)))
+        format!("{:?}", construction_axes(&config.architecture))
     }
 
     #[test]
@@ -2390,7 +2391,7 @@ mod placement_draft_case {
         // The recorded fingerprint round-trips with no false staleness.
         assert_eq!(before, construction_fingerprint(&configuration));
 
-        let current = effective_architecture(&configuration);
+        let current = configuration.architecture.clone();
         let switched = if construction_axes(&current).1 == MountStyle::Gasket {
             with_mount_style(&current, MountStyle::Tray)
         } else {
