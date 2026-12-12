@@ -56,32 +56,11 @@ pub struct PortVerticalSweep {
 
 impl PortVerticalSweep {
     pub fn for_config(config: &MechanicalConfiguration) -> Self {
-        match &config.architecture {
-            Some(EnclosureArchitecture::Gasket {
-                compression: Some(spec),
-                ..
-            }) => Self {
-                down: spec.downward_travel_mm.max(0.0),
-                up: spec.upward_travel_mm.max(0.0),
-                tolerance: spec.tolerance_mm.max(0.0),
-            },
-            Some(EnclosureArchitecture::Gasket { .. }) => {
-                let (down, up, tolerance) = super::datums::effective_gasket_travel(config);
-                Self {
-                    down,
-                    up,
-                    tolerance,
-                }
-            }
-            None if config.mount == MechanicalMount::Gasket => {
-                let (down, up, tolerance) = super::datums::effective_gasket_travel(config);
-                Self {
-                    down,
-                    up,
-                    tolerance,
-                }
-            }
-            _ => Self::default(),
+        let (down, up, tolerance) = super::datums::effective_gasket_travel(config);
+        Self {
+            down,
+            up,
+            tolerance,
         }
     }
 
@@ -330,10 +309,9 @@ pub fn openings(
     findings: &mut Vec<Finding>,
 ) -> Vec<AutoPort> {
     let mut openings = Vec::new();
-    let open_sides = super::rules::uses_sheet_bottom(config)
-        && !config.integrated_plate_frame
-        && !config.middle_frame.unwrap_or(false);
-    let extends_wall = config.mount == MechanicalMount::Gasket
+    let (integrated, sheet_bottom, middle_frame) = super::rules::rigid_flags(config);
+    let open_sides = sheet_bottom && !integrated && !middle_frame;
+    let extends_wall = config.architecture.is_gasket()
         || ["bottom", "plate", "middle-frame"]
             .iter()
             .any(|id| super::dfm::cavity_corner_radius(config, id, 0.).is_some());

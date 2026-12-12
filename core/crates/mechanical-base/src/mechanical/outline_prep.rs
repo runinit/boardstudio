@@ -89,10 +89,10 @@ pub fn gasket_board_outline<'a>(
             .is_some_and(|slots| !slots.is_empty());
     let pcb_carrier = matches!(
         config.architecture,
-        Some(EnclosureArchitecture::Gasket {
+        EnclosureArchitecture::Gasket {
             carrier: GasketCarrier::Pcb,
             ..
-        })
+        }
     );
     if !pcb_features && !pcb_carrier {
         return Ok(None);
@@ -162,10 +162,10 @@ pub fn gasket_board_outline<'a>(
         if base.is_empty()
             && !matches!(
                 config.architecture,
-                Some(EnclosureArchitecture::Gasket {
+                EnclosureArchitecture::Gasket {
                     plate_mode: PlateMode::Plateless,
                     ..
-                })
+                }
             )
         {
             return Err("The switch plate needs a base board outline or part envelope independent of PCB tabs and flex slots.".into());

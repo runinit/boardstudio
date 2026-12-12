@@ -11,7 +11,7 @@ fn local_instance(id: &str) -> PhysicalBoardInstance {
 }
 
 fn doc(instances: Vec<PhysicalBoardInstance>, pairs: Vec<MechanicalMirrorPair>) -> ProjectDoc {
-    let mut result = hardware(instances, None, HardwareTransport::None);
+    let mut result = hardware(instances, HardwareTransport::None);
     result.pairs = pairs;
     document_with(board("board", vec![], 1.6), result)
 }
@@ -621,10 +621,6 @@ fn mirror_rail_mirrors_resolved_geometry_tangent_normal_and_disc_centers() {
 fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_untouched() {
     let mut configuration = configuration("board");
     configuration.method = PlateMethod::Cnc;
-    configuration.mount = MechanicalMount::Rigid;
-    configuration.integrated_plate_frame = true;
-    configuration.bottom_style = Some(MechanicalBottomStyle::Sheet);
-    configuration.middle_frame = Some(true);
     configuration.plate_thickness = 7.0;
     configuration.plate_foam_thickness = 0.5;
     configuration.bottom_foam_thickness = 0.25;
@@ -632,20 +628,19 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     configuration.plate_to_pcb = 4.0;
     configuration.wall_thickness = 2.5;
     configuration.clearance = 0.3;
-    configuration.gasket = Some(Gasket {
-        inset: 1.0,
-        width: 2.0,
-        depth: 3.0,
-    });
-    configuration.gasket_travel = Some(0.6);
     configuration.opening_allowance = Some(0.4);
     configuration.part_processes = Some(vec![part_process("plate")]);
-    let mut internal_gasket = crate::mechanical::default_internal_gasket();
-    internal_gasket.support_count = 7;
-    configuration.internal_gasket = Some(internal_gasket);
-    configuration.gasket_layout = Some(gasket_layout(vec![anchor("support-1")]));
-    configuration.architecture = Some(EnclosureArchitecture::TwoPiece {
-        spec: TwoPieceSpec {
+    let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    if let EnclosureArchitecture::Gasket {
+        compression,
+        tuning,
+        two_piece,
+        ..
+    } = &mut architecture
+    {
+        compression.downward_travel_mm = 0.6;
+        tuning.support_count = 7;
+        *two_piece = Some(TwoPieceSpec {
             bezel_top_height: 8.5,
             bezel_margin: 3.0,
             bezel_overhang: 0.0,
@@ -657,8 +652,9 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
                 vertical_clearance: 0.2,
             }),
             blocker: None,
-        },
-    });
+        });
+    }
+    configuration.architecture = architecture.clone();
     configuration.attachments.weights.push(WeightBaySpec {
         id: "weight-1".into(),
         name: "Brass weight".into(),
@@ -678,9 +674,12 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     };
     // Local fields.
     configuration.battery = Some(battery());
-    configuration.battery_height = 6.0;
+    configuration.gasket_supports = vec![anchor("support-1")];
     configuration.mounts = vec![mount("mount-1", 1.0, 2.0)];
-    configuration.closure_mounts = Some(vec![mount("closure-1", 3.0, 4.0)]);
+    configuration.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::GasketScrew,
+        mount("closure-1", 3.0, 4.0),
+    )]);
     configuration.openings = Some(vec![opening("opening-1")]);
     configuration.stabilizers = Some(vec![stabilizer()]);
     configuration.profiles = vec![profile("plate")];
@@ -689,33 +688,15 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
 
     let construction = shared_construction(&configuration);
     assert_eq!(construction.method, PlateMethod::Cnc);
-    assert_eq!(construction.mount, MechanicalMount::Rigid);
+    assert_eq!(construction.architecture, architecture);
     assert_eq!(construction.plate_thickness, 7.0);
     assert_eq!(construction.clearance, 0.3);
-    assert_eq!(construction.gasket_travel, Some(0.6));
     assert_eq!(construction.opening_allowance, Some(0.4));
     assert_eq!(construction.part_processes.as_ref().unwrap().len(), 1);
-    assert_eq!(
-        construction.internal_gasket.as_ref().unwrap().support_count,
-        7
-    );
-    // Gasket support anchors belong to one half, so they are not captured.
-    assert!(
-        construction
-            .gasket_layout
-            .as_ref()
-            .unwrap()
-            .supports
-            .is_empty()
-    );
 
     // Round-trip onto a configuration whose shared subset was cleared.
     let mut applied = configuration.clone();
     applied.method = PlateMethod::Printed;
-    applied.mount = MechanicalMount::Tray;
-    applied.integrated_plate_frame = false;
-    applied.bottom_style = None;
-    applied.middle_frame = None;
     applied.plate_thickness = 1.0;
     applied.plate_foam_thickness = 1.0;
     applied.bottom_foam_thickness = 1.0;
@@ -723,23 +704,19 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     applied.plate_to_pcb = 1.0;
     applied.wall_thickness = 1.0;
     applied.clearance = 1.0;
-    applied.gasket = None;
-    applied.gasket_travel = None;
     applied.opening_allowance = None;
     applied.part_processes = None;
-    applied.internal_gasket = None;
-    applied.architecture = None;
+    applied.architecture = EnclosureArchitecture::default();
     applied.attachments = ModularAttachments::default();
     applied.exterior_profile = ExteriorProfileSpec::default();
-    // The member keeps its own gasket layout, including its own supports.
     apply_construction(&mut applied, &construction);
 
     assert_eq!(shared_construction(&applied), construction);
-    // Local fields, including the member's own supports, are untouched.
+    // Local fields, including the member's own gasket supports, are untouched.
     assert_eq!(applied.board_id, configuration.board_id);
     assert_eq!(applied.pcb_thickness, configuration.pcb_thickness);
     assert_eq!(applied.battery, configuration.battery);
-    assert_eq!(applied.battery_height, configuration.battery_height);
+    assert_eq!(applied.gasket_supports, vec![anchor("support-1")]);
     assert_eq!(applied.mounts, configuration.mounts);
     assert_eq!(applied.closure_mounts, configuration.closure_mounts);
     assert_eq!(applied.openings, configuration.openings);
@@ -747,24 +724,13 @@ fn shared_construction_round_trips_the_shared_subset_and_leaves_local_fields_unt
     assert_eq!(applied.profiles, configuration.profiles);
     assert_eq!(applied.hardware, configuration.hardware);
     assert_eq!(applied.critical_fits, configuration.critical_fits);
-    assert_eq!(
-        applied.gasket_layout.as_ref().unwrap().supports,
-        vec![anchor("support-1")]
-    );
 
-    // A local member's own supports survive even when it had none before.
-    let mut without_layout = configuration.clone();
-    without_layout.gasket_layout = None;
-    apply_construction(&mut without_layout, &construction);
-    assert!(
-        without_layout
-            .gasket_layout
-            .as_ref()
-            .unwrap()
-            .supports
-            .is_empty()
-    );
-    assert_eq!(without_layout.battery, configuration.battery);
+    // A local member without supports keeps none.
+    let mut without_supports = configuration.clone();
+    without_supports.gasket_supports.clear();
+    apply_construction(&mut without_supports, &construction);
+    assert!(without_supports.gasket_supports.is_empty());
+    assert_eq!(without_supports.battery, configuration.battery);
 }
 
 #[test]

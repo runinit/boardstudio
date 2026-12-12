@@ -81,9 +81,9 @@ pub fn case_findings(
     let travel = doc
         .mechanical
         .as_ref()
-        .filter(|config| config.board_id == board_id && config.mount == MechanicalMount::Gasket)
-        .and_then(|config| config.gasket_travel)
-        .unwrap_or(0.0);
+        .filter(|config| config.board_id == board_id)
+        .and_then(|config| config.architecture.gasket_compression())
+        .map_or(0.0, |compression| compression.downward_travel_mm);
     for module in modules {
         let Some(instance) =
             active_instances(doc, board_id).find(|instance| instance.id == module.id)
@@ -778,9 +778,9 @@ pub(super) fn collisions(doc: &ProjectDoc, board_id: &str, result: &mut ModuleRe
     let travel = doc
         .mechanical
         .as_ref()
-        .filter(|config| config.board_id == board_id && config.mount == MechanicalMount::Gasket)
-        .and_then(|config| config.gasket_travel)
-        .unwrap_or(0.0);
+        .filter(|config| config.board_id == board_id)
+        .and_then(|config| config.architecture.gasket_compression())
+        .map_or(0.0, |compression| compression.downward_travel_mm);
     let mut modules = Vec::new();
     for module in &result.modules {
         let Some(instance) = doc.modules.iter().find(|instance| instance.id == module.id) else {

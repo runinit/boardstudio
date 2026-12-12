@@ -178,6 +178,15 @@ fn map_value(
                 ..mount.clone()
             },
         },
+        MechanicalFeatureValue::ClosureMount { closure } => MechanicalFeatureValue::ClosureMount {
+            closure: ClosureMount {
+                mount: Mount {
+                    at: direction.point(mapping, closure.mount.at),
+                    ..closure.mount.clone()
+                },
+                ..closure.clone()
+            },
+        },
         MechanicalFeatureValue::Opening { opening } => MechanicalFeatureValue::Opening {
             opening: boardstudio_model::mechanical::pair::reflect_opening(
                 direction.pose(mapping),
@@ -371,6 +380,7 @@ pub fn add_linked_feature(
 fn value_id(value: &MechanicalFeatureValue) -> &str {
     match value {
         MechanicalFeatureValue::Mount { mount } => &mount.id,
+        MechanicalFeatureValue::ClosureMount { closure } => &closure.mount.id,
         MechanicalFeatureValue::Opening { opening } => &opening.id,
         MechanicalFeatureValue::GasketSupport { anchor } => &anchor.id,
         MechanicalFeatureValue::MagneticRail { rail } => &rail.id,
@@ -461,18 +471,16 @@ pub fn install_feature(
     value: &MechanicalFeatureValue,
 ) -> Result<(), String> {
     match (kind, value) {
-        (
-            MechanicalFeatureKind::Mount | MechanicalFeatureKind::ClosureMount,
-            MechanicalFeatureValue::Mount { mount },
-        ) => {
-            let mounts = if kind == MechanicalFeatureKind::Mount {
-                &mut configuration.mounts
-            } else {
-                configuration.closure_mounts.get_or_insert_with(Vec::new)
-            };
+        (MechanicalFeatureKind::Mount, MechanicalFeatureValue::Mount { mount }) => {
             let mut mount = mount.clone();
             mount.id = feature_id.to_owned();
-            upsert_feature_item(mounts, mount, |entry| &entry.id);
+            upsert_feature_item(&mut configuration.mounts, mount, |entry| &entry.id);
+        }
+        (MechanicalFeatureKind::ClosureMount, MechanicalFeatureValue::ClosureMount { closure }) => {
+            let mut closure = closure.clone();
+            closure.mount.id = feature_id.to_owned();
+            let closures = configuration.closure_mounts.get_or_insert_with(Vec::new);
+            upsert_feature_item(closures, closure, |entry| &entry.mount.id);
         }
         (MechanicalFeatureKind::Opening, MechanicalFeatureValue::Opening { opening }) => {
             let mut opening = opening.clone();
@@ -486,10 +494,7 @@ pub fn install_feature(
         ) => {
             let mut anchor = anchor.clone();
             anchor.id = feature_id.to_owned();
-            let layout = configuration
-                .gasket_layout
-                .get_or_insert_with(super::profiles::default_gasket_layout);
-            upsert_feature_item(&mut layout.supports, anchor, |entry| &entry.id);
+            upsert_feature_item(&mut configuration.gasket_supports, anchor, |entry| &entry.id);
         }
         (MechanicalFeatureKind::MagneticRail, MechanicalFeatureValue::MagneticRail { rail }) => {
             let mut rail = rail.clone();
@@ -517,7 +522,7 @@ pub fn remove_feature(
         }
         MechanicalFeatureKind::ClosureMount => {
             if let Some(mounts) = configuration.closure_mounts.as_mut() {
-                mounts.retain(|mount| mount.id != feature_id);
+                mounts.retain(|closure| closure.mount.id != feature_id);
             }
         }
         MechanicalFeatureKind::Opening => {
@@ -526,9 +531,9 @@ pub fn remove_feature(
             }
         }
         MechanicalFeatureKind::GasketSupport => {
-            if let Some(layout) = configuration.gasket_layout.as_mut() {
-                layout.supports.retain(|anchor| anchor.id != feature_id);
-            }
+            configuration
+                .gasket_supports
+                .retain(|anchor| anchor.id != feature_id);
         }
         MechanicalFeatureKind::MagneticRail => {
             if let Some(rails) = configuration.magnetic_rails.as_mut() {

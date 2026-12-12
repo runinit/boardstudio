@@ -30,9 +30,8 @@ pub fn validate_document(document: &ProjectDoc) -> Result<(), String> {
     let mut claimed = BTreeMap::new();
     if let Some(hardware) = &document.hardware {
         for pair in &hardware.pairs {
-            if let Some(source) = &pair.construction_source
-                && !pair.members.contains(source)
-            {
+            let source = &pair.construction_source;
+            if !pair.members.contains(source) {
                 return Err(format!(
                     "mechanical pair {:?} names construction source {source:?}, which is not a pair member",
                     pair.id
@@ -102,17 +101,7 @@ fn member_boards<'a>(
     hardware: &'a HardwareConfiguration,
     pair: &MechanicalMirrorPair,
 ) -> Result<[&'a str; 2], String> {
-    let Some(source) = pair.construction_source.as_deref() else {
-        let record = if pair.halves.is_some() {
-            "halves"
-        } else {
-            "a derived mirror"
-        };
-        return Err(format!(
-            "mechanical pair {:?} records {record} without a constructionSource",
-            pair.id
-        ));
-    };
+    let source = pair.construction_source.as_str();
     let [first, second] = pair.members.each_ref().map(String::as_str);
     let mirror = if source == first { second } else { first };
     let board = |member: &str| {
@@ -173,13 +162,13 @@ mod tests {
             pair_construction(),
             vec![],
         );
-        pair.construction_source = Some("left".into());
+        pair.construction_source = "left".into();
         pair.halves = Some(MirroredHalves {
             companion_mode: MirroredCompanionMode::default(),
             source_board_id: "left".into(),
             mirror_board_id: "right".into(),
         });
-        let mut hardware = hardware(instances.into(), None, HardwareTransport::None);
+        let mut hardware = hardware(instances.into(), HardwareTransport::None);
         hardware.pairs = vec![pair];
         doc.hardware = Some(hardware);
         doc
@@ -202,12 +191,11 @@ mod tests {
     fn physical_halves_must_name_their_members_boards() {
         let mut doc = document();
         validate_document(&doc).unwrap();
-        pair(&mut doc).construction_source = Some("right".into());
+        pair(&mut doc).construction_source = "right".into();
         expect_error(&doc, &["sourceBoardId", "left"]);
-        pair(&mut doc).construction_source = Some("unknown".into());
+        pair(&mut doc).construction_source = "unknown".into();
         expect_error(&doc, &["unknown"]);
-        pair(&mut doc).construction_source = None;
-        expect_error(&doc, &["constructionSource"]);
+        pair(&mut doc).construction_source = "left".into();
         pair(&mut doc).halves = None;
         validate_document(&doc).unwrap();
 
@@ -226,7 +214,7 @@ mod tests {
         let mut second = pair.clone();
         second.id = "second".into();
         second.members = ["other-left".into(), "other-right".into()];
-        second.construction_source = Some("other-left".into());
+        second.construction_source = "other-left".into();
         let hardware = doc.hardware.as_mut().unwrap();
         hardware.instances[1].board_id = "left".into();
         assert!(hardware.instances[1].flipped);

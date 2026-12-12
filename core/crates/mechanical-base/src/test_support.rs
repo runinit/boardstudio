@@ -35,12 +35,11 @@ pub fn configuration(board_id: &str) -> MechanicalConfiguration {
     serde_json::from_value(json!({
         "boardId": board_id,
         "method": "printed",
-        "mount": "tray",
+        "architecture": { "kind": "tray" },
         "plateThickness": 1.5,
         "plateFoamThickness": 1.0,
         "pcbThickness": 1.6,
         "bottomFoamThickness": 0.5,
-        "batteryHeight": 0.0,
         "bottomThickness": 2.0,
         "plateToPcb": 3.5,
         "wallThickness": 2.0,
@@ -50,11 +49,9 @@ pub fn configuration(board_id: &str) -> MechanicalConfiguration {
     .unwrap()
 }
 
-/// Resolution-suite configuration: the tray configuration with a battery height.
+/// Resolution-suite configuration: the tray configuration.
 pub fn config() -> MechanicalConfiguration {
-    let mut configuration = configuration("board");
-    configuration.battery_height = 3.0;
-    configuration
+    configuration("board")
 }
 
 /// Rigid configuration shared by the replacement and identity suites.
@@ -62,12 +59,11 @@ pub fn rigid_configuration(board_id: &str) -> MechanicalConfiguration {
     serde_json::from_value(json!({
         "boardId": board_id,
         "method": "printed",
-        "mount": "rigid",
+        "architecture": { "kind": "rigid" },
         "plateThickness": 1.5,
         "plateFoamThickness": 0.5,
         "pcbThickness": 1.6,
         "bottomFoamThickness": 0.4,
-        "batteryHeight": 4.0,
         "bottomThickness": 3.0,
         "plateToPcb": 3.5,
         "wallThickness": 2.0,
@@ -82,8 +78,6 @@ pub fn rigid_configuration(board_id: &str) -> MechanicalConfiguration {
 /// Edit-suite configuration: the rigid configuration with shell styling.
 pub fn edit_configuration() -> MechanicalConfiguration {
     let mut configuration = rigid_configuration("board");
-    configuration.bottom_style = Some(MechanicalBottomStyle::Shell);
-    configuration.middle_frame = Some(false);
     configuration.opening_allowance = Some(0.25);
     configuration
 }
@@ -237,7 +231,6 @@ pub fn instance(
 
 pub fn hardware(
     instances: Vec<PhysicalBoardInstance>,
-    shared: Option<MechanicalConfiguration>,
     transport: HardwareTransport,
 ) -> HardwareConfiguration {
     HardwareConfiguration {
@@ -245,7 +238,6 @@ pub fn hardware(
         transport,
         instances,
         boards: vec![],
-        shared_construction: shared,
         pairs: vec![],
     }
 }
@@ -352,21 +344,6 @@ pub fn critical_fit(id: &str) -> MechanicalCriticalFit {
     .unwrap()
 }
 
-pub fn gasket_layout(supports: Vec<MechanicalGasketAnchor>) -> MechanicalGasketLayout {
-    MechanicalGasketLayout {
-        auto_size: Some(true),
-        adhesive_thickness: Some(0.1),
-        minimum_foam_thickness: Some(0.5),
-        preset_id: None,
-        material: Some("Poron".into()),
-        length: 99.0,
-        width: 3.0,
-        thickness: 2.0,
-        compression: 0.15,
-        supports,
-    }
-}
-
 pub fn pose(at_x: f64, at_y: f64, rotation: f64) -> Pose2 {
     Pose2 {
         at: Vec2 { x: at_x, y: at_y },
@@ -386,7 +363,7 @@ pub fn mirror_pair(
         members: [members[0].into(), members[1].into()],
         mapping,
         construction,
-        construction_source: None,
+        construction_source: members[0].into(),
         halves: None,
         features,
     }
@@ -395,7 +372,8 @@ pub fn mirror_pair(
 /// Pair construction used by the inputs-suite overlay tests.
 pub fn pair_construction() -> SharedEnclosureSpec {
     serde_json::from_value(json!({
-        "method": "cnc", "mount": "rigid", "integratedPlateFrame": true,
+        "method": "cnc",
+        "architecture": { "kind": "rigid", "integratedPlateFrame": true },
         "plateThickness": 7.0, "plateFoamThickness": 0.5,
         "bottomFoamThickness": 0.25, "bottomThickness": 3.0,
         "plateToPcb": 4.0, "wallThickness": 2.5, "clearance": 0.3

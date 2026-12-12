@@ -255,7 +255,13 @@ pub(crate) fn mechanical(
     for mount in target
         .mounts
         .iter_mut()
-        .chain(target.closure_mounts.iter_mut().flatten())
+        .chain(
+            target
+                .closure_mounts
+                .iter_mut()
+                .flatten()
+                .map(|closure| &mut closure.mount),
+        )
     {
         mount.at = pair::forward(mirror.mapping, mount.at);
     }

@@ -127,7 +127,7 @@ pub fn default_layer_process(
         part_id: part_id.into(),
         material: default_material(part_id, &method).into(),
         method,
-        thickness,
+        thickness: Some(thickness),
         profile: None,
         constraints_version: rules::LEGACY_DFM_VERSION.into(),
     }
@@ -155,62 +155,6 @@ pub fn default_plate_foam_thickness(gap: f64) -> f64 {
 /// The default PCB-to-case bottom-foam thickness for new configurations.
 /// Acoustic foam layers are optional but on by default; `0.0` omits the layer.
 pub const DEFAULT_BOTTOM_FOAM_THICKNESS: f64 = 1.5;
-
-/// The default gasket layout used when gasket mounting is first selected.
-pub fn default_gasket_layout() -> MechanicalGasketLayout {
-    MechanicalGasketLayout {
-        auto_size: Some(true),
-        adhesive_thickness: None,
-        minimum_foam_thickness: None,
-        preset_id: None,
-        material: None,
-        length: 80.0,
-        width: 3.0,
-        thickness: 2.0,
-        compression: 0.15,
-        supports: Vec::new(),
-    }
-}
-
-/// The default internal gasket (internal closure) configuration.
-pub fn default_internal_gasket() -> InternalGasketConfiguration {
-    InternalGasketConfiguration {
-        version: GasketConstructionVersion::InternalV1,
-        minimum_wall: 2.0,
-        support_clearance: None,
-        tolerance: 0.05,
-        support_count: 4,
-        auto_count: Some(true),
-        hardware: InternalClosureHardware {
-            id: "custom-m2".into(),
-            thread: "M2 × 0.4".into(),
-            screw_lengths: vec![8.0, 10.0, 12.0, 14.0, 15.0, 16.0],
-            thread_diameter: 2.0,
-            pitch: 0.4,
-            drive: ScrewDrive::Hex,
-            installation: InsertInstallation::HeatSet,
-            length_datum: ScrewLengthDatum::UnderHead,
-            head_profile: ScrewHeadProfile::Flat,
-            fixed_length: None,
-            head_diameter: 4.0,
-            head_height: 1.0,
-            hole_diameter: 2.2,
-            insert_diameter: 3.2,
-            insert_length: 3.0,
-            seat_diameter: 2.8,
-            seat_depth: 3.5,
-            engagement: 2.5,
-            thread_start: 0.2,
-            tip_allowance: 0.1,
-            bottoming_clearance: 0.5,
-            roof: 1.5,
-            surround: 1.5,
-            seat_lead_depth: 0.25,
-            seat_lead_diameter: 3.0,
-            bearing_thickness: 1.5,
-        },
-    }
-}
 
 pub fn material_is_valid(part_id: &str, method: &PlateMethod, material: &str) -> bool {
     if part_id.ends_with("foam") || *method == PlateMethod::CutSheet {
@@ -272,10 +216,10 @@ pub fn normalized_processes(config: &MechanicalConfiguration) -> Vec<MechanicalP
             "bottom" => Some(config.bottom_thickness),
             _ => None,
         };
-        if let Some(thickness) = stack_thickness {
-            process.thickness = thickness;
-        } else if process.thickness < 0.0 {
-            process.thickness = 1.0;
+        if stack_thickness.is_some() {
+            process.thickness = stack_thickness;
+        } else if process.thickness.is_none_or(|thickness| thickness < 0.0) {
+            process.thickness = Some(1.0);
         }
     }
     processes
@@ -408,21 +352,14 @@ pub fn default_configuration(
         }
     }
     Ok(MechanicalConfiguration {
-        internal_gasket: None,
-        gasket_layout: None,
         hardware: None,
         critical_fits: None,
-        bottom_style: Some(MechanicalBottomStyle::Shell),
-        middle_frame: Some(false),
-        tray_profile: Some(TrayProfile::Recessed),
-        tray_rim_height: None,
-        gasket_travel: None,
         openings: None,
         disabled_auto_ports: Vec::new(),
         opening_allowance: None,
         stabilizers: None,
         part_processes: Some(part_processes),
-        gasket: None,
+        gasket_supports: Vec::new(),
         closure_mounts: None,
         pinned_closure_mount_ids: None,
         magnetic_rails: None,
@@ -431,19 +368,16 @@ pub fn default_configuration(
         next_critical_fit_identity: 0,
         next_hardware_identity: 0,
         next_mount_identity: 0,
-        integrated_plate_frame: false,
         battery: None,
         mounts: Vec::new(),
         method,
-        mount: MechanicalMount::Tray,
-        architecture: None,
+        architecture: EnclosureArchitecture::default(),
         attachments: ModularAttachments::default(),
         exterior_profile: ExteriorProfileSpec::default(),
         plate_thickness,
         plate_foam_thickness,
         pcb_thickness,
         bottom_foam_thickness,
-        battery_height: 0.0,
         bottom_thickness,
         plate_to_pcb,
         wall_thickness: 2.0,

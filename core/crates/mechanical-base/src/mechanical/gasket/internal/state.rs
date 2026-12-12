@@ -1,6 +1,6 @@
 //! Shared state for internal gasket construction.
 
-use super::super::shared::Candidate;
+use super::super::shared::{Candidate, GasketFoam, GasketSettings};
 use super::envelope::InternalEnvelope;
 use super::tabs::PcbTab;
 use crate::mechanical::keepouts::KeepoutMap;
@@ -9,13 +9,13 @@ use crate::model::*;
 pub(super) struct InternalGasket<'a> {
     pub(super) document: &'a ProjectDoc,
     pub(super) config: &'a MechanicalConfiguration,
-    pub(super) settings: &'a InternalGasketConfiguration,
+    pub(super) settings: &'a GasketSettings,
     pub(super) style: GasketStyle,
     pub(super) carrier: GasketCarrier,
     pub(super) plate_mode: PlateMode,
-    pub(super) closure: Option<&'a CaseClosureSpec>,
-    pub(super) compression: Option<&'a GasketCompressionSpec>,
-    pub(super) foam: &'a MechanicalGasketLayout,
+    pub(super) closure: &'a CaseClosureSpec,
+    pub(super) compression: &'a GasketCompressionSpec,
+    pub(super) foam: &'a GasketFoam,
     pub(super) nominal: &'a [Contour],
     pub(super) rings: &'a [Contour],
     /// Pre-tab base rings under `GasketCarrier::Pcb` (tower footprints overlap

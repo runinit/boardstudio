@@ -192,13 +192,8 @@ impl InternalGasket<'_> {
             bottom_semantics,
             top_semantics,
         };
-        // Round-cord diameter: the compression free thickness when specified,
-        // else the authored layout width, else the Ø2.0 style nominal.
-        let o_ring_cs = match self.compression {
-            Some(compression) => compression.free_thickness_mm.clamp(1.5, 4.0),
-            None if self.config.gasket_layout.is_some() => self.foam.width.clamp(1.5, 4.0),
-            None => 2.0,
-        };
+        // Round-cord diameter: the compression free thickness.
+        let o_ring_cs = self.compression.free_thickness_mm.clamp(1.5, 4.0);
 
         if self.style == GasketStyle::ORing {
             self.build_o_ring_pockets(chosen, o_ring_cs, &mut shells)?;

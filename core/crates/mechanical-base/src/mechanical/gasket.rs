@@ -12,7 +12,5 @@ pub fn generate(
     result: &mut MechanicalAssembly,
     inputs: GasketInputs<'_>,
 ) -> Result<(), String> {
-    let default_settings = super::profiles::default_internal_gasket();
-    let settings = config.internal_gasket.as_ref().unwrap_or(&default_settings);
-    internal::generate(document, config, settings, spec, result, inputs)
+    internal::generate(document, config, spec, result, inputs)
 }

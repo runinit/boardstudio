@@ -231,7 +231,7 @@ fn tadpole_geometry_asymmetric_mirror_and_lowering() {
     primary_snap.supports = vec![support("g2", v(58.0, 5.0), 0.6)];
 
     let mut document = empty_document();
-    let mut hw = hardware(vec![], None, HardwareTransport::None);
+    let mut hw = hardware(vec![], HardwareTransport::None);
     let mapping = pose(120.0, 4.0, 10.0);
     hw.pairs.push(mirror_pair(
         "pair",
@@ -653,7 +653,7 @@ fn regeneration_preserves_pinned_items_and_drops_conflicting_suggestions() {
 #[test]
 fn mirrored_partner_coordinates_follow_the_pair_map_from_either_member() {
     let mut document = empty_document();
-    let mut hardware = hardware(vec![], None, HardwareTransport::None);
+    let mut hardware = hardware(vec![], HardwareTransport::None);
     let mapping = pose(120.0, 4.0, 10.0);
     hardware.pairs.push(mirror_pair(
         "pair",

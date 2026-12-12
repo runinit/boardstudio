@@ -685,8 +685,7 @@ mod tests {
 
     #[test]
     fn tray_standoff_and_rigid_support_derive_distinct_pcb_drill_diameters() {
-        let mut tray_cfg = config();
-        tray_cfg.mount = MechanicalMount::Tray;
+        let tray_cfg = config();
         let bodies = vec![
             body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 1.5),
             body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0),
@@ -1028,7 +1027,11 @@ mod tests {
     #[test]
     fn sandwich_through_bolt_and_sheet_bottom_downgrade_bosses_to_holes() {
         let mut cfg = config();
-        cfg.bottom_style = Some(MechanicalBottomStyle::Sheet);
+        cfg.architecture = EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: MechanicalBottomStyle::Sheet,
+            middle_frame: false,
+        };
         let mut bodies = vec![
             body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 2.0),
             body_with_role(

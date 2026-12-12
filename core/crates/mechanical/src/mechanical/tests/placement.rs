@@ -395,7 +395,7 @@ fn battery_search_uses_a_clear_void_when_the_center_is_occupied() {
         vec![controller, part_at("key", "mx", 45., 41.)],
         vec![mx(), nano()],
     );
-    doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    doc.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
     let pcb = [rectangle(0., 0., 90., 50.)];
     let config = doc.mechanical.as_ref().unwrap();
     let mut map = occupy(&doc);
@@ -721,7 +721,7 @@ fn automatic_battery_uses_free_underside_between_dense_switches() {
     }
     let solder_switch = generator_definition("mx", "ceoloide/switch_mx", json!({"hotswap": false}));
     let mut full_doc = configured(dense_solder, vec![solder_switch]);
-    full_doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    full_doc.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
     let full_config = full_doc.mechanical.as_ref().unwrap();
     let full_map = occupy(&full_doc);
     let stacked = crate::mechanical::placement::battery(full_config, &pcb, None, &full_map)
@@ -761,7 +761,7 @@ fn automatic_battery_uses_free_underside_between_dense_switches() {
         diode.courtyard = rectangle(-4., -2., 4., 2.).points;
         let switch = generator_definition("mx", "ceoloide/switch_mx", json!({"hotswap": hotswap}));
         let mut doc = configured(parts, vec![switch, diode]);
-        doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+        doc.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
         let config = doc.mechanical.as_ref().unwrap();
         let map = occupy(&doc);
         let battery = crate::mechanical::placement::battery(config, &pcb, None, &map).unwrap();
@@ -1060,7 +1060,7 @@ fn automatic_battery_centers_inside_split_half_with_wall_clearance_and_prefers_c
     }
     parts.push(part_at("mcu-right", "nano", 34.0, 15.0));
     let mut doc = configured(parts, vec![mx(), nano()]);
-    doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    doc.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
     let config = doc.mechanical.as_ref().unwrap();
     let map = occupy(&doc);
     let placed = battery(config, &contours, None, &map).expect("battery fits in split half");

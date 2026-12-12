@@ -80,7 +80,7 @@ pub(super) fn closure_land(
 }
 
 fn select_closure_screw(
-    settings: &InternalGasketConfiguration,
+    settings: &GasketSettings,
     seam: f64,
     bottom_z: f64,
     floor_z: f64,
@@ -142,9 +142,9 @@ fn select_closure_screw(
 pub(super) struct EnvelopeContext<'a> {
     pub(super) document: &'a ProjectDoc,
     pub(super) config: &'a MechanicalConfiguration,
-    pub(super) settings: &'a InternalGasketConfiguration,
+    pub(super) settings: &'a GasketSettings,
     pub(super) spec: GasketSpec<'a>,
-    pub(super) foam: &'a MechanicalGasketLayout,
+    pub(super) foam: &'a GasketFoam,
 }
 
 pub(super) fn resolve_horizontal_envelope(
@@ -164,18 +164,9 @@ pub(super) fn resolve_horizontal_envelope(
     let carrier = effective_carrier(spec);
     let two_piece = spec.two_piece;
     let clearance = config.clearance.max(settings.tolerance);
-    let compressed = spec
-        .compression
-        .map(|compression| compression.free_thickness_mm * (1. - compression.preload_ratio))
-        .unwrap_or_else(|| crate::mechanical::datums::gasket_compressed_thickness(foam));
-    let travel = spec
-        .compression
-        .map(|compression| compression.downward_travel_mm)
-        .unwrap_or(config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL));
-    let lateral = spec
-        .compression
-        .map(|compression| compression.lateral_clearance_mm)
-        .unwrap_or(0.);
+    let compressed = foam.compressed_thickness();
+    let travel = spec.compression.downward_travel_mm;
+    let lateral = spec.compression.lateral_clearance_mm;
     let front =
         (settings.support_clearance.unwrap_or(config.clearance) + settings.tolerance).max(lateral);
     // Suspension datum branches on the carrier: plate tabs (Blossom) seat at
@@ -233,11 +224,7 @@ pub(super) fn resolve_horizontal_envelope(
         .map(|spec| config.wall_thickness.max(spec.bezel_margin))
         .unwrap_or(config.wall_thickness);
     let o_ring_cs = if style == GasketStyle::ORing {
-        match spec.compression {
-            Some(compression) => compression.free_thickness_mm.clamp(1.5, 4.0),
-            None if config.gasket_layout.is_some() => foam.width.clamp(1.5, 4.0),
-            None => 2.0,
-        }
+        spec.compression.free_thickness_mm.clamp(1.5, 4.0)
     } else {
         0.0
     };
@@ -251,21 +238,21 @@ pub(super) fn resolve_horizontal_envelope(
         .and_then(|spec| spec.lip.as_ref())
         .map(|lip| (lip.width, lip.radial_clearance))
         .or(match spec.closure {
-            Some(CaseClosureSpec::Magnets {
+            CaseClosureSpec::Magnets {
                 radial_clearance_mm,
                 ..
-            }) => Some((1.0, *radial_clearance_mm)),
-            Some(CaseClosureSpec::MagneticRails {
+            } => Some((1.0, *radial_clearance_mm)),
+            CaseClosureSpec::MagneticRails {
                 radial_clearance_mm,
                 ..
-            }) => Some((1.0, *radial_clearance_mm)),
+            } => Some((1.0, *radial_clearance_mm)),
             _ => None,
         });
     let groove_inner_offset = step_dims
         .map(|(step_width, step_rc)| (wall + step_rc).max(step_width + step_rc + 0.4))
         .unwrap_or(0.0);
     let closure_cavity_floor = match spec.closure {
-        Some(CaseClosureSpec::Magnets { diameter_mm, .. }) => {
+        CaseClosureSpec::Magnets { diameter_mm, .. } => {
             let pocket_diameter = diameter_mm + MAGNET_POCKET_ALLOWANCE_MM;
             let required_outer = rail_inner
                 + MAGNET_MIN_WALL_MM
@@ -276,12 +263,12 @@ pub(super) fn resolve_horizontal_envelope(
                 + OFFSET_GRID_ALLOWANCE;
             required_outer - wall
         }
-        Some(CaseClosureSpec::MagneticRails {
+        CaseClosureSpec::MagneticRails {
             strip_width_mm,
             recess_clearance_mm,
             min_wall_mm,
             ..
-        }) => {
+        } => {
             let channel_width = strip_width_mm + 2.0 * recess_clearance_mm;
             let required_outer = rail_inner
                 + min_wall_mm
@@ -453,7 +440,7 @@ pub(super) fn resolve_internal_envelope(
         });
     let closure_cavity_floor = if matches!(
         spec.closure,
-        Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. })
+        CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }
     ) {
         h.cavity_offset
     } else {

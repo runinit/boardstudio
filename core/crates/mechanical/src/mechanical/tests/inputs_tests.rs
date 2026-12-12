@@ -265,7 +265,7 @@ fn pair_instance_uses_the_pairs_shared_construction() {
 #[test]
 fn wireless_battery_defaults_never_replace_an_authored_battery() {
     let mut document = bare_switch_board(Some("ceoloide/switch_mx"), 1);
-    document.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    document.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
     document.mechanical = Some(configuration("board"));
     let target = MechanicalTarget::Board {
         board_id: "board".into(),
@@ -327,7 +327,7 @@ fn ineligible_targets_return_an_error() {
     );
 
     // Hardware without the requested instance.
-    document.hardware = Some(hardware(vec![], None, HardwareTransport::None));
+    document.hardware = Some(hardware(vec![], HardwareTransport::None));
     assert!(
         resolve_inputs(
             &document,
@@ -398,7 +398,7 @@ fn a_flipped_instance_mirrors_parts_references_and_contours() {
         Some(configuration("board")),
     );
     flipped.flipped = true;
-    document.hardware = Some(hardware(vec![flipped], None, HardwareTransport::None));
+    document.hardware = Some(hardware(vec![flipped], HardwareTransport::None));
 
     let (effective, contours) = effective_document(
         &document,
@@ -781,7 +781,7 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
 #[test]
 fn compact_wireless_auto_board_omits_the_battery_with_a_warning() {
     let mut document = bare_switch_board(Some("ceoloide/switch_mx"), 1);
-    document.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    document.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
     let target = MechanicalTarget::Board {
         board_id: "board".into(),
     };
@@ -845,7 +845,7 @@ fn the_first_auto_edit_is_atomic_and_disable_persists_for_board_and_instance() {
                 None,
             );
             half.flipped = true;
-            document.hardware = Some(hardware(vec![half], None, HardwareTransport::None));
+            document.hardware = Some(hardware(vec![half], HardwareTransport::None));
             let target = MechanicalTarget::Instance {
                 instance_id: "flipped".into(),
             };
@@ -1029,7 +1029,7 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
             serde_json::json!(false),
         )]));
     }
-    doc.hardware = Some(hardware(vec![], None, HardwareTransport::Wireless));
+    doc.hardware = Some(hardware(vec![], HardwareTransport::Wireless));
     let target = MechanicalTarget::Board {
         board_id: "board".into(),
     };

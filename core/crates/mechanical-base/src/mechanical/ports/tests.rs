@@ -217,9 +217,10 @@ fn mcu_usb_c_standoff_uses_the_effective_mounting_face() {
         panic!("nice!nano must declare its USB-C port");
     };
     let mut config = configuration("board");
-    config.architecture = Some(EnclosureArchitecture::Tray);
-    config.tray_profile = Some(TrayProfile::Recessed);
-    config.tray_rim_height = Some(14.0);
+    config.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::Recessed,
+        rim_height_mm: Some(14.0),
+    };
     let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
     for (socket, standoff) in [
         (SocketKind::Direct, 0.0),
@@ -895,12 +896,11 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
     }];
     let doc = switch_document(vec![part_at("mcu", "usb", 36.0, 30.0)], vec![usb_def]);
     let mut config = configuration("board");
-    config.mount = MechanicalMount::Gasket;
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Pcb,
         plate_mode: PlateMode::Plated,
-        compression: Some(GasketCompressionSpec {
+        compression: GasketCompressionSpec {
             free_thickness_mm: 2.0,
             preload_ratio: 0.15,
             downward_travel_mm: 0.40,
@@ -909,10 +909,12 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
             max_compression_ratio: 0.50,
             lateral_clearance_mm: 0.50,
             hard_stop_clearance_mm: 0.40,
-        }),
-        closure: None,
+        },
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let wall = vec![rectangle(0.0, 0.0, 73.0, 52.0)];
     let mut floor = -4.85;
     let mut map = KeepoutMap::from_configuration(&config);
@@ -946,9 +948,10 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
         vec![high_def],
     );
     let mut tray_cfg = configuration("board");
-    tray_cfg.mount = MechanicalMount::Tray;
-    tray_cfg.architecture = Some(EnclosureArchitecture::Tray);
-    tray_cfg.tray_profile = Some(TrayProfile::Recessed);
+    tray_cfg.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::Recessed,
+        rim_height_mm: None,
+    };
     let mut tray_floor = -4.6;
     let mut tray_map = KeepoutMap::from_configuration(&tray_cfg);
     let mut tray_findings = Vec::new();

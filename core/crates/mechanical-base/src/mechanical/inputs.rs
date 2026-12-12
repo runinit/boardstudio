@@ -120,14 +120,7 @@ pub fn effective_inputs_inner(
                 .hardware
                 .as_ref()
                 .ok_or("Physical hardware is unavailable")?;
-            let inherits_legacy = instance.construction_ownership
-                == MechanicalConstructionOwnership::Legacy
-                && shared_source(hardware).is_some();
-            if instance.mechanical.is_some()
-                || (inherits_legacy
-                    && !instance.mechanical_disabled
-                    && !document.mechanical_disabled)
-            {
+            if instance.mechanical.is_some() {
                 let configuration = resolve_instance_configuration(hardware, instance, thickness)?;
                 Some(project_linked_features(hardware, instance, configuration)?)
             } else {
@@ -722,26 +715,12 @@ fn board_thickness(document: &ProjectDoc, board_id: &str) -> Result<f64, String>
         .ok_or_else(|| format!("physical instance board {board_id:?} is not in the document"))
 }
 
-/// The shared construction source: the explicit shared construction, or the
-/// first instance that carries a configuration.
-fn shared_source(hardware: &HardwareConfiguration) -> Option<&MechanicalConfiguration> {
-    hardware.shared_construction.as_ref().or_else(|| {
-        hardware
-            .instances
-            .iter()
-            .find_map(|entry| entry.mechanical.as_ref())
-    })
-}
-
 fn resolve_instance_configuration(
     hardware: &HardwareConfiguration,
     instance: &PhysicalBoardInstance,
     board_thickness: f64,
 ) -> Result<MechanicalConfiguration, String> {
     match instance.construction_ownership {
-        MechanicalConstructionOwnership::Legacy => {
-            legacy_configuration(hardware, instance, board_thickness)
-        }
         MechanicalConstructionOwnership::Local => local_configuration(instance, board_thickness),
         MechanicalConstructionOwnership::Pair => match owning_pair(hardware, &instance.id) {
             Some(pair) => pair_configuration(instance, pair, board_thickness),
@@ -760,41 +739,6 @@ fn local_configuration(
             instance.id
         )
     })?;
-    configuration.board_id = instance.board_id.clone();
-    configuration.pcb_thickness = board_thickness;
-    Ok(configuration)
-}
-
-fn legacy_configuration(
-    hardware: &HardwareConfiguration,
-    instance: &PhysicalBoardInstance,
-    board_thickness: f64,
-) -> Result<MechanicalConfiguration, String> {
-    let common = shared_source(hardware);
-    let mut configuration = instance
-        .mechanical
-        .clone()
-        .or_else(|| common.cloned())
-        .ok_or_else(|| {
-            format!(
-                "physical instance {:?} has no mechanical configuration or shared construction",
-                instance.id
-            )
-        })?;
-    if instance.mechanical.is_none() {
-        configuration.openings = None;
-        configuration.mounts.clear();
-        configuration.closure_mounts = None;
-        configuration.magnetic_rails = None;
-        configuration.battery = None;
-        configuration.battery_height = 0.0;
-    }
-    if let Some(common) = common {
-        SharedEnclosureSpec::from_configuration(common).apply_to(&mut configuration);
-        configuration.hardware = common.hardware.clone();
-        configuration.critical_fits = common.critical_fits.clone();
-        configuration.profiles = common.profiles.clone();
-    }
     configuration.board_id = instance.board_id.clone();
     configuration.pcb_thickness = board_thickness;
     Ok(configuration)
@@ -864,7 +808,6 @@ fn preview_battery(
         instance_id,
         None,
     ) {
-        configuration.battery_height = battery.size.z;
         configuration.battery = Some(battery);
     }
 }
@@ -945,7 +888,6 @@ fn search_battery(
     let resolved = boardstudio_core_kernel::outline_edit::resolved_doc(document);
     let mut probe = configuration.clone();
     probe.battery = None;
-    probe.battery_height = 0.0;
     Ok(placed_battery(
         &resolved,
         &probe,
@@ -1000,10 +942,6 @@ fn defaults_for_board(
         .iter()
         .filter(|part| board.is_some_and(|board| board.part_ids.contains(&part.id)))
         .collect::<Vec<_>>();
-    if let Some(battery) = &configuration.battery {
-        configuration.battery_height = battery.size.z;
-    }
-
     let mut stabilizers = configuration.stabilizers.take().unwrap_or_default();
     stabilizers.retain(|entry| parts.iter().any(|part| part.id == entry.part_id));
     for candidate in

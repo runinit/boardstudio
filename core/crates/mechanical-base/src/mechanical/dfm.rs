@@ -876,7 +876,7 @@ pub fn check_with_fixes(
         let top = details.stock.high;
         check.check_geometry(&details.regions);
         let nut_floor =
-            (body.id == "bottom" && config.mount == MechanicalMount::Gasket).then_some(floor);
+            (body.id == "bottom" && config.architecture.is_gasket()).then_some(floor);
         check.openings(&details, base, top, nut_floor);
         check.seats(&details.features, base, top);
         check.hardware(&assembly.generated_hardware);

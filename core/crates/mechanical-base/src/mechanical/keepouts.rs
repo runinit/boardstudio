@@ -516,16 +516,9 @@ impl KeepoutMap {
     }
 
     pub fn from_configuration(config: &MechanicalConfiguration) -> Self {
-        let battery_height = config
-            .battery
-            .as_ref()
-            .map_or(config.battery_height, |battery| battery.size.z);
-        let datums = EnclosureDatums::solve(config, -config.pcb_thickness, battery_height);
+        let datums = EnclosureDatums::solve(config, -config.pcb_thickness, config.battery_height());
         let stack_range = (datums.bottom_z, datums.enclosure_top_for_config(config));
-        let suspension_top = if match &config.architecture {
-            Some(architecture) => matches!(architecture, EnclosureArchitecture::Tray),
-            None => config.mount == MechanicalMount::Tray,
-        } {
+        let suspension_top = if config.architecture.is_tray() {
             datums.pcb_bottom
         } else {
             datums.plate_bottom
@@ -541,8 +534,8 @@ impl KeepoutMap {
         for mount in &config.mounts {
             map.add_mount_below(mount, suspension_top);
         }
-        for mount in config.active_closure_mounts() {
-            map.add_mount_below(mount, map.datums.plate_bottom);
+        for closure in config.active_closure_mounts() {
+            map.add_mount_below(&closure.mount, map.datums.plate_bottom);
         }
         for opening in config.openings.iter().flatten() {
             map.add_volume(

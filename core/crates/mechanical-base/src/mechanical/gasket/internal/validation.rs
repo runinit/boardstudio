@@ -61,14 +61,12 @@ fn validate_gasket_spec(spec: GasketSpec<'_>) -> Result<(), String> {
             spec.style
         ));
     }
-    // Field-level closure, compression, and two-piece rules live with the model
-    // so the editor and the compiler reject exactly the same specs.
-    if let Some(closure) = spec.closure {
-        closure.validate()?;
-    }
-    if let Some(compression) = spec.compression {
-        compression.validate()?;
-    }
+    // Field-level closure, compression, tuning, pad, and two-piece rules live with
+    // the model so the editor and the compiler reject exactly the same specs.
+    spec.closure.validate()?;
+    spec.compression.validate()?;
+    spec.tuning.validate()?;
+    spec.pad.validate()?;
     if let Some(two_piece) = spec.two_piece {
         two_piece.validate()?;
     }
@@ -77,135 +75,18 @@ fn validate_gasket_spec(spec: GasketSpec<'_>) -> Result<(), String> {
 
 pub(super) fn validate(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
-    foam: &MechanicalGasketLayout,
+    settings: &GasketSettings,
+    foam: &GasketFoam,
     spec: GasketSpec<'_>,
     travel: f64,
 ) -> Result<(), String> {
     let hardware = &settings.hardware;
-    require_finite_positive(settings.minimum_wall, "Internal gasket minimum_wall")?;
-    require_finite_positive(foam.length, "Gasket layout length")?;
-    require_finite_positive(foam.width, "Gasket layout width")?;
-    require_finite_positive(foam.thickness, "Gasket layout thickness")?;
-    require_finite_positive(hardware.head_diameter, "Closure hardware head_diameter")?;
-    require_finite_positive(hardware.head_height, "Closure hardware head_height")?;
-    require_finite_positive(hardware.hole_diameter, "Closure hardware hole_diameter")?;
-    require_finite_positive(hardware.insert_diameter, "Closure hardware insert_diameter")?;
-    require_finite_positive(hardware.seat_diameter, "Closure hardware seat_diameter")?;
-    require_finite_positive(hardware.seat_depth, "Closure hardware seat_depth")?;
-    require_finite_positive(hardware.engagement, "Closure hardware engagement")?;
-    require_finite_positive(
-        hardware.bottoming_clearance,
-        "Closure hardware bottoming_clearance",
-    )?;
-    require_finite_positive(hardware.roof, "Closure hardware roof")?;
-    require_finite_positive(hardware.surround, "Closure hardware surround")?;
-    require_finite_positive(hardware.thread_diameter, "Closure hardware thread_diameter")?;
-    require_finite_positive(hardware.pitch, "Closure hardware pitch")?;
-    require_finite_positive(hardware.insert_length, "Closure hardware insert_length")?;
-    require_finite_positive(hardware.seat_lead_depth, "Closure hardware seat_lead_depth")?;
-    require_finite_positive(
-        hardware.seat_lead_diameter,
-        "Closure hardware seat_lead_diameter",
-    )?;
-    require_finite_positive(
-        hardware.bearing_thickness,
-        "Closure hardware bearing_thickness",
-    )?;
+    // Process-independent hardware geometry rules are owned by the model.
+    hardware.validate()?;
     require_finite_nonnegative(
         settings.support_clearance.unwrap_or(config.clearance),
         "Gasket support clearance",
     )?;
-    require_finite_nonnegative(settings.tolerance, "Internal gasket tolerance")?;
-    require_finite_nonnegative(hardware.thread_start, "Closure hardware thread_start")?;
-    require_finite_nonnegative(hardware.tip_allowance, "Closure hardware tip_allowance")?;
-    if !(2..=64).contains(&settings.support_count) {
-        return Err(format!(
-            "Internal gasket support_count ({}) must be within 2..=64.",
-            settings.support_count
-        ));
-    }
-    if !foam.compression.is_finite() || !(0.0..0.5).contains(&foam.compression) {
-        return Err(format!(
-            "Gasket layout compression ({}) must be within [0, 0.5).",
-            foam.compression
-        ));
-    }
-    if hardware.screw_lengths.is_empty() {
-        return Err("Closure hardware screw_lengths must list at least one screw length.".into());
-    }
-    if let Some(bad) = hardware
-        .screw_lengths
-        .iter()
-        .find(|v| !v.is_finite() || **v <= 0.)
-    {
-        return Err(format!(
-            "Closure hardware screw_lengths ({bad}) must be finite and positive."
-        ));
-    }
-    if hardware.id.is_empty() {
-        return Err("Closure hardware id must not be empty.".into());
-    }
-    if hardware.thread.trim().is_empty() {
-        return Err("Closure hardware thread designation must not be empty.".into());
-    }
-    if hardware.hole_diameter <= hardware.thread_diameter {
-        return Err(format!(
-            "Closure hole_diameter ({:.2} mm) must exceed thread_diameter ({:.2} mm) so the screw shank clears the lid.",
-            hardware.hole_diameter, hardware.thread_diameter
-        ));
-    }
-    if hardware.installation == InsertInstallation::Tapped
-        && hardware.pitch >= hardware.thread_diameter
-    {
-        return Err(format!(
-            "Tapped closure pitch ({:.2} mm) must be smaller than thread_diameter ({:.2} mm).",
-            hardware.pitch, hardware.thread_diameter
-        ));
-    }
-    if hardware.thread_start + hardware.engagement > hardware.insert_length {
-        return Err(format!(
-            "Closure thread_start ({:.2} mm) + engagement ({:.2} mm) exceeds insert_length ({:.2} mm).",
-            hardware.thread_start, hardware.engagement, hardware.insert_length
-        ));
-    }
-    if hardware.seat_depth < hardware.insert_length + hardware.bottoming_clearance {
-        return Err(format!(
-            "Closure seat_depth ({:.2} mm) must be at least insert_length ({:.2} mm) + bottoming_clearance ({:.2} mm).",
-            hardware.seat_depth, hardware.insert_length, hardware.bottoming_clearance
-        ));
-    }
-    if hardware.seat_lead_depth >= hardware.seat_depth {
-        return Err(format!(
-            "Closure seat_lead_depth ({:.2} mm) must be smaller than seat_depth ({:.2} mm).",
-            hardware.seat_lead_depth, hardware.seat_depth
-        ));
-    }
-    if hardware.seat_lead_diameter <= hardware.seat_diameter {
-        return Err(format!(
-            "Closure seat_lead_diameter ({:.2} mm) must exceed seat_diameter ({:.2} mm) so the lead-in guides the insert.",
-            hardware.seat_lead_diameter, hardware.seat_diameter
-        ));
-    }
-    if hardware.seat_lead_diameter > hardware.insert_diameter {
-        return Err(format!(
-            "Closure seat_lead_diameter ({:.2} mm) must not exceed insert_diameter ({:.2} mm).",
-            hardware.seat_lead_diameter, hardware.insert_diameter
-        ));
-    }
-    if let Some(fixed) = hardware.fixed_length {
-        if !fixed.is_finite() || fixed <= 0. {
-            return Err(format!(
-                "Closure fixed_length ({fixed}) must be finite and positive."
-            ));
-        }
-        if !hardware.screw_lengths.contains(&fixed) {
-            return Err(format!(
-                "Closure fixed_length ({fixed:.1} mm) is not in screw_lengths ({:?}); choose a listed length or automatic length.",
-                hardware.screw_lengths
-            ));
-        }
-    }
     if !matches!(
         part_method(config, "bottom"),
         PlateMethod::Printed | PlateMethod::Cnc
@@ -216,34 +97,12 @@ pub(super) fn validate(
     if config.wall_thickness < settings.minimum_wall {
         return Err("Nominal wall is smaller than the minimum wall behind gasket pockets.".into());
     }
-    if hardware.head_diameter <= hardware.hole_diameter {
-        return Err(format!(
-            "Closure head_diameter ({:.2} mm) must exceed hole_diameter ({:.2} mm) so the screw head bears on the lid.",
-            hardware.head_diameter, hardware.hole_diameter
-        ));
-    }
-    if hardware.seat_diameter >= hardware.insert_diameter {
-        return Err(format!(
-            "Closure seat_diameter ({:.2} mm) must be smaller than insert_diameter ({:.2} mm) so the seat grips the insert.",
-            hardware.seat_diameter, hardware.insert_diameter
-        ));
-    }
-    if hardware.engagement + hardware.bottoming_clearance > hardware.seat_depth {
-        return Err(format!(
-            "Closure engagement ({:.2} mm) + bottoming_clearance ({:.2} mm) exceeds seat_depth ({:.2} mm).",
-            hardware.engagement, hardware.bottoming_clearance, hardware.seat_depth
-        ));
-    }
     validate_gasket_spec(spec)?;
     if !travel.is_finite() || travel <= 0. {
         return Err("Gasket travel must be positive and finite.".into());
     }
-    // Rebound extends the far pad by the upward travel; without a compression
-    // spec both directions share the single travel value (legacy behavior).
-    let travel_up = spec
-        .compression
-        .map(|compression| compression.upward_travel_mm)
-        .unwrap_or(travel);
+    // Rebound extends the far pad by the upward travel.
+    let travel_up = spec.compression.upward_travel_mm;
     if foam
         .adhesive_thickness
         .is_some_and(|v| !v.is_finite() || v < 0.)
@@ -354,9 +213,10 @@ impl InternalGasket<'_> {
 
     pub(super) fn emit_closure_warnings(&self, result: &mut MechanicalAssembly) {
         match self.closure {
-            Some(CaseClosureSpec::Screws {
+            CaseClosureSpec::Screws {
                 hardware_id: Some(requested),
-            }) => result.diagnostics.push(case_finding(
+                ..
+            } => result.diagnostics.push(case_finding(
                 "closure-hardware",
                 Severity::Warning,
                 format!(
@@ -364,7 +224,7 @@ impl InternalGasket<'_> {
                 ),
                 vec!["bottom".into(), "top-case".into()],
             )),
-            Some(CaseClosureSpec::Snap { .. }) => result.diagnostics.push(case_finding(
+            CaseClosureSpec::Snap { .. } => result.diagnostics.push(case_finding(
                 "closure-snap",
                 Severity::Warning,
                 "Snap-fit closure is not modeled for gasket mounts; an outboard screw closure was built instead.",
@@ -436,36 +296,58 @@ impl InternalGasket<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mechanical::profiles::{default_gasket_layout, default_internal_gasket};
     use crate::test_support::configuration;
 
     struct Setup {
         config: MechanicalConfiguration,
-        settings: InternalGasketConfiguration,
-        foam: MechanicalGasketLayout,
+        architecture: EnclosureArchitecture,
+    }
+
+    impl Setup {
+        fn compression(&mut self) -> &mut GasketCompressionSpec {
+            match &mut self.architecture {
+                EnclosureArchitecture::Gasket { compression, .. } => compression,
+                _ => unreachable!("gasket fixture"),
+            }
+        }
+
+        fn tuning(&mut self) -> &mut GasketTuningSpec {
+            match &mut self.architecture {
+                EnclosureArchitecture::Gasket { tuning, .. } => tuning,
+                _ => unreachable!("gasket fixture"),
+            }
+        }
+
+        fn pad(&mut self) -> &mut GasketPadSpec {
+            match &mut self.architecture {
+                EnclosureArchitecture::Gasket { pad, .. } => pad,
+                _ => unreachable!("gasket fixture"),
+            }
+        }
+
+        fn hardware(&mut self) -> &mut InternalClosureHardware {
+            match &mut self.architecture {
+                EnclosureArchitecture::Gasket {
+                    closure: CaseClosureSpec::Screws { hardware, .. },
+                    ..
+                } => hardware,
+                _ => unreachable!("screw-closed gasket fixture"),
+            }
+        }
     }
 
     fn setup() -> Setup {
         Setup {
             config: configuration("board"),
-            settings: default_internal_gasket(),
-            foam: default_gasket_layout(),
-        }
-    }
-
-    fn spec() -> GasketSpec<'static> {
-        GasketSpec {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
-            two_piece: None,
+            architecture: EnclosureArchitecture::plate_tab_gasket_default(),
         }
     }
 
     fn check(setup: &Setup) -> Result<(), String> {
-        validate(&setup.config, &setup.settings, &setup.foam, spec(), 0.1)
+        let spec = GasketSpec::of(&setup.architecture).expect("gasket fixture");
+        let settings = GasketSettings::resolve(spec);
+        let foam = GasketFoam::resolve(spec, &[]);
+        validate(&setup.config, &settings, &foam, spec, 0.1)
     }
 
     #[test]
@@ -480,196 +362,196 @@ mod tests {
         let cases: Vec<ValidationCase> = vec![
             (
                 "minimum_wall",
-                |s| s.settings.minimum_wall = 0.0,
+                |s| s.tuning().minimum_wall_mm = 0.0,
                 "minimum_wall",
             ),
-            ("length", |s| s.foam.length = -1.0, "Gasket layout length"),
-            ("width", |s| s.foam.width = 0.0, "Gasket layout width"),
+            ("length", |s| s.pad().length_mm = -1.0, "pad length_mm"),
+            ("width", |s| s.pad().width_mm = 0.0, "pad width_mm"),
             (
                 "thickness",
-                |s| s.foam.thickness = f64::NAN,
-                "Gasket layout thickness",
+                |s| s.compression().free_thickness_mm = f64::NAN,
+                "free_thickness_mm",
             ),
             (
                 "head_diameter",
-                |s| s.settings.hardware.head_diameter = 0.0,
+                |s| s.hardware().head_diameter = 0.0,
                 "head_diameter",
             ),
             (
                 "head_height",
-                |s| s.settings.hardware.head_height = -2.0,
+                |s| s.hardware().head_height = -2.0,
                 "head_height",
             ),
             (
                 "hole_diameter",
-                |s| s.settings.hardware.hole_diameter = 0.0,
+                |s| s.hardware().hole_diameter = 0.0,
                 "hole_diameter",
             ),
             (
                 "insert_diameter",
-                |s| s.settings.hardware.insert_diameter = 0.0,
+                |s| s.hardware().insert_diameter = 0.0,
                 "insert_diameter",
             ),
             (
                 "seat_diameter",
-                |s| s.settings.hardware.seat_diameter = -1.0,
+                |s| s.hardware().seat_diameter = -1.0,
                 "seat_diameter",
             ),
             (
                 "seat_depth",
-                |s| s.settings.hardware.seat_depth = 0.0,
+                |s| s.hardware().seat_depth = 0.0,
                 "seat_depth",
             ),
             (
                 "engagement",
-                |s| s.settings.hardware.engagement = 0.0,
+                |s| s.hardware().engagement = 0.0,
                 "engagement",
             ),
             (
                 "bottoming_clearance",
-                |s| s.settings.hardware.bottoming_clearance = 0.0,
+                |s| s.hardware().bottoming_clearance = 0.0,
                 "bottoming_clearance",
             ),
-            ("roof", |s| s.settings.hardware.roof = 0.0, "roof"),
+            ("roof", |s| s.hardware().roof = 0.0, "roof"),
             (
                 "surround",
-                |s| s.settings.hardware.surround = f64::INFINITY,
+                |s| s.hardware().surround = f64::INFINITY,
                 "surround",
             ),
             (
                 "thread_diameter",
-                |s| s.settings.hardware.thread_diameter = 0.0,
+                |s| s.hardware().thread_diameter = 0.0,
                 "thread_diameter",
             ),
-            ("pitch", |s| s.settings.hardware.pitch = 0.0, "pitch"),
+            ("pitch", |s| s.hardware().pitch = 0.0, "pitch"),
             (
                 "insert_length",
-                |s| s.settings.hardware.insert_length = -3.0,
+                |s| s.hardware().insert_length = -3.0,
                 "insert_length",
             ),
             (
                 "seat_lead_depth",
-                |s| s.settings.hardware.seat_lead_depth = 0.0,
+                |s| s.hardware().seat_lead_depth = 0.0,
                 "seat_lead_depth",
             ),
             (
                 "seat_lead_diameter",
-                |s| s.settings.hardware.seat_lead_diameter = 0.0,
+                |s| s.hardware().seat_lead_diameter = 0.0,
                 "seat_lead_diameter",
             ),
             (
                 "bearing_thickness",
-                |s| s.settings.hardware.bearing_thickness = 0.0,
+                |s| s.hardware().bearing_thickness = 0.0,
                 "bearing_thickness",
             ),
             (
                 "support_clearance",
-                |s| s.settings.support_clearance = Some(-0.5),
+                |s| s.tuning().support_clearance_mm = Some(-0.5),
                 "support clearance",
             ),
-            ("tolerance", |s| s.settings.tolerance = -0.1, "tolerance"),
+            ("tolerance", |s| s.compression().tolerance_mm = -0.1, "tolerance"),
             (
                 "thread_start",
-                |s| s.settings.hardware.thread_start = -1.0,
+                |s| s.hardware().thread_start = -1.0,
                 "thread_start",
             ),
             (
                 "tip_allowance",
-                |s| s.settings.hardware.tip_allowance = f64::NAN,
+                |s| s.hardware().tip_allowance = f64::NAN,
                 "tip_allowance",
             ),
             (
                 "support_count_low",
-                |s| s.settings.support_count = 1,
+                |s| s.tuning().support_count = 1,
                 "support_count",
             ),
             (
                 "support_count_high",
-                |s| s.settings.support_count = 65,
+                |s| s.tuning().support_count = 65,
                 "support_count",
             ),
             (
                 "compression_range",
-                |s| s.foam.compression = 0.5,
+                |s| s.compression().preload_ratio = 0.5,
                 "compression",
             ),
             (
                 "compression_nan",
-                |s| s.foam.compression = f64::NAN,
+                |s| s.compression().preload_ratio = f64::NAN,
                 "compression",
             ),
             (
                 "screw_lengths_empty",
-                |s| s.settings.hardware.screw_lengths.clear(),
+                |s| s.hardware().screw_lengths.clear(),
                 "screw_lengths",
             ),
             (
                 "screw_lengths_value",
-                |s| s.settings.hardware.screw_lengths = vec![8.0, 0.0],
+                |s| s.hardware().screw_lengths = vec![8.0, 0.0],
                 "screw_lengths",
             ),
-            ("id", |s| s.settings.hardware.id.clear(), "hardware id"),
+            ("id", |s| s.hardware().id.clear(), "hardware id"),
             (
                 "thread",
-                |s| s.settings.hardware.thread.clear(),
+                |s| s.hardware().thread.clear(),
                 "thread designation",
             ),
             (
                 "thread_blank",
-                |s| s.settings.hardware.thread = "  ".into(),
+                |s| s.hardware().thread = "  ".into(),
                 "thread designation",
             ),
             (
                 "hole_vs_thread",
-                |s| s.settings.hardware.hole_diameter = 2.0,
+                |s| s.hardware().hole_diameter = 2.0,
                 "hole_diameter",
             ),
             (
                 "tapped_pitch",
                 |s| {
-                    s.settings.hardware.installation = InsertInstallation::Tapped;
-                    s.settings.hardware.pitch = 2.0;
+                    s.hardware().installation = InsertInstallation::Tapped;
+                    s.hardware().pitch = 2.0;
                 },
                 "pitch",
             ),
             (
                 "thread_start_plus_engagement",
-                |s| s.settings.hardware.thread_start = 1.0,
+                |s| s.hardware().thread_start = 1.0,
                 "thread_start",
             ),
             (
                 "seat_depth_short",
-                |s| s.settings.hardware.seat_depth = 3.4,
+                |s| s.hardware().seat_depth = 3.4,
                 "seat_depth",
             ),
             (
                 "lead_depth",
-                |s| s.settings.hardware.seat_lead_depth = 3.5,
+                |s| s.hardware().seat_lead_depth = 3.5,
                 "seat_lead_depth",
             ),
             (
                 "lead_diameter_small",
-                |s| s.settings.hardware.seat_lead_diameter = 2.8,
+                |s| s.hardware().seat_lead_diameter = 2.8,
                 "seat_lead_diameter",
             ),
             (
                 "lead_diameter_large",
-                |s| s.settings.hardware.seat_lead_diameter = 3.3,
+                |s| s.hardware().seat_lead_diameter = 3.3,
                 "seat_lead_diameter",
             ),
             (
                 "fixed_length_unlisted",
-                |s| s.settings.hardware.fixed_length = Some(9.0),
+                |s| s.hardware().fixed_length = Some(9.0),
                 "fixed_length",
             ),
             (
                 "fixed_length_nonpositive",
-                |s| s.settings.hardware.fixed_length = Some(0.0),
+                |s| s.hardware().fixed_length = Some(0.0),
                 "fixed_length",
             ),
             (
                 "head_vs_hole",
-                |s| s.settings.hardware.head_diameter = 2.2,
+                |s| s.hardware().head_diameter = 2.2,
                 "head_diameter",
             ),
         ];
@@ -707,14 +589,16 @@ mod tests {
             rails
         };
         let below_step = MIN_CLOSURE_STEP_HEIGHT_MM - 0.01;
+        let screws = CaseClosureSpec::default_screws;
+        let poron = GasketCompressionSpec::poron_default;
         let cases = [
-            (Some(travel(0.25)), None, true),
-            (Some(travel(0.0)), None, false),
-            (Some(travel(MIN_GASKET_DOWNWARD_TRAVEL_MM)), None, true),
-            (None, Some(magnets(3.0)), true),
-            (None, Some(magnets(below_step)), false),
-            (None, Some(rails(MIN_CLOSURE_STEP_HEIGHT_MM)), true),
-            (None, Some(rails(below_step)), false),
+            (travel(0.25), screws(), true),
+            (travel(0.0), screws(), false),
+            (travel(MIN_GASKET_DOWNWARD_TRAVEL_MM), screws(), true),
+            (poron(), magnets(3.0), true),
+            (poron(), magnets(below_step), false),
+            (poron(), rails(MIN_CLOSURE_STEP_HEIGHT_MM), true),
+            (poron(), rails(below_step), false),
         ];
         for (compression, closure, valid) in cases {
             let architecture = EnclosureArchitecture::Gasket {
@@ -723,13 +607,11 @@ mod tests {
                 plate_mode: PlateMode::Plated,
                 compression: compression.clone(),
                 closure: closure.clone(),
+                tuning: GasketTuningSpec::default(),
+                pad: GasketPadSpec::default(),
                 two_piece: None,
             };
-            let gasket = GasketSpec {
-                compression: compression.as_ref(),
-                closure: closure.as_ref(),
-                ..spec()
-            };
+            let gasket = GasketSpec::of(&architecture).expect("gasket architecture");
             let model = architecture.validate();
             let compiler = validate_gasket_spec(gasket);
             assert_eq!(model, compiler, "{compression:?} {closure:?}");

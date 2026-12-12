@@ -804,10 +804,7 @@ pub fn resolve_battery_space(
     contours: &[Contour],
 ) -> Option<BatterySpace> {
     let config = resolver.config;
-    let battery_height = config
-        .battery
-        .as_ref()
-        .map_or(config.battery_height, |b| b.size.z);
+    let battery_height = config.battery_height();
     if config
         .battery
         .as_ref()
@@ -885,7 +882,11 @@ pub fn resolve_battery_space(
                     vec!["battery".into()],
                 );
             }
-            for mount in config.mounts.iter().chain(config.active_closure_mounts()) {
+            for mount in config
+                .mounts
+                .iter()
+                .chain(config.active_closure_mounts().map(|closure| &closure.mount))
+            {
                 if mount_hits_battery_access(&access, mount) {
                     resolver.issue(
                         &format!("battery-mount:{}", mount.id),

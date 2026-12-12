@@ -27,71 +27,7 @@ pub fn is_standard_gasket_support_length(length_mm: f64) -> bool {
             < 1e-6
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ClosureInsertPreset {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub thread_diameter: f64,
-    pub pitch: f64,
-    pub insert_length: f64,
-    pub insert_diameter: f64,
-}
-
-/// Supported heat-set insert presets for internal gasket closures.
-pub const CLOSURE_INSERT_PRESETS: [ClosureInsertPreset; 6] = [
-    ClosureInsertPreset {
-        id: "m2-3",
-        label: "M2 × L3 × OD3.2",
-        thread_diameter: 2.0,
-        pitch: 0.4,
-        insert_length: 3.0,
-        insert_diameter: 3.2,
-    },
-    ClosureInsertPreset {
-        id: "m2-4",
-        label: "M2 × L4 × OD3.2",
-        thread_diameter: 2.0,
-        pitch: 0.4,
-        insert_length: 4.0,
-        insert_diameter: 3.2,
-    },
-    ClosureInsertPreset {
-        id: "m2.5-3",
-        label: "M2.5 × L3 × OD3.5",
-        thread_diameter: 2.5,
-        pitch: 0.45,
-        insert_length: 3.0,
-        insert_diameter: 3.5,
-    },
-    ClosureInsertPreset {
-        id: "m2.5-4",
-        label: "M2.5 × L4 × OD3.5",
-        thread_diameter: 2.5,
-        pitch: 0.45,
-        insert_length: 4.0,
-        insert_diameter: 3.5,
-    },
-    ClosureInsertPreset {
-        id: "m2.5-5",
-        label: "M2.5 × L5 × OD3.5",
-        thread_diameter: 2.5,
-        pitch: 0.45,
-        insert_length: 5.0,
-        insert_diameter: 3.5,
-    },
-    ClosureInsertPreset {
-        id: "m3-3",
-        label: "M3 × L3 × OD4.2",
-        thread_diameter: 3.0,
-        pitch: 0.5,
-        insert_length: 3.0,
-        insert_diameter: 4.2,
-    },
-];
-
-pub fn closure_insert_preset(id: &str) -> Option<&'static ClosureInsertPreset> {
-    CLOSURE_INSERT_PRESETS.iter().find(|preset| preset.id == id)
-}
+pub use crate::model::{CLOSURE_INSERT_PRESETS, ClosureInsertPreset, closure_insert_preset};
 
 /// The preset whose thread diameter, insert length, and insert outside diameter match.
 pub fn matching_closure_preset_id(hardware: &InternalClosureHardware) -> Option<&'static str> {
@@ -127,11 +63,36 @@ pub fn has_configurable_process_thickness(part_id: &str) -> bool {
 
 /// Whether the bottom enclosure uses a flat sheet (explicit sheet style or FR-4/cut-sheet process).
 pub fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
-    config.bottom_style == Some(MechanicalBottomStyle::Sheet)
-        || config.part_processes.iter().flatten().any(|process| {
+    matches!(
+        config.architecture,
+        EnclosureArchitecture::Rigid {
+            bottom_style: MechanicalBottomStyle::Sheet,
+            ..
+        }
+    ) || config.part_processes.iter().flatten().any(|process| {
             process.part_id == "bottom"
                 && matches!(process.method, PlateMethod::PcbFr4 | PlateMethod::CutSheet)
         })
+}
+
+/// Rigid construction flags `(integrated_plate_frame, sheet_bottom, middle_frame)`
+/// implied by the architecture; only `Rigid` and `IntegratedPlate` carry them.
+pub fn rigid_flags(config: &MechanicalConfiguration) -> (bool, bool, bool) {
+    let sheet_bottom = uses_sheet_bottom(config);
+    match &config.architecture {
+        EnclosureArchitecture::Rigid {
+            integrated_plate_frame,
+            middle_frame,
+            ..
+        } => (*integrated_plate_frame, sheet_bottom, *middle_frame),
+        EnclosureArchitecture::IntegratedPlate { .. } => (true, sheet_bottom, false),
+        _ => (false, sheet_bottom, false),
+    }
+}
+
+/// Whether the switch plate is integrated into the rigid frame.
+pub fn integrated_plate_frame(config: &MechanicalConfiguration) -> bool {
+    rigid_flags(config).0
 }
 
 /// Explicit or inherited `MechanicalPartProcess` record for a mechanical body.

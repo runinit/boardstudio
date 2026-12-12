@@ -102,12 +102,15 @@ pub fn pair_findings(document: &ProjectDoc, board_contours: &[BoardContours]) ->
                 let outside = !contours.is_empty()
                     && match &value {
                         MechanicalFeatureValue::Mount { mount } => {
-                            let radius = if feature.kind == MechanicalFeatureKind::ClosureMount {
-                                mount.hole_diameter / 2.0
-                            } else {
-                                mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
-                            };
+                            let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
                             !disk_within_contours(point, radius, &contours)
+                        }
+                        MechanicalFeatureValue::ClosureMount { closure } => {
+                            !disk_within_contours(
+                                point,
+                                closure.mount.hole_diameter / 2.0,
+                                &contours,
+                            )
                         }
                         MechanicalFeatureValue::Opening { opening } => {
                             let wall_margin =
@@ -234,6 +237,7 @@ pub fn visible_linked_value(
 pub fn value_point(value: &MechanicalFeatureValue) -> Option<Vec2> {
     match value {
         MechanicalFeatureValue::Mount { mount } => Some(mount.at),
+        MechanicalFeatureValue::ClosureMount { closure } => Some(closure.mount.at),
         MechanicalFeatureValue::Opening { opening } => {
             let count = opening.vertices.len().max(1) as f64;
             Some(
@@ -254,9 +258,10 @@ pub fn value_point(value: &MechanicalFeatureValue) -> Option<Vec2> {
 /// A linked mount/closure mount's radius, or zero for other feature kinds.
 pub fn value_radius(value: &MechanicalFeatureValue) -> f64 {
     match value {
-        MechanicalFeatureValue::Mount { mount } => {
-            mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
-        }
+        MechanicalFeatureValue::Mount { mount }
+        | MechanicalFeatureValue::ClosureMount {
+            closure: ClosureMount { mount, .. },
+        } => mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0,
         _ => 0.0,
     }
 }
@@ -306,7 +311,10 @@ pub fn local_conflict(
 ) -> Option<String> {
     let opening_points;
     let footprint = match value {
-        MechanicalFeatureValue::Mount { mount } => Footprint::Disk(mount.at, value_radius(value)),
+        MechanicalFeatureValue::Mount { mount }
+        | MechanicalFeatureValue::ClosureMount {
+            closure: ClosureMount { mount, .. },
+        } => Footprint::Disk(mount.at, value_radius(value)),
         MechanicalFeatureValue::Opening { opening } => {
             opening_points = opening.points();
             Footprint::Polygon(&opening_points)
@@ -329,7 +337,7 @@ pub fn local_conflict(
     for other in configuration
         .mounts
         .iter()
-        .chain(configuration.active_closure_mounts())
+        .chain(configuration.active_closure_mounts().map(|closure| &closure.mount))
     {
         let radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
         if local(&other.id) && footprint.overlaps(&Footprint::Disk(other.at, radius)) {

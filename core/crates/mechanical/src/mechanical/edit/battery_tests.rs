@@ -153,7 +153,7 @@ fn a_flipped_half_places_its_battery_in_its_own_mirrored_outline() {
         Some(edit_configuration()),
     );
     half.flipped = true;
-    document.hardware = Some(hardware(vec![half], None, HardwareTransport::Wired));
+    document.hardware = Some(hardware(vec![half], HardwareTransport::Wired));
     let target = MechanicalTarget::Instance {
         instance_id: "right".into(),
     };

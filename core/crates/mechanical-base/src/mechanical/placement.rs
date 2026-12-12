@@ -344,7 +344,7 @@ pub fn battery_fit(
     let mounts: Vec<&Mount> = config
         .mounts
         .iter()
-        .chain(config.active_closure_mounts())
+        .chain(config.active_closure_mounts().map(|closure| &closure.mount))
         .collect();
     // On a tabbed PCB, gasket tab pockets extend `ROOT_OVERLAP` (0.6 mm) inward
     // across the base outline edge; keep the battery's keepout clear of that
@@ -1273,7 +1273,7 @@ mod tests {
                     part_id: "bottom".into(),
                     method: PlateMethod::Printed,
                     material: "PLA".into(),
-                    thickness: 3.,
+                    thickness: Some(3.),
                     constraints_version: String::new(),
                     profile: Some(ManufacturingProcessProfile::Jlc3dpFdm),
                 }]);

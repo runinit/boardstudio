@@ -207,10 +207,7 @@ impl SlopedUnderside {
     pub fn supports_wedge_recess(config: &MechanicalConfiguration) -> bool {
         Self::has_underside_tilt(&config.exterior_profile)
             && !crate::mechanical::rules::uses_sheet_bottom(config)
-            && !matches!(
-                config.architecture,
-                Some(EnclosureArchitecture::Sandwich { .. })
-            )
+            && !matches!(config.architecture, EnclosureArchitecture::Sandwich { .. })
     }
 
     /// Right-handed orthonormal frame `(plane_x, plane_y, up)` for the sloped
@@ -514,18 +511,25 @@ mod tests {
         config.exterior_profile.typing_angle_deg = 6.0;
         assert!(SlopedUnderside::supports_wedge_recess(&config));
 
-        config.architecture = Some(EnclosureArchitecture::TwoPiece {
+        config.architecture = EnclosureArchitecture::TwoPiece {
             spec: two_piece_spec(0.0, None, None),
-        });
+        };
         assert!(SlopedUnderside::supports_wedge_recess(&config));
 
-        config.architecture = Some(EnclosureArchitecture::Tray);
+        config.architecture = EnclosureArchitecture::default();
         assert!(SlopedUnderside::supports_wedge_recess(&config));
 
-        config.architecture = None;
-        config.bottom_style = Some(MechanicalBottomStyle::Sheet);
+        config.architecture = EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: MechanicalBottomStyle::Sheet,
+            middle_frame: false,
+        };
         assert!(!SlopedUnderside::supports_wedge_recess(&config));
-        config.bottom_style = None;
+        config.architecture = EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: MechanicalBottomStyle::Shell,
+            middle_frame: false,
+        };
 
         for method in [PlateMethod::CutSheet, PlateMethod::PcbFr4] {
             let mut process = part_process("bottom");
@@ -535,9 +539,9 @@ mod tests {
         }
         config.part_processes = None;
 
-        config.architecture = Some(EnclosureArchitecture::Sandwich {
+        config.architecture = EnclosureArchitecture::Sandwich {
             layers: framed_sandwich_layers(),
-        });
+        };
         assert!(!SlopedUnderside::supports_wedge_recess(&config));
 
         config.exterior_profile.typing_angle_deg = 0.0;
@@ -713,13 +717,21 @@ mod tests {
         config.exterior_profile.tenting_angle_deg = 10.0;
         assert!(SlopedUnderside::supports_wedge_recess(&config));
 
-        config.bottom_style = Some(MechanicalBottomStyle::Sheet);
+        config.architecture = EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: MechanicalBottomStyle::Sheet,
+            middle_frame: false,
+        };
         assert!(!SlopedUnderside::supports_wedge_recess(&config));
-        config.bottom_style = None;
+        config.architecture = EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: MechanicalBottomStyle::Shell,
+            middle_frame: false,
+        };
 
-        config.architecture = Some(EnclosureArchitecture::Sandwich {
+        config.architecture = EnclosureArchitecture::Sandwich {
             layers: framed_sandwich_layers(),
-        });
+        };
         assert!(!SlopedUnderside::supports_wedge_recess(&config));
     }
 

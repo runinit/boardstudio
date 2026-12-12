@@ -63,7 +63,7 @@ impl RailFitFailure {
 impl InternalGasket<'_> {
     pub(super) fn magnetic_rail_spec(&self) -> Option<RailSpec> {
         match self.closure {
-            Some(CaseClosureSpec::MagneticRails {
+            CaseClosureSpec::MagneticRails {
                 strip_width_mm,
                 strip_depth_mm,
                 recess_clearance_mm,
@@ -71,7 +71,7 @@ impl InternalGasket<'_> {
                 min_segment_length_mm,
                 profile,
                 ..
-            }) => Some(RailSpec {
+            } => Some(RailSpec {
                 strip_width_mm: *strip_width_mm,
                 recess_clearance_mm: *recess_clearance_mm,
                 min_wall_mm: *min_wall_mm,
@@ -1185,7 +1185,6 @@ mod tests {
     use super::super::tabs::PcbTab;
     use super::*;
     use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-    use crate::mechanical::profiles::{default_gasket_layout, default_internal_gasket};
     use crate::test_support::{self, configuration, rect_points};
 
     /// Synthetic single-region gasket over a 100×60 ring in an 8 mm outer
@@ -1193,8 +1192,9 @@ mod tests {
     struct RailHarness {
         document: ProjectDoc,
         config: MechanicalConfiguration,
-        settings: InternalGasketConfiguration,
-        foam: MechanicalGasketLayout,
+        settings: GasketSettings,
+        foam: GasketFoam,
+        compression: GasketCompressionSpec,
         nominal: Vec<Contour>,
         rings: Vec<Contour>,
         base_rings: Vec<Contour>,
@@ -1204,17 +1204,21 @@ mod tests {
         tabs: Vec<PcbTab>,
         shell_openings: Vec<CaseOpening>,
         env: InternalEnvelope,
+        closure: CaseClosureSpec,
     }
 
     impl RailHarness {
         fn new() -> Self {
             let config = configuration("board");
             let keepouts = KeepoutMap::from_configuration(&config);
+            let architecture = EnclosureArchitecture::plate_tab_gasket_default();
+            let spec = GasketSpec::of(&architecture).expect("gasket architecture");
             Self {
                 document: ProjectDoc::empty("doc", "Fixture"),
                 config,
-                settings: default_internal_gasket(),
-                foam: default_gasket_layout(),
+                settings: GasketSettings::resolve(spec),
+                foam: GasketFoam::resolve(spec, &[]),
+                compression: spec.compression.clone(),
                 nominal: Vec::new(),
                 rings: vec![test_support::rectangle(0.0, 0.0, 100.0, 60.0)],
                 base_rings: Vec::new(),
@@ -1248,6 +1252,7 @@ mod tests {
                     wall: 0.0,
                     travel_down: 0.0,
                 },
+                closure: CaseClosureSpec::default_screws(),
             }
         }
 
@@ -1259,8 +1264,8 @@ mod tests {
                 style: GasketStyle::PoronStrip,
                 carrier: GasketCarrier::Plate,
                 plate_mode: PlateMode::Plated,
-                closure: None,
-                compression: None,
+                closure: &self.closure,
+                compression: &self.compression,
                 foam: &self.foam,
                 nominal: &self.nominal,
                 rings: &self.rings,

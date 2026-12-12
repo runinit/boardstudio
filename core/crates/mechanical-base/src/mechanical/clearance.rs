@@ -36,10 +36,10 @@ fn boss_clearance(mount: &Mount, clearance: f64) -> f64 {
 fn is_magnetic_closure(configuration: &MechanicalConfiguration) -> bool {
     matches!(
         configuration.architecture,
-        Some(EnclosureArchitecture::Gasket {
-            closure: Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }),
+        EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. },
             ..
-        })
+        }
     )
 }
 
@@ -47,23 +47,24 @@ fn pcb_mounts(configuration: &MechanicalConfiguration) -> impl Iterator<Item = (
     let suspension = configuration
         .mounts
         .iter()
-        .filter(|_| configuration.mount != MechanicalMount::Gasket);
+        .filter(|_| !configuration.architecture.is_gasket());
     let magnetic_closure = is_magnetic_closure(configuration);
     configuration
         .active_closure_mounts()
         .filter(move |_| !magnetic_closure)
-        .map(|mount| (mount, false))
+        .map(|closure| (&closure.mount, false))
         .chain(suspension.map(|mount| (mount, true)))
 }
 
 fn drill_diameter(mount: &Mount, configuration: &MechanicalConfiguration, suspension: bool) -> f64 {
     // Tray standoffs seat against the PCB underside. Only the fastener passes
     // through the PCB there. Closure and rigid support bosses pass through.
-    if suspension && configuration.mount == MechanicalMount::Tray {
+    if suspension && configuration.architecture.is_tray() {
         mount.hole_diameter
     } else if mount.kind == MountKind::Boss
         || (suspension
-            && configuration.mount == MechanicalMount::Rigid
+            && !configuration.architecture.is_tray()
+            && !configuration.architecture.is_gasket()
             && mount.boss_diameter.is_some())
     {
         boss_clearance(mount, configuration.clearance)
@@ -183,7 +184,8 @@ pub fn classify_closure_mounts(
     let magnetic = is_magnetic_closure(configuration);
     configuration
         .active_closure_mounts()
-        .map(|mount| {
+        .map(|closure| {
+            let mount = &closure.mount;
             let at = Vec2 {
                 x: if flipped { -mount.at.x } else { mount.at.x },
                 y: mount.at.y,
@@ -442,13 +444,6 @@ fn collect_projected_holes(document: &ProjectDoc, board_contours: &[BoardContour
             // are irrelevant here and have no accepted contours in this projection.
             if instance.mechanical.is_none()
                 && match instance.construction_ownership {
-                    MechanicalConstructionOwnership::Legacy => {
-                        hardware.shared_construction.is_none()
-                            && !hardware
-                                .instances
-                                .iter()
-                                .any(|entry| entry.mechanical.is_some())
-                    }
                     MechanicalConstructionOwnership::Local => true,
                     MechanicalConstructionOwnership::Pair => !hardware
                         .pairs
@@ -935,11 +930,15 @@ mod tests {
             contours: vec![rectangle(0.0, 0.0, 80.0, 50.0)],
         }];
         let mut configuration = rigid_configuration("board");
-        configuration.closure_mounts = Some(vec![
-            mount("inside", 10.0, 10.0),
-            mount("edge", 81.0, 25.0),
-            mount("outboard", 95.0, 25.0),
-        ]);
+        configuration.closure_mounts = Some(
+            [
+                mount("inside", 10.0, 10.0),
+                mount("edge", 81.0, 25.0),
+                mount("outboard", 95.0, 25.0),
+            ]
+            .map(|mount| ClosureMount::new(ClosureMountKind::Screw, mount))
+            .into(),
+        );
         document.mechanical = Some(configuration.clone());
         // Only transferable mounts overlapping the PCB outline project PCB holes;
         // CaseOnlyOutboard shell closures must never drill holes outside the PCB.

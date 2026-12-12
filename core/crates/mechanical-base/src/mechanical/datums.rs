@@ -2,6 +2,7 @@
 //!
 //! All PCB, switch, plate, and enclosure Z coordinates are anchored to `pcb_top = 0.0`.
 //! Positive Z is above the PCB top surface; negative Z is below it.
+use super::gasket::shared::{GasketFoam, GasketSettings, GasketSpec};
 use crate::model::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,15 +33,10 @@ pub struct EnclosureDatums {
     pub gasket_travel: f64,
 }
 
-/// Compressed thickness of a gasket pad including optional adhesive.
-pub fn gasket_compressed_thickness(foam: &MechanicalGasketLayout) -> f64 {
-    foam.thickness * (1.0 - foam.compression) + foam.adhesive_thickness.unwrap_or(0.0)
-}
-
 /// Canonical parting seam Z for an internal gasket enclosure (top of the upper
 /// compressed gasket pad resting on top of the switch plate).
-pub fn gasket_seam_z(plate_top: f64, foam: &MechanicalGasketLayout) -> f64 {
-    plate_top + gasket_compressed_thickness(foam)
+pub fn gasket_seam_z(plate_top: f64, foam: &GasketFoam) -> f64 {
+    plate_top + foam.compressed_thickness()
 }
 
 /// The plate stock starts above the skirt when the legacy plate is also the lid.
@@ -55,22 +51,19 @@ pub fn plate_stock_range(body: &CaseBody) -> (f64, f64) {
 }
 
 /// Canonical gasket travel envelope `(down, up, tolerance)` shared by port
-/// sweeps and attachment clearance checks, anchored to
-/// [`INTERNAL_GASKET_TRAVEL`](super::gasket::shared::INTERNAL_GASKET_TRAVEL) and the
-/// internal-gasket tolerance (falling back to the default internal gasket
-/// tolerance when no custom internal gasket is configured).
+/// sweeps and attachment clearance checks, read from the architecture's
+/// compression spec; all zero for rigid (non-gasket) architectures.
 pub fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64, f64, f64) {
-    let travel = config
-        .gasket_travel
-        .unwrap_or(super::gasket::shared::INTERNAL_GASKET_TRAVEL)
-        .max(0.0);
-    let tolerance = config
-        .internal_gasket
-        .as_ref()
-        .map(|settings| settings.tolerance)
-        .unwrap_or_else(|| super::profiles::default_internal_gasket().tolerance)
-        .max(0.0);
-    (travel, travel, tolerance)
+    config
+        .architecture
+        .gasket_compression()
+        .map_or((0.0, 0.0, 0.0), |compression| {
+            (
+                compression.downward_travel_mm.max(0.0),
+                compression.upward_travel_mm.max(0.0),
+                compression.tolerance_mm.max(0.0),
+            )
+        })
 }
 
 /// Vertical span a body occupies: `[z, z + thickness + wall_height]` for walled
@@ -129,18 +122,18 @@ pub fn shell_stock_bands(body: &CaseBody) -> Option<(f64, f64, f64, f64)> {
 pub fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
     let plate_top = config.plate_to_pcb + config.plate_thickness;
     match &config.architecture {
-        Some(
-            EnclosureArchitecture::TwoPiece { spec }
-            | EnclosureArchitecture::TopMount { two_piece: spec }
-            | EnclosureArchitecture::BottomMount { two_piece: spec }
-            | EnclosureArchitecture::IntegratedPlate { two_piece: spec },
-        ) => spec.bezel_top_height.max(plate_top),
-        Some(EnclosureArchitecture::Gasket {
+        EnclosureArchitecture::TwoPiece { spec }
+        | EnclosureArchitecture::TopMount { two_piece: spec }
+        | EnclosureArchitecture::BottomMount { two_piece: spec }
+        | EnclosureArchitecture::IntegratedPlate { two_piece: spec } => {
+            spec.bezel_top_height.max(plate_top)
+        }
+        EnclosureArchitecture::Gasket {
             two_piece: Some(spec),
             ..
-        }) => spec.bezel_top_height.max(plate_top),
-        Some(EnclosureArchitecture::Gasket { .. }) => (plate_top + 3.5).max(8.0),
-        Some(EnclosureArchitecture::Sandwich { layers }) => {
+        } => spec.bezel_top_height.max(plate_top),
+        EnclosureArchitecture::Gasket { .. } => (plate_top + 3.5).max(8.0),
+        EnclosureArchitecture::Sandwich { layers } => {
             if let Some(anchor) = layers
                 .iter()
                 .position(|layer| layer.kind == StackLayerKind::SwitchPlate)
@@ -151,18 +144,18 @@ pub fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
                 plate_top
             }
         }
-        Some(EnclosureArchitecture::Tray) | None if super::types::is_monolithic_tray(config) => {
-            match config.tray_profile.unwrap_or_default() {
-                TrayProfile::Recessed => config
-                    .tray_rim_height
-                    .unwrap_or(super::types::TRAY_RECESSED_RIM_TOP_MM),
-                TrayProfile::LowProfile => config
-                    .tray_rim_height
-                    .unwrap_or((plate_top - 0.5).max(config.plate_to_pcb)),
+        EnclosureArchitecture::Tray {
+            profile,
+            rim_height_mm,
+        } => match profile {
+            TrayProfile::Recessed => {
+                rim_height_mm.unwrap_or(super::types::TRAY_RECESSED_RIM_TOP_MM)
             }
-        }
-        None if config.mount == MechanicalMount::Gasket => (plate_top + 3.5).max(8.0),
-        _ => config.plate_to_pcb,
+            TrayProfile::LowProfile => {
+                rim_height_mm.unwrap_or((plate_top - 0.5).max(config.plate_to_pcb))
+            }
+        },
+        EnclosureArchitecture::Rigid { .. } => config.plate_to_pcb,
     }
 }
 
@@ -170,7 +163,7 @@ pub fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
 /// `EnclosureDatums` and `gasket::internal::envelope`.
 pub fn gasket_floor_and_bottom(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
+    settings: &GasketSettings,
     nominal_floor: f64,
     occupied_bottom: f64,
     travel: f64,
@@ -277,41 +270,19 @@ impl EnclosureDatums {
         let plate_foam_thickness = config.plate_foam_thickness;
         let bottom_foam_thickness = config.bottom_foam_thickness;
         let bottom_foam_z = pcb_bottom - bottom_foam_thickness;
-        let is_gasket = match &config.architecture {
-            Some(architecture) => matches!(architecture, EnclosureArchitecture::Gasket { .. }),
-            None => config.mount == MechanicalMount::Gasket,
-        };
-        let gasket_travel = if is_gasket {
-            config
-                .gasket_travel
-                .unwrap_or(super::gasket::shared::INTERNAL_GASKET_TRAVEL)
-        } else {
-            0.0
-        };
-        let default_settings;
-        let settings = match config.internal_gasket.as_ref() {
-            Some(settings) => settings,
-            None => {
-                default_settings = super::profiles::default_internal_gasket();
-                &default_settings
-            }
-        };
-        let default_foam;
-        let foam = match config.gasket_layout.as_ref() {
-            Some(foam) => foam,
-            None => {
-                default_foam = super::profiles::default_gasket_layout();
-                &default_foam
-            }
-        };
-        let bottom_thickness = if is_gasket {
-            config
+        let gasket = GasketSpec::of(&config.architecture)
+            .map(|spec| (GasketSettings::resolve(spec), GasketFoam::resolve(spec, &[])));
+        let gasket_travel = config
+            .architecture
+            .gasket_compression()
+            .map_or(0.0, |compression| compression.downward_travel_mm);
+        let bottom_thickness = match &gasket {
+            Some((settings, _)) => config
                 .bottom_thickness
-                .max(settings.hardware.head_height + settings.hardware.bearing_thickness)
-        } else {
-            config.bottom_thickness
+                .max(settings.hardware.head_height + settings.hardware.bearing_thickness),
+            None => config.bottom_thickness,
         };
-        let default_seam_z = if is_gasket {
+        let default_seam_z = if let Some((_, foam)) = &gasket {
             if foam.thickness.is_finite()
                 && foam.thickness > 0.0
                 && foam.compression.is_finite()
@@ -327,11 +298,9 @@ impl EnclosureDatums {
         } else {
             plate_bottom
         };
-        let gasket_clear = if is_gasket {
-            gasket_travel + settings.tolerance
-        } else {
-            0.0
-        };
+        let gasket_clear = gasket
+            .as_ref()
+            .map_or(0.0, |(settings, _)| gasket_travel + settings.tolerance);
         let (battery_z, floor_z, bottom_z, battery_recessed, battery_gasket_clearance) = if config
             .battery
             .is_none()
@@ -350,7 +319,7 @@ impl EnclosureDatums {
                 .min(pcb_bottom)
                 .min(bottom_foam_z)
                 .min(battery_z);
-            let (floor_z, bottom_z) = if is_gasket {
+            let (floor_z, bottom_z) = if let Some((settings, _)) = &gasket {
                 gasket_floor_and_bottom(
                     config,
                     settings,
@@ -367,7 +336,7 @@ impl EnclosureDatums {
             // floor probe so the wedge gain can absorb the recess.
             let base_nominal_floor = nominal_floor_z.min(bottom_foam_z);
             let base_occupied_bottom = occupied_floor_z.min(pcb_bottom).min(bottom_foam_z);
-            let (base_floor_z, base_bottom_z) = if is_gasket {
+            let (base_floor_z, base_bottom_z) = if let Some((settings, _)) = &gasket {
                 gasket_floor_and_bottom(
                     config,
                     settings,
@@ -402,7 +371,7 @@ impl EnclosureDatums {
                 )
             }
         };
-        let parting_seam_z = two_piece_spec(config.architecture.as_ref())
+        let parting_seam_z = two_piece_spec(&config.architecture)
             .and_then(|spec| spec.parting_seam_z)
             .unwrap_or(default_seam_z);
         Self {
@@ -444,12 +413,12 @@ impl EnclosureDatums {
         (self.parting_seam_z, bezel_top_height)
     }
 
-    pub fn enclosure_top(&self, architecture: Option<&EnclosureArchitecture>) -> f64 {
+    pub fn enclosure_top(&self, architecture: &EnclosureArchitecture) -> f64 {
         if let Some(spec) = two_piece_spec(architecture) {
             let (_, top) = self.top_case_range(spec.bezel_top_height);
             return self.plate_top.max(top);
         }
-        if let Some(EnclosureArchitecture::Sandwich { layers }) = architecture {
+        if let EnclosureArchitecture::Sandwich { layers } = architecture {
             let height: f64 = layers.iter().map(|layer| layer.thickness).sum();
             return self.plate_top.max(self.bottom_z + height);
         }
@@ -457,20 +426,24 @@ impl EnclosureDatums {
     }
 
     pub fn enclosure_top_for_config(&self, config: &MechanicalConfiguration) -> f64 {
-        if crate::mechanical::types::is_monolithic_tray(config) {
-            let rim = match config.tray_profile.unwrap_or_default() {
-                TrayProfile::Recessed => config
-                    .tray_rim_height
-                    .unwrap_or(crate::mechanical::types::TRAY_RECESSED_RIM_TOP_MM),
-                TrayProfile::LowProfile => config
-                    .tray_rim_height
-                    .unwrap_or((self.plate_top - 0.5).max(self.plate_bottom)),
+        if let EnclosureArchitecture::Tray {
+            profile,
+            rim_height_mm,
+        } = &config.architecture
+        {
+            let rim = match profile {
+                TrayProfile::Recessed => {
+                    rim_height_mm.unwrap_or(crate::mechanical::types::TRAY_RECESSED_RIM_TOP_MM)
+                }
+                TrayProfile::LowProfile => {
+                    rim_height_mm.unwrap_or((self.plate_top - 0.5).max(self.plate_bottom))
+                }
             };
             if rim.is_finite() && rim >= self.plate_top - 0.5 - 1e-6 {
                 return rim;
             }
         }
-        self.enclosure_top(config.architecture.as_ref())
+        self.enclosure_top(&config.architecture)
     }
 
     /// Checks the solved stack before a compiler consumes it.
@@ -511,8 +484,8 @@ impl EnclosureDatums {
     }
 }
 
-fn two_piece_spec(architecture: Option<&EnclosureArchitecture>) -> Option<&TwoPieceSpec> {
-    match architecture? {
+fn two_piece_spec(architecture: &EnclosureArchitecture) -> Option<&TwoPieceSpec> {
+    match architecture {
         EnclosureArchitecture::TopMount { two_piece }
         | EnclosureArchitecture::BottomMount { two_piece }
         | EnclosureArchitecture::IntegratedPlate { two_piece }
@@ -537,7 +510,6 @@ mod tests {
     fn battery_config() -> MechanicalConfiguration {
         let mut config = rigid_configuration("board");
         config.battery = Some(battery_fixture());
-        config.battery_height = 6.0;
         config
     }
 
@@ -610,10 +582,12 @@ mod tests {
     #[test]
     fn gasket_clearance_is_reserved_above_the_battery_once() {
         let mut config = battery_config();
-        config.mount = MechanicalMount::Gasket;
-        config.gasket_travel = Some(1.0);
-        let settings = crate::mechanical::profiles::default_internal_gasket();
-        let clear = 1.0 + settings.tolerance;
+        let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+        if let EnclosureArchitecture::Gasket { compression, .. } = &mut architecture {
+            compression.downward_travel_mm = 1.0;
+        }
+        config.architecture = architecture;
+        let clear = 1.0 + GasketCompressionSpec::poron_default().tolerance_mm;
         let datums = EnclosureDatums::solve_with_occupied_and_battery(
             &config,
             -8.0,

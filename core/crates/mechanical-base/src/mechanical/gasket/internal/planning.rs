@@ -22,14 +22,14 @@ struct ClosureMismatch {
     detail: String,
 }
 
-pub(super) fn magnet_pocket_dims(closure: Option<&CaseClosureSpec>) -> Option<(f64, f64, u32)> {
+pub(super) fn magnet_pocket_dims(closure: &CaseClosureSpec) -> Option<(f64, f64, u32)> {
     match closure {
-        Some(CaseClosureSpec::Magnets {
+        CaseClosureSpec::Magnets {
             diameter_mm,
             depth_mm,
             min_per_half,
             ..
-        }) => Some((
+        } => Some((
             diameter_mm + MAGNET_POCKET_ALLOWANCE_MM,
             *depth_mm,
             *min_per_half,
@@ -178,11 +178,11 @@ impl InternalGasket<'_> {
     }
 
     pub(super) fn is_magnets(&self) -> bool {
-        matches!(self.closure, Some(CaseClosureSpec::Magnets { .. }))
+        matches!(self.closure, CaseClosureSpec::Magnets { .. })
     }
 
     pub(super) fn is_magnetic_rails(&self) -> bool {
-        matches!(self.closure, Some(CaseClosureSpec::MagneticRails { .. }))
+        matches!(self.closure, CaseClosureSpec::MagneticRails { .. })
     }
 
     /// Magnet pocket diameter (magnet + glue/fit allowance), pocket depth,
@@ -362,19 +362,19 @@ impl InternalGasket<'_> {
         };
         let saved_for_region: Vec<&Mount> = self
             .config
-            .closure_mounts
-            .iter()
-            .flatten()
-            .filter(|m| {
+            .active_closure_mounts()
+            .filter(|closure| {
+                let m = &closure.mount;
                 is_fixed_saved(&m.id)
-                    && (m.id.starts_with(prefix)
-                        || (closure_mount_region_id(&m.id).is_none()
+                    && (closure.region_id.as_deref() == Some(id.as_str())
+                        || (closure.region_id.is_none()
                             && !closures.iter().any(|(id, _)| *id == m.id)
                             && available.iter().any(|c| {
                                 self.evaluate_closure_candidate(m, c, policy, land_half)
                                     .is_ok()
                             })))
             })
+            .map(|closure| &closure.mount)
             .collect();
         let mut fixed_in_region = 0usize;
         for mount in &saved_for_region {
@@ -575,6 +575,8 @@ impl InternalGasket<'_> {
             })
             .collect();
         let mut closures: Vec<(String, Candidate)> = vec![];
+        // The region each resolved closure belongs to, parallel to `closures`.
+        let mut closure_regions: Vec<String> = vec![];
         for (index, available) in available_by_region.iter().enumerate() {
             let ring = &self.rings[index];
             let id = region_id(self.document, &self.config.board_id, ring, index);
@@ -610,28 +612,29 @@ impl InternalGasket<'_> {
             if let Some(err) = failure {
                 return Err(err);
             }
+            closure_regions.resize(closures.len(), id);
         }
-        if let Some(m) = self
+        if let Some(closure) = self
             .config
             .active_closure_mounts()
-            .filter(|m| {
+            .filter(|closure| {
                 !self.is_magnets()
                     || self
                         .config
                         .pinned_closure_mount_ids
                         .as_ref()
-                        .is_none_or(|pinned| pinned.iter().any(|id| id == &m.id))
+                        .is_none_or(|pinned| pinned.iter().any(|id| *id == closure.mount.id))
             })
-            .find(|m| !closures.iter().any(|(id, _)| *id == m.id))
+            .find(|closure| !closures.iter().any(|(id, _)| *id == closure.mount.id))
         {
-            // Region-prefixed ids name a region that no longer exists; other
+            // Region-owned closures name a region that no longer exists; other
             // (hand-added) closures simply sit on no eligible closure site.
-            if closure_mount_region_id(&m.id).is_some() {
+            if closure.region_id.is_some() {
                 return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
             }
             return Err(format!(
                 "Closure {} is not on an eligible closure site; move it onto the closure track in the placement editor.",
-                m.id
+                closure.mount.id
             ));
         }
         for (index, (id, c)) in closures.iter().enumerate() {
@@ -645,25 +648,36 @@ impl InternalGasket<'_> {
                 return Err(format!("Closure {id} conflicts with another closure land."));
             }
         }
+        let kind = if self.is_magnets() {
+            ClosureMountKind::Magnet
+        } else {
+            ClosureMountKind::GasketScrew
+        };
         result.suggested_mounts = closures
             .iter()
-            .map(|(id, c)| {
+            .zip(closure_regions)
+            .map(|((id, c), region)| {
                 let at = if self.is_magnets() {
                     (policy.center)(c)
                 } else {
                     self.config
                         .closure_mounts
-                        .as_ref()
-                        .and_then(|mounts| mounts.iter().find(|mount| mount.id == *id))
-                        .map_or_else(|| (policy.center)(c), |mount| mount.at)
+                        .iter()
+                        .flatten()
+                        .find(|closure| closure.mount.id == *id)
+                        .map_or_else(|| (policy.center)(c), |closure| closure.mount.at)
                 };
-                Mount {
-                    id: id.clone(),
-                    at,
-                    kind: MountKind::Hole,
-                    hole_diameter: policy.hole_diameter,
-                    boss_diameter: Some(2. * policy.land_half),
-                    height: None,
+                ClosureMount {
+                    kind,
+                    region_id: Some(region),
+                    mount: Mount {
+                        id: id.clone(),
+                        at,
+                        kind: MountKind::Hole,
+                        hole_diameter: policy.hole_diameter,
+                        boss_diameter: Some(2. * policy.land_half),
+                        height: None,
+                    },
                 }
             })
             .collect();
@@ -866,7 +880,7 @@ impl InternalGasket<'_> {
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let foam = self.foam;
-        let automatic = foam.auto_size.unwrap_or(true);
+        let automatic = foam.auto_size;
         let support_id = format!("{}:{slot}", region.id);
         let saved = foam
             .supports
@@ -1009,8 +1023,8 @@ impl InternalGasket<'_> {
         let foam = self.foam;
         let settings = self.settings;
         let ring = &self.rings[index];
-        let automatic = foam.auto_size.unwrap_or(true);
-        let automatic_count = settings.auto_count.unwrap_or(settings.support_count == 4);
+        let automatic = foam.auto_size;
+        let automatic_count = settings.auto_count;
         let id = region_id(self.document, &self.config.board_id, ring, index);
         let key = outline_key(ring);
         // Editing tracks cover the entire perimeter. Fit is a separate result.
@@ -1287,11 +1301,7 @@ impl InternalGasket<'_> {
             }
             // Pinned pair placements participate in planning from the start,
             // so generated neighbors and local anchors see their actual footprint.
-            let limit = if self
-                .settings
-                .auto_count
-                .unwrap_or(self.settings.support_count == 4)
-            {
+            let limit = if self.settings.auto_count {
                 MAX_SUPPORTS
             } else {
                 self.settings.support_count
@@ -1546,9 +1556,7 @@ mod tests {
     use super::super::tabs::PcbTab;
     use super::*;
     use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-    use crate::mechanical::profiles::{
-        default_gasket_layout, default_internal_gasket, empty_assembly,
-    };
+    use crate::mechanical::profiles::empty_assembly;
     use crate::test_support::{self, configuration, rect_points};
 
     /// Synthetic single-region gasket over a 100×60 ring in an 8 mm outer
@@ -1556,8 +1564,9 @@ mod tests {
     struct FitHarness {
         document: ProjectDoc,
         config: MechanicalConfiguration,
-        settings: InternalGasketConfiguration,
-        foam: MechanicalGasketLayout,
+        settings: GasketSettings,
+        foam: GasketFoam,
+        compression: GasketCompressionSpec,
         nominal: Vec<Contour>,
         rings: Vec<Contour>,
         base_rings: Vec<Contour>,
@@ -1567,7 +1576,7 @@ mod tests {
         tabs: Vec<PcbTab>,
         shell_openings: Vec<CaseOpening>,
         env: InternalEnvelope,
-        closure_spec: Option<CaseClosureSpec>,
+        closure_spec: CaseClosureSpec,
         closures: Vec<(String, Candidate)>,
         exclusions: Vec<Vec<Vec2>>,
     }
@@ -1576,11 +1585,14 @@ mod tests {
         fn new() -> Self {
             let config = configuration("board");
             let keepouts = KeepoutMap::from_configuration(&config);
+            let architecture = EnclosureArchitecture::plate_tab_gasket_default();
+            let spec = GasketSpec::of(&architecture).expect("gasket architecture");
             Self {
                 document: ProjectDoc::empty("doc", "Fixture"),
                 config,
-                settings: default_internal_gasket(),
-                foam: default_gasket_layout(),
+                settings: GasketSettings::resolve(spec),
+                foam: GasketFoam::resolve(spec, &[]),
+                compression: spec.compression.clone(),
                 nominal: Vec::new(),
                 rings: vec![test_support::rectangle(0.0, 0.0, 100.0, 60.0)],
                 base_rings: Vec::new(),
@@ -1614,7 +1626,7 @@ mod tests {
                     wall: 0.0,
                     travel_down: 0.0,
                 },
-                closure_spec: None,
+                closure_spec: CaseClosureSpec::default_screws(),
                 closures: Vec::new(),
                 exclusions: Vec::new(),
             }
@@ -1628,8 +1640,8 @@ mod tests {
                 style: GasketStyle::PoronStrip,
                 carrier: GasketCarrier::Plate,
                 plate_mode: PlateMode::Plated,
-                closure: self.closure_spec.as_ref(),
-                compression: None,
+                closure: &self.closure_spec,
+                compression: &self.compression,
                 foam: &self.foam,
                 nominal: &self.nominal,
                 rings: &self.rings,
@@ -2042,13 +2054,13 @@ mod tests {
         );
 
         let mut magnets = FitHarness::new();
-        magnets.closure_spec = Some(CaseClosureSpec::Magnets {
+        magnets.closure_spec = CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.15,
             min_per_half: 4,
-        });
+        };
         let magnetic = magnets.gasket();
         let magnet_center = |c: &Candidate| add(c.at, scale(c.normal, 7.0));
         let magnet_policy = screw_policy(&land_poly, &magnet_center, &wall_ok, &slot_offset);
@@ -2108,13 +2120,13 @@ mod tests {
         // Magnets: the nearest-normal candidate sits on the wrong side of the
         // mount, while the other only misses along the track.
         let mut magnets = FitHarness::new();
-        magnets.closure_spec = Some(CaseClosureSpec::Magnets {
+        magnets.closure_spec = CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.15,
             min_per_half: 4,
-        });
+        };
         let site = magnets.candidate();
         let available = vec![shifted(&site, Vec2 { x: 49.0, y: -0.6 }), site.clone()];
         let detail = magnets.gasket().saved_closure_mismatch_detail(

@@ -286,7 +286,6 @@ pub fn create_half(
     if let Some(setup) = setup {
         hardware.topology = setup.topology;
         hardware.transport = setup.transport;
-        hardware.shared_construction = Some(setup.shared_construction.clone());
         hardware
             .instances
             .retain(|instance| instance.id != setup.source_instance.id);

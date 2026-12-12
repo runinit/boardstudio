@@ -528,7 +528,6 @@ fn world_band<'a>(
 #[doc(hidden)]
 pub fn validate(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
     result: &MechanicalAssembly,
     components: &[(String, CaseOpening)],
 ) -> Result<(), String> {
@@ -538,7 +537,6 @@ pub fn validate(
     }
     validate_final(
         config,
-        settings,
         result,
         components,
         &crate::case::prepare(&result.case)?,
@@ -546,47 +544,33 @@ pub fn validate(
     )
 }
 
-fn resolve_travel(
-    config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
-) -> Result<Travel, String> {
-    let default_travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL);
-    let mut travel = Travel {
-        down: default_travel,
-        up: default_travel,
-        tolerance: settings.tolerance,
+fn resolve_travel(config: &MechanicalConfiguration) -> Result<Travel, String> {
+    let Some(spec) = config.architecture.gasket_compression() else {
+        return Err("Gasket motion validation needs a gasket architecture.".into());
     };
-    if let Some(EnclosureArchitecture::Gasket {
-        compression: Some(spec),
-        ..
-    }) = &config.architecture
+    let travel = Travel {
+        down: spec.downward_travel_mm,
+        up: spec.upward_travel_mm,
+        tolerance: spec.tolerance_mm,
+    };
+    if ![travel.down, travel.up, travel.tolerance]
+        .iter()
+        .all(|v| v.is_finite() && *v >= 0.0)
+        || !spec.free_thickness_mm.is_finite()
+        || spec.free_thickness_mm <= 0.0
+        || !(0.0..=1.0).contains(&spec.max_compression_ratio)
+        || !(0.0..=spec.max_compression_ratio).contains(&spec.preload_ratio)
     {
-        travel = Travel {
-            down: spec.downward_travel_mm,
-            up: spec.upward_travel_mm,
-            tolerance: spec.tolerance_mm,
-        };
-        if ![travel.down, travel.up, travel.tolerance]
-            .iter()
-            .all(|v| v.is_finite() && *v >= 0.0)
-            || !spec.free_thickness_mm.is_finite()
-            || spec.free_thickness_mm <= 0.0
-            || !(0.0..=1.0).contains(&spec.max_compression_ratio)
-            || !(0.0..=spec.max_compression_ratio).contains(&spec.preload_ratio)
-        {
-            return Err("Gasket travel, tolerance and pad compression limits must be finite and within their physical ranges.".into());
-        }
-        let allowable = (spec.max_compression_ratio - spec.preload_ratio) * spec.free_thickness_mm;
-        let required = travel.down.max(travel.up) + travel.tolerance;
-        if required > allowable + Z_EPSILON {
-            return Err(format!(
-                "Gasket pads exceed their {:.1}% compression limit by {:.3} mm at the travel limit. Reduce travel or preload, or increase pad thickness.",
-                100.0 * spec.max_compression_ratio,
-                required - allowable
-            ));
-        }
-    } else if settings.support_clearance.unwrap_or(config.clearance) <= 0.0 {
-        return Err("PCB-to-support clearance permits rigid contact at the tolerance limit. Choose a positive gap.".into());
+        return Err("Gasket travel, tolerance and pad compression limits must be finite and within their physical ranges.".into());
+    }
+    let allowable = (spec.max_compression_ratio - spec.preload_ratio) * spec.free_thickness_mm;
+    let required = travel.down.max(travel.up) + travel.tolerance;
+    if required > allowable + Z_EPSILON {
+        return Err(format!(
+            "Gasket pads exceed their {:.1}% compression limit by {:.3} mm at the travel limit. Reduce travel or preload, or increase pad thickness.",
+            100.0 * spec.max_compression_ratio,
+            required - allowable
+        ));
     }
     Ok(travel)
 }
@@ -691,7 +675,6 @@ fn collect_moving_bodies(
 
 fn validate_final(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
     result: &MechanicalAssembly,
     components: &[(String, CaseOpening)],
     prepared: &PreparedCaseAssemblyIR,
@@ -701,7 +684,7 @@ fn validate_final(
         .pcb_reference
         .as_ref()
         .ok_or("The finalized gasket assembly is missing its PCB reference.")?;
-    let travel = resolve_travel(config, settings)?;
+    let travel = resolve_travel(config)?;
     let moving =
         collect_moving_bodies(config, result, pcb, components, prepared, document, &travel)?;
     check_case(prepared, &moving, &travel)
@@ -1035,16 +1018,11 @@ impl crate::mechanical::types::MechanicalResolver<'_> {
         components: &[(String, CaseOpening)],
         prepared: &PreparedCaseAssemblyIR,
     ) {
-        if self.result.generation_blocked
-            || !crate::mechanical::types::is_gasket_architecture(self.config)
-        {
+        if self.result.generation_blocked || !self.config.architecture.is_gasket() {
             return;
         }
-        let defaults = crate::mechanical::default_internal_gasket();
-        let settings = self.config.internal_gasket.as_ref().unwrap_or(&defaults);
         if let Err(message) = validate_final(
             self.config,
-            settings,
             &self.result,
             components,
             prepared,

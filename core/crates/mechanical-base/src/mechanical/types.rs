@@ -41,7 +41,7 @@ impl<'a> MechanicalResolver<'a> {
                         // PCB outline, leaving `clearance` to the cavity wall. Never alias
                         // the plate to the outer shell silhouette.
                         self.result.plate_contours = contours.to_vec();
-                    } else if !is_gasket_architecture(self.config) {
+                    } else if !self.config.architecture.is_gasket() {
                         self.result.plate_contours = frame_contours.clone();
                     }
                 }
@@ -301,18 +301,6 @@ pub fn resolve_target<'a>(
     }
 }
 
-pub fn is_tray_architecture(config: &MechanicalConfiguration) -> bool {
-    matches!(config.architecture, Some(EnclosureArchitecture::Tray))
-        || (config.architecture.is_none() && config.mount == MechanicalMount::Tray)
-}
-
-pub fn is_gasket_architecture(config: &MechanicalConfiguration) -> bool {
-    matches!(
-        config.architecture,
-        Some(EnclosureArchitecture::Gasket { .. })
-    ) || (config.architecture.is_none() && config.mount == MechanicalMount::Gasket)
-}
-
 /// Default rim-top Z (above `pcb_top`) of a recessed tray, framing the switch
 /// plate (`+5.0`) and keycap skirts with a `+3.0 mm` bezel.
 pub const TRAY_RECESSED_RIM_TOP_MM: f64 = 8.0;
@@ -325,9 +313,7 @@ pub const TRAY_PLATE_DRIVER_HOLE_MM: f64 = 4.4;
 /// shell-to-shell closure exists. Stacked (sheet + middle-frame) and integrated
 /// trays keep their legacy shared-silhouette stack behavior.
 pub fn is_monolithic_tray(config: &MechanicalConfiguration) -> bool {
-    is_tray_architecture(config)
-        && !config.integrated_plate_frame
-        && !(super::rules::uses_sheet_bottom(config) && config.middle_frame.unwrap_or(false))
+    config.architecture.is_tray()
 }
 
 /// Legacy-opening policy for [`push_prism_cut`] when the target body carries

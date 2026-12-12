@@ -30,60 +30,39 @@ pub struct GasketInputs<'a> {
     pub resolve_author: crate::mechanical::inputs::ResolveAuthorAssembly<'a>,
 }
 
+/// Matches screw-closure insert installation to the top-case process.
 pub fn reconcile_installation(config: &mut MechanicalConfiguration) {
     if let Some(installation) = retainer_installation(config)
-        && let Some(settings) = &mut config.internal_gasket
+        && let EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Screws { hardware, .. },
+            ..
+        } = &mut config.architecture
     {
-        settings.hardware.installation = installation;
+        hardware.installation = installation;
     }
 }
 
 struct PreparedInputs {
-    foam: MechanicalGasketLayout,
-    settings: InternalGasketConfiguration,
+    foam: GasketFoam,
+    settings: GasketSettings,
     travel: f64,
 }
 
-fn prepare_gasket_inputs(
-    config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
-    spec: GasketSpec<'_>,
-) -> PreparedInputs {
-    let defaults = fallback_gasket_layout();
-    let base_foam = config.gasket_layout.as_ref().unwrap_or(&defaults);
-    // An explicit compression spec overrides pad thickness, preload, bottom-out
-    // limit, and tolerance; user-authored supports and materials carry over.
-    let foam = match spec.compression {
-        Some(compression) => MechanicalGasketLayout {
-            thickness: compression.free_thickness_mm,
-            compression: compression.preload_ratio,
-            adhesive_thickness: None,
-            minimum_foam_thickness: Some(
-                compression.free_thickness_mm * (1. - compression.max_compression_ratio),
-            ),
-            ..base_foam.clone()
-        },
-        None => base_foam.clone(),
-    };
-    let mut default = crate::mechanical::profiles::default_internal_gasket().hardware;
+fn prepare_gasket_inputs(config: &MechanicalConfiguration, spec: GasketSpec<'_>) -> PreparedInputs {
+    let foam = GasketFoam::resolve(spec, &config.gasket_supports);
+    let mut settings = GasketSettings::resolve(spec);
+    // Untouched curated hardware follows the top-case process installation.
+    let mut default = InternalClosureHardware::default_m2();
     default.installation = settings.hardware.installation.clone();
-    let mut reconciled = settings.clone();
     if settings.hardware == default
         && let Some(installation) = retainer_installation(config)
     {
-        reconciled.hardware.installation = installation;
+        settings.hardware.installation = installation;
     }
-    if let Some(compression) = spec.compression {
-        reconciled.tolerance = compression.tolerance_mm;
-    }
-    let travel = spec
-        .compression
-        .map(|compression| compression.downward_travel_mm)
-        .unwrap_or(config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL));
     PreparedInputs {
         foam,
-        settings: reconciled,
-        travel,
+        settings,
+        travel: spec.compression.downward_travel_mm,
     }
 }
 
@@ -134,7 +113,6 @@ fn build_planning_rings_and_tabs(
 pub(super) fn generate(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
     spec: GasketSpec<'_>,
     result: &mut MechanicalAssembly,
     inputs: GasketInputs<'_>,
@@ -147,7 +125,7 @@ pub(super) fn generate(
     } = inputs;
     let style = spec.style;
     let carrier = effective_carrier(spec);
-    let prepared = prepare_gasket_inputs(config, settings, spec);
+    let prepared = prepare_gasket_inputs(config, spec);
     let foam = &prepared.foam;
     let settings = &prepared.settings;
     let travel = prepared.travel;
@@ -304,7 +282,7 @@ pub(super) fn generate(
         // Choose closure sites against the automatic suspension before applying
         // anchors. A pad edited at a recovered site must see the same screws in
         // the live draft and the exact build, including when it collides.
-        automatic = MechanicalGasketLayout {
+        automatic = GasketFoam {
             supports: Vec::new(),
             ..foam.clone()
         };
@@ -325,7 +303,7 @@ pub(super) fn generate(
     gasket.build_case(&chosen, openings.clone(), result)?;
     // Lane D2 validates motion post-finalization against the real moving PCB
     // body; staging only clears foam overlap here.
-    motion::clear_foam(config, settings, result)?;
+    motion::clear_foam(config, settings, travel, result)?;
     Ok(())
 }
 

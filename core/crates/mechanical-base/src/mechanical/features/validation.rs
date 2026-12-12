@@ -198,7 +198,6 @@ fn validate_construction(
                     ));
                 }
             }
-            MechanicalConstructionOwnership::Legacy => {}
         }
     }
     Ok(())
@@ -208,27 +207,18 @@ fn construction_matches(
     configuration: &MechanicalConfiguration,
     construction: &SharedEnclosureSpec,
 ) -> bool {
-    let mut expected = construction.clone();
-    if let Some(layout) = expected.gasket_layout.as_mut() {
-        layout.supports.clear();
-    }
-    if !expected.tray_shared {
-        // Pairs saved before tray construction was shared keep member-local
-        // tray values, so they cannot differ from the pair construction.
-        expected.tray_profile = configuration.tray_profile;
-        expected.tray_rim_height = configuration.tray_rim_height;
-        expected.tray_shared = true;
-    }
-    SharedEnclosureSpec::from_configuration(configuration) == expected
+    SharedEnclosureSpec::from_configuration(configuration) == *construction
 }
 
 fn value_matches_kind(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -> bool {
     matches!(
         (kind, value),
-        (
-            MechanicalFeatureKind::Mount | MechanicalFeatureKind::ClosureMount,
-            MechanicalFeatureValue::Mount { .. }
-        ) | (
+        (MechanicalFeatureKind::Mount, MechanicalFeatureValue::Mount { .. })
+            | (
+                MechanicalFeatureKind::ClosureMount,
+                MechanicalFeatureValue::ClosureMount { .. }
+            )
+            | (
             MechanicalFeatureKind::Opening,
             MechanicalFeatureValue::Opening { .. }
         ) | (
@@ -252,7 +242,10 @@ fn validate_feature_value(feature_id: &str, value: &MechanicalFeatureValue) -> R
         }
     };
     match value {
-        MechanicalFeatureValue::Mount { mount } => {
+        MechanicalFeatureValue::Mount { mount }
+        | MechanicalFeatureValue::ClosureMount {
+            closure: ClosureMount { mount, .. },
+        } => {
             finite("mount point", mount.at.x)?;
             finite("mount point", mount.at.y)?;
             finite("mount hole diameter", mount.hole_diameter)?;

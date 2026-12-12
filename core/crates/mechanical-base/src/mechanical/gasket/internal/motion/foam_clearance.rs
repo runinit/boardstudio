@@ -114,10 +114,11 @@ fn append_support_exclusion(
 
 pub fn clear_foam(
     config: &MechanicalConfiguration,
-    settings: &InternalGasketConfiguration,
+    settings: &GasketSettings,
+    travel: f64,
     result: &mut MechanicalAssembly,
 ) -> Result<(), String> {
-    let travel = config.gasket_travel.unwrap_or(INTERNAL_GASKET_TRAVEL) + settings.tolerance;
+    let travel = travel + settings.tolerance;
     // Reserve fit clearance as well as the lateral tolerance used by validation.
     let margin =
         config.clearance.max(settings.tolerance) + settings.tolerance + OFFSET_GRID_ALLOWANCE;

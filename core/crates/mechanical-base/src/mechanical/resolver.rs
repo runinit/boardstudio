@@ -7,10 +7,7 @@ use super::outline_prep::{self, PlacementGeometry};
 use super::part_geometry;
 use super::profiles::plate_case_ir;
 use super::stack::{dimensions_are_valid, resolve_foam_contours};
-use super::types::{
-    LegacyCutDedup, MechanicalResolver, is_gasket_architecture, is_tray_architecture,
-    push_prism_cut,
-};
+use super::types::{LegacyCutDedup, MechanicalResolver, push_prism_cut};
 
 impl<'a> MechanicalResolver<'a> {
     pub fn validate_base_inputs(
@@ -57,7 +54,7 @@ impl<'a> MechanicalResolver<'a> {
         if config
             .mounts
             .iter()
-            .chain(config.active_closure_mounts())
+            .chain(config.active_closure_mounts().map(|closure| &closure.mount))
             .any(|m| {
                 !m.at.x.is_finite()
                     || !m.at.y.is_finite()
@@ -89,7 +86,7 @@ impl<'a> MechanicalResolver<'a> {
                 vec!["plate-foam".into()],
             );
         }
-        if config.integrated_plate_frame && config.method == PlateMethod::PcbFr4 {
+        if super::rules::integrated_plate_frame(config) && config.method == PlateMethod::PcbFr4 {
             self.issue(
                 "fr4-integrated-frame",
                 Severity::Error,
@@ -97,17 +94,12 @@ impl<'a> MechanicalResolver<'a> {
                 vec!["plate".into()],
             );
         }
-        if config.integrated_plate_frame && config.mount == MechanicalMount::Gasket {
-            self.issue(
-                "gasket-rigid-frame",
-                Severity::Error,
-                "A gasket plate must remain mechanically separate from the rigid frame.",
-                vec!["plate".into()],
-            );
-        }
-        if config.mount == MechanicalMount::Gasket
-            && !config.gasket_travel.is_some_and(|travel| {
-                travel.is_finite() && travel > 0.0 && travel < config.plate_to_pcb
+        if config
+            .architecture
+            .gasket_compression()
+            .is_some_and(|compression| {
+                let travel = compression.downward_travel_mm;
+                !(travel.is_finite() && travel > 0.0 && travel < config.plate_to_pcb)
             })
         {
             self.issue(
@@ -250,12 +242,11 @@ impl<'a> MechanicalResolver<'a> {
             let Some(instance) = self.document.modules.iter().find(|m| m.id == module.id) else {
                 continue;
             };
-            let travel = if instance.attachment == ModuleAttachment::Board
-                && self.config.mount == MechanicalMount::Gasket
-            {
-                self.config.gasket_travel.unwrap_or(0.0)
-            } else {
-                0.0
+            let travel = match self.config.architecture.gasket_compression() {
+                Some(compression) if instance.attachment == ModuleAttachment::Board => {
+                    compression.downward_travel_mm
+                }
+                _ => 0.0,
             };
             for support in &module.mount_supports {
                 module_floor = module_floor.min(support.z);
@@ -529,10 +520,7 @@ impl<'a> MechanicalResolver<'a> {
         let (plate_bottom, plate_top, target_body_id) =
             if let Some((plate_bottom, plate_top)) = self.sync_plate_contours_from_openings() {
                 (plate_bottom, plate_top, "plate")
-            } else if (matches!(
-                self.config.architecture,
-                Some(EnclosureArchitecture::IntegratedPlate { .. })
-            ) || self.config.integrated_plate_frame)
+            } else if super::rules::integrated_plate_frame(self.config)
                 && self
                     .result
                     .case
@@ -577,8 +565,8 @@ impl<'a> MechanicalResolver<'a> {
 
     pub fn collect_suspension_bosses(&mut self, pcb_bottom: f64, floor_z: f64) -> Vec<Mount> {
         let config = self.config;
-        let is_tray = is_tray_architecture(config);
-        let is_gasket = is_gasket_architecture(config);
+        let is_tray = config.architecture.is_tray();
+        let is_gasket = config.architecture.is_gasket();
         let support_height = if is_tray {
             pcb_bottom - floor_z
         } else {

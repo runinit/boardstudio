@@ -99,12 +99,14 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
                 vec!["plate".into()],
             );
         }
+        // An unset thickness is not positive stock (NaN fails every check below).
+        let thickness = process.thickness.unwrap_or(f64::NAN);
         let disabled_foam = matches!(process.part_id.as_str(), "plate-foam" | "bottom-foam")
-            && process.thickness == 0.0
+            && thickness == 0.0
             && expected_layer_thickness(config, &process.part_id) == Some(0.0);
         if process.material.trim().is_empty()
-            || !process.thickness.is_finite()
-            || (process.thickness <= 0.0 && !disabled_foam)
+            || !thickness.is_finite()
+            || (thickness <= 0.0 && !disabled_foam)
         {
             push_finding(
                 &mut findings,
@@ -118,7 +120,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             );
         }
         let expected_thickness = expected_layer_thickness(config, &process.part_id);
-        if expected_thickness.is_some_and(|expected| (process.thickness - expected).abs() > EPSILON)
+        if expected_thickness.is_some_and(|expected| (thickness - expected).abs() > EPSILON)
         {
             push_finding(
                 &mut findings,
@@ -132,7 +134,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             );
         }
         if process.part_id == "plate"
-            && ((process.thickness - config.plate_thickness).abs() > EPSILON
+            && ((thickness - config.plate_thickness).abs() > EPSILON
                 || process.method != config.method)
         {
             push_finding(
@@ -148,21 +150,17 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
     // closures do not fasten through the switch plate and are validated against their
     // own shell/housing lands by each compiler. Only legacy rigid enclosures run closure
     // screws through `plate_contours`.
-    let outboard_closures = config.mount == crate::model::MechanicalMount::Gasket
-        || crate::mechanical::is_monolithic_tray(config)
-        || matches!(
-            config.architecture,
-            Some(
-                crate::model::EnclosureArchitecture::TopMount { .. }
-                    | crate::model::EnclosureArchitecture::BottomMount { .. }
-                    | crate::model::EnclosureArchitecture::IntegratedPlate { .. }
-                    | crate::model::EnclosureArchitecture::TwoPiece { .. }
-                    | crate::model::EnclosureArchitecture::Sandwich { .. }
-            )
-        );
-    let rigid_mounts = config.mount == crate::model::MechanicalMount::Rigid;
+    let outboard_closures = !matches!(
+        config.architecture,
+        crate::model::EnclosureArchitecture::Rigid { .. }
+    );
+    let is_gasket = config.architecture.is_gasket();
+    let rigid_mounts = !is_gasket && !config.architecture.is_tray();
     let is_mount_id = |mounts: &[Mount], id: &str| mounts.iter().any(|m| m.id == id);
-    let closure_vec: Vec<&Mount> = config.active_closure_mounts().collect();
+    let closure_vec: Vec<&Mount> = config
+        .active_closure_mounts()
+        .map(|closure| &closure.mount)
+        .collect();
     let plate_mounts: Vec<_> = config
         .mounts
         .iter()
@@ -235,12 +233,8 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
     let all_mounts: Vec<_> = config
         .mounts
         .iter()
-        .filter(|_| config.mount != crate::model::MechanicalMount::Gasket)
-        .chain(
-            closure_vec
-                .into_iter()
-                .filter(|_| config.mount != crate::model::MechanicalMount::Gasket),
-        )
+        .filter(|_| !is_gasket)
+        .chain(closure_vec.into_iter().filter(|_| !is_gasket))
         .collect();
     for (index, mount) in all_mounts.iter().enumerate() {
         let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
@@ -437,7 +431,7 @@ pub fn mount_finding_markers(
         let contours: Vec<Contour> = config
             .mounts
             .iter()
-            .chain(config.active_closure_mounts())
+            .chain(config.active_closure_mounts().map(|closure| &closure.mount))
             .filter(|mount| finding.target_ids.iter().any(|id| id == &mount.id))
             .map(|mount| {
                 let radius = (mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0
@@ -637,8 +631,7 @@ mod tests {
             points: square(0.0, 0.0, 50.0),
         }];
         let mut top_mount = crate::test_support::rigid_configuration("board");
-        top_mount.mount = crate::model::MechanicalMount::Rigid;
-        top_mount.architecture = Some(crate::model::EnclosureArchitecture::TopMount {
+        top_mount.architecture = crate::model::EnclosureArchitecture::TopMount {
             two_piece: crate::model::TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 4.0,
@@ -647,15 +640,18 @@ mod tests {
                 lip: None,
                 blocker: None,
             },
-        });
-        top_mount.closure_mounts = Some(vec![Mount {
+        };
+        top_mount.closure_mounts = Some(vec![crate::model::ClosureMount::new(
+crate::model::ClosureMountKind::Screw,
+Mount {
             id: "outboard-1".into(),
             at: Vec2 { x: 60.0, y: 25.0 },
             kind: crate::model::MountKind::Boss,
             hole_diameter: 2.2,
             boss_diameter: Some(4.8),
             height: Some(8.0),
-        }]);
+        },
+)]);
         let top_findings = check(&top_mount, &plate);
         assert!(
             !top_findings
@@ -665,7 +661,6 @@ mod tests {
         );
 
         let mut rigid = crate::test_support::rigid_configuration("board");
-        rigid.mount = crate::model::MechanicalMount::Rigid;
         rigid.mounts = vec![
             Mount {
                 id: "edge".into(),
@@ -684,14 +679,17 @@ mod tests {
                 height: Some(5.0),
             },
         ];
-        rigid.closure_mounts = Some(vec![Mount {
+        rigid.closure_mounts = Some(vec![crate::model::ClosureMount::new(
+crate::model::ClosureMountKind::Screw,
+Mount {
             id: "dup-b".into(),
             at: Vec2 { x: 20.5, y: 20.0 },
             kind: crate::model::MountKind::Boss,
             hole_diameter: 2.2,
             boss_diameter: Some(5.0),
             height: Some(5.0),
-        }]);
+        },
+)]);
         let findings = check(&rigid, &plate);
         let material_finding = findings
             .iter()

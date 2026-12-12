@@ -347,7 +347,8 @@ pub struct MechanicalAssembly {
     pub generated_hardware: Vec<MechanicalHardwareSpecification>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcb_reference: Option<CaseIR>,
-    pub suggested_mounts: Vec<Mount>,
+    /// Suggested closure mounts, typed with their kind and owning gasket region.
+    pub suggested_mounts: Vec<ClosureMount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub suggested_suspension_mounts: Vec<Mount>,
     pub nominal_plate_contours: Vec<Contour>,

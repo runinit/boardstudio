@@ -520,7 +520,7 @@ fn an_unresolvable_instance_does_not_abort_other_boards_clearance_projection() {
             None,
         ),
     );
-    document.hardware = Some(hardware(instances, None, HardwareTransport::None));
+    document.hardware = Some(hardware(instances, HardwareTransport::None));
 
     let projected = project_closure_clearance(&document, &mounting_hole_template()).unwrap();
     assert_eq!(projected.parts.len(), 2);

@@ -603,14 +603,7 @@ mod tests {
             overrides: vec![],
         });
         let mut config = configuration("board");
-        config.architecture = Some(EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Pcb,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
-            two_piece: None,
-        });
+        config.architecture = EnclosureArchitecture::floating_pcb_gasket_default();
         doc.mechanical = Some(config.clone());
         let contours = vec![
             rectangle(0.0, 0.0, 60.0, 40.0),
