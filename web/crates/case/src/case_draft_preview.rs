@@ -425,8 +425,7 @@ mod tests {
             .rect_outline("board", Vec2 { x: 50., y: 35. }, Vec2 { x: 100., y: 70. })
             .with(|doc| {
                 let mut configuration = default_mech_config("board");
-                configuration.architecture =
-                    EnclosureArchitecture::plate_tab_gasket_default();
+                configuration.architecture = EnclosureArchitecture::plate_tab_gasket_default();
                 configuration.plate_foam_thickness = 0.;
                 configuration.bottom_foam_thickness = 0.;
                 doc.mechanical = Some(configuration);

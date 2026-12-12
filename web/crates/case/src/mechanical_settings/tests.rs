@@ -1667,7 +1667,10 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
     }));
 
     // Switching from Tray -> Floating-PCB Gasket auto-places tabs or changes mount.
-    let gasket_arch = with_carrier(&with_mount_style(&default_tray(), MountStyle::Gasket), GasketCarrier::Pcb);
+    let gasket_arch = with_carrier(
+        &with_mount_style(&default_tray(), MountStyle::Gasket),
+        GasketCarrier::Pcb,
+    );
     let gasket_draft = ConstructionDraft {
         base_revision: accepted.document.revision,
         architecture: gasket_arch.clone(),
@@ -3321,8 +3324,7 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
 
     // 3. Screws: Closure screws and Closure hardware remain visible; gasket
     // closures are added by saving automatic sites, never free-form.
-    let (screws_dom, _) =
-        render_gasket_inspector(CaseClosureSpec::default_screws(), false);
+    let (screws_dom, _) = render_gasket_inspector(CaseClosureSpec::default_screws(), false);
     assert!(contains_rendered_text(&screws_dom, "Closure screws"));
     assert!(contains_rendered_text(
         &screws_dom,

@@ -769,9 +769,10 @@ fn commit_two_piece(
         return;
     };
     mutate(&mut spec);
-    send.send(MechanicalSettingsPatch::SetArchitecture(
-        with_two_piece(&architecture, spec),
-    ));
+    send.send(MechanicalSettingsPatch::SetArchitecture(with_two_piece(
+        &architecture,
+        spec,
+    )));
 }
 
 fn two_piece_commit<V: 'static>(
@@ -784,9 +785,9 @@ fn two_piece_commit<V: 'static>(
 }
 
 fn commit_layers(send: Sender, arch: &EnclosureArchitecture, layers: Vec<StackLayerSpec>) {
-    send.send(MechanicalSettingsPatch::SetArchitecture(
-        with_stack_layers(arch, layers),
-    ));
+    send.send(MechanicalSettingsPatch::SetArchitecture(with_stack_layers(
+        arch, layers,
+    )));
 }
 
 fn layer_field_commit<V: 'static>(
@@ -918,11 +919,7 @@ fn rigid_fields(config: &MechanicalConfiguration) -> (MechanicalBottomStyle, boo
             bottom_style,
             middle_frame,
             integrated_plate_frame,
-        } => (
-            bottom_style.clone(),
-            *middle_frame,
-            *integrated_plate_frame,
-        ),
+        } => (bottom_style.clone(), *middle_frame, *integrated_plate_frame),
         _ => (MechanicalBottomStyle::Shell, false, false),
     }
 }

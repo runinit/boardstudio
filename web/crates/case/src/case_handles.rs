@@ -1059,8 +1059,7 @@ mod tests {
     fn project_placement_handles_emits_magnetic_rail_slide_and_closure_magnet_pocket_handles() {
         use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementCandidate;
         use boardstudio_model::model::{
-            GasketCarrier, GasketCompressionSpec, GasketStyle, MagneticRailProfile, PlateMode,
-            Vec2,
+            GasketCarrier, GasketCompressionSpec, GasketStyle, MagneticRailProfile, PlateMode, Vec2,
         };
         use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 

@@ -196,9 +196,10 @@ fn closure_commit<V: 'static>(
         };
         let mut next = closure.clone();
         mutate(&mut next, value);
-        send.send(MechanicalSettingsPatch::SetArchitecture(
-            with_closure(&architecture, next),
-        ));
+        send.send(MechanicalSettingsPatch::SetArchitecture(with_closure(
+            &architecture,
+            next,
+        )));
     }
 }
 
@@ -465,9 +466,10 @@ fn commit_compression(
     };
     let mut next = compression.clone();
     mutate(&mut next);
-    send.send(MechanicalSettingsPatch::SetArchitecture(
-        with_compression(&architecture, next),
-    ));
+    send.send(MechanicalSettingsPatch::SetArchitecture(with_compression(
+        &architecture,
+        next,
+    )));
 }
 
 fn compression_commit(
@@ -514,9 +516,10 @@ pub(crate) fn GasketSection(
     let reset_compression = {
         let architecture = architecture.clone();
         move |_| {
-            send.send(MechanicalSettingsPatch::SetArchitecture(
-                with_compression(&architecture, default_compression()),
-            ));
+            send.send(MechanicalSettingsPatch::SetArchitecture(with_compression(
+                &architecture,
+                default_compression(),
+            )));
         }
     };
     let carrier_choices = vec![

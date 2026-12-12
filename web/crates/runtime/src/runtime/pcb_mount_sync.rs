@@ -264,13 +264,11 @@ mod tests {
                     Vec2 { x: -8., y: 8. },
                 ];
                 let mut config = default_mech_config("board");
-                config.architecture =
-                    boardstudio_model::model::EnclosureArchitecture::Rigid {
-                        integrated_plate_frame: false,
-                        bottom_style:
-                            boardstudio_model::model::MechanicalBottomStyle::Shell,
-                        middle_frame: false,
-                    };
+                config.architecture = boardstudio_model::model::EnclosureArchitecture::Rigid {
+                    integrated_plate_frame: false,
+                    bottom_style: boardstudio_model::model::MechanicalBottomStyle::Shell,
+                    middle_frame: false,
+                };
                 document.mechanical = Some(config);
             })
             .build()
@@ -434,13 +432,11 @@ mod tests {
                     boardstudio_model::model::MechanicalConstructionOwnership::Local,
                 mechanical: Some({
                     let mut config = default_mech_config("board");
-                    config.architecture =
-                        boardstudio_model::model::EnclosureArchitecture::Rigid {
-                            integrated_plate_frame: false,
-                            bottom_style:
-                                boardstudio_model::model::MechanicalBottomStyle::Shell,
-                            middle_frame: false,
-                        };
+                    config.architecture = boardstudio_model::model::EnclosureArchitecture::Rigid {
+                        integrated_plate_frame: false,
+                        bottom_style: boardstudio_model::model::MechanicalBottomStyle::Shell,
+                        middle_frame: false,
+                    };
                     config
                 }),
                 mechanical_disabled: false,
@@ -520,8 +516,7 @@ mod tests {
                 style: boardstudio_model::model::GasketStyle::PoronStrip,
                 carrier: boardstudio_model::model::GasketCarrier::Pcb,
                 plate_mode: boardstudio_model::model::PlateMode::Plated,
-                compression:
-                    boardstudio_model::model::GasketCompressionSpec::poron_default(),
+                compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
                 closure,
                 tuning: boardstudio_model::model::GasketTuningSpec::default(),
                 pad: boardstudio_model::model::GasketPadSpec::default(),
