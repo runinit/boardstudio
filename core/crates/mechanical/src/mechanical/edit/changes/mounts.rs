@@ -245,6 +245,9 @@ fn try_apply_hardware(
             changed.push(hardware_id.clone());
         }
         MechanicalChange::Hardware(HardwareChange::SetQuantity { hardware_id, value }) => {
+            if *value == 0 {
+                return Err("Hardware quantity must be a positive whole number.".into());
+            }
             let entry = hardware_mut(configuration, hardware_id)?;
             entry.quantity = *value;
             changed.push(hardware_id.clone());

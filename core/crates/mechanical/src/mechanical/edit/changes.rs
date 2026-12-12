@@ -4,6 +4,7 @@ use boardstudio_model::mechanical::change::{
 };
 
 use super::identity::IdentityFloor;
+use super::metadata::change_metadata;
 use super::processes::{initial_switch_family, normalize_processes, profile_family};
 pub use crate::mechanical::profiles::default_configuration;
 use crate::model::*;
@@ -101,114 +102,18 @@ pub(super) fn apply_change(
     if *configuration == previous {
         return Ok(());
     }
-    if !skip_process_normalization(change) {
+    if change_metadata(change).normalizes_processes {
         normalize_processes(configuration, change);
     }
     Ok(())
 }
 
-/// What one mechanical change does to derived state: whether it normalizes
-/// the layer processes afterwards, and whether it can create, move or remove
-/// generated clearance geometry.
-///
-/// Process normalization and generated-closure projection classify the same
-/// variants along different axes: most settings edits normalize the layer
-/// processes without moving generated holes, while geometry edits move holes
-/// without touching processes. One table answers both so the two
-/// classifications cannot drift apart. (Outline-cache invalidation follows the
-/// projection arm with one exception - `SetArchitecture` transitions place or
-/// remove outline-relevant gasket-tab parts - handled in `affects_outline`.)
-///
-/// Only the clearance dimension changes a generated closure-hole diameter, so
-/// it is the one `SetDimension` field that projects; battery, opening and
-/// closure-hardware dimensions never do. The pair lifecycle always projects:
-/// linking, unlinking and the per-feature localize/omit/rejoin actions move
-/// mounts, closure mounts, openings and gasket supports into and out of each
-/// half's ordinary configuration, so the generated holes the projection
-/// derives can appear, disappear or move.
-pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
-    use boardstudio_model::mechanical::change::{
-        GasketSupportChange, MagneticRailChange, MountChange, OpeningChange, PairChange,
-        ProcessChange, ProfileChange,
-    };
-    match change {
-        MechanicalChange::Opening(OpeningChange::Add)
-        | MechanicalChange::Opening(OpeningChange::Remove { .. })
-        | MechanicalChange::Opening(OpeningChange::AddVertex { .. })
-        | MechanicalChange::Opening(OpeningChange::RemoveVertex { .. })
-        | MechanicalChange::Opening(OpeningChange::SetVertexPosition { .. })
-        | MechanicalChange::Opening(OpeningChange::SetBottomZ { .. })
-        | MechanicalChange::Opening(OpeningChange::SetHeight { .. })
-        | MechanicalChange::Mount(MountChange::SetPosition { .. })
-        | MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { .. })
-        | MechanicalChange::GasketSupport(GasketSupportChange::Reset)
-        | MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { .. })
-        | MechanicalChange::MagneticRail(MagneticRailChange::Remove { .. })
-        | MechanicalChange::MagneticRail(MagneticRailChange::Reset) => (false, true),
-        MechanicalChange::SetMethod(_)
-        | MechanicalChange::SetArchitecture(_)
-        | MechanicalChange::SetAttachments(_)
-        | MechanicalChange::SetExteriorProfile(_)
-        | MechanicalChange::GasketSupport(GasketSupportChange::SetLength { .. })
-        | MechanicalChange::GasketSupport(GasketSupportChange::SetWidth { .. })
-        | MechanicalChange::GasketSupport(GasketSupportChange::Unlink { .. })
-        | MechanicalChange::Process(ProcessChange::AddOverride { .. })
-        | MechanicalChange::Process(ProcessChange::RemoveOverride { .. })
-        | MechanicalChange::Process(ProcessChange::SetMethod { .. })
-        | MechanicalChange::Process(ProcessChange::SetMaterial { .. })
-        | MechanicalChange::Process(ProcessChange::SetPreset { .. })
-        | MechanicalChange::Process(ProcessChange::SetThickness { .. }) => (true, false),
-        MechanicalChange::Enable
-        | MechanicalChange::Disable
-        | MechanicalChange::ResetToDefaults
-        | MechanicalChange::InitializeClosures
-        | MechanicalChange::Mount(MountChange::Add { .. })
-        | MechanicalChange::Mount(MountChange::AddSuggestedClosures(_))
-        | MechanicalChange::Mount(MountChange::SetSuspensionMounts(_))
-        | MechanicalChange::Mount(MountChange::SetClosureMounts(_))
-        | MechanicalChange::Mount(MountChange::SetMountCollection { .. })
-        | MechanicalChange::Mount(MountChange::AdoptClosurePositions(_))
-        | MechanicalChange::Mount(MountChange::SetHoleDiameter { .. })
-        | MechanicalChange::Mount(MountChange::SetBossDiameter { .. })
-        | MechanicalChange::Mount(MountChange::SetBossHeight { .. })
-        | MechanicalChange::Mount(MountChange::SetKind { .. })
-        | MechanicalChange::Mount(MountChange::Remove { .. })
-        | MechanicalChange::Profile(ProfileChange::AssignSwitch { .. })
-        | MechanicalChange::Profile(ProfileChange::AssignStabilizer { .. })
-        | MechanicalChange::Profile(ProfileChange::AssignImportedGeometry { .. })
-        | MechanicalChange::Profile(ProfileChange::Update(_))
-        | MechanicalChange::Profile(ProfileChange::Remove { .. })
-        | MechanicalChange::Profile(ProfileChange::SetSwitchFamily { .. })
-        | MechanicalChange::Pair(PairChange::Link { .. })
-        | MechanicalChange::Pair(PairChange::Unlink { .. })
-        | MechanicalChange::Pair(PairChange::RemovePhysicalInstance)
-        | MechanicalChange::Pair(PairChange::MakeFeatureLocal { .. })
-        | MechanicalChange::Pair(PairChange::OmitFeatureMember { .. })
-        | MechanicalChange::Pair(PairChange::RejoinFeatureMember { .. }) => (true, true),
-        MechanicalChange::Battery(_)
-        | MechanicalChange::Hardware(_)
-        | MechanicalChange::PartMounting(_)
-        | MechanicalChange::Mount(MountChange::SetClosurePins(_))
-        | MechanicalChange::CriticalFit(_)
-        | MechanicalChange::SetStabilizerKind(_) => (false, false),
-        MechanicalChange::SetDimension { field, .. } => {
-            (true, matches!(field, MechanicalDimension::Clearance))
-        }
-    }
-}
-
-pub(super) fn skip_process_normalization(change: &MechanicalChange) -> bool {
-    !change_effects(change).0
-}
-
+/// Whether the change can create, move or remove generated clearance geometry.
 pub fn requires_projection(change: &MechanicalChange) -> bool {
-    change_effects(change).1
+    change_metadata(change).requires_projection
 }
 
+/// Whether the change invalidates the outline cache.
 pub fn affects_outline(change: &MechanicalChange) -> bool {
-    // Any architecture edit can place (entering PCB gasket) or remove
-    // (leaving it, Decision 1) outline-relevant gasket-tab parts. The
-    // direction needs the before-configuration, which this classifier does
-    // not see, so every `SetArchitecture` invalidates the outline cache.
-    requires_projection(change) || matches!(change, MechanicalChange::SetArchitecture(_))
+    change_metadata(change).affects_outline
 }

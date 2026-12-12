@@ -15,13 +15,14 @@ use crate::model::*;
 
 use super::inputs::effective_inputs_inner;
 use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalEdit, MechanicalTarget, OpeningChange, PairChange, ProcessChange,
+    MechanicalChange, MechanicalEdit, MechanicalTarget, OpeningChange, PairChange,
 };
 
 mod changes;
 mod closures;
 mod feature_lifecycle;
 mod identity;
+mod metadata;
 mod ownership;
 mod processes;
 mod projection;
@@ -342,18 +343,10 @@ fn collect_dependent_changes(
         {
             changes.push(MechanicalDependentChange::IntegratedPlateFrameCleared);
         }
-        let is_direct_process_edit = edits.iter().any(|edit| {
-            matches!(
-                edit.change,
-                MechanicalChange::Process(ProcessChange::AddOverride { .. })
-                    | MechanicalChange::Process(ProcessChange::RemoveOverride { .. })
-                    | MechanicalChange::Process(ProcessChange::SetMethod { .. })
-                    | MechanicalChange::Process(ProcessChange::SetMaterial { .. })
-                    | MechanicalChange::Process(ProcessChange::SetPreset { .. })
-                    | MechanicalChange::Process(ProcessChange::SetThickness { .. })
-            )
-        });
-        if !is_direct_process_edit && before.part_processes != after.part_processes {
+        let direct_process_edit = edits
+            .iter()
+            .any(|edit| metadata::change_metadata(&edit.change).direct_process_edit);
+        if !direct_process_edit && before.part_processes != after.part_processes {
             let mut normalized = std::collections::BTreeSet::new();
             let before_procs = before.part_processes.as_deref().unwrap_or_default();
             let after_procs = after.part_processes.as_deref().unwrap_or_default();
@@ -645,6 +638,9 @@ mod battery_tests;
 
 #[cfg(test)]
 mod identity_merge_tests;
+
+#[cfg(test)]
+mod metadata_tests;
 
 #[cfg(test)]
 mod preview_tests {

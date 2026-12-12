@@ -4,6 +4,7 @@ use super::super::change::{MechanicalChange, ProcessChange};
 use super::super::{
     inferred_switch_family, is_switch_position, material_is_valid, normalize_process_profile,
 };
+use super::metadata::change_metadata;
 use super::validation::find_item_mut;
 use crate::model::*;
 
@@ -56,16 +57,7 @@ pub(super) fn normalize_processes(
     // explicit closure-hardware choice inside the architecture and must never
     // clobber it; untouched defaults still follow the process at resolve time
     // (`prepare_gasket_inputs`).
-    if top_level_method_change
-        || matches!(
-            change,
-            MechanicalChange::Process(ProcessChange::SetPreset { part_id, .. })
-            | MechanicalChange::Process(ProcessChange::SetMethod { part_id, .. })
-            | MechanicalChange::Process(ProcessChange::SetMaterial { part_id, .. })
-            | MechanicalChange::Process(ProcessChange::RemoveOverride { part_id })
-                if matches!(part_id.as_str(), "plate" | "top-case")
-        )
-    {
+    if change_metadata(change).reconciles_installation {
         crate::mechanical::gasket::reconcile_installation(configuration);
     }
 }
