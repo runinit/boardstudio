@@ -694,9 +694,10 @@ fn port_insert_settles_across_a_straddled_seam() {
     assert!(shell.contours.is_empty());
 
     let mut findings = Vec::new();
-    crate::mechanical::ports::fit_openings(
+    crate::mechanical::ports::apply_ports(
         &mut out.bodies,
         &automatic,
+        &[],
         &harness.config.attachments.port_inserts,
         false,
         &harness.config,

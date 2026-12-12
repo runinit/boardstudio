@@ -75,13 +75,24 @@ pub fn prepare_preview(
                 board_id,
                 Some(solid.z + top_z),
                 solid.height,
-                contours,
+                contours.clone(),
             );
             if is_board {
                 if !module.round_drills.is_empty() {
                     body_ir.body.mounts = Some(module.round_drills.clone());
                 }
                 body_ir.body.pcb_source = module.pcb_source.clone();
+            }
+            if body_ir.body.pcb_source.is_none() {
+                // Non-PCB bodies emit their extrusion as a BodyOp::Extrude.
+                if let Err(message) =
+                    crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
+                        &mut body_ir,
+                        contours.clone(),
+                    )
+                {
+                    return Err(message);
+                }
             }
             bodies.push(body_ir);
         }

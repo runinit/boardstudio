@@ -9,8 +9,8 @@ use crate::mechanical::ports::AutoPort;
 use crate::mechanical::profiles::plate_case_ir;
 use crate::mechanical::stack::build_stack;
 pub use crate::mechanical::types::{
-    LegacyCutDedup, TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_monolithic_tray,
-    push_prism_cut,
+    TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_monolithic_tray,
+    push_subtract_prism,
 };
 use crate::model::*;
 use std::collections::BTreeMap;

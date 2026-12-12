@@ -1138,9 +1138,10 @@ fn add_openings(
             .insert(format!("opening:{index}"), FeatureSemantic::PortCutout);
         if !crosses_seam {
             // Refit single-body ports to the actual bezel. Stage 3 owns multi-body clipping.
-            ports::fit_openings(
+            ports::apply_ports(
                 std::slice::from_mut(body),
                 std::slice::from_ref(port),
+                &[],
                 &[],
                 true,
                 ctx.config,

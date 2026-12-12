@@ -7,7 +7,17 @@ use super::outline_prep::{self, PlacementGeometry};
 use super::part_geometry;
 use super::profiles::plate_case_ir;
 use super::stack::{dimensions_are_valid, resolve_foam_contours};
-use super::types::{LegacyCutDedup, MechanicalResolver, push_prism_cut};
+use super::types::{MechanicalResolver, push_subtract_prism};
+
+fn exact_ring_points(ring: &ExactRing) -> Vec<Vec2> {
+    let mut points = vec![ring.start];
+    for segment in &ring.segments {
+        points.push(match *segment {
+            RingSegment::Line { end } | RingSegment::Arc { end, .. } => end,
+        });
+    }
+    points
+}
 
 impl<'a> MechanicalResolver<'a> {
     pub fn validate_base_inputs(
@@ -401,9 +411,13 @@ impl<'a> MechanicalResolver<'a> {
             .collect();
         let clearance = self.config.clearance.max(0.15);
 
-        for body_ir in self.result.case.bodies.iter_mut().filter(|entry| {
-            entry.body.id == "plate" || entry.body.effective_role() == BodyRole::Plate
-        }) {
+        for body_ir in self
+            .result
+            .case
+            .bodies
+            .iter_mut()
+            .filter(|entry| entry.body.effective_role() == BodyRole::Plate)
+        {
             let (plate_bottom, plate_top) = datums::plate_stock_range(&body_ir.body);
             let plate_paths = crate::geometry2d::paths(&body_ir.contours);
             for (part_id, volume) in part_volumes {
@@ -455,18 +469,13 @@ impl<'a> MechanicalResolver<'a> {
                     {
                         continue;
                     }
-                    push_prism_cut(
+                    push_subtract_prism(
                         &mut body_ir.body,
                         &format!("component-cutout:{part_id}"),
                         ExactRing::from_polygon(&ring),
-                        CaseOpening {
-                            points: ring,
-                            z: plate_bottom,
-                            height: plate_top - plate_bottom,
-                        },
+                        plate_bottom,
+                        plate_top,
                         Some(FeatureSemantic::AccessHole),
-                        Some(FeatureSemantic::AccessHole),
-                        LegacyCutDedup::SkipIfPresent,
                     );
                 }
             }
@@ -476,22 +485,38 @@ impl<'a> MechanicalResolver<'a> {
     /// Recomputes `result.plate_contours` by subtracting through-openings from
     /// the compiled `plate` body so `mechanical_checks`, DFM, and FR4 export match CAD.
     pub fn sync_plate_contours_from_openings(&mut self) -> Option<(f64, f64)> {
-        let plate = self.result.case.bodies.iter().find(|entry| {
-            entry.body.id == "plate" && entry.body.effective_role() == BodyRole::Plate
-        })?;
+        let plate = self
+            .result
+            .case
+            .bodies
+            .iter()
+            .find(|entry| entry.body.effective_role() == BodyRole::Plate)?;
         let mut resolved = plate.contours.clone();
         let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
-        if let Some(openings) = &plate.body.openings {
-            let clips: Vec<Vec<crate::geometry2d::FloatPath>> = openings
-                .iter()
-                .filter(|o| o.z <= plate_bottom + 1e-6 && o.z + o.height >= plate_top - 1e-6)
-                .map(|o| {
+        let clips: Vec<Vec<crate::geometry2d::FloatPath>> = plate
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractPrism {
+                    ring,
+                    z_min,
+                    z_max,
+                    semantic,
+                    ..
+                } if *semantic == Some(FeatureSemantic::PortCutout)
+                    && *z_min <= plate_bottom + 1e-6
+                    && *z_max >= plate_top - 1e-6 =>
+                {
+                    let points = exact_ring_points(ring);
                     let path: crate::geometry2d::FloatPath =
-                        o.points.iter().map(|p| [p.x, p.y]).collect();
-                    vec![crate::geometry::ensure_ccw(&path)]
-                })
-                .collect();
-            if !clips.is_empty() {
+                        points.iter().map(|p| [p.x, p.y]).collect();
+                    Some(vec![crate::geometry::ensure_ccw(&path)])
+                }
+                _ => None,
+            })
+            .collect();
+        if !clips.is_empty() {
                 let subject: Vec<crate::geometry2d::FloatPath> = resolved
                     .iter()
                     .map(|contour| {
@@ -510,7 +535,6 @@ impl<'a> MechanicalResolver<'a> {
                         &clips,
                         crate::geometry::BooleanOverlayRule::Difference,
                     ));
-            }
         }
         self.result.plate_contours = resolved;
         Some((plate_bottom, plate_top))
@@ -526,7 +550,7 @@ impl<'a> MechanicalResolver<'a> {
                     .case
                     .bodies
                     .iter()
-                    .any(|entry| entry.body.id == "top-case")
+                    .any(|entry| entry.body.effective_role() == BodyRole::TopCase)
             {
                 (
                     self.config.plate_to_pcb,
@@ -646,14 +670,13 @@ impl<'a> MechanicalResolver<'a> {
                 continue;
             }
             for (idx, opening) in modules.iter().flat_map(|m| &m.openings).enumerate() {
-                push_prism_cut(
+                push_subtract_prism(
                     &mut body.body,
                     &format!("module-opening:{idx}"),
                     ExactRing::from_polygon(&opening.geometry.points),
-                    opening.geometry.clone(),
+                    opening.geometry.z,
+                    opening.geometry.z + opening.geometry.height,
                     Some(FeatureSemantic::PortCutout),
-                    None,
-                    LegacyCutDedup::SkipIfPresent,
                 );
             }
         }

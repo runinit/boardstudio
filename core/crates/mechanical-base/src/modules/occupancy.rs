@@ -355,15 +355,24 @@ pub fn attach_case_supports(
                 continue;
             }
             let body = &mut bodies[candidates[0]].body;
-            let mounts = body.mounts.get_or_insert_with(Vec::new);
-            mounts.push(Mount {
+            let mount = Mount {
                 id: format!("module:{}:{}", module.id, support.mount_id),
                 at: support.at,
                 kind: MountKind::Boss,
                 hole_diameter: support.hole_diameter,
                 boss_diameter: Some(support.outer_diameter),
                 height: Some(support.height),
-            });
+            };
+            let span = crate::mechanical::exact_lowering::MountShellSpan::from_body(&*body);
+            let mut ops: Vec<BodyOp> = Vec::new();
+            crate::mechanical::exact_lowering::lower_mounts_to_ops(
+                span,
+                std::slice::from_ref(&mount),
+                &[],
+                &std::collections::BTreeMap::new(),
+                &mut ops,
+            );
+            body.ops.extend(ops);
         }
     }
     out.finish()
@@ -596,49 +605,8 @@ fn occupied(volume: &CaseOpening, holes: &[Contour], clearance: f64) -> Result<S
         hole: false,
     }];
     if clearance > 0.0 {
-        // A positive offset shrinks holes. If a hole's bounding box is no wider
-        // than twice the offset on either axis, its inradius is at most the
-        // clearance and the prepared contour cannot retain it. Skip those
-        // contours before the expensive offset operation (splitter PCBs have
-        // dozens of sub-millimetre drills that all collapse at 1 mm clearance).
-        contours.extend(
-            holes
-                .iter()
-                .filter(|hole| !hole_collapses_under_clearance(hole, clearance))
-                .cloned(),
-        );
-        let mut envelope = crate::mechanical::profiles::plate_case_ir(
-            0,
-            "module-service-envelope",
-            "Module service envelope",
-            "host",
-            None,
-            1.0,
-            contours,
-        );
-        envelope.body.clearance = clearance;
-        let prepared = crate::case::prepare(&CaseAssemblyIR {
-            revision: 0,
-            bodies: vec![envelope],
-        })?;
-        contours = prepared
-            .bodies
-            .into_iter()
-            .flat_map(|body| {
-                body.regions.into_iter().flat_map(|region| {
-                    std::iter::once(Contour {
-                        points: region.outer,
-                        hole: false,
-                    })
-                    .chain(
-                        region
-                            .holes
-                            .into_iter()
-                            .map(|points| Contour { points, hole: true }),
-                    )
-                })
-            })
-            .collect();
+        contours.extend_from_slice(holes);
+        contours = crate::case::offset_contours(&contours, clearance, "occupied")?;
     } else {
         contours.extend_from_slice(holes);
     }
@@ -649,19 +617,6 @@ fn occupied(volume: &CaseOpening, holes: &[Contour], clearance: f64) -> Result<S
     })
 }
 
-fn hole_collapses_under_clearance(hole: &Contour, clearance: f64) -> bool {
-    let Some(first) = hole.points.first() else {
-        return false;
-    };
-    let (mut min_x, mut max_x, mut min_y, mut max_y) = (first.x, first.x, first.y, first.y);
-    for point in &hole.points[1..] {
-        min_x = min_x.min(point.x);
-        max_x = max_x.max(point.x);
-        min_y = min_y.min(point.y);
-        max_y = max_y.max(point.y);
-    }
-    (max_x - min_x) / 2.0 <= clearance || (max_y - min_y) / 2.0 <= clearance
-}
 
 fn overlap(a: &Solid, b: &Solid, relative_travel: f64) -> Vec<Contour> {
     if a.z - relative_travel < b.z + b.height - 1e-9

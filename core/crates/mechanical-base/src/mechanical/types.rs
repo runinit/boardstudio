@@ -316,79 +316,21 @@ pub fn is_monolithic_tray(config: &MechanicalConfiguration) -> bool {
     config.architecture.is_tray()
 }
 
-/// Legacy-opening policy for [`push_prism_cut`] when the target body carries
-/// no exact-shell ops yet.
-pub enum LegacyCutDedup<'a> {
-    /// Append the opening unconditionally (top-window cuts, attachment pockets).
-    Append,
-    /// Skip the append when an equal opening is already present
-    /// (seam-straddled ports, module access openings).
-    SkipIfPresent,
-    /// Replace an existing opening equal to the pre-fit original, else append
-    /// (fitted ports keep a single entry per wall).
-    ReplaceOriginal(&'a CaseOpening),
-}
-
-/// Record one prism cut on a body: a [`BodyOp::SubtractPrism`] op when the
-/// body already carries ops, else a legacy [`CaseOpening`] tagged in
-/// `feature_semantics`. Op ids suffix the running op count (`{hint}:{n}`) so
-/// repeated cuts stay unique within the body. Shared by top-window cuts,
-/// attachment pockets, port cuts, and module access openings. A `None`
-/// semantic leaves legacy openings untagged (module access openings carry no
-/// `feature_semantics` entry).
-pub fn push_prism_cut(
+/// Record one prism cut on a body as a `BodyOp::SubtractPrism` op.
+pub fn push_subtract_prism(
     body: &mut CaseBody,
     id_hint: &str,
     ring: ExactRing,
-    opening: CaseOpening,
-    // Ops-path `SubtractPrism` semantic and legacy-path `feature_semantics`
-    // tag are separate: module access openings tag only the ops path.
-    // Callers validate opening geometry upstream (ports via
-    // `straddled_bodies`, attachments via spec checks); no guard here.
+    z_min: f64,
+    z_max: f64,
     semantic: Option<FeatureSemantic>,
-    legacy_semantic: Option<FeatureSemantic>,
-    dedup: LegacyCutDedup<'_>,
 ) {
-    if !body.ops.is_empty() {
-        let id = format!("{id_hint}:{}", body.ops.len());
-        body.ops.push(BodyOp::SubtractPrism {
-            id,
-            ring,
-            z_min: opening.z,
-            z_max: opening.z + opening.height,
-            semantic,
-        });
-        return;
-    }
-    let tag = |body: &mut CaseBody, position: usize| {
-        if let Some(semantic) = legacy_semantic {
-            body.feature_semantics
-                .insert(format!("opening:{position}"), semantic);
-        }
-    };
-    let openings = body.openings.get_or_insert_with(Vec::new);
-    match dedup {
-        LegacyCutDedup::Append => {
-            let position = openings.len();
-            openings.push(opening);
-            tag(body, position);
-        }
-        LegacyCutDedup::SkipIfPresent => {
-            if !openings.contains(&opening) {
-                let position = openings.len();
-                openings.push(opening);
-                tag(body, position);
-            }
-        }
-        LegacyCutDedup::ReplaceOriginal(original) => {
-            if let Some(position) = openings.iter().position(|existing| existing == original) {
-                openings[position] = opening;
-                tag(body, position);
-            } else {
-                let position = openings.len();
-                openings.push(opening);
-                tag(body, position);
-            }
-        }
-    }
+    let id = format!("{id_hint}:{}", body.ops.len());
+    body.ops.push(BodyOp::SubtractPrism {
+        id,
+        ring,
+        z_min,
+        z_max,
+        semantic,
+    });
 }

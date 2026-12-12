@@ -3,13 +3,13 @@ use super::{
     positive_finite,
 };
 use crate::compilers::shared::{
-    CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut,
+    CompileContext, CompiledEnclosure, push_issue, push_subtract_prism,
 };
 use crate::geometry2d::{add, centered_rect, inside_outline};
 use crate::mechanical::joints::{JointKind, JointSpec};
 use crate::mechanical::profiles::plate_case_ir;
 use crate::model::{
-    BodyRole, CaseOpening, Contour, ExactRing, FeatureSemantic, MechanicalStackLayer, Severity,
+    BodyRole, Contour, ExactRing, FeatureSemantic, MechanicalStackLayer, Severity,
     Vec2, Vec3,
 };
 
@@ -75,6 +75,21 @@ pub(super) fn compile_weights(
             }],
         );
         body.body.role = Some(BodyRole::Weight);
+        if let Err(message) = boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
+            &mut body,
+            vec![Contour {
+                points: points.clone(),
+                hole: false,
+            }],
+        ) {
+            push_issue(
+                out,
+                "weight-shell",
+                Severity::Error,
+                &message,
+                vec![body_id.clone()],
+            );
+        }
         out.bodies.push(body);
         out.stack.push(MechanicalStackLayer {
             id: body_id.clone(),
@@ -94,19 +109,27 @@ pub(super) fn compile_weights(
                     vec![body_id.clone()],
                 );
             }
-            push_prism_cut(
-                &mut out.bodies[bottom].body,
-                "attachment-pocket",
-                ExactRing::from_polygon(&points),
-                CaseOpening {
-                    points,
+            if spec.exposed && ctx.has_underside_tilt() {
+                push_issue(
+                    out,
+                    "typing-wedge-exposed-weight",
+                    Severity::Warning,
+                    &format!(
+                        "Weight bay {} is exposed under the typing wedge; the horizontal WeightPocket was skipped.",
+                        spec.id
+                    ),
+                    vec![body_id.clone()],
+                );
+            } else {
+                push_subtract_prism(
+                    &mut out.bodies[bottom].body,
+                    "attachment-pocket",
+                    ExactRing::from_polygon(&points),
                     z,
-                    height: pocket_depth,
-                },
-                Some(FeatureSemantic::WeightPocket),
-                Some(FeatureSemantic::WeightPocket),
-                LegacyCutDedup::Append,
-            );
+                    z + pocket_depth,
+                    Some(FeatureSemantic::WeightPocket),
+                );
+            }
         }
         let receiver = bottom
             .map(|index| out.bodies[index].body.id.clone())

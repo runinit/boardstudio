@@ -14,7 +14,7 @@
 //! unless the body already carries [`BodyOp`]s, in which case they become
 //! [`BodyOp::SubtractPrism`] ops (a body must never combine both forms).
 
-use super::shared::{LegacyCutDedup, push_prism_cut};
+use super::shared::push_subtract_prism;
 use crate::mechanical::clearance::resolve_top_interfaces;
 use crate::mechanical::datums::body_z_span;
 use crate::mechanical::gasket::shared::case_finding;
@@ -181,18 +181,13 @@ impl Cutter<'_> {
                 continue;
             }
             for ring in &rings {
-                push_prism_cut(
+                push_subtract_prism(
                     &mut body_ir.body,
                     &cut_id(part, iface, "plate"),
                     ExactRing::from_polygon(ring),
-                    CaseOpening {
-                        points: ring.clone(),
-                        z: layer_lo,
-                        height: layer_hi - layer_lo,
-                    },
+                    layer_lo,
+                    layer_hi,
                     Some(semantic),
-                    Some(semantic),
-                    LegacyCutDedup::Append,
                 );
             }
         }
@@ -272,47 +267,32 @@ impl Cutter<'_> {
             return;
         };
         for ring in body_clearance {
-            push_prism_cut(
+            push_subtract_prism(
                 &mut body_ir.body,
                 &cut_id(part, iface, "cavity"),
                 ExactRing::from_polygon(&ring),
-                CaseOpening {
-                    points: ring,
-                    z: shell_lo,
-                    height: roof_lo - shell_lo,
-                },
+                shell_lo,
+                roof_lo,
                 Some(semantic),
-                Some(semantic),
-                LegacyCutDedup::Append,
             );
         }
-        push_prism_cut(
+        push_subtract_prism(
             &mut body_ir.body,
             &cut_id(part, iface, "window"),
             ExactRing::from_polygon(aperture_world),
-            CaseOpening {
-                points: aperture_world.to_vec(),
-                z: roof_lo,
-                height: roof_hi - roof_lo,
-            },
+            roof_lo,
+            roof_hi,
             Some(semantic),
-            Some(semantic),
-            LegacyCutDedup::Append,
         );
         if let Some((_, pocket_top)) = pocket {
             for ring in wide {
-                push_prism_cut(
+                push_subtract_prism(
                     &mut body_ir.body,
                     &cut_id(part, iface, "recess"),
                     ExactRing::from_polygon(&ring),
-                    CaseOpening {
-                        points: ring,
-                        z: roof_lo,
-                        height: pocket_top - roof_lo,
-                    },
+                    roof_lo,
+                    pocket_top,
                     Some(semantic),
-                    Some(semantic),
-                    LegacyCutDedup::Append,
                 );
             }
         }
@@ -330,18 +310,13 @@ impl Cutter<'_> {
             if !z.is_finite() || !thickness.is_finite() || thickness <= 0.0 {
                 continue;
             }
-            push_prism_cut(
+            push_subtract_prism(
                 &mut body_ir.body,
                 &cut_id(part, iface, "pinhole"),
                 ExactRing::from_polygon(&points),
-                CaseOpening {
-                    points: points.clone(),
-                    z,
-                    height: thickness,
-                },
+                z,
+                z + thickness,
                 Some(FeatureSemantic::AccessHole),
-                Some(FeatureSemantic::AccessHole),
-                LegacyCutDedup::Append,
             );
         }
     }

@@ -1,6 +1,7 @@
 //! Local process screening; these checks are not supplier approval.
 use crate::model::{
-    Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, Scope, Severity, Vec2,
+    BodyRole, Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, Scope,
+    Severity, Vec2,
 };
 use boardstudio_contracts::polygon_contains;
 
@@ -55,9 +56,20 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
         .case
         .bodies
         .iter_mut()
-        .find(|entry| entry.body.id == "plate")
+        .find(|entry| entry.body.effective_role() == BodyRole::Plate)
     {
-        plate.contours = adjusted;
+        if let Err(message) =
+            crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(plate, adjusted)
+        {
+            assembly.diagnostics.push(Finding {
+                id: "mechanical:opening-allowance".into(),
+                severity: Severity::Error,
+                scope: Scope::Case,
+                message,
+                target_ids: vec!["plate".into()],
+            });
+            assembly.generation_blocked = true;
+        }
     }
     assembly.diagnostics.push(Finding { id: "mechanical:fit-review".into(), severity: Severity::Warning, scope: Scope::Case, message: format!("An explicit {allowance:+.3} mm radial opening allowance changes nominal functional fit. Verify engagement with a sample; foam retains its nominal exclusions."), target_ids: vec!["plate".into()] });
 }

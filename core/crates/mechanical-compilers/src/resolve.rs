@@ -496,16 +496,9 @@ fn compile_joints_ports_and_modules(
         resolver.result.diagnostics.push(finding);
     }
     if !resolver.result.generation_blocked {
-        ports::fit_openings(
+        ports::apply_ports(
             &mut resolver.result.case.bodies,
             &compiled_phase.all_auto_ports,
-            &resolver.config.attachments.port_inserts,
-            gasket,
-            resolver.config,
-            &mut resolver.result.diagnostics,
-        );
-        ports::apply_extra_ports(
-            &mut resolver.result.case.bodies,
             &compiled_phase.extra_ports,
             &resolver.config.attachments.port_inserts,
             gasket,

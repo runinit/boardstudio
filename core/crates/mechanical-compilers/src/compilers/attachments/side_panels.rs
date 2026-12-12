@@ -99,7 +99,7 @@ pub(super) fn compile_side_panels(
         let body_id = format!("side-panel:{}", spec.id);
         let mut body = plate_case_ir(
             ctx.document.revision,
-            body_id,
+            body_id.clone(),
             spec.name.clone(),
             ctx.config.board_id.clone(),
             Some(0.0),
@@ -119,6 +119,31 @@ pub(super) fn compile_side_panels(
         );
         body.body.role = Some(BodyRole::SidePanel);
         body.body.pose = pose;
+        if let Err(message) =
+            boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
+                &mut body,
+                vec![Contour {
+                    points: vec![
+                        Vec2 { x: 0.0, y: 0.0 },
+                        Vec2 { x: length, y: 0.0 },
+                        Vec2 {
+                            x: length,
+                            y: height,
+                        },
+                        Vec2 { x: 0.0, y: height },
+                    ],
+                    hole: false,
+                }],
+            )
+        {
+            push_issue(
+                out,
+                "side-panel-shell",
+                Severity::Error,
+                &message,
+                vec![body_id.clone()],
+            );
+        }
         out.bodies.push(body);
     }
 }

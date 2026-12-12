@@ -651,9 +651,10 @@ fn fit_openings_splits_undistributed_multi_body_ports() {
         opening: seam_port(),
     }];
     let mut findings = Vec::new();
-    fit_openings(
+    apply_ports(
         &mut bodies,
         &automatic,
+        &[],
         &[],
         false,
         &configuration("board"),
@@ -682,9 +683,10 @@ fn fit_openings_keeps_predistributed_clones_unsplit() {
         opening: seam_port(),
     }];
     let mut findings = Vec::new();
-    fit_openings(
+    apply_ports(
         &mut bodies,
         &automatic,
+        &[],
         &[],
         true,
         &configuration("board"),
@@ -732,9 +734,10 @@ fn fit_openings_merges_a_single_body_port_a_film_above_the_seam_into_the_seam() 
     // leave an unprintable 0.1 mm floor; the cut extends to the seam instead.
     let (mut bodies, automatic) = distributed_top_port(3.6, 4.0);
     let mut findings = Vec::new();
-    fit_openings(
+    apply_ports(
         &mut bodies,
         &automatic,
+        &[],
         &[],
         false,
         &configuration("board"),
@@ -750,9 +753,10 @@ fn fit_openings_merges_a_single_body_port_a_film_below_the_top_face_into_it() {
     // Top body spans 3.5..11.0; a port ending 0.1 mm below its top merges up.
     let (mut bodies, automatic) = distributed_top_port(6.9, 4.0);
     let mut findings = Vec::new();
-    fit_openings(
+    apply_ports(
         &mut bodies,
         &automatic,
+        &[],
         &[],
         false,
         &configuration("board"),
@@ -768,9 +772,10 @@ fn fit_openings_keeps_a_single_body_port_with_a_printable_floor() {
     // A 1.0 mm floor above the seam is printable stock, not a film.
     let (mut bodies, automatic) = distributed_top_port(4.5, 4.0);
     let mut findings = Vec::new();
-    fit_openings(
+    apply_ports(
         &mut bodies,
         &automatic,
+        &[],
         &[],
         false,
         &configuration("board"),
@@ -796,9 +801,10 @@ fn fit_openings_snap_leaves_another_port_at_the_same_height_alone() {
         .feature_semantics
         .insert("opening:1".into(), FeatureSemantic::PortCutout);
     let mut findings = Vec::new();
-    fit_openings(
+    apply_ports(
         &mut bodies,
         &automatic,
+        &[],
         &[],
         false,
         &configuration("board"),
@@ -824,8 +830,9 @@ fn attachment_port_a_film_above_the_seam_merges_into_the_seam() {
         opening: top_body_port(3.6, 4.0),
     }];
     let mut findings = Vec::new();
-    apply_extra_ports(
+    apply_ports(
         &mut bodies,
+        &[],
         &extra,
         &[],
         false,

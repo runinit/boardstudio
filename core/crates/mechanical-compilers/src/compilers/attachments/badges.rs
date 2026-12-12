@@ -1,12 +1,12 @@
 use super::{FrameGeometry, body_index_by_role, finite_offset, positive_finite, wall_frame};
 use crate::compilers::shared::{
-    CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut,
+    CompileContext, CompiledEnclosure, push_issue, push_subtract_prism,
 };
 use crate::geometry2d::{add, centered_rect};
 use crate::mechanical::datums::body_z_span;
 use crate::mechanical::profiles::plate_case_ir;
 use crate::model::{
-    AttachmentSide, BadgeSpec, BodyRole, CaseOpening, Contour, ExactRing, FeatureSemantic, Pose3,
+    AttachmentSide, BadgeSpec, BodyRole, Contour, ExactRing, FeatureSemantic, Pose3,
     Severity, Vec2, Vec3,
 };
 
@@ -94,22 +94,32 @@ fn compile_flat_badge(
         }],
     );
     body.body.role = Some(BodyRole::Badge);
+    if let Err(message) = boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
+        &mut body,
+        vec![Contour {
+            points: points.clone(),
+            hole: false,
+        }],
+    ) {
+        push_issue(
+            out,
+            "badge-shell",
+            Severity::Error,
+            &message,
+            vec![body_id.to_owned()],
+        );
+    }
     out.bodies.push(body);
     if let Some(host) = host {
         // `FeatureSemantic` has no badge-pocket variant (contracts are owned by
         // another lane), so the recess reuses the generic milled-relief tag.
-        push_prism_cut(
+        push_subtract_prism(
             &mut out.bodies[host].body,
             "attachment-pocket",
             ExactRing::from_polygon(&points),
-            CaseOpening {
-                points,
-                z,
-                height: spec.thickness,
-            },
+            z,
+            z + spec.thickness,
             Some(FeatureSemantic::ReliefSlot),
-            Some(FeatureSemantic::ReliefSlot),
-            LegacyCutDedup::Append,
         );
     }
 }
