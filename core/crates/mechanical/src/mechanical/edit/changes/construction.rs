@@ -322,6 +322,38 @@ fn try_apply_body_and_architecture(
     match change {
         MechanicalChange::SetMethod(method) => configuration.method = method.clone(),
         MechanicalChange::SetArchitecture(architecture) => {
+            let mut architecture = architecture.clone();
+            // A screw-length change that drops the stored fixed length clears
+            // it (the retired per-field setter did the same); a fixed length
+            // newly introduced outside the offered set still fails validation.
+            if let (
+                EnclosureArchitecture::Gasket {
+                    closure:
+                        CaseClosureSpec::Screws {
+                            hardware: stored, ..
+                        },
+                    ..
+                },
+                EnclosureArchitecture::Gasket {
+                    closure:
+                        CaseClosureSpec::Screws {
+                            hardware: next, ..
+                        },
+                    ..
+                },
+            ) = (&configuration.architecture, &mut architecture)
+            {
+                if next.fixed_length.is_some()
+                    && next.fixed_length == stored.fixed_length
+                    && !next
+                        .screw_lengths
+                        .iter()
+                        .any(|length| Some(*length) == next.fixed_length)
+                {
+                    next.fixed_length = None;
+                }
+            }
+            let architecture = &architecture;
             architecture.validate()?;
             let was_pcb_tabs = configuration.architecture.uses_pcb_gasket_tabs();
             if configuration.architecture.is_gasket() && !architecture.is_gasket() {

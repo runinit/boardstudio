@@ -517,7 +517,28 @@ fn closure_hardware_presets_drive_installation_threads_and_lengths_apply() {
         doc: &mut ProjectDoc,
         mutate: impl FnOnce(&mut InternalClosureHardware),
     ) -> MechanicalConfiguration {
-        set(doc, architecture_with(mutate))
+        // Sequential field edits mutate the currently stored hardware, as the
+        // retired per-field setters did; building from the default each time
+        // would lose previously applied fields (and the fixed-length clearing
+        // that follows a screw-length change).
+        let mut hardware = current(doc);
+        mutate(&mut hardware);
+        set(
+            doc,
+            MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
+                style: GasketStyle::PoronStrip,
+                carrier: GasketCarrier::Plate,
+                plate_mode: PlateMode::Plated,
+                compression: GasketCompressionSpec::poron_default(),
+                closure: CaseClosureSpec::Screws {
+                    hardware_id: None,
+                    hardware: Box::new(hardware),
+                },
+                tuning: GasketTuningSpec::default(),
+                pad: GasketPadSpec::default(),
+                two_piece: None,
+            }),
+        )
     }
 
     apply_hardware(&mut doc, |hardware| hardware.drive = ScrewDrive::Torx);
