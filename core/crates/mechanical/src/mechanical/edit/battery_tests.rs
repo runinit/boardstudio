@@ -1,7 +1,7 @@
 //! The manual battery toggle places a clear envelope and regenerates a deeper case.
 use super::*;
 use crate::geometry2d::polygon_within_contours;
-use crate::mechanical::change::{MechanicalChange, MechanicalDimension};
+use crate::mechanical::change::{BatteryChange, MechanicalChange};
 use crate::mechanical::inputs::effective_document;
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::{effective_inputs, resolve};
@@ -57,7 +57,7 @@ fn enable_battery(document: &mut ProjectDoc, target: MechanicalTarget) -> Mechan
         &[],
         &MechanicalEdit {
             target: target.clone(),
-            change: MechanicalChange::SetBatteryEnabled(true),
+            change: MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
             mounting_hole: Some(Box::new(mounting_hole_template())),
         },
     )
@@ -200,8 +200,26 @@ fn battery_errors(document: &ProjectDoc, target: &MechanicalTarget) -> Vec<Strin
         .collect()
 }
 
-fn set(field: MechanicalDimension, value: f64) -> MechanicalChange {
-    MechanicalChange::SetDimension { field, value }
+fn move_battery(before: &MechanicalBattery, at: Vec2) -> MechanicalChange {
+    let dx = at.x - before.at.x;
+    let dy = at.y - before.at.y;
+    MechanicalChange::Battery(BatteryChange::SetPlacement {
+        at,
+        cable_exit: Vec2 {
+            x: before.cable_exit.x + dx,
+            y: before.cable_exit.y + dy,
+        },
+        angle_deg: None,
+    })
+}
+
+fn turn_battery(before: &MechanicalBattery, angle_deg: f64) -> MechanicalChange {
+    let next = boardstudio_model::model::normalize_battery_angle_deg(angle_deg);
+    MechanicalChange::Battery(BatteryChange::SetPlacement {
+        at: before.at,
+        cable_exit: crate::mechanical::part_geometry::rotated_battery_exit(before, next),
+        angle_deg: Some(angle_deg),
+    })
 }
 
 #[test]
@@ -211,16 +229,28 @@ fn moving_the_battery_carries_its_cable_exit_and_still_resolves() {
     document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
     let before = enable_battery(&mut document, target.clone());
     let offset = |b: &MechanicalBattery| (b.cable_exit.x - b.at.x, b.cable_exit.y - b.at.y);
-    edit(
+    let step_x = edit(
         &mut document,
         &target,
-        set(MechanicalDimension::BatteryPositionX, before.at.x + 3.0),
+        move_battery(
+            &before,
+            Vec2 {
+                x: before.at.x + 3.0,
+                y: before.at.y,
+            },
+        ),
     )
     .unwrap();
     let moved = edit(
         &mut document,
         &target,
-        set(MechanicalDimension::BatteryPositionY, before.at.y - 2.0),
+        move_battery(
+            &step_x,
+            Vec2 {
+                x: step_x.at.x,
+                y: before.at.y - 2.0,
+            },
+        ),
     )
     .unwrap();
     assert_eq!(
@@ -242,12 +272,7 @@ fn rotating_the_battery_swings_the_cable_exit_and_normalizes_the_yaw() {
     let mut document = outlined(&[(120.0, 90.0)], None);
     document.outline = vec![rect("outline-0", 120.0, 90.0, 120.0, 80.0)];
     let before = enable_battery(&mut document, target.clone());
-    let turned = edit(
-        &mut document,
-        &target,
-        set(MechanicalDimension::BatteryAngle, 270.0),
-    )
-    .unwrap();
+    let turned = edit(&mut document, &target, turn_battery(&before, 270.0)).unwrap();
     assert_eq!(turned.angle_deg, -90.0);
     // A quarter turn clockwise carries the exit a quarter turn around the cell origin.
     let (dx, dy) = (
@@ -271,10 +296,12 @@ fn placement_carries_an_optional_normalized_yaw_and_rejects_out_of_range_values(
     enable_battery(&mut document, target.clone());
     let at = Vec2 { x: 110.0, y: 85.0 };
     let cable_exit = Vec2 { x: 127.0, y: 85.0 };
-    let placement = |angle_deg| MechanicalChange::SetBatteryPlacement {
-        at,
-        cable_exit,
-        angle_deg,
+    let placement = |angle_deg| {
+        MechanicalChange::Battery(BatteryChange::SetPlacement {
+            at,
+            cable_exit,
+            angle_deg,
+        })
     };
     let placed = edit(&mut document, &target, placement(Some(-270.0))).unwrap();
     assert_eq!(placed.angle_deg, 90.0);
@@ -293,7 +320,7 @@ fn wedge_recess_toggle_requires_an_envelope_and_updates_the_cell() {
     let recessed = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryRecessInWedge(false),
+        MechanicalChange::Battery(BatteryChange::SetRecessInWedge(false)),
     )
     .unwrap();
     assert!(!recessed.recess_in_wedge);
@@ -302,7 +329,7 @@ fn wedge_recess_toggle_requires_an_envelope_and_updates_the_cell() {
         &[],
         &MechanicalEdit {
             target: target.clone(),
-            change: MechanicalChange::SetBatteryEnabled(false),
+            change: MechanicalChange::Battery(BatteryChange::SetEnabled(false)),
             mounting_hole: Some(Box::new(mounting_hole_template())),
         },
     )
@@ -312,7 +339,7 @@ fn wedge_recess_toggle_requires_an_envelope_and_updates_the_cell() {
         edit(
             &mut document,
             &target,
-            MechanicalChange::SetBatteryRecessInWedge(true)
+            MechanicalChange::Battery(BatteryChange::SetRecessInWedge(true))
         )
         .is_err()
     );
@@ -327,7 +354,7 @@ fn resizing_keeps_the_exit_on_the_same_edge_and_clears_the_preset() {
     let sized = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPreset(Some("302025".into())),
+        MechanicalChange::Battery(BatteryChange::SetPreset(Some("302025".into()))),
     )
     .unwrap();
     assert_eq!(sized.preset.as_deref(), Some("302025"));
@@ -348,13 +375,19 @@ fn resizing_keeps_the_exit_on_the_same_edge_and_clears_the_preset() {
     let wider = edit(
         &mut document,
         &target,
-        set(MechanicalDimension::BatteryWidth, sized.size.x + 6.0),
+        MechanicalChange::Battery(BatteryChange::SetSize(crate::model::Vec3 {
+            x: sized.size.x + 6.0,
+            ..sized.size
+        })),
     )
     .unwrap();
     let deeper = edit(
         &mut document,
         &target,
-        set(MechanicalDimension::BatteryDepth, sized.size.y + 4.0),
+        MechanicalChange::Battery(BatteryChange::SetSize(crate::model::Vec3 {
+            y: wider.size.y + 4.0,
+            ..wider.size
+        })),
     )
     .unwrap();
     for resized in [&wider, &deeper] {
@@ -382,7 +415,7 @@ fn a_preset_sets_size_and_depth_and_resolves_on_a_large_island() {
     let battery = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPreset(Some("503450".into())),
+        MechanicalChange::Battery(BatteryChange::SetPreset(Some("503450".into()))),
     )
     .unwrap();
     assert_eq!(battery.size.z, 5.0);
@@ -403,7 +436,7 @@ fn a_preset_sets_size_and_depth_and_resolves_on_a_large_island() {
     let custom = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPreset(None),
+        MechanicalChange::Battery(BatteryChange::SetPreset(None)),
     )
     .unwrap();
     assert_eq!((custom.size, custom.preset), (battery.size, None));
@@ -411,7 +444,7 @@ fn a_preset_sets_size_and_depth_and_resolves_on_a_large_island() {
         edit(
             &mut document,
             &target,
-            MechanicalChange::SetBatteryPreset(Some("nope".into()))
+            MechanicalChange::Battery(BatteryChange::SetPreset(Some("nope".into())))
         )
         .is_err()
     );
@@ -442,7 +475,12 @@ fn auto_place_moves_a_saved_origin_battery_into_one_split_half() {
             .iter()
             .any(|id| id.ends_with("battery-containment"))
     );
-    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    let placed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
     assert!(placed.at.x.abs() > 20.0, "{placed:?} lands in a half");
     let (_, contours) = resolved(&document, &target);
     assert!(polygon_within_contours(
@@ -460,9 +498,15 @@ fn auto_place_reports_when_no_underside_fits() {
     let error = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPreset(Some("YDL546280".into())),
+        MechanicalChange::Battery(BatteryChange::SetPreset(Some("YDL546280".into()))),
     )
-    .and_then(|_| edit(&mut document, &target, MechanicalChange::AutoPlaceBattery))
+    .and_then(|_| {
+        edit(
+            &mut document,
+            &target,
+            MechanicalChange::Battery(BatteryChange::AutoPlace),
+        )
+    })
     .unwrap_err();
     assert!(error.starts_with("No clear underside fits"), "{error}");
 }
@@ -508,22 +552,22 @@ fn placement_moves_cell_and_exit_atomically_and_rejects_bad_coordinates() {
     let placed = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPlacement {
+        MechanicalChange::Battery(BatteryChange::SetPlacement {
             at,
             cable_exit,
             angle_deg: None,
-        },
+        }),
     )
     .unwrap();
     assert_eq!((placed.at, placed.cable_exit), (at, cable_exit));
-    let invalid = MechanicalChange::SetBatteryPlacement {
+    let invalid = MechanicalChange::Battery(BatteryChange::SetPlacement {
         at: Vec2 {
             x: f64::NAN,
             y: 0.0,
         },
         cable_exit,
         angle_deg: None,
-    };
+    });
     assert!(edit(&mut document, &target, invalid).is_err());
 }
 
@@ -540,7 +584,7 @@ fn disabling_battery_resets_battery_height_and_restores_shallow_floor() {
         &[],
         &MechanicalEdit {
             target: target.clone(),
-            change: MechanicalChange::SetBatteryEnabled(false),
+            change: MechanicalChange::Battery(BatteryChange::SetEnabled(false)),
             mounting_hole: None,
         },
     )
@@ -871,7 +915,12 @@ fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
     });
     document.mechanical = Some(cfg);
 
-    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    let placed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
     assert!(
         placed.at.x > 70.0,
         "auto-place should relocate from deep hotswap zone into the flush-under-PCB bay: {placed:?}"
@@ -896,22 +945,12 @@ fn battery_angle_dimension_rejects_non_finite_and_out_of_range_values() {
     let before = enable_battery(&mut document, target.clone());
     for bad in [361.0, -361.0, f64::NAN, f64::INFINITY] {
         assert!(
-            edit(
-                &mut document,
-                &target,
-                set(MechanicalDimension::BatteryAngle, bad)
-            )
-            .is_err(),
+            edit(&mut document, &target, turn_battery(&before, bad)).is_err(),
             "angle {bad} must be rejected"
         );
     }
     // A full turn normalizes to zero and returns the cable exit to its start.
-    let wrapped = edit(
-        &mut document,
-        &target,
-        set(MechanicalDimension::BatteryAngle, 360.0),
-    )
-    .unwrap();
+    let wrapped = edit(&mut document, &target, turn_battery(&before, 360.0)).unwrap();
     assert_eq!(wrapped.angle_deg, 0.0);
     assert_eq!(wrapped.cable_exit, before.cable_exit);
 }
@@ -928,24 +967,24 @@ fn preset_refit_preserves_the_yaw_and_wedge_recess() {
     let tilted = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPlacement {
+        MechanicalChange::Battery(BatteryChange::SetPlacement {
             at: Vec2 { x: 110.0, y: 85.0 },
             cable_exit: Vec2 { x: 127.0, y: 85.0 },
             angle_deg: Some(30.0),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(tilted.angle_deg, 30.0);
     edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryRecessInWedge(false),
+        MechanicalChange::Battery(BatteryChange::SetRecessInWedge(false)),
     )
     .unwrap();
     let sized = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPreset(Some("302025".into())),
+        MechanicalChange::Battery(BatteryChange::SetPreset(Some("302025".into()))),
     )
     .unwrap();
     assert_eq!(sized.preset.as_deref(), Some("302025"));
@@ -965,10 +1004,15 @@ fn auto_place_preserves_the_wedge_recess_choice() {
     edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryRecessInWedge(false),
+        MechanicalChange::Battery(BatteryChange::SetRecessInWedge(false)),
     )
     .unwrap();
-    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    let placed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
     assert!(!placed.recess_in_wedge);
 }
 
@@ -982,7 +1026,7 @@ fn follow_underside_toggle_requires_an_envelope_and_updates_the_cell() {
     let sloped = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryFollowUnderside(true),
+        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
     )
     .unwrap();
     assert!(sloped.follow_underside);
@@ -999,7 +1043,7 @@ fn follow_underside_toggle_requires_an_envelope_and_updates_the_cell() {
     let flush = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryFollowUnderside(false),
+        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(false)),
     )
     .unwrap();
     assert!(!flush.follow_underside);
@@ -1008,7 +1052,7 @@ fn follow_underside_toggle_requires_an_envelope_and_updates_the_cell() {
         &[],
         &MechanicalEdit {
             target: target.clone(),
-            change: MechanicalChange::SetBatteryEnabled(false),
+            change: MechanicalChange::Battery(BatteryChange::SetEnabled(false)),
             mounting_hole: Some(Box::new(mounting_hole_template())),
         },
     )
@@ -1018,7 +1062,7 @@ fn follow_underside_toggle_requires_an_envelope_and_updates_the_cell() {
         edit(
             &mut document,
             &target,
-            MechanicalChange::SetBatteryFollowUnderside(true)
+            MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true))
         )
         .is_err()
     );
@@ -1033,20 +1077,25 @@ fn preset_and_auto_place_preserve_the_follow_underside_choice() {
     edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryFollowUnderside(true),
+        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
     )
     .unwrap();
     let sized = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPreset(Some("302025".into())),
+        MechanicalChange::Battery(BatteryChange::SetPreset(Some("302025".into()))),
     )
     .unwrap();
     assert!(
         sized.follow_underside,
         "the refit preserves the sloped-bay choice"
     );
-    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    let placed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
     assert!(
         placed.follow_underside,
         "auto-place preserves the sloped-bay choice"
@@ -1085,20 +1134,20 @@ fn follow_underside_toggle_and_auto_place_keep_sloped_shadow_inside_outline() {
     edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryPlacement {
+        MechanicalChange::Battery(BatteryChange::SetPlacement {
             at,
             cable_exit: Vec2 {
                 x: at.x,
                 y: at.y - 12.0,
             },
             angle_deg: Some(0.0),
-        },
+        }),
     )
     .unwrap();
     let nudged = edit(
         &mut document,
         &target,
-        MechanicalChange::SetBatteryFollowUnderside(true),
+        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(true)),
     )
     .unwrap();
     assert!(nudged.follow_underside);
@@ -1107,7 +1156,12 @@ fn follow_underside_toggle_and_auto_place_keep_sloped_shadow_inside_outline() {
         "toggling follow_underside should nudge an uphill-overhanging cell inward: {:?}",
         battery_errors(&document, &target)
     );
-    let placed = edit(&mut document, &target, MechanicalChange::AutoPlaceBattery).unwrap();
+    let placed = edit(
+        &mut document,
+        &target,
+        MechanicalChange::Battery(BatteryChange::AutoPlace),
+    )
+    .unwrap();
     assert!(placed.follow_underside);
     assert!(
         battery_errors(&document, &target).is_empty(),

@@ -1,6 +1,8 @@
 use super::*;
 use crate::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalFeatureCorrespondence, MountCollection,
+    GasketSupportChange, MagneticRailChange, MechanicalChange, MechanicalDimension,
+    MechanicalFeatureCorrespondence, MountChange, MountCollection, OpeningChange, PairChange,
+    PartMountingChange, ProcessChange,
 };
 use crate::mechanical::{effective_inputs, features};
 use crate::model::{
@@ -336,15 +338,16 @@ fn reflected_feature_installation_preserves_each_members_identity() {
 fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_it() {
     // An earlier queued edit addressed to a surviving vertex must still hit
     // that vertex after a different opening was removed before it.
-    let set_vertex_x = |opening_id: &str, value| MechanicalChange::SetOpeningDimension {
-        opening_id: opening_id.into(),
-        vertex_id: Some("vertex-1".into()),
-        field: MechanicalDimension::OpeningPointX,
-        value,
+    let set_vertex_x = |opening_id: &str, value| {
+        MechanicalChange::Opening(OpeningChange::SetVertexPosition {
+            opening_id: opening_id.into(),
+            vertex_id: "vertex-1".into(),
+            at: crate::model::Vec2 { x: value, y: 0.0 },
+        })
     };
     let mut doc = document();
-    apply_change(&mut doc, MechanicalChange::AddOpening).unwrap();
-    apply_change(&mut doc, MechanicalChange::AddOpening).unwrap();
+    apply_change(&mut doc, MechanicalChange::Opening(OpeningChange::Add)).unwrap();
+    apply_change(&mut doc, MechanicalChange::Opening(OpeningChange::Add)).unwrap();
     assert_eq!(
         stored(&doc)
             .openings
@@ -358,9 +361,9 @@ fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_i
     apply_change(&mut doc, set_vertex_x("opening-2", -4.0)).unwrap();
     apply_change(
         &mut doc,
-        MechanicalChange::RemoveOpening {
+        MechanicalChange::Opening(OpeningChange::Remove {
             opening_id: "opening-1".into(),
-        },
+        }),
     )
     .unwrap();
     // The surviving opening keeps its durable id even though it is now index 0.
@@ -374,10 +377,10 @@ fn a_removed_opening_or_vertex_retires_a_later_queued_edit_without_redirecting_i
     // An edit whose addressed vertex or opening was removed is a Core error and mutates nothing.
     apply_change(
         &mut doc,
-        MechanicalChange::RemoveOpeningVertex {
+        MechanicalChange::Opening(OpeningChange::RemoveVertex {
             opening_id: "opening-2".into(),
             vertex_id: "vertex-1".into(),
-        },
+        }),
     )
     .unwrap();
     assert_rejected_unchanged(
@@ -443,7 +446,12 @@ fn a_missing_required_template_rolls_back_the_configuration() {
         mount("closure-1", 4.0, 0.0),
     )]);
     let before = doc.clone();
-    let error = apply_plain(&mut doc, board_target(), MechanicalChange::AddOpening).unwrap_err();
+    let error = apply_plain(
+        &mut doc,
+        board_target(),
+        MechanicalChange::Opening(OpeningChange::Add),
+    )
+    .unwrap_err();
     assert!(error.contains("mounting-hole"), "{error}");
     assert_eq!(doc, before, "the configuration change rolled back");
 }
@@ -472,7 +480,7 @@ fn mirror_document() -> ProjectDoc {
 }
 
 fn link_pair_change(pair_id: &str, source: &str) -> MechanicalChange {
-    MechanicalChange::LinkMirrorPair {
+    MechanicalChange::Pair(PairChange::Link {
         pair_id: pair_id.into(),
         members: ["left".into(), "right".into()],
         mapping: pose(0.0, 0.0, 0.0),
@@ -483,7 +491,7 @@ fn link_pair_change(pair_id: &str, source: &str) -> MechanicalChange {
             second_feature_id: "mount-1".into(),
             source_instance_id: None,
         }],
-    }
+    })
 }
 
 fn pairs(doc: &ProjectDoc) -> &[MechanicalMirrorPair] {
@@ -614,9 +622,9 @@ fn unlinking_keeps_geometry_and_localizes_ownership() {
     let before_left = visible_mount(&doc, "left", "mount-1");
     let changed = apply_instance(
         &mut doc,
-        MechanicalChange::UnlinkMirrorPair {
+        MechanicalChange::Pair(PairChange::Unlink {
             instance_id: "right".into(),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(changed, vec!["pair-left-right", "left", "right"]);
@@ -662,15 +670,15 @@ fn make_local_and_omit_keep_the_other_half_linked_and_move_authorship_off_the_ac
         let mut doc = linked_document();
         let (feature_id, instance_id) = ("mount-1".to_string(), actor.to_string());
         let change = if omit {
-            MechanicalChange::OmitFeatureMember {
+            MechanicalChange::Pair(PairChange::OmitFeatureMember {
                 feature_id,
                 instance_id,
-            }
+            })
         } else {
-            MechanicalChange::MakeFeatureLocal {
+            MechanicalChange::Pair(PairChange::MakeFeatureLocal {
                 feature_id,
                 instance_id,
-            }
+            })
         };
         let label = format!("{change:?}");
         let changed = apply_instance(&mut doc, change).unwrap();
@@ -734,10 +742,10 @@ fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
     let mut doc = linked_document();
     apply_instance(
         &mut doc,
-        MechanicalChange::MakeFeatureLocal {
+        MechanicalChange::Pair(PairChange::MakeFeatureLocal {
             feature_id: "mount-1".into(),
             instance_id: "right".into(),
-        },
+        }),
     )
     .unwrap();
     // The localized half has drifted to its own authored position.
@@ -754,11 +762,11 @@ fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
         .mounts[0]
         .at = Vec2 { x: 100.0, y: 100.0 };
 
-    let rejoin = MechanicalChange::RejoinFeatureMember {
+    let rejoin = MechanicalChange::Pair(PairChange::RejoinFeatureMember {
         feature_id: "mount-1".into(),
         instance_id: "right".into(),
         source_instance_id: "left".into(),
-    };
+    });
     let changed = apply_instance(&mut doc, rejoin.clone()).unwrap();
     assert_eq!(changed, vec!["mount-1", "right", "left", "pair-left-right"]);
     let pair = &pairs(&doc)[0];
@@ -791,10 +799,10 @@ fn rejoin_restores_the_link_and_repeating_a_lifecycle_action_is_a_no_op() {
     assert!(
         apply_instance(
             &mut doc,
-            MechanicalChange::OmitFeatureMember {
+            MechanicalChange::Pair(PairChange::OmitFeatureMember {
                 feature_id: "mount-1".into(),
                 instance_id: "right".into(),
-            },
+            }),
         )
         .unwrap()
         .is_empty(),
@@ -810,22 +818,22 @@ fn unknown_pair_feature_and_instance_ids_error_and_mutate_nothing() {
         instance_target(),
         true,
         [
-            MechanicalChange::UnlinkMirrorPair {
+            MechanicalChange::Pair(PairChange::Unlink {
                 instance_id: "ghost".into(),
-            },
-            MechanicalChange::MakeFeatureLocal {
+            }),
+            MechanicalChange::Pair(PairChange::MakeFeatureLocal {
                 feature_id: "ghost".into(),
                 instance_id: "right".into(),
-            },
-            MechanicalChange::OmitFeatureMember {
+            }),
+            MechanicalChange::Pair(PairChange::OmitFeatureMember {
                 feature_id: "mount-1".into(),
                 instance_id: "ghost".into(),
-            },
-            MechanicalChange::RejoinFeatureMember {
+            }),
+            MechanicalChange::Pair(PairChange::RejoinFeatureMember {
                 feature_id: "mount-1".into(),
                 instance_id: "ghost".into(),
                 source_instance_id: "left".into(),
-            },
+            }),
         ],
     );
     let before = doc.clone();
@@ -852,12 +860,10 @@ fn one_invalid_saved_opening_can_be_repaired_while_another_remains_invalid() {
 
     let changed = apply_change(
         &mut doc,
-        MechanicalChange::SetOpeningDimension {
+        MechanicalChange::Opening(OpeningChange::SetHeight {
             opening_id: first.id.clone(),
-            vertex_id: None,
-            field: MechanicalDimension::OpeningHeight,
-            value: 3.5,
-        },
+            height: 3.5,
+        }),
     )
     .unwrap();
 
@@ -873,9 +879,9 @@ fn material_selection_activates_profiles_and_method_changes_reconcile_them() {
     let part_id = "bottom".to_owned();
     apply_change(
         &mut doc,
-        MechanicalChange::AddProcessOverride {
+        MechanicalChange::Process(ProcessChange::AddOverride {
             part_id: part_id.clone(),
-        },
+        }),
     )
     .unwrap();
     let bottom = |doc: &ProjectDoc| {
@@ -892,28 +898,28 @@ fn material_selection_activates_profiles_and_method_changes_reconcile_them() {
     assert_eq!(bottom(&doc).constraints_version, LEGACY_VERSION);
     for (change, expected_profile, expected_material, expected_version) in [
         (
-            MechanicalChange::SetProcessMaterial {
+            MechanicalChange::Process(ProcessChange::SetMaterial {
                 part_id: part_id.clone(),
                 material: "SLA resin".into(),
-            },
+            }),
             ManufacturingProcessProfile::Jlc3dpSla,
             None,
             JLC_VERSION,
         ),
         (
-            MechanicalChange::SetProcessMethod {
+            MechanicalChange::Process(ProcessChange::SetMethod {
                 part_id: part_id.clone(),
                 method: PlateMethod::Cnc,
-            },
+            }),
             ManufacturingProcessProfile::JlcCncMetal,
             Some("Aluminium"),
             JLC_VERSION,
         ),
         (
-            MechanicalChange::SetProcessMaterial {
+            MechanicalChange::Process(ProcessChange::SetMaterial {
                 part_id,
                 material: "Acrylic".into(),
-            },
+            }),
             ManufacturingProcessProfile::JlcCncPlastic,
             None,
             JLC_VERSION,
@@ -941,10 +947,10 @@ fn manufacturing_presets_atomically_choose_method_material_and_jlc_rules() {
         apply_plain(
             &mut doc,
             board_target(),
-            MechanicalChange::SetManufacturingPreset {
+            MechanicalChange::Process(ProcessChange::SetPreset {
                 part_id: "plate".into(),
                 profile,
-            },
+            }),
         )
         .unwrap();
         let config = stored(&doc);
@@ -990,10 +996,10 @@ fn process_overrides_admit_retainer_and_middle_frame_and_reject_electrical_parts
     for part_id in ["top-case", "middle-frame"] {
         apply_change(
             &mut doc,
-            MechanicalChange::SetManufacturingPreset {
+            MechanicalChange::Process(ProcessChange::SetPreset {
                 part_id: part_id.into(),
                 profile: ManufacturingProcessProfile::JlcCncMetal,
-            },
+            }),
         )
         .unwrap();
         let process = stored(&doc)
@@ -1011,10 +1017,10 @@ fn process_overrides_admit_retainer_and_middle_frame_and_reject_electrical_parts
         assert!(
             apply_change(
                 &mut doc,
-                MechanicalChange::SetProcessThickness {
+                MechanicalChange::Process(ProcessChange::SetThickness {
                     part_id: part_id.into(),
                     thickness: 4.0,
-                },
+                }),
             )
             .is_err(),
             "derived-height targets reject independent thickness edits"
@@ -1024,9 +1030,9 @@ fn process_overrides_admit_retainer_and_middle_frame_and_reject_electrical_parts
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddProcessOverride {
+            MechanicalChange::Process(ProcessChange::AddOverride {
                 part_id: "sw-1".into(),
-            },
+            }),
         )
         .is_err(),
         "electrical PCB components are not Case process targets"
@@ -1034,10 +1040,10 @@ fn process_overrides_admit_retainer_and_middle_frame_and_reject_electrical_parts
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetManufacturingPreset {
+            MechanicalChange::Process(ProcessChange::SetPreset {
                 part_id: "sw-1".into(),
                 profile: ManufacturingProcessProfile::Jlc3dpFdm,
-            },
+            }),
         )
         .is_err()
     );
@@ -1058,10 +1064,10 @@ fn auto_port_preferences_stay_local_on_a_mirrored_pair() {
     let changed = apply_plain(
         &mut doc,
         instance_target(),
-        MechanicalChange::SetAutoPortEnabled {
+        MechanicalChange::PartMounting(PartMountingChange::SetAutoPortEnabled {
             part_id: "usb".into(),
             enabled: false,
-        },
+        }),
     )
     .unwrap();
     assert_eq!(changed, ["left"]);
@@ -1389,17 +1395,17 @@ fn part_stack(doc: &ProjectDoc, part_id: &str) -> Option<PartStackSpec> {
 }
 
 fn set_socket(part_id: &str, socket: Option<SocketKind>) -> MechanicalChange {
-    MechanicalChange::SetPartSocket {
+    MechanicalChange::PartMounting(PartMountingChange::SetSocket {
         part_id: part_id.into(),
         socket,
-    }
+    })
 }
 
 fn set_stacked_on(part_id: &str, stacked_on: Option<PartStackSpec>) -> MechanicalChange {
-    MechanicalChange::SetPartStackedOn {
+    MechanicalChange::PartMounting(PartMountingChange::SetStackedOn {
         part_id: part_id.into(),
         stacked_on,
-    }
+    })
 }
 
 fn stack_spec(parent_part_id: &str, clearance_z_mm: f64) -> PartStackSpec {
@@ -1571,9 +1577,9 @@ fn rails_of(configuration: &MechanicalConfiguration) -> Vec<crate::model::Magnet
 fn magnetic_rail_placement_pins_upserts_and_resets_to_the_planner() {
     let mut doc = document();
     use_magnetic_rails(doc.mechanical.as_mut().unwrap());
-    let set = MechanicalChange::SetMagneticRailPlacement {
+    let set = MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
         rails: vec![rail("board:rail:0", 0.25), rail("board:rail:1", 0.5)],
-    };
+    });
     assert!(requires_projection(&set) && affects_outline(&set));
     let changed = apply_change(&mut doc, set).unwrap();
     for id in ["board:rail:0", "board:rail:1"] {
@@ -1593,7 +1599,7 @@ fn magnetic_rail_placement_pins_upserts_and_resets_to_the_planner() {
     moved.length = Some(35.0);
     apply_change(
         &mut doc,
-        MechanicalChange::SetMagneticRailPlacement { rails: vec![moved] },
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails: vec![moved] }),
     )
     .unwrap();
     let rails = rails_of(stored(&doc));
@@ -1602,7 +1608,7 @@ fn magnetic_rail_placement_pins_upserts_and_resets_to_the_planner() {
     assert_eq!(rails[0].length, Some(35.0));
     assert_eq!(rails[1].anchor, 0.5);
 
-    let reset = MechanicalChange::ResetMagneticRailPlacement;
+    let reset = MechanicalChange::MagneticRail(MagneticRailChange::Reset);
     assert!(requires_projection(&reset));
     let changed = apply_change(&mut doc, reset).unwrap();
     for id in ["board:rail:0", "board:rail:1"] {
@@ -1616,9 +1622,9 @@ fn invalid_magnetic_rail_placements_error_and_mutate_nothing() {
     let invalid = |mutate: fn(&mut crate::model::MagneticRailAnchor)| {
         let mut anchor = rail("board:rail:0", 0.25);
         mutate(&mut anchor);
-        MechanicalChange::SetMagneticRailPlacement {
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
             rails: vec![anchor],
-        }
+        })
     };
     let mut doc = document();
     use_magnetic_rails(doc.mechanical.as_mut().unwrap());
@@ -1627,10 +1633,10 @@ fn invalid_magnetic_rail_placements_error_and_mutate_nothing() {
         board_target(),
         true,
         [
-            MechanicalChange::SetMagneticRailPlacement { rails: vec![] },
-            MechanicalChange::SetMagneticRailPlacement {
+            MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails: vec![] }),
+            MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
                 rails: vec![rail("board:rail:0", 0.1), rail("board:rail:0", 0.2)],
-            },
+            }),
             invalid(|rail| rail.id.clear()),
             invalid(|rail| rail.region_id.clear()),
             invalid(|rail| rail.outline_key.clear()),
@@ -1647,10 +1653,10 @@ fn invalid_magnetic_rail_placements_error_and_mutate_nothing() {
         board_target(),
         true,
         [
-            MechanicalChange::SetMagneticRailPlacement {
+            MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
                 rails: vec![rail("board:rail:0", 0.25)],
-            },
-            MechanicalChange::ResetMagneticRailPlacement,
+            }),
+            MechanicalChange::MagneticRail(MagneticRailChange::Reset),
         ],
     );
 }
@@ -1665,9 +1671,9 @@ fn linked_rail_document() -> ProjectDoc {
     apply_change(&mut doc, link_pair_change("pair-left-right", "left")).unwrap();
     apply_instance(
         &mut doc,
-        MechanicalChange::SetMagneticRailPlacement {
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
             rails: vec![rail("board:rail:0", 0.25)],
-        },
+        }),
     )
     .unwrap();
     doc
@@ -1713,10 +1719,10 @@ fn linked_rail_make_local_omit_and_rejoin_follow_the_feature_lifecycle() {
     let mut doc = linked_rail_document();
     apply_instance(
         &mut doc,
-        MechanicalChange::MakeFeatureLocal {
+        MechanicalChange::Pair(PairChange::MakeFeatureLocal {
             feature_id: "board:rail:0".into(),
             instance_id: "right".into(),
-        },
+        }),
     )
     .unwrap();
     let pair = &pairs(&doc)[0];
@@ -1750,11 +1756,11 @@ fn linked_rail_make_local_omit_and_rejoin_follow_the_feature_lifecycle() {
         .anchor = 0.9;
     apply_instance(
         &mut doc,
-        MechanicalChange::RejoinFeatureMember {
+        MechanicalChange::Pair(PairChange::RejoinFeatureMember {
             feature_id: "board:rail:0".into(),
             instance_id: "right".into(),
             source_instance_id: "left".into(),
-        },
+        }),
     )
     .unwrap();
     let pair = &pairs(&doc)[0];
@@ -1768,10 +1774,10 @@ fn linked_rail_make_local_omit_and_rejoin_follow_the_feature_lifecycle() {
     // Omit removes the rail from one half only.
     apply_instance(
         &mut doc,
-        MechanicalChange::OmitFeatureMember {
+        MechanicalChange::Pair(PairChange::OmitFeatureMember {
             feature_id: "board:rail:0".into(),
             instance_id: "right".into(),
-        },
+        }),
     )
     .unwrap();
     assert!(visible_rail(&doc, "right").is_none());
@@ -1784,9 +1790,9 @@ fn moving_a_linked_rail_updates_the_pair_value_and_reset_removes_it_from_both_ha
     let mut doc = linked_rail_document();
     apply_instance(
         &mut doc,
-        MechanicalChange::SetMagneticRailPlacement {
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
             rails: vec![rail("board:rail:0", 0.4)],
-        },
+        }),
     )
     .unwrap();
     let pair = &pairs(&doc)[0];
@@ -1802,7 +1808,11 @@ fn moving_a_linked_rail_updates_the_pair_value_and_reset_removes_it_from_both_ha
     assert_eq!(stored_rail.anchor, 0.4);
     assert_eq!(visible_rail(&doc, "right").unwrap().anchor, 0.4);
 
-    apply_instance(&mut doc, MechanicalChange::ResetMagneticRailPlacement).unwrap();
+    apply_instance(
+        &mut doc,
+        MechanicalChange::MagneticRail(MagneticRailChange::Reset),
+    )
+    .unwrap();
     assert!(
         !pairs(&doc)[0]
             .features
@@ -1820,16 +1830,16 @@ fn remove_magnetic_rail_placement_unpins_one_anchor_without_disturbing_siblings(
     use_magnetic_rails(doc.mechanical.as_mut().unwrap());
     apply_change(
         &mut doc,
-        MechanicalChange::SetMagneticRailPlacement {
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
             rails: vec![rail("board:rail:0", 0.25), rail("board:rail:1", 0.65)],
-        },
+        }),
     )
     .unwrap();
     let changed = apply_change(
         &mut doc,
-        MechanicalChange::RemoveMagneticRailPlacement {
+        MechanicalChange::MagneticRail(MagneticRailChange::Remove {
             rail_id: "board:rail:0".into(),
-        },
+        }),
     )
     .unwrap();
     assert!(changed.contains(&"board:rail:0".to_string()));
@@ -1839,9 +1849,9 @@ fn remove_magnetic_rail_placement_unpins_one_anchor_without_disturbing_siblings(
 
     apply_change(
         &mut doc,
-        MechanicalChange::RemoveMagneticRailPlacement {
+        MechanicalChange::MagneticRail(MagneticRailChange::Remove {
             rail_id: "board:rail:1".into(),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(stored(&doc).magnetic_rails, None);
@@ -1850,9 +1860,9 @@ fn remove_magnetic_rail_placement_unpins_one_anchor_without_disturbing_siblings(
         &mut doc,
         board_target(),
         true,
-        [MechanicalChange::RemoveMagneticRailPlacement {
+        [MechanicalChange::MagneticRail(MagneticRailChange::Remove {
             rail_id: "missing".into(),
-        }],
+        })],
     );
 }
 
@@ -1872,17 +1882,19 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
     }
     apply_change(
         &mut doc,
-        MechanicalChange::SetMountCollection {
+        MechanicalChange::Mount(MountChange::SetMountCollection {
             collection: MountCollection::Closure,
             mounts: vec![mount("m1", 2.0, 2.0), mount("m2", 10.0, 2.0)],
-        },
+        }),
     )
     .unwrap();
     apply_change(
         &mut doc,
-        MechanicalChange::SetClosureMountPins {
-            pinned_ids: vec!["m1".into(), "m2".into(), "m1".into()],
-        },
+        MechanicalChange::Mount(MountChange::SetClosurePins(vec![
+            "m1".into(),
+            "m2".into(),
+            "m1".into(),
+        ])),
     )
     .unwrap();
     assert_eq!(
@@ -1893,17 +1905,17 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
         &mut doc,
         board_target(),
         true,
-        [MechanicalChange::SetClosureMountPins {
-            pinned_ids: vec!["".into()],
-        }],
+        [MechanicalChange::Mount(MountChange::SetClosurePins(vec![
+            "".into(),
+        ]))],
     );
 
     apply_change(
         &mut doc,
-        MechanicalChange::SetMountCollection {
+        MechanicalChange::Mount(MountChange::SetMountCollection {
             collection: MountCollection::Closure,
             mounts: vec![mount("m1", 2.0, 2.0)],
-        },
+        }),
     )
     .unwrap();
     assert_eq!(
@@ -1913,10 +1925,10 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
 
     apply_change(
         &mut doc,
-        MechanicalChange::RemoveMount {
+        MechanicalChange::Mount(MountChange::Remove {
             collection: MountCollection::Closure,
             mount_id: "m1".into(),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(stored(&doc).pinned_closure_mount_ids, Some(Vec::new()));
@@ -1974,13 +1986,13 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
             &board_contours,
             &MechanicalEdit {
                 target: board_target_for("board-left"),
-                change: MechanicalChange::LinkMirrorPair {
+                change: MechanicalChange::Pair(PairChange::Link {
                     pair_id: "pair-split".into(),
                     members: ["left".into(), "right".into()],
                     mapping: pose(0.0, 0.0, 0.0),
                     construction_source: "left".into(),
                     correspondences: Vec::new(),
-                },
+                }),
                 mounting_hole: Some(Box::new(mounting_hole_template())),
             },
         )
@@ -2006,7 +2018,7 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
                 target: MechanicalTarget::Instance {
                     instance_id: "left".into(),
                 },
-                change: MechanicalChange::SetMagneticRailPlacement {
+                change: MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement {
                     rails: vec![MagneticRailAnchor {
                         id: "rail:shared".into(),
                         region_id: seed_left.region_id,
@@ -2017,7 +2029,7 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
                         unlinked: false,
                         suppressed: false,
                     }],
-                },
+                }),
                 mounting_hole: Some(Box::new(mounting_hole_template())),
             },
         )
@@ -2039,10 +2051,10 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
             target: MechanicalTarget::Instance {
                 instance_id: "right".into(),
             },
-            change: MechanicalChange::MakeFeatureLocal {
+            change: MechanicalChange::Pair(PairChange::MakeFeatureLocal {
                 feature_id: "rail:shared".into(),
                 instance_id: "right".into(),
-            },
+            }),
             mounting_hole: Some(Box::new(mounting_hole_template())),
         },
     )
@@ -2079,10 +2091,10 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
             target: MechanicalTarget::Instance {
                 instance_id: "left".into(),
             },
-            change: MechanicalChange::OmitFeatureMember {
+            change: MechanicalChange::Pair(PairChange::OmitFeatureMember {
                 feature_id: "rail:shared".into(),
                 instance_id: "left".into(),
-            },
+            }),
             mounting_hole: Some(Box::new(mounting_hole_template())),
         },
     )
@@ -2125,9 +2137,9 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
             target: MechanicalTarget::Instance {
                 instance_id: "left".into(),
             },
-            change: MechanicalChange::UnlinkMirrorPair {
+            change: MechanicalChange::Pair(PairChange::Unlink {
                 instance_id: "left".into(),
-            },
+            }),
             mounting_hole: Some(Box::new(mounting_hole_template())),
         },
     )
@@ -2819,10 +2831,10 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
     };
     apply_change(
         &mut doc,
-        MechanicalChange::AdoptClosurePositions(vec![ClosureMount::new(
+        MechanicalChange::Mount(MountChange::AdoptClosurePositions(vec![ClosureMount::new(
             ClosureMountKind::GasketScrew,
             outboard_gasket_screw.clone(),
-        )]),
+        )])),
     )
     .unwrap();
     assert!(
@@ -2838,13 +2850,13 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddSuggestedClosureMounts(vec![ClosureMount::new(
+            MechanicalChange::Mount(MountChange::AddSuggestedClosures(vec![ClosureMount::new(
                 ClosureMountKind::GasketScrew,
                 outboard_gasket_screw.clone()
-            )]),
+            )])),
         )
         .is_err(),
-        "AddSuggestedClosureMounts must reject Gasket mounts"
+        "AddSuggestedClosures must reject Gasket mounts"
     );
 
     // Seed a custom suspension mount and a second gasket screw to verify
@@ -3013,10 +3025,10 @@ fn gasket_support_placement_validates_associations_and_dimensions() {
         let before = doc.clone();
         let error = apply_change(
             &mut doc,
-            MechanicalChange::SetGasketSupportPlacement {
+            MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
                 support_id: "board:0".into(),
                 anchors,
-            },
+            }),
         )
         .expect_err(name);
         assert!(error.contains(field), "{name}: {error:?} names {field}");
@@ -3026,10 +3038,10 @@ fn gasket_support_placement_validates_associations_and_dimensions() {
     let mut doc = gasket_document();
     apply_change(
         &mut doc,
-        MechanicalChange::SetGasketSupportPlacement {
+        MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
             support_id: "board:0".into(),
             anchors: vec![valid()],
-        },
+        }),
     )
     .unwrap();
     let anchors = &stored(&doc).gasket_supports;
@@ -3047,10 +3059,10 @@ fn gasket_support_placement_keeps_saved_non_standard_lengths() {
         moved.anchor = 0.4;
         apply_change(
             &mut doc,
-            MechanicalChange::SetGasketSupportPlacement {
+            MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
                 support_id: "board:0".into(),
                 anchors: vec![moved],
-            },
+            }),
         )
         .unwrap_or_else(|error| panic!("{length} mm position-only drag: {error}"));
         let anchors = &stored(&doc).gasket_supports;
@@ -3060,12 +3072,11 @@ fn gasket_support_placement_keeps_saved_non_standard_lengths() {
         let before = doc.clone();
         let error = apply_change(
             &mut doc,
-            MechanicalChange::SetGasketSupportDimension {
+            MechanicalChange::GasketSupport(GasketSupportChange::SetLength {
                 support_id: "board:0".into(),
                 anchors: vec![saved()],
-                field: MechanicalDimension::GasketSupportLength,
                 value: length,
-            },
+            }),
         )
         .expect_err("editing the length still requires a standard cut length");
         assert!(!error.is_empty());
@@ -3133,7 +3144,7 @@ fn magnetic_rail_placement_errors_name_the_rail_and_field() {
         let before = doc.clone();
         let error = apply_change(
             &mut doc,
-            MechanicalChange::SetMagneticRailPlacement { rails },
+            MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }),
         )
         .expect_err(name);
         assert!(error.contains(field), "{name}: {error:?} names {field}");
@@ -3144,26 +3155,31 @@ fn magnetic_rail_placement_errors_name_the_rail_and_field() {
 #[test]
 fn closure_thread_rejects_empty_designations() {
     let mut doc = document();
-    // Rejected before the hardware lookup, so no internal gasket is needed.
+    // The thread designation is validated as part of the architecture: an
+    // empty or blank designation is rejected by hardware validation.
+    fn with_thread(thread: &str) -> EnclosureArchitecture {
+        let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+        if let EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
+            if let CaseClosureSpec::Screws { hardware, .. } = closure {
+                hardware.thread = thread.to_owned();
+            }
+        }
+        architecture
+    }
     for thread in ["", "   "] {
         assert!(
-            apply_change(&mut doc, MechanicalChange::SetClosureThread(thread.into())).is_err(),
+            apply_change(
+                &mut doc,
+                MechanicalChange::SetArchitecture(with_thread(thread))
+            )
+            .is_err(),
             "{thread:?} must error"
         );
     }
-    // Without hardware, a real designation still errors on the lookup.
-    assert!(
-        apply_change(
-            &mut doc,
-            MechanicalChange::SetClosureThread("M2 × 0.4".into())
-        )
-        .is_err()
-    );
-    doc.mechanical.as_mut().unwrap().architecture =
-        EnclosureArchitecture::plate_tab_gasket_default();
+    // A valid designation commits and is stored.
     apply_change(
         &mut doc,
-        MechanicalChange::SetClosureThread("  M2.5 × 0.45 ".into()),
+        MechanicalChange::SetArchitecture(with_thread("M2.5 × 0.45")),
     )
     .unwrap();
     assert_eq!(screw_hardware(&doc).thread, "M2.5 × 0.45");
@@ -3184,20 +3200,20 @@ fn mount_positions_enforce_the_coordinate_limit() {
     let before = doc.clone();
     let error = apply_change(
         &mut doc,
-        MechanicalChange::SetMountCollection {
+        MechanicalChange::Mount(MountChange::SetMountCollection {
             collection: MountCollection::Suspension,
             mounts: vec![mount(limit + 1.0, 0.0)],
-        },
+        }),
     )
     .expect_err("over-limit collection");
     assert!(error.contains("1,000,000"), "{error:?} names the limit");
     assert_eq!(doc, before);
     apply_change(
         &mut doc,
-        MechanicalChange::SetMountCollection {
+        MechanicalChange::Mount(MountChange::SetMountCollection {
             collection: MountCollection::Suspension,
             mounts: vec![mount(limit, -limit)],
-        },
+        }),
     )
     .unwrap();
     for at in [
@@ -3213,11 +3229,11 @@ fn mount_positions_enforce_the_coordinate_limit() {
         assert!(
             apply_change(
                 &mut doc,
-                MechanicalChange::SetMountPosition {
+                MechanicalChange::Mount(MountChange::SetPosition {
                     collection: MountCollection::Suspension,
                     mount_id: "m".into(),
                     at,
-                },
+                }),
             )
             .is_err(),
             "{at:?} must error"
@@ -3225,11 +3241,11 @@ fn mount_positions_enforce_the_coordinate_limit() {
     }
     apply_change(
         &mut doc,
-        MechanicalChange::SetMountPosition {
+        MechanicalChange::Mount(MountChange::SetPosition {
             collection: MountCollection::Suspension,
             mount_id: "m".into(),
             at: Vec2 { x: 1.0, y: 2.0 },
-        },
+        }),
     )
     .unwrap();
     assert_eq!(stored(&doc).mounts[0].at, Vec2 { x: 1.0, y: 2.0 });
@@ -3243,28 +3259,28 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddMount {
+            MechanicalChange::Mount(MountChange::Add {
                 collection: MountCollection::Closure,
-            },
+            }),
         )
         .is_err()
     );
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetMountCollection {
+            MechanicalChange::Mount(MountChange::SetMountCollection {
                 collection: MountCollection::Closure,
                 mounts: vec![stale_closure_mount("closure:x")],
-            },
+            }),
         )
         .is_err()
     );
     // Suspension mounts stay available there.
     apply_change(
         &mut doc,
-        MechanicalChange::AddMount {
+        MechanicalChange::Mount(MountChange::Add {
             collection: MountCollection::Suspension,
-        },
+        }),
     )
     .unwrap();
 
@@ -3280,19 +3296,19 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     assert!(
         apply_change(
             &mut screws,
-            MechanicalChange::AddMount {
+            MechanicalChange::Mount(MountChange::Add {
                 collection: MountCollection::Closure,
-            },
+            }),
         )
         .is_err(),
         "a free-form screw closure is not addable on a gasket enclosure"
     );
     apply_change(
         &mut screws,
-        MechanicalChange::SetMountCollection {
+        MechanicalChange::Mount(MountChange::SetMountCollection {
             collection: MountCollection::Closure,
             mounts: vec![stale_closure_mount("closure:outline-0:0")],
-        },
+        }),
     )
     .expect("a screw closure position is editable on a gasket enclosure");
 
@@ -3311,10 +3327,10 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     magnets.mechanical.as_mut().unwrap().architecture = architecture;
     apply_change(
         &mut magnets,
-        MechanicalChange::SetMountCollection {
+        MechanicalChange::Mount(MountChange::SetMountCollection {
             collection: MountCollection::Closure,
             mounts: vec![stale_closure_mount("magnet:outline-0:0")],
-        },
+        }),
     )
     .unwrap();
 
@@ -3327,10 +3343,10 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     assert!(
         apply_change(
             &mut legacy,
-            MechanicalChange::RemoveMount {
+            MechanicalChange::Mount(MountChange::Remove {
                 collection: MountCollection::Suspension,
                 mount_id: "case-mechanical-mount-9".into(),
-            },
+            }),
         )
         .is_err()
     );
@@ -3339,41 +3355,40 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
         vec![stale_closure_mount("case-mechanical-mount-9")];
     apply_change(
         &mut rigid,
-        MechanicalChange::RemoveMount {
+        MechanicalChange::Mount(MountChange::Remove {
             collection: MountCollection::Suspension,
             mount_id: "case-mechanical-mount-9".into(),
-        },
+        }),
     )
     .unwrap();
 }
 
 #[test]
 fn closure_insert_preset_clamps_to_the_shorter_insert() {
+    // Stretch the thread start and lead-in past a short insert, then apply
+    // the m2-3 insert preset through the architecture hardware.
+    fn preset_architecture(doc: &ProjectDoc) -> EnclosureArchitecture {
+        let mut hardware = screw_hardware(doc).clone();
+        hardware.thread_start = 4.5;
+        hardware.seat_lead_depth = 4.0;
+        let hardware = hardware
+            .with_insert_preset("m2-3")
+            .expect("a known insert preset");
+        let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+        if let EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
+            *closure = CaseClosureSpec::Screws {
+                hardware_id: None,
+                hardware: Box::new(hardware),
+            };
+        }
+        architecture
+    }
+
     let mut doc = document();
     doc.mechanical.as_mut().unwrap().architecture =
         EnclosureArchitecture::plate_tab_gasket_default();
-    // Stretch the thread start and lead-in past a short insert.
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::ClosureThreadStart,
-            value: 4.5,
-        },
-    )
-    .unwrap();
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::ClosureSeatLeadDepth,
-            value: 4.0,
-        },
-    )
-    .unwrap();
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetClosureInsertPreset("m2-3".into()),
-    )
-    .unwrap();
+    let architecture = preset_architecture(&doc);
+    apply_change(&mut doc, MechanicalChange::SetArchitecture(architecture)).unwrap();
     let hardware = screw_hardware(&doc);
     assert_eq!(hardware.insert_length, 3.0);
     assert_eq!(hardware.thread_start, 2.5);
@@ -3382,14 +3397,26 @@ fn closure_insert_preset_clamps_to_the_shorter_insert() {
     assert_close(hardware.seat_lead_depth, 3.45);
 
     // A same-size preset leaves healthy values alone.
+    fn plain_preset_architecture(doc: &ProjectDoc) -> EnclosureArchitecture {
+        let hardware = screw_hardware(doc)
+            .clone()
+            .with_insert_preset("m2-3")
+            .expect("a known insert preset");
+        let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+        if let EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
+            *closure = CaseClosureSpec::Screws {
+                hardware_id: None,
+                hardware: Box::new(hardware),
+            };
+        }
+        architecture
+    }
+
     let mut doc = document();
     doc.mechanical.as_mut().unwrap().architecture =
         EnclosureArchitecture::plate_tab_gasket_default();
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetClosureInsertPreset("m2-3".into()),
-    )
-    .unwrap();
+    let architecture = plain_preset_architecture(&doc);
+    apply_change(&mut doc, MechanicalChange::SetArchitecture(architecture)).unwrap();
     let hardware = screw_hardware(&doc);
     assert_eq!(hardware.thread_start, 0.2);
     assert_eq!(hardware.seat_lead_depth, 0.25);

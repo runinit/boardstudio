@@ -4,7 +4,9 @@
 //! not depend on the engine (a dev-dependency cycle would hold its test binary back until the
 //! whole engine graph is built).
 
-use boardstudio_core_engine::mechanical::change::MechanicalFeatureCorrespondence;
+use boardstudio_core_engine::mechanical::change::{
+    MagneticRailChange, MechanicalFeatureCorrespondence, MountChange, MountCollection, PairChange,
+};
 use boardstudio_core_engine::mechanical::clearance::project_owned_closure_clearance;
 use boardstudio_core_engine::mechanical::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 use boardstudio_core_engine::model::{
@@ -240,7 +242,7 @@ fn correspondence() -> MechanicalFeatureCorrespondence {
 fn link_edit(target: MechanicalTarget, pair_id: &str, source: &str) -> MechanicalEdit {
     MechanicalEdit {
         target,
-        change: MechanicalChange::LinkMirrorPair {
+        change: MechanicalChange::Pair(PairChange::Link {
             pair_id: pair_id.into(),
             members: ["left".into(), "right".into()],
             mapping: Pose2 {
@@ -249,7 +251,7 @@ fn link_edit(target: MechanicalTarget, pair_id: &str, source: &str) -> Mechanica
             },
             construction_source: source.into(),
             correspondences: vec![correspondence()],
-        },
+        }),
         mounting_hole: Some(Box::new(hole_template())),
     }
 }
@@ -283,7 +285,6 @@ fn an_end_to_end_link_commits_and_one_undo_restores_the_document() {
 
 // ---- magnetic closures: placement, pair lifecycle and single-Undo batches ----------------------
 
-use boardstudio_core_engine::mechanical::change::MechanicalMountCollection;
 use boardstudio_core_engine::model::{
     CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketPlacement,
     MagneticRailAnchor, MechanicalFeatureState, MechanicalFeatureValue, MechanicalMirrorPair,
@@ -313,7 +314,10 @@ fn rail(id: &str, anchor: f64) -> MagneticRailAnchor {
 }
 
 fn place_rails(target: MechanicalTarget, rails: Vec<MagneticRailAnchor>) -> MechanicalEdit {
-    plain_edit(target, MechanicalChange::SetMagneticRailPlacement { rails })
+    plain_edit(
+        target,
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }),
+    )
 }
 
 fn plain_edit(target: MechanicalTarget, change: MechanicalChange) -> MechanicalEdit {
@@ -404,9 +408,9 @@ fn linked_magnetic_pair(spec: CaseClosureSpec, closure_mounts: Vec<ClosureMount>
     let mut engine = CoreEngine::new();
     assert!(engine.open(before).is_ok(), "open must succeed");
     let mut link = link_edit(board_target(), "pair-left-right", "left");
-    if let MechanicalChange::LinkMirrorPair {
+    if let MechanicalChange::Pair(PairChange::Link {
         correspondences, ..
-    } = &mut link.change
+    }) = &mut link.change
     {
         correspondences.extend(closure_mounts.iter().map(|mount| {
             MechanicalFeatureCorrespondence {
@@ -481,7 +485,7 @@ fn single_board_magnetic_rail_placement_and_reset_commit_and_undo_as_one_step() 
         "reset",
         vec![plain_edit(
             board_target(),
-            MechanicalChange::ResetMagneticRailPlacement,
+            MechanicalChange::MagneticRail(MagneticRailChange::Reset),
         )],
     )
     .unwrap();
@@ -526,10 +530,10 @@ fn mirrored_magnetic_rails_link_localize_omit_and_rejoin_with_atomic_undo() {
         vec![
             plain_edit(
                 instance_target("left"),
-                MechanicalChange::MakeFeatureLocal {
+                MechanicalChange::Pair(PairChange::MakeFeatureLocal {
                     feature_id: RAIL.into(),
                     instance_id: "right".into(),
-                },
+                }),
             ),
             place_rails(instance_target("right"), vec![rail(RAIL, 0.7)]),
         ],
@@ -549,10 +553,10 @@ fn mirrored_magnetic_rails_link_localize_omit_and_rejoin_with_atomic_undo() {
         "omit",
         vec![plain_edit(
             instance_target("left"),
-            MechanicalChange::OmitFeatureMember {
+            MechanicalChange::Pair(PairChange::OmitFeatureMember {
                 feature_id: RAIL.into(),
                 instance_id: "right".into(),
-            },
+            }),
         )],
     )
     .unwrap();
@@ -563,11 +567,11 @@ fn mirrored_magnetic_rails_link_localize_omit_and_rejoin_with_atomic_undo() {
         "rejoin",
         vec![plain_edit(
             instance_target("left"),
-            MechanicalChange::RejoinFeatureMember {
+            MechanicalChange::Pair(PairChange::RejoinFeatureMember {
                 feature_id: RAIL.into(),
                 instance_id: "right".into(),
                 source_instance_id: "left".into(),
-            },
+            }),
         )],
     )
     .unwrap();
@@ -620,10 +624,10 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
         "move-magnet",
         vec![plain_edit(
             instance_target("left"),
-            MechanicalChange::SetMountCollection {
-                collection: MechanicalMountCollection::Closure,
+            MechanicalChange::Mount(MountChange::SetMountCollection {
+                collection: MountCollection::Closure,
                 mounts: vec![mount("magnet-1", 6.0, 5.0)],
-            },
+            }),
         )],
     )
     .unwrap();
@@ -649,10 +653,10 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
             vec![
                 plain_edit(
                     instance_target("left"),
-                    MechanicalChange::SetMountCollection {
-                        collection: MechanicalMountCollection::Closure,
+                    MechanicalChange::Mount(MountChange::SetMountCollection {
+                        collection: MountCollection::Closure,
                         mounts: vec![mount("magnet-1", 8.0, 5.0)],
-                    },
+                    }),
                 ),
                 place_rails(instance_target("left"), vec![rail(RAIL, 0.2)]),
             ],
@@ -686,9 +690,9 @@ fn remove_magnetic_rail_placement_and_pin_updates_commit_and_undo_through_engine
         "remove-one",
         vec![plain_edit(
             instance_target("left"),
-            MechanicalChange::RemoveMagneticRailPlacement {
+            MechanicalChange::MagneticRail(MagneticRailChange::Remove {
                 rail_id: "rail-a".into(),
-            },
+            }),
         )],
     )
     .unwrap();

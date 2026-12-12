@@ -311,40 +311,68 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
 mod tests {
     use super::*;
 
+    fn mount(hole_diameter: f64, boss_diameter: Option<f64>, height: Option<f64>) -> Mount {
+        Mount {
+            id: "m".into(),
+            at: Vec2 { x: 0.0, y: 0.0 },
+            kind: MountKind::Boss,
+            hole_diameter,
+            boss_diameter,
+            height,
+        }
+    }
+
+    fn default_hardware() -> InternalClosureHardware {
+        InternalClosureHardware::default_m2()
+    }
+
     #[test]
     fn dimensions_reject_zero_for_positive_fields_and_bound_both_coordinate_signs() {
         use MechanicalDimension::*;
-        for field in [
-            PlateThickness,
-            PcbThickness,
-            BottomThickness,
-            WallThickness,
-            MountHoleDiameter,
-            MountBossDiameter,
-            MountBossHeight,
-            ClosureRoof,
-        ] {
+        for field in [PlateThickness, PcbThickness, BottomThickness, WallThickness] {
             assert!(validate_dimension(field, 0.).is_err(), "{field:?}");
             assert!(validate_dimension(field, 0.1).is_ok(), "{field:?}");
         }
+        // Mount dimensions validate through the mount collection validator:
+        // hole/boss diameters and boss height must be positive.
+        assert!(validate_mounts([mount(2.2, None, None)].iter()).is_ok());
+        assert!(validate_mounts([mount(0., None, None)].iter()).is_err());
+        assert!(validate_mounts([mount(2.2, Some(0.), None)].iter()).is_err());
+        assert!(validate_mounts([mount(2.2, None, Some(0.))].iter()).is_err());
+        assert!(validate_mounts([mount(0.1, Some(0.3), Some(0.1))].iter()).is_ok());
+        // Closure roof thickness validates through the closure hardware.
+        let mut hardware = default_hardware();
+        hardware.roof = 0.0;
+        assert!(hardware.validate().is_err());
+        hardware.roof = 0.1;
+        assert!(hardware.validate().is_ok());
+        // Opening point coordinates are bounded by the coordinate limit, both signs.
         let limit = boardstudio_contracts::MAX_COORDINATE_MM;
+        let square = |limit_x: f64| {
+            [
+                Vec2 { x: 0.0, y: 0.0 },
+                Vec2 { x: limit_x, y: 0.0 },
+                Vec2 { x: limit_x, y: 3.0 },
+                Vec2 { x: 0.0, y: 3.0 },
+            ]
+        };
         for coordinate in [-limit - 1., limit + 1., f64::NAN, f64::INFINITY] {
-            assert!(validate_dimension(OpeningPointX, coordinate).is_err());
+            assert!(validate_opening_geometry(&square(coordinate), 0., 1., "Opening", 0).is_err());
         }
-        assert!(validate_dimension(OpeningPointX, -limit).is_ok());
-        assert!(validate_dimension(OpeningPointX, limit).is_ok());
-        assert!(validate_dimension(HardwareQuantity, 1.5).is_err());
-        assert!(validate_dimension(HardwareQuantity, f64::from(u32::MAX) + 1.).is_err());
+        assert!(validate_opening_geometry(&square(-limit), 0., 1., "Opening", 0).is_ok());
+        assert!(validate_opening_geometry(&square(limit), 0., 1., "Opening", 0).is_ok());
         assert!(validate_dimension(BottomFoamThickness, 0.).is_ok());
+        // Gasket support cut lengths must be standard: >= 20 mm in 10 mm steps.
+        let standard = crate::mechanical::rules::is_standard_gasket_support_length;
         for bad_gasket_len in [0., 5., 10., 15., 19.9, 25., 32., f64::NAN] {
             assert!(
-                validate_dimension(GasketSupportLength, bad_gasket_len).is_err(),
+                !standard(bad_gasket_len),
                 "expected {bad_gasket_len} to be rejected"
             );
         }
         for good_gasket_len in [20., 30., 40., 80., 120.] {
             assert!(
-                validate_dimension(GasketSupportLength, good_gasket_len).is_ok(),
+                standard(good_gasket_len),
                 "expected {good_gasket_len} to be accepted"
             );
         }
@@ -352,31 +380,98 @@ mod tests {
 
     #[test]
     fn closure_dimensions_name_their_field() {
-        use MechanicalDimension::*;
-        for (field, label) in [
-            (ClosureThreadDiameter, "Closure thread diameter"),
-            (ClosurePitch, "Closure thread pitch"),
-            (ClosureHeadDiameter, "Closure head diameter"),
-            (ClosureHeadHeight, "Closure head height"),
-            (ClosureHoleDiameter, "Closure hole diameter"),
-            (ClosureInsertDiameter, "Closure insert diameter"),
-            (ClosureInsertLength, "Closure insert length"),
-            (ClosureSeatDiameter, "Closure seat diameter"),
-            (ClosureSeatDepth, "Closure seat depth"),
-            (ClosureEngagement, "Closure thread engagement"),
-            (ClosureBottomingClearance, "Closure bottoming clearance"),
-            (ClosureRoof, "Closure roof thickness"),
-            (ClosureSurround, "Closure surround thickness"),
-            (ClosureSeatLeadDepth, "Closure seat lead-in depth"),
-            (ClosureSeatLeadDiameter, "Closure seat lead-in diameter"),
-            (ClosureBearingThickness, "Closure bearing thickness"),
+        for (set, label) in [
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.thread_diameter = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware thread_diameter",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.pitch = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware pitch",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.head_diameter = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware head_diameter",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.head_height = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware head_height",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.hole_diameter = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware hole_diameter",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.insert_diameter = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware insert_diameter",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.insert_length = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware insert_length",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.seat_diameter = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware seat_diameter",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.seat_depth = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware seat_depth",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.engagement = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware engagement",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.bottoming_clearance = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware bottoming_clearance",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.roof = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware roof",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.surround = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware surround",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.seat_lead_depth = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware seat_lead_depth",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.seat_lead_diameter = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware seat_lead_diameter",
+            ),
+            (
+                (|hardware: &mut InternalClosureHardware| hardware.bearing_thickness = 0.0)
+                    as fn(&mut InternalClosureHardware),
+                "Closure hardware bearing_thickness",
+            ),
         ] {
-            let error = validate_dimension(field, 0.0).expect_err("zero rejected");
-            assert!(error.contains(label), "{field:?}: {error:?} names {label}");
-            assert!(validate_dimension(field, 0.1).is_ok(), "{field:?} accepts");
+            let mut hardware = default_hardware();
+            set(&mut hardware);
+            let error = hardware.validate().expect_err("zero rejected");
+            assert!(error.contains(label), "{error:?} names {label}");
         }
+        // A known-good hardware validates clean.
+        assert!(default_hardware().validate().is_ok());
         // Non-closure positive fields keep the generic message.
-        let error = validate_dimension(PlateThickness, 0.0).expect_err("zero rejected");
+        let error = validate_dimension(MechanicalDimension::PlateThickness, 0.0)
+            .expect_err("zero rejected");
         assert!(
             !error.contains("Closure"),
             "generic message names no closure field: {error:?}"

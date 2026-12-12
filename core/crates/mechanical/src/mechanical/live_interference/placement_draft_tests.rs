@@ -6,7 +6,9 @@ use crate::test_support::{
     assert_close, assert_point, edit_configuration, hardware, mirror_pair, mounting_hole_template,
     pair_construction_fixture, part_at, pose, rect_points as rect, rectangle, switch_document,
 };
-use boardstudio_model::mechanical::change::MechanicalTarget;
+use boardstudio_model::mechanical::change::{
+    GasketSupportChange, MagneticRailChange, MechanicalTarget, MountChange, PairChange,
+};
 use serde_json::json;
 
 fn v(x: f64, y: f64) -> Vec2 {
@@ -758,7 +760,9 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
         edits.iter().all(|edit| edit.target == board_target()
             && edit.mounting_hole.as_deref() == Some(&template))
     );
-    let MechanicalChange::SetMountCollection { collection, mounts } = &edits[0].change else {
+    let MechanicalChange::Mount(MountChange::SetMountCollection { collection, mounts }) =
+        &edits[0].change
+    else {
         panic!("{:?}", edits[0].change);
     };
     assert_eq!(*collection, MountCollection::Closure);
@@ -766,10 +770,10 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
         mounts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["c1", "c2"]
     );
-    let MechanicalChange::SetGasketSupportPlacement {
+    let MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
         support_id,
         anchors,
-    } = &edits[1].change
+    }) = &edits[1].change
     else {
         panic!("{:?}", edits[1].change);
     };
@@ -808,13 +812,13 @@ fn unlinking_a_physical_gasket_materializes_the_selected_half_before_resizing_it
         support: gasket.clone(),
     });
     assert!(matches!(&edited.commit_edits(&base, &target, None)[..],
-        [MechanicalEdit { change: MechanicalChange::SetGasketSupportPlacement { anchors, .. }, .. }] if anchors.len() == 1));
+        [MechanicalEdit { change: MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { anchors, .. }), .. }] if anchors.len() == 1));
     gasket.unlinked = true;
     edited.place(PlacementItem::GasketSupport { support: gasket });
     let edits = edited.commit_edits(&base, &target, None);
     assert!(matches!(&edits[..], [
-        MechanicalEdit { change: MechanicalChange::MakeFeatureLocal { feature_id, instance_id }, .. },
-        MechanicalEdit { change: MechanicalChange::SetGasketSupportPlacement { anchors, .. }, .. }
+        MechanicalEdit { change: MechanicalChange::Pair(PairChange::MakeFeatureLocal { feature_id, instance_id }), .. },
+        MechanicalEdit { change: MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { anchors, .. }), .. }
     ] if instance_id == "left" && feature_id == "left:0" && anchors.len() == 1 && anchors[0].unlinked));
 }
 
@@ -853,11 +857,11 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
     let mut failing = edits.clone();
     failing.push(MechanicalEdit {
         target: board_target(),
-        change: MechanicalChange::SetMountPosition {
+        change: MechanicalChange::Mount(MountChange::SetPosition {
             collection: MountCollection::Suspension,
             mount_id: "missing".into(),
             at: v(1.0, 1.0),
-        },
+        }),
         mounting_hole: None,
     });
     assert!(
@@ -1103,10 +1107,10 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
     assert!(
         edits.iter().any(|edit| matches!(
             &edit.change,
-            MechanicalChange::SetMountCollection {
+            MechanicalChange::Mount(MountChange::SetMountCollection {
                 collection: MountCollection::Closure,
                 ..
-            }
+            })
         )),
         "gasket screw commit uses the ordinary collection lowering: {edits:?}"
     );
@@ -1214,10 +1218,10 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
             &board_contours,
             &[MechanicalEdit {
                 target: board_target(),
-                change: MechanicalChange::SetMountCollection {
+                change: MechanicalChange::Mount(MountChange::SetMountCollection {
                     collection: MountCollection::Closure,
                     mounts,
-                },
+                }),
                 mounting_hole: Some(Box::new(mounting_hole_template())),
             }],
             &MechanicalIdentityLedger::default(),
@@ -1534,13 +1538,15 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
     assert_eq!(edits.len(), 3);
     assert!(matches!(
         edits[1].change,
-        MechanicalChange::SetGasketSupportPlacement { .. }
+        MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { .. })
     ));
     assert!(matches!(
         edits[0].change,
-        MechanicalChange::SetMountCollection { .. }
+        MechanicalChange::Mount(MountChange::SetMountCollection { .. })
     ));
-    let MechanicalChange::SetMagneticRailPlacement { rails } = &edits[2].change else {
+    let MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) =
+        &edits[2].change
+    else {
         panic!("missing rail edit");
     };
     assert_eq!(rails.len(), 1);
@@ -1554,7 +1560,7 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
         next.commit_edits(&before_unpin, &board_target(), None)
             .as_slice(),
         [MechanicalEdit {
-            change: MechanicalChange::RemoveMagneticRailPlacement { rail_id },
+            change: MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }),
             ..
         }] if rail_id == "pinned-rail"
     ));
@@ -1651,7 +1657,7 @@ fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_
     assert!(matches!(
         edits.as_slice(),
         [MechanicalEdit {
-            change: MechanicalChange::RemoveMagneticRailPlacement { rail_id },
+            change: MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }),
             ..
         }] if rail_id == &pinned_id
     ));
@@ -1867,7 +1873,8 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
     let edits = next.commit_edits(&base, &target, Some(&mounting_hole_template()));
     assert!(edits.iter().any(|edit| matches!(
         &edit.change,
-        MechanicalChange::SetClosureMountPins { pinned_ids } if pinned_ids == &vec![moved_id.clone()]
+        MechanicalChange::Mount(MountChange::SetClosurePins(pinned_ids))
+            if pinned_ids == &vec![moved_id.clone()]
     )));
     apply_batch_with_ledger(
         &mut document,
@@ -2544,7 +2551,7 @@ fn removing_rail_keeps_it_suppressed_across_regenerate_unpinned() {
     );
     assert!(edits.iter().any(|edit| matches!(
         &edit.change,
-        MechanicalChange::SetMagneticRailPlacement { rails }
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails })
             if rails.iter().any(|anchor| anchor.id == removed_id && anchor.suppressed)
     )));
 }
