@@ -291,8 +291,12 @@ fn closure_screws_have_matching_plate_holes_and_case_bosses() {
         .iter()
         .find(|body| body["body"]["id"] == "bottom")
         .unwrap();
-    let hole = &plate["body"]["mounts"][0];
-    assert_eq!(hole["kind"], "hole");
+    let hole = plate["body"]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == "hole:closure-1")
+        .unwrap();
     let ops = bottom["body"]["ops"].as_array().unwrap();
     let boss = ops.iter().find(|op| op["id"] == "boss:closure-1").unwrap();
     assert_eq!(boss["op"], "union-cylinder");

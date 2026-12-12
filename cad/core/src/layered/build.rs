@@ -211,7 +211,7 @@ fn has_legacy_features(input: &PreparedCaseIR) -> bool {
 }
 
 pub(super) fn is_pure_flat_sheet(input: &PreparedCaseIR) -> bool {
-    if input.body.kind != CaseKind::Plate || has_legacy_features(input) {
+    if input.body.effective_role() != BodyRole::Plate || has_legacy_features(input) {
         return false;
     }
     match input.body.ops.as_slice() {

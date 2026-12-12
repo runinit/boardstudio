@@ -9,8 +9,51 @@
             "clearance": 0.0,
             "id": "plate",
             "kind": "plate",
-            "mounts": [],
             "name": "plate",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 5.0,
+                "zMin": 3.5
+              }
+            ],
             "role": "plate",
             "thickness": 1.5,
             "wallThickness": 2.0,
@@ -256,10 +299,54 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "plate",
             "id": "plate-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "plate-foam",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 0.5,
+                "zMin": 0.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.5,
             "wallThickness": 2.0,
@@ -297,10 +384,106 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "bottom-foam",
+            "ops": [
+              {
+                "holes": [
+                  {
+                    "segments": [
+                      {
+                        "end": {
+                          "x": -12.299999952316284,
+                          "y": 8.56976056098938
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 12.299999952316284,
+                          "y": 8.56976056098938
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 17.299999952316284,
+                          "y": 1.4567925930023193
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 17.299999952316284,
+                          "y": -1.2999999523162842
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 12.299999952316284,
+                          "y": -8.25617527961731
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -12.299999952316284,
+                          "y": -8.25617527961731
+                        },
+                        "kind": "line"
+                      }
+                    ],
+                    "start": {
+                      "x": -12.299999952316284,
+                      "y": -8.25617527961731
+                    }
+                  }
+                ],
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": -1.6,
+                "zMin": -2.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.4,
             "wallThickness": 2.0,
@@ -375,8 +558,51 @@
             "clearance": 0.0,
             "id": "plate",
             "kind": "plate",
-            "mounts": [],
             "name": "plate",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 5.0,
+                "zMin": 3.5
+              }
+            ],
             "role": "plate",
             "thickness": 1.5,
             "wallThickness": 2.0,
@@ -622,10 +848,54 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "plate",
             "id": "plate-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "plate-foam",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 0.5,
+                "zMin": 0.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.5,
             "wallThickness": 2.0,
@@ -663,10 +933,106 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "bottom-foam",
+            "ops": [
+              {
+                "holes": [
+                  {
+                    "segments": [
+                      {
+                        "end": {
+                          "x": -12.600736141204834,
+                          "y": 8.299999952316284
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 12.18321681022644,
+                          "y": 8.299999952316284
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 17.299999952316284,
+                          "y": 1.2999999523162842
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 17.299999952316284,
+                          "y": -1.2999999523162842
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 12.18321681022644,
+                          "y": -8.299999952316284
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -12.600736141204834,
+                          "y": -8.299999952316284
+                        },
+                        "kind": "line"
+                      }
+                    ],
+                    "start": {
+                      "x": -12.600736141204834,
+                      "y": -8.299999952316284
+                    }
+                  }
+                ],
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": -1.6,
+                "zMin": -2.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.4,
             "wallThickness": 2.0,
@@ -741,8 +1107,51 @@
             "clearance": 0.0,
             "id": "plate",
             "kind": "plate",
-            "mounts": [],
             "name": "plate",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 5.0,
+                "zMin": 3.5
+              }
+            ],
             "role": "plate",
             "thickness": 1.5,
             "wallThickness": 2.0,
@@ -1009,10 +1418,54 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "plate",
             "id": "plate-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "plate-foam",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 0.5,
+                "zMin": 0.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.5,
             "wallThickness": 2.0,
@@ -1050,10 +1503,127 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "bottom-foam",
+            "ops": [
+              {
+                "holes": [
+                  {
+                    "segments": [
+                      {
+                        "end": {
+                          "x": -13.85770583152771,
+                          "y": 2.943706512451172
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 7.985426425933838,
+                          "y": 12.852868556976318
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 15.12972092628479,
+                          "y": 8.489495992660522
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 15.19775676727295,
+                          "y": 8.39791750907898
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 16.29656410217285,
+                          "y": 6.04151725769043
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 14.908777713775635,
+                          "y": -2.157656669616699
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 14.272981882095337,
+                          "y": -2.6331400871276855
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -7.570150375366211,
+                          "y": -12.542302131652832
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -14.493501663208008,
+                          "y": 2.4682230949401855
+                        },
+                        "kind": "line"
+                      }
+                    ],
+                    "start": {
+                      "x": -14.493501663208008,
+                      "y": 2.4682230949401855
+                    }
+                  }
+                ],
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": -1.6,
+                "zMin": -2.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.4,
             "wallThickness": 2.0,
@@ -1140,8 +1710,51 @@
             "clearance": 0.0,
             "id": "plate",
             "kind": "plate",
-            "mounts": [],
             "name": "plate",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 5.0,
+                "zMin": 3.5
+              }
+            ],
             "role": "plate",
             "thickness": 1.5,
             "wallThickness": 2.0,
@@ -1546,10 +2159,54 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "plate",
             "id": "plate-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "plate-foam",
+            "ops": [
+              {
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": 0.5,
+                "zMin": 0.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.5,
             "wallThickness": 2.0,
@@ -1587,10 +2244,120 @@
           "body": {
             "boardId": "narrow",
             "clearance": 0.0,
+            "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
             "kind": "plate",
-            "mounts": [],
             "name": "bottom-foam",
+            "ops": [
+              {
+                "holes": [
+                  {
+                    "segments": [
+                      {
+                        "end": {
+                          "x": -12.184474468231201,
+                          "y": 8.280065536499023
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -11.567015647888184,
+                          "y": 8.741835355758667
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 12.599750518798828,
+                          "y": 8.388757944107056
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 17.353603839874268,
+                          "y": 1.2237730026245117
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 17.353603839874268,
+                          "y": -1.3762269020080566
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 12.599750518798828,
+                          "y": -7.969499111175537
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": 11.98229169845581,
+                          "y": -8.43126893043518
+                        },
+                        "kind": "line"
+                      },
+                      {
+                        "end": {
+                          "x": -12.184474468231201,
+                          "y": -8.07819151878357
+                        },
+                        "kind": "line"
+                      }
+                    ],
+                    "start": {
+                      "x": -12.184474468231201,
+                      "y": -8.07819151878357
+                    }
+                  }
+                ],
+                "id": "plate:0",
+                "op": "extrude",
+                "outer": {
+                  "segments": [
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": -60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": 84.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    },
+                    {
+                      "end": {
+                        "x": -76.0,
+                        "y": 60.0
+                      },
+                      "kind": "line"
+                    }
+                  ],
+                  "start": {
+                    "x": -76.0,
+                    "y": 60.0
+                  }
+                },
+                "zMax": -1.6,
+                "zMin": -2.0
+              }
+            ],
             "role": "foam",
             "thickness": 0.4,
             "wallThickness": 2.0,
