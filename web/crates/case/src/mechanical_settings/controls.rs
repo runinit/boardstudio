@@ -1,4 +1,5 @@
 use super::*;
+use boardstudio_model::model::Vec2;
 
 pub(crate) fn gasket_anchor(support: &MechanicalGasketSupport) -> MechanicalGasketAnchor {
     MechanicalGasketAnchor {
@@ -67,20 +68,35 @@ pub(super) fn submit_settings_request(
     true
 }
 
-/// A numeric dimension field using the range Core accepts for `field`.
+/// Selects one axis of a point, so a single-coordinate field can commit the whole point.
+pub(crate) type Axis = fn(&mut Vec2) -> &mut f64;
+pub(crate) const AXIS_X: Axis = |point| &mut point.x;
+pub(crate) const AXIS_Y: Axis = |point| &mut point.y;
+
+pub(crate) fn with_axis(mut point: Vec2, axis: Axis, value: f64) -> Vec2 {
+    *axis(&mut point) = value;
+    point
+}
+
+/// A numeric field bounded by one of the `mechanical_rules` ranges.
+pub(crate) fn number(
+    label: &str,
+    unit: &'static str,
+    (min, max, step): FieldRange,
+    value: f64,
+    on_commit: impl FnMut(f64) + 'static,
+) -> Element {
+    rsx! { NumericField { key: "{label}", label: label.to_owned(), unit, value, min, max, step, on_commit } }
+}
+
+/// A top-level configuration dimension using the range Core accepts for `field`.
 pub(crate) fn dimension(
     label: &str,
     field: MechanicalDimension,
     value: f64,
-    mut on_commit: impl FnMut(f64) + 'static,
+    on_commit: impl FnMut(f64) + 'static,
 ) -> Element {
-    let (min, max, step) = dimension_range(field);
-    let unit = match field {
-        MechanicalDimension::HardwareQuantity => "pcs",
-        MechanicalDimension::BatteryAngle => "°",
-        _ => "mm",
-    };
-    rsx! { NumericField { key: "{label}", label: label.to_owned(), unit, value, min, max, step, on_commit: move |value: f64| on_commit(if field == MechanicalDimension::HardwareQuantity { value.round() } else { value }) } }
+    number(label, "mm", dimension_range(field), value, on_commit)
 }
 
 /// The patch a plate-foam (PCB-to-plate) toggle commits: off omits the layer

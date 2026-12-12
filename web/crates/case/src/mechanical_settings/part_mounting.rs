@@ -3,8 +3,8 @@
 //! One card per eligible board part (controllers, displays and other
 //! top-interface parts): a socket selector with a custom-height field and a
 //! `Stacked on` parent selector with a stack-clearance field. Every control
-//! commits a [`MechanicalSettingsPatch::SetPartSocket`] or
-//! [`MechanicalSettingsPatch::SetPartStackedOn`] patch; the pure helpers below
+//! commits a [`MechanicalSettingsPatch::PartMounting`] patch (`SetSocket` or
+//! `SetStackedOn`); the pure helpers below
 //! project rows and translate selector values so the components stay free of
 //! branching logic.
 use boardstudio_core_mechanical::mechanical::part_mounting_candidates;

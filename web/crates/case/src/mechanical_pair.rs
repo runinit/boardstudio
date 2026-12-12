@@ -13,7 +13,7 @@ pub use fingerprint::reviewed_fingerprint;
 use boardstudio_application::CoreEngine;
 use boardstudio_core_mechanical::mechanical::MechanicalTarget;
 use boardstudio_core_mechanical::mechanical::change::{
-    MechanicalChange, MechanicalEdit, MechanicalFeatureCorrespondence,
+    MechanicalChange, MechanicalEdit, MechanicalFeatureCorrespondence, PairChange,
 };
 use boardstudio_core_mechanical::mechanical::features;
 use boardstudio_core_mechanical::mechanical::inputs::{MechanicalInputs, effective_inputs};
@@ -108,11 +108,11 @@ fn pair_projection_with_inputs(
                 rejoin_fingerprint: reviewed_fingerprint(
                     document,
                     board_contours,
-                    &MechanicalChange::RejoinFeatureMember {
+                    &MechanicalChange::Pair(PairChange::RejoinFeatureMember {
                         feature_id: member.feature_id.clone(),
                         instance_id: instance_id.to_owned(),
                         source_instance_id: counterpart.clone(),
-                    },
+                    }),
                 )
                 .ok(),
             })
@@ -264,13 +264,13 @@ fn pair_link_options_with_inputs(
             // placeholder map would misstate a translated or rotated frame.
             let (preview, preview_note) = match review.derived_mapping {
                 Some(mapping) => {
-                    let reviewed = MechanicalChange::LinkMirrorPair {
+                    let reviewed = MechanicalChange::Pair(PairChange::Link {
                         pair_id: pair_id.clone(),
                         members: [instance_id.to_owned(), other.id.clone()],
                         mapping,
                         construction_source: review.construction_source.clone(),
                         correspondences: reviewed_correspondences.clone(),
-                    };
+                    });
                     match link_preview(
                         document,
                         board_contours,
@@ -294,7 +294,7 @@ fn pair_link_options_with_inputs(
             let reviewed_fingerprint = reviewed_fingerprint(
                 document,
                 board_contours,
-                &MechanicalChange::LinkMirrorPair {
+                &MechanicalChange::Pair(PairChange::Link {
                     pair_id: pair_id.clone(),
                     members: [instance_id.to_owned(), other.id.clone()],
                     mapping: review.derived_mapping.unwrap_or(Pose2 {
@@ -303,7 +303,7 @@ fn pair_link_options_with_inputs(
                     }),
                     construction_source: review.construction_source.clone(),
                     correspondences: reviewed_correspondences.clone(),
-                },
+                }),
             )
             .ok();
             Some(MechanicalPairLinkOption {
@@ -355,7 +355,7 @@ pub fn link_preview(
     change: &MechanicalChange,
     mounting_hole: Option<&PartDefinition>,
 ) -> Result<MechanicalLinkPreview, String> {
-    let MechanicalChange::LinkMirrorPair { members, .. } = change else {
+    let MechanicalChange::Pair(PairChange::Link { members, .. }) = change else {
         return Err("Only a reviewed link has a two-half preview.".into());
     };
     let mut core = CoreEngine::new();
@@ -533,13 +533,13 @@ pub fn reviewed_link_change(
             ),
         })
         .collect();
-    Some(MechanicalChange::LinkMirrorPair {
+    Some(MechanicalChange::Pair(PairChange::Link {
         pair_id: option.pair_id.clone(),
         members: [option.instance_id.clone(), option.other_instance_id.clone()],
         mapping,
         construction_source,
         correspondences,
-    })
+    }))
 }
 
 /// A short description of the durable-id matches a reviewed link would consolidate.
@@ -913,11 +913,11 @@ mod magnetic_rail_tests {
     #[test]
     fn rail_rejoin_fingerprint_tracks_the_authored_rail_value() {
         let doc = document();
-        let rejoin = MechanicalChange::RejoinFeatureMember {
+        let rejoin = MechanicalChange::Pair(PairChange::RejoinFeatureMember {
             feature_id: "rail-1-left".into(),
             instance_id: "left".into(),
             source_instance_id: "right".into(),
-        };
+        });
         let before = reviewed_fingerprint(&doc, &[], &rejoin).expect("fingerprint");
         assert!(before.contains("MagneticRail"), "{before}");
         assert_eq!(
@@ -996,7 +996,7 @@ mod magnetic_rail_tests {
             inst.construction_ownership =
                 boardstudio_model::model::MechanicalConstructionOwnership::Local;
         }
-        let change = MechanicalChange::LinkMirrorPair {
+        let change = MechanicalChange::Pair(PairChange::Link {
             pair_id: "pair-1".into(),
             members: ["left".into(), "right".into()],
             mapping: boardstudio_model::model::Pose2 {
@@ -1005,7 +1005,7 @@ mod magnetic_rail_tests {
             },
             construction_source: "left".into(),
             correspondences: Vec::new(),
-        };
+        });
         let preview = link_preview(&unlinked, &[], &change, None).expect("link preview");
         for half in &preview.members {
             assert!(

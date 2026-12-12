@@ -15,7 +15,7 @@ use crate::case_gesture_math::mount_radius;
 use crate::draft_mesh::{boss_cylinder_proxy, extruded_polygon_mesh, oriented_box_proxy};
 use crate::runtime::CadScene;
 use boardstudio_application::{Scope, SnapshotToken};
-use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     GasketSolidGeometry, MagnetPocketGeometry, MagneticRailGeometry, PlacementCandidate,
     PlacementEvaluation, PlacementGeometry, PlacementObstacle, PlacementObstacleKind,

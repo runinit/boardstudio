@@ -2,10 +2,12 @@
 use crate::mechanical_projection::{
     MechanicalLayerRow, body_role_slug, live_dimension_value, stackup_preview_rows_with_stack,
 };
+use crate::mechanical_rules::{GASKET_SUPPORT_LENGTH, GASKET_SUPPORT_WIDTH};
 use crate::mechanical_settings::{
-    Fields, MechanicalDimension, MechanicalGasketSupportRow, MechanicalSettingsPatch, Sender,
-    dimension, finding_list,
+    Fields, MechanicalGasketSupportRow, MechanicalSettingsPatch, Sender, dimension, finding_list,
+    number,
 };
+use boardstudio_core_mechanical::mechanical::change::GasketSupportChange;
 use boardstudio_model::model::{BodyRole, Finding, MechanicalAssembly, MechanicalConfiguration};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
@@ -289,9 +291,8 @@ pub(crate) fn GasketSupportInspector(
                     p { class: "text-muted-foreground text-sm", "The PCB tab footprint sets this contact to {support.length:.2} × {support.width:.2} mm." }
                 } else {
                     Fields { editable,
-                        for (label, field, value) in [("Cut length", MechanicalDimension::GasketSupportLength, support.length), ("Pad width", MechanicalDimension::GasketSupportWidth, support.width)] {
-                            {dimension(label, field, value, { let (id, anchors) = (support.id.clone(), anchors.clone()); move |value| send.send(MechanicalSettingsPatch::SetGasketSupportDimension { support_id: id.clone(), anchors: anchors.clone(), field, value }) })}
-                        }
+                        {number("Cut length", "mm", GASKET_SUPPORT_LENGTH, support.length, { let (id, anchors) = (support.id.clone(), anchors.clone()); move |value| send.send(MechanicalSettingsPatch::GasketSupport(GasketSupportChange::SetLength { support_id: id.clone(), anchors: anchors.clone(), value })) })}
+                        {number("Pad width", "mm", GASKET_SUPPORT_WIDTH, support.width, { let (id, anchors) = (support.id.clone(), anchors.clone()); move |value| send.send(MechanicalSettingsPatch::GasketSupport(GasketSupportChange::SetWidth { support_id: id.clone(), anchors: anchors.clone(), value })) })}
                     }
                     p { class: "text-muted-foreground text-sm", "Use 10 mm increments with a 20 mm minimum cut length." }
                 }

@@ -1,6 +1,7 @@
 //! Request dispatch: commit handling and landed/failed feedback.
 use super::*;
 use crate::mechanical_pair::reviewed_fingerprint;
+use boardstudio_core_mechanical::mechanical::change::PairChange;
 
 /// The panel's request handler, reporting each outcome as feedback while the
 /// request's scope is still live.
@@ -113,8 +114,9 @@ fn is_reviewed_link(edit: &MechanicalSettingsEdit) -> bool {
     };
     matches!(
         change,
-        MechanicalSettingsPatch::RejoinFeatureMember { .. }
-            | MechanicalSettingsPatch::LinkMirrorPair { .. }
+        MechanicalSettingsPatch::Pair(
+            PairChange::RejoinFeatureMember { .. } | PairChange::Link { .. }
+        )
     )
 }
 

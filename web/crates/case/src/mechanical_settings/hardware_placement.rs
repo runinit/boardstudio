@@ -3,7 +3,7 @@
 //! [`HardwarePlacementPanel`] is stateless: it renders a [`HardwarePlacementView`] projected from
 //! the scoped placement draft and reports every intent through callback props, so the single
 //! draft owner (the scoped draft controller) stays the only writer.
-use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection;
+use boardstudio_core_mechanical::mechanical::change::MountCollection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem, PlacementObstacleKind,
 };
@@ -106,7 +106,7 @@ pub(crate) fn item_kind(
 ) -> &'static str {
     match item {
         PlacementItem::Mount {
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
             ..
         } if evaluation.is_some_and(|evaluation| {
             matches!(
@@ -118,7 +118,7 @@ pub(crate) fn item_kind(
             "Magnet pocket"
         }
         PlacementItem::Mount {
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
             ..
         } => "Closure screw",
         PlacementItem::Mount { .. } => "Suspension mount",
@@ -741,7 +741,7 @@ mod tests {
                     boss_diameter: None,
                     height: None,
                 },
-                collection: MechanicalMountCollection::Closure,
+                collection: MountCollection::Closure,
             },
             pinned: false,
         }

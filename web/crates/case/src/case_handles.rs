@@ -2,7 +2,7 @@
 
 use crate::case_gesture_math::{MountMoveConstraints, mount_radius};
 use boardstudio_core_mechanical::mechanical::battery_local_frame;
-use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
+use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementDraft, PlacementEvaluation, PlacementItem,
 };

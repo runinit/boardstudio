@@ -540,6 +540,9 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
 mod render_tests {
     use super::*;
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
+    use boardstudio_core_mechanical::mechanical::change::{
+        BatteryChange, MountChange, PartMountingChange, ProcessChange,
+    };
     use boardstudio_model::model::{BodyRole, HardwareConfiguration, PartDescriptor, Pose3, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
     use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
@@ -741,10 +744,10 @@ mod render_tests {
                 )
                 .unwrap()
         };
-        let preset = apply(MechanicalSettingsPatch::SetManufacturingPreset {
+        let preset = apply(MechanicalSettingsPatch::Process(ProcessChange::SetPreset {
             part_id: "plate".into(),
             profile: ManufacturingProcessProfile::Jlc3dpSla,
-        });
+        }));
         let config = preset.document.mechanical.as_ref().unwrap();
         let plate = config
             .part_processes
@@ -762,10 +765,12 @@ mod render_tests {
             )
         );
 
-        let port = apply(MechanicalSettingsPatch::SetAutoPortEnabled {
-            part_id: "mcu".into(),
-            enabled: false,
-        });
+        let port = apply(MechanicalSettingsPatch::PartMounting(
+            PartMountingChange::SetAutoPortEnabled {
+                part_id: "mcu".into(),
+                enabled: false,
+            },
+        ));
         let disabled = port.document.mechanical.as_ref().unwrap();
         assert_eq!(disabled.disabled_auto_ports, ["mcu"]);
         assert!(disabled.closure_mounts.is_none());
@@ -914,10 +919,10 @@ mod render_tests {
     #[test]
     fn follow_underside_patch_reports_its_variant_name() {
         assert_eq!(
-            MechanicalSettingsPatchExt::field_id(
-                &MechanicalSettingsPatch::SetBatteryFollowUnderside(true)
-            ),
-            "SetBatteryFollowUnderside"
+            MechanicalSettingsPatchExt::field_id(&MechanicalSettingsPatch::Battery(
+                BatteryChange::SetFollowUnderside(true)
+            )),
+            "Battery.SetFollowUnderside"
         );
     }
 
@@ -971,13 +976,15 @@ mod render_tests {
             }
         };
         assert!(
-            !submitted_hole(MechanicalSettingsPatch::SetBatteryEnabled(true)),
+            !submitted_hole(MechanicalSettingsPatch::Battery(BatteryChange::SetEnabled(
+                true
+            ))),
             "an ordinary settings edit never adopts PCB holes as a side effect"
         );
         assert!(
-            submitted_hole(MechanicalSettingsPatch::AddMount {
-                collection: MechanicalMountCollection::Suspension,
-            }),
+            submitted_hole(MechanicalSettingsPatch::Mount(MountChange::Add {
+                collection: MountCollection::Suspension,
+            })),
             "an edit Core projects into generated holes carries the template"
         );
     }
@@ -2200,14 +2207,14 @@ mod placement_draft_case {
     fn suspension_item(id: &str, x: f64, y: f64) -> PlacementItem {
         PlacementItem::Mount {
             mount: boss_mount(id, x, y),
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
         }
     }
 
     fn closure_item(id: &str, x: f64, y: f64) -> PlacementItem {
         PlacementItem::Mount {
             mount: boss_mount(id, x, y),
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
         }
     }
 
@@ -2498,7 +2505,9 @@ mod magnetic_rail_placement_case {
     };
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
-    use boardstudio_core_mechanical::mechanical::change::MechanicalChange;
+    use boardstudio_core_mechanical::mechanical::change::{
+        MagneticRailChange, MechanicalChange, MountChange,
+    };
     use boardstudio_core_mechanical::mechanical::effective_inputs;
     use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
@@ -2641,8 +2650,10 @@ mod magnetic_rail_placement_case {
         draft.place(rail_item(&longer));
         let edits = draft.commit_edits(&base, &board_target(), None);
         assert_eq!(edits.len(), 1, "one rail batch: {edits:?}");
-        let MechanicalChange::SetMagneticRailPlacement { rails } = &edits[0].change else {
-            panic!("length edit lowers to SetMagneticRailPlacement: {edits:?}");
+        let MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) =
+            &edits[0].change
+        else {
+            panic!("length edit lowers to a magnetic-rail SetPlacement: {edits:?}");
         };
         assert_eq!(rails.len(), 1);
         assert_eq!(rails[0].id, seed.id);
@@ -2658,7 +2669,7 @@ mod magnetic_rail_placement_case {
         assert!(
             edits.iter().any(|edit| matches!(
                 &edit.change,
-                MechanicalChange::SetMagneticRailPlacement { rails }
+                MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails })
                     if rails.iter().any(|rail| rail.id == seed.id && rail.suppressed)
             )),
             "remove suppresses the run: {edits:?}"
@@ -2692,7 +2703,7 @@ mod magnetic_rail_placement_case {
         assert!(
             edits.iter().any(|edit| matches!(
                 &edit.change,
-                MechanicalChange::RemoveMagneticRailPlacement { rail_id } if rail_id == &seed.id
+                MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }) if rail_id == &seed.id
             )),
             "unpin lowers removal: {edits:?}"
         );
@@ -2819,7 +2830,7 @@ mod magnetic_rail_placement_case {
             .filter_map(|candidate| match &candidate.item {
                 PlacementItem::Mount {
                     mount,
-                    collection: MechanicalMountCollection::Closure,
+                    collection: MountCollection::Closure,
                 } => Some(mount.id.clone()),
                 _ => None,
             })
@@ -2843,24 +2854,24 @@ mod magnetic_rail_placement_case {
                 },
                 ..mount.clone()
             },
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
         });
         assert!(draft.get(&target).unwrap().pinned);
         let edits = draft.commit_edits(&base, &board_target(), None);
         assert!(
             edits.iter().any(|edit| matches!(
                 &edit.change,
-                MechanicalChange::SetMountCollection {
-                    collection: MechanicalMountCollection::Closure,
+                MechanicalChange::Mount(MountChange::SetMountCollection {
+                    collection: MountCollection::Closure,
                     ..
-                }
+                })
             )),
             "magnet move lowers closure collection: {edits:?}"
         );
         assert!(
             edits.iter().any(|edit| matches!(
                 &edit.change,
-                MechanicalChange::SetClosureMountPins { pinned_ids }
+                MechanicalChange::Mount(MountChange::SetClosurePins(pinned_ids))
                     if pinned_ids.contains(&target)
             )),
             "magnet pin is tracked: {edits:?}"

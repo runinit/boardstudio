@@ -13,16 +13,18 @@ use crate::mechanical_profiles::ManufacturingSection;
 pub use crate::mechanical_profiles::MechanicalProfileExtractionPort;
 pub use crate::mechanical_projection::*;
 pub use crate::mechanical_rules::MechanicalSettingsPatchExt;
-use crate::mechanical_rules::dimension_range;
+use crate::mechanical_rules::{FieldRange, dimension_range};
 use crate::parts;
 use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
-pub use boardstudio_core_mechanical::mechanical::change::{
-    MechanicalChange as MechanicalSettingsPatch, MechanicalDimension, MechanicalMountCollection,
+use boardstudio_core_mechanical::mechanical::change::{
+    BatteryChange, MechanicalEdit, MechanicalTarget,
 };
-use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
+pub use boardstudio_core_mechanical::mechanical::change::{
+    MechanicalChange as MechanicalSettingsPatch, MechanicalDimension, MountCollection,
+};
 use boardstudio_core_mechanical::mechanical::edit::{default_configuration, requires_projection};
 use boardstudio_core_mechanical::mechanical::{
     DEFAULT_BOTTOM_FOAM_THICKNESS, MechanicalEditDisposition, default_plate_foam_thickness,
@@ -76,8 +78,9 @@ pub use state::{
 pub(crate) use state::{MechanicalSceneData, MechanicalSettingsSlot};
 
 pub(crate) use controls::{
-    Fields, SavePcbMountingHoles, Sender, attachment_port_options, dimension, finding_list,
-    gasket_anchor, gasket_support_id, is_gasket_layer, method_options,
+    AXIS_X, AXIS_Y, Fields, SavePcbMountingHoles, Sender, attachment_port_options, dimension,
+    finding_list, gasket_anchor, gasket_support_id, is_gasket_layer, method_options, number,
+    with_axis,
 };
 use controls::{
     SettingsBanner, bottom_foam_toggle_patch, mount_label, plate_foam_toggle_patch,
@@ -226,7 +229,7 @@ fn MechanicalSettingsBody(
                     aria_label: "Include a battery",
                     checked: config.battery.is_some(),
                     disabled_reason: wireless_battery.or_else(|| reason.clone()),
-                    on_commit: move |v| send.send(MechanicalSettingsPatch::SetBatteryEnabled(v)),
+                    on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetEnabled(v))),
                 }
                 div { class: "case-option-group",
                     div { class: "case-option-intro",
