@@ -930,19 +930,31 @@ fn magnets_spec() -> CaseClosureSpec {
     }
 }
 
+/// The fixture's authored gasket tuning and pad settings. Tests that replace
+/// the fixture architecture must carry these over: before the v10 cutover they
+/// lived on `config.internal_gasket` / `config.gasket_layout` and survived an
+/// architecture override, so resetting them changes the support layout.
+fn fixture_gasket_layout(config: &MechanicalConfiguration) -> (GasketTuningSpec, GasketPadSpec) {
+    match &config.architecture {
+        EnclosureArchitecture::Gasket { tuning, pad, .. } => (tuning.clone(), pad.clone()),
+        _ => (GasketTuningSpec::default(), GasketPadSpec::default()),
+    }
+}
+
 fn compiled_magnetic_draft(
     spec: CaseClosureSpec,
 ) -> (PlacementEvaluator, PlacementDraft, MechanicalAssembly) {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
+    let (tuning, pad) = fixture_gasket_layout(config);
     config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
         compression: GasketCompressionSpec::poron_default(),
         closure: spec,
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
+        tuning,
+        pad,
         two_piece: None,
     };
     let configuration = config.clone();
@@ -2593,14 +2605,15 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
     // Confirm the snapped closure position compiles without rejection.
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
+    let (tuning, pad) = fixture_gasket_layout(config);
     config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
         compression: GasketCompressionSpec::poron_default(),
         closure: magnets_spec(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
+        tuning,
+        pad,
         two_piece: None,
     };
     config.closure_mounts = Some(
@@ -2640,14 +2653,15 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         contours.push(shifted);
     }
     let config = document.mechanical.as_mut().unwrap();
+    let (tuning, pad) = fixture_gasket_layout(config);
     config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
         compression: GasketCompressionSpec::poron_default(),
         closure: magnets_spec(),
-        tuning: GasketTuningSpec::default(),
-        pad: GasketPadSpec::default(),
+        tuning,
+        pad,
         two_piece: None,
     };
     let configuration = config.clone();

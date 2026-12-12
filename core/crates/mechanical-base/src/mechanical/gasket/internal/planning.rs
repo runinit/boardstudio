@@ -181,6 +181,17 @@ impl InternalGasket<'_> {
         matches!(self.closure, CaseClosureSpec::Magnets { .. })
     }
 
+    /// Whether a saved closure is fixed to its authored position: every screw
+    /// closure is, and magnets only when pinned.
+    fn closure_is_fixed_saved(&self, id: &str) -> bool {
+        !self.is_magnets()
+            || self
+                .config
+                .pinned_closure_mount_ids
+                .as_ref()
+                .is_none_or(|pinned| pinned.iter().any(|pinned| pinned == id))
+    }
+
     pub(super) fn is_magnetic_rails(&self) -> bool {
         matches!(self.closure, CaseClosureSpec::MagneticRails { .. })
     }
@@ -313,8 +324,19 @@ impl InternalGasket<'_> {
         policy: &ClosureSitePolicy<'_>,
         land_half: f64,
     ) -> String {
-        available
-            .iter()
+        self.saved_closure_mismatch_detail_of(mount, available.iter(), policy, land_half)
+    }
+
+    /// [`Self::saved_closure_mismatch_detail`] over candidates from any number
+    /// of regions, so an unresolved closure can name the best mismatch once.
+    fn saved_closure_mismatch_detail_of<'a>(
+        &self,
+        mount: &Mount,
+        candidates: impl Iterator<Item = &'a Candidate>,
+        policy: &ClosureSitePolicy<'_>,
+        land_half: f64,
+    ) -> String {
+        candidates
             .map(
                 |c| match self.evaluate_closure_candidate(mount, c, policy, land_half) {
                     Err(failure) => failure,
@@ -352,20 +374,12 @@ impl InternalGasket<'_> {
         let ring = &self.rings[index];
         let id = region_id(self.document, &self.config.board_id, ring, index);
         let land_half = policy.land_half;
-        let is_fixed_saved = |id: &str| {
-            !self.is_magnets()
-                || self
-                    .config
-                    .pinned_closure_mount_ids
-                    .as_ref()
-                    .is_none_or(|pinned| pinned.iter().any(|p| p == id))
-        };
         let saved_for_region: Vec<&Mount> = self
             .config
             .active_closure_mounts()
             .filter(|closure| {
                 let m = &closure.mount;
-                is_fixed_saved(&m.id)
+                self.closure_is_fixed_saved(&m.id)
                     && (closure.region_id.as_deref() == Some(id.as_str())
                         || (closure.region_id.is_none()
                             && !closures.iter().any(|(id, _)| *id == m.id)
@@ -617,23 +631,42 @@ impl InternalGasket<'_> {
         if let Some(closure) = self
             .config
             .active_closure_mounts()
-            .filter(|closure| {
-                !self.is_magnets()
-                    || self
-                        .config
-                        .pinned_closure_mount_ids
-                        .as_ref()
-                        .is_none_or(|pinned| pinned.iter().any(|id| *id == closure.mount.id))
+            .filter(|closure| self.closure_is_fixed_saved(&closure.mount.id))
+            .find(|closure| {
+                if closure.region_id.is_some() {
+                    !closures.iter().any(|(id, _)| *id == closure.mount.id)
+                } else {
+                    // A region-less closure is resolved when a region accepts
+                    // it. A generated site can reuse its id, so test the mount
+                    // against the published candidates instead of the ids.
+                    !available_by_region.iter().any(|available| {
+                        available.iter().any(|candidate| {
+                            self.evaluate_closure_candidate(
+                                &closure.mount,
+                                candidate,
+                                policy,
+                                policy.land_half,
+                            )
+                            .is_ok()
+                        })
+                    })
+                }
             })
-            .find(|closure| !closures.iter().any(|(id, _)| *id == closure.mount.id))
         {
-            // Region-owned closures name a region that no longer exists; other
-            // (hand-added) closures simply sit on no eligible closure site.
             if closure.region_id.is_some() {
                 return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
             }
+            // A fixed saved closure that matches no region is a fixed-position
+            // failure, not an unplaced hand-added closure: name the mismatch so
+            // the user knows to move it rather than re-place it from scratch.
+            let detail = self.saved_closure_mismatch_detail_of(
+                &closure.mount,
+                available_by_region.iter().flatten(),
+                policy,
+                policy.land_half,
+            );
             return Err(format!(
-                "Closure {} is not on an eligible closure site; move it onto the closure track in the placement editor.",
+                "Closure {} no longer fits its fixed position ({detail}); move it explicitly or change the hardware/clearance.",
                 closure.mount.id
             ));
         }

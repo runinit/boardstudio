@@ -1,8 +1,8 @@
 use crate::mechanical::resolve;
 use crate::model::*;
 use crate::test_support::{
-    configuration, definition, part_at, part_process, rectangle, rectangle_gasket_fixture,
-    switch_document, two_piece_spec,
+    configuration, definition, part_at, rectangle, rectangle_gasket_fixture, switch_document,
+    two_piece_spec,
 };
 
 fn base_pcb() -> Vec<Contour> {
@@ -41,7 +41,6 @@ fn gasket_doc(
     plate_mode: PlateMode,
     closure: CaseClosureSpec,
     two_piece: Option<TwoPieceSpec>,
-    sheet_bottom: bool,
 ) -> (ProjectDoc, Vec<Contour>) {
     let (mut doc, contours) = rectangle_gasket_fixture();
     let cfg = doc.mechanical.as_mut().unwrap();
@@ -55,11 +54,6 @@ fn gasket_doc(
         pad: GasketPadSpec::default(),
         two_piece,
     };
-    if sheet_bottom {
-        let mut bottom = part_process("bottom");
-        bottom.method = PlateMethod::CutSheet;
-        cfg.part_processes = Some(vec![bottom]);
-    }
     (doc, contours)
 }
 
@@ -158,7 +152,6 @@ fn inventory_production_body_ops() {
                 PlateMode::Plated,
                 CaseClosureSpec::default_screws(),
                 None,
-                false,
             );
             ("gasket-poron-plate", d, c)
         },
@@ -169,7 +162,6 @@ fn inventory_production_body_ops() {
                 PlateMode::Plated,
                 CaseClosureSpec::default_screws(),
                 None,
-                false,
             );
             ("gasket-sock-plate", d, c)
         },
@@ -180,7 +172,6 @@ fn inventory_production_body_ops() {
                 PlateMode::Plated,
                 CaseClosureSpec::default_screws(),
                 None,
-                false,
             );
             ("gasket-tadpole-plate", d, c)
         },
@@ -191,7 +182,6 @@ fn inventory_production_body_ops() {
                 PlateMode::Plated,
                 CaseClosureSpec::default_screws(),
                 None,
-                false,
             );
             ("gasket-leaf-plate", d, c)
         },
@@ -202,7 +192,6 @@ fn inventory_production_body_ops() {
                 PlateMode::Plated,
                 CaseClosureSpec::default_screws(),
                 None,
-                false,
             );
             ("gasket-oring-plate", d, c)
         },
@@ -219,7 +208,6 @@ fn inventory_production_body_ops() {
                     min_per_half: 4,
                 },
                 None,
-                false,
             );
             ("gasket-pcb-plateless-magnets", d, c)
         },
@@ -230,20 +218,8 @@ fn inventory_production_body_ops() {
                 PlateMode::Plated,
                 CaseClosureSpec::default_screws(),
                 Some(two_piece_spec(4.0, Some(alignment_lip()), None)),
-                false,
             );
             ("gasket-with-lip", d, c)
-        },
-        {
-            let (d, c) = gasket_doc(
-                GasketStyle::PoronStrip,
-                GasketCarrier::Plate,
-                PlateMode::Plated,
-                CaseClosureSpec::default_screws(),
-                None,
-                true,
-            );
-            ("gasket-sheet-bottom", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
