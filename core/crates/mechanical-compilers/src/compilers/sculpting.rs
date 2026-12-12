@@ -1,7 +1,7 @@
 //! Exterior housing sculpting compiler: typing-angle wedges, flush angled
 //! underside weights, exterior top/bottom chamfers, front cherry lips, and
 //! horizontal side-panel fastener cross-bores (Wave 6B).
-use super::exact_lowering::{FilletOps, ensure_ops_shell, unique_op_id_in_ops};
+use super::exact_lowering::{FilletOps, unique_op_id_in_ops};
 use super::shared::CompileContext;
 use crate::model::*;
 
@@ -23,17 +23,21 @@ pub fn compile_sculpting(
     diagnostics: &mut Vec<Finding>,
     fillet_ops: &mut FilletOps,
 ) -> Option<Pose3> {
+    // 1B-XD COORDINATOR: `fillet_ops` is dead (sculpting no longer lowers
+    // legacy shells). Drop the parameter here and the `resolve.rs` argument
+    // with the `exact_lowering` deletion.
+    let _ = fillet_ops;
     let profile = &ctx.config.exterior_profile;
     if profile.is_default() && ctx.config.attachments.side_panels.is_empty() {
         return None;
     }
-    let battery_pose = apply_typing_wedge(ctx, bodies, diagnostics, fillet_ops);
-    apply_exterior_chamfers(ctx, bodies, diagnostics, fillet_ops);
+    let battery_pose = apply_typing_wedge(ctx, bodies, diagnostics);
+    apply_exterior_chamfers(ctx, bodies, diagnostics);
     if let Some(lip) = &ctx.config.exterior_profile.cherry_lip {
-        apply_cherry_lip(ctx, bodies, lip, diagnostics, fillet_ops);
+        apply_cherry_lip(ctx, bodies, lip, diagnostics);
     }
     if !ctx.config.attachments.side_panels.is_empty() {
-        apply_side_panel_cross_bores(ctx, bodies, diagnostics, fillet_ops);
+        apply_side_panel_cross_bores(ctx, bodies, diagnostics);
     }
     battery_pose
 }

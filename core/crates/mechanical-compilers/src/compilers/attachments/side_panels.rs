@@ -1,7 +1,7 @@
 use super::{FrameGeometry, positive_finite, wall_frame};
 use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
-use crate::mechanical::profiles::plate_case_ir;
 use crate::model::{AttachmentSide, BodyRole, Contour, Pose3, Severity, Vec2, Vec3};
+use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 pub(super) fn compile_side_panels(
     ctx: &CompileContext<'_>,
@@ -97,12 +97,13 @@ pub(super) fn compile_side_panels(
             continue;
         }
         let body_id = format!("side-panel:{}", spec.id);
-        let mut body = plate_case_ir(
+        let body = match ShellBuilder::flat_plate(
             ctx.document.revision,
-            body_id,
+            body_id.clone(),
             spec.name.clone(),
             ctx.config.board_id.clone(),
-            Some(0.0),
+            BodyRole::SidePanel,
+            0.0,
             spec.thickness,
             vec![Contour {
                 points: vec![
@@ -116,9 +117,22 @@ pub(super) fn compile_side_panels(
                 ],
                 hole: false,
             }],
-        );
-        body.body.role = Some(BodyRole::SidePanel);
-        body.body.pose = pose;
+        ) {
+            Ok(shell) => shell.with_pose(pose).build(),
+            Err(error) => {
+                push_issue(
+                    out,
+                    "side-panel-geometry",
+                    Severity::Warning,
+                    &format!(
+                        "Side panel {} has invalid geometry ({error}); it was skipped.",
+                        spec.id
+                    ),
+                    vec![body_id],
+                );
+                continue;
+            }
+        };
         out.bodies.push(body);
     }
 }

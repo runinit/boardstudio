@@ -177,14 +177,24 @@ pub struct CompiledPcbRequirement {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CompiledJoints {
-    pub mounts_by_body: BTreeMap<String, Vec<Mount>>,
-    pub features_by_body: BTreeMap<String, Vec<CaseFeature>>,
-    pub semantics_by_body: BTreeMap<String, BTreeMap<String, FeatureSemantic>>,
+    /// Lowered joint ops per body id: `boss:` unions, `hole:` through-drills,
+    /// `seat:`/`counterbore:` bores, and `countersink:` cones. Every joint
+    /// kind lowers here, so [`apply_compiled_joints`] only appends.
+    pub ops_by_body: BTreeMap<String, Vec<BodyOp>>,
     pub pcb_requirements: Vec<CompiledPcbRequirement>,
     pub hardware: Vec<MechanicalHardwareSpecification>,
     /// Blind-receiver errors/warnings. Callers must merge these into the
     /// assembly diagnostics and block generation on errors.
     pub diagnostics: Vec<Finding>,
+}
+
+/// Per-body mounts and tagged seat features accumulated during [`compile_joints`],
+/// lowered to [`BodyOp`]s once the body's full joint set is known (blind-seat
+/// drill suppression needs every seat center up front).
+#[derive(Default)]
+struct BodyJoints {
+    mounts: Vec<Mount>,
+    features: Vec<(CaseFeature, Option<FeatureSemantic>)>,
 }
 
 fn body_accepts_boss(body: Option<&CaseIR>, config: &MechanicalConfiguration) -> bool {
@@ -300,14 +310,16 @@ fn pcb_drill_diameter(joint: &JointSpec, clearance: f64) -> f64 {
     }
 }
 
-/// Compiles typed [`JointSpec`] relationships into per-body mounts, features,
-/// feature semantics, and derived PCB mounting-hole requirements.
+/// Compiles typed [`JointSpec`] relationships into per-body [`BodyOp`]s
+/// ([`CompiledJoints::ops_by_body`]) plus derived PCB mounting-hole
+/// requirements, hardware specifications, and blind-receiver diagnostics.
 pub fn compile_joints(
     joints: &[JointSpec],
     bodies: &[CaseIR],
     config: &MechanicalConfiguration,
 ) -> CompiledJoints {
     let mut compiled = CompiledJoints::default();
+    let mut per_body: BTreeMap<String, BodyJoints> = BTreeMap::new();
     let bodies_by_id: BTreeMap<&str, &CaseIR> = bodies
         .iter()
         .map(|body| (body.body.id.as_str(), body))
@@ -335,10 +347,18 @@ pub fn compile_joints(
             } else {
                 hole_mount(joint)
             };
-            push_mount(&mut compiled, &joint.receiver_body_id, receiver_mount);
+            per_body
+                .entry(joint.receiver_body_id.clone())
+                .or_default()
+                .mounts
+                .push(receiver_mount);
         }
         for pass_id in &joint.pass_through_body_ids {
-            push_mount(&mut compiled, pass_id, hole_mount(joint));
+            per_body
+                .entry(pass_id.clone())
+                .or_default()
+                .mounts
+                .push(hole_mount(joint));
         }
 
         if emits_seat_features(joint.kind) {
@@ -354,7 +374,15 @@ pub fn compile_joints(
                 && span > 0.0
                 && let Some(semantic) = semantic
             {
-                emit_receiver_seat(&mut compiled, joint, receiver, &hw, span, semantic);
+                emit_receiver_seat(
+                    &mut compiled,
+                    &mut per_body,
+                    joint,
+                    receiver,
+                    &hw,
+                    span,
+                    semantic,
+                );
             }
             let upward = joint.axis.z >= 0.0;
             if emits_counterbore(joint.kind)
@@ -381,22 +409,36 @@ pub fn compile_joints(
                 } else {
                     entry_z + entry_body.body.thickness - cb_height
                 };
-                compiled
-                    .features_by_body
-                    .entry(entry_id.clone())
-                    .or_default()
-                    .push(CaseFeature::RoundSeat {
-                        id: cb_id.clone(),
+                // Flat heads sink a straight counterbore; countersunk heads sink a
+                // true cone flaring toward the entry face around the shaft drill.
+                let feature = if head_semantic == FeatureSemantic::Countersink {
+                    let (diameter, end_diameter) = if upward {
+                        (hw.head_diameter, joint.hole_diameter)
+                    } else {
+                        (joint.hole_diameter, hw.head_diameter)
+                    };
+                    CaseFeature::ConicalSeat {
+                        id: cb_id,
+                        at: joint.at,
+                        z: cb_z,
+                        height: cb_height,
+                        diameter,
+                        end_diameter,
+                    }
+                } else {
+                    CaseFeature::RoundSeat {
+                        id: cb_id,
                         at: joint.at,
                         z: cb_z,
                         height: cb_height,
                         diameter: hw.head_diameter,
-                    });
-                compiled
-                    .semantics_by_body
+                    }
+                };
+                per_body
                     .entry(entry_id.clone())
                     .or_default()
-                    .insert(cb_id, head_semantic);
+                    .features
+                    .push((feature, Some(head_semantic)));
             }
             if joint.hardware.is_some() && has_receiver {
                 compiled.hardware.push(MechanicalHardwareSpecification {
@@ -436,19 +478,25 @@ pub fn compile_joints(
         }
     }
 
-    compiled
-}
+    for (body_id, body_joints) in &per_body {
+        let body = bodies_by_id.get(body_id.as_str()).copied();
+        compiled.ops_by_body.insert(
+            body_id.clone(),
+            lower_body_joints(
+                body,
+                &body_joints.mounts,
+                &body_joints.features,
+                &mut compiled.diagnostics,
+            ),
+        );
+    }
 
-fn push_mount(compiled: &mut CompiledJoints, body_id: &str, mount: Mount) {
     compiled
-        .mounts_by_body
-        .entry(body_id.into())
-        .or_default()
-        .push(mount);
 }
 
 fn emit_receiver_seat(
     compiled: &mut CompiledJoints,
+    per_body: &mut BTreeMap<String, BodyJoints>,
     joint: &JointSpec,
     receiver: Option<&CaseIR>,
     hw: &JointHardwareSpec,
@@ -462,7 +510,7 @@ fn emit_receiver_seat(
     // upward screws enter from `z_lo`, top-entry screws from `z_hi`.
     let entry_z = if enters_from_top { z_hi } else { z_lo };
     let requested = hw.seat_depth.min(span).max(0.0);
-    let solved = if super::exact_lowering::is_blind_receiver_semantic(semantic) {
+    let solved = if is_blind_receiver_semantic(semantic) {
         let (stock_lo, stock_hi) = receiver.map_or((z_lo, z_hi), receiver_stock);
         Some(BlindReceiver::solve(
             &joint.id,
@@ -514,91 +562,406 @@ fn emit_receiver_seat(
     };
     if let Some((seat_z, seat_height)) = solved_seat {
         let seat_id = format!("seat:{}", joint.id);
-        compiled
-            .features_by_body
+        per_body
             .entry(joint.receiver_body_id.clone())
             .or_default()
-            .push(CaseFeature::RoundSeat {
-                id: seat_id.clone(),
-                at: joint.at,
-                z: seat_z,
-                height: seat_height,
-                diameter: hw.pilot_diameter,
-            });
-        compiled
-            .semantics_by_body
-            .entry(joint.receiver_body_id.clone())
-            .or_default()
-            .insert(seat_id, semantic);
+            .features
+            .push((
+                CaseFeature::RoundSeat {
+                    id: seat_id,
+                    at: joint.at,
+                    z: seat_z,
+                    height: seat_height,
+                    diameter: hw.pilot_diameter,
+                },
+                Some(semantic),
+            ));
     }
 }
 
-fn extend_slot<T: Clone>(slot: &mut Option<Vec<T>>, items: &[T]) {
-    slot.get_or_insert_with(Vec::new)
-        .extend(items.iter().cloned());
+/// Seat semantics whose bores terminate blind inside the receiver stock.
+fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
+    matches!(
+        semantic,
+        FeatureSemantic::HeatSetInsert
+            | FeatureSemantic::HeatSetInsertLead
+            | FeatureSemantic::TappedHole
+    )
 }
 
-/// Applies compiled mounts, features, and semantic tags onto resolved case bodies.
+/// XY centers of blind-receiver seat features, used to suppress the matching
+/// full-height mount drills so bores never punch through the far exterior face.
+fn blind_seat_points(features: &[(CaseFeature, Option<FeatureSemantic>)]) -> Vec<Vec2> {
+    features
+        .iter()
+        .filter_map(|(feature, semantic)| {
+            let at = match feature {
+                CaseFeature::RoundSeat { at, .. } | CaseFeature::ConicalSeat { at, .. } => at,
+                CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => return None,
+            };
+            (*semantic)
+                .filter(|semantic| is_blind_receiver_semantic(*semantic))
+                .map(|_| *at)
+        })
+        .collect()
+}
+
+/// Shell Z-band parameters needed to place mount bosses and through-drills.
+#[derive(Clone, Copy)]
+struct MountShellSpan {
+    is_lid: bool,
+    base: f64,
+    thickness: f64,
+    wall_height: f64,
+}
+
+impl MountShellSpan {
+    fn from_body(body: &CaseBody) -> Self {
+        let wall_height = match body.kind {
+            CaseKind::Plate => 0.0,
+            CaseKind::Tray | CaseKind::Lid => body
+                .wall_height
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .unwrap_or(0.0),
+        };
+        Self {
+            is_lid: body.kind == CaseKind::Lid,
+            base: body.z.unwrap_or(0.0),
+            thickness: body.thickness,
+            wall_height,
+        }
+    }
+}
+
+/// Stock Z span a body's joint holes drill through: the existing `Extrude`
+/// bounds when the body already carries stock ops, else the nominal scalar
+/// span. Pre-extended tilted shells (stock from `z_deepest - 1.0`) therefore
+/// drill bottom-entry holes all the way down with no wedge-time fixup.
+fn joint_stock_span(body: Option<&CaseIR>, span: MountShellSpan) -> (f64, f64) {
+    let scalar = (span.base, span.base + span.thickness + span.wall_height);
+    let Some(body) = body else {
+        return scalar;
+    };
+    let mut z_min = f64::INFINITY;
+    let mut z_max = f64::NEG_INFINITY;
+    for op in &body.body.ops {
+        if let BodyOp::Extrude {
+            z_min: lo,
+            z_max: hi,
+            ..
+        } = op
+            && lo.is_finite()
+            && hi.is_finite()
+        {
+            z_min = z_min.min(*lo);
+            z_max = z_max.max(*hi);
+        }
+    }
+    if z_max > z_min {
+        (z_min, z_max)
+    } else {
+        scalar
+    }
+}
+
+fn unique_joint_op_id(ops: &[BodyOp], base: &str) -> String {
+    if !ops.iter().any(|op| op.id() == base) {
+        return base.to_string();
+    }
+    let mut counter = 2;
+    loop {
+        let candidate = format!("{base}:{counter}");
+        if !ops.iter().any(|op| op.id() == candidate) {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+/// Lower one body's mounts and tagged seat features to [`BodyOp`]s.
 ///
-/// For bodies already lowered to `BodyOp` ops (such as `TwoPiece` shells with
-/// `StepRabbet` lips or `IntegratedPlate` top cases), mounts and round seats are
-/// appended as `UnionCylinder` / `SubtractCylinder` ops so kernel validation never
-/// sees mixed legacy and `ops` fields.
-pub fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
-    for body in bodies {
-        let id = body.body.id.clone();
-        if !body.body.ops.is_empty() {
-            if let Some(mounts) = compiled.mounts_by_body.get(&id) {
-                let empty_semantics = BTreeMap::new();
-                let semantics = compiled
-                    .semantics_by_body
-                    .get(&id)
-                    .unwrap_or(&empty_semantics);
-                let no_features = Vec::new();
-                let features = compiled.features_by_body.get(&id).unwrap_or(&no_features);
-                let span = super::exact_lowering::MountShellSpan::from_body(&body.body);
-                super::exact_lowering::lower_mounts_to_ops(
-                    span,
-                    mounts,
-                    features,
-                    semantics,
-                    &mut body.body.ops,
-                );
+/// Mounts become `boss:` `UnionCylinder` unions plus `hole:` `SubtractCylinder`
+/// through-drills spanning the body's stock; blind-receiver seats suppress
+/// their mount drill. Every feature variant lowers (`RoundSeat` to cylinder,
+/// `ConicalSeat` to cone, `SupportPrism` to union prism, `PrismPocket` to
+/// subtract prism). On pre-extended stock (a tilted shell extruded from
+/// `stock_z_min = z_deepest - 1.0`), cuts starting at the nominal base extend
+/// down to the stock floor, and bottom-entry countersink cones gain a downward
+/// clearance cylinder so the wedge clip cannot bury them.
+fn lower_body_joints(
+    body: Option<&CaseIR>,
+    mounts: &[Mount],
+    features: &[(CaseFeature, Option<FeatureSemantic>)],
+    diagnostics: &mut Vec<Finding>,
+) -> Vec<BodyOp> {
+    let span = body.map_or(
+        MountShellSpan {
+            is_lid: false,
+            base: 0.0,
+            thickness: 0.0,
+            wall_height: 0.0,
+        },
+        |body| MountShellSpan::from_body(&body.body),
+    );
+    let (stock_lo, stock_hi) = joint_stock_span(body, span);
+    let mut ops = Vec::new();
+    lower_mounts_to_ops(span, stock_lo, stock_hi, mounts, features, &mut ops);
+    lower_features_to_ops(span.base, stock_lo, features, diagnostics, &mut ops);
+    ops
+}
+
+/// Lower resolved mounts (`UnionCylinder` bosses + `SubtractCylinder`
+/// through-drills) onto `ops`, suppressing full-height drills at
+/// blind-receiver seat centers.
+///
+/// Lid bosses hang from the roof slab underside (`base + wall_height - height`),
+/// matching the slab orientation; tray/plate bosses rise from the floor slab.
+fn lower_mounts_to_ops(
+    span: MountShellSpan,
+    stock_lo: f64,
+    stock_hi: f64,
+    mounts: &[Mount],
+    features: &[(CaseFeature, Option<FeatureSemantic>)],
+    ops: &mut Vec<BodyOp>,
+) {
+    // Blind receivers terminate in bounded seat bores; skip their mount drills
+    // so bores never punch through the far exterior face. Boss unions stay.
+    let blind_seats = blind_seat_points(features);
+    for mount in mounts {
+        let mut hole_low = stock_lo;
+        let mut hole_high = stock_hi;
+        if mount.kind == MountKind::Boss
+            && let (Some(diameter), Some(height)) = (mount.boss_diameter, mount.height)
+        {
+            let boss_base = if span.is_lid {
+                span.base + span.wall_height - height
+            } else {
+                span.base + span.thickness
+            };
+            hole_low = hole_low.min(boss_base);
+            hole_high = hole_high.max(boss_base + height);
+            let id = unique_joint_op_id(ops, &format!("boss:{}", mount.id));
+            ops.push(BodyOp::UnionCylinder {
+                id,
+                at: mount.at,
+                radius: diameter / 2.0,
+                z_min: boss_base,
+                z_max: boss_base + height,
+                semantic: None,
+            });
+        }
+        if blind_seats
+            .iter()
+            .any(|seat| (seat.x - mount.at.x).abs() < 1e-9 && (seat.y - mount.at.y).abs() < 1e-9)
+        {
+            continue;
+        }
+        let id = unique_joint_op_id(ops, &format!("hole:{}", mount.id));
+        ops.push(BodyOp::SubtractCylinder {
+            id,
+            at: mount.at,
+            radius: mount.hole_diameter / 2.0,
+            z_min: hole_low,
+            z_max: hole_high,
+            semantic: None,
+        });
+    }
+}
+
+/// Lower tagged seat features to exact [`BodyOp`]s.
+///
+/// As in legacy CAD and motion checks, supports lower before seats so a later
+/// support cannot fill a bore where the two overlap. Invalid geometry reports
+/// a `mechanical:joint-geometry` error and skips that feature instead of
+/// silently dropping it. Equal-diameter conical seats lower to cylinders.
+fn lower_features_to_ops(
+    nominal_base: f64,
+    stock_lo: f64,
+    features: &[(CaseFeature, Option<FeatureSemantic>)],
+    diagnostics: &mut Vec<Finding>,
+    ops: &mut Vec<BodyOp>,
+) {
+    let (supports, seats) = features
+        .iter()
+        .partition::<Vec<_>, _>(|pair| matches!(pair.0, CaseFeature::SupportPrism { .. }));
+    for (feature, semantic) in supports.into_iter().chain(seats) {
+        let id = match feature {
+            CaseFeature::RoundSeat { id, .. }
+            | CaseFeature::ConicalSeat { id, .. }
+            | CaseFeature::SupportPrism { id, .. }
+            | CaseFeature::PrismPocket { id, .. } => id.clone(),
+        };
+        let invalid = |what: &str| Finding {
+            id: "mechanical:joint-geometry".into(),
+            severity: Severity::Error,
+            scope: Scope::Case,
+            message: format!("Joint feature '{id}' ({what}) has invalid geometry; it was skipped."),
+            target_ids: vec![id.clone()],
+        };
+        match feature {
+            CaseFeature::RoundSeat {
+                at,
+                z,
+                height,
+                diameter,
+                ..
+            } => {
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    diagnostics.push(invalid("round-seat"));
+                    continue;
+                }
+                if !diameter.is_finite() || *diameter <= 0.0 {
+                    diagnostics.push(invalid("round-seat"));
+                    continue;
+                }
+                let op_id = unique_joint_op_id(ops, &id);
+                ops.push(BodyOp::SubtractCylinder {
+                    id: op_id,
+                    at: *at,
+                    radius: diameter / 2.0,
+                    z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
+                    z_max: z + height,
+                    semantic: *semantic,
+                });
             }
-            if let Some(features) = compiled.features_by_body.get(&id) {
-                let semantics = compiled.semantics_by_body.get(&id);
-                for feature in features {
-                    if let CaseFeature::RoundSeat {
-                        id: seat_id,
-                        at,
-                        z,
-                        height,
-                        diameter,
-                    } = feature
-                    {
-                        body.body.ops.push(BodyOp::SubtractCylinder {
-                            id: format!("{seat_id}:{}", body.body.ops.len()),
+            CaseFeature::ConicalSeat {
+                at,
+                z,
+                height,
+                diameter,
+                end_diameter,
+                ..
+            } => {
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    diagnostics.push(invalid("conical-seat"));
+                    continue;
+                }
+                if !diameter.is_finite()
+                    || !end_diameter.is_finite()
+                    || *diameter <= 0.0
+                    || *end_diameter <= 0.0
+                {
+                    diagnostics.push(invalid("conical-seat"));
+                    continue;
+                }
+                // `diameter` is the bore at `z`, `end_diameter` at `z + height`.
+                let op_id = unique_joint_op_id(ops, &id);
+                if diameter == end_diameter {
+                    ops.push(BodyOp::SubtractCylinder {
+                        id: op_id,
+                        at: *at,
+                        radius: diameter / 2.0,
+                        z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
+                        z_max: z + height,
+                        semantic: *semantic,
+                    });
+                } else {
+                    ops.push(BodyOp::SubtractCone {
+                        id: op_id.clone(),
+                        at: *at,
+                        r_bottom: diameter / 2.0,
+                        r_top: end_diameter / 2.0,
+                        z_min: *z,
+                        z_max: z + height,
+                        semantic: *semantic,
+                    });
+                    // Keep the countersink cone angle intact and add a straight
+                    // clearance extension underneath on pre-extended stock so
+                    // the wedge clip cannot bury a tilted bottom countersink.
+                    if *z <= nominal_base + 1e-6 && *z > stock_lo + 1e-6 {
+                        let ext_id = unique_joint_op_id(ops, &format!("{op_id}:wedge-ext"));
+                        ops.push(BodyOp::SubtractCylinder {
+                            id: ext_id,
                             at: *at,
-                            radius: *diameter / 2.0,
-                            z_min: *z,
-                            z_max: *z + *height,
-                            semantic: semantics.and_then(|s| s.get(seat_id).copied()),
+                            radius: diameter / 2.0,
+                            z_min: stock_lo,
+                            z_max: *z,
+                            semantic: *semantic,
                         });
                     }
                 }
             }
+            CaseFeature::SupportPrism {
+                points, z, height, ..
+            } => {
+                if points.len() < 3 {
+                    diagnostics.push(invalid("support-prism"));
+                    continue;
+                }
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    diagnostics.push(invalid("support-prism"));
+                    continue;
+                }
+                let op_id = unique_joint_op_id(ops, &id);
+                ops.push(BodyOp::UnionPrism {
+                    id: op_id,
+                    ring: ExactRing::from_polygon(points),
+                    z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
+                    z_max: z + height,
+                    allow_exterior: false,
+                    semantic: *semantic,
+                });
+            }
+            CaseFeature::PrismPocket {
+                ring, z, height, ..
+            } => {
+                if ring.validate().is_err() {
+                    diagnostics.push(invalid("prism-pocket"));
+                    continue;
+                }
+                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                    diagnostics.push(invalid("prism-pocket"));
+                    continue;
+                }
+                let op_id = unique_joint_op_id(ops, &id);
+                ops.push(BodyOp::SubtractPrism {
+                    id: op_id,
+                    ring: ring.clone(),
+                    z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
+                    z_max: z + height,
+                    semantic: *semantic,
+                });
+            }
+        }
+    }
+}
+
+/// Extend a cut starting at the nominal base down to the stock floor on
+/// pre-extended stock (a tilted shell extruded from `z_deepest - 1.0`);
+/// otherwise return `z_min` unchanged.
+fn extend_to_stock_floor(z_min: f64, nominal_base: f64, stock_lo: f64) -> f64 {
+    if z_min <= nominal_base + 1e-6 && z_min > stock_lo + 1e-6 {
+        stock_lo
+    } else {
+        z_min
+    }
+}
+
+/// Appends compiled joint ops onto resolved case bodies, uniquifying op ids
+/// against each body's existing ops. Bodies always carry stock `Extrude` ops
+/// by Stage 3, so no legacy `mounts`/`features` fallback exists here.
+pub fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
+    for body in bodies {
+        let Some(ops) = compiled.ops_by_body.get(&body.body.id) else {
             continue;
-        }
-        if let Some(mounts) = compiled.mounts_by_body.get(&id) {
-            extend_slot(&mut body.body.mounts, mounts);
-        }
-        if let Some(features) = compiled.features_by_body.get(&id) {
-            extend_slot(&mut body.body.features, features);
-        }
-        if let Some(semantics) = compiled.semantics_by_body.get(&id) {
-            body.body
-                .feature_semantics
-                .extend(semantics.iter().map(|(key, value)| (key.clone(), *value)));
+        };
+        for op in ops {
+            let id = unique_joint_op_id(&body.body.ops, op.id());
+            let mut op = op.clone();
+            match &mut op {
+                BodyOp::Extrude { id: slot, .. }
+                | BodyOp::UnionPrism { id: slot, .. }
+                | BodyOp::SubtractPrism { id: slot, .. }
+                | BodyOp::UnionCylinder { id: slot, .. }
+                | BodyOp::SubtractCylinder { id: slot, .. }
+                | BodyOp::SubtractCone { id: slot, .. }
+                | BodyOp::StepRabbet { id: slot, .. }
+                | BodyOp::ClipPlane { id: slot, .. }
+                | BodyOp::CrossBore { id: slot, .. }
+                | BodyOp::PerimeterChamfer { id: slot, .. }
+                | BodyOp::SubtractSlopedPocket { id: slot, .. } => *slot = id,
+            }
+            body.body.ops.push(op);
         }
     }
 }
@@ -606,27 +969,70 @@ pub fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mechanical::plate_case_ir;
+    use crate::mechanical::shell_builder::ShellBuilder;
+    use crate::mechanical::tilt::{ResolvedUnderside, SlopedUnderside};
     use crate::test_support::*;
 
-    fn body_with_role(id: &str, role: BodyRole, kind: CaseKind, z: f64, thickness: f64) -> CaseIR {
-        let mut ir = plate_case_ir(
+    fn ops_plate(id: &str, z: f64, thickness: f64) -> CaseIR {
+        ShellBuilder::flat_plate(
             0,
             id,
             id,
             "board",
-            Some(z),
+            if id == "plate" {
+                BodyRole::Plate
+            } else {
+                BodyRole::MidLayer
+            },
+            z,
             thickness,
             vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        )
+        .unwrap()
+        .build()
+    }
+
+    fn ops_bottom(z_bottom: f64, floor_z: f64, wall_top: f64) -> CaseIR {
+        ShellBuilder::walled_tub(
+            0,
+            "bottom",
+            "bottom",
+            "board",
+            z_bottom,
+            floor_z,
+            wall_top,
+            2.0,
+            None,
+            None,
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        )
+        .unwrap()
+        .build()
+    }
+
+    fn ops_lid(id: &str, z_base: f64, thickness: f64, wall_height: f64, stock_top: f64) -> CaseIR {
+        let mut shell = ShellBuilder::multi_band_shell(
+            0,
+            id,
+            id,
+            "board",
+            BodyRole::TopCase,
+            z_base,
+            thickness,
+            Some(wall_height),
+            Some(2.0),
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
         );
-        ir.body.role = Some(role);
-        ir.body.kind = kind.clone();
-        ir.body.mounts = Some(Vec::new());
-        if kind != CaseKind::Plate {
-            ir.body.wall_height = Some(6.0);
-            ir.body.wall_thickness = Some(2.0);
-        }
-        ir
+        shell
+            .extrude_band(
+                "shell-stock",
+                &[rectangle(0.0, 0.0, 60.0, 40.0)],
+                z_base,
+                stock_top,
+                None,
+            )
+            .unwrap();
+        shell.build()
     }
 
     fn base_joint(kind: JointKind, id: &str, receiver: &str, pass_through: Vec<&str>) -> JointSpec {
@@ -651,13 +1057,34 @@ mod tests {
         }
     }
 
+    fn find_op<'a>(ops: &'a [BodyOp], prefix: &str) -> &'a BodyOp {
+        ops.iter()
+            .find(|op| op.id().starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix} in {ops:?}"))
+    }
+
+    fn cylinder_span(op: &BodyOp) -> (f64, f64, f64) {
+        match op {
+            BodyOp::UnionCylinder {
+                radius,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::SubtractCylinder {
+                radius,
+                z_min,
+                z_max,
+                ..
+            } => (*radius, *z_min, *z_max),
+            other => panic!("expected cylinder, got {other:?}"),
+        }
+    }
+
     #[test]
     fn closure_screw_creates_boss_on_walled_bottom_hole_on_plate_and_pcb_requirement() {
         let cfg = config();
-        let mut bodies = vec![
-            body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 1.5),
-            body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0),
-        ];
+        let mut bodies = vec![ops_plate("plate", 3.5, 1.5), ops_bottom(-6.0, -4.0, 2.0)];
         let joints = vec![base_joint(
             JointKind::ClosureScrew,
             "closure-1",
@@ -666,19 +1093,33 @@ mod tests {
         )];
 
         let compiled = compile_joints(&joints, &bodies, &cfg);
-        apply_compiled_joints(&mut bodies, &compiled);
+        let bottom_ops = &compiled.ops_by_body["bottom"];
+        let (radius, z_min, z_max) = cylinder_span(find_op(bottom_ops, "boss:closure-1"));
+        assert!((radius - 3.0).abs() < 1e-9);
+        assert!((z_min - -4.0).abs() < 1e-9);
+        assert!((z_max - 0.0).abs() < 1e-9);
+        let (radius, z_min, z_max) = cylinder_span(find_op(bottom_ops, "hole:closure-1"));
+        assert!((radius - 1.1).abs() < 1e-9);
+        assert!((z_min - -6.0).abs() < 1e-9);
+        assert!((z_max - 2.0).abs() < 1e-9);
 
-        let bottom_mount = &bodies[1].body.mounts.as_ref().unwrap()[0];
-        assert_eq!(bottom_mount.kind, MountKind::Boss);
-        assert_eq!(bottom_mount.boss_diameter, Some(6.0));
-        assert_eq!(bottom_mount.height, Some(4.0));
-
-        let plate_mount = &bodies[0].body.mounts.as_ref().unwrap()[0];
-        assert_eq!(plate_mount.kind, MountKind::Hole);
-        assert_eq!(plate_mount.boss_diameter, None);
-        assert_eq!(plate_mount.height, None);
+        let plate_ops = &compiled.ops_by_body["plate"];
+        assert_eq!(plate_ops.len(), 1);
+        let (radius, z_min, z_max) = cylinder_span(find_op(plate_ops, "hole:closure-1"));
+        assert!((radius - 1.1).abs() < 1e-9);
+        assert!((z_min - 3.5).abs() < 1e-9);
+        assert!((z_max - 5.0).abs() < 1e-9);
 
         assert_eq!(compiled.pcb_requirements.len(), 1);
+        apply_compiled_joints(&mut bodies, &compiled);
+        assert!(
+            bodies[1]
+                .body
+                .ops
+                .iter()
+                .any(|op| op.id().starts_with("boss:closure-1"))
+        );
+
         assert!((compiled.pcb_requirements[0].requirement.drill_diameter - 6.4).abs() < 1e-9);
         assert!((compiled.pcb_requirements[0].requirement.keepout_diameter - 6.4).abs() < 1e-9);
     }
@@ -686,10 +1127,7 @@ mod tests {
     #[test]
     fn tray_standoff_and_rigid_support_derive_distinct_pcb_drill_diameters() {
         let tray_cfg = config();
-        let bodies = vec![
-            body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 1.5),
-            body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0),
-        ];
+        let bodies = vec![ops_plate("plate", 3.5, 1.5), ops_bottom(-6.0, -4.0, 2.0)];
 
         let tray_compiled = compile_joints(
             &[base_joint(
@@ -701,11 +1139,11 @@ mod tests {
             &bodies,
             &tray_cfg,
         );
-        assert_eq!(
-            tray_compiled.mounts_by_body["bottom"][0].kind,
-            MountKind::Boss
-        );
-        assert!(!tray_compiled.mounts_by_body.contains_key("plate"));
+        assert!(matches!(
+            find_op(&tray_compiled.ops_by_body["bottom"], "boss:standoff-1"),
+            BodyOp::UnionCylinder { .. }
+        ));
+        assert!(!tray_compiled.ops_by_body.contains_key("plate"));
         assert!((tray_compiled.pcb_requirements[0].requirement.drill_diameter - 2.2).abs() < 1e-9);
         assert!(
             (tray_compiled.pcb_requirements[0]
@@ -727,14 +1165,14 @@ mod tests {
             &bodies,
             &rigid_cfg,
         );
-        assert_eq!(
-            rigid_compiled.mounts_by_body["bottom"][0].kind,
-            MountKind::Boss
-        );
-        assert_eq!(
-            rigid_compiled.mounts_by_body["plate"][0].kind,
-            MountKind::Hole
-        );
+        assert!(matches!(
+            find_op(&rigid_compiled.ops_by_body["bottom"], "boss:rigid-1"),
+            BodyOp::UnionCylinder { .. }
+        ));
+        assert!(matches!(
+            find_op(&rigid_compiled.ops_by_body["plate"], "hole:rigid-1"),
+            BodyOp::SubtractCylinder { .. }
+        ));
         assert!(
             (rigid_compiled.pcb_requirements[0]
                 .requirement
@@ -749,9 +1187,9 @@ mod tests {
     fn top_mount_screw_emits_insert_or_tap_and_counterbore_semantics() {
         let mut cfg = config();
         cfg.method = PlateMethod::Printed;
-        let mut bodies = vec![
-            body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 2.5),
-            body_with_role("top-case", BodyRole::TopCase, CaseKind::Lid, 5.0, 3.0),
+        let bodies = vec![
+            ops_plate("plate", 3.5, 2.5),
+            ops_lid("top-case", 5.0, 3.0, 6.0, 14.0),
         ];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec!["plate"]);
         joint.needs_pcb_hole = false;
@@ -759,46 +1197,52 @@ mod tests {
         joint.z_to = 8.0;
 
         let compiled = compile_joints(std::slice::from_ref(&joint), &bodies, &cfg);
-        apply_compiled_joints(&mut bodies, &compiled);
-
-        assert_eq!(
-            bodies[1].body.feature_semantics.get("seat:top-1"),
-            Some(&FeatureSemantic::HeatSetInsert)
-        );
-        assert_eq!(
-            bodies[0].body.feature_semantics.get("counterbore:top-1"),
-            Some(&FeatureSemantic::Counterbore)
-        );
-        // Pilot diameter for heat-set M2 insert is 3.2 mm (not clearance 2.2 mm).
-        let CaseFeature::RoundSeat { diameter, z, .. } =
-            &bodies[1].body.features.as_ref().unwrap()[0]
+        let seat = find_op(&compiled.ops_by_body["top-case"], "seat:top-1");
+        let BodyOp::SubtractCylinder {
+            z_min,
+            z_max,
+            radius,
+            semantic,
+            ..
+        } = seat
         else {
-            panic!("expected round seat");
+            panic!("expected seat bore, got {seat:?}");
         };
-        assert!((*diameter - 3.2).abs() < 1e-9);
-        assert!((*z - 5.0).abs() < 1e-9);
+        assert_eq!(*semantic, Some(FeatureSemantic::HeatSetInsert));
+        // Pilot diameter for heat-set M2 insert is 3.2 mm (not clearance 2.2 mm).
+        assert!((radius * 2.0 - 3.2).abs() < 1e-9);
+        assert!((*z_min - 5.0).abs() < 1e-9);
+        assert!(*z_max > *z_min);
+        let bore = find_op(&compiled.ops_by_body["plate"], "counterbore:top-1");
+        assert!(
+            matches!(
+                bore,
+                BodyOp::SubtractCylinder {
+                    semantic: Some(FeatureSemantic::Counterbore),
+                    ..
+                }
+            ),
+            "expected counterbore, got {bore:?}"
+        );
         assert!(compiled.pcb_requirements.is_empty());
 
         cfg.method = PlateMethod::Cnc;
         let cnc_compiled = compile_joints(&[joint], &bodies, &cfg);
-        assert_eq!(
-            cnc_compiled.semantics_by_body["top-case"].get("seat:top-1"),
-            Some(&FeatureSemantic::TappedHole)
-        );
-        let CaseFeature::RoundSeat { diameter, .. } = &cnc_compiled.features_by_body["top-case"][0]
+        let seat = find_op(&cnc_compiled.ops_by_body["top-case"], "seat:top-1");
+        let BodyOp::SubtractCylinder {
+            radius, semantic, ..
+        } = seat
         else {
-            panic!("expected round seat");
+            panic!("expected seat bore, got {seat:?}");
         };
-        assert!((*diameter - 1.7).abs() < 1e-9);
+        assert_eq!(*semantic, Some(FeatureSemantic::TappedHole));
+        assert!((radius * 2.0 - 1.7).abs() < 1e-9);
     }
 
     #[test]
-    fn downward_axis_and_flat_head_emit_upper_face_countersink_and_hardware() {
+    fn downward_axis_and_flat_head_emit_upper_face_countersink_cone_and_hardware() {
         let cfg = config();
-        let bodies = vec![
-            body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 2.5),
-            body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0),
-        ];
+        let bodies = vec![ops_plate("plate", 3.5, 2.5), ops_bottom(-6.0, -4.0, 2.0)];
         let mut joint = base_joint(JointKind::BottomMountScrew, "bm-1", "bottom", vec!["plate"]);
         joint.axis = Vec3 {
             x: 0.0,
@@ -819,30 +1263,71 @@ mod tests {
             screw_length: 6.0,
         });
         let compiled = compile_joints(&[joint], &bodies, &cfg);
-        assert_eq!(
-            compiled.semantics_by_body["plate"].get("countersink:bm-1"),
-            Some(&FeatureSemantic::Countersink)
-        );
-        let CaseFeature::RoundSeat { z, height, .. } = &compiled.features_by_body["plate"][0]
-        else {
-            panic!("expected countersink seat");
-        };
-        // Entry body is plate [3.5, 6.0]; downward screw enters from top face (6.0 - 1.2 = 4.8).
-        assert!((*z - 4.8).abs() < 1e-9);
-        assert!((*height - 1.2).abs() < 1e-9);
-        // Receiver seat sits at top end of bottom boss [3.5 - 3.0 = 0.5, 3.5].
-        let CaseFeature::RoundSeat {
-            z: seat_z,
-            diameter,
+        let cone = find_op(&compiled.ops_by_body["plate"], "countersink:bm-1");
+        let BodyOp::SubtractCone {
+            z_min,
+            z_max,
+            r_bottom,
+            r_top,
+            semantic,
             ..
-        } = &compiled.features_by_body["bottom"][0]
+        } = cone
         else {
-            panic!("expected receiver seat");
+            panic!("expected countersink cone, got {cone:?}");
         };
-        assert!((*seat_z - 0.5).abs() < 1e-9);
-        assert!((*diameter - 1.6).abs() < 1e-9);
+        assert_eq!(*semantic, Some(FeatureSemantic::Countersink));
+        // Entry body is plate [3.5, 6.0]; downward screw enters from top face (6.0 - 1.2 = 4.8),
+        // flaring from the 2.2 mm shaft at the cone base to the 4.0 mm head at the top face.
+        assert!((*z_min - 4.8).abs() < 1e-9);
+        assert!((*z_max - 6.0).abs() < 1e-9);
+        assert!((r_bottom * 2.0 - 2.2).abs() < 1e-9);
+        assert!((r_top * 2.0 - 4.0).abs() < 1e-9);
+        // Receiver seat sits at top end of bottom boss [3.5 - 3.0 = 0.5, 3.5].
+        let seat = find_op(&compiled.ops_by_body["bottom"], "seat:bm-1");
+        let BodyOp::SubtractCylinder { z_min, radius, .. } = seat else {
+            panic!("expected receiver seat, got {seat:?}");
+        };
+        assert!((*z_min - 0.5).abs() < 1e-9);
+        assert!((radius * 2.0 - 1.6).abs() < 1e-9);
         assert_eq!(compiled.hardware.len(), 1);
         assert_eq!(compiled.hardware[0].thread, "M2 × 0.4");
+    }
+
+    #[test]
+    fn upward_countersink_cone_flares_toward_the_lower_entry_face() {
+        let cfg = config();
+        let bodies = vec![ops_plate("plate", 3.5, 2.5), ops_bottom(-6.0, -4.0, 2.0)];
+        let mut joint = base_joint(JointKind::BottomMountScrew, "up-1", "bottom", vec!["plate"]);
+        joint.z_from = -4.0;
+        joint.z_to = 3.5;
+        joint.hardware = Some(JointHardwareSpec {
+            designation: "M2 × 6 flat head".into(),
+            thread: "M2 × 0.4".into(),
+            thread_diameter: 2.0,
+            pilot_diameter: 1.6,
+            seat_depth: 3.0,
+            head_diameter: 4.0,
+            head_height: 1.2,
+            head_profile: ScrewHeadProfile::Countersunk,
+            screw_length: 6.0,
+        });
+        let compiled = compile_joints(&[joint], &bodies, &cfg);
+        let cone = find_op(&compiled.ops_by_body["plate"], "countersink:up-1");
+        let BodyOp::SubtractCone {
+            z_min,
+            z_max,
+            r_bottom,
+            r_top,
+            ..
+        } = cone
+        else {
+            panic!("expected countersink cone, got {cone:?}");
+        };
+        // Upward screw enters the lower face: wide head at the cone base.
+        assert!((*z_min - 3.5).abs() < 1e-9);
+        assert!((*z_max - 4.7).abs() < 1e-9);
+        assert!((r_bottom * 2.0 - 4.0).abs() < 1e-9);
+        assert!((r_top * 2.0 - 2.2).abs() < 1e-9);
     }
 
     #[test]
@@ -850,13 +1335,7 @@ mod tests {
         let mut cfg = config();
         cfg.method = PlateMethod::Printed;
         // Bottom Tray stock [-6, 2]; post spans floor top (-4) to PCB underside (0).
-        let bodies = vec![body_with_role(
-            "bottom",
-            BodyRole::BottomCase,
-            CaseKind::Tray,
-            -6.0,
-            2.0,
-        )];
+        let bodies = vec![ops_bottom(-6.0, -4.0, 2.0)];
         let mut joint = base_joint(JointKind::TrayStandoff, "post-1", "bottom", vec![]);
         joint.z_from = -4.0;
         joint.z_to = 0.0;
@@ -869,27 +1348,37 @@ mod tests {
             compiled.diagnostics
         );
         // Top-entry screw seats at the post top, leaving the floor slab solid.
-        let CaseFeature::RoundSeat {
-            z,
-            height,
-            diameter,
+        let seat = find_op(&compiled.ops_by_body["bottom"], "seat:post-1");
+        let BodyOp::SubtractCylinder {
+            z_min,
+            z_max,
+            radius,
+            semantic,
             ..
-        } = &compiled.features_by_body["bottom"][0]
+        } = seat
         else {
-            panic!("expected blind post seat");
+            panic!("expected blind post seat, got {seat:?}");
         };
-        assert!((*z - -3.5).abs() < 1e-9, "seat z = {z}");
-        assert!((*height - 3.5).abs() < 1e-9, "seat height = {height}");
-        assert!((*diameter - 3.2).abs() < 1e-9, "insert pilot = {diameter}");
-        assert_eq!(
-            compiled.semantics_by_body["bottom"].get("seat:post-1"),
-            Some(&FeatureSemantic::HeatSetInsert)
-        );
+        assert!((*z_min - -3.5).abs() < 1e-9, "seat z = {z_min}");
+        assert!((*z_max - 0.0).abs() < 1e-9, "seat top = {z_max}");
+        assert!((radius * 2.0 - 3.2).abs() < 1e-9, "insert pilot");
+        assert_eq!(*semantic, Some(FeatureSemantic::HeatSetInsert));
         // Roof below the bore end to the exterior bottom face.
-        let roof = z - -6.0;
+        let roof = z_min - -6.0;
         assert!(roof >= MIN_BLIND_ROOF_MM, "roof = {roof}");
-        // Boss union stays so the post itself is still emitted.
-        assert_eq!(compiled.mounts_by_body["bottom"][0].kind, MountKind::Boss);
+        // Boss union stays so the post itself is still emitted, and the blind
+        // drill is replaced by its bounded seat bore.
+        assert!(matches!(
+            find_op(&compiled.ops_by_body["bottom"], "boss:post-1"),
+            BodyOp::UnionCylinder { .. }
+        ));
+        assert!(
+            !compiled.ops_by_body["bottom"]
+                .iter()
+                .any(|op| op.id().starts_with("hole:post-1")),
+            "blind drill must be suppressed: {:?}",
+            compiled.ops_by_body["bottom"]
+        );
     }
 
     #[test]
@@ -897,38 +1386,35 @@ mod tests {
         let mut cfg = config();
         cfg.method = PlateMethod::Printed;
         // Top-case slab [5, 7]: only 2.0 mm of stock above the plate-top entry.
-        let bodies = vec![body_with_role(
-            "top-case",
-            BodyRole::TopCase,
-            CaseKind::Plate,
-            5.0,
-            2.0,
-        )];
+        let mut slab = ops_plate("top-case", 5.0, 2.0);
+        slab.body.role = Some(BodyRole::TopCase);
+        let bodies = vec![slab];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec![]);
         joint.z_from = 5.0;
         joint.z_to = 7.0;
         joint.needs_pcb_hole = false;
 
         let compiled = compile_joints(std::slice::from_ref(&joint), &bodies, &cfg);
-        let CaseFeature::RoundSeat {
-            z,
-            height,
-            diameter,
+        let seat = find_op(&compiled.ops_by_body["top-case"], "seat:top-1");
+        let BodyOp::SubtractCylinder {
+            z_min,
+            z_max,
+            radius,
             ..
-        } = &compiled.features_by_body["top-case"][0]
+        } = seat
         else {
-            panic!("expected clamped blind seat");
+            panic!("expected clamped blind seat, got {seat:?}");
         };
         assert!(
-            (*z - 5.0).abs() < 1e-9,
-            "seat stays anchored at entry, z = {z}"
+            (*z_min - 5.0).abs() < 1e-9,
+            "seat stays anchored at entry, z = {z_min}"
         );
         assert!(
-            (*height - 0.5).abs() < 1e-9,
-            "seat clamped to 0.5 mm, height = {height}"
+            (*z_max - 5.5).abs() < 1e-9,
+            "seat clamped to 0.5 mm, top = {z_max}"
         );
-        assert!((*diameter - 3.2).abs() < 1e-9, "insert pilot = {diameter}");
-        let roof = 7.0 - (z + height);
+        assert!((radius * 2.0 - 3.2).abs() < 1e-9, "insert pilot");
+        let roof = 7.0 - z_max;
         assert!(roof >= MIN_BLIND_ROOF_MM - 1e-9, "roof = {roof}");
         assert_eq!(compiled.diagnostics.len(), 1);
         assert_eq!(
@@ -949,13 +1435,9 @@ mod tests {
         let mut cfg = config();
         cfg.method = PlateMethod::Cnc;
         // Top-case slab [5, 6]: entry at 5 leaves 1.0 mm, below the 1.5 mm roof.
-        let bodies = vec![body_with_role(
-            "top-case",
-            BodyRole::TopCase,
-            CaseKind::Plate,
-            5.0,
-            1.0,
-        )];
+        let mut slab = ops_plate("top-case", 5.0, 1.0);
+        slab.body.role = Some(BodyRole::TopCase);
+        let bodies = vec![slab];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec![]);
         joint.z_from = 5.0;
         joint.z_to = 6.0;
@@ -963,7 +1445,9 @@ mod tests {
 
         let compiled = compile_joints(std::slice::from_ref(&joint), &bodies, &cfg);
         assert!(
-            !compiled.features_by_body.contains_key("top-case"),
+            !compiled.ops_by_body["top-case"]
+                .iter()
+                .any(|op| op.id().starts_with("seat:")),
             "no seat without roof stock"
         );
         assert_eq!(compiled.diagnostics.len(), 1);
@@ -977,19 +1461,9 @@ mod tests {
     }
 
     #[test]
-    fn ops_bodies_skip_drills_for_blind_seats_but_keep_bosses() {
-        let mut cfg = config();
-        cfg.method = PlateMethod::Printed;
-        let mut bottom = body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0);
-        bottom.body.ops = vec![BodyOp::Extrude {
-            id: "stock".into(),
-            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
-            holes: Vec::new(),
-            z_min: -6.0,
-            z_max: 2.0,
-            semantic: None,
-        }];
-        let mut bodies = vec![bottom];
+    fn through_closure_drill_stays_while_blind_post_drill_is_suppressed() {
+        let cfg = config();
+        let bodies = vec![ops_bottom(-6.0, -4.0, 2.0)];
         let mut post = base_joint(JointKind::TrayStandoff, "post", "bottom", vec![]);
         post.z_from = -4.0;
         post.z_to = 0.0;
@@ -997,8 +1471,7 @@ mod tests {
         closure.at = Vec2 { x: 40.0, y: 20.0 };
 
         let compiled = compile_joints(&[post, closure], &bodies, &cfg);
-        apply_compiled_joints(&mut bodies, &compiled);
-        let ops = &bodies[0].body.ops;
+        let ops = &compiled.ops_by_body["bottom"];
         // Both mounts keep their boss unions.
         for id in ["boss:post", "boss:cl"] {
             assert!(
@@ -1032,16 +1505,10 @@ mod tests {
             bottom_style: MechanicalBottomStyle::Sheet,
             middle_frame: false,
         };
-        let mut bodies = vec![
-            body_with_role("plate", BodyRole::Plate, CaseKind::Plate, 3.5, 2.0),
-            body_with_role(
-                "middle-frame",
-                BodyRole::MidLayer,
-                CaseKind::Plate,
-                -2.0,
-                5.5,
-            ),
-            body_with_role("bottom", BodyRole::BottomCase, CaseKind::Plate, -4.0, 2.0),
+        let bodies = vec![
+            ops_plate("plate", 3.5, 2.0),
+            ops_plate("middle-frame", -2.0, 5.5),
+            ops_plate("bottom", -4.0, 2.0),
         ];
         let bolt = base_joint(
             JointKind::SandwichThroughBolt,
@@ -1050,17 +1517,30 @@ mod tests {
             vec!["plate", "middle-frame"],
         );
         let compiled = compile_joints(&[bolt], &bodies, &cfg);
-        apply_compiled_joints(&mut bodies, &compiled);
 
-        for body in &bodies {
-            let mount = &body.body.mounts.as_ref().unwrap()[0];
-            assert_eq!(mount.kind, MountKind::Hole, "{}", body.body.id);
-            assert_eq!(mount.boss_diameter, None);
-            assert_eq!(mount.height, None);
+        for body_id in ["plate", "middle-frame", "bottom"] {
+            let ops = &compiled.ops_by_body[body_id];
+            assert!(
+                ops.iter()
+                    .any(|op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id.starts_with("hole:bolt-1"))),
+                "{body_id} keeps a through hole: {ops:?}"
+            );
+            assert!(
+                !ops.iter()
+                    .any(|op| matches!(op, BodyOp::UnionCylinder { .. })),
+                "{body_id} downgrades bosses: {ops:?}"
+            );
         }
-        assert_eq!(
-            bodies[0].body.feature_semantics.get("counterbore:bolt-1"),
-            Some(&FeatureSemantic::Counterbore)
+        let bore = find_op(&compiled.ops_by_body["plate"], "counterbore:bolt-1");
+        assert!(
+            matches!(
+                bore,
+                BodyOp::SubtractCylinder {
+                    semantic: Some(FeatureSemantic::Counterbore),
+                    ..
+                }
+            ),
+            "expected counterbore, got {bore:?}"
         );
         assert_eq!(compiled.pcb_requirements.len(), 1);
     }
@@ -1068,13 +1548,7 @@ mod tests {
     #[test]
     fn daughterboard_mount_enters_from_standoff_top_not_sealed_inside() {
         let cfg = config();
-        let bodies = vec![body_with_role(
-            "bottom",
-            BodyRole::BottomCase,
-            CaseKind::Tray,
-            -4.6,
-            3.0,
-        )];
+        let bodies = vec![ops_bottom(-4.6, -1.6, 4.4)];
         let mut joint = base_joint(JointKind::DaughterboardMount, "db-0", "bottom", vec![]);
         joint.z_from = -1.6;
         joint.z_to = 3.4; // 5.0 mm standoff above floor
@@ -1087,23 +1561,15 @@ mod tests {
             "{:?}",
             compiled.diagnostics
         );
-        let seat = compiled
-            .features_by_body
-            .get("bottom")
-            .into_iter()
-            .flatten()
-            .find_map(|f| match f {
-                CaseFeature::RoundSeat { id, z, height, .. } if id == "seat:db-0" => {
-                    Some((*z, *z + *height))
-                }
-                _ => None,
-            })
-            .expect("daughterboard blind seat");
+        let seat = find_op(&compiled.ops_by_body["bottom"], "seat:db-0");
+        let BodyOp::SubtractCylinder { z_min, z_max, .. } = seat else {
+            panic!("expected daughterboard blind seat, got {seat:?}");
+        };
         assert!(
-            (seat.1 - 3.4).abs() < 1e-6,
-            "daughterboard seat must open at standoff top 3.4, got {seat:?}"
+            (z_max - 3.4).abs() < 1e-6,
+            "daughterboard seat must open at standoff top 3.4, got [{z_min}, {z_max}]"
         );
-        assert!(seat.0 > -4.6 + MIN_BLIND_ROOF_MM - 1e-6);
+        assert!(*z_min > -4.6 + MIN_BLIND_ROOF_MM - 1e-6);
     }
 
     #[test]
@@ -1111,51 +1577,23 @@ mod tests {
         let mut cfg = config();
         cfg.method = PlateMethod::Printed;
         // Lid walls span [2, 8] (`wall_z_max = 8`), roof slab spans [8, 10].
-        let mut top = body_with_role("top-case", BodyRole::TopCase, CaseKind::Lid, 2.0, 2.0);
-        top.body.ops = vec![BodyOp::Extrude {
-            id: "stock".into(),
-            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
-            holes: Vec::new(),
-            z_min: 2.0,
-            z_max: 10.0,
-            semantic: None,
-        }];
-        let mut bodies = vec![top];
+        let bodies = vec![ops_lid("top-case", 2.0, 2.0, 6.0, 10.0)];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-boss", "top-case", vec![]);
         joint.z_from = 5.0;
         joint.z_to = 8.0;
         joint.needs_pcb_hole = false;
 
         let compiled = compile_joints(&[joint], &bodies, &cfg);
-        apply_compiled_joints(&mut bodies, &compiled);
 
-        let boss = bodies[0]
-            .body
-            .ops
-            .iter()
-            .find_map(|op| match op {
-                BodyOp::UnionCylinder {
-                    id, z_min, z_max, ..
-                } if id.starts_with("boss:top-boss") => Some((*z_min, *z_max)),
-                _ => None,
-            })
-            .expect("lid boss UnionCylinder op");
-        assert_eq!(boss, (5.0, 8.0));
+        let boss = find_op(&compiled.ops_by_body["top-case"], "boss:top-boss");
+        let (_, z_min, z_max) = cylinder_span(boss);
+        assert_eq!((z_min, z_max), (5.0, 8.0));
     }
 
     #[test]
     fn ops_mounts_sharing_joint_id_emit_unique_op_ids() {
         let cfg = config();
-        let mut bottom = body_with_role("bottom", BodyRole::BottomCase, CaseKind::Tray, -6.0, 2.0);
-        bottom.body.ops = vec![BodyOp::Extrude {
-            id: "stock".into(),
-            outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
-            holes: Vec::new(),
-            z_min: -6.0,
-            z_max: 2.0,
-            semantic: None,
-        }];
-        let mut bodies = vec![bottom];
+        let mut bodies = vec![ops_bottom(-6.0, -4.0, 2.0)];
         let first = base_joint(JointKind::ClosureScrew, "shared", "bottom", vec![]);
         let mut second = base_joint(JointKind::ClosureScrew, "shared", "bottom", vec![]);
         second.at = Vec2 { x: 40.0, y: 20.0 };
@@ -1165,7 +1603,270 @@ mod tests {
 
         let ids: Vec<&str> = bodies[0].body.ops.iter().map(BodyOp::id).collect();
         let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
-        assert_eq!(ids.len(), 5, "stock + 2*(boss+hole): {ids:?}");
         assert_eq!(unique.len(), ids.len(), "duplicate op IDs: {ids:?}");
+        assert_eq!(
+            bodies[0]
+                .body
+                .ops
+                .iter()
+                .filter(|op| matches!(
+                    op,
+                    BodyOp::UnionCylinder { id, .. } | BodyOp::SubtractCylinder { id, .. }
+                    if id.starts_with("boss:shared") || id.starts_with("hole:shared")
+                ))
+                .count(),
+            4,
+            "2*(boss+hole): {ids:?}"
+        );
+    }
+
+    #[test]
+    fn tilted_bottom_extends_holes_and_seats_to_stock_z_min() {
+        let cfg = config();
+        // 6° typing wedge over y = [0, 40]: plane anchored at the flat base
+        // (-6.0) drops to z_deepest at the rear; stock pre-extends 1 mm below.
+        let plane =
+            SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 30.0, y: 0.0 }, -6.0).unwrap();
+        let lo = Vec2 { x: 0.0, y: 0.0 };
+        let hi = Vec2 { x: 60.0, y: 40.0 };
+        let z_deepest = plane.min_height_over_bounds(lo, hi);
+        let stock_z_min = z_deepest - 1.0;
+        let resolved = ResolvedUnderside {
+            plane,
+            lo,
+            hi,
+            z_front: -6.0,
+            z_deepest,
+            stock_z_min,
+        };
+        let bottom = ShellBuilder::walled_tub(
+            0,
+            "bottom",
+            "bottom",
+            "board",
+            -6.0,
+            -4.0,
+            2.0,
+            2.0,
+            None,
+            Some(resolved),
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        )
+        .unwrap()
+        .build();
+        assert_eq!(bottom.body.z, Some(z_deepest));
+        let bodies = vec![bottom];
+
+        // Through closure drill spans the pre-extended stock.
+        let mut closure = base_joint(JointKind::ClosureScrew, "cl", "bottom", vec![]);
+        closure.at = Vec2 { x: 40.0, y: 20.0 };
+        closure.z_from = z_deepest;
+        closure.z_to = 0.0;
+        // Bottom-entry blind seat starting at the nominal base extends down.
+        let mut seat_joint = base_joint(JointKind::BottomMountScrew, "bm", "bottom", vec![]);
+        seat_joint.z_from = z_deepest;
+        seat_joint.z_to = 0.0;
+        seat_joint.needs_pcb_hole = false;
+        let compiled = compile_joints(&[closure, seat_joint], &bodies, &cfg);
+        let ops = &compiled.ops_by_body["bottom"];
+        let hole = find_op(ops, "hole:cl");
+        let (_, z_min, _) = cylinder_span(hole);
+        assert!(
+            (z_min - stock_z_min).abs() < 1e-9,
+            "through hole must reach stock_z_min {stock_z_min}, got {z_min}"
+        );
+        let seat = find_op(ops, "seat:bm");
+        let BodyOp::SubtractCylinder { z_min, .. } = seat else {
+            panic!("expected blind seat bore, got {seat:?}");
+        };
+        assert!(
+            (*z_min - stock_z_min).abs() < 1e-9,
+            "seat must extend to stock_z_min {stock_z_min}, got {z_min}"
+        );
+    }
+
+    #[test]
+    fn tilted_bottom_countersink_gains_downward_clearance_cylinder() {
+        let cfg = config();
+        let plane =
+            SlopedUnderside::from_typing_angle(6.0, Vec2 { x: 30.0, y: 0.0 }, -6.0).unwrap();
+        let lo = Vec2 { x: 0.0, y: 0.0 };
+        let hi = Vec2 { x: 60.0, y: 40.0 };
+        let z_deepest = plane.min_height_over_bounds(lo, hi);
+        let stock_z_min = z_deepest - 1.0;
+        let resolved = ResolvedUnderside {
+            plane,
+            lo,
+            hi,
+            z_front: -6.0,
+            z_deepest,
+            stock_z_min,
+        };
+        let bottom = ShellBuilder::walled_tub(
+            0,
+            "bottom",
+            "bottom",
+            "board",
+            -6.0,
+            -4.0,
+            2.0,
+            2.0,
+            None,
+            Some(resolved),
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        )
+        .unwrap()
+        .build();
+        let bodies = vec![bottom];
+
+        // Bottom-entry countersunk screw through the tilted bottom shell.
+        let mut joint = base_joint(JointKind::BottomMountScrew, "cs", "bottom", vec!["bottom"]);
+        joint.z_from = z_deepest;
+        joint.z_to = 0.0;
+        joint.needs_pcb_hole = false;
+        joint.hardware = Some(JointHardwareSpec {
+            designation: "M2 × 6 flat head".into(),
+            thread: "M2 × 0.4".into(),
+            thread_diameter: 2.0,
+            pilot_diameter: 1.6,
+            seat_depth: 3.0,
+            head_diameter: 4.0,
+            head_height: 1.2,
+            head_profile: ScrewHeadProfile::Countersunk,
+            screw_length: 6.0,
+        });
+        let compiled = compile_joints(&[joint], &bodies, &cfg);
+        let ops = &compiled.ops_by_body["bottom"];
+        let cone = find_op(ops, "countersink:cs");
+        let BodyOp::SubtractCone {
+            z_min, r_bottom, ..
+        } = cone
+        else {
+            panic!("expected countersink cone, got {cone:?}");
+        };
+        assert!((*z_min - z_deepest).abs() < 1e-9);
+        let ext = find_op(ops, "countersink:cs:wedge-ext");
+        let BodyOp::SubtractCylinder {
+            z_min: ext_lo,
+            z_max: ext_hi,
+            radius,
+            ..
+        } = ext
+        else {
+            panic!("expected clearance extension, got {ext:?}");
+        };
+        assert!((*ext_lo - stock_z_min).abs() < 1e-9);
+        assert!((*ext_hi - z_deepest).abs() < 1e-9);
+        assert!((radius - r_bottom).abs() < 1e-9);
+    }
+
+    #[test]
+    fn feature_lowering_covers_every_variant_and_reports_invalid_geometry() {
+        let ring = ExactRing::from_polygon(&rectangle(0.0, 0.0, 4.0, 4.0).points);
+        let features = vec![
+            (
+                CaseFeature::RoundSeat {
+                    id: "round".into(),
+                    at: Vec2 { x: 1.0, y: 1.0 },
+                    z: 0.0,
+                    height: 1.0,
+                    diameter: 2.0,
+                },
+                Some(FeatureSemantic::Counterbore),
+            ),
+            (
+                CaseFeature::ConicalSeat {
+                    id: "cone".into(),
+                    at: Vec2 { x: 2.0, y: 2.0 },
+                    z: 0.0,
+                    height: 1.0,
+                    diameter: 4.0,
+                    end_diameter: 2.0,
+                },
+                Some(FeatureSemantic::Countersink),
+            ),
+            (
+                CaseFeature::ConicalSeat {
+                    id: "straight".into(),
+                    at: Vec2 { x: 3.0, y: 3.0 },
+                    z: 0.0,
+                    height: 1.0,
+                    diameter: 2.0,
+                    end_diameter: 2.0,
+                },
+                None,
+            ),
+            (
+                CaseFeature::SupportPrism {
+                    id: "rib".into(),
+                    points: rectangle(10.0, 10.0, 14.0, 14.0).points,
+                    z: 0.0,
+                    height: 1.0,
+                },
+                None,
+            ),
+            (
+                CaseFeature::PrismPocket {
+                    id: "pocket".into(),
+                    ring,
+                    z: 0.0,
+                    height: 1.0,
+                },
+                Some(FeatureSemantic::MagnetPocket),
+            ),
+            (
+                CaseFeature::RoundSeat {
+                    id: "broken".into(),
+                    at: Vec2 { x: 4.0, y: 4.0 },
+                    z: 0.0,
+                    height: 1.0,
+                    diameter: -1.0,
+                },
+                None,
+            ),
+        ];
+        let mut diagnostics = Vec::new();
+        let mut ops = Vec::new();
+        lower_features_to_ops(0.0, 0.0, &features, &mut diagnostics, &mut ops);
+        assert!(matches!(
+            find_op(&ops, "round"),
+            BodyOp::SubtractCylinder {
+                semantic: Some(FeatureSemantic::Counterbore),
+                ..
+            }
+        ));
+        assert!(matches!(
+            find_op(&ops, "cone"),
+            BodyOp::SubtractCone {
+                semantic: Some(FeatureSemantic::Countersink),
+                ..
+            }
+        ));
+        assert!(
+            matches!(find_op(&ops, "straight"), BodyOp::SubtractCylinder { .. }),
+            "equal-diameter cone lowers to a cylinder"
+        );
+        assert!(matches!(
+            find_op(&ops, "rib"),
+            BodyOp::UnionPrism {
+                allow_exterior: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            find_op(&ops, "pocket"),
+            BodyOp::SubtractPrism {
+                semantic: Some(FeatureSemantic::MagnetPocket),
+                ..
+            }
+        ));
+        // Supports lower before seats so a later support cannot fill a bore.
+        let rib_pos = ops.iter().position(|op| op.id() == "rib").unwrap();
+        let round_pos = ops.iter().position(|op| op.id() == "round").unwrap();
+        assert!(rib_pos < round_pos);
+        assert!(!ops.iter().any(|op| op.id() == "broken"));
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].id, "mechanical:joint-geometry");
+        assert_eq!(diagnostics[0].severity, Severity::Error);
     }
 }

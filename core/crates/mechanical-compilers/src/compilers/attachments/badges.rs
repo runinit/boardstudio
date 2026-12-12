@@ -1,14 +1,13 @@
 use super::{FrameGeometry, body_index_by_role, finite_offset, positive_finite, wall_frame};
-use crate::compilers::shared::{
-    CompileContext, CompiledEnclosure, LegacyCutDedup, push_issue, push_prism_cut,
-};
+use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
 use crate::geometry2d::{add, centered_rect};
 use crate::mechanical::datums::body_z_span;
-use crate::mechanical::profiles::plate_case_ir;
+use crate::mechanical::types::push_subtract_prism;
 use crate::model::{
-    AttachmentSide, BadgeSpec, BodyRole, CaseOpening, Contour, ExactRing, FeatureSemantic, Pose3,
-    Severity, Vec2, Vec3,
+    AttachmentSide, BadgeSpec, BodyRole, Contour, ExactRing, FeatureSemantic, Pose3, Severity,
+    Vec2, Vec3,
 };
+use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 pub(super) fn compile_badges(
     ctx: &CompileContext<'_>,
@@ -81,35 +80,45 @@ fn compile_flat_badge(
     .into_iter()
     .map(|p| add(center, p))
     .collect();
-    let mut body = plate_case_ir(
+    let body = match ShellBuilder::flat_plate(
         ctx.document.revision,
         body_id.to_owned(),
         spec.name.clone(),
         ctx.config.board_id.clone(),
-        Some(z),
+        BodyRole::Badge,
+        z,
         spec.thickness,
         vec![Contour {
             points: points.clone(),
             hole: false,
         }],
-    );
-    body.body.role = Some(BodyRole::Badge);
+    ) {
+        Ok(shell) => shell.build(),
+        Err(error) => {
+            push_issue(
+                out,
+                "badge-geometry",
+                Severity::Warning,
+                &format!(
+                    "Badge {} has invalid geometry ({error}); it was skipped.",
+                    spec.id
+                ),
+                vec![body_id.to_owned()],
+            );
+            return;
+        }
+    };
     out.bodies.push(body);
     if let Some(host) = host {
         // `FeatureSemantic` has no badge-pocket variant (contracts are owned by
         // another lane), so the recess reuses the generic milled-relief tag.
-        push_prism_cut(
+        push_subtract_prism(
             &mut out.bodies[host].body,
-            "attachment-pocket",
+            &format!("badge:{}", spec.id),
             ExactRing::from_polygon(&points),
-            CaseOpening {
-                points,
-                z,
-                height: spec.thickness,
-            },
+            z,
+            z + spec.thickness,
             Some(FeatureSemantic::ReliefSlot),
-            Some(FeatureSemantic::ReliefSlot),
-            LegacyCutDedup::Append,
         );
     }
 }
@@ -160,12 +169,13 @@ fn compile_wall_badge(
     }
     // CAD builds posed bodies in local space (`z` is the local base) and then
     // applies the pose, so the rect stays centered on the local origin.
-    let mut body = plate_case_ir(
+    let body = match ShellBuilder::flat_plate(
         ctx.document.revision,
         body_id.to_owned(),
         spec.name.clone(),
         ctx.config.board_id.clone(),
-        Some(0.0),
+        BodyRole::Badge,
+        0.0,
         spec.thickness,
         vec![Contour {
             points: centered_rect(Vec2 {
@@ -175,8 +185,21 @@ fn compile_wall_badge(
             .to_vec(),
             hole: false,
         }],
-    );
-    body.body.role = Some(BodyRole::Badge);
-    body.body.pose = pose;
+    ) {
+        Ok(shell) => shell.with_pose(pose).build(),
+        Err(error) => {
+            push_issue(
+                out,
+                "badge-geometry",
+                Severity::Warning,
+                &format!(
+                    "Badge {} has invalid geometry ({error}); it was skipped.",
+                    spec.id
+                ),
+                vec![body_id.to_owned()],
+            );
+            return;
+        }
+    };
     out.bodies.push(body);
 }

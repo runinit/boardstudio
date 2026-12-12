@@ -9,7 +9,7 @@
 use super::datums::{body_z_span, enclosure_wall_top};
 use super::dfm::minimum_web;
 use super::keepouts::{Band, KeepoutKind, KeepoutMap, component_band};
-use super::types::{LegacyCutDedup, push_prism_cut};
+use super::types::push_subtract_prism;
 use crate::geometry2d::{add, distance, points_bounds, scale, sub};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -549,12 +549,42 @@ pub fn straddled_bodies(
         .collect()
 }
 
+/// Whether `body` already carries `ring` over `[z_min, z_max]` as a port cut,
+/// so a repeated pass never double-cuts the same prism.
+fn has_identical_port_cut(body: &CaseBody, ring: &ExactRing, z_min: f64, z_max: f64) -> bool {
+    body.ops.iter().any(|op| match op {
+        BodyOp::SubtractPrism {
+            ring: existing,
+            z_min: lo,
+            z_max: hi,
+            semantic: Some(FeatureSemantic::PortCutout),
+            ..
+        } => existing == ring && (*lo - z_min).abs() <= 1e-9 && (*hi - z_max).abs() <= 1e-9,
+        _ => false,
+    })
+}
+
+/// Cut one fitted port prism on `body`, skipping the push when the identical
+/// cut already exists.
+fn push_port_cut(body: &mut CaseBody, ring: ExactRing, z_min: f64, z_max: f64) {
+    if has_identical_port_cut(body, &ring, z_min, z_max) {
+        return;
+    }
+    push_subtract_prism(
+        body,
+        "port",
+        ring,
+        z_min,
+        z_max,
+        Some(FeatureSemantic::PortCutout),
+    );
+}
+
 /// Split a port opening across every enclosure body its Z span straddles.
 ///
 /// When a port's Z span crosses the parting seam between two or more walled
 /// enclosure bodies, each straddled body receives its exact Z-clipped, wall-fitted
-/// share tagged `FeatureSemantic::PortCutout` (replacing any pre-populated
-/// unclipped copy of `port` on that body). With `insert`, each housing cutout
+/// share tagged `FeatureSemantic::PortCutout`. With `insert`, each housing cutout
 /// widens to the interchangeable insert pocket and the pre-allocated
 /// `PortInsert` body is settled (see [`emit_port_insert`]).
 /// Build an `ExactRing` for a 4-corner port prism, rounding its corners by
@@ -612,17 +642,6 @@ fn rounded_opening_ring(points: &[Vec2], corner_radius: f64) -> ExactRing {
     ExactRing { start, segments }
 }
 
-#[cfg(test)]
-pub fn split_port_across_bodies(
-    bodies: &mut [CaseIR],
-    port: &CaseOpening,
-    max_reach: f64,
-    insert: Option<&PortInsertSpec>,
-    diagnostics: &mut Vec<Finding>,
-) {
-    split_port_across_bodies_with_radius(bodies, port, max_reach, 0.0, insert, diagnostics);
-}
-
 fn split_port_across_bodies_with_radius(
     bodies: &mut [CaseIR],
     port: &CaseOpening,
@@ -653,14 +672,11 @@ fn split_port_across_bodies_with_radius(
         if let Some(insert) = insert.filter(|insert| valid_insert(insert)) {
             widen_to_pocket(&mut opening, insert);
         }
-        push_prism_cut(
+        push_port_cut(
             &mut bodies[index].body,
-            "port",
             rounded_opening_ring(&opening.points, corner_radius),
-            opening,
-            Some(FeatureSemantic::PortCutout),
-            Some(FeatureSemantic::PortCutout),
-            LegacyCutDedup::ReplaceOriginal(port),
+            opening.z,
+            opening.z + opening.height,
         );
     }
     if let Some(insert) = insert {
@@ -786,13 +802,64 @@ fn emit_port_insert(
         ],
         hole: false,
     }];
-    slot.body.z = Some(port.z + (port.height - insert.height) / 2.0);
+    let z = port.z + (port.height - insert.height) / 2.0;
+    slot.body.z = Some(z);
     slot.body.thickness = insert.height;
+    // The settled plug is a real solid: carry it as an `Extrude` op so
+    // downstream readers never see an empty-ops insert shell.
+    if let Some(outer) = slot.contours.first() {
+        let id = format!("port-insert:{}:{}", insert.id, slot.body.ops.len());
+        slot.body.ops.push(BodyOp::Extrude {
+            id,
+            outer: ExactRing::from_polygon(&outer.points),
+            holes: Vec::new(),
+            z_min: z,
+            z_max: z + insert.height,
+            semantic: None,
+        });
+    }
 }
 
-/// Apply attachment-emitted ports (such as a daughterboard USB-C corridor) across
-/// single-body OR multi-body housings (including gasket mode, where `fit_openings`
-/// skips re-splitting regular board ports), warning if no enclosure wall matches (H3).
+/// Cut automatic board ports and attachment-emitted ports (such as a
+/// daughterboard USB-C corridor) into walled enclosure bodies as
+/// `BodyOp::SubtractPrism` ops tagged `FeatureSemantic::PortCutout`.
+///
+/// Each corridor is fitted to the finished wall of every straddled body:
+/// seam-straddling ports split into exact Z-clipped shares (widening to the
+/// insert pocket when a matching [`PortInsertSpec`] exists, settling the plug
+/// as a `BodyOp::Extrude`), single-body ports snap to the nearest printable
+/// face instead of leaving an unprintable film, and ports reaching no
+/// enclosure wall warn once and are skipped. Bodies carry zero pre-populated
+/// openings on entry: Stage 2 never stages raw auto-ports.
+pub fn apply_ports(
+    bodies: &mut [CaseIR],
+    automatic: &[AutoPort],
+    extra_ports: &[AutoPort],
+    port_inserts: &[PortInsertSpec],
+    config: &MechanicalConfiguration,
+    findings: &mut Vec<Finding>,
+) {
+    for port in automatic.iter().chain(extra_ports) {
+        cut_port(bodies, port, port_inserts, config, findings);
+    }
+}
+
+/// 1B-XD COORDINATOR: deprecated shims kept for `resolve.rs` and
+/// `two_piece.rs::distribute` (lane 1B-1). Delete with the Stage-2
+/// pre-population cleanup; new code calls [`apply_ports`].
+pub fn fit_openings(
+    bodies: &mut [CaseIR],
+    automatic: &[AutoPort],
+    port_inserts: &[PortInsertSpec],
+    gasket: bool,
+    config: &MechanicalConfiguration,
+    findings: &mut Vec<Finding>,
+) {
+    let _ = gasket;
+    apply_ports(bodies, automatic, &[], port_inserts, config, findings);
+}
+
+/// 1B-XD COORDINATOR: deprecated shim; see [`fit_openings`].
 pub fn apply_extra_ports(
     bodies: &mut [CaseIR],
     extra_ports: &[AutoPort],
@@ -801,64 +868,65 @@ pub fn apply_extra_ports(
     config: &MechanicalConfiguration,
     findings: &mut Vec<Finding>,
 ) {
-    for port in extra_ports {
-        let straddled = straddled_bodies(bodies, &port.opening, port.max_reach);
-        if straddled.is_empty() {
-            findings.push(skipped(
-                &port.part_id,
-                &finished_wall_message(port.max_reach),
-            ));
-            continue;
-        }
-        if straddled.len() >= 2 {
-            // Non-gasket multi-body ports were already split in `fit_openings`;
-            // gasket mode skips that loop, so split attachment ports explicitly here.
-            if gasket {
-                let insert = port_inserts
-                    .iter()
-                    .find(|spec| spec.port_id == port.part_id);
-                split_port_across_bodies_with_radius(
-                    bodies,
-                    &port.opening,
-                    port.max_reach,
-                    port.corner_radius,
-                    insert,
-                    findings,
-                );
-            }
-            continue;
-        }
-        let (index, overlap_lo, overlap_hi) = straddled[0];
-        // Like automatic ports, an attachment port stopping a film short of a
-        // body face opens at that face instead.
-        let (z, height) = body_z_span(&bodies[index]).map_or(
-            (overlap_lo, overlap_hi - overlap_lo),
-            |(lo, hi)| {
-                snap_span_to_faces(
-                    overlap_lo,
-                    overlap_hi - overlap_lo,
-                    lo,
-                    hi,
-                    min_pocket_floor(&bodies[index], config),
-                )
-            },
-        );
-        let mut opening = CaseOpening {
-            points: port.opening.points.clone(),
-            z,
-            height,
-        };
-        fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
-        push_prism_cut(
-            &mut bodies[index].body,
-            "port",
-            rounded_opening_ring(&opening.points, port.corner_radius),
-            opening,
-            Some(FeatureSemantic::PortCutout),
-            Some(FeatureSemantic::PortCutout),
-            LegacyCutDedup::SkipIfPresent,
-        );
+    let _ = gasket;
+    apply_ports(bodies, &[], extra_ports, port_inserts, config, findings);
+}
+
+/// Fit, snap, and split one port corridor into `BodyOp` cuts.
+fn cut_port(
+    bodies: &mut [CaseIR],
+    port: &AutoPort,
+    port_inserts: &[PortInsertSpec],
+    config: &MechanicalConfiguration,
+    findings: &mut Vec<Finding>,
+) {
+    let straddled = straddled_bodies(bodies, &port.opening, port.max_reach);
+    if straddled.is_empty() {
+        findings.push(skipped(
+            &port.part_id,
+            &finished_wall_message(port.max_reach),
+        ));
+        return;
     }
+    let insert = port_inserts
+        .iter()
+        .find(|spec| spec.port_id == port.part_id);
+    if straddled.len() >= 2 {
+        split_port_across_bodies_with_radius(
+            bodies,
+            &port.opening,
+            port.max_reach,
+            port.corner_radius,
+            insert,
+            findings,
+        );
+        return;
+    }
+    let (index, overlap_lo, overlap_hi) = straddled[0];
+    // A port stopping a film short of a body face opens at that face instead
+    // of leaving an unprintable film of stock there.
+    let (z, height) =
+        body_z_span(&bodies[index]).map_or((overlap_lo, overlap_hi - overlap_lo), |(lo, hi)| {
+            snap_span_to_faces(
+                overlap_lo,
+                overlap_hi - overlap_lo,
+                lo,
+                hi,
+                min_pocket_floor(&bodies[index], config),
+            )
+        });
+    let mut opening = CaseOpening {
+        points: port.opening.points.clone(),
+        z,
+        height,
+    };
+    fit_port_to_contours(&mut opening.points, &bodies[index].contours, port.max_reach);
+    push_port_cut(
+        &mut bodies[index].body,
+        rounded_opening_ring(&opening.points, port.corner_radius),
+        z,
+        z + height,
+    );
 }
 
 /// Extend a cut span to a body face when it would otherwise leave a film of
@@ -887,141 +955,6 @@ fn min_pocket_floor(body: &CaseIR, config: &MechanicalConfiguration) -> f64 {
             .min_pocket_floor
             .0
     })
-}
-
-/// A port that lands in a single walled body but stops within the minimum
-/// pocket floor of one of its faces (typically the parting seam every body
-/// face coincides with) would leave an unprintable film of stock there.
-/// Extend the body's actual port cuts to the face instead, so the notch
-/// opens at the face and the mating body provides the floor.
-fn snap_single_body_ports(
-    bodies: &mut [CaseIR],
-    automatic: &[AutoPort],
-    fitted: &[CaseOpening],
-    config: &MechanicalConfiguration,
-) {
-    const EPS: f64 = 1e-6;
-    for (port, current) in automatic.iter().zip(fitted) {
-        let straddled = straddled_bodies(bodies, current, port.max_reach);
-        let [(index, ..)] = straddled.as_slice() else {
-            continue;
-        };
-        let Some((lo, hi)) = body_z_span(&bodies[*index]) else {
-            continue;
-        };
-        let min_floor = min_pocket_floor(&bodies[*index], config);
-        let (z, height) = snap_span_to_faces(current.z, current.height, lo, hi, min_floor);
-        if (z - current.z).abs() <= EPS && (height - current.height).abs() <= EPS {
-            continue;
-        }
-        // Another port at the same height in this body keeps its own cut: only
-        // geometry within this port's (fitted or reserved) footprint moves.
-        let footprint = [
-            points_bounds(&current.points),
-            points_bounds(&port.opening.points),
-        ];
-        let in_footprint = |point: Vec2| {
-            const TOL: f64 = 0.5;
-            footprint.iter().any(|(lo, hi)| {
-                point.x >= lo.x - TOL
-                    && point.x <= hi.x + TOL
-                    && point.y >= lo.y - TOL
-                    && point.y <= hi.y + TOL
-            })
-        };
-        let body = &mut bodies[*index].body;
-        if let Some(openings) = body.openings.as_mut() {
-            for (i, opening) in openings.iter_mut().enumerate() {
-                let tagged = body.feature_semantics.get(&format!("opening:{i}")).copied()
-                    == Some(FeatureSemantic::PortCutout);
-                if tagged
-                    && opening
-                        .points
-                        .first()
-                        .is_some_and(|point| in_footprint(*point))
-                    && (opening.z - current.z).abs() <= EPS
-                    && (opening.height - current.height).abs() <= EPS
-                {
-                    opening.z = z;
-                    opening.height = height;
-                }
-            }
-        }
-        for op in &mut body.ops {
-            if let BodyOp::SubtractPrism {
-                ring,
-                z_min,
-                z_max,
-                semantic: Some(FeatureSemantic::PortCutout),
-                ..
-            } = op
-                && in_footprint(ring.start)
-                && (*z_min - current.z).abs() <= EPS
-                && (*z_max - (current.z + current.height)).abs() <= EPS
-            {
-                *z_min = z;
-                *z_max = z + height;
-            }
-        }
-    }
-}
-
-/// Fit reserved ports to walls extended by the gasket perimeter or CNC corner
-/// clearance, merge single-body ports that stop a film short of a body face
-/// into that face, then split any seam-straddling ports across their walled
-/// bodies.
-pub fn fit_openings(
-    bodies: &mut [CaseIR],
-    automatic: &[AutoPort],
-    port_inserts: &[PortInsertSpec],
-    gasket: bool,
-    config: &MechanicalConfiguration,
-    findings: &mut Vec<Finding>,
-) {
-    let mut reported = std::collections::BTreeSet::new();
-    let mut fitted: Vec<CaseOpening> = automatic.iter().map(|port| port.opening.clone()).collect();
-    for body in bodies.iter_mut().filter(|body| {
-        body.body.cavity_corner_radius.is_some()
-            || (gasket && matches!(body.body.id.as_str(), "bottom" | "top-case"))
-    }) {
-        let Some(openings) = body.body.openings.as_mut() else {
-            continue;
-        };
-        openings.retain_mut(|opening| {
-            let Some(port_index) = automatic.iter().position(|port| port.opening == *opening)
-            else {
-                return true;
-            };
-            let port = &automatic[port_index];
-            if !fit_port_to_contours(&mut opening.points, &body.contours, port.max_reach) {
-                if reported.insert(&port.part_id) {
-                    findings.push(skipped(
-                        &port.part_id,
-                        &finished_wall_message(port.max_reach),
-                    ));
-                }
-                return false;
-            }
-            fitted[port_index] = opening.clone();
-            true
-        });
-    }
-    snap_single_body_ports(bodies, automatic, &fitted, config);
-    if !gasket {
-        for (port, current) in automatic.iter().zip(&fitted) {
-            let insert = port_inserts
-                .iter()
-                .find(|spec| spec.port_id == port.part_id);
-            split_port_across_bodies_with_radius(
-                bodies,
-                current,
-                port.max_reach,
-                port.corner_radius,
-                insert,
-                findings,
-            );
-        }
-    }
 }
 
 #[cfg(test)]

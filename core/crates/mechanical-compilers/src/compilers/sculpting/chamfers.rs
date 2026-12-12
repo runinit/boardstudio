@@ -5,7 +5,6 @@ pub(super) fn apply_exterior_chamfers(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
-    fillet_ops: &mut FilletOps,
 ) {
     let profile = &ctx.config.exterior_profile;
     if profile.top_chamfer_mm.is_finite() && profile.top_chamfer_mm > 0.0 {
@@ -16,7 +15,6 @@ pub(super) fn apply_exterior_chamfers(
                 profile.top_chamfer_mm,
                 true,
                 diagnostics,
-                fillet_ops,
             );
         }
     }
@@ -25,14 +23,7 @@ pub(super) fn apply_exterior_chamfers(
             .iter_mut()
             .filter(|shell| shell.body.effective_role() == BodyRole::BottomCase)
         {
-            chamfer_shell_perimeter(
-                ctx,
-                shell,
-                profile.bottom_chamfer_mm,
-                false,
-                diagnostics,
-                fillet_ops,
-            );
+            chamfer_shell_perimeter(ctx, shell, profile.bottom_chamfer_mm, false, diagnostics);
         }
     }
 }
@@ -103,13 +94,12 @@ fn chamfer_shell_perimeter(
     requested: f64,
     top: bool,
     diagnostics: &mut Vec<Finding>,
-    fillet_ops: &mut FilletOps,
 ) {
     let label = if top { "Top" } else { "Bottom" };
     let Some(size) = clamp_chamfer(ctx, shell, requested, label, diagnostics) else {
         return;
     };
-    if ensure_ops_shell(shell, fillet_ops).is_err() {
+    if shell.body.ops.is_empty() {
         push_lower_warning(shell, diagnostics);
         return;
     }
@@ -137,7 +127,6 @@ pub(super) fn apply_cherry_lip(
     bodies: &mut [CaseIR],
     lip: &CherryLipSpec,
     diagnostics: &mut Vec<Finding>,
-    fillet_ops: &mut FilletOps,
 ) {
     if !(lip.height_mm.is_finite()
         && lip.height_mm > 0.0
@@ -155,7 +144,7 @@ pub(super) fn apply_cherry_lip(
         return;
     };
     let shell = &mut bodies[index];
-    if ensure_ops_shell(shell, fillet_ops).is_err() {
+    if shell.body.ops.is_empty() {
         push_lower_warning(shell, diagnostics);
         return;
     }

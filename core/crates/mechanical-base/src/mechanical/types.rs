@@ -316,8 +316,36 @@ pub fn is_monolithic_tray(config: &MechanicalConfiguration) -> bool {
     config.architecture.is_tray()
 }
 
+/// Push one [`BodyOp::SubtractPrism`] cut onto a body. Op ids suffix the
+/// running op count (`{hint}:{n}`) so repeated cuts stay unique within the
+/// body. All Stage-3 producers (ports, attachment pockets, module access
+/// openings, component cutouts) cut ops-only: bodies always carry stock
+/// `Extrude` ops by the time cuts apply, so no legacy `CaseOpening` fallback
+/// exists here.
+pub fn push_subtract_prism(
+    body: &mut CaseBody,
+    id_hint: &str,
+    ring: ExactRing,
+    z_min: f64,
+    z_max: f64,
+    semantic: Option<FeatureSemantic>,
+) {
+    let id = format!("{id_hint}:{}", body.ops.len());
+    body.ops.push(BodyOp::SubtractPrism {
+        id,
+        ring,
+        z_min,
+        z_max,
+        semantic,
+    });
+}
+
 /// Legacy-opening policy for [`push_prism_cut`] when the target body carries
 /// no exact-shell ops yet.
+///
+/// 1B-XD COORDINATOR: delete this enum with [`push_prism_cut`] once lane 1B-1
+/// rewrites `top_windows.rs` to emit `BodyOp`s directly (the last caller via
+/// `compilers/shared.rs`). All lane-1B-3 call sites use [`push_subtract_prism`].
 pub enum LegacyCutDedup<'a> {
     /// Append the opening unconditionally (top-window cuts, attachment pockets).
     Append,
@@ -336,6 +364,9 @@ pub enum LegacyCutDedup<'a> {
 /// attachment pockets, port cuts, and module access openings. A `None`
 /// semantic leaves legacy openings untagged (module access openings carry no
 /// `feature_semantics` entry).
+///
+/// 1B-XD COORDINATOR: deprecated dual-mode shim kept only for `top_windows.rs`
+/// (lane 1B-1, via `compilers/shared.rs`). Delete with [`LegacyCutDedup`].
 pub fn push_prism_cut(
     body: &mut CaseBody,
     id_hint: &str,

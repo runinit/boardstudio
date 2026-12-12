@@ -1,6 +1,6 @@
 use super::*;
 use crate::geometry2d::{contour_bounds, points_bounds};
-use crate::mechanical::compilers::exact_lowering::has_arcs;
+use crate::mechanical::compilers::exact_lowering::{FilletOps, ensure_ops_shell, has_arcs};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::{plate_case_ir, resolve};
 use crate::test_support::{
@@ -310,35 +310,6 @@ fn top_and_bottom_chamfers_emit_continuous_perimeter_bevels() {
             "{body_id} missing expected PerimeterChamfer {op_id}"
         );
     }
-    // Rigid integrated-plate routes top chamfer onto the `plate` lid rather than the buried bottom sheet.
-    let integrated = arch_doc(
-        EnclosureArchitecture::Rigid {
-            integrated_plate_frame: true,
-            bottom_style: MechanicalBottomStyle::Sheet,
-            middle_frame: false,
-        },
-        ExteriorProfileSpec {
-            top_chamfer_mm: 1.0,
-            ..ExteriorProfileSpec::default()
-        },
-    );
-    let integrated_asm = resolve(&integrated, &pcb());
-    assert!(
-        !integrated_asm.generation_blocked,
-        "{:?}",
-        integrated_asm.diagnostics
-    );
-    assert!(body(&integrated_asm, "plate").body.ops.iter().any(|op| {
-        matches!(
-            op,
-            BodyOp::PerimeterChamfer {
-                id,
-                top: true,
-                semantic: Some(FeatureSemantic::ExteriorChamfer),
-                ..
-            } if id == "chamfer:top"
-        )
-    }));
     // An oversized chamfer clamps to the wall instead of piercing it.
     let doc = two_piece_doc(ExteriorProfileSpec {
         top_chamfer_mm: 10.0,
@@ -351,6 +322,79 @@ fn top_and_bottom_chamfers_emit_continuous_perimeter_bevels() {
         assembly.diagnostics
     );
     assert_prepares(&assembly);
+}
+
+#[test]
+fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
+    // Rigid integrated-plate routes the top chamfer onto the `plate` lid
+    // rather than the buried bottom sheet.
+    use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
+    let doc = arch_doc(
+        EnclosureArchitecture::Rigid {
+            integrated_plate_frame: true,
+            bottom_style: MechanicalBottomStyle::Sheet,
+            middle_frame: false,
+        },
+        ExteriorProfileSpec {
+            top_chamfer_mm: 1.0,
+            ..ExteriorProfileSpec::default()
+        },
+    );
+    let config = doc.mechanical.clone().expect("mechanical config");
+    let contours = vec![rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut plate = ShellBuilder::flat_plate(
+        doc.revision,
+        "plate",
+        "plate",
+        "board",
+        BodyRole::Plate,
+        3.5,
+        3.0,
+        contours.clone(),
+    )
+    .expect("seed plate shell")
+    .build();
+    plate.body.kind = CaseKind::Lid;
+    let datums = crate::mechanical::datums::EnclosureDatums::solve(
+        crate::mechanical::datums::DatumSolveInput::new(&config, 3.5),
+    );
+    let keepouts = crate::mechanical::keepouts::KeepoutMap::from_configuration(&config);
+    let ctx = CompileContext {
+        document: &doc,
+        config: &config,
+        contours: &contours,
+        plate_contours: &contours,
+        frame_contours: &contours,
+        plate_foam_contours: &[],
+        bottom_foam_contours: &[],
+        profile_openings: &[],
+        auto_openings: &[],
+        component_volumes: &[],
+        keepouts: &keepouts,
+        datums: &datums,
+        suspension_bosses: &[],
+        prior_blocked: false,
+        underside_tilt: None,
+    };
+    let mut bodies = vec![plate];
+    let mut diagnostics = Vec::new();
+    apply_exterior_chamfers(&ctx, &mut bodies, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let found = bodies[0].body.ops.iter().find_map(|op| match op {
+        BodyOp::PerimeterChamfer {
+            id,
+            size,
+            top,
+            semantic,
+        } if id == "chamfer:top" => Some((*size, *top, *semantic)),
+        _ => None,
+    });
+    assert_eq!(
+        found,
+        Some((1.0, true, Some(FeatureSemantic::ExteriorChamfer))),
+        "{:?}",
+        bodies[0].body.ops
+    );
 }
 
 #[test]
@@ -519,14 +563,41 @@ fn side_panel_drills_two_inward_horizontal_cross_bores() {
 }
 
 #[test]
-fn lower_skirt_lid_lowering_keeps_walls_below_roof() {
-    let doc = two_piece_doc(ExteriorProfileSpec {
-        top_chamfer_mm: 1.0,
-        ..ExteriorProfileSpec::default()
-    });
-    let assembly = resolve(&doc, &pcb());
-    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-    let top = body(&assembly, "top-case");
+fn banded_lid_shell_keeps_walls_below_roof() {
+    // Lid shells carry one stock extrusion with the cavity hollowed below the
+    // roof slab, so skirts never poke through the lid top.
+    use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
+    let contours = vec![rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut shell = ShellBuilder::multi_band_shell(
+        0,
+        "top-case",
+        "top-case",
+        "board",
+        BodyRole::TopCase,
+        2.0,
+        2.0,
+        Some(6.0),
+        Some(2.0),
+        contours,
+    );
+    shell
+        .extrude_band(
+            "shell-stock",
+            &[rectangle(0.0, 0.0, 60.0, 40.0)],
+            2.0,
+            10.0,
+            None,
+        )
+        .expect("lid stock band");
+    shell.subtract_filleted_cavities(
+        "cavity",
+        &[rectangle(0.0, 0.0, 60.0, 40.0)],
+        &[rectangle(2.0, 2.0, 58.0, 38.0)],
+        2.0,
+        8.0,
+        None,
+    );
+    let top = shell.build();
     assert_eq!(top.body.kind, CaseKind::Lid);
     let stock = top
         .body
@@ -552,11 +623,19 @@ fn lower_skirt_lid_lowering_keeps_walls_below_roof() {
         .expect("lowered lid cavity");
     assert_close(cavity.0, stock.0);
     assert_close(stock.1 - cavity.1, top.body.thickness);
-    assert!(crate::case::prepare(&assembly.case).is_ok());
+    assert!(
+        crate::case::prepare(&CaseAssemblyIR {
+            revision: 0,
+            bodies: vec![top],
+        })
+        .is_ok()
+    );
 }
 
 #[test]
-fn typing_wedge_extends_bottom_entry_holes_and_removes_buried_exposed_weight_pocket() {
+fn typing_wedge_seats_exposed_weight_without_a_buried_pocket() {
+    // Bottom-entry hole spans to the tilt stock floor are pinned by the
+    // joint-lowering tests; the wedge itself only clips, pockets, and poses.
     let mut doc = two_piece_doc(ExteriorProfileSpec {
         typing_angle_deg: 6.0,
         ..ExteriorProfileSpec::default()
@@ -585,22 +664,8 @@ fn typing_wedge_extends_bottom_entry_holes_and_removes_buried_exposed_weight_poc
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
-    let z_rear = bottom.body.z.unwrap();
-    // Bottom-entry closure screw hole extends all the way through the rear wedge stock.
-    let hole_z_min = bottom
-        .body
-        .ops
-        .iter()
-        .find_map(|op| match op {
-            BodyOp::SubtractCylinder { id, z_min, .. } if id.contains("closure-1") => Some(*z_min),
-            _ => None,
-        })
-        .expect("closure hole must exist");
-    assert!(
-        hole_z_min <= z_rear - 1.0 + 1e-6,
-        "hole z_min {hole_z_min} must extend below z_rear {z_rear}"
-    );
-    // Horizontal exposed weight pocket is removed with a warning rather than buried.
+    // The horizontal exposed-weight pocket is skipped (not buried) with exactly
+    // one notice from the attachment pass.
     assert!(
         !bottom.body.ops.iter().any(|op| matches!(
             op,
@@ -609,13 +674,15 @@ fn typing_wedge_extends_bottom_entry_holes_and_removes_buried_exposed_weight_poc
                 ..
             }
         )),
-        "buried horizontal exposed weight pocket must be removed"
+        "buried horizontal exposed weight pocket must be skipped"
     );
-    assert!(
+    assert_eq!(
         assembly
             .diagnostics
             .iter()
-            .any(|f| f.id == "mechanical:typing-wedge-exposed-weight"),
+            .filter(|f| f.id == "mechanical:typing-wedge-exposed-weight")
+            .count(),
+        1,
         "{:?}",
         assembly.diagnostics
     );
@@ -823,35 +890,137 @@ fn gasket_fixture_doc(
 
 /// Exact typing-wedge contract shared by every architecture: the wedge
 /// plane passes through the front base (`z_front == flat_base`) and drops
-/// to `z_rear` at the rear edge, the floor/mating interface
-/// (`body.z + thickness == flat_top`) never moves, the front floor never
-/// thins, stock extends 1 mm below the rear corner for the clip, and the
-/// lowered `BodyOp` body carries zero legacy fields with empty prepared
-/// cavities.
+/// Owned inputs for a wedge [`CompileContext`]; every slice borrows from here.
+struct WedgeHarness {
+    document: ProjectDoc,
+    config: MechanicalConfiguration,
+    contours: Vec<Contour>,
+    datums: crate::mechanical::datums::EnclosureDatums,
+    keepouts: crate::mechanical::keepouts::KeepoutMap,
+}
+
+impl WedgeHarness {
+    /// Harness for the wedged `doc` whose nominal base/floor are the flat
+    /// shell scalars: the wedge resolves the tilt from these datums while the
+    /// seeded shell already carries the tilted stock.
+    fn new(doc: ProjectDoc, flat_bottom: &CaseIR) -> Self {
+        let config = doc.mechanical.clone().expect("mechanical config");
+        let flat_base = flat_bottom.body.z.unwrap();
+        let flat_top = flat_base + flat_bottom.body.thickness;
+        let mut datums = crate::mechanical::datums::EnclosureDatums::solve(
+            crate::mechanical::datums::DatumSolveInput::new(&config, flat_top),
+        );
+        datums.bottom_z = flat_base;
+        datums.floor_z = flat_top;
+        datums.bottom_thickness = flat_top - flat_base;
+        let contours: Vec<Contour> = flat_bottom
+            .contours
+            .iter()
+            .filter(|contour| !contour.hole)
+            .cloned()
+            .collect();
+        let keepouts = crate::mechanical::keepouts::KeepoutMap::from_configuration(&config);
+        Self {
+            document: doc,
+            config,
+            contours,
+            datums,
+            keepouts,
+        }
+    }
+
+    fn context(&self) -> CompileContext<'_> {
+        CompileContext {
+            document: &self.document,
+            config: &self.config,
+            contours: &self.contours,
+            plate_contours: &self.contours,
+            frame_contours: &self.contours,
+            plate_foam_contours: &[],
+            bottom_foam_contours: &[],
+            profile_openings: &[],
+            auto_openings: &[],
+            component_volumes: &[],
+            keepouts: &self.keepouts,
+            datums: &self.datums,
+            suspension_bosses: &[],
+            prior_blocked: false,
+            underside_tilt: None,
+        }
+    }
+}
+
+/// Tilted bottom shell over the harness frame: stock pre-extends to
+/// `z_deepest - 1.0` with `body.z` at `z_deepest`, exactly as Stage 2 builds it.
+/// Flat-sheet bottoms (Sandwich) seed as wall-less slabs like their flat shells.
+fn wedge_bottom_seed(harness: &WedgeHarness, flat_bottom: &CaseIR) -> CaseIR {
+    use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
+    let mut scratch = Vec::new();
+    let resolved = crate::mechanical::tilt::ResolvedUnderside::resolve(
+        &harness.config,
+        &harness.datums,
+        &harness.contours,
+        harness.datums.bottom_z,
+        harness.datums.floor_z,
+        None,
+        "bottom",
+        &mut scratch,
+    )
+    .expect("wedge resolves");
+    assert!(scratch.is_empty(), "{scratch:?}");
+    let wall_top = harness.datums.floor_z + flat_bottom.body.wall_height.unwrap_or(0.0);
+    let mut seed = ShellBuilder::walled_tub(
+        harness.document.revision,
+        "bottom",
+        "bottom",
+        "board",
+        harness.datums.bottom_z,
+        harness.datums.floor_z,
+        wall_top,
+        2.0,
+        None,
+        Some(resolved),
+        harness.contours.clone(),
+    )
+    .expect("seed bottom shell")
+    .build();
+    if flat_bottom.body.kind == CaseKind::Plate {
+        seed.body.kind = CaseKind::Plate;
+        seed.body.wall_height = None;
+        seed.body.wall_thickness = None;
+    }
+    seed
+}
+
+/// The clip normal matches the typing angle, `z_front` stays on the flat base
+/// datum while the plane drops to `z_rear` at the rear edge, the floor/mating
+/// interface (`body.z + thickness == flat_top`) never moves, the front floor
+/// never thins, stock extends 1 mm below the rear corner for the clip, and the
+/// `BodyOp` body carries zero legacy fields with empty prepared cavities.
 #[track_caller]
 fn assert_typing_wedge(
-    assembly: &MechanicalAssembly,
+    case: &CaseAssemblyIR,
+    diagnostics: &[Finding],
     angle_deg: f64,
     flat_base: f64,
     flat_top: f64,
     label: &str,
 ) {
     assert!(
-        !assembly.generation_blocked,
-        "{label} @{angle_deg}: {:?}",
-        assembly.diagnostics
+        diagnostics
+            .iter()
+            .all(|finding| finding.severity != Severity::Error),
+        "{label} @{angle_deg}: {diagnostics:?}"
     );
     assert!(
-        assembly
-            .diagnostics
+        diagnostics
             .iter()
             .all(|finding| finding.id != "mechanical:sculpting-lower"),
-        "{label} @{angle_deg} skipped the wedge: {:?}",
-        assembly.diagnostics
+        "{label} @{angle_deg} skipped the wedge: {diagnostics:?}"
     );
-    let prepared = crate::case::prepare(&assembly.case)
+    let prepared = crate::case::prepare(case)
         .unwrap_or_else(|error| panic!("{label} @{angle_deg} prepare: {error}"));
-    for (shell, prep) in assembly.case.bodies.iter().zip(&prepared.bodies) {
+    for (shell, prep) in case.bodies.iter().zip(&prepared.bodies) {
         if shell.body.ops.is_empty() {
             continue;
         }
@@ -880,7 +1049,11 @@ fn assert_typing_wedge(
             shell.body.id
         );
     }
-    let bottom = body_by_role(assembly, BodyRole::BottomCase);
+    let bottom = case
+        .bodies
+        .iter()
+        .find(|shell| shell.body.effective_role() == BodyRole::BottomCase)
+        .unwrap_or_else(|| panic!("{label} @{angle_deg}: no bottom shell"));
     let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
     assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
     let theta = angle_deg.to_radians();
@@ -1028,10 +1201,31 @@ fn customizable_typing_angles_wedge_every_architecture() {
         let flat_base = flat_bottom.body.z.unwrap();
         let flat_top = flat_base + flat_bottom.body.thickness;
         for angle in [4.5, 6.0, 8.0, 12.0] {
-            let (doc, contours) = build(angle_profile(angle));
-            let assembly = resolve(&doc, &contours);
-            assert_typing_wedge(&assembly, angle, flat_base, flat_top, label);
+            let (doc, _) = build(angle_profile(angle));
+            let harness = WedgeHarness::new(doc, flat_bottom);
+            let ctx = harness.context();
+            let mut bodies = vec![wedge_bottom_seed(&harness, flat_bottom)];
+            let mut diagnostics = Vec::new();
+            let _pose = apply_typing_wedge(&ctx, &mut bodies, &mut diagnostics);
+            let case = CaseAssemblyIR {
+                revision: harness.document.revision,
+                bodies,
+            };
+            assert_typing_wedge(&case, &diagnostics, angle, flat_base, flat_top, label);
         }
+        // End-to-end smoke: the wedged architecture still resolves, clips,
+        // and prepares through the full pipeline.
+        let (doc, contours) = build(angle_profile(6.0));
+        let assembly = resolve(&doc, &contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{label} smoke blocked: {:?}",
+            assembly.diagnostics
+        );
+        let bottom = body_by_role(&assembly, BodyRole::BottomCase);
+        let (_, _, semantic) = clip_plane(bottom, "typing-wedge");
+        assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
+        assert_prepares(&assembly);
     }
 }
 
@@ -1070,9 +1264,21 @@ fn split_two_half_tray_tilts_both_halves_on_one_datum() {
     let flat_top = flat_base + flat_bottom.body.thickness;
 
     let doc = tray_doc(angle_profile(6.5), vec![]);
-    let assembly = resolve(&doc, &halves);
-    assert_typing_wedge(&assembly, 6.5, flat_base, flat_top, "split-tray");
-    let bottom = body(&assembly, "bottom");
+    let harness = WedgeHarness::new(doc, flat_bottom);
+    let ctx = harness.context();
+    let mut bodies = vec![wedge_bottom_seed(&harness, flat_bottom)];
+    let mut diagnostics = Vec::new();
+    let _pose = apply_typing_wedge(&ctx, &mut bodies, &mut diagnostics);
+    let case = CaseAssemblyIR {
+        revision: harness.document.revision,
+        bodies,
+    };
+    assert_typing_wedge(&case, &diagnostics, 6.5, flat_base, flat_top, "split-tray");
+    let bottom = case
+        .bodies
+        .iter()
+        .find(|shell| shell.body.id == "bottom")
+        .unwrap();
     assert!(
         bottom.body.allow_multi_shell,
         "split halves must lower with allow_multi_shell preserved"
@@ -1098,7 +1304,7 @@ fn split_two_half_tray_tilts_both_halves_on_one_datum() {
         stock[0], stock[1],
         "both halves share identical wedge stock bounds"
     );
-    let prepared = crate::case::prepare(&assembly.case).unwrap();
+    let prepared = crate::case::prepare(&case).unwrap();
     let prepared_bottom = prepared
         .bodies
         .iter()

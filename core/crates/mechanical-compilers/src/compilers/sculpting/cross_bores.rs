@@ -292,7 +292,6 @@ pub(super) fn apply_side_panel_cross_bores(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
-    fillet_ops: &mut FilletOps,
 ) {
     for spec in &ctx.config.attachments.side_panels {
         let Some(axis) = inward_wall_axis(spec.side) else {
@@ -303,7 +302,7 @@ pub(super) fn apply_side_panel_cross_bores(
             continue;
         };
         let shell = &mut bodies[index];
-        if ensure_ops_shell(shell, fillet_ops).is_err() {
+        if shell.body.ops.is_empty() {
             push_lower_warning(shell, diagnostics);
             continue;
         }
