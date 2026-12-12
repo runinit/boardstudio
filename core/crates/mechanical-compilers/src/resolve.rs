@@ -412,9 +412,6 @@ fn check_mounts_clearances_and_bosses(
 struct CompiledPhase {
     joints: Vec<joints::JointSpec>,
     extra_ports: Vec<ports::AutoPort>,
-    pending_exact_shells: Vec<(String, Vec<BodyOp>)>,
-    exact_shell_ids: Vec<String>,
-    fillet_ops: compilers::exact_lowering::FilletOps,
     all_auto_ports: Vec<ports::AutoPort>,
 }
 
@@ -427,12 +424,6 @@ fn compile_architecture(
     let mut compiled = compilers::select_compiler(resolver.config).compile(ctx);
     compilers::attachments::compile_attachments(ctx, &mut compiled);
     let extra_ports = std::mem::take(&mut compiled.extra_ports);
-    let pending_exact_shells = std::mem::take(&mut compiled.pending_exact_shells);
-    let exact_shell_ids: Vec<_> = pending_exact_shells
-        .iter()
-        .map(|(id, _)| id.clone())
-        .collect();
-    let fillet_ops = std::mem::take(&mut compiled.fillet_ops);
     let mut all_auto_ports = ctx.auto_openings.to_vec();
     all_auto_ports.extend(extra_ports.iter().cloned());
     resolver.result.case.bodies = compiled.bodies;
@@ -463,9 +454,6 @@ fn compile_architecture(
     CompiledPhase {
         joints: compiled.joints,
         extra_ports,
-        pending_exact_shells,
-        exact_shell_ids,
-        fillet_ops,
         all_auto_ports,
     }
 }
@@ -501,7 +489,6 @@ fn compile_joints_ports_and_modules(
             &compiled_phase.all_auto_ports,
             &compiled_phase.extra_ports,
             &resolver.config.attachments.port_inserts,
-            gasket,
             resolver.config,
             &mut resolver.result.diagnostics,
         );
@@ -515,39 +502,11 @@ fn compile_joints_ports_and_modules(
     }
     resolver.sync_plate_contours_from_openings();
     resolver.attach_module_case_geometry(modules);
-    let lowering_findings = compilers::two_piece::lower_pending_exact_shells(
-        &mut resolver.result.case.bodies,
-        std::mem::take(&mut compiled_phase.pending_exact_shells),
-    );
-    for finding in lowering_findings {
-        if finding.severity == Severity::Error {
-            resolver.result.generation_blocked = true;
-        }
-        resolver.result.diagnostics.push(finding);
-    }
-    for shell in &mut resolver.result.case.bodies {
-        if matches!(
-            shell.body.effective_role(),
-            BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
-        ) && shell.body.pcb_source.is_none()
-            && let Err(message) =
-                compilers::exact_lowering::ensure_ops_shell(shell, &mut compiled_phase.fillet_ops)
-        {
-            resolver.result.generation_blocked = true;
-            resolver.result.diagnostics.push(Finding {
-                id: format!("mechanical:shell-lowering:{}", shell.body.id),
-                severity: Severity::Error,
-                scope: Scope::Case,
-                message,
-                target_ids: vec![shell.body.id.clone()],
-            });
-        }
-    }
+    compilers::two_piece::relieve_alignment_lips(&mut resolver.result.case.bodies);
     resolver.result.battery_pose = compilers::sculpting::compile_sculpting(
         ctx,
         &mut resolver.result.case.bodies,
         &mut resolver.result.diagnostics,
-        &mut compiled_phase.fillet_ops,
     );
     compiled_joints.pcb_requirements
 }
@@ -582,22 +541,6 @@ fn finalize_and_publish_plate(
     // validate shell closure sites outside the clipped switch plate.
     let plate_start = now_ms();
     resolver.finalize_plate(component_volumes);
-    let publish_ops = |body: &mut CaseBody| {
-        compiled_phase.fillet_ops.apply(body);
-        if compiled_phase.exact_shell_ids.contains(&body.id) {
-            // Sampled contours need the tool radius for DFM. The published
-            // exact rings carry it in their arcs.
-            body.cavity_corner_radius = None;
-        }
-    };
-    for entry in &mut resolver.result.case.bodies {
-        publish_ops(&mut entry.body);
-    }
-    if let Some(prepared) = &mut prepared {
-        for entry in &mut prepared.bodies {
-            publish_ops(&mut entry.body);
-        }
-    }
     let finalize_end = now_ms();
     timings.finalize_plate_ms = (finalize_end - plate_start).max(0.0);
     timings.finalize_ms = (finalize_end - stage4_start).max(0.0);

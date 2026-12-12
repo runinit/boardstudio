@@ -2,15 +2,13 @@
 
 use crate::mechanical::datums::EnclosureDatums;
 use crate::mechanical::dfm;
-use crate::mechanical::exact_lowering::FilletOps;
 use crate::mechanical::joints::{JointKind, JointSpec};
 use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::ports::AutoPort;
 use crate::mechanical::stack::build_stack;
 use crate::mechanical::tilt::ResolvedUnderside;
 pub use crate::mechanical::types::{
-    TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_monolithic_tray,
-    push_subtract_prism,
+    TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_monolithic_tray, push_subtract_prism,
 };
 use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
@@ -58,8 +56,6 @@ pub struct CompiledEnclosure {
     pub plate_contours: Option<Vec<Contour>>,
     pub nominal_plate_contours: Option<Vec<Contour>>,
     pub extra_ports: Vec<AutoPort>,
-    pub pending_exact_shells: Vec<(String, Vec<BodyOp>)>,
-    pub fillet_ops: FilletOps,
     pub generation_blocked: bool,
 }
 
@@ -506,6 +502,10 @@ fn build_base_bodies(ctx: &CompileContext<'_>, flags: BaseFlags, out: &mut Compi
         let foam =
             flat_body(ctx, id, id, BodyRole::Foam, z, thickness, contours).map(|mut foam| {
                 foam.body.wall_thickness = Some(config.wall_thickness);
+                foam.body.explosion_group = Some(match id {
+                    "plate-foam" => crate::model::ExplosionGroup::Plate,
+                    _ => crate::model::ExplosionGroup::BottomShell,
+                });
                 foam
             });
         push_built(out, id, foam);

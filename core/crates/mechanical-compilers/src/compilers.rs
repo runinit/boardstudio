@@ -3,7 +3,6 @@ use crate::model::*;
 use two_piece::build_two_piece;
 
 pub mod attachments;
-pub use boardstudio_core_mechanical_base::mechanical::exact_lowering;
 mod gasket;
 mod mounts;
 mod rigid;

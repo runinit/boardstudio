@@ -657,6 +657,20 @@ fn joint_stock_span(body: Option<&CaseIR>, span: MountShellSpan) -> (f64, f64) {
             z_max = z_max.max(*hi);
         }
     }
+    // An alignment tongue (`StepRabbet` with positive inset) rises above the
+    // seam, but through-drills stop at the seam as they did on legacy shells.
+    for op in &body.body.ops {
+        if let BodyOp::StepRabbet {
+            z_min: seam,
+            inset,
+            ..
+        } = op
+            && *inset > 0.0
+            && seam.is_finite()
+        {
+            z_max = z_max.min(*seam);
+        }
+    }
     if z_max > z_min {
         (z_min, z_max)
     } else {

@@ -1,12 +1,12 @@
 use super::*;
 use crate::geometry2d::{contour_bounds, points_bounds};
-use crate::mechanical::compilers::exact_lowering::{FilletOps, ensure_ops_shell, has_arcs};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::{plate_case_ir, resolve};
 use crate::test_support::{
     assert_close, assert_prepares, body, body_by_role, configuration, framed_sandwich_layers,
     rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
 };
+use boardstudio_core_mechanical_base::mechanical::shell_builder::has_arcs;
 
 fn pcb() -> Vec<Contour> {
     vec![rectangle(0.0, 0.0, 60.0, 40.0)]
@@ -59,94 +59,6 @@ fn clip_plane<'a>(
             _ => None,
         })
         .unwrap()
-}
-
-#[test]
-fn ops_lowering_translates_every_feature_variant_and_bounds_blind_drills() {
-    let mut shell = plate_case_ir(
-        0,
-        "bottom",
-        "Bottom case",
-        "board",
-        Some(-6.0),
-        2.0,
-        vec![rectangle(0.0, 0.0, 60.0, 40.0)],
-    );
-    shell.body.kind = CaseKind::Tray;
-    shell.body.wall_height = Some(8.0);
-    shell.body.wall_thickness = Some(2.0);
-    shell.body.mounts = Some(vec![Mount {
-        id: "post".into(),
-        at: Vec2 { x: 10.0, y: 10.0 },
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(6.0),
-        height: Some(4.4),
-    }]);
-    shell.body.features = Some(vec![
-        CaseFeature::RoundSeat {
-            id: "seat:post".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            z: -4.0,
-            height: 2.0,
-            diameter: 3.2,
-        },
-        CaseFeature::ConicalSeat {
-            id: "cone".into(),
-            at: Vec2 { x: 30.0, y: 20.0 },
-            z: -6.0,
-            height: 1.0,
-            diameter: 4.0,
-            end_diameter: 2.2,
-        },
-        CaseFeature::SupportPrism {
-            id: "rib".into(),
-            points: vec![
-                Vec2 { x: 40.0, y: 10.0 },
-                Vec2 { x: 44.0, y: 10.0 },
-                Vec2 { x: 44.0, y: 14.0 },
-                Vec2 { x: 40.0, y: 14.0 },
-            ],
-            z: -4.0,
-            height: 1.0,
-        },
-    ]);
-    shell
-        .body
-        .feature_semantics
-        .insert("seat:post".into(), FeatureSemantic::HeatSetInsert);
-    ensure_ops_shell(&mut shell, &mut FilletOps::default()).unwrap();
-    let ops = &shell.body.ops;
-    assert!(
-        ops.iter()
-            .any(|op| matches!(op, BodyOp::UnionCylinder { id, .. } if id == "boss:post")),
-        "boss union stays: {ops:?}"
-    );
-    assert!(
-        !ops.iter()
-            .any(|op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id == "hole:post")),
-        "blind drill suppressed: {ops:?}"
-    );
-    assert!(
-        ops.iter().any(
-            |op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id.starts_with("seat:post"))
-        ),
-        "round seat lowers: {ops:?}"
-    );
-    assert!(
-        ops.iter()
-            .any(|op| matches!(op, BodyOp::SubtractCone { id, .. } if id.starts_with("cone"))),
-        "conical seat lowers: {ops:?}"
-    );
-    assert!(
-        ops.iter()
-            .any(|op| matches!(op, BodyOp::UnionPrism { id, .. } if id.starts_with("rib"))),
-        "support prism lowers: {ops:?}"
-    );
-    assert!(
-        shell.body.mounts.is_none() && shell.body.features.is_none(),
-        "lowered shells keep zero mixed legacy fields"
-    );
 }
 
 #[test]

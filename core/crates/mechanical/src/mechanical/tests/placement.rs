@@ -613,8 +613,7 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
     let port = openings
         .iter()
         .find(|opening| {
-            opening.points.len() == 4
-                && opening.z > 0.
+            opening.z > 0.
                 && opening
                     .points
                     .iter()

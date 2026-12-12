@@ -7,7 +7,6 @@ pub use change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 pub mod clearance;
 pub mod datums;
 pub mod dfm;
-pub mod exact_lowering;
 pub mod features;
 pub mod foam;
 pub mod gasket;

@@ -9,8 +9,8 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     resized_battery_exit, rotated_battery_exit, rules, sloped_plane_for_battery,
 };
 pub use boardstudio_core_mechanical_base::mechanical::{
-    datums, dfm, exact_lowering, foam, gasket, joints, keepouts, outline_prep, part_geometry,
-    placement, ports, profiles, stack, tilt, types,
+    datums, dfm, foam, gasket, joints, keepouts, outline_prep, part_geometry, placement, ports,
+    profiles, stack, tilt, types,
 };
 pub use boardstudio_core_mechanical_compilers::{
     MechanicalStageTimings, compilers, effective_inputs, inputs, resolve, resolve_accepted,

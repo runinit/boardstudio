@@ -1546,18 +1546,5 @@ fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
-/// Transitional Stage-3 hook kept so `resolve.rs` compiles: shells emit their
-/// final ops in Stage 2, so this only runs [`relieve_alignment_lips`]. Staged
-/// `pending` ops are ignored; the gasket compiler stops staging them when it
-/// builds its shells directly (lane 1B-2).
-// TODO(track1 1B-XD): call `relieve_alignment_lips` from `resolve.rs` and delete this shim.
-pub fn lower_pending_exact_shells(
-    bodies: &mut [CaseIR],
-    _pending: Vec<(String, Vec<BodyOp>)>,
-) -> Vec<Finding> {
-    relieve_alignment_lips(bodies);
-    Vec::new()
-}
-
 #[cfg(test)]
 pub(super) mod tests;

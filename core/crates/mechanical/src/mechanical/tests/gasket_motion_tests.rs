@@ -1,75 +1,8 @@
 use crate::case::readers::BodyDetails;
 use crate::geometry2d::inside_outline;
-use crate::mechanical::exact_lowering::{FilletOps, ensure_ops_shell};
 use crate::mechanical::gasket::internal::motion::*;
 use crate::model::*;
 use crate::test_support::{prepare_body, rectangle};
-
-#[test]
-fn gasket_rim_ops_preserve_cut_material_in_trays_and_lids() {
-    let has_arcs = |ring: &ExactRing| {
-        ring.segments
-            .iter()
-            .any(|segment| matches!(segment, RingSegment::Arc { .. }))
-    };
-    for (kind, groove_band) in [(CaseKind::Tray, (7.5, 8.0)), (CaseKind::Lid, (0.0, 0.5))] {
-        for radius in [None, Some(0.4), Some(0.75)] {
-            let mut through_hole = rectangle(2.0, 15.0, 4.5, 20.0);
-            through_hole.hole = true;
-            let mut shell = CaseIR {
-                revision: 0,
-                contours: vec![rectangle(0.0, 0.0, 60.0, 40.0), through_hole],
-                body: CaseBody {
-                    id: "gasket-rim".into(),
-                    kind: kind.clone(),
-                    thickness: 2.0,
-                    wall_thickness: Some(4.0),
-                    wall_height: Some(6.0),
-                    cavity_corner_radius: radius,
-                    gasket: Some(Gasket {
-                        inset: 1.0,
-                        width: 1.5,
-                        depth: 0.5,
-                    }),
-                    ..CaseBody::default()
-                },
-            };
-            let legacy = prepare_body(&shell);
-            let mut fillets = FilletOps::default();
-            ensure_ops_shell(&mut shell, &mut fillets).unwrap();
-            let lowered = prepare_body(&shell);
-            assert!(lowered.body.gasket.is_none());
-            assert_eq!(BodyDetails::new(&lowered).gasket_groove_depth, Some(0.5));
-            let mut clipper = crate::geometry::OutlineClipper::default();
-            let old = sections(&legacy);
-            let new = sections(&lowered);
-            for (low, high) in [groove_band, (3.0, 4.0)] {
-                let band = ZRange::new(low, high);
-                let a = section_material(old.iter(), band, &mut clipper);
-                let b = section_material(new.iter(), band, &mut clipper);
-                assert!(!a.is_empty());
-                assert!(
-                    combine(&a, &b, Difference).is_empty()
-                        && combine(&b, &a, Difference).is_empty(),
-                    "{kind:?} radius {radius:?}, band {low}..{high}"
-                );
-            }
-            fillets.apply(&mut shell.body);
-            let published = prepare_body(&shell);
-            let arcs_expected = radius == Some(0.4);
-            assert!(published.body.ops.iter().any(|op| matches!(op,
-                BodyOp::SubtractPrism { id, ring, z_min, z_max, .. }
-                    if id.starts_with("gasket-groove:") && (*z_min, *z_max) == groove_band
-                        && has_arcs(ring) == arcs_expected
-            )));
-            assert!(published.body.ops.iter().any(|op| matches!(op,
-                BodyOp::Extrude { id, outer, z_min, z_max, .. }
-                    if id.starts_with("gasket-groove-inner:") && (*z_min, *z_max) == groove_band
-                        && has_arcs(outer) == arcs_expected
-            )));
-        }
-    }
-}
 
 fn support(id: &str, points: &[Vec2], z_min: f64, z_max: f64) -> BodyOp {
     BodyOp::UnionPrism {

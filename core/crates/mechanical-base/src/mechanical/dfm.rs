@@ -600,14 +600,18 @@ impl BodyCheck<'_> {
             } else {
                 narrow_dimension(&opening.points)
             };
-            self.hole(
-                Some(&id),
-                if side_access {
-                    width.min(opening.height)
-                } else {
-                    width
-                },
-            );
+            // Port cutouts are connector-sized side ports: the bridge and
+            // side-port rules below govern them, not the drilled-hole minimum.
+            if detail.semantic != Some(FeatureSemantic::PortCutout) {
+                self.hole(
+                    Some(&id),
+                    if side_access {
+                        width.min(opening.height)
+                    } else {
+                        width
+                    },
+                );
+            }
             if side_access && closed_top {
                 if self.rules.pocket_tool.is_some() {
                     self.emit("side-port", Some(&id), Severity::Warning,

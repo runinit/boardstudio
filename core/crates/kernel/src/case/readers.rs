@@ -428,7 +428,10 @@ impl<'a> BodyDetails<'a> {
                     z_max,
                     semantic,
                 } if id.starts_with("opening:")
-                    || *semantic == Some(FeatureSemantic::BatteryPocket) =>
+                    || *semantic == Some(FeatureSemantic::BatteryPocket)
+                    || *semantic == Some(FeatureSemantic::PortCutout)
+                    || *semantic == Some(FeatureSemantic::WeightPocket)
+                    || *semantic == Some(FeatureSemantic::ReliefSlot) =>
                 {
                     self.openings.push(OpeningDetail {
                         opening: Cow::Owned(CaseOpening {

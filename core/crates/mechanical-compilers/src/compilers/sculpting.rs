@@ -1,9 +1,9 @@
 //! Exterior housing sculpting compiler: typing-angle wedges, flush angled
 //! underside weights, exterior top/bottom chamfers, front cherry lips, and
 //! horizontal side-panel fastener cross-bores (Wave 6B).
-use super::exact_lowering::{FilletOps, unique_op_id_in_ops};
 use super::shared::CompileContext;
 use crate::model::*;
+use boardstudio_core_mechanical_base::mechanical::shell_builder::unique_op_id_in_ops;
 
 mod chamfers;
 mod cross_bores;
@@ -21,12 +21,7 @@ pub fn compile_sculpting(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
-    fillet_ops: &mut FilletOps,
 ) -> Option<Pose3> {
-    // 1B-XD COORDINATOR: `fillet_ops` is dead (sculpting no longer lowers
-    // legacy shells). Drop the parameter here and the `resolve.rs` argument
-    // with the `exact_lowering` deletion.
-    let _ = fillet_ops;
     let profile = &ctx.config.exterior_profile;
     if profile.is_default() && ctx.config.attachments.side_panels.is_empty() {
         return None;

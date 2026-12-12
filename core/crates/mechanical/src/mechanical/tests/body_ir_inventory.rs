@@ -376,4 +376,12 @@ fn inventory_production_body_ops() {
     for entry in &empty_ops {
         eprintln!("  {entry}");
     }
+    let non_pcb_empty: Vec<&String> = empty_ops
+        .iter()
+        .filter(|entry| !entry.contains("has_pcb_source=true"))
+        .collect();
+    assert!(
+        non_pcb_empty.is_empty(),
+        "non-pcb_source bodies must emit BodyOps directly: {non_pcb_empty:?}"
+    );
 }

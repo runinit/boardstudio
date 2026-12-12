@@ -20,6 +20,10 @@ pub struct ShellBuilder {
     ops: Vec<BodyOp>,
 }
 
+pub fn unique_op_id_in_ops(ops: &[BodyOp], base: &str) -> String {
+    unique_op_id(ops, base)
+}
+
 fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
     if !ops.iter().any(|op| op.id() == base) {
         return base.to_string();
@@ -48,10 +52,14 @@ impl ShellBuilder {
     ) -> Result<Self, String> {
         let id = id.into();
         let mut ops = Vec::new();
-        for (i, (outer, holes)) in group_outer_and_holes(&contours, &id)?
-            .into_iter()
-            .enumerate()
-        {
+        // An empty outline still yields a metadata body (generation is
+        // blocked upstream by `frame-outline`); only grouped contours emit ops.
+        let grouped = if contours.is_empty() {
+            Vec::new()
+        } else {
+            group_outer_and_holes(&contours, &id)?
+        };
+        for (i, (outer, holes)) in grouped.into_iter().enumerate() {
             ops.push(BodyOp::Extrude {
                 id: format!("plate:{i}"),
                 outer: ExactRing::from_polygon(&outer),
@@ -510,7 +518,9 @@ impl ShellBuilder {
     }
 
     pub fn add_alignment_tongue(&mut self, outer: &[Contour], lip: LipStepSpec) -> &mut Self {
-        let depth = lip.height + lip.vertical_clearance;
+        // The tongue rises exactly `height`; vertical clearance belongs to
+        // the mating rabbet, which must clear the tongue tip.
+        let depth = lip.height;
         for (i, contour) in outer.iter().enumerate() {
             let base = unique_op_id(&self.ops, &format!("alignment-tongue:{i}"));
             self.ops.push(BodyOp::StepRabbet {
@@ -711,7 +721,7 @@ impl ShellBuilder {
     }
 }
 
-fn has_arcs(ring: &ExactRing) -> bool {
+pub fn has_arcs(ring: &ExactRing) -> bool {
     ring.segments
         .iter()
         .any(|s| matches!(s, RingSegment::Arc { .. }))

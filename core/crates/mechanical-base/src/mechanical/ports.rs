@@ -844,34 +844,6 @@ pub fn apply_ports(
     }
 }
 
-/// 1B-XD COORDINATOR: deprecated shims kept for `resolve.rs` and
-/// `two_piece.rs::distribute` (lane 1B-1). Delete with the Stage-2
-/// pre-population cleanup; new code calls [`apply_ports`].
-pub fn fit_openings(
-    bodies: &mut [CaseIR],
-    automatic: &[AutoPort],
-    port_inserts: &[PortInsertSpec],
-    gasket: bool,
-    config: &MechanicalConfiguration,
-    findings: &mut Vec<Finding>,
-) {
-    let _ = gasket;
-    apply_ports(bodies, automatic, &[], port_inserts, config, findings);
-}
-
-/// 1B-XD COORDINATOR: deprecated shim; see [`fit_openings`].
-pub fn apply_extra_ports(
-    bodies: &mut [CaseIR],
-    extra_ports: &[AutoPort],
-    port_inserts: &[PortInsertSpec],
-    gasket: bool,
-    config: &MechanicalConfiguration,
-    findings: &mut Vec<Finding>,
-) {
-    let _ = gasket;
-    apply_ports(bodies, &[], extra_ports, port_inserts, config, findings);
-}
-
 /// Fit, snap, and split one port corridor into `BodyOp` cuts.
 fn cut_port(
     bodies: &mut [CaseIR],
