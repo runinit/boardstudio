@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model::ExactModel;
 use boardstudio_contracts::{
-    CaseKind, CasePcbCircularSupport, CasePcbSourceContour, CasePcbSourcePrimitive,
+    CaseKind, CasePcbCircularSupport, CasePcbDrill, CasePcbSourceContour, CasePcbSourcePrimitive,
     MechanicalShape, PreparedCaseIR, Vec2,
 };
 use cavalier_contours::polyline::{PlineSource, PlineVertex};
@@ -124,27 +124,42 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     )?;
     let mut cut_ids = BTreeSet::new();
     let mut cuts = Vec::new();
-    for mount in body.mounts.as_deref().unwrap_or_default() {
-        if mount.id.is_empty() || !cut_ids.insert(mount.id.clone()) {
+    // Wave 1C (1C-2) transitional: prefer CasePcbSource::drills. Fall back to
+    // body.mounts (Hole only) only when drills is empty; Wave 1D deletes
+    // body.mounts and this fallback. Both paths produce identical drill
+    // geometry (same circle ring, diameter, position); drills takes precedence.
+    let drills: Vec<CasePcbDrill> = if !source.drills.is_empty() {
+        source.drills.clone()
+    } else {
+        body.mounts
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|mount| mount.kind == boardstudio_contracts::MountKind::Hole)
+            .map(|mount| CasePcbDrill {
+                id: mount.id.clone(),
+                at: mount.at,
+                diameter: mount.hole_diameter,
+            })
+            .collect()
+    };
+    for drill in drills.iter() {
+        if drill.id.is_empty() || !cut_ids.insert(drill.id.clone()) {
             return Err(format!(
                 "PCB drill '{}' has a missing or duplicate identity",
-                mount.id
+                drill.id
             ));
         }
-        if mount.kind != boardstudio_contracts::MountKind::Hole {
-            return Err(format!("PCB mount '{}' is not a round drill", mount.id));
+        if !drill.diameter.is_finite() || drill.diameter <= 0. {
+            return Err(format!("PCB drill '{}' has an invalid diameter", drill.id));
         }
-        if !mount.hole_diameter.is_finite() || mount.hole_diameter <= 0. {
-            return Err(format!("PCB drill '{}' has an invalid diameter", mount.id));
+        if !drill.at.x.is_finite() || !drill.at.y.is_finite() {
+            return Err(format!("PCB drill '{}' has invalid coordinates", drill.id));
         }
-        let cut = circle(
-            [mount.at.x, mount.at.y],
-            mount.hole_diameter / 2.,
-            &mount.id,
-        );
-        check_ring_coordinates(&format!("PCB drill '{}'", mount.id), &cut)?;
-        contours::validate(&cut).map_err(|error| format!("PCB drill '{}': {error}", mount.id))?;
-        cuts.push((mount.id.as_str(), cut));
+        let cut = circle([drill.at.x, drill.at.y], drill.diameter / 2., &drill.id);
+        check_ring_coordinates(&format!("PCB drill '{}'", drill.id), &cut)?;
+        contours::validate(&cut).map_err(|error| format!("PCB drill '{}': {error}", drill.id))?;
+        cuts.push((drill.id.as_str(), cut));
     }
     for slot in &source.slots {
         if slot.id.is_empty() || !cut_ids.insert(slot.id.clone()) {
