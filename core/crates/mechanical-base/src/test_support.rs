@@ -75,6 +75,27 @@ pub fn rigid_configuration(board_id: &str) -> MechanicalConfiguration {
     .expect("valid mechanical fixture")
 }
 
+/// Plain rigid architecture: shell bottom, no integrated plate frame or middle frame.
+pub fn rigid_architecture() -> EnclosureArchitecture {
+    EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    }
+}
+
+/// Plate-tab Poron gasket with 0.2 mm symmetric travel and no lateral
+/// clearance: the compression a gasket mount implied before ADR-0043.
+pub fn snug_plate_tab_gasket() -> EnclosureArchitecture {
+    let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    if let EnclosureArchitecture::Gasket { compression, .. } = &mut architecture {
+        compression.downward_travel_mm = 0.2;
+        compression.upward_travel_mm = 0.2;
+        compression.lateral_clearance_mm = 0.0;
+    }
+    architecture
+}
+
 /// Edit-suite configuration: the rigid configuration with shell styling.
 pub fn edit_configuration() -> MechanicalConfiguration {
     let mut configuration = rigid_configuration("board");

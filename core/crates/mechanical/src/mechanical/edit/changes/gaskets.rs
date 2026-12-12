@@ -20,7 +20,9 @@ fn upsert_gasket_anchors(
         let mut anchor = source.clone();
         mutate(&mut anchor);
         anchor.placement = Some(GasketPlacement::User);
-        upsert_item(&mut configuration.gasket_supports, anchor, |entry| &entry.id);
+        upsert_item(&mut configuration.gasket_supports, anchor, |entry| {
+            &entry.id
+        });
     }
     changed.push(support_id.to_owned());
     Ok(())

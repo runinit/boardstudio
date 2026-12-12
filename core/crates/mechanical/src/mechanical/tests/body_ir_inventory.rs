@@ -1,8 +1,8 @@
 use crate::mechanical::resolve;
 use crate::model::*;
 use crate::test_support::{
-    configuration, definition, part_at, rectangle, rectangle_gasket_fixture, switch_document,
-    two_piece_spec,
+    configuration, definition, part_at, part_process, rectangle, rectangle_gasket_fixture,
+    switch_document, two_piece_spec,
 };
 
 fn base_pcb() -> Vec<Contour> {
@@ -39,23 +39,26 @@ fn gasket_doc(
     style: GasketStyle,
     carrier: GasketCarrier,
     plate_mode: PlateMode,
-    closure: Option<CaseClosureSpec>,
+    closure: CaseClosureSpec,
     two_piece: Option<TwoPieceSpec>,
-    sheet_middle: bool,
+    sheet_bottom: bool,
 ) -> (ProjectDoc, Vec<Contour>) {
     let (mut doc, contours) = rectangle_gasket_fixture();
     let cfg = doc.mechanical.as_mut().unwrap();
-    cfg.architecture = Some(EnclosureArchitecture::Gasket {
+    cfg.architecture = EnclosureArchitecture::Gasket {
         style,
         carrier,
         plate_mode,
-        compression: Some(GasketCompressionSpec::poron_default()),
+        compression: GasketCompressionSpec::poron_default(),
         closure,
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece,
-    });
-    if sheet_middle {
-        cfg.bottom_style = Some(MechanicalBottomStyle::Sheet);
-        cfg.middle_frame = Some(true);
+    };
+    if sheet_bottom {
+        let mut bottom = part_process("bottom");
+        bottom.method = PlateMethod::CutSheet;
+        cfg.part_processes = Some(vec![bottom]);
     }
     (doc, contours)
 }
@@ -105,60 +108,46 @@ fn inventory_production_body_ops() {
     let scenarios: Vec<(&str, ProjectDoc, Vec<Contour>)> = vec![
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Tray);
-                cfg.tray_profile = Some(TrayProfile::Recessed);
+                cfg.architecture = EnclosureArchitecture::default();
             });
             ("tray-recessed", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Tray);
-                cfg.tray_profile = Some(TrayProfile::LowProfile);
+                cfg.architecture = EnclosureArchitecture::Tray {
+                    profile: TrayProfile::LowProfile,
+                    rim_height_mm: None,
+                };
             });
             ("tray-low-profile", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Tray);
-                cfg.bottom_style = Some(MechanicalBottomStyle::Sheet);
-                cfg.middle_frame = Some(true);
-            });
-            ("tray-sheet-middle", d, c)
-        },
-        {
-            let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Tray);
-                cfg.integrated_plate_frame = true;
-            });
-            ("tray-integrated", d, c)
-        },
-        {
-            let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Rigid {
+                cfg.architecture = EnclosureArchitecture::Rigid {
                     integrated_plate_frame: false,
-                    bottom_style: Some(MechanicalBottomStyle::Shell),
+                    bottom_style: MechanicalBottomStyle::Shell,
                     middle_frame: false,
-                });
+                };
             });
             ("rigid-shell", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Rigid {
+                cfg.architecture = EnclosureArchitecture::Rigid {
                     integrated_plate_frame: false,
-                    bottom_style: Some(MechanicalBottomStyle::Sheet),
+                    bottom_style: MechanicalBottomStyle::Sheet,
                     middle_frame: true,
-                });
+                };
             });
             ("rigid-sheet-middle", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Rigid {
+                cfg.architecture = EnclosureArchitecture::Rigid {
                     integrated_plate_frame: true,
-                    bottom_style: Some(MechanicalBottomStyle::Sheet),
+                    bottom_style: MechanicalBottomStyle::Sheet,
                     middle_frame: false,
-                });
+                };
             });
             ("rigid-integrated", d, c)
         },
@@ -167,7 +156,7 @@ fn inventory_production_body_ops() {
                 GasketStyle::PoronStrip,
                 GasketCarrier::Plate,
                 PlateMode::Plated,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
                 None,
                 false,
             );
@@ -178,7 +167,7 @@ fn inventory_production_body_ops() {
                 GasketStyle::GasketSock,
                 GasketCarrier::Plate,
                 PlateMode::Plated,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
                 None,
                 false,
             );
@@ -189,7 +178,7 @@ fn inventory_production_body_ops() {
                 GasketStyle::Tadpole,
                 GasketCarrier::Plate,
                 PlateMode::Plated,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
                 None,
                 false,
             );
@@ -200,7 +189,7 @@ fn inventory_production_body_ops() {
                 GasketStyle::LeafSpring,
                 GasketCarrier::Plate,
                 PlateMode::Plated,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
                 None,
                 false,
             );
@@ -211,7 +200,7 @@ fn inventory_production_body_ops() {
                 GasketStyle::ORing,
                 GasketCarrier::Plate,
                 PlateMode::Plated,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
                 None,
                 false,
             );
@@ -222,13 +211,13 @@ fn inventory_production_body_ops() {
                 GasketStyle::PoronStrip,
                 GasketCarrier::Pcb,
                 PlateMode::Plateless,
-                Some(CaseClosureSpec::Magnets {
+                CaseClosureSpec::Magnets {
                     diameter_mm: 3.0,
                     depth_mm: 2.1,
                     step_height_mm: 3.0,
                     radial_clearance_mm: 0.15,
                     min_per_half: 4,
-                }),
+                },
                 None,
                 false,
             );
@@ -239,7 +228,7 @@ fn inventory_production_body_ops() {
                 GasketStyle::PoronStrip,
                 GasketCarrier::Plate,
                 PlateMode::Plated,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
                 Some(two_piece_spec(4.0, Some(alignment_lip()), None)),
                 false,
             );
@@ -250,63 +239,63 @@ fn inventory_production_body_ops() {
                 GasketStyle::PoronStrip,
                 GasketCarrier::Plate,
                 PlateMode::Plated,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
                 None,
                 true,
             );
-            ("gasket-sheet-middle", d, c)
+            ("gasket-sheet-bottom", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::TwoPiece {
+                cfg.architecture = EnclosureArchitecture::TwoPiece {
                     spec: two_piece_spec(4.0, None, None),
-                });
+                };
             });
             ("two-piece-no-lip", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::TwoPiece {
+                cfg.architecture = EnclosureArchitecture::TwoPiece {
                     spec: two_piece_spec(4.0, Some(alignment_lip()), None),
-                });
+                };
             });
             ("two-piece-with-lip", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::TopMount {
+                cfg.architecture = EnclosureArchitecture::TopMount {
                     two_piece: two_piece_spec(4.0, None, None),
-                });
+                };
             });
             ("top-mount", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::BottomMount {
+                cfg.architecture = EnclosureArchitecture::BottomMount {
                     two_piece: two_piece_spec(4.0, None, None),
-                });
+                };
             });
             ("bottom-mount", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::IntegratedPlate {
+                cfg.architecture = EnclosureArchitecture::IntegratedPlate {
                     two_piece: two_piece_spec(4.0, None, None),
-                });
+                };
             });
             ("integrated-plate", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Sandwich {
+                cfg.architecture = EnclosureArchitecture::Sandwich {
                     layers: sandwich_layers(),
-                });
+                };
             });
             ("sandwich", d, c)
         },
         {
             let (d, c) = doc_with(|cfg| {
-                cfg.architecture = Some(EnclosureArchitecture::Tray);
+                cfg.architecture = EnclosureArchitecture::default();
                 cfg.attachments = ModularAttachments {
                     weights: vec![WeightBaySpec {
                         id: "w1".into(),

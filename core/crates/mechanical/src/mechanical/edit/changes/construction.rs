@@ -1005,14 +1005,16 @@ mod tests {
                 target: MechanicalTarget::Board {
                     board_id: board_id.into(),
                 },
-                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Gasket {
+                change: MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
                     style: GasketStyle::PoronStrip,
                     carrier,
                     plate_mode: PlateMode::Plated,
-                    compression: None,
-                    closure: None,
+                    compression: GasketCompressionSpec::poron_default(),
+                    closure: CaseClosureSpec::default_screws(),
+                    tuning: GasketTuningSpec::default(),
+                    pad: GasketPadSpec::default(),
                     two_piece: None,
-                })),
+                }),
                 mounting_hole: None,
             },
         )
@@ -1413,10 +1415,10 @@ mod tests {
         let stored = doc.mechanical.as_ref().unwrap();
         assert!(matches!(
             stored.architecture,
-            Some(EnclosureArchitecture::Gasket {
+            EnclosureArchitecture::Gasket {
                 carrier: GasketCarrier::Pcb,
                 ..
-            })
+            }
         ));
         // The source board places source-only tabs.
         doc.mechanical = Some(configuration("source"));
@@ -1447,9 +1449,9 @@ mod tests {
             11,
             &MechanicalEdit {
                 target: target.clone(),
-                change: MechanicalChange::SetArchitecture(Some(
+                change: MechanicalChange::SetArchitecture(
                     EnclosureArchitecture::floating_pcb_gasket_default(),
-                )),
+                ),
                 mounting_hole: None,
             },
         )
@@ -1490,9 +1492,9 @@ mod tests {
             &contours,
             &MechanicalEdit {
                 target: target.clone(),
-                change: MechanicalChange::SetArchitecture(Some(
+                change: MechanicalChange::SetArchitecture(
                     EnclosureArchitecture::floating_pcb_gasket_default(),
-                )),
+                ),
                 mounting_hole: None,
             },
         )
@@ -1503,9 +1505,9 @@ mod tests {
             11,
             &MechanicalEdit {
                 target,
-                change: MechanicalChange::SetArchitecture(Some(
+                change: MechanicalChange::SetArchitecture(
                     EnclosureArchitecture::plate_tab_gasket_default(),
-                )),
+                ),
                 mounting_hole: None,
             },
         )

@@ -102,52 +102,6 @@ fn instance_reset_leaves_the_sibling_half_and_reserves_identities() {
 }
 
 #[test]
-fn resetting_the_implicit_legacy_source_keeps_inheriting_halves_unchanged() {
-    let mut source = edit_configuration();
-    source.opening_allowance = Some(0.9);
-    source.mounts = vec![mount("mount-1", 2.0, 3.0)];
-    let mut doc = document();
-    doc.hardware = Some(hardware(
-        vec![
-            instance(
-                "left",
-                "board",
-                MechanicalConstructionOwnership::Legacy,
-                Some(source.clone()),
-            ),
-            instance(
-                "right",
-                "board",
-                MechanicalConstructionOwnership::Legacy,
-                None,
-            ),
-        ],
-        None,
-        HardwareTransport::None,
-    ));
-    let right_before = instance_config(&doc, "right");
-
-    assert_eq!(reset(&mut doc, instance_target()), vec!["left"]);
-    assert_eq!(instance_config(&doc, "right"), right_before);
-    assert_eq!(
-        doc.hardware.as_ref().unwrap().shared_construction,
-        Some(source)
-    );
-    assert_eq!(
-        ownership(&doc, "left"),
-        MechanicalConstructionOwnership::Local
-    );
-    assert_ne!(instance_config(&doc, "left").opening_allowance, Some(0.9));
-    let left_after = instance_config(&doc, "left");
-    let right = MechanicalTarget::Instance {
-        instance_id: "right".into(),
-    };
-    assert_eq!(reset(&mut doc, right), vec!["right"]);
-    assert_ne!(instance_config(&doc, "right").opening_allowance, Some(0.9));
-    assert_eq!(instance_config(&doc, "left"), left_after);
-}
-
-#[test]
 fn paired_reset_keeps_pair_owned_features_and_the_other_half() {
     let mut doc = linked_document();
     let pair_before = pairs(&doc).to_vec();

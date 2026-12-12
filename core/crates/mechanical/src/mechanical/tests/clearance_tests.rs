@@ -115,7 +115,7 @@ fn backside_direct_mcu_lowers_the_floor_and_detects_an_overlapping_battery() {
     mcu.set_socket_kind(Some(SocketKind::Direct));
     let mut document = switch_document(vec![mcu], vec![nano]);
     let mut config = crate::test_support::configuration("board");
-    config.architecture = Some(EnclosureArchitecture::Tray);
+    config.architecture = EnclosureArchitecture::default();
     config.disabled_auto_ports = vec!["mcu".into()];
     document.mechanical = Some(config);
     let contours = [rectangle(0.0, 0.0, 100.0, 70.0)];
@@ -171,10 +171,11 @@ fn floating_pcb_gasket_floor_clears_backside_mcu_during_travel() {
     document.definitions.push(nano);
     let config = document.mechanical.as_mut().unwrap();
     config.disabled_auto_ports = vec!["mcu".into()];
+    let compression = config.architecture.gasket_compression().unwrap();
     let expected_floor = -document.boards[0].thickness
         - 4.8
-        - config.gasket_travel.unwrap()
-        - config.internal_gasket.as_ref().unwrap().tolerance;
+        - compression.downward_travel_mm
+        - compression.tolerance_mm;
     let assembly = resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     assert_close(case_floor(&assembly), expected_floor);
@@ -182,12 +183,16 @@ fn floating_pcb_gasket_floor_clears_backside_mcu_during_travel() {
 
 fn configuration(board_id: &str, mounts: Vec<Mount>, clearance: f64) -> MechanicalConfiguration {
     let mut configuration = rigid_configuration(board_id);
-    configuration.battery_height = 0.0;
     configuration.bottom_foam_thickness = 0.5;
     configuration.bottom_thickness = 2.0;
     configuration.plate_to_pcb = 3.0;
     configuration.clearance = clearance;
-    configuration.closure_mounts = Some(mounts);
+    configuration.closure_mounts = Some(
+        mounts
+            .into_iter()
+            .map(|mount| ClosureMount::new(ClosureMountKind::Screw, mount))
+            .collect(),
+    );
     configuration
 }
 
@@ -213,7 +218,7 @@ fn flipped_instance(mechanical: Option<MechanicalConfiguration>) -> PhysicalBoar
         role: "peripheral".into(),
         flipped: true,
         controller_part_id: None,
-        construction_ownership: MechanicalConstructionOwnership::Legacy,
+        construction_ownership: MechanicalConstructionOwnership::Local,
         mechanical,
     }
 }
@@ -509,15 +514,15 @@ fn an_unresolvable_instance_does_not_abort_other_boards_clearance_projection() {
             )
         })
         .to_vec();
-    // A legacy member can use another instance's construction, so this
-    // member reaches input resolution even without saved local settings.
+    // This member's saved settings name a board the document lacks, so it
+    // reaches input resolution and fails there.
     instances.insert(
         1,
         instance(
             "broken",
             "missing-board",
-            MechanicalConstructionOwnership::Legacy,
-            None,
+            MechanicalConstructionOwnership::Local,
+            Some(configuration("missing-board", vec![], 0.0)),
         ),
     );
     document.hardware = Some(hardware(instances, HardwareTransport::None));
@@ -581,7 +586,7 @@ fn suspension_hole_mounts_project_pcb_holes_for_tray_and_rigid() {
     document.boards.push(board("board", vec![], 1.6));
     document.boards[0].outline_ids = vec!["outline".into()];
     let mut tray = configuration("board", vec![], 0.2);
-    tray.mount = MechanicalMount::Tray;
+    tray.architecture = EnclosureArchitecture::default();
     tray.closure_mounts = Some(vec![]);
     tray.mounts = vec![mount(
         Vec2 { x: 2.0, y: 3.0 },

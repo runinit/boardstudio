@@ -29,8 +29,8 @@ use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
 use crate::mechanical::gasket::{
-    apply_rail_pose, clip_polygon_to_band, current_straight_rail_run,
-    rail_channel_offset, straight_rail_runs, subtract_intervals,
+    apply_rail_pose, clip_polygon_to_band, current_straight_rail_run, rail_channel_offset,
+    straight_rail_runs, subtract_intervals,
 };
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};

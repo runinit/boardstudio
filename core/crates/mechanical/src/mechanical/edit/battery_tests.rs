@@ -422,7 +422,6 @@ fn auto_place_moves_a_saved_origin_battery_into_one_split_half() {
     let target = board_target();
     let mut configuration = edit_configuration();
     configuration.closure_mounts = None;
-    configuration.battery_height = 6.0;
     configuration.battery = Some(MechanicalBattery {
         cable_width: Some(2.0),
         size: Vec3 {
@@ -483,7 +482,10 @@ fn the_search_never_overlaps_a_stored_closure_mount() {
         boss_diameter: Some(6.0),
         height: None,
     };
-    configuration.closure_mounts = Some(vec![mount.clone()]);
+    configuration.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        mount.clone(),
+    )]);
     let mut document = outlined(&[(120.0, 90.0)], Some(configuration));
     let battery = enable_battery(&mut document, target.clone());
     assert_ne!(battery.at, first.at);
@@ -547,7 +549,7 @@ fn disabling_battery_resets_battery_height_and_restores_shallow_floor() {
         .unwrap()
         .configuration;
     assert!(config.battery.is_none());
-    assert_eq!(config.battery_height, 0.0);
+    assert_eq!(config.battery_height(), 0.0);
     let (after, _) = resolved(&document, &target);
     assert!(
         (floor(&after) - floor(&before)).abs() < 1e-9,
@@ -610,24 +612,26 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         radial_clearance_mm: 0.15,
         min_per_half: 4,
     };
-    let gasket_doc_with = |closure: CaseClosureSpec, closure_mounts: Option<Vec<Mount>>| {
+    let gasket_doc_with = |closure: CaseClosureSpec, closure_mounts: Option<Vec<ClosureMount>>| {
         let (mut doc, _) = rectangle_gasket_fixture();
         doc.outline.push(rect("outline-0", 50.0, 35.0, 100.0, 70.0));
         doc.boards[0].outline_ids = vec!["outline-0".into()];
         let cfg = doc.mechanical.as_mut().unwrap();
-        cfg.architecture = Some(EnclosureArchitecture::Gasket {
+        cfg.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Pcb,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(closure),
+            compression: GasketCompressionSpec::poron_default(),
+            closure,
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
-        });
+        };
         cfg.closure_mounts = closure_mounts;
         doc
     };
 
-    let mut screws_clean = gasket_doc_with(CaseClosureSpec::Screws { hardware_id: None }, None);
+    let mut screws_clean = gasket_doc_with(CaseClosureSpec::default_screws(), None);
     let screws_baseline = enable_battery(&mut screws_clean, target.clone());
     let stale_magnet = Mount {
         id: "magnet:outline-0:0".into(),
@@ -638,8 +642,11 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         height: None,
     };
     let mut screws_stale = gasket_doc_with(
-        CaseClosureSpec::Screws { hardware_id: None },
-        Some(vec![stale_magnet]),
+        CaseClosureSpec::default_screws(),
+        Some(vec![ClosureMount::new(
+            ClosureMountKind::Magnet,
+            stale_magnet,
+        )]),
     );
     let screws_actual = enable_battery(&mut screws_stale, target.clone());
     assert_eq!(screws_actual.at, screws_baseline.at);
@@ -667,8 +674,11 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         height: None,
     };
     let mut screws_zero_diam = gasket_doc_with(
-        CaseClosureSpec::Screws { hardware_id: None },
-        Some(vec![invalid_stale_magnet]),
+        CaseClosureSpec::default_screws(),
+        Some(vec![ClosureMount::new(
+            ClosureMountKind::Magnet,
+            invalid_stale_magnet,
+        )]),
     );
     let screws_zero_actual = enable_battery(&mut screws_zero_diam, target.clone());
     assert_eq!(screws_zero_actual.at, screws_baseline.at);
@@ -710,7 +720,10 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
     };
     let mut magnets_stale = gasket_doc_with(
         magnets_spec.clone(),
-        Some(vec![stale_auto_closure, stale_zero_closure]),
+        Some(vec![
+            ClosureMount::new(ClosureMountKind::Screw, stale_auto_closure),
+            ClosureMount::new(ClosureMountKind::GasketScrew, stale_zero_closure),
+        ]),
     );
     let magnets_actual = enable_battery(&mut magnets_stale, target.clone());
     assert_eq!(magnets_actual.at, magnets_baseline.at);
@@ -751,7 +764,13 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
         boss_diameter: Some(5.5),
         height: None,
     };
-    let active_mag_doc = gasket_doc_with(magnets_spec, Some(vec![active_magnet]));
+    let active_mag_doc = gasket_doc_with(
+        magnets_spec,
+        Some(vec![ClosureMount::new(
+            ClosureMountKind::Magnet,
+            active_magnet,
+        )]),
+    );
     assert!(
         crate::mechanical::clearance::desired_board_holes(&active_mag_doc, &[], &board_id)
             .is_empty(),
@@ -776,19 +795,25 @@ fn battery_search_and_validation_ignore_stale_closure_mounts() {
     let mut rails_stale = gasket_doc_with(
         rails_spec,
         Some(vec![
-            Mount {
-                id: "closure:outline-0:0".into(),
-                at: rails_baseline.at,
-                ..stale_screw
-            },
-            Mount {
-                id: "magnet:outline-0:0".into(),
-                at: rails_baseline.at,
-                kind: MountKind::Hole,
-                hole_diameter: 3.1,
-                boss_diameter: Some(5.5),
-                height: None,
-            },
+            ClosureMount::new(
+                ClosureMountKind::GasketScrew,
+                Mount {
+                    id: "closure:outline-0:0".into(),
+                    at: rails_baseline.at,
+                    ..stale_screw
+                },
+            ),
+            ClosureMount::new(
+                ClosureMountKind::Magnet,
+                Mount {
+                    id: "magnet:outline-0:0".into(),
+                    at: rails_baseline.at,
+                    kind: MountKind::Hole,
+                    hole_diameter: 3.1,
+                    boss_diameter: Some(5.5),
+                    height: None,
+                },
+            ),
         ]),
     );
     let rails_actual = enable_battery(&mut rails_stale, target.clone());
@@ -830,7 +855,6 @@ fn auto_place_moves_battery_from_valid_suboptimal_spot_to_optimal_location() {
     let mut cfg = edit_configuration();
     cfg.closure_mounts = Some(vec![]);
     // Place the battery at a valid-but-deep spot under the hotswap sockets.
-    cfg.battery_height = 6.0;
     cfg.battery = Some(MechanicalBattery {
         at: Vec2 { x: 35.0, y: 35.0 },
         cable_exit: Vec2 { x: 52.0, y: 35.0 },

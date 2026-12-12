@@ -82,6 +82,22 @@ fn support(id: &str, points: &[Vec2], z_min: f64, z_max: f64) -> BodyOp {
     }
 }
 
+/// Clears foam at the configured gasket's downward travel, as staging does.
+fn clear_foam_at_travel(
+    config: &MechanicalConfiguration,
+    assembly: &mut MechanicalAssembly,
+) -> Result<(), String> {
+    let spec = crate::mechanical::gasket::shared::GasketSpec::of(&config.architecture)
+        .ok_or("not a gasket architecture")?;
+    let settings = crate::mechanical::gasket::shared::GasketSettings::resolve(spec);
+    clear_foam(
+        config,
+        &settings,
+        spec.compression.downward_travel_mm,
+        assembly,
+    )
+}
+
 fn rectangle_build() -> (ProjectDoc, Vec<Contour>) {
     let input: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/internal-gasket-v1/rectangle.json"
@@ -236,8 +252,10 @@ fn negative_z_component_uses_downward_travel_and_tolerance() {
         }
     }
     let mut config = document.mechanical.clone().unwrap();
-    config.gasket_travel = Some(0.5);
-    let settings = config.internal_gasket.as_ref().unwrap();
+    let EnclosureArchitecture::Gasket { compression, .. } = &mut config.architecture else {
+        panic!("the rectangle fixture is a gasket build");
+    };
+    compression.downward_travel_mm = 0.5;
     let mut component = CaseOpening {
         z: -4.5,
         height: 1.0,
@@ -245,7 +263,6 @@ fn negative_z_component_uses_downward_travel_and_tolerance() {
     };
     let error = validate(
         &config,
-        settings,
         &assembly,
         &[("rear-socket".into(), component.clone())],
     )
@@ -256,13 +273,7 @@ fn negative_z_component_uses_downward_travel_and_tolerance() {
     );
     assert!(error.contains("Z clearance deficit 0.450 mm"), "{error}");
     component.z = -4.04;
-    validate(
-        &config,
-        settings,
-        &assembly,
-        &[("rear-socket".into(), component)],
-    )
-    .unwrap();
+    validate(&config, &assembly, &[("rear-socket".into(), component)]).unwrap();
 }
 
 #[test]
@@ -270,7 +281,6 @@ fn pcb_hard_stop_engages_at_nominal_travel_but_blocks_early_contact() {
     use crate::test_support::rectangle;
     let (document, contours) = rectangle_build();
     let config = document.mechanical.as_ref().unwrap();
-    let settings = config.internal_gasket.as_ref().unwrap();
     let mut assembly = crate::mechanical::resolve(&document, &contours);
     let bottom = assembly
         .case
@@ -281,9 +291,9 @@ fn pcb_hard_stop_engages_at_nominal_travel_but_blocks_early_contact() {
     let points = rectangle(20.0, 20.0, 24.0, 24.0).points;
     let hard_stop = |top| support("hard-stop:0", &points, -1.8, top);
     assembly.case.bodies[bottom].body.ops.push(hard_stop(-1.7));
-    validate(config, settings, &assembly, &[]).unwrap();
+    validate(config, &assembly, &[]).unwrap();
     *assembly.case.bodies[bottom].body.ops.last_mut().unwrap() = hard_stop(-1.69);
-    let error = validate(config, settings, &assembly, &[]).unwrap_err();
+    let error = validate(config, &assembly, &[]).unwrap_err();
     assert!(
         error.contains("pcb-reference collides with bottom during downward travel"),
         "{error}"
@@ -344,7 +354,6 @@ fn foam_clears_supports_only_within_its_swept_height() {
     document.mechanical.as_mut().unwrap().plate_foam_thickness = 3.0;
     document.mechanical.as_mut().unwrap().bottom_foam_thickness = 1.0;
     let config = document.mechanical.as_ref().unwrap();
-    let settings = config.internal_gasket.as_ref().unwrap();
     let mut assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let pcb = assembly.pcb_reference.clone();
@@ -383,11 +392,11 @@ fn foam_clears_supports_only_within_its_swept_height() {
             support("above-foam", &square(50.), 4., 4.3),
         ]);
     assert!(
-        validate(config, settings, &assembly, &[])
+        validate(config, &assembly, &[])
             .unwrap_err()
             .contains("foam")
     );
-    clear_foam(config, settings, &mut assembly).unwrap();
+    clear_foam_at_travel(config, &mut assembly).unwrap();
     let foam = assembly
         .case
         .bodies
@@ -429,7 +438,7 @@ fn foam_clears_supports_only_within_its_swept_height() {
     );
     assert_eq!(assembly.pcb_reference, pcb);
     assert_eq!(assembly.plate_contours, plate);
-    validate(config, settings, &assembly, &[]).unwrap();
+    validate(config, &assembly, &[]).unwrap();
     assembly
         .case
         .bodies
@@ -439,9 +448,9 @@ fn foam_clears_supports_only_within_its_swept_height() {
         .body
         .ops
         .push(support("pcb-collision", &square(70.), -1., 1.));
-    clear_foam(config, settings, &mut assembly).unwrap();
+    clear_foam_at_travel(config, &mut assembly).unwrap();
     assert!(
-        validate(config, settings, &assembly, &[])
+        validate(config, &assembly, &[])
             .unwrap_err()
             .contains("pcb-reference")
     );

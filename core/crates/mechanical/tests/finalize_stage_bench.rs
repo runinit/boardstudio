@@ -17,8 +17,8 @@ use boardstudio_core_mechanical::mechanical::{
     effective_inputs, resolve_accepted_timed,
 };
 use boardstudio_model::model::{
-    Board, BoardContours, Contour, EnclosureArchitecture, MechanicalConfiguration, Mount,
-    Operation, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
+    Board, BoardContours, ClosureMount, Contour, EnclosureArchitecture, MechanicalBottomStyle,
+    MechanicalConfiguration, Operation, OutlineFeature, Part, Pose2, ProjectDoc, Side, Vec2,
 };
 use std::{hint::black_box, path::Path, time::Instant};
 
@@ -126,7 +126,7 @@ fn stress_document(name: &str, rows: u32, columns: u32, origins: &[f64]) -> Proj
     document
 }
 
-fn closure_digest(mounts: &[Mount]) -> u64 {
+fn closure_digest(mounts: &[ClosureMount]) -> u64 {
     // FNV-1a over ordered serialized mounts includes IDs and round-trippable
     // coordinates/dimensions and stays reproducible across Rust toolchains.
     serde_json::to_vec(mounts)
@@ -182,12 +182,12 @@ fn finalize_stress_bench() {
                 "rigid",
                 EnclosureArchitecture::Rigid {
                     integrated_plate_frame: false,
-                    bottom_style: None,
+                    bottom_style: MechanicalBottomStyle::Shell,
                     middle_frame: false,
                 },
             ),
         ] {
-            document.mechanical.as_mut().unwrap().architecture = Some(architecture);
+            document.mechanical.as_mut().unwrap().architecture = architecture;
             let inputs = effective_inputs(&document, &board_contours, &target).unwrap();
             let origin = Instant::now();
             let now = || origin.elapsed().as_secs_f64() * 1000.0;

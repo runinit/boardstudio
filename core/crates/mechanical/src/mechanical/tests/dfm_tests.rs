@@ -690,7 +690,6 @@ fn profiled_cnc_cavities_clear_sharp_pcb_corners() {
         for clearance in [0.3, 0.4] {
             let (mut config, _) = fixture(profile);
             config.clearance = clearance;
-            config.battery_height = 0.;
             config.plate_to_pcb = 2.5;
             let mut doc = ProjectDoc::empty("pocket", "Pocket");
             doc.boards.push(board("board", vec![], 1.6));

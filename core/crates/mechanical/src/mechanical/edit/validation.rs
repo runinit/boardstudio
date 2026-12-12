@@ -159,7 +159,9 @@ pub(super) fn validate_gasket_support_anchors(
     Ok(())
 }
 
-pub(super) fn validate_mounts<'a>(mounts: impl IntoIterator<Item = &'a Mount>) -> Result<(), String> {
+pub(super) fn validate_mounts<'a>(
+    mounts: impl IntoIterator<Item = &'a Mount>,
+) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for mount in mounts {
         if mount.id.is_empty() || !ids.insert(mount.id.as_str()) {

@@ -427,7 +427,7 @@ fn battery_search_uses_a_clear_void_when_the_center_is_occupied() {
     )
     .unwrap();
     assert_eq!(inputs.configuration.battery.as_ref(), Some(&battery));
-    assert_eq!(inputs.configuration.battery_height, battery.size.z);
+    assert_eq!(inputs.configuration.battery_height(), battery.size.z);
     let envelope = crate::mechanical::part_geometry::battery_keepout(&battery, config.clearance);
     assert!(
         map.entries()
@@ -564,7 +564,8 @@ fn automatic_ports_report_wall_reach_and_open_sides() {
     let pcb = [rectangle(0., 0., 90., 80.)];
     for (sheet, reason) in [(false, "18 mm"), (true, "no perimeter wall")] {
         if sheet {
-            doc.mechanical.as_mut().unwrap().bottom_style = Some(MechanicalBottomStyle::Sheet);
+            let processes = doc.mechanical.as_mut().unwrap().part_processes.as_mut();
+            processes.unwrap()[0].method = PlateMethod::CutSheet;
         }
         let assembly = crate::mechanical::resolve(&doc, &pcb);
         assert!(body_openings(body(&assembly, "bottom")).is_empty());
@@ -594,12 +595,12 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
     parts.push(part_at("mcu", "nano", 115., 66.));
     let mut doc = configured(parts, vec![mx(), nano()]);
     let config = doc.mechanical.as_mut().unwrap();
-    config.mount = MechanicalMount::Gasket;
+    config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     config.bottom_thickness = 3.0; // Leave a manufacturable floor under the captive nuts.
-    config.gasket_travel = Some(0.2);
-    let mut layout = crate::mechanical::default_gasket_layout();
-    layout.length = 20.;
-    config.gasket_layout = Some(layout);
+    let EnclosureArchitecture::Gasket { pad, .. } = &mut config.architecture else {
+        unreachable!("plate-tab default is a gasket");
+    };
+    pad.length_mm = 20.;
     let pcb = [rectangle(0., 0., 127., 91.), rectangle(169., 0., 271., 91.)];
     let assembly = crate::mechanical::resolve(&doc, &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -638,10 +639,7 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
 fn internal_default_hardware_follows_the_retainer_process() {
     let mut doc = configured(vec![part_at("key", "mx", 60., 42.)], vec![mx()]);
     let config = doc.mechanical.as_mut().unwrap();
-    config.mount = MechanicalMount::Gasket;
-    config.gasket_travel = Some(0.2);
-    config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-    config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+    config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     let pcb = [rectangle(0., 0., 120., 84.)];
     for (profile, seat, insert) in [
         (ManufacturingProcessProfile::Jlc3dpFdm, "insert:", true),
@@ -664,15 +662,9 @@ fn internal_default_hardware_follows_the_retainer_process() {
             },
         )
         .unwrap();
-        let installation = &doc
-            .mechanical
-            .as_ref()
-            .unwrap()
-            .internal_gasket
-            .as_ref()
-            .unwrap()
-            .hardware
-            .installation;
+        let architecture = &doc.mechanical.as_ref().unwrap().architecture;
+        let spec = crate::mechanical::gasket::shared::GasketSpec::of(architecture).unwrap();
+        let installation = &spec.closure.screw_hardware().unwrap().installation;
         assert_eq!(
             *installation,
             if insert {
@@ -801,7 +793,6 @@ fn side_switch_is_blocked_by_switch_housing_while_reverse_usb_passes_underneath(
     let mut doc = configured(parts, vec![switch, pwr, mcu]);
     let config = doc.mechanical.as_mut().unwrap();
     config.bottom_foam_thickness = 0.0;
-    config.battery_height = 7.0;
     let assembly = crate::mechanical::resolve(&doc, &pcb);
     assert!(
         !assembly
@@ -861,7 +852,11 @@ fn auto_tray_finds_inter_switch_standoffs_on_standard_ortho_mx_hotswap_matrix() 
         "monolithic tray must not propose shell closure mounts: {:?}",
         assembly.suggested_mounts
     );
-    for closure in &assembly.suggested_mounts {
+    for closure in assembly
+        .suggested_mounts
+        .iter()
+        .map(|closure| &closure.mount)
+    {
         let boss_r = closure.boss_diameter.unwrap() / 2.0;
         let edge_dist = contours
             .iter()
@@ -899,7 +894,10 @@ fn split_tray_document(profile: Option<TrayProfile>) -> (ProjectDoc, Vec<Contour
     }
     let mut doc = configured(parts, vec![mx()]);
     doc.mechanical_auto = true;
-    doc.mechanical.as_mut().unwrap().tray_profile = profile;
+    doc.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Tray {
+        profile: profile.unwrap_or_default(),
+        rim_height_mm: None,
+    };
     let contours = vec![rectangle(0., 0., 60., 90.), rectangle(70., 0., 130., 90.)];
     (doc, contours)
 }
@@ -1010,7 +1008,10 @@ fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
     }
     // An explicit rim height overrides the +8.0 default.
     let (mut tall, _) = split_tray_document(Some(TrayProfile::Recessed));
-    tall.mechanical.as_mut().unwrap().tray_rim_height = Some(9.0);
+    tall.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::Recessed,
+        rim_height_mm: Some(9.0),
+    };
     let assembly = crate::mechanical::resolve(&tall, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let tray = body(&assembly, "bottom");

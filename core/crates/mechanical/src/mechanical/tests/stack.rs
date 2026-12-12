@@ -33,7 +33,7 @@ fn custom_dimensions_and_disabled_foam_survive_normalization() {
             .find(|item| item.part_id == "plate-foam")
             .unwrap()
             .thickness,
-        0.0
+        Some(0.0)
     );
     assert_eq!(
         processes
@@ -41,7 +41,7 @@ fn custom_dimensions_and_disabled_foam_survive_normalization() {
             .find(|item| item.part_id == "bottom-foam")
             .unwrap()
             .thickness,
-        0.0
+        Some(0.0)
     );
 }
 #[test]
@@ -201,8 +201,11 @@ fn integrated_frame_uses_lid_and_separate_bottom() {
     let mut doc = ProjectDoc::empty("test", "test");
     doc.boards.push(board("board", vec![], 1.6));
     let mut c = config();
-    c.integrated_plate_frame = true;
-    c.mount = MechanicalMount::Rigid;
+    c.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: true,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    };
     doc.mechanical = Some(c);
     let resolved = resolve(&doc, &[rectangle(0.0, 0.0, 50.0, 50.0)]);
     let plate = &resolved
@@ -231,7 +234,7 @@ fn gasket_mode_places_discrete_supports_and_retaining_frame_from_defaults() {
     let mut doc = ProjectDoc::empty("gaskets", "Gaskets");
     doc.boards.push(board("board", vec![], 1.6));
     let mut settings = config();
-    settings.mount = MechanicalMount::Gasket;
+    settings.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     doc.mechanical = Some(settings);
     let contours = vec![rectangle(0., 0., 130., 90.)];
     let result = resolve(&doc, &contours);
@@ -256,33 +259,22 @@ fn manual_gasket_anchors_are_exact_persistent_and_invalidated_by_outline_changes
     let mut doc = ProjectDoc::empty("gaskets", "Gaskets");
     doc.boards.push(board("board", vec![], 1.6));
     let mut settings = config();
-    settings.mount = MechanicalMount::Gasket;
+    settings.architecture = snug_plate_tab_gasket();
     doc.mechanical = Some(settings);
     let mut contours = vec![rectangle(0., 0., 130., 90.)];
     let first = resolve(&doc, &contours);
     let support = &first.gasket_supports[0];
     let anchor = support.anchor + 0.0007;
-    doc.mechanical.as_mut().unwrap().gasket_layout = Some(MechanicalGasketLayout {
-        auto_size: None,
-        adhesive_thickness: None,
-        minimum_foam_thickness: None,
-        preset_id: None,
-        material: None,
-        length: 12.,
-        width: 3.,
-        thickness: 2.,
-        compression: 0.15,
-        supports: vec![MechanicalGasketAnchor {
-            length: None,
-            width: None,
-            placement: None,
-            id: support.id.clone(),
-            region_id: support.region_id.clone(),
-            outline_key: support.outline_key.clone(),
-            anchor,
-            unlinked: false,
-        }],
-    });
+    doc.mechanical.as_mut().unwrap().gasket_supports = vec![MechanicalGasketAnchor {
+        length: None,
+        width: None,
+        placement: None,
+        id: support.id.clone(),
+        region_id: support.region_id.clone(),
+        outline_key: support.outline_key.clone(),
+        anchor,
+        unlinked: false,
+    }];
     let moved = resolve(&doc, &contours);
     assert!(!moved.generation_blocked, "{:?}", moved.diagnostics);
     assert!((moved.gasket_supports[0].anchor - anchor).abs() < 1e-9);
@@ -301,13 +293,7 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
     let mut doc = ProjectDoc::empty("test", "test");
     doc.boards.push(board("board", vec![], 1.6));
     let mut c = config();
-    c.mount = MechanicalMount::Gasket;
-    c.gasket_travel = Some(0.2);
-    c.gasket = Some(Gasket {
-        inset: 0.2,
-        width: 1.0,
-        depth: 0.4,
-    });
+    c.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     doc.mechanical = Some(c);
     let resolved = resolve(&doc, &[rectangle(0.0, 0.0, 50.0, 50.0)]);
     assert!(!resolved.generation_blocked, "{:?}", resolved.diagnostics);
@@ -382,34 +368,26 @@ fn cable_exit_regenerates_single_foam_envelope_without_mutation() {
     assert_eq!(b.iter().filter(|contour| contour.hole).count(), 1);
 }
 #[test]
-fn rejects_impossible_foam_and_rigid_gasket() {
+fn rejects_impossible_gasket_foam() {
     let foam = "mechanical:foam-engagement";
-    let frame = "mechanical:gasket-rigid-frame";
-    for (thickness, integrated, expected) in [
-        (4.0, false, &[foam][..]),
-        (1.0, true, &[frame][..]),
-        (4.0, true, &[foam, frame][..]),
-    ] {
+    for (thickness, expected) in [(4.0, true), (1.0, false)] {
         let mut doc = ProjectDoc::empty("test", "test");
         let mut c = config();
         c.plate_foam_thickness = thickness;
-        c.mount = MechanicalMount::Gasket;
-        c.integrated_plate_frame = integrated;
+        c.architecture = EnclosureArchitecture::plate_tab_gasket_default();
         doc.mechanical = Some(c);
         let result = resolve(&doc, &[]);
-        for id in [foam, frame] {
-            assert_eq!(
-                result.diagnostics.iter().any(|d| d.id == id),
-                expected.contains(&id),
-                "foam {thickness}, integrated {integrated}: {id}: {:?}",
-                result.diagnostics
-            );
-        }
+        assert_eq!(
+            result.diagnostics.iter().any(|d| d.id == foam),
+            expected,
+            "foam {thickness}: {:?}",
+            result.diagnostics
+        );
     }
 }
 
 #[test]
-fn tray_supports_follow_the_floor_and_sheet_frames_have_no_bosses() {
+fn tray_supports_follow_the_floor_on_a_sheet_bottom() {
     let mut doc = ProjectDoc::empty("stack", "Stack");
     doc.boards.push(board("board", vec![], 1.6));
     let mut configuration = config();
@@ -421,27 +399,14 @@ fn tray_supports_follow_the_floor_and_sheet_frames_have_no_bosses() {
         boss_diameter: Some(5.0),
         height: None,
     }];
-    configuration.bottom_style = Some(MechanicalBottomStyle::Sheet);
-    configuration.middle_frame = Some(true);
+    let mut bottom = part_process("bottom");
+    bottom.method = PlateMethod::CutSheet;
+    configuration.part_processes = Some(vec![bottom]);
     for foam in [0.0, 0.5, 1.2] {
         configuration.bottom_foam_thickness = foam;
         doc.mechanical = Some(configuration.clone());
         let result = resolve(&doc, &[rectangle(0.0, 0.0, 30.0, 30.0)]);
         assert!(!result.generation_blocked, "{:?}", result.diagnostics);
-        let frame = result
-            .case
-            .bodies
-            .iter()
-            .find(|b| b.body.id == "middle-frame")
-            .unwrap();
-        assert!(
-            frame
-                .body
-                .mounts
-                .iter()
-                .flatten()
-                .all(|mount| mount.kind == MountKind::Hole)
-        );
         let spacer = result
             .case
             .bodies
@@ -606,18 +571,24 @@ fn pure_middle_frame_produces_exact_outer_and_inner_ring_contours_for_printed_an
     let mut doc = ProjectDoc::empty("mid", "Middle");
     doc.boards.push(board("board", vec![], 1.6));
     let mut cfg = config();
-    cfg.bottom_style = Some(MechanicalBottomStyle::Sheet);
-    cfg.middle_frame = Some(true);
+    cfg.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Sheet,
+        middle_frame: true,
+    };
     cfg.wall_thickness = 6.0;
     cfg.clearance = 0.2;
-    cfg.closure_mounts = Some(vec![Mount {
-        id: "c1".into(),
-        at: Vec2 { x: -3.2, y: 20.0 },
-        kind: MountKind::Hole,
-        hole_diameter: 2.2,
-        boss_diameter: None,
-        height: None,
-    }]);
+    cfg.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        Mount {
+            id: "c1".into(),
+            at: Vec2 { x: -3.2, y: 20.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.2,
+            boss_diameter: None,
+            height: None,
+        },
+    )]);
     doc.mechanical = Some(cfg);
 
     let outline = [rectangle(0.0, 0.0, 60.0, 40.0)];
@@ -675,8 +646,7 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
     let mut doc = ProjectDoc::empty("arch", "Arch");
     doc.boards.push(board("board", vec![], 1.6));
     let mut cfg = config();
-    cfg.mount = MechanicalMount::Rigid;
-    cfg.architecture = Some(EnclosureArchitecture::Tray);
+    cfg.architecture = EnclosureArchitecture::default();
     cfg.mounts = vec![Mount {
         id: "m1".into(),
         at: Vec2 { x: 15.0, y: 15.0 },
@@ -708,7 +678,7 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
     );
 
     // Wave 5B TwoPiece architecture compiles real BottomCase + TopCase + Plate shells cleanly.
-    doc.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::TwoPiece {
+    doc.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::TwoPiece {
         spec: TwoPieceSpec {
             bezel_top_height: 8.0,
             bezel_margin: 2.0,
@@ -717,7 +687,7 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
             lip: None,
             blocker: None,
         },
-    });
+    };
     let two_piece = resolve(&doc, &outline);
     assert!(!two_piece.generation_blocked, "{:?}", two_piece.diagnostics);
     assert!(
@@ -748,8 +718,11 @@ fn middle_frame_supports_multi_region_cnc_fillets_and_split_dumbbell_cavities() 
     let mut doc = ProjectDoc::empty("mid-multi", "MiddleMulti");
     doc.boards.push(board("board", vec![], 1.6));
     let mut cfg = config();
-    cfg.bottom_style = Some(MechanicalBottomStyle::Sheet);
-    cfg.middle_frame = Some(true);
+    cfg.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Sheet,
+        middle_frame: true,
+    };
     cfg.wall_thickness = 4.0;
     cfg.clearance = 0.2;
     cfg.part_processes = Some(vec![MechanicalPartProcess {
@@ -812,18 +785,18 @@ fn gasket_saved_closure_mounts_report_pcb_mount_requirements() {
     let mut doc = ProjectDoc::empty("gasket-req", "GasketReq");
     doc.boards.push(board("board", vec![], 1.6));
     let mut cfg = config();
-    cfg.mount = MechanicalMount::Gasket;
-    cfg.gasket_travel = Some(0.25);
-    cfg.gasket_layout = Some(default_gasket_layout());
-    cfg.internal_gasket = Some(default_internal_gasket());
-    cfg.closure_mounts = Some(vec![Mount {
-        id: "gc-1".into(),
-        at: Vec2 { x: 20.0, y: 20.0 },
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(5.0),
-        height: Some(4.0),
-    }]);
+    cfg.architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    cfg.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::GasketScrew,
+        Mount {
+            id: "gc-1".into(),
+            at: Vec2 { x: 20.0, y: 20.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(5.0),
+            height: Some(4.0),
+        },
+    )]);
     doc.mechanical = Some(cfg);
     let outline = [rectangle(0.0, 0.0, 80.0, 40.0)];
     let assembly = resolve(&doc, &outline);

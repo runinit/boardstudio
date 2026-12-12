@@ -227,12 +227,20 @@ fn reflected_feature_installation_preserves_each_members_identity() {
         height: 5.0,
         next_vertex_identity: 5,
     };
-    let mount = MechanicalFeatureValue::Mount {
-        mount: mount("left-feature", 8.0, 9.0),
-    };
+    let authored_mount = mount("left-feature", 8.0, 9.0);
     let values = [
-        (MechanicalFeatureKind::Mount, mount.clone()),
-        (MechanicalFeatureKind::ClosureMount, mount),
+        (
+            MechanicalFeatureKind::Mount,
+            MechanicalFeatureValue::Mount {
+                mount: authored_mount.clone(),
+            },
+        ),
+        (
+            MechanicalFeatureKind::ClosureMount,
+            MechanicalFeatureValue::ClosureMount {
+                closure: ClosureMount::new(ClosureMountKind::Screw, authored_mount),
+            },
+        ),
         (
             MechanicalFeatureKind::Opening,
             MechanicalFeatureValue::Opening { opening },
@@ -268,6 +276,15 @@ fn reflected_feature_installation_preserves_each_members_identity() {
                 assert_eq!(installed.id, "right-feature");
                 assert_eq!(installed.at, authored.at);
                 assert_eq!(installed.hole_diameter, authored.hole_diameter);
+            }
+            (
+                MechanicalFeatureValue::ClosureMount { closure: authored },
+                MechanicalFeatureValue::ClosureMount { closure: installed },
+            ) => {
+                assert_eq!(installed.mount.id, "right-feature");
+                assert_eq!(installed.mount.at, authored.mount.at);
+                assert_eq!(installed.kind, authored.kind);
+                assert_eq!(installed.region_id, authored.region_id);
             }
             (
                 MechanicalFeatureValue::Opening { opening: authored },
@@ -387,7 +404,9 @@ fn absent_closure_mounts_initialize_from_the_resolved_assembly() {
         .clone()
         .expect("initialized mounts");
     assert!(!mounts.is_empty(), "the outline suggests closure mounts");
-    for mount in &mounts {
+    for closure in &mounts {
+        assert_eq!(closure.kind, ClosureMountKind::Screw);
+        let mount = &closure.mount;
         assert!(mount.id.starts_with("auto-closure/"));
         assert_eq!(mount.kind, MountKind::Boss);
         assert_eq!(mount.hole_diameter, 2.2);
@@ -420,7 +439,10 @@ fn absent_closure_mounts_initialize_from_the_resolved_assembly() {
 #[test]
 fn a_missing_required_template_rolls_back_the_configuration() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![mount("closure-1", 4.0, 0.0)]);
+    doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        mount("closure-1", 4.0, 0.0),
+    )]);
     let before = doc.clone();
     let error = apply_plain(&mut doc, board_target(), MechanicalChange::AddOpening).unwrap_err();
     assert!(error.contains("mounting-hole"), "{error}");
@@ -445,7 +467,6 @@ fn mirror_document() -> ProjectDoc {
     let mut doc = document();
     doc.hardware = Some(hardware(
         vec![mirror_instance("left", 2.0), mirror_instance("right", 7.0)],
-        None,
         HardwareTransport::None,
     ));
     doc
@@ -1072,7 +1093,8 @@ fn initializes_pcb_holes_for_automatic_closure_and_suspension_bosses() {
     assert!(!accepted.generation_blocked, "{:?}", accepted.diagnostics);
     assert!(!accepted.closure_holes_blocking_fabrication());
     assert_eq!(stored(&doc).mounts, automatic.suggested_suspension_mounts);
-    let closures = automatic.suggested_mounts.iter().map(|boss| {
+    let closures = automatic.suggested_mounts.iter().map(|closure| {
+        let boss = &closure.mount;
         (
             boss,
             boss.boss_diameter.unwrap() + 2. * stored(&doc).clearance,
@@ -1207,7 +1229,7 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
     };
 
     for change in [
-        MechanicalChange::SetArchitecture(Some(arch.clone())),
+        MechanicalChange::SetArchitecture(arch.clone()),
         MechanicalChange::SetAttachments(attachments.clone()),
         MechanicalChange::SetExteriorProfile(profile.clone()),
     ] {
@@ -1215,12 +1237,12 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
     }
 
     let pair_construction = &doc.hardware.as_ref().unwrap().pairs[0].construction;
-    assert_eq!(pair_construction.architecture.as_ref(), Some(&arch));
+    assert_eq!(pair_construction.architecture, arch);
     assert_eq!(pair_construction.attachments, attachments);
     assert_eq!(pair_construction.exterior_profile, profile);
 
     let right_config = instance_config(&doc, "right");
-    assert_eq!(right_config.architecture.as_ref(), Some(&arch));
+    assert_eq!(right_config.architecture, arch);
     assert_eq!(right_config.attachments, attachments);
     assert_eq!(right_config.exterior_profile, profile);
 
@@ -1230,9 +1252,7 @@ fn scoped_enclosure_ir_changes_validate_persist_and_share_across_pairs() {
         instance_target(),
         false,
         [
-            MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Sandwich {
-                layers: vec![],
-            })),
+            MechanicalChange::SetArchitecture(EnclosureArchitecture::Sandwich { layers: vec![] }),
             MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
                 typing_angle_deg: 45.0,
                 ..ExteriorProfileSpec::default()
@@ -1281,25 +1301,24 @@ fn exterior_profile_accepts_in_range_tenting_angles_and_rejects_out_of_range() {
 }
 
 #[test]
-fn tray_profile_and_rim_height_commit_as_pure_settings() {
+fn tray_profile_and_rim_height_commit_through_the_architecture() {
     let mut doc = document();
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetTrayProfile(TrayProfile::LowProfile),
-    )
-    .unwrap();
-    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::LowProfile));
-    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(4.5))).unwrap();
-    assert_eq!(stored(&doc).tray_rim_height, Some(4.5));
-    // Clearing the override restores the profile default rim.
-    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(None)).unwrap();
-    assert_eq!(stored(&doc).tray_rim_height, None);
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
-    )
-    .unwrap();
-    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::Recessed));
+    let tray = |profile, rim_height_mm| EnclosureArchitecture::Tray {
+        profile,
+        rim_height_mm,
+    };
+    for architecture in [
+        tray(TrayProfile::LowProfile, None),
+        tray(TrayProfile::LowProfile, Some(4.5)),
+        tray(TrayProfile::Recessed, None),
+    ] {
+        apply_change(
+            &mut doc,
+            MechanicalChange::SetArchitecture(architecture.clone()),
+        )
+        .unwrap();
+        assert_eq!(stored(&doc).architecture, architecture);
+    }
     // Non-positive and non-finite rim heights are rejected without mutation.
     assert_rejected_unchanged(
         &mut doc,
@@ -1307,95 +1326,36 @@ fn tray_profile_and_rim_height_commit_as_pure_settings() {
         true,
         [0.0, -1.0, f64::NAN, f64::INFINITY]
             .into_iter()
-            .map(|invalid| MechanicalChange::SetTrayRimHeight(Some(invalid))),
+            .map(|invalid| {
+                MechanicalChange::SetArchitecture(tray(TrayProfile::Recessed, Some(invalid)))
+            }),
     );
-    // Tray settings normalize processes but never project holes or outlines.
-    assert_non_projecting(&[
-        MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
-        MechanicalChange::SetTrayRimHeight(Some(8.0)),
-    ]);
 }
 
 #[test]
-fn tray_preset_and_profile_reset_sticky_tray_rim_and_profile() {
-    let mut doc = document();
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetTrayProfile(TrayProfile::LowProfile),
-    )
-    .unwrap();
-    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(5.2))).unwrap();
-    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::LowProfile));
-    assert_eq!(stored(&doc).tray_rim_height, Some(5.2));
-
-    // Switching profile clears any sticky custom rim height.
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
-    )
-    .unwrap();
-    assert_eq!(stored(&doc).tray_profile, Some(TrayProfile::Recessed));
-    assert_eq!(stored(&doc).tray_rim_height, None);
-
-    // Selecting EnclosureArchitecture::Tray atomically resets both tray_profile
-    // (back to default Recessed) and tray_rim_height.
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetTrayProfile(TrayProfile::LowProfile),
-    )
-    .unwrap();
-    apply_change(&mut doc, MechanicalChange::SetTrayRimHeight(Some(4.2))).unwrap();
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
-    )
-    .unwrap();
-    assert_eq!(stored(&doc).architecture, Some(EnclosureArchitecture::Tray));
-    assert_eq!(stored(&doc).mount, MechanicalMount::Tray);
-    assert_eq!(stored(&doc).tray_profile, None);
-    assert_eq!(stored(&doc).tray_rim_height, None);
-}
-
-#[test]
-fn set_mount_clears_explicit_architecture_so_compiler_follows_selection() {
+fn switching_a_gasket_to_tray_resolves_a_monolithic_tray() {
     use crate::mechanical::{inputs::effective_document, resolve};
     let mut doc = document_with_outline();
     apply_change(
         &mut doc,
-        MechanicalChange::SetArchitecture(Some(
-            EnclosureArchitecture::floating_pcb_gasket_default(),
-        )),
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::floating_pcb_gasket_default()),
     )
     .unwrap();
-    assert!(matches!(
-        stored(&doc).architecture,
-        Some(EnclosureArchitecture::Gasket { .. })
-    ));
+    assert!(stored(&doc).architecture.is_gasket());
 
-    apply_change(&mut doc, MechanicalChange::SetMount(MechanicalMount::Tray)).unwrap();
-    assert_eq!(stored(&doc).architecture, None);
-    assert_eq!(stored(&doc).mount, MechanicalMount::Tray);
+    apply_change(
+        &mut doc,
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::default()),
+    )
+    .unwrap();
+    assert!(stored(&doc).architecture.is_tray());
 
     let (effective, contours) = effective_document(&doc, &board_target()).unwrap();
     let resolved = resolve(&effective, &contours);
     assert!(
         resolved.case.bodies.iter().all(|b| b.body.id != "top-case"),
-        "switching to Tray via SetMount must resolve as a monolithic tray, not a 2-piece gasket case"
+        "switching to Tray must resolve as a monolithic tray, not a 2-piece gasket case"
     );
-}
-
-#[test]
-fn gasket_architecture_clears_integrated_plate_frame() {
-    let mut doc = document();
-    apply_change(&mut doc, MechanicalChange::SetIntegratedPlateFrame(true)).unwrap();
-    assert!(stored(&doc).integrated_plate_frame);
-
-    apply_change(
-        &mut doc,
-        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::plate_tab_gasket_default())),
-    )
-    .unwrap();
-    assert!(!stored(&doc).integrated_plate_frame);
 }
 
 /// A configured board carrying an MCU, a display and a spare part.
@@ -1599,9 +1559,9 @@ fn rail(id: &str, anchor: f64) -> crate::model::MagneticRailAnchor {
 fn use_magnetic_rails(configuration: &mut MechanicalConfiguration) {
     let mut architecture = crate::model::EnclosureArchitecture::plate_tab_gasket_default();
     if let crate::model::EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
-        *closure = Some(crate::model::CaseClosureSpec::default_magnetic_rails());
+        *closure = crate::model::CaseClosureSpec::default_magnetic_rails();
     }
-    configuration.architecture = Some(architecture);
+    configuration.architecture = architecture;
 }
 
 fn rails_of(configuration: &MechanicalConfiguration) -> Vec<crate::model::MagneticRailAnchor> {
@@ -1900,16 +1860,16 @@ fn remove_magnetic_rail_placement_unpins_one_anchor_without_disturbing_siblings(
 #[test]
 fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
     let mut doc = document();
-    if let Some(EnclosureArchitecture::Gasket { closure, .. }) =
+    if let EnclosureArchitecture::Gasket { closure, .. } =
         &mut doc.mechanical.as_mut().unwrap().architecture
     {
-        *closure = Some(CaseClosureSpec::Magnets {
+        *closure = CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.2,
             min_per_half: 2,
-        });
+        };
     }
     apply_change(
         &mut doc,
@@ -2008,7 +1968,6 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
         right_inst.half = "right".into();
         doc.hardware = Some(hardware(
             vec![left_inst, right_inst],
-            None,
             HardwareTransport::None,
         ));
         apply(
@@ -2200,8 +2159,10 @@ fn asymmetric_split_pair_rail_lifecycle_materializes_destination_contour_anchors
 #[test]
 fn initialize_closures_initializes_foreign_only_stale_list_on_rigid_stack() {
     let mut doc = document_with_outline();
-    doc.mechanical.as_mut().unwrap().closure_mounts =
-        Some(vec![mount("magnet:outline-0:0", 10.0, 10.0)]);
+    doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Magnet,
+        mount("magnet:outline-0:0", 10.0, 10.0),
+    )]);
     let changed = apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
     assert_eq!(changed[0], "board");
     let saved = stored(&doc)
@@ -2213,7 +2174,9 @@ fn initialize_closures_initializes_foreign_only_stale_list_on_rigid_stack() {
         "Rigid initialization should persist auto closures"
     );
     assert!(
-        saved.iter().all(|m| m.id.starts_with("auto-closure/")),
+        saved
+            .iter()
+            .all(|m| m.mount.id.starts_with("auto-closure/")),
         "foreign magnet entry must be replaced by fresh auto-closure entries: {saved:?}"
     );
     assert!(
@@ -2243,18 +2206,17 @@ fn initialize_closures_prunes_obsolete_pcb_drills_on_magnetic_gasket_stack() {
         );
 
         let cfg = doc.mechanical.as_mut().unwrap();
-        cfg.mount = MechanicalMount::Gasket;
         cfg.wall_thickness = 4.0;
-        cfg.internal_gasket = Some(crate::mechanical::default_internal_gasket());
-        cfg.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-        cfg.architecture = Some(EnclosureArchitecture::Gasket {
+        cfg.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Pcb,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(closure),
+            compression: GasketCompressionSpec::poron_default(),
+            closure,
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
-        });
+        };
 
         apply_change(&mut doc, MechanicalChange::InitializeClosures).unwrap();
         assert!(
@@ -2277,7 +2239,7 @@ fn initialize_closures_prunes_obsolete_pcb_drills_on_magnetic_gasket_stack() {
 }
 
 fn assert_foreign_pair_initializes(
-    left_closures: Option<Vec<Mount>>,
+    left_closures: Option<Vec<ClosureMount>>,
     expected_prefix: &str,
     add_foreign_closure: impl FnOnce(&mut MechanicalMirrorPair),
 ) -> ProjectDoc {
@@ -2307,7 +2269,7 @@ fn assert_foreign_pair_initializes(
         members: ["left".into(), "right".into()],
         mapping: pose(0.0, 0.0, 0.0),
         construction: features::shared_construction(&edit_configuration()),
-        construction_source: Some("left".into()),
+        construction_source: "left".into(),
         halves: None,
         features: Vec::new(),
     };
@@ -2317,7 +2279,6 @@ fn assert_foreign_pair_initializes(
         transport: HardwareTransport::None,
         boards: Vec::new(),
         instances: vec![left_inst, right_inst],
-        shared_construction: None,
         pairs: vec![pair],
     });
     doc.mechanical = None;
@@ -2347,15 +2308,16 @@ fn assert_foreign_pair_initializes(
         let mut linked_ids: Vec<&str> = pair
             .features
             .iter()
-            .filter(|f| f.kind == MechanicalFeatureKind::ClosureMount)
+            .filter(|f| {
+                matches!(
+                    &f.value,
+                    MechanicalFeatureValue::ClosureMount { closure }
+                        if Some(closure.kind) == config.architecture.expected_closure_mount_kind()
+                )
+            })
             .filter_map(|f| {
                 f.members.iter().find(|member| {
-                    member.instance_id == half
-                        && member.state == MechanicalFeatureState::Linked
-                        && crate::model::closure_mount_matches_architecture(
-                            config.architecture.as_ref(),
-                            &member.feature_id,
-                        )
+                    member.instance_id == half && member.state == MechanicalFeatureState::Linked
                 })
             })
             .map(|member| member.feature_id.as_str())
@@ -2373,7 +2335,7 @@ fn assert_foreign_pair_initializes(
         let effective = config
             .effective_closure_mounts()
             .expect("effective closures should now be Some on paired half");
-        let mut actual_ids: Vec<&str> = effective.iter().map(|m| m.id.as_str()).collect();
+        let mut actual_ids: Vec<&str> = effective.iter().map(|m| m.mount.id.as_str()).collect();
         actual_ids.sort_unstable();
         assert_eq!(
             actual_ids, linked_ids,
@@ -2425,8 +2387,8 @@ fn initialize_closures_initializes_pair_with_foreign_only_linked_magnet_closure(
                 id: stale_magnet.id.clone(),
                 kind: MechanicalFeatureKind::ClosureMount,
                 author: "left".into(),
-                value: MechanicalFeatureValue::Mount {
-                    mount: stale_magnet,
+                value: MechanicalFeatureValue::ClosureMount {
+                    closure: ClosureMount::new(ClosureMountKind::Magnet, stale_magnet),
                 },
                 members: Vec::new(),
             },
@@ -2444,7 +2406,9 @@ fn initialize_closures_initializes_pair_when_linked_member_ids_are_foreign_despi
             id: stale_screw.id.clone(),
             kind: MechanicalFeatureKind::ClosureMount,
             author: "left".into(),
-            value: MechanicalFeatureValue::Mount { mount: stale_screw },
+            value: MechanicalFeatureValue::ClosureMount {
+                closure: ClosureMount::new(ClosureMountKind::Magnet, stale_screw),
+            },
             members: vec![
                 MechanicalFeatureMember {
                     instance_id: "left".into(),
@@ -2466,8 +2430,11 @@ fn stale_foreign_magnet_pair_feature(feature_id: &str, stored_mount_id: &str) ->
         id: feature_id.into(),
         kind: MechanicalFeatureKind::ClosureMount,
         author: "left".into(),
-        value: MechanicalFeatureValue::Mount {
-            mount: stale_closure_mount(stored_mount_id),
+        value: MechanicalFeatureValue::ClosureMount {
+            closure: ClosureMount::new(
+                ClosureMountKind::Magnet,
+                stale_closure_mount(stored_mount_id),
+            ),
         },
         members: vec![
             MechanicalFeatureMember {
@@ -2495,14 +2462,17 @@ fn probed_auto_closure_ids() -> Vec<String> {
         .effective_closure_mounts()
         .unwrap()
         .into_iter()
-        .map(|m| m.id)
+        .map(|m| m.mount.id)
         .collect()
 }
 
 #[test]
 fn initialize_closures_promotes_source_mount_colliding_with_stale_pair_feature_id() {
     let doc = assert_foreign_pair_initializes(
-        Some(vec![stale_closure_mount("closure-legacy")]),
+        Some(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            stale_closure_mount("closure-legacy"),
+        )]),
         "closure-legacy",
         |pair| {
             pair.features.push(stale_foreign_magnet_pair_feature(
@@ -2516,7 +2486,7 @@ fn initialize_closures_promotes_source_mount_colliding_with_stale_pair_feature_i
             .effective_closure_mounts()
             .unwrap()
             .iter()
-            .map(|m| m.id.as_str())
+            .map(|m| m.mount.id.as_str())
             .collect::<Vec<_>>(),
         vec!["closure-legacy_2"]
     );
@@ -2525,7 +2495,10 @@ fn initialize_closures_promotes_source_mount_colliding_with_stale_pair_feature_i
 #[test]
 fn initialize_closures_promotes_bare_magnet_id_preserving_screw_classification() {
     let doc = assert_foreign_pair_initializes(
-        Some(vec![stale_closure_mount("magnet")]),
+        Some(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            stale_closure_mount("magnet"),
+        )]),
         "magnet",
         |pair| {
             pair.features
@@ -2538,7 +2511,7 @@ fn initialize_closures_promotes_bare_magnet_id_preserving_screw_classification()
                 .effective_closure_mounts()
                 .unwrap()
                 .iter()
-                .map(|m| m.id.as_str())
+                .map(|m| m.mount.id.as_str())
                 .collect::<Vec<_>>(),
             vec!["magnet_2"],
             "{half}: bare screw ID `magnet` must stay classified as screw after disambiguation"
@@ -2549,15 +2522,21 @@ fn initialize_closures_promotes_bare_magnet_id_preserving_screw_classification()
 #[test]
 fn initialize_closures_promotes_source_mount_avoiding_local_member_id_reservation() {
     let doc = assert_foreign_pair_initializes(
-        Some(vec![stale_closure_mount("closure-legacy")]),
+        Some(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            stale_closure_mount("closure-legacy"),
+        )]),
         "closure-legacy",
         |pair| {
             pair.features.push(MechanicalFeature {
                 id: "stale-magnet-feature".into(),
                 kind: MechanicalFeatureKind::ClosureMount,
                 author: "right".into(),
-                value: MechanicalFeatureValue::Mount {
-                    mount: stale_closure_mount("magnet:outline-0:0"),
+                value: MechanicalFeatureValue::ClosureMount {
+                    closure: ClosureMount::new(
+                        ClosureMountKind::Magnet,
+                        stale_closure_mount("magnet:outline-0:0"),
+                    ),
                 },
                 members: vec![
                     MechanicalFeatureMember {
@@ -2579,7 +2558,7 @@ fn initialize_closures_promotes_source_mount_avoiding_local_member_id_reservatio
             .effective_closure_mounts()
             .unwrap()
             .iter()
-            .map(|m| m.id.as_str())
+            .map(|m| m.mount.id.as_str())
             .collect::<Vec<_>>(),
         vec!["closure-legacy_2"]
     );
@@ -2593,8 +2572,11 @@ fn initialize_closures_proposals_avoid_omitted_member_id_reservation() {
             id: "stale-magnet-feature".into(),
             kind: MechanicalFeatureKind::ClosureMount,
             author: "right".into(),
-            value: MechanicalFeatureValue::Mount {
-                mount: stale_closure_mount("magnet:outline-0:0"),
+            value: MechanicalFeatureValue::ClosureMount {
+                closure: ClosureMount::new(
+                    ClosureMountKind::Magnet,
+                    stale_closure_mount("magnet:outline-0:0"),
+                ),
             },
             members: vec![
                 MechanicalFeatureMember {
@@ -2614,7 +2596,7 @@ fn initialize_closures_proposals_avoid_omitted_member_id_reservation() {
         .effective_closure_mounts()
         .unwrap()
         .into_iter()
-        .map(|m| m.id)
+        .map(|m| m.mount.id)
         .collect();
     assert!(!ids.contains(&reserved_auto_id), "{ids:?}");
     assert!(ids.contains(&format!("{reserved_auto_id}_2")), "{ids:?}");
@@ -2635,7 +2617,10 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         boss_diameter: Some(5.5),
         height: None,
     };
-    let mut local_right_mounts = vec![renamed_local.clone()];
+    let mut local_right_mounts = vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        renamed_local.clone(),
+    )];
     let direct_local = direct_local_id.as_ref().map(|second_id| Mount {
         id: second_id.clone(),
         at: Vec2 { x: -25.0, y: -15.0 },
@@ -2645,7 +2630,7 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         height: None,
     });
     if let Some(mount) = &direct_local {
-        local_right_mounts.push(mount.clone());
+        local_right_mounts.push(ClosureMount::new(ClosureMountKind::Screw, mount.clone()));
     }
 
     let mut doc = document_with_outline();
@@ -2674,14 +2659,17 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         members: ["left".into(), "right".into()],
         mapping: pose(0.0, 0.0, 0.0),
         construction: features::shared_construction(&edit_configuration()),
-        construction_source: Some("left".into()),
+        construction_source: "left".into(),
         halves: None,
         features: vec![MechanicalFeature {
             id: "stale-magnet-feature".into(),
             kind: MechanicalFeatureKind::ClosureMount,
             author: "right".into(),
-            value: MechanicalFeatureValue::Mount {
-                mount: stale_closure_mount("magnet:outline-0:0"),
+            value: MechanicalFeatureValue::ClosureMount {
+                closure: ClosureMount::new(
+                    ClosureMountKind::Magnet,
+                    stale_closure_mount("magnet:outline-0:0"),
+                ),
             },
             members: vec![
                 MechanicalFeatureMember {
@@ -2702,7 +2690,6 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         transport: HardwareTransport::None,
         boards: Vec::new(),
         instances: vec![left_inst, right_inst],
-        shared_construction: None,
         pairs: vec![pair],
     });
     doc.mechanical = None;
@@ -2730,7 +2717,7 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         .effective_closure_mounts()
         .unwrap()
         .into_iter()
-        .map(|m| m.id)
+        .map(|m| m.mount.id)
         .collect();
     assert!(!left_ids.contains(&reserved_auto_id), "{left_ids:?}");
     assert!(
@@ -2768,8 +2755,8 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
     assert_eq!(
         right_effective
             .iter()
-            .find(|m| m.id == renamed_local.id)
-            .map(|m| m.at),
+            .find(|m| m.mount.id == renamed_local.id)
+            .map(|m| m.mount.at),
         Some(renamed_local.at),
         "other half's local closure geometry must not be shadowed: {right_effective:?}"
     );
@@ -2777,8 +2764,8 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
         assert_eq!(
             right_effective
                 .iter()
-                .find(|m| m.id == mount.id)
-                .map(|m| m.at),
+                .find(|m| m.mount.id == mount.id)
+                .map(|m| m.mount.at),
             Some(mount.at),
             "other half's direct local closure geometry must not be shadowed: {right_effective:?}"
         );
@@ -2786,7 +2773,7 @@ fn initialize_closures_proposals_do_not_shadow_other_half_local_closures() {
     assert!(
         right_effective
             .iter()
-            .any(|m| m.id == format!("{reserved_auto_id}_3")),
+            .any(|m| m.mount.id == format!("{reserved_auto_id}_3")),
         "reflected linked proposal should still appear alongside right's local mounts: {right_effective:?}"
     );
 
@@ -2819,12 +2806,10 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
     let mut doc = document_with_outline();
     apply_change(
         &mut doc,
-        MechanicalChange::SetArchitecture(Some(
-            EnclosureArchitecture::floating_pcb_gasket_default(),
-        )),
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::floating_pcb_gasket_default()),
     )
     .unwrap();
-    // Adopting closure positions works on Architecture-only Gasket even when internal_gasket is None.
+    // Adopting closure positions works on a gasket architecture.
     let outboard_gasket_screw = Mount {
         id: "closure:outline-0:0".into(),
         at: Vec2 { x: 46.0, y: 0.0 },
@@ -2835,7 +2820,10 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
     };
     apply_change(
         &mut doc,
-        MechanicalChange::AdoptClosurePositions(vec![outboard_gasket_screw.clone()]),
+        MechanicalChange::AdoptClosurePositions(vec![ClosureMount::new(
+            ClosureMountKind::GasketScrew,
+            outboard_gasket_screw.clone(),
+        )]),
     )
     .unwrap();
     assert!(
@@ -2851,17 +2839,17 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddSuggestedClosureMounts(vec![outboard_gasket_screw.clone()]),
+            MechanicalChange::AddSuggestedClosureMounts(vec![ClosureMount::new(
+                ClosureMountKind::GasketScrew,
+                outboard_gasket_screw.clone()
+            )]),
         )
         .is_err(),
         "AddSuggestedClosureMounts must reject Gasket mounts"
     );
 
-    // Seed accidental suspension pollution + custom mount to verify selective cleanup on switch.
-    doc.mechanical.as_mut().unwrap().mounts.push(Mount {
-        id: "closure:outline-0:1".into(),
-        ..outboard_gasket_screw.clone()
-    });
+    // Seed a custom suspension mount and a second gasket screw to verify
+    // selective cleanup on switch.
     doc.mechanical.as_mut().unwrap().mounts.push(Mount {
         id: "custom-suspension".into(),
         at: Vec2 { x: 0.0, y: 0.0 },
@@ -2873,18 +2861,21 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
         .closure_mounts
         .as_mut()
         .unwrap()
-        .push(Mount {
-            id: "auto-closure/closure:outline-0:0".into(),
-            at: Vec2 { x: -46.0, y: 0.0 },
-            kind: MountKind::Boss,
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.8),
-            height: Some(8.0),
-        });
+        .push(ClosureMount::new(
+            ClosureMountKind::GasketScrew,
+            Mount {
+                id: "auto-closure/closure:outline-0:0".into(),
+                at: Vec2 { x: -46.0, y: 0.0 },
+                kind: MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(4.8),
+                height: Some(8.0),
+            },
+        ));
 
     apply_change(
         &mut doc,
-        MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::TopMount {
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::TopMount {
             two_piece: crate::model::TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 4.0,
@@ -2893,16 +2884,15 @@ fn switching_from_gasket_to_top_mount_clears_stale_gasket_closures_and_outboard_
                 lip: None,
                 blocker: None,
             },
-        })),
+        }),
     )
     .unwrap();
     let cfg = stored(&doc);
-    assert!(cfg.internal_gasket.is_none());
     assert!(
         cfg.closure_mounts
             .iter()
             .flatten()
-            .all(|m| !m.id.contains("closure:outline-0:")),
+            .all(|m| m.kind == ClosureMountKind::Screw),
         "stale gasket closure mounts must be stripped on TopMount switch: {:?}",
         cfg.closure_mounts
     );
@@ -2937,9 +2927,7 @@ fn support_anchor(
 fn gasket_document() -> ProjectDoc {
     let mut doc = document();
     let config = doc.mechanical.as_mut().unwrap();
-    config.mount = MechanicalMount::Gasket;
-    config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
-    config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
+    config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     doc
 }
 
@@ -3045,7 +3033,7 @@ fn gasket_support_placement_validates_associations_and_dimensions() {
         },
     )
     .unwrap();
-    let anchors = &stored(&doc).gasket_layout.as_ref().unwrap().supports;
+    let anchors = &stored(&doc).gasket_supports;
     assert_eq!(anchors.len(), 1);
     assert_eq!(anchors[0].length, Some(20.0));
     assert_eq!(anchors[0].width, Some(3.0));
@@ -3066,7 +3054,7 @@ fn gasket_support_placement_keeps_saved_non_standard_lengths() {
             },
         )
         .unwrap_or_else(|error| panic!("{length} mm position-only drag: {error}"));
-        let anchors = &stored(&doc).gasket_layout.as_ref().unwrap().supports;
+        let anchors = &stored(&doc).gasket_supports;
         assert_eq!(anchors[0].anchor, 0.4);
         assert_eq!(anchors[0].length, Some(length), "the saved length survives");
 
@@ -3172,22 +3160,14 @@ fn closure_thread_rejects_empty_designations() {
         )
         .is_err()
     );
-    doc.mechanical.as_mut().unwrap().internal_gasket =
-        Some(crate::mechanical::default_internal_gasket());
+    doc.mechanical.as_mut().unwrap().architecture =
+        EnclosureArchitecture::plate_tab_gasket_default();
     apply_change(
         &mut doc,
         MechanicalChange::SetClosureThread("  M2.5 × 0.45 ".into()),
     )
     .unwrap();
-    assert_eq!(
-        stored(&doc)
-            .internal_gasket
-            .as_ref()
-            .unwrap()
-            .hardware
-            .thread,
-        "M2.5 × 0.45"
-    );
+    assert_eq!(screw_hardware(&doc).thread, "M2.5 × 0.45");
 }
 
 #[test]
@@ -3258,10 +3238,9 @@ fn mount_positions_enforce_the_coordinate_limit() {
 
 #[test]
 fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
-    // Magnetic rails without internal gasket settings still refuse closures.
+    // Magnetic rails refuse closures.
     let mut doc = document();
     use_magnetic_rails(doc.mechanical.as_mut().unwrap());
-    assert!(stored(&doc).internal_gasket.is_none());
     assert!(
         apply_change(
             &mut doc,
@@ -3296,9 +3275,9 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     let mut screws = document();
     let mut arch = crate::model::EnclosureArchitecture::plate_tab_gasket_default();
     if let crate::model::EnclosureArchitecture::Gasket { closure, .. } = &mut arch {
-        *closure = Some(crate::model::CaseClosureSpec::Screws { hardware_id: None });
+        *closure = crate::model::CaseClosureSpec::default_screws();
     }
-    screws.mechanical.as_mut().unwrap().architecture = Some(arch);
+    screws.mechanical.as_mut().unwrap().architecture = arch;
     assert!(
         apply_change(
             &mut screws,
@@ -3322,15 +3301,15 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     let mut magnets = document();
     let mut architecture = crate::model::EnclosureArchitecture::plate_tab_gasket_default();
     if let crate::model::EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
-        *closure = Some(crate::model::CaseClosureSpec::Magnets {
+        *closure = crate::model::CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.15,
             min_per_half: 4,
-        });
+        };
     }
-    magnets.mechanical.as_mut().unwrap().architecture = Some(architecture);
+    magnets.mechanical.as_mut().unwrap().architecture = architecture;
     apply_change(
         &mut magnets,
         MechanicalChange::SetMountCollection {
@@ -3340,11 +3319,10 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     )
     .unwrap();
 
-    // Suspension removal stays unavailable on deserialized architecture-gasket
-    // configurations even when the legacy mount field disagrees.
+    // Suspension removal stays unavailable on gasket configurations.
     let mut legacy = document();
     legacy.mechanical.as_mut().unwrap().architecture =
-        Some(crate::model::EnclosureArchitecture::plate_tab_gasket_default());
+        crate::model::EnclosureArchitecture::plate_tab_gasket_default();
     legacy.mechanical.as_mut().unwrap().mounts =
         vec![stale_closure_mount("case-mechanical-mount-9")];
     assert!(
@@ -3373,8 +3351,8 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
 #[test]
 fn closure_insert_preset_clamps_to_the_shorter_insert() {
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().internal_gasket =
-        Some(crate::mechanical::default_internal_gasket());
+    doc.mechanical.as_mut().unwrap().architecture =
+        EnclosureArchitecture::plate_tab_gasket_default();
     // Stretch the thread start and lead-in past a short insert.
     apply_change(
         &mut doc,
@@ -3397,7 +3375,7 @@ fn closure_insert_preset_clamps_to_the_shorter_insert() {
         MechanicalChange::SetClosureInsertPreset("m2-3".into()),
     )
     .unwrap();
-    let hardware = &stored(&doc).internal_gasket.as_ref().unwrap().hardware;
+    let hardware = screw_hardware(&doc);
     assert_eq!(hardware.insert_length, 3.0);
     assert_eq!(hardware.thread_start, 2.5);
     assert_eq!(hardware.engagement, 0.5);
@@ -3406,17 +3384,27 @@ fn closure_insert_preset_clamps_to_the_shorter_insert() {
 
     // A same-size preset leaves healthy values alone.
     let mut doc = document();
-    doc.mechanical.as_mut().unwrap().internal_gasket =
-        Some(crate::mechanical::default_internal_gasket());
+    doc.mechanical.as_mut().unwrap().architecture =
+        EnclosureArchitecture::plate_tab_gasket_default();
     apply_change(
         &mut doc,
         MechanicalChange::SetClosureInsertPreset("m2-3".into()),
     )
     .unwrap();
-    let hardware = &stored(&doc).internal_gasket.as_ref().unwrap().hardware;
+    let hardware = screw_hardware(&doc);
     assert_eq!(hardware.thread_start, 0.2);
     assert_eq!(hardware.seat_lead_depth, 0.25);
     assert_eq!(hardware.engagement, 2.5);
+}
+
+/// The screw closure hardware of a gasket document.
+fn screw_hardware(doc: &ProjectDoc) -> &InternalClosureHardware {
+    match &stored(doc).architecture {
+        EnclosureArchitecture::Gasket { closure, .. } => {
+            closure.screw_hardware().expect("screw closure")
+        }
+        other => panic!("expected a gasket architecture, got {other:?}"),
+    }
 }
 
 mod reset_tests;

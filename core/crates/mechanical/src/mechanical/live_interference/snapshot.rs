@@ -104,9 +104,8 @@ pub(super) fn build_live_snapshot_impl(
     }
     let gasket_style = gasket_spec.map(|spec| spec.style);
     let is_gasket = gasket_spec.is_some();
-    let magnetic_shell = gasket_spec.and_then(|spec| {
-        derive_magnetic_shell(&config, spec, assembly, &outer, document.revision)
-    });
+    let magnetic_shell = gasket_spec
+        .and_then(|spec| derive_magnetic_shell(&config, spec, assembly, &outer, document.revision));
     let mut mounts: Vec<(Mount, MechanicalMountCollection)> = config
         .mounts
         .iter()
@@ -281,10 +280,10 @@ fn gasket_envelope_dims(
         });
     let groove_inner_offset = step_dims.map_or(0.0, |(w, rc)| (wall + rc).max(w + rc + 0.4));
     let effective_carrier = if plate_mode == PlateMode::Plateless && style == GasketStyle::ORing {
-            GasketCarrier::Pcb
-        } else {
-            carrier
-        };
+        GasketCarrier::Pcb
+    } else {
+        carrier
+    };
     let carrier_top = match effective_carrier {
         GasketCarrier::Plate => config.plate_to_pcb + config.plate_thickness,
         GasketCarrier::Pcb => 0.0,

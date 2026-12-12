@@ -666,7 +666,7 @@ mod preview_tests {
         doc.mechanical = Some(configuration("board"));
         let edit = MechanicalEdit {
             target: board_target(),
-            change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+            change: MechanicalChange::SetArchitecture(EnclosureArchitecture::default()),
             mounting_hole: None,
         };
         let err = preview_edit(&doc, &[], 3, &edit).unwrap_err();
@@ -674,34 +674,32 @@ mod preview_tests {
     }
 
     #[test]
-    fn preview_detects_tray_resets_and_mount_change_without_mutating() {
+    fn preview_detects_tray_resets_without_mutating() {
         let mut doc = ProjectDoc::empty("doc", "Fixture");
         doc.revision = 7;
         doc.boards.push(board("board", vec![], 1.6));
         let mut config = configuration("board");
-        config.architecture = Some(EnclosureArchitecture::Rigid {
-            integrated_plate_frame: true,
-            bottom_style: Some(MechanicalBottomStyle::Shell),
-            middle_frame: false,
-        });
-        config.mount = MechanicalMount::Rigid;
-        config.integrated_plate_frame = true;
-        config.tray_profile = Some(TrayProfile::LowProfile);
-        config.tray_rim_height = Some(6.5);
+        config.architecture = EnclosureArchitecture::Tray {
+            profile: TrayProfile::LowProfile,
+            rim_height_mm: Some(6.5),
+        };
         doc.mechanical = Some(config);
         let original = doc.clone();
 
-        let tray_preview = preview_edit(
-            &doc,
-            &[],
-            7,
-            &MechanicalEdit {
-                target: board_target(),
-                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
-                mounting_hole: None,
-            },
-        )
-        .unwrap();
+        let tray_preview =
+            preview_edit(
+                &doc,
+                &[],
+                7,
+                &MechanicalEdit {
+                    target: board_target(),
+                    change: MechanicalChange::SetArchitecture(
+                        crate::test_support::rigid_architecture(),
+                    ),
+                    mounting_hole: None,
+                },
+            )
+            .unwrap();
         assert_eq!(tray_preview.base_revision, 7);
         assert_eq!(tray_preview.disposition, MechanicalEditDisposition::Changed);
         assert!(
@@ -709,12 +707,6 @@ mod preview_tests {
                 .dependent_changes
                 .contains(&MechanicalDependentChange::ArchitectureChanged)
         );
-        assert!(tray_preview.dependent_changes.contains(
-            &MechanicalDependentChange::MountChanged {
-                from: MechanicalMount::Rigid,
-                to: MechanicalMount::Tray,
-            }
-        ));
         assert!(
             tray_preview
                 .dependent_changes
@@ -733,7 +725,10 @@ mod preview_tests {
             7,
             &MechanicalEdit {
                 target: board_target(),
-                change: MechanicalChange::SetTrayProfile(TrayProfile::Recessed),
+                change: MechanicalChange::SetArchitecture(EnclosureArchitecture::Tray {
+                    profile: TrayProfile::LowProfile,
+                    rim_height_mm: None,
+                }),
                 mounting_hole: None,
             },
         )
@@ -764,13 +759,11 @@ mod preview_tests {
         ];
         doc.definitions = vec![switch];
         let mut config = configuration("board");
-        config.mount = MechanicalMount::Rigid;
-        config.integrated_plate_frame = true;
-        config.architecture = Some(EnclosureArchitecture::Rigid {
+        config.architecture = EnclosureArchitecture::Rigid {
             integrated_plate_frame: true,
-            bottom_style: Some(MechanicalBottomStyle::Shell),
+            bottom_style: MechanicalBottomStyle::Shell,
             middle_frame: false,
-        });
+        };
         doc.mechanical = Some(config);
         let contours = vec![BoardContours {
             board_id: "board".into(),
@@ -787,9 +780,9 @@ mod preview_tests {
             2,
             &MechanicalEdit {
                 target: board_target(),
-                change: MechanicalChange::SetArchitecture(Some(
+                change: MechanicalChange::SetArchitecture(
                     EnclosureArchitecture::floating_pcb_gasket_default(),
-                )),
+                ),
                 mounting_hole: None,
             },
         )
@@ -799,14 +792,6 @@ mod preview_tests {
             preview
                 .dependent_changes
                 .contains(&MechanicalDependentChange::IntegratedPlateFrameCleared)
-        );
-        assert!(
-            preview
-                .dependent_changes
-                .contains(&MechanicalDependentChange::MountChanged {
-                    from: MechanicalMount::Rigid,
-                    to: MechanicalMount::Gasket,
-                })
         );
         let (tabs, regions) = preview
             .dependent_changes
@@ -847,8 +832,7 @@ mod preview_tests {
         doc.revision = 5;
         doc.boards.push(board("board", vec![], 1.6));
         let mut config = configuration("board");
-        config.architecture = Some(EnclosureArchitecture::Tray);
-        config.mount = MechanicalMount::Tray;
+        config.architecture = EnclosureArchitecture::default();
         doc.mechanical = Some(config);
 
         let unchanged = preview_edit(
@@ -857,7 +841,7 @@ mod preview_tests {
             5,
             &MechanicalEdit {
                 target: board_target(),
-                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+                change: MechanicalChange::SetArchitecture(EnclosureArchitecture::default()),
                 mounting_hole: None,
             },
         )
@@ -873,7 +857,7 @@ mod preview_tests {
                 target: MechanicalTarget::Board {
                     board_id: "missing".into(),
                 },
-                change: MechanicalChange::SetArchitecture(Some(EnclosureArchitecture::Tray)),
+                change: MechanicalChange::SetArchitecture(EnclosureArchitecture::default()),
                 mounting_hole: None,
             },
         )

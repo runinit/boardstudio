@@ -3,11 +3,10 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     ClosureProposalCache, DEFAULT_BOTTOM_FOAM_THICKNESS, MechanicalChange, MechanicalEdit,
     MechanicalInputs, MechanicalTarget, SlopedUnderside, auto_port_candidates, battery_edge_exits,
     battery_keepout, battery_local_frame, builtin_profile, change, clearance,
-    default_layer_process, default_material,
-    default_plate_foam_thickness, default_plate_thickness, effective_battery_keepout,
-    expanded_outline, features, halves, inside_outline, magnetic_rail_disc_centers, mounting_datum,
-    pair, part_mounting_candidates, resized_battery_exit, rotated_battery_exit, rules,
-    sloped_plane_for_battery,
+    default_layer_process, default_material, default_plate_foam_thickness, default_plate_thickness,
+    effective_battery_keepout, expanded_outline, features, halves, inside_outline,
+    magnetic_rail_disc_centers, mounting_datum, pair, part_mounting_candidates,
+    resized_battery_exit, rotated_battery_exit, rules, sloped_plane_for_battery,
 };
 pub use boardstudio_core_mechanical_base::mechanical::{
     datums, dfm, exact_lowering, foam, gasket, joints, keepouts, outline_prep, part_geometry,
@@ -71,7 +70,7 @@ mod plate_clearance_tests {
                 .to_vec(),
         );
         let mut config = configuration("board");
-        config.architecture = Some(EnclosureArchitecture::TwoPiece {
+        config.architecture = EnclosureArchitecture::TwoPiece {
             spec: TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 2.0,
@@ -80,7 +79,7 @@ mod plate_clearance_tests {
                 lip: None,
                 blocker: None,
             },
-        });
+        };
         config.closure_mounts = Some(vec![]);
         config.plate_foam_thickness = 0.0;
         config.profiles = [
@@ -127,8 +126,7 @@ mod plate_clearance_tests {
             vec![definition("tall", "connector", None)],
         );
         let mut config = configuration("board");
-        config.mount = MechanicalMount::Rigid;
-        config.architecture = Some(EnclosureArchitecture::IntegratedPlate {
+        config.architecture = EnclosureArchitecture::IntegratedPlate {
             two_piece: TwoPieceSpec {
                 bezel_top_height: 8.0,
                 bezel_margin: 1.5,
@@ -137,7 +135,7 @@ mod plate_clearance_tests {
                 lip: None,
                 blocker: None,
             },
-        });
+        };
         let mut tall_profile = profile("tall");
         tall_profile.clearance_volumes = Some(vec![CaseOpening {
             points: rectangle(-1.0, -1.0, 1.0, 1.0).points,
@@ -191,12 +189,11 @@ mod plate_clearance_tests {
             vec![mx, nano, encoder, trrs, reset_side],
         );
         let mut config = configuration("board");
-        config.mount = MechanicalMount::Rigid;
-        config.architecture = Some(EnclosureArchitecture::Rigid {
+        config.architecture = EnclosureArchitecture::Rigid {
             integrated_plate_frame: false,
-            bottom_style: Some(MechanicalBottomStyle::Shell),
+            bottom_style: MechanicalBottomStyle::Shell,
             middle_frame: false,
-        });
+        };
         config.disabled_auto_ports = vec![
             "mcu-direct".into(),
             "mcu-socketed".into(),

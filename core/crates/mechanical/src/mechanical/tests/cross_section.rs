@@ -91,9 +91,7 @@ fn single_board_doc() -> (ProjectDoc, Vec<Contour>) {
 fn cross_section_recessed_tray_and_low_profile_tray() {
     let (mut doc, contours) = single_board_doc();
     let mut cfg = configuration("board");
-    cfg.mount = MechanicalMount::Tray;
-    cfg.architecture = Some(EnclosureArchitecture::Tray);
-    cfg.tray_profile = Some(TrayProfile::Recessed);
+    cfg.architecture = EnclosureArchitecture::default();
     doc.mechanical = Some(cfg.clone());
 
     let recessed = resolve(&doc, &contours);
@@ -128,7 +126,10 @@ fn cross_section_recessed_tray_and_low_profile_tray() {
     assert!(pb_min.y > ob_min.y + 1.0 && pb_max.y < ob_max.y - 1.0);
 
     // Low-profile tray keeps lower rim while still keeping plate strictly inside cavity.
-    cfg.tray_profile = Some(TrayProfile::LowProfile);
+    cfg.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::LowProfile,
+        rim_height_mm: None,
+    };
     doc.mechanical = Some(cfg);
     let low = resolve(&doc, &contours);
     assert!(!low.generation_blocked, "{:?}", low.diagnostics);
@@ -151,10 +152,9 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
 
     // 1. Top Mount
     let mut cfg = configuration("board");
-    cfg.mount = MechanicalMount::Rigid;
-    cfg.architecture = Some(EnclosureArchitecture::TopMount {
+    cfg.architecture = EnclosureArchitecture::TopMount {
         two_piece: two_piece.clone(),
-    });
+    };
     doc.mechanical = Some(cfg.clone());
     let top_mount = resolve(&doc, &contours);
     assert!(!top_mount.generation_blocked, "{:?}", top_mount.diagnostics);
@@ -163,9 +163,9 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
     assert_blind_roofs_safe(&top_mount, 1.5);
 
     // 2. Bottom Mount
-    cfg.architecture = Some(EnclosureArchitecture::BottomMount {
+    cfg.architecture = EnclosureArchitecture::BottomMount {
         two_piece: two_piece.clone(),
-    });
+    };
     doc.mechanical = Some(cfg.clone());
     let bottom_mount = resolve(&doc, &contours);
     assert!(
@@ -178,7 +178,7 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
     assert_blind_roofs_safe(&bottom_mount, 1.5);
 
     // 3. Integrated Plate
-    cfg.architecture = Some(EnclosureArchitecture::IntegratedPlate { two_piece });
+    cfg.architecture = EnclosureArchitecture::IntegratedPlate { two_piece };
     doc.mechanical = Some(cfg.clone());
     let integrated = resolve(&doc, &contours);
     assert!(
@@ -193,9 +193,9 @@ fn cross_section_top_bottom_integrated_and_sandwich() {
     assert_blind_roofs_safe(&integrated, 1.5);
 
     // 4. Framed Sandwich
-    cfg.architecture = Some(EnclosureArchitecture::Sandwich {
+    cfg.architecture = EnclosureArchitecture::Sandwich {
         layers: framed_sandwich_layers(),
-    });
+    };
     doc.mechanical = Some(cfg);
     let sandwich = resolve(&doc, &contours);
     assert!(!sandwich.generation_blocked, "{:?}", sandwich.diagnostics);
@@ -216,9 +216,7 @@ fn cross_section_split_two_region_recessed_tray_retains_both_halves() {
         vec![definition("mx", "switch", None)],
     );
     let mut cfg = configuration("board");
-    cfg.mount = MechanicalMount::Tray;
-    cfg.architecture = Some(EnclosureArchitecture::Tray);
-    cfg.tray_profile = Some(TrayProfile::Recessed);
+    cfg.architecture = EnclosureArchitecture::default();
     doc.mechanical_auto = true;
     doc.mechanical = Some(cfg);
 

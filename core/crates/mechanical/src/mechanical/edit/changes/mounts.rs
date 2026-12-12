@@ -40,7 +40,10 @@ fn mount_mut<'a>(
             MOUNT_UNAVAILABLE,
         ),
         MechanicalMountCollection::Closure => find_item_mut(
-            configuration.closure_mounts.as_deref_mut().unwrap_or_default(),
+            configuration
+                .closure_mounts
+                .as_deref_mut()
+                .unwrap_or_default(),
             |closure| closure.mount.id == id,
             MOUNT_UNAVAILABLE,
         )
@@ -479,13 +482,15 @@ fn try_apply_mounts(
                     let saved = configuration.closure_mounts.take().unwrap_or_default();
                     let closures = mounts
                         .iter()
-                        .map(|mount| match saved.iter().find(|c| c.mount.id == mount.id) {
-                            Some(existing) => ClosureMount {
-                                mount: mount.clone(),
-                                ..existing.clone()
+                        .map(
+                            |mount| match saved.iter().find(|c| c.mount.id == mount.id) {
+                                Some(existing) => ClosureMount {
+                                    mount: mount.clone(),
+                                    ..existing.clone()
+                                },
+                                None => ClosureMount::new(kind, mount.clone()),
                             },
-                            None => ClosureMount::new(kind, mount.clone()),
-                        })
+                        )
                         .collect();
                     configuration.closure_mounts = Some(closures);
                     prune_closure_pins(configuration);

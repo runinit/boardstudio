@@ -854,12 +854,8 @@ fn parity_gasket_red_hits_are_compiler_flagged() {
     let gasket_config = |supports: Vec<MechanicalGasketAnchor>| {
         let mut config = configuration("board");
         config.method = PlateMethod::Printed;
-        config.mount = MechanicalMount::Gasket;
-        config.gasket_travel = Some(0.2);
-        let mut layout = crate::mechanical::default_gasket_layout();
-        layout.supports = supports;
-        config.gasket_layout = Some(layout);
-        config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+        config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
+        config.gasket_supports = supports;
         config
     };
     let mut auto_document = switch_document(Vec::new(), Vec::new());
@@ -1047,10 +1043,7 @@ fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
     let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
     let mut config = configuration("board");
     config.method = PlateMethod::Printed;
-    config.mount = MechanicalMount::Gasket;
-    config.gasket_travel = Some(0.2);
-    config.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-    config.internal_gasket = Some(crate::mechanical::default_internal_gasket());
+    config.architecture = crate::test_support::snug_plate_tab_gasket();
     let mut document = switch_document(Vec::new(), Vec::new());
     document.mechanical = Some(config);
     let assembly = crate::mechanical::resolve(&document, &contours);
@@ -1081,14 +1074,13 @@ fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
     assert_eq!(snapshot.outer, bottom.contours);
     let (min, _) = points_bounds(&snapshot.outer[0].points);
     assert!(min.x < -5.0, "envelope outer offset, got {min:?}");
-    for mount in &assembly.suggested_mounts {
+    for closure in &assembly.suggested_mounts {
         assert!(
-            snapshot
-                .mounts
-                .iter()
-                .any(|(m, c)| { m.id == mount.id && *c == MechanicalMountCollection::Closure }),
+            snapshot.mounts.iter().any(|(m, c)| {
+                m.id == closure.mount.id && *c == MechanicalMountCollection::Closure
+            }),
             "missing gasket closure {}",
-            mount.id
+            closure.mount.id
         );
     }
 }
@@ -1119,7 +1111,7 @@ fn parity_wall_and_corner_red_hits_are_compiler_flagged() {
 #[test]
 fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
     let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
-    let make_document = |closure_mounts: Option<Vec<Mount>>| {
+    let make_document = |closure_mounts: Option<Vec<ClosureMount>>| {
         let mut config = rigid_configuration("board");
         config.closure_mounts = closure_mounts;
         config.mounts = vec![];
@@ -1153,18 +1145,17 @@ fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
         assembly.suggested_mounts
     );
     let snapshot = snapshot_for(&base_document, &contours, &assembly);
-    for mount in &assembly.suggested_mounts {
+    for closure in &assembly.suggested_mounts {
         assert!(
-            snapshot
-                .mounts
-                .iter()
-                .any(|(m, c)| { m.id == mount.id && *c == MechanicalMountCollection::Closure }),
+            snapshot.mounts.iter().any(|(m, c)| {
+                m.id == closure.mount.id && *c == MechanicalMountCollection::Closure
+            }),
             "missing auto closure {}",
-            mount.id
+            closure.mount.id
         );
     }
-    let first = assembly.suggested_mounts[0].clone();
-    let second = assembly.suggested_mounts[1].clone();
+    let first = assembly.suggested_mounts[0].mount.clone();
+    let second = assembly.suggested_mounts[1].mount.clone();
     let mut dragged = first.clone();
     dragged.at = second.at;
     let hits = evaluate_drag(
@@ -1184,7 +1175,7 @@ fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
     );
     // The same pose committed as explicit closures is compiler-flagged.
     let mut committed = assembly.suggested_mounts.clone();
-    committed[0].at = second.at;
+    committed[0].mount.at = second.at;
     let committed_assembly = crate::mechanical::resolve(&make_document(Some(committed)), &contours);
     assert!(
         committed_assembly.generation_blocked || case_error(&committed_assembly),

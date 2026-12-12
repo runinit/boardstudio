@@ -313,15 +313,16 @@ fn tadpole_geometry_asymmetric_mirror_and_lowering() {
 #[test]
 fn compiled_tadpole_pins_match_the_preview_with_zero_drift() {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
-    document.mechanical.as_mut().expect("config").architecture =
-        Some(EnclosureArchitecture::Gasket {
-            style: GasketStyle::Tadpole,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
-            two_piece: None,
-        });
+    document.mechanical.as_mut().expect("config").architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::Tadpole,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: None,
+    };
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let config = document.mechanical.clone().expect("config");
@@ -894,7 +895,7 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
             .closure_mounts
             .iter()
             .flatten()
-            .map(|m| m.id.as_str())
+            .map(|m| m.mount.id.as_str())
             .collect::<Vec<_>>(),
         ["c1"]
     );
@@ -934,14 +935,16 @@ fn compiled_magnetic_draft(
 ) -> (PlacementEvaluator, PlacementDraft, MechanicalAssembly) {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(spec),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: spec,
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let configuration = config.clone();
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -1064,7 +1067,7 @@ fn compiled_bars_and_disc_arrays_lower_to_opposed_rail_geometry() {
 #[test]
 fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
     let (mut evaluator, base, assembly) =
-        compiled_magnetic_draft(CaseClosureSpec::Screws { hardware_id: None });
+        compiled_magnetic_draft(CaseClosureSpec::default_screws());
     assert!(
         !evaluator.snapshot.closure_sites.is_empty(),
         "a compiled screw gasket must publish eligible closure sites"
@@ -1072,6 +1075,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
     let seed = assembly
         .suggested_mounts
         .iter()
+        .map(|closure| &closure.mount)
         .find(|mount| base.get(&mount.id).is_some())
         .expect("resolved screw closure")
         .clone();
@@ -1168,14 +1172,16 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
     // placed; an off-track position blocks with an actionable reason instead of
     // being silently dropped from the case.
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
-    document.mechanical.as_mut().unwrap().architecture = Some(EnclosureArchitecture::Gasket {
+    document.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let board_contours = [BoardContours {
         board_id: document.boards[0].id.clone(),
         contours: contours.clone(),
@@ -1185,6 +1191,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         let mounts = assembly
             .suggested_mounts
             .iter()
+            .map(|closure| &closure.mount)
             .map(|mount| Mount {
                 at: if mount.id == seed.id { at } else { mount.at },
                 ..mount.clone()
@@ -1212,6 +1219,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         on_site
             .suggested_mounts
             .iter()
+            .map(|closure| &closure.mount)
             .any(|mount| mount.id == seed.id
                 && crate::geometry2d::distance(mount.at, snapped) < 1e-6),
         "the placed screw resolves at its snapped site: {:?}",
@@ -1235,7 +1243,11 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
 #[test]
 fn compiled_discrete_magnets_expose_two_blind_pockets_and_mirror() {
     let (mut evaluator, draft, assembly) = compiled_magnetic_draft(magnets_spec());
-    let mount = assembly.suggested_mounts.first().expect("resolved magnet");
+    let mount = assembly
+        .suggested_mounts
+        .first()
+        .map(|closure| &closure.mount)
+        .expect("resolved magnet");
     let item = &draft.get(&mount.id).unwrap().item;
     let mirror = MirrorPartner {
         instance_id: "right".into(),
@@ -1556,16 +1568,18 @@ fn magnetic_regeneration_keeps_pins_and_the_commit_batches_anchor_changes() {
 fn draft_remove_suppresses_rail_and_unpin_uses_targeted_remove_without_clearing_removed() {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(rail_spec(MagneticRailProfile::Bar {
+        compression: GasketCompressionSpec::poron_default(),
+        closure: rail_spec(MagneticRailProfile::Bar {
             end_cap: MagneticRailEndCap::Square,
-        })),
+        }),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let initial = crate::mechanical::resolve(&document, &contours);
     assert!(!initial.generation_blocked);
     let mut base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
@@ -1656,12 +1670,12 @@ fn generation_blocked_assembly_still_populates_magnetic_shell_for_drag_recovery(
     ] {
         let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
         let mut config = document.mechanical.clone().unwrap();
-        config.architecture = Some(EnclosureArchitecture::Gasket {
+        config.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(match closure_spec.clone() {
+            compression: GasketCompressionSpec::poron_default(),
+            closure: match closure_spec.clone() {
                 CaseClosureSpec::MagneticRails {
                     strip_width_mm,
                     recess_clearance_mm,
@@ -1695,9 +1709,11 @@ fn generation_blocked_assembly_still_populates_magnetic_shell_for_drag_recovery(
                     min_per_half,
                 },
                 other => other,
-            }),
+            },
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
-        });
+        };
         document.mechanical = Some(config.clone());
         let blocked_assembly = crate::mechanical::resolve(&document, &contours);
         assert!(blocked_assembly.generation_blocked);
@@ -1797,20 +1813,22 @@ fn partner_half_obstacles_surface_with_partner_attribution() {
 fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen() {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::Magnets {
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.2,
             min_per_half: 4,
-        }),
+        },
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let initial = crate::mechanical::resolve(&document, &contours);
     assert!(!initial.generation_blocked);
     assert_eq!(initial.suggested_mounts.len(), 4);
@@ -1818,8 +1836,8 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
     let base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
     assert!(base.candidates.iter().all(|c| !c.pinned));
 
-    let moved_id = initial.suggested_mounts[0].id.clone();
-    let mut moved_mount = initial.suggested_mounts[0].clone();
+    let moved_id = initial.suggested_mounts[0].mount.id.clone();
+    let mut moved_mount = initial.suggested_mounts[0].mount.clone();
     moved_mount.at.x += 2.0;
     let mut next = base.clone();
     next.place(PlacementItem::Mount {
@@ -1864,20 +1882,22 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
 fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edits() {
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::Magnets {
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::Magnets {
             diameter_mm: 3.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.2,
             min_per_half: 4,
-        }),
+        },
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let initial = crate::mechanical::resolve(&document, &contours);
     assert!(!initial.generation_blocked, "{:?}", initial.diagnostics);
     assert_eq!(initial.suggested_mounts.len(), 4);
@@ -1893,8 +1913,8 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         .expect("effective inputs");
     let evaluator = PlacementEvaluator::new(&document, &inputs, &initial);
     let base = PlacementDraft::from_resolved(document.mechanical.as_ref().unwrap(), &initial);
-    let moved_id = initial.suggested_mounts[0].id.clone();
-    let mut moved_mount = initial.suggested_mounts[0].clone();
+    let moved_id = initial.suggested_mounts[0].mount.id.clone();
+    let mut moved_mount = initial.suggested_mounts[0].mount.clone();
     // Pick a different valid perimeter site for the same magnet so the drag stays on-rail.
     let new_site = evaluator
         .snapshot
@@ -1931,25 +1951,27 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         .as_ref()
         .expect("closure_mounts saved");
     assert_eq!(saved_after_apply.len(), 1);
-    assert_eq!(saved_after_apply[0].id, moved_id);
+    assert_eq!(saved_after_apply[0].mount.id, moved_id);
 
     // Now change magnet diameter, radial clearance, and wall thickness in Settings.
     let config = document.mechanical.as_mut().unwrap();
     config.wall_thickness += 1.5;
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::Magnets {
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::Magnets {
             diameter_mm: 4.0,
             depth_mm: 2.1,
             step_height_mm: 3.0,
             radial_clearance_mm: 0.35,
             min_per_half: 4,
-        }),
+        },
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let after_dim_edit = crate::mechanical::resolve(&document, &contours);
     assert!(
         !after_dim_edit.generation_blocked,
@@ -1968,6 +1990,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
     let pinned_after = after_dim_edit
         .suggested_mounts
         .iter()
+        .map(|closure| &closure.mount)
         .find(|m| m.id == moved_id)
         .expect("pinned magnet preserved");
     let delta = crate::geometry2d::sub(pinned_after.at, dragged_at);
@@ -2001,6 +2024,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         .closure_mounts
         .as_mut()
         .unwrap()[0]
+        .mount
         .at = dragged_at;
     let after_pre_fix = crate::mechanical::resolve(&pre_fix_doc, &contours);
     assert!(
@@ -2035,6 +2059,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
         .closure_mounts
         .as_mut()
         .unwrap()[0]
+        .mount
         .at = Vec2 { x: 40.0, y: 25.0 };
     let after_invalid = crate::mechanical::resolve(&invalid_doc, &contours);
     assert!(after_invalid.generation_blocked);
@@ -2076,14 +2101,16 @@ fn o_ring_magnetic_rail_ignores_nominal_gasket_support_footprints() {
     // Also verify end-to-end against a compiled O-ring + MagneticRails assembly.
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config_mut = document.mechanical.as_mut().unwrap();
-    config_mut.architecture = Some(EnclosureArchitecture::Gasket {
+    config_mut.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::ORing,
         carrier: GasketCarrier::Pcb,
         plate_mode: PlateMode::Plateless,
-        compression: None,
-        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let config = document.mechanical.clone().unwrap();
     let resolved = crate::mechanical::resolve(&document, &contours);
     assert!(!resolved.generation_blocked, "{:?}", resolved.diagnostics);
@@ -2133,12 +2160,11 @@ fn mirror_partner_respects_pair_feature_membership_and_partner_feature_ids() {
         transport: HardwareTransport::None,
         instances: vec![],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![MechanicalMirrorPair {
             id: "pair-1".into(),
             members: ["left".into(), "right".into()],
             mapping: pose(125.0, 0.0, 0.0),
-            construction_source: Some("left".into()),
+            construction_source: "left".into(),
             construction: pair_construction(),
             halves: None,
             features: vec![
@@ -2406,16 +2432,18 @@ fn fill_rail_run_stops_short_of_keepouts_o_ring_and_returns_none_when_blocked() 
     // Compiled O-ring gasket + port opening fixture exercises actual O-ring groove + fill_rail_run.
     let (mut o_ring_doc, o_ring_contours) = crate::test_support::rectangle_gasket_fixture();
     let o_ring_cfg = o_ring_doc.mechanical.as_mut().unwrap();
-    o_ring_cfg.architecture = Some(EnclosureArchitecture::Gasket {
+    o_ring_cfg.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::ORing,
         carrier: GasketCarrier::Pcb,
         plate_mode: PlateMode::Plateless,
-        compression: None,
-        closure: Some(rail_spec(MagneticRailProfile::Bar {
+        compression: GasketCompressionSpec::poron_default(),
+        closure: rail_spec(MagneticRailProfile::Bar {
             end_cap: MagneticRailEndCap::Square,
-        })),
+        }),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let o_ring_resolved = crate::mechanical::resolve(&o_ring_doc, &o_ring_contours);
     assert!(
         !o_ring_resolved.generation_blocked,
@@ -2520,6 +2548,7 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
     let mount = assembly
         .suggested_mounts
         .first()
+        .map(|closure| &closure.mount)
         .expect("resolved magnet")
         .clone();
     let off_perimeter = v(mount.at.x + 0.35, mount.at.y + 0.35);
@@ -2564,27 +2593,26 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
     // Confirm the snapped closure position compiles without rejection.
     let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(magnets_spec()),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: magnets_spec(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     config.closure_mounts = Some(
         assembly
             .suggested_mounts
             .iter()
             .map(|m| {
-                if m.id == mount.id {
-                    Mount {
-                        at: snapped,
-                        ..m.clone()
-                    }
-                } else {
-                    m.clone()
+                let mut closure = m.clone();
+                if closure.mount.id == mount.id {
+                    closure.mount.at = snapped;
                 }
+                closure
             })
             .collect(),
     );
@@ -2612,14 +2640,16 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         contours.push(shifted);
     }
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(magnets_spec()),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: magnets_spec(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let configuration = config.clone();
     let assembly = crate::mechanical::resolve(&document, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
@@ -2635,24 +2665,22 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         magnetic_rails: Vec::new(),
     };
     let mut evaluator = PlacementEvaluator::new(&document, &inputs, &assembly);
-    let mount_a = assembly
+    let closure_a = assembly
         .suggested_mounts
         .iter()
-        .find(|m| m.at.x < 150.0)
-        .expect("region A magnet")
-        .clone();
-    let region_a = crate::mechanical::gasket::closure_mount_region_id(&mount_a.id)
-        .expect("region encoded on magnet id")
-        .to_owned();
+        .find(|m| m.mount.at.x < 150.0)
+        .expect("region A magnet");
+    let region_a = closure_a
+        .region_id
+        .clone()
+        .expect("generated magnets carry their region");
+    let mount_a = closure_a.mount.clone();
     let site_in_b = assembly
         .suggested_mounts
         .iter()
-        .find(|m| {
-            m.at.x > 150.0
-                && crate::mechanical::gasket::closure_mount_region_id(&m.id)
-                    != Some(region_a.as_str())
-        })
+        .find(|m| m.mount.at.x > 150.0 && m.region_id.as_deref() != Some(region_a.as_str()))
         .expect("region B magnet")
+        .mount
         .at;
 
     // Raw coordinate in region B for a region-A magnet must fail live check with `BLOCKER_CLOSURE_SITE`.
@@ -2672,11 +2700,6 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
             .any(|o| !o.near && o.blocker_id == BLOCKER_CLOSURE_SITE),
         "region-B site must be rejected for region-A magnet: {:?}",
         cross_eval.obstacles
-    );
-
-    assert_eq!(
-        crate::mechanical::gasket::closure_mount_region_id("magnet::0"),
-        None
     );
 
     // Region-scoped snap keeps the site in region A (`x < 150.0`) when pulling from region B.
@@ -2752,14 +2775,11 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
             .suggested_mounts
             .iter()
             .map(|m| {
-                if m.id == mount_a.id {
-                    Mount {
-                        at: snapped_a,
-                        ..m.clone()
-                    }
-                } else {
-                    m.clone()
+                let mut closure = m.clone();
+                if closure.mount.id == mount_a.id {
+                    closure.mount.at = snapped_a;
                 }
+                closure
             })
             .collect(),
     );

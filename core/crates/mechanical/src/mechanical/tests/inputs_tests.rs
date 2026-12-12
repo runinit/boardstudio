@@ -35,162 +35,6 @@ fn canonical_configuration_resolves_to_itself() {
 }
 
 #[test]
-fn legacy_instance_overlays_the_shared_construction() {
-    let mut common = configuration("shared");
-    common.method = PlateMethod::Cnc;
-    common.mount = MechanicalMount::Rigid;
-    common.plate_thickness = 4.0;
-    common.profiles = vec![profile("shared")];
-    common.hardware = Some(vec![hardware_specification("shared")]);
-    common.critical_fits = Some(vec![critical_fit("shared")]);
-    common.gasket_layout = Some(gasket_layout(vec![anchor("shared-support")]));
-
-    let mut local = configuration("board");
-    local.method = PlateMethod::Printed;
-    local.plate_thickness = 1.0;
-    local.openings = Some(vec![opening("local-opening")]);
-    local.mounts = vec![mount("local-mount", 1.0, 2.0)];
-    local.closure_mounts = Some(vec![mount("local-closure", 1.0, 2.0)]);
-    local.battery = Some(battery());
-    local.stabilizers = Some(vec![stabilizer()]);
-    local.gasket_layout = Some(gasket_layout(vec![anchor("local-support")]));
-
-    let document = document_with(
-        board("board", vec![], 1.6),
-        hardware(
-            vec![instance(
-                "left",
-                "board",
-                MechanicalConstructionOwnership::Legacy,
-                Some(local),
-            )],
-            Some(common.clone()),
-            HardwareTransport::None,
-        ),
-    );
-
-    let inputs = resolve_inputs(
-        &document,
-        &MechanicalTarget::Instance {
-            instance_id: "left".into(),
-        },
-    )
-    .unwrap();
-    let configuration = inputs.configuration;
-
-    // Overlaid shared fields.
-    assert_eq!(configuration.method, PlateMethod::Cnc);
-    assert_eq!(configuration.mount, MechanicalMount::Rigid);
-    assert_eq!(configuration.plate_thickness, 4.0);
-    assert_eq!(configuration.profiles, common.profiles);
-    assert_eq!(configuration.hardware, common.hardware);
-    assert_eq!(configuration.critical_fits, common.critical_fits);
-    // The shared layout keeps the instance's own supports.
-    let layout = configuration.gasket_layout.clone().unwrap();
-    assert_eq!(layout.length, 99.0);
-    assert_eq!(layout.supports, vec![anchor("local-support")]);
-    // Local-only fields survive the overlay.
-    assert_eq!(configuration.openings, Some(vec![opening("local-opening")]));
-    assert_eq!(configuration.mounts, vec![mount("local-mount", 1.0, 2.0)]);
-    assert_eq!(
-        configuration.closure_mounts,
-        Some(vec![mount("local-closure", 1.0, 2.0)])
-    );
-    assert_eq!(configuration.battery, Some(battery()));
-    // The defaulting pass recomputes the stabilizer proposal list; this board
-    // has no wide MX keycap part, so the list is empty.
-    assert_eq!(configuration.stabilizers, Some(vec![]));
-    assert_eq!(configuration.board_id, "board");
-    assert_eq!(configuration.pcb_thickness, 1.6);
-}
-
-#[test]
-fn legacy_instance_without_a_shared_source_falls_back_to_the_first_instance() {
-    let mut primary = configuration("board");
-    primary.method = PlateMethod::Cnc;
-    primary.plate_thickness = 3.0;
-    primary.openings = Some(vec![opening("primary-opening")]);
-    primary.mounts = vec![mount("primary-mount", 1.0, 2.0)];
-
-    let document = document_with(
-        board("board", vec![], 1.6),
-        hardware(
-            vec![
-                instance(
-                    "primary",
-                    "board",
-                    MechanicalConstructionOwnership::Legacy,
-                    Some(primary),
-                ),
-                instance(
-                    "secondary",
-                    "board",
-                    MechanicalConstructionOwnership::Legacy,
-                    None,
-                ),
-            ],
-            None,
-            HardwareTransport::None,
-        ),
-    );
-
-    let inputs = resolve_inputs(
-        &document,
-        &MechanicalTarget::Instance {
-            instance_id: "secondary".into(),
-        },
-    )
-    .unwrap();
-    let configuration = inputs.configuration;
-
-    assert_eq!(configuration.method, PlateMethod::Cnc);
-    assert_eq!(configuration.plate_thickness, 3.0);
-    // The target had no local configuration, so its board-local features clear.
-    assert!(configuration.openings.is_none());
-    assert!(configuration.mounts.is_empty());
-    assert!(configuration.closure_mounts.is_none());
-    assert!(configuration.battery.is_none());
-    assert_eq!(configuration.board_id, "board");
-    assert_eq!(configuration.pcb_thickness, 1.6);
-}
-
-#[test]
-fn local_instance_ignores_the_shared_overlay() {
-    let mut common = configuration("shared");
-    common.method = PlateMethod::Cnc;
-    common.plate_thickness = 9.0;
-
-    let mut local = configuration("board");
-    local.method = PlateMethod::Printed;
-    local.plate_thickness = 1.0;
-
-    let document = document_with(
-        board("board", vec![], 1.6),
-        hardware(
-            vec![instance(
-                "left",
-                "board",
-                MechanicalConstructionOwnership::Local,
-                Some(local),
-            )],
-            Some(common),
-            HardwareTransport::None,
-        ),
-    );
-
-    let inputs = resolve_inputs(
-        &document,
-        &MechanicalTarget::Instance {
-            instance_id: "left".into(),
-        },
-    )
-    .unwrap();
-
-    assert_eq!(inputs.configuration.method, PlateMethod::Printed);
-    assert_eq!(inputs.configuration.plate_thickness, 1.0);
-}
-
-#[test]
 fn pair_instance_uses_the_pairs_shared_construction() {
     let mut local = configuration("board");
     local.method = PlateMethod::Printed;
@@ -204,7 +48,6 @@ fn pair_instance_uses_the_pairs_shared_construction() {
             MechanicalConstructionOwnership::Pair,
             Some(local),
         )],
-        None,
         HardwareTransport::None,
     );
     hardware_with_pair.pairs.push(mirror_pair(
@@ -241,7 +84,6 @@ fn pair_instance_uses_the_pairs_shared_construction() {
             MechanicalConstructionOwnership::Pair,
             Some(configuration("board")),
         )],
-        None,
         HardwareTransport::None,
     );
     hardware_with_pair.pairs.push(mirror_pair(
@@ -276,7 +118,7 @@ fn wireless_battery_defaults_never_replace_an_authored_battery() {
     document.mechanical.as_mut().unwrap().battery = Some(battery());
     let inputs = resolve_inputs(&document, &target).unwrap();
     assert_eq!(inputs.configuration.battery, Some(battery()));
-    assert_eq!(inputs.configuration.battery_height, battery().size.z);
+    assert_eq!(inputs.configuration.battery_height(), battery().size.z);
 }
 
 #[test]
@@ -343,10 +185,9 @@ fn ineligible_targets_return_an_error() {
         vec![instance(
             "left",
             "ghost",
-            MechanicalConstructionOwnership::Legacy,
+            MechanicalConstructionOwnership::Local,
             Some(configuration("ghost")),
         )],
-        None,
         HardwareTransport::None,
     ));
     assert!(
@@ -522,7 +363,6 @@ fn linked_fit_document(
                 )
             })
             .into(),
-        None,
         HardwareTransport::None,
     );
     hardware.pairs.push(mirror_pair(
@@ -611,15 +451,23 @@ fn linked_mount_fit_uses_the_envelope_for_case_and_the_drill_for_pcb() {
         linked.kind = crate::model::MountKind::Boss;
         linked.boss_diameter = Some(6.0);
         linked.hole_diameter = hole_diameter;
-        let document = linked_fit_document(
-            kind,
-            "edge-mount",
-            MechanicalFeatureValue::Mount { mount: linked },
-        );
+        let value = match kind {
+            ClosureMount => MechanicalFeatureValue::ClosureMount {
+                closure: crate::model::ClosureMount::new(ClosureMountKind::Screw, linked),
+            },
+            _ => MechanicalFeatureValue::Mount { mount: linked },
+        };
+        let document = linked_fit_document(kind, "edge-mount", value);
         let inputs = right_fit_inputs(&document);
-        let reflected = match kind {
-            ClosureMount => inputs.configuration.closure_mounts.as_deref().unwrap(),
-            _ => &inputs.configuration.mounts,
+        let reflected: Vec<&crate::model::Mount> = match kind {
+            ClosureMount => inputs
+                .configuration
+                .closure_mounts
+                .iter()
+                .flatten()
+                .map(|closure| &closure.mount)
+                .collect(),
+            _ => inputs.configuration.mounts.iter().collect(),
         };
         assert!((reflected[0].at.x + 8.0).abs() < 1e-9);
         assert_eq!(inputs.findings.len(), usize::from(expected.is_some()));
@@ -688,7 +536,7 @@ fn bare_switch_boards_resolve_to_buildable_cases_without_writing_to_the_document
         assert_eq!(document, before);
         assert!(projected.outline.is_empty());
         assert_eq!(config.method, PlateMethod::Printed);
-        assert_eq!(config.mount, MechanicalMount::Tray);
+        assert!(config.architecture.is_tray());
         assert_eq!(config.wall_thickness, 2.0);
         assert_eq!(config.bottom_thickness, 3.0);
         assert_eq!(config.clearance, 0.4);
@@ -787,7 +635,7 @@ fn compact_wireless_auto_board_omits_the_battery_with_a_warning() {
     };
     let inputs = effective_inputs(&document, &[], &target).unwrap();
     assert!(inputs.configuration.battery.is_none());
-    assert_eq!(inputs.configuration.battery_height, 0.0);
+    assert_eq!(inputs.configuration.battery_height(), 0.0);
     let (projected, contours) = effective_document(&document, &target).unwrap();
     let assembly = super::super::resolve(&projected, &contours);
     assert!(!assembly.generation_blocked, "{:#?}", assembly.diagnostics);
@@ -841,7 +689,7 @@ fn the_first_auto_edit_is_atomic_and_disable_persists_for_board_and_instance() {
             let mut half = instance(
                 "flipped",
                 "board",
-                MechanicalConstructionOwnership::Legacy,
+                MechanicalConstructionOwnership::Local,
                 None,
             );
             half.flipped = true;
@@ -1053,7 +901,7 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
     .unwrap();
     let stored = doc.mechanical.as_ref().unwrap();
     assert!(stored.battery.is_none());
-    assert_eq!(stored.battery_height, 0.0);
+    assert_eq!(stored.battery_height(), 0.0);
     for part in &mut doc.parts {
         part.pose.at.x += 20.;
     }
@@ -1067,18 +915,16 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
 
 #[test]
 fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit() {
-    use crate::mechanical::{default_gasket_layout, default_internal_gasket, features};
+    use crate::mechanical::features;
 
     let mut local = configuration("board");
-    local.mount = MechanicalMount::Gasket;
     local.bottom_thickness = 3.0;
-    local.gasket_travel = Some(0.2);
-    local.gasket_layout = Some(default_gasket_layout());
-    local.internal_gasket = Some(InternalGasketConfiguration {
-        support_count: 6,
-        auto_count: Some(false),
-        ..default_internal_gasket()
-    });
+    local.architecture = EnclosureArchitecture::plate_tab_gasket_default();
+    let EnclosureArchitecture::Gasket { tuning, .. } = &mut local.architecture else {
+        unreachable!("plate-tab default is a gasket");
+    };
+    tuning.support_count = 6;
+    tuning.auto_count = false;
     let construction = SharedEnclosureSpec::from_configuration(&local);
     let mut right = instance(
         "right",
@@ -1098,7 +944,6 @@ fn six_linked_gaskets_share_one_author_resolve_without_changing_placement_or_fit
             ),
             right,
         ],
-        None,
         HardwareTransport::None,
     );
     hardware.topology = HardwareTopology::Split;
@@ -1200,19 +1045,17 @@ fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
     let assert_close = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
     for (source, target, inverse) in [("left", "right", false), ("right", "left", true)] {
         let mut local = configuration("board");
-        local.mount = MechanicalMount::Gasket;
         local.bottom_thickness = 3.0;
-        local.gasket_travel = Some(0.2);
-        local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-        local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
-        local.architecture = Some(EnclosureArchitecture::Gasket {
+        local.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_magnetic_rails(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
-        });
+        };
         let construction = SharedEnclosureSpec::from_configuration(&local);
         let mut right = instance(
             "right",
@@ -1232,7 +1075,6 @@ fn linked_magnetic_rails_reflect_the_authors_resolved_frame() {
                 ),
                 right,
             ],
-            None,
             HardwareTransport::None,
         );
         hardware.topology = HardwareTopology::Split;
@@ -1378,19 +1220,17 @@ fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_r
     use crate::mechanical::live_interference::placement_draft::PlacementDraft;
 
     let mut local = configuration("board");
-    local.mount = MechanicalMount::Gasket;
     local.bottom_thickness = 3.0;
-    local.gasket_travel = Some(0.2);
-    local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-    local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
-    local.architecture = Some(EnclosureArchitecture::Gasket {
+    local.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let construction = SharedEnclosureSpec::from_configuration(&local);
     let mut right = instance(
         "right",
@@ -1410,7 +1250,6 @@ fn removing_auto_filled_magnetic_rail_on_one_mirrored_half_suppresses_mirrored_r
             ),
             right,
         ],
-        None,
         HardwareTransport::None,
     );
     hardware.topology = HardwareTopology::Split;
@@ -1549,14 +1388,16 @@ fn vanished_region_magnetic_rail_degrades_to_fit_error_and_does_not_leak_to_part
     // per-rail fit_error and generation_blocked == true instead of aborting gasket::generate.
     let (mut single_doc, single_contours) = crate::test_support::rectangle_gasket_fixture();
     let config = single_doc.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     config.magnetic_rails = Some(vec![MagneticRailAnchor {
         id: "vanished-rail".into(),
         region_id: "outline-vanished".into(),
@@ -1594,19 +1435,17 @@ fn vanished_region_magnetic_rail_degrades_to_fit_error_and_does_not_leak_to_part
     // 2. Mirrored pair: when the author half fails to resolve/reflect a linked rail,
     // the derived half must not fall back to resolving the raw un-mirrored author anchor.
     let mut local = configuration("left-board");
-    local.mount = MechanicalMount::Gasket;
     local.bottom_thickness = 3.0;
-    local.gasket_travel = Some(0.2);
-    local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-    local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
-    local.architecture = Some(EnclosureArchitecture::Gasket {
+    local.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let construction = SharedEnclosureSpec::from_configuration(&local);
     let mut right_config = local.clone();
     right_config.board_id = "right-board".into();
@@ -1627,7 +1466,6 @@ fn vanished_region_magnetic_rail_degrades_to_fit_error_and_does_not_leak_to_part
             ),
             right,
         ],
-        None,
         HardwareTransport::None,
     );
     hardware.topology = HardwareTopology::Split;
@@ -1707,19 +1545,17 @@ fn linked_gasket_supports_and_magnetic_rails_share_single_author_resolve() {
     };
 
     let mut local = configuration("board");
-    local.mount = MechanicalMount::Gasket;
     local.bottom_thickness = 3.0;
-    local.gasket_travel = Some(0.2);
-    local.gasket_layout = Some(crate::mechanical::default_gasket_layout());
-    local.internal_gasket = Some(crate::mechanical::default_internal_gasket());
-    local.architecture = Some(EnclosureArchitecture::Gasket {
+    local.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::default_magnetic_rails()),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_magnetic_rails(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     let construction = SharedEnclosureSpec::from_configuration(&local);
     let mut right = instance(
         "right",
@@ -1739,7 +1575,6 @@ fn linked_gasket_supports_and_magnetic_rails_share_single_author_resolve() {
             ),
             right,
         ],
-        None,
         HardwareTransport::None,
     );
     hardware.topology = HardwareTopology::Split;
