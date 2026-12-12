@@ -63,9 +63,7 @@ fn architectures_share_the_pcb_datum_and_resolve_their_seam_and_height() {
     ] {
         config.architecture = architecture;
         let datums = EnclosureDatums::solve({
-            let mut i = DatumSolveInput::new(
-                &config, -8.0,
-            );
+            let mut i = DatumSolveInput::new(&config, -8.0);
             i.battery_height = 4.0;
             i
         });
@@ -116,12 +114,10 @@ fn datums_match_built_gasket_and_tray_bodies() {
             .iter()
             .find(|body| body.body.id == "bottom")
             .expect("bottom body");
-        let datums = EnclosureDatums::solve(
-            DatumSolveInput::new(
-                &cfg,
-                -cfg.pcb_thickness - cfg.bottom_foam_thickness,
-            ),
-        );
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(
+            &cfg,
+            -cfg.pcb_thickness - cfg.bottom_foam_thickness,
+        ));
         assert!(
             (bottom.body.z.unwrap() - datums.bottom_z).abs() < 1e-9,
             "{name}: bottom.z={} datums.bottom_z={}",
@@ -170,9 +166,7 @@ fn explicit_battery_starts_at_pcb_bottom_and_sets_the_floor() {
         preset: None,
     });
     let datums = EnclosureDatums::solve({
-        let mut i = DatumSolveInput::new(
-            &config, -4.0,
-        );
+        let mut i = DatumSolveInput::new(&config, -4.0);
         i.battery_height = 6.0;
         i
     });
@@ -199,9 +193,7 @@ fn sloped_battery_flag_tracks_the_recess() {
         preset: None,
     });
     let solve = |wedge_gain_mm, battery_sloped| {
-        let mut i = DatumSolveInput::new(
-            &config, -8.0,
-        );
+        let mut i = DatumSolveInput::new(&config, -8.0);
         i.occupied_floor_z = -8.0;
         i.battery_top_z = -config.pcb_thickness;
         i.battery_height = 7.0;

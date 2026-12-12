@@ -30,6 +30,15 @@ pub struct CompileContext<'a> {
     pub datums: &'a EnclosureDatums,
     pub suspension_bosses: &'a [Mount],
     pub prior_blocked: bool,
+    /// Non-`None` when the exterior profile has a positive typing angle or a
+    /// non-zero tenting angle, anchored at `z_origin = 0.0` over Stage-1 bounds.
+    pub underside_tilt: Option<crate::mechanical::tilt::SlopedUnderside>,
+}
+
+impl CompileContext<'_> {
+    pub fn has_underside_tilt(&self) -> bool {
+        self.underside_tilt.is_some()
+    }
 }
 
 #[derive(Default)]

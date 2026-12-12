@@ -94,7 +94,15 @@ pub(in crate::compilers) fn compile(
     let config = doc.mechanical.as_ref().unwrap();
     let frame =
         expanded_outline(pcb, config.wall_thickness + config.clearance, doc.revision).unwrap();
-    let d = EnclosureDatums::solve(config, -config.pcb_thickness, config.battery_height());
+    let d = EnclosureDatums::solve(crate::mechanical::datums::DatumSolveInput {
+        config,
+        nominal_floor_z: -config.pcb_thickness,
+        occupied_floor_z: -config.pcb_thickness,
+        battery_top_z: -config.pcb_thickness,
+        battery_height: config.battery_height(),
+        wedge_gain_mm: 0.0,
+        battery_sloped: false,
+    });
     compiler.compile(&CompileContext {
         document: doc,
         config,
@@ -110,6 +118,7 @@ pub(in crate::compilers) fn compile(
         datums: &d,
         suspension_bosses: &[],
         prior_blocked: false,
+        underside_tilt: None,
     })
 }
 

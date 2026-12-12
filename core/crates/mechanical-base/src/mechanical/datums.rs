@@ -245,68 +245,6 @@ impl<'a> DatumSolveInput<'a> {
 impl EnclosureDatums {
     /// Solves canonical vertical datums from configuration, component underside floor,
     /// and resolved battery height.
-    // Deprecated compatibility wrappers retained until coordinator pass 1A-XD
-    // migrates remaining callers to `DatumSolveInput`. Scheduled for deletion.
-    pub fn solve_with_occupied(
-        config: &MechanicalConfiguration,
-        nominal_floor_z: f64,
-        occupied_floor_z: f64,
-        battery_height: f64,
-    ) -> Self {
-        let mut input = DatumSolveInput::new(config, nominal_floor_z);
-        input.occupied_floor_z = occupied_floor_z;
-        input.battery_height = battery_height;
-        Self::solve(input)
-    }
-
-    pub fn solve_with_occupied_and_battery_top(
-        config: &MechanicalConfiguration,
-        nominal_floor_z: f64,
-        occupied_floor_z: f64,
-        battery_top_z: f64,
-        battery_height: f64,
-    ) -> Self {
-        let mut input = DatumSolveInput::new(config, nominal_floor_z);
-        input.occupied_floor_z = occupied_floor_z;
-        input.battery_top_z = battery_top_z;
-        input.battery_height = battery_height;
-        Self::solve(input)
-    }
-
-    pub fn solve_with_occupied_and_battery(
-        config: &MechanicalConfiguration,
-        nominal_floor_z: f64,
-        occupied_floor_z: f64,
-        battery_top_z: f64,
-        battery_height: f64,
-        wedge_gain_mm: f64,
-    ) -> Self {
-        let mut input = DatumSolveInput::new(config, nominal_floor_z);
-        input.occupied_floor_z = occupied_floor_z;
-        input.battery_top_z = battery_top_z;
-        input.battery_height = battery_height;
-        input.wedge_gain_mm = wedge_gain_mm;
-        Self::solve(input)
-    }
-
-    pub fn solve_with_occupied_and_battery_mode(
-        config: &MechanicalConfiguration,
-        nominal_floor_z: f64,
-        occupied_floor_z: f64,
-        battery_top_z: f64,
-        battery_height: f64,
-        wedge_gain_mm: f64,
-        battery_sloped: bool,
-    ) -> Self {
-        let mut input = DatumSolveInput::new(config, nominal_floor_z);
-        input.occupied_floor_z = occupied_floor_z;
-        input.battery_top_z = battery_top_z;
-        input.battery_height = battery_height;
-        input.wedge_gain_mm = wedge_gain_mm;
-        input.battery_sloped = battery_sloped;
-        Self::solve(input)
-    }
-
     pub fn solve(input: DatumSolveInput<'_>) -> Self {
         let config = input.config;
         let nominal_floor_z = input.nominal_floor_z;

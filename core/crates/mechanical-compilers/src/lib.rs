@@ -39,7 +39,7 @@ pub mod mechanical {
         keepouts, material_is_valid, mounting_datum, normalize_process_profile,
         normalized_processes, outline_prep, pair, part_geometry, part_mounting_candidates,
         placement, plate_case_ir, ports, profiles, resized_battery_exit, rules, stack,
-        switch_mounting_datum, types,
+        switch_mounting_datum, tilt, types,
     };
 }
 

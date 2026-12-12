@@ -16,7 +16,9 @@ impl Harness {
     fn new(config: MechanicalConfiguration) -> Self {
         let document = switch_document(Vec::new(), Vec::new());
         let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
-        let datums = EnclosureDatums::solve(&config, -8.0, 0.0);
+        let datums = EnclosureDatums::solve(crate::mechanical::datums::DatumSolveInput::new(
+            &config, -8.0,
+        ));
         let keepouts = KeepoutMap::from_configuration(&config);
         Self {
             document,
@@ -43,6 +45,7 @@ impl Harness {
             datums: &self.datums,
             suspension_bosses: &[],
             prior_blocked: false,
+            underside_tilt: None,
         }
     }
 }

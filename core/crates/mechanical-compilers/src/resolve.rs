@@ -233,7 +233,11 @@ fn resolve_battery_and_datums(
     floor_z: f64,
     contours: &[Contour],
     frame_contours: &[Contour],
-) -> Option<(datums::EnclosureDatums, Vec<Contour>)> {
+) -> Option<(
+    datums::EnclosureDatums,
+    Vec<Contour>,
+    Option<SlopedUnderside>,
+)> {
     let BatterySpace {
         height: battery_height,
         foam_exclusions,
@@ -295,15 +299,32 @@ fn resolve_battery_and_datums(
         }
         _ => (0.0, false),
     };
-    let datums = datums::EnclosureDatums::solve_with_occupied_and_battery_mode(
-        resolver.config,
-        floor_z,
+    let underside_tilt = if has_tilt {
+        let tilt_contours = if frame_contours.is_empty() {
+            contours
+        } else {
+            frame_contours
+        };
+        let (lo, hi) = crate::geometry2d::contour_bounds(tilt_contours);
+        SlopedUnderside::from_tilt_angles(
+            resolver.config.exterior_profile.typing_angle_deg,
+            resolver.config.exterior_profile.tenting_angle_deg,
+            lo,
+            hi,
+            0.0,
+        )
+    } else {
+        None
+    };
+    let datums = datums::EnclosureDatums::solve(datums::DatumSolveInput {
+        config: resolver.config,
+        nominal_floor_z: floor_z,
         occupied_floor_z,
         battery_top_z,
         battery_height,
         wedge_gain_mm,
         battery_sloped,
-    );
+    });
     // A flat sheet or Sandwich bottom cannot sculpt a pocket under its floor,
     // so the requested wedge recess is reported while the floor drops to fit.
     if let Some(battery) = resolver.config.battery.as_ref()
@@ -311,12 +332,15 @@ fn resolve_battery_and_datums(
         && has_tilt
         && !SlopedUnderside::supports_wedge_recess(resolver.config)
     {
-        let base_datums = datums::EnclosureDatums::solve_with_occupied(
-            resolver.config,
-            floor_z,
+        let base_datums = datums::EnclosureDatums::solve(datums::DatumSolveInput {
+            config: resolver.config,
+            nominal_floor_z: floor_z,
             occupied_floor_z,
-            0.0,
-        );
+            battery_top_z: -resolver.config.pcb_thickness,
+            battery_height: 0.0,
+            wedge_gain_mm: 0.0,
+            battery_sloped: false,
+        });
         if datums.floor_z < base_datums.floor_z - 1e-6 {
             resolver.issue(
                 "battery-wedge-recess-unsupported",
@@ -344,7 +368,7 @@ fn resolve_battery_and_datums(
             vec![],
         );
     }
-    Some((datums, foam_exclusions))
+    Some((datums, foam_exclusions, underside_tilt))
 }
 
 /// Mount-warning, component-clearance, and suspension-boss phase. Returns
@@ -679,7 +703,7 @@ fn resolve_inner(
         config: &effective_config,
         result,
     };
-    let Some((datums, foam_exclusions)) = resolve_battery_and_datums(
+    let Some((datums, foam_exclusions, underside_tilt)) = resolve_battery_and_datums(
         &mut resolver,
         &mut keepouts,
         &component_volumes,
@@ -759,6 +783,7 @@ fn resolve_inner(
         datums: &datums,
         suspension_bosses: &suspension_bosses,
         prior_blocked,
+        underside_tilt,
     };
     let mut compiled_phase = compile_architecture(&mut resolver, &ctx);
 
