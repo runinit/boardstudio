@@ -725,7 +725,7 @@ fn a_pair_whose_construction_source_is_its_second_member_uses_the_inverse_map() 
     ]))
     .unwrap();
     let pair = &mut doc.hardware.as_mut().unwrap().pairs[0];
-    pair.construction_source = Some("beta-instance".into());
+    pair.construction_source = "beta-instance".into();
     let halves = pair.halves.as_mut().unwrap();
     halves.source_board_id = "beta".into();
     halves.mirror_board_id = "alpha".into();

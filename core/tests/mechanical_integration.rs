@@ -649,18 +649,3 @@ fn unconfigured_halves_document() -> (ProjectDoc, Vec<BoardContours>) {
     (document, accepted)
 }
 
-fn set_wall_thickness(
-    document: &mut ProjectDoc,
-    instance_id: &str,
-    value: f64,
-) -> Result<Vec<String>, String> {
-    apply_edit(
-        document,
-        instance_target(instance_id),
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::WallThickness,
-            value,
-        },
-        false,
-    )
-}

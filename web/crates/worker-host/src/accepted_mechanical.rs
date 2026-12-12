@@ -408,7 +408,7 @@ mod tests {
             &document, "board",
         )
         .unwrap();
-        config.architecture = Some(EnclosureArchitecture::Sandwich {
+        config.architecture = EnclosureArchitecture::Sandwich {
             layers: vec![
                 StackLayerSpec {
                     id: "base".into(),
@@ -432,7 +432,7 @@ mod tests {
                     inset: None,
                 },
             ],
-        });
+        };
         document.mechanical = Some(config);
         document
     }
