@@ -4,58 +4,94 @@
     "id": "sealed-opening",
     "name": "sealed-opening",
     "boardId": "adoption-board",
-    "kind": "plate",
     "thickness": 4.0,
-    "clearance": 0.0,
-    "openings": [
+    "role": "plate",
+    "ops": [
       {
-        "points": [
-          {
+        "op": "extrude",
+        "id": "stock",
+        "outer": {
+          "start": {
+            "x": 0,
+            "y": 0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 20,
+                "y": 0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 20,
+                "y": 16
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 0,
+                "y": 16
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 0,
+                "y": 0
+              }
+            }
+          ]
+        },
+        "zMin": 0.0,
+        "zMax": 4.0
+      },
+      {
+        "op": "subtract-prism",
+        "id": "opening-0",
+        "ring": {
+          "start": {
             "x": 8,
             "y": 6
           },
-          {
-            "x": 12,
-            "y": 6
-          },
-          {
-            "x": 12,
-            "y": 10
-          },
-          {
-            "x": 8,
-            "y": 10
-          }
-        ],
-        "z": 1.0,
-        "height": 1.0
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 12,
+                "y": 6
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 12,
+                "y": 10
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 8,
+                "y": 10
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 8,
+                "y": 6
+              }
+            }
+          ]
+        },
+        "zMin": 1.0,
+        "zMax": 2.0
       }
     ]
   },
-  "regions": [
-    {
-      "outer": [
-        {
-          "x": 0,
-          "y": 0
-        },
-        {
-          "x": 20,
-          "y": 0
-        },
-        {
-          "x": 20,
-          "y": 16
-        },
-        {
-          "x": 0,
-          "y": 16
-        }
-      ],
-      "holes": [],
-      "cavities": [],
-      "gaskets": [],
-      "mounts": []
-    }
-  ]
+  "regions": []
 }

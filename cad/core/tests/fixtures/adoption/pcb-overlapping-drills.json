@@ -4,9 +4,7 @@
     "id": "pcb-overlapping-drills",
     "name": "pcb-overlapping-drills",
     "boardId": "adoption-board",
-    "kind": "plate",
     "thickness": 1.6,
-    "clearance": 0.0,
     "pcb_source": {
       "contours": [
         {
@@ -80,28 +78,26 @@
           ]
         }
       ],
-      "slots": []
-    },
-    "mounts": [
-      {
-        "id": "footprint/pad-0",
-        "kind": "hole",
-        "at": {
-          "x": 9.5,
-          "y": 8
+      "slots": [],
+      "drills": [
+        {
+          "id": "footprint/pad-0",
+          "at": {
+            "x": 9.5,
+            "y": 8
+          },
+          "diameter": 2.0
         },
-        "holeDiameter": 2.0
-      },
-      {
-        "id": "footprint/pad-1",
-        "kind": "hole",
-        "at": {
-          "x": 10.5,
-          "y": 8
-        },
-        "holeDiameter": 2.0
-      }
-    ]
+        {
+          "id": "footprint/pad-1",
+          "at": {
+            "x": 10.5,
+            "y": 8
+          },
+          "diameter": 2.0
+        }
+      ]
+    }
   },
   "regions": [
     {
@@ -124,9 +120,7 @@
         }
       ],
       "holes": [],
-      "cavities": [],
-      "gaskets": [],
-      "mounts": []
+      "cavities": []
     }
   ]
 }

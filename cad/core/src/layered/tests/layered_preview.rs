@@ -80,52 +80,35 @@ fn prepared_internal_gasket_matrix_housings_use_the_fast_path() {
 }
 
 #[test]
-fn legacy_housings_keep_only_exposed_surfaces_with_mounts_seats_and_openings() {
+fn gasket_housing_ops_keep_only_exposed_surfaces_with_bosses_seats_and_openings() {
     let [mut tray, mut lid] = gasket_pair().bodies.try_into().unwrap();
-    let boss = Mount {
-        kind: MountKind::Boss,
-        height: Some(3.),
-        boss_diameter: Some(4.),
-        ..hole_mount("boss", 16., 14., 2.)
-    };
-    tray.regions[0].mounts = vec![boss, hole_mount("blind", 33., 17., 1.7)];
-    tray.body.features = Some(vec![
-        CaseFeature::SupportPrism {
-            id: "land".into(),
-            points: rectangle(30., 14., 6., 7.),
-            z: 2.,
-            height: 3.,
+    tray.body.ops.extend([
+        union_cylinder("boss", 16., 14., 2., 2., 5.),
+        subtract_cylinder("hole:boss", 16., 14., 1., 0., 8.),
+        union_prism("land", exact_rect(30., 14., 36., 21.), 2., 5., false),
+        subtract_cylinder("round", 50., 27., 1., 1., 2.),
+        BodyOp::SubtractCone {
+            id: "blind".into(),
+            at: Vec2 { x: 33., y: 17. },
+            r_bottom: 1.6,
+            r_top: 0.85,
+            z_min: 3.,
+            z_max: 5.,
+            semantic: Some(FeatureSemantic::HeatSetInsert),
         },
-        round_seat("round", 50., 27., 1., 1., 2.),
-        conical_seat("blind", 33., 17., 3., 2., 3.2, 1.7),
+        subtract_prism("opening-0", exact_rect(-1., 12., 5., 17.), 3., 5.5),
     ]);
-    tray.body
-        .feature_semantics
-        .insert("blind".into(), FeatureSemantic::HeatSetInsert);
-    tray.body.openings = Some(vec![CaseOpening {
-        points: rectangle(-1., 12., 6., 5.),
-        z: 3.,
-        height: 2.5,
-    }]);
     parity(&tray);
 
-    lid.regions[0].holes.push(rectangle(15., 10., 12., 8.));
-    lid.regions[0]
-        .mounts
-        .push(hole_mount("lid-hole", 50., 27., 2.));
-    lid.body.openings = Some(vec![CaseOpening {
-        points: rectangle(-1., 13., 6., 5.),
-        z: 13.,
-        height: 2.5,
-    }]);
-    parity(&lid);
-
-    let CaseFeature::ConicalSeat { z, .. } = &mut tray.body.features.as_mut().unwrap()[2] else {
+    let BodyOp::Extrude { holes, .. } = &mut lid.body.ops[0] else {
         unreachable!();
     };
-    *z = 0.8;
-    assert!(preview_layered_mesh(&tray).unwrap().is_none());
-    assert!(build_case(&tray).err().unwrap().contains("solid roof"));
+    holes.push(ExactRing::from_polygon(&rectangle(15., 10., 12., 8.)));
+    lid.body.ops.extend([
+        subtract_cylinder("hole:lid-hole", 50., 27., 1., 12., 20.),
+        subtract_prism("opening-0", exact_rect(-1., 13., 5., 18.), 13., 15.5),
+    ]);
+    parity(&lid);
 }
 
 #[test]
@@ -397,32 +380,25 @@ fn corner_and_edge_only_touching_prisms_defer_to_exact_validation() {
 
 #[test]
 fn preview_magnetic_rails_and_discrete_magnets_match_exact_with_step_rabbet() {
-    // 1. Legacy PrismPocket (both square and rounded stadium) takes fast preview and matches exact.
+    // 1. Magnet rail pockets (square and rounded stadium) take fast preview and match exact.
     for rounded in [false, true] {
-        let mut legacy = tray_input();
-        legacy.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
-        legacy.regions[0].outer = rectangle(0., 0., 40., 24.);
-        legacy.regions[0].cavities = vec![rectangle(2., 2., 36., 20.)];
-        legacy.regions[0].mounts.clear();
-        legacy.body.features = Some(vec![
-            CaseFeature::SupportPrism {
-                id: "magnet-rail-land:0".into(),
-                points: rectangle(6., 2., 28., 8.),
-                z: 2.0,
-                height: 4.0,
-            },
-            CaseFeature::PrismPocket {
-                id: "magnet-rail-lower:0".into(),
-                ring: stadium_ring(20., 6., 20., 3.2, rounded),
-                z: 3.9,
-                height: 2.1,
-            },
-        ]);
-        legacy
-            .body
-            .feature_semantics
-            .insert("magnet-rail-lower:0".into(), FeatureSemantic::MagnetRail);
-        parity(&legacy);
+        let mut rail = ops_case(
+            vec![
+                extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
+                subtract_prism("cavity-0", exact_rect(2., 2., 38., 22.), 2., 6.),
+                union_prism("magnet-rail-land:0", exact_rect(6., 2., 34., 10.), 2., 6., false),
+                BodyOp::SubtractPrism {
+                    id: "magnet-rail-lower:0".into(),
+                    ring: stadium_ring(20., 6., 20., 3.2, rounded),
+                    z_min: 3.9,
+                    z_max: 6.0,
+                    semantic: Some(FeatureSemantic::MagnetRail),
+                },
+            ],
+            false,
+        );
+        rail.body.role = BodyRole::BottomCase;
+        parity(&rail);
     }
 
     // 2. Compiled BodyOp pairs (bottom + top-case with StepRabbet) for Bar (square + rounded),
@@ -458,7 +434,7 @@ fn preview_magnetic_rails_and_discrete_magnets_match_exact_with_step_rabbet() {
     let make_body = |id: &str, role: boardstudio_contracts::BodyRole, ops: Vec<BodyOp>| {
         let mut body = ops_case(ops, false);
         body.body.id = id.into();
-        body.body.role = Some(role);
+        body.body.role = role;
         body
     };
 
@@ -926,6 +902,6 @@ fn perimeter_chamfer_preview_matches_exact_across_concave_split_and_wedged_shell
         true,
     );
     split.body.id = "bottom".into();
-    split.body.role = Some(boardstudio_contracts::BodyRole::BottomCase);
+    split.body.role = BodyRole::BottomCase;
     parity(&split);
 }

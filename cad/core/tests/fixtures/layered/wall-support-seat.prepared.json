@@ -1,96 +1,153 @@
 {
   "revision": 1,
   "body": {
-    "features": [
+    "id": "prepared-wall-support-seat",
+    "name": "Tray",
+    "boardId": "board",
+    "thickness": 2.0,
+    "z": 0.0,
+    "wallHeight": 8.0,
+    "wallThickness": 2.0,
+    "role": "bottom-case",
+    "ops": [
       {
-        "kind": "support-prism",
-        "id": "support:0",
-        "points": [
-          {
-            "x": 1.0,
-            "y": 5.0
+        "op": "extrude",
+        "id": "stock",
+        "outer": {
+          "start": {
+            "x": 0.0,
+            "y": 0.0
           },
-          {
-            "x": 6.0,
-            "y": 5.0
-          },
-          {
-            "x": 6.0,
-            "y": 15.0
-          },
-          {
-            "x": 1.0,
-            "y": 15.0
-          }
-        ],
-        "z": 2.0,
-        "height": 4.0
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 30.0,
+                "y": 0.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 30.0,
+                "y": 20.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 0.0,
+                "y": 20.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 0.0,
+                "y": 0.0
+              }
+            }
+          ]
+        },
+        "zMin": 0.0,
+        "zMax": 10.0
       },
       {
-        "kind": "round-seat",
+        "op": "subtract-prism",
+        "id": "cavity-0",
+        "ring": {
+          "start": {
+            "x": 2.0,
+            "y": 18.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 2.0,
+                "y": 2.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 28.0,
+                "y": 2.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 28.0,
+                "y": 18.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 2.0,
+                "y": 18.0
+              }
+            }
+          ]
+        },
+        "zMin": 2.0,
+        "zMax": 10.0
+      },
+      {
+        "op": "union-prism",
+        "id": "support:0",
+        "ring": {
+          "start": {
+            "x": 1.0,
+            "y": 5.0
+          },
+          "segments": [
+            {
+              "kind": "line",
+              "end": {
+                "x": 6.0,
+                "y": 5.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 6.0,
+                "y": 15.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 1.0,
+                "y": 15.0
+              }
+            },
+            {
+              "kind": "line",
+              "end": {
+                "x": 1.0,
+                "y": 5.0
+              }
+            }
+          ]
+        },
+        "zMin": 2.0,
+        "zMax": 6.0
+      },
+      {
+        "op": "subtract-cylinder",
         "id": "insert:0",
         "at": {
           "x": 10.0,
           "y": 1.0
         },
-        "z": 4.0,
-        "height": 3.0,
-        "diameter": 3.2
+        "radius": 1.6,
+        "zMin": 4.0,
+        "zMax": 7.0
       }
-    ],
-    "id": "prepared-wall-support-seat",
-    "name": "Tray",
-    "boardId": "board",
-    "kind": "tray",
-    "thickness": 2.0,
-    "clearance": 0.0,
-    "z": 0.0,
-    "wallHeight": 8.0,
-    "wallThickness": 2.0
+    ]
   },
-  "regions": [
-    {
-      "outer": [
-        {
-          "x": 0.0,
-          "y": 0.0
-        },
-        {
-          "x": 30.0,
-          "y": 0.0
-        },
-        {
-          "x": 30.0,
-          "y": 20.0
-        },
-        {
-          "x": 0.0,
-          "y": 20.0
-        }
-      ],
-      "holes": [],
-      "cavities": [
-        [
-          {
-            "x": 2.0,
-            "y": 18.0
-          },
-          {
-            "x": 2.0,
-            "y": 2.0
-          },
-          {
-            "x": 28.0,
-            "y": 2.0
-          },
-          {
-            "x": 28.0,
-            "y": 18.0
-          }
-        ]
-      ],
-      "gaskets": [],
-      "mounts": []
-    }
-  ]
+  "regions": []
 }

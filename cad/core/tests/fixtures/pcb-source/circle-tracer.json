@@ -4,9 +4,7 @@
     "id": "source-circle-tracer",
     "name": "Authored circle",
     "boardId": "source-board",
-    "kind": "plate",
     "thickness": 2.0,
-    "clearance": 0.0,
     "pcb_source": {
       "contours": [
         {
@@ -68,9 +66,7 @@
         }
       ],
       "holes": [],
-      "cavities": [],
-      "gaskets": [],
-      "mounts": []
+      "cavities": []
     }
   ]
 }

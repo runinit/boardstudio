@@ -4,9 +4,7 @@
     "id": "pcb-drill-in-slot",
     "name": "pcb-drill-in-slot",
     "boardId": "adoption-board",
-    "kind": "plate",
     "thickness": 1.6,
-    "clearance": 0.0,
     "pcb_source": {
       "contours": [
         {
@@ -102,19 +100,18 @@
             "plated": false
           }
         }
+      ],
+      "drills": [
+        {
+          "id": "footprint/pad-0",
+          "at": {
+            "x": 10,
+            "y": 8
+          },
+          "diameter": 1.0
+        }
       ]
-    },
-    "mounts": [
-      {
-        "id": "footprint/pad-0",
-        "kind": "hole",
-        "at": {
-          "x": 10,
-          "y": 8
-        },
-        "holeDiameter": 1.0
-      }
-    ]
+    }
   },
   "regions": [
     {
@@ -137,9 +134,7 @@
         }
       ],
       "holes": [],
-      "cavities": [],
-      "gaskets": [],
-      "mounts": []
+      "cavities": []
     }
   ]
 }

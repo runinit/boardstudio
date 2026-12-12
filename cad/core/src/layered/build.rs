@@ -125,10 +125,10 @@ pub(super) fn case_context<T>(
     build().map_err(|error| format!("Case body '{}': {error}", input.body.id))
 }
 
-/// A plate-role body made of one linear `Extrude` skips the band sweep.
+/// A body made of one linear `Extrude` (plates, foams, spacers, gasket pads,
+/// sandwich layers) is a flat sheet and skips the band sweep.
 pub(super) fn is_pure_flat_sheet(input: &PreparedCaseIR) -> bool {
-    input.body.role == BodyRole::Plate
-        && input.body.pcb_source.is_none()
+    input.body.pcb_source.is_none()
         && matches!(
             input.body.ops.as_slice(),
             [BodyOp::Extrude { outer, holes, .. }]

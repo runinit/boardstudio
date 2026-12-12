@@ -7,46 +7,65 @@
         "id": "pcb-simple",
         "name": "pcb-simple",
         "boardId": "pcb-board",
-        "kind": "plate",
         "thickness": 1.6,
-        "clearance": 0.0
-      },
-      "regions": [
-        {
-          "outer": [
-            {
-              "x": 0,
-              "y": 0
-            },
-            {
-              "x": 20,
-              "y": 0
-            },
-            {
-              "x": 20,
-              "y": 16
-            },
-            {
-              "x": 0,
-              "y": 16
-            }
-          ],
-          "holes": [],
-          "cavities": [],
-          "gaskets": [],
-          "mounts": [
-            {
-              "id": "authored-drill",
-              "kind": "hole",
-              "at": {
-                "x": 10,
-                "y": 8
+        "role": "plate",
+        "ops": [
+          {
+            "op": "extrude",
+            "id": "stock",
+            "outer": {
+              "start": {
+                "x": 0,
+                "y": 0
               },
-              "holeDiameter": 2
-            }
-          ]
-        }
-      ]
+              "segments": [
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 20,
+                    "y": 0
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 20,
+                    "y": 16
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0,
+                    "y": 16
+                  }
+                },
+                {
+                  "kind": "line",
+                  "end": {
+                    "x": 0,
+                    "y": 0
+                  }
+                }
+              ]
+            },
+            "zMin": 0.0,
+            "zMax": 1.6
+          },
+          {
+            "op": "subtract-cylinder",
+            "id": "hole:authored-drill",
+            "at": {
+              "x": 10,
+              "y": 8
+            },
+            "radius": 1.0,
+            "zMin": 0.0,
+            "zMax": 1.6
+          }
+        ]
+      },
+      "regions": []
     }
   ],
   "stepOnly": true

@@ -6,9 +6,7 @@
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "id": "plate",
-            "kind": "plate",
             "name": "plate",
             "ops": [
               {
@@ -59,40 +57,13 @@
             "wallThickness": 2.0,
             "z": 3.5
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "id": "bottom",
-            "kind": "tray",
             "name": "bottom",
             "ops": [
               {
@@ -267,41 +238,14 @@
             "wallThickness": 2.0,
             "z": -18.095987714103288
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -78.3,
-                  "y": 62.3
-                },
-                {
-                  "x": -78.3,
-                  "y": -62.3
-                },
-                {
-                  "x": 86.3,
-                  "y": -62.3
-                },
-                {
-                  "x": 86.3,
-                  "y": 62.3
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "plate",
             "id": "plate-foam",
-            "kind": "plate",
             "name": "plate-foam",
             "ops": [
               {
@@ -352,41 +296,14 @@
             "wallThickness": 2.0,
             "z": 0.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
-            "kind": "plate",
             "name": "bottom-foam",
             "ops": [
               {
@@ -489,59 +406,7 @@
             "wallThickness": 2.0,
             "z": -2.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [
-                [
-                  {
-                    "x": -12.299999952316284,
-                    "y": -8.25617527961731
-                  },
-                  {
-                    "x": -12.299999952316284,
-                    "y": 8.56976056098938
-                  },
-                  {
-                    "x": 12.299999952316284,
-                    "y": 8.56976056098938
-                  },
-                  {
-                    "x": 17.299999952316284,
-                    "y": 1.4567925930023193
-                  },
-                  {
-                    "x": 17.299999952316284,
-                    "y": -1.2999999523162842
-                  },
-                  {
-                    "x": 12.299999952316284,
-                    "y": -8.25617527961731
-                  }
-                ]
-              ],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         }
       ],
@@ -555,9 +420,7 @@
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "id": "plate",
-            "kind": "plate",
             "name": "plate",
             "ops": [
               {
@@ -608,40 +471,13 @@
             "wallThickness": 2.0,
             "z": 3.5
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "id": "bottom",
-            "kind": "tray",
             "name": "bottom",
             "ops": [
               {
@@ -816,41 +652,14 @@
             "wallThickness": 2.0,
             "z": -28.133021392013635
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -78.3,
-                  "y": 62.3
-                },
-                {
-                  "x": -78.3,
-                  "y": -62.3
-                },
-                {
-                  "x": 86.3,
-                  "y": -62.3
-                },
-                {
-                  "x": 86.3,
-                  "y": 62.3
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "plate",
             "id": "plate-foam",
-            "kind": "plate",
             "name": "plate-foam",
             "ops": [
               {
@@ -901,41 +710,14 @@
             "wallThickness": 2.0,
             "z": 0.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
-            "kind": "plate",
             "name": "bottom-foam",
             "ops": [
               {
@@ -1038,59 +820,7 @@
             "wallThickness": 2.0,
             "z": -2.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [
-                [
-                  {
-                    "x": -12.600736141204834,
-                    "y": -8.299999952316284
-                  },
-                  {
-                    "x": -12.600736141204834,
-                    "y": 8.299999952316284
-                  },
-                  {
-                    "x": 12.18321681022644,
-                    "y": 8.299999952316284
-                  },
-                  {
-                    "x": 17.299999952316284,
-                    "y": 1.2999999523162842
-                  },
-                  {
-                    "x": 17.299999952316284,
-                    "y": -1.2999999523162842
-                  },
-                  {
-                    "x": 12.18321681022644,
-                    "y": -8.299999952316284
-                  }
-                ]
-              ],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         }
       ],
@@ -1104,9 +834,7 @@
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "id": "plate",
-            "kind": "plate",
             "name": "plate",
             "ops": [
               {
@@ -1157,40 +885,13 @@
             "wallThickness": 2.0,
             "z": 3.5
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "id": "bottom",
-            "kind": "tray",
             "name": "bottom",
             "ops": [
               {
@@ -1386,41 +1087,14 @@
             "wallThickness": 2.0,
             "z": -41.22900910611691
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -78.3,
-                  "y": 62.3
-                },
-                {
-                  "x": -78.3,
-                  "y": -62.3
-                },
-                {
-                  "x": 86.3,
-                  "y": -62.3
-                },
-                {
-                  "x": 86.3,
-                  "y": 62.3
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "plate",
             "id": "plate-foam",
-            "kind": "plate",
             "name": "plate-foam",
             "ops": [
               {
@@ -1471,41 +1145,14 @@
             "wallThickness": 2.0,
             "z": 0.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
-            "kind": "plate",
             "name": "bottom-foam",
             "ops": [
               {
@@ -1629,71 +1276,7 @@
             "wallThickness": 2.0,
             "z": -2.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [
-                [
-                  {
-                    "x": -14.493501663208008,
-                    "y": 2.4682230949401855
-                  },
-                  {
-                    "x": -13.85770583152771,
-                    "y": 2.943706512451172
-                  },
-                  {
-                    "x": 7.985426425933838,
-                    "y": 12.852868556976318
-                  },
-                  {
-                    "x": 15.12972092628479,
-                    "y": 8.489495992660522
-                  },
-                  {
-                    "x": 15.19775676727295,
-                    "y": 8.39791750907898
-                  },
-                  {
-                    "x": 16.29656410217285,
-                    "y": 6.04151725769043
-                  },
-                  {
-                    "x": 14.908777713775635,
-                    "y": -2.157656669616699
-                  },
-                  {
-                    "x": 14.272981882095337,
-                    "y": -2.6331400871276855
-                  },
-                  {
-                    "x": -7.570150375366211,
-                    "y": -12.542302131652832
-                  }
-                ]
-              ],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         }
       ],
@@ -1707,9 +1290,7 @@
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "id": "plate",
-            "kind": "plate",
             "name": "plate",
             "ops": [
               {
@@ -1760,41 +1341,13 @@
             "wallThickness": 2.0,
             "z": 3.5
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "cavity_corner_radius": 2.1,
-            "clearance": 0.0,
             "id": "bottom",
-            "kind": "tray",
             "name": "bottom",
             "ops": [
               {
@@ -2127,41 +1680,14 @@
             "wallThickness": 2.0,
             "z": -43.658173499874124
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -78.97,
-                  "y": 62.97
-                },
-                {
-                  "x": -78.97,
-                  "y": -62.97
-                },
-                {
-                  "x": 86.97,
-                  "y": -62.97
-                },
-                {
-                  "x": 86.97,
-                  "y": 62.97
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "plate",
             "id": "plate-foam",
-            "kind": "plate",
             "name": "plate-foam",
             "ops": [
               {
@@ -2212,41 +1738,14 @@
             "wallThickness": 2.0,
             "z": 0.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         },
         {
           "body": {
             "boardId": "narrow",
-            "clearance": 0.0,
             "explosionGroup": "bottom-shell",
             "id": "bottom-foam",
-            "kind": "plate",
             "name": "bottom-foam",
             "ops": [
               {
@@ -2363,67 +1862,7 @@
             "wallThickness": 2.0,
             "z": -2.0
           },
-          "regions": [
-            {
-              "cavities": [],
-              "gaskets": [],
-              "holes": [
-                [
-                  {
-                    "x": -12.184474468231201,
-                    "y": -8.07819151878357
-                  },
-                  {
-                    "x": -12.184474468231201,
-                    "y": 8.280065536499023
-                  },
-                  {
-                    "x": -11.567015647888184,
-                    "y": 8.741835355758667
-                  },
-                  {
-                    "x": 12.599750518798828,
-                    "y": 8.388757944107056
-                  },
-                  {
-                    "x": 17.353603839874268,
-                    "y": 1.2237730026245117
-                  },
-                  {
-                    "x": 17.353603839874268,
-                    "y": -1.3762269020080566
-                  },
-                  {
-                    "x": 12.599750518798828,
-                    "y": -7.969499111175537
-                  },
-                  {
-                    "x": 11.98229169845581,
-                    "y": -8.43126893043518
-                  }
-                ]
-              ],
-              "mounts": [],
-              "outer": [
-                {
-                  "x": -76.0,
-                  "y": 60.0
-                },
-                {
-                  "x": -76.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": -60.0
-                },
-                {
-                  "x": 84.0,
-                  "y": 60.0
-                }
-              ]
-            }
-          ],
+          "regions": [],
           "revision": 0
         }
       ],
