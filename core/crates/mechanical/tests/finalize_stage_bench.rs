@@ -116,9 +116,9 @@ fn stress_document(name: &str, rows: u32, columns: u32, origins: &[f64]) -> Proj
     document.boards.push(board);
     document.mechanical = Some(
         serde_json::from_value::<MechanicalConfiguration>(serde_json::json!({
-            "boardId": "board", "method": "printed", "mount": "rigid",
+            "boardId": "board", "method": "printed", "architecture": {"kind": "rigid"},
             "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.5, "batteryHeight": 4.0, "bottomThickness": 2.0,
+            "bottomFoamThickness": 0.5, "bottomThickness": 2.0,
             "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.2, "profiles": []
         }))
         .unwrap(),

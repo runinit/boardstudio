@@ -144,9 +144,10 @@ fn live_bridge_document() -> ProjectDoc {
 
 fn live_bridge_configuration() -> boardstudio_model::model::MechanicalConfiguration {
     serde_json::from_value(serde_json::json!({
-        "boardId": "board", "method": "printed", "mount": "gasket",
+        "boardId": "board", "method": "printed",
+        "architecture": {"kind": "gasket", "style": "poron-strip"},
         "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
-        "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+        "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
         "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
         "mounts": [], "profiles": []
     }))
@@ -308,9 +309,10 @@ fn mechanical_configuration_requires_a_configuration() {
     assert!(mechanical_configuration(&document, &scope).is_none());
     document.mechanical = Some(
         serde_json::from_value(serde_json::json!({
-            "boardId": "board", "method": "printed", "mount": "gasket",
+            "boardId": "board", "method": "printed",
+            "architecture": {"kind": "gasket", "style": "poron-strip"},
             "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+            "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
             "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
             "mounts": [], "profiles": []
         }))

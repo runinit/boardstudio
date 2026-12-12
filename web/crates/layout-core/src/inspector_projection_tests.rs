@@ -230,7 +230,7 @@ fn companion_placement_projection_normalizes_layout_selections() {
             "pairs": [{
                 "id":"pair/A","members":["source-instance","mirror-instance"],
                 "mapping":{"at":{"x":0.0,"y":0.0},"rotation":0.0},
-                "construction":{"method":"printed","mount":"tray","integratedPlateFrame":false,"plateThickness":1.5,"plateFoamThickness":0.0,"bottomFoamThickness":0.0,"bottomThickness":1.5,"plateToPcb":5.0,"wallThickness":2.0,"clearance":0.2},
+                "construction":{"method":"printed","architecture":{"kind":"tray"},"plateThickness":1.5,"plateFoamThickness":0.0,"bottomFoamThickness":0.0,"bottomThickness":1.5,"plateToPcb":5.0,"wallThickness":2.0,"clearance":0.2},
                 "constructionSource":"source-instance",
                 "halves":{"sourceBoardId":"board","mirrorBoardId":"mirror-board"}
             }]
@@ -631,7 +631,7 @@ fn inspector_projection_finds_a_driver_authored_against_the_selected_parts_linke
                 "id": "pair/A", "members": ["alpha-instance", "beta-instance"],
                 "mapping": { "at": { "x": 20.0, "y": -7.0 }, "rotation": 36.86989764584402 },
                 "construction": {
-                    "method": "printed", "mount": "tray", "integratedPlateFrame": false,
+                    "method": "printed", "architecture": {"kind": "tray"},
                     "plateThickness": 1.5, "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
                     "bottomThickness": 1.5, "plateToPcb": 5.0, "wallThickness": 2.0, "clearance": 0.2
                 },

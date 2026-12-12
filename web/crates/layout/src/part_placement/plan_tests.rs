@@ -403,8 +403,8 @@ fn same_board_mirrored_split_places_controller_into_source_layout_and_reflects_r
                 "constructionSource": "instance-left",
                 "mapping": { "at": { "x": 0.0, "y": 0.0 }, "rotation": 0.0 },
                 "construction": {
-                    "method": "printed", "mount": "rigid",
-                    "integratedPlateFrame": false, "plateThickness": 1.5,
+                    "method": "printed", "architecture": {"kind": "rigid"},
+                    "plateThickness": 1.5,
                     "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
                     "bottomThickness": 2.0, "plateToPcb": 3.5,
                     "wallThickness": 2.0, "clearance": 0.2
