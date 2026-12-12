@@ -2,7 +2,7 @@
 use crate::captured_case::CapturedPcbSource;
 use boardstudio_application::CoreEngine;
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_model::model::{Asset, CaseAssemblyIR, CaseIR, Contour};
+use boardstudio_model::model::{Asset, BodyOp, CaseAssemblyIR, CaseIR, Contour};
 use boardstudio_web_host::cad_jobs::PreparedCadSnapshot;
 
 pub(crate) fn verify_source_digest(asset: &Asset, bytes: &[u8]) -> Result<(), String> {
@@ -50,17 +50,22 @@ pub(crate) fn install_source_pcb(
     {
         return Err("Core returned incomplete PCB source geometry.".into());
     }
+    // A nominal reference is bare stock: at most the plain extrusions that the
+    // source profile is about to replace.
     if body.features.iter().flatten().next().is_some()
         || body.openings.iter().flatten().next().is_some()
-        || body.mounts.iter().flatten().next().is_some()
+        || body
+            .ops
+            .iter()
+            .any(|op| !matches!(op, BodyOp::Extrude { .. }))
         || body.gasket.is_some()
         || body.pcb_source.is_some()
     {
         return Err("Imported source cannot replace a modified nominal PCB reference.".into());
     }
     body.z = Some(body.z.unwrap_or(0.0) + source.reference.elevation);
+    body.ops.clear();
     body.pcb_source = board.pcb_source;
-    body.mounts = (!board.round_drills.is_empty()).then_some(board.round_drills);
     let mut contours = board.contours;
     contours.extend(
         board
@@ -84,13 +89,9 @@ pub(crate) fn install_source_pcb(
     {
         return Err("Core returned an incomplete or stale source PCB preparation.".into());
     }
-    let Some(mut pcb) = ir.bodies.pop() else {
+    let Some(pcb) = ir.bodies.pop() else {
         return Err("Core returned an incomplete source PCB preparation.".into());
     };
-    // Compatibility polygons already contain these voids; exact CAD uses body mounts.
-    for region in &mut pcb.regions {
-        region.mounts.clear();
-    }
     *reference = pcb;
     if let Some(assembly) = &mut prepared.mechanical_assembly {
         assembly.pcb_reference = Some(source_ir);

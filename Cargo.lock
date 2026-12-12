@@ -486,6 +486,7 @@ name = "boardstudio-web-case"
 version = "0.1.0"
 dependencies = [
  "boardstudio-application",
+ "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
  "boardstudio-model",
  "boardstudio-web-catalogue",

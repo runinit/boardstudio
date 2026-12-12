@@ -2,6 +2,7 @@
 use super::*;
 use crate::captured_case::{captured_case_inputs_cached, resolved_mechanical_cached};
 use crate::mechanical_package::{body_process_method, case_body_role};
+use boardstudio_core_kernel::case::readers::body_mount_drills;
 use boardstudio_model::model::{BodyRole, PlateMethod, Severity};
 
 fn reject_plan_errors(plan: &ElectricalPlan, draft: bool) -> Result<(), String> {
@@ -391,15 +392,15 @@ impl Runtime {
                 }
 
                 let mut outline_contours = source.contours.clone();
-                for mount in source.body.mounts.iter().flatten() {
+                for mount in body_mount_drills(&source.body) {
                     outline_contours.push(boardstudio_model::model::Contour {
                         hole: true,
                         points: (0..96)
                             .map(|point| {
                                 let angle = point as f64 * std::f64::consts::TAU / 96.0;
                                 boardstudio_model::model::Vec2 {
-                                    x: mount.at.x + mount.hole_diameter / 2.0 * angle.cos(),
-                                    y: mount.at.y + mount.hole_diameter / 2.0 * angle.sin(),
+                                    x: mount.at.x + mount.diameter / 2.0 * angle.cos(),
+                                    y: mount.at.y + mount.diameter / 2.0 * angle.sin(),
                                 }
                             })
                             .collect(),

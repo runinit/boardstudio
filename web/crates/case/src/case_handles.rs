@@ -1,13 +1,14 @@
 //! Case edit handle geometry and projection.
 
 use crate::case_gesture_math::{MountMoveConstraints, mount_radius};
+use boardstudio_core_kernel::case::readers::BodyDetails;
 use boardstudio_core_mechanical::mechanical::battery_local_frame;
 use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementDraft, PlacementEvaluation, PlacementItem,
 };
 use boardstudio_model::model::{
-    BodyRole, CaseClosureSpec, CaseKind, EnclosureArchitecture, MechanicalAssembly,
+    BodyRole, CaseClosureSpec, EnclosureArchitecture, FeatureSemantic, MechanicalAssembly,
     MechanicalBattery, MechanicalConfiguration, MechanicalGasketSupport, Mount,
     ResolvedMagneticRail,
 };
@@ -543,32 +544,29 @@ pub(crate) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<Mount
         .bodies
         .iter()
         .find(|body| body.body.id == body_id)?;
-    let base = body.body.z.unwrap_or(0.0);
-    let top = base
-        + body.body.thickness
-        + if body.body.kind == CaseKind::Plate {
-            0.0
-        } else {
-            body.body.wall_height.unwrap_or(0.0)
-        };
-    let mut holes = body
+    let details = BodyDetails::new(body);
+    let mut holes = details
         .regions
         .iter()
         .flat_map(|region| region.holes.iter().cloned())
         .collect::<Vec<_>>();
     holes.extend(
-        body.body
+        details
             .openings
-            .as_deref()
-            .unwrap_or_default()
             .iter()
-            .filter(|opening| opening.z < top && opening.z + opening.height > base)
+            // The recessed battery pocket follows the cell, so it must not
+            // block dragging the cell that sits in it.
+            .filter(|detail| detail.semantic != Some(FeatureSemantic::BatteryPocket))
+            .map(|detail| &detail.opening)
+            .filter(|opening| {
+                opening.z < details.stock.high && opening.z + opening.height > details.stock.low
+            })
             .map(|opening| opening.points.clone()),
     );
-    let outer = body
+    let outer = details
         .regions
         .iter()
-        .map(|region| region.outer.clone())
+        .map(|region| region.outer.to_vec())
         .filter(|outer| outer.len() >= 3)
         .collect::<Vec<_>>();
     (!outer.is_empty()).then_some(MountMoveConstraints { outer, holes })

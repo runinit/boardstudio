@@ -4,6 +4,7 @@ use super::cache::{
 };
 use super::inputs::{captured_case_inputs_cached, check_scope_current, mechanical_target};
 use boardstudio_application::{AcceptedSnapshot, CoreEngine, Scope};
+use boardstudio_core_kernel::case::group_outer_and_holes;
 use boardstudio_core_mechanical::mechanical::ClosureProposalCache;
 use boardstudio_model::model::*;
 use boardstudio_web_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
@@ -298,37 +299,20 @@ fn prepare_captured_case_with(
         let configuration = document.mechanical.as_ref().ok_or_else(|| {
             CadJobError::Blocked("mechanical export has no selected configuration".into())
         })?;
-        let reference = assembly.pcb_reference.clone().unwrap_or_else(|| {
-            let contours = effective_scene
-                .board_contours
-                .iter()
-                .find(|entry| entry.board_id == scope.board_id)
-                .map(|entry| entry.contours.clone())
-                .unwrap_or_default();
-            CaseIR {
-                revision: identity.revision,
-                contours,
-                body: CaseBody {
-                    id: "pcb-reference".into(),
-                    name: "PCB reference — unpopulated".into(),
-                    board_id: configuration.board_id.clone(),
-                    kind: CaseKind::Plate,
-                    thickness: configuration.pcb_thickness,
-                    clearance: 0.0,
-                    material_id: None,
-                    z: Some(-configuration.pcb_thickness),
-                    wall_height: None,
-                    wall_thickness: None,
-                    mounts: None,
-                    cavity_corner_radius: None,
-                    pcb_source: None,
-                    gasket: None,
-                    openings: None,
-                    features: None,
-                    ..CaseBody::default()
-                },
-            }
-        });
+        let reference = match assembly.pcb_reference.clone() {
+            Some(reference) => reference,
+            None => nominal_pcb_reference(
+                identity.revision,
+                configuration,
+                effective_scene
+                    .board_contours
+                    .iter()
+                    .find(|entry| entry.board_id == scope.board_id)
+                    .map(|entry| entry.contours.clone())
+                    .unwrap_or_default(),
+            )
+            .map_err(CadJobError::Blocked)?,
+        };
         let pcb = CoreEngine::prepare_case(&CaseAssemblyIR {
             revision: identity.revision,
             bodies: vec![reference],
@@ -342,6 +326,46 @@ fn prepare_captured_case_with(
         prepared.bodies.extend(pcb.bodies);
     }
     validate_prepared(identity, prepared, Some((*assembly).clone()))
+}
+
+/// The unpopulated PCB as a flat plate, for boards whose assembly resolves
+/// without a reference body.
+fn nominal_pcb_reference(
+    revision: u64,
+    configuration: &MechanicalConfiguration,
+    contours: Vec<Contour>,
+) -> Result<CaseIR, String> {
+    let thickness = configuration.pcb_thickness;
+    let ops: Vec<BodyOp> = group_outer_and_holes(&contours, "pcb-reference")?
+        .into_iter()
+        .enumerate()
+        .map(|(index, (outer, holes))| BodyOp::Extrude {
+            id: format!("plate:{index}"),
+            outer: ExactRing::from_polygon(&outer),
+            holes: holes
+                .iter()
+                .map(|hole| ExactRing::from_polygon(hole))
+                .collect(),
+            z_min: -thickness,
+            z_max: 0.0,
+            semantic: None,
+        })
+        .collect();
+    Ok(CaseIR {
+        revision,
+        contours,
+        body: CaseBody {
+            id: "pcb-reference".into(),
+            name: "PCB reference — unpopulated".into(),
+            board_id: configuration.board_id.clone(),
+            role: Some(BodyRole::Plate),
+            allow_multi_shell: ops.len() > 1,
+            ops,
+            thickness,
+            z: Some(-thickness),
+            ..CaseBody::default()
+        },
+    })
 }
 
 pub(super) fn error_messages<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> String {
@@ -423,4 +447,55 @@ pub(super) fn preparation_inputs(
         captured,
         configured,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nominal_pcb_reference_extrudes_each_board_island_with_its_cutouts() {
+        let square = |x: f64, size: f64, hole| Contour {
+            points: [(x, 0.0), (x + size, 0.0), (x + size, size), (x, size)]
+                .map(|(x, y)| Vec2 { x, y })
+                .to_vec(),
+            hole,
+        };
+        let mut cutout = square(2.0, 2.0, true);
+        for point in &mut cutout.points {
+            point.y += 2.0;
+        }
+        let configuration = crate::test_support::default_mech_config("board");
+        let reference = nominal_pcb_reference(
+            3,
+            &configuration,
+            vec![square(0.0, 10.0, false), square(20.0, 10.0, false), cutout],
+        )
+        .unwrap();
+        assert!(reference.body.allow_multi_shell);
+        let holes: Vec<_> = reference
+            .body
+            .ops
+            .iter()
+            .map(|op| match op {
+                BodyOp::Extrude {
+                    holes,
+                    z_min,
+                    z_max,
+                    ..
+                } => {
+                    assert_eq!((*z_min, *z_max), (-configuration.pcb_thickness, 0.0));
+                    holes.len()
+                }
+                other => panic!("unexpected op {other:?}"),
+            })
+            .collect();
+        assert_eq!(holes, [1, 0]);
+        let prepared = CoreEngine::prepare_case(&CaseAssemblyIR {
+            revision: 3,
+            bodies: vec![reference],
+        })
+        .unwrap();
+        assert_eq!(prepared.bodies[0].regions.len(), 2);
+    }
 }

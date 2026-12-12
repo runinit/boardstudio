@@ -9,6 +9,7 @@ use crate::mechanical_settings::{
 use crate::runtime::CadScene;
 use crate::shared_viewer::{CaseSelection, LayerSelection};
 use boardstudio_application::{ReadModel, Scope, SelectionMode};
+use boardstudio_core_kernel::case::readers::body_mount_drills;
 use boardstudio_model::model::{HardwareTopology, HardwareTransport};
 use boardstudio_web_ui_model::{
     AppStore, Workspace,
@@ -605,11 +606,9 @@ pub fn on_show_mechanical_finding_handler(
             finding.target_ids.contains(&layer.id)
                 || assembly.case.bodies.iter().any(|entry| {
                     entry.body.id == layer.id
-                        && entry.body.mounts.as_ref().is_some_and(|mounts| {
-                            mounts
-                                .iter()
-                                .any(|mount| finding.target_ids.contains(&mount.id))
-                        })
+                        && body_mount_drills(&entry.body)
+                            .iter()
+                            .any(|drill| finding.target_ids.iter().any(|id| id == drill.id))
                 })
         }) {
             case_selection.focus_layer(scope.clone(), token, revision, layer.id.clone());
