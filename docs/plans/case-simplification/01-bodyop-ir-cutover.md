@@ -651,7 +651,7 @@ python3 docs/plans/clean-slate-reduction/check_reduction.py \
 
 | Wave | Scope | Status | Merged Commit | Codex Sol Review | Gate Result |
 | --- | --- | --- | --- | --- | --- |
-| **1A** | `DatumSolveInput`, `ResolvedUnderside`, `ShellBuilder`, arc-native `BodyDetails` | Pending | — | *(bundled w/ 1B)* | — |
+| **1A** | `DatumSolveInput`, `ResolvedUnderside`, `ShellBuilder`, arc-native `BodyDetails` | Done | `335d12a9d` | *(bundled w/ 1B)* | `check.py quick` green (2920 native tests) |
 | **1B** | Direct `BodyOp` emission across all compilers/gasket/joints/ports/attachments/sculpting + delete `exact_lowering.rs` / `FilletOps` + golden parity | Pending | — | Pending | — |
 | **1C** | `CasePcbSource::drills` migration + `web/` reader migrations + `BodyRole` cleanup | Pending | — | *(bundled w/ 1D)* | — |
 | **1D** | Atomic `contracts/rust` cutover + `support_owner.rs` eviction + `cad/core` `build_regions`/`preview_regions` deletion + `check_reduction.py` + closeout | Pending | — | Pending | — |
