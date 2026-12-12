@@ -240,6 +240,9 @@ fn try_apply_hardware(
             changed.push(hardware_id.clone());
         }
         MechanicalChange::Hardware(HardwareChange::SetLength { hardware_id, value }) => {
+            if !value.is_finite() || *value < 0.1 {
+                return Err("Hardware length must be at least 0.1 mm.".into());
+            }
             let entry = hardware_mut(configuration, hardware_id)?;
             entry.length = *value;
             changed.push(hardware_id.clone());
