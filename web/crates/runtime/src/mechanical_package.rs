@@ -1,8 +1,8 @@
 //! Native-testable formatting for mechanical export package files.
 
 use boardstudio_model::model::{
-    BodyRole, CaseIR, Finding, MechanicalAssembly, MechanicalConfiguration, PlateMethod,
-    ProjectDoc, Severity,
+    BodyRole, CaseIR, EnclosureArchitecture, Finding, MechanicalAssembly, MechanicalConfiguration,
+    PlateMethod, ProjectDoc, Severity,
 };
 use boardstudio_web_host::cad_jobs::StlVerificationReport;
 use std::collections::BTreeSet;
@@ -265,7 +265,16 @@ pub(crate) fn mechanical_fabrication_notes(
         .cloned()
         .unwrap_or_default();
     let method = serialized_enum_label(&configuration.method);
-    let mount = serialized_enum_label(&configuration.mount);
+    let mount = match &configuration.architecture {
+        EnclosureArchitecture::Tray { .. } => "tray",
+        EnclosureArchitecture::Rigid { .. } => "rigid",
+        EnclosureArchitecture::TopMount { .. } => "top-mount",
+        EnclosureArchitecture::BottomMount { .. } => "bottom-mount",
+        EnclosureArchitecture::IntegratedPlate { .. } => "integrated-plate",
+        EnclosureArchitecture::Sandwich { .. } => "sandwich",
+        EnclosureArchitecture::Gasket { .. } => "gasket",
+        EnclosureArchitecture::TwoPiece { .. } => "two-piece",
+    };
     let plate_to_pcb = plate_body
         .and_then(|body| assembly.stack.iter().find(|layer| layer.id == body.body.id))
         .map_or(configuration.plate_to_pcb, |layer| layer.z);
@@ -330,7 +339,10 @@ pub(crate) fn mechanical_fabrication_notes(
                 let thickness = if boardstudio_core_mechanical::mechanical::rules::has_configurable_process_thickness(
                     &part.part_id,
                 ) {
-                    format!("finished thickness {} mm", part.thickness)
+                    part.thickness.map_or_else(
+                        || "thickness inherited from the resolved stack".to_owned(),
+                        |thickness| format!("finished thickness {thickness} mm"),
+                    )
                 } else if let Some(resolved) = assembly
                     .stack
                     .iter()
@@ -367,18 +379,11 @@ pub(crate) fn mechanical_fabrication_notes(
             lines.join("\n")
         }
     };
-    let gasket_note = if mount == "gasket" {
-        let thickness = configuration
-            .gasket_layout
-            .as_ref()
-            .map_or(2.0, |layout| layout.thickness);
-        let compression = configuration
-            .gasket_layout
-            .as_ref()
-            .map_or(0.15, |layout| layout.compression);
+    let gasket_note = if let Some(compression) = configuration.architecture.gasket_compression() {
         format!(
-            "\nGasket stock: EVA, {thickness} mm uncompressed; {}% nominal assembly compression. Exported assembly strips depict compressed thickness; cut the strip outlines from the specified uncompressed stock.\n",
-            100.0 * compression
+            "\nGasket stock: EVA, {} mm uncompressed; {}% nominal assembly compression. Exported assembly strips depict compressed thickness; cut the strip outlines from the specified uncompressed stock.\n",
+            compression.free_thickness_mm,
+            100.0 * compression.preload_ratio
         )
     } else {
         String::new()

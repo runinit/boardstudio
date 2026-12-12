@@ -415,12 +415,23 @@ mod tests {
 
     #[test]
     fn configured_bodies_keep_draft_identity_foam_visibility_and_typing_wedge() {
-        let gasket: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../core/tests/fixtures/internal-gasket-v1/rectangle.json"
-        ))
-        .unwrap();
-        let gasket_doc: ProjectDoc = serde_json::from_value(gasket["document"].clone()).unwrap();
-        let contours: Vec<Contour> = serde_json::from_value(gasket["contours"].clone()).unwrap();
+        // The legacy v1 gasket fixture cannot parse under the v10
+        // single-authority model (Wave 2A fixture migration owns that file),
+        // so build the equivalent plate-tab gasket directly: 100x70 mm
+        // outline, curated Poron-strip screws, no foam layers.
+        let contours: Vec<Contour> = vec![rect_contour(0., 0., 100., 70., false)];
+        let gasket_doc = TestDoc::new("gasket-draft")
+            .board("board", &[])
+            .rect_outline("board", Vec2 { x: 50., y: 35. }, Vec2 { x: 100., y: 70. })
+            .with(|doc| {
+                let mut configuration = default_mech_config("board");
+                configuration.architecture =
+                    EnclosureArchitecture::plate_tab_gasket_default();
+                configuration.plate_foam_thickness = 0.;
+                configuration.bottom_foam_thickness = 0.;
+                doc.mechanical = Some(configuration);
+            })
+            .build();
         let two_piece = EnclosureArchitecture::TwoPiece {
             spec: TwoPieceSpec {
                 bezel_top_height: 8.0,
@@ -444,7 +455,9 @@ mod tests {
                     .board("board", &[])
                     .with(|doc| {
                         let mut configuration = default_mech_config("board");
-                        configuration.architecture = architecture;
+                        if let Some(arch) = architecture {
+                            configuration.architecture = arch;
+                        }
                         configuration.exterior_profile.typing_angle_deg = tilt;
                         configuration.plate_foam_thickness = if foam { 2. } else { 0. };
                         configuration.bottom_foam_thickness = if foam { 1. } else { 0. };

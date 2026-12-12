@@ -92,15 +92,10 @@ fn project_source(
             .instances
             .iter()
             .find(|instance| instance.id == id)?;
-        if instance.mechanical.is_some()
-            || (configuration.is_some()
-                && instance.construction_ownership == MechanicalConstructionOwnership::Legacy
-                && (hardware.shared_construction.is_some()
-                    || hardware
-                        .instances
-                        .iter()
-                        .any(|member| member.mechanical.is_some())))
-        {
+        // Every half owns its configuration directly (ADR-0043): the legacy
+        // shared overlay and its first-instance fallback are gone, so a stored
+        // instance configuration alone marks the scope authored.
+        if instance.mechanical.is_some() {
             MechanicalState::Authored
         } else if instance.mechanical_disabled || stored.mechanical_disabled {
             MechanicalState::Disabled

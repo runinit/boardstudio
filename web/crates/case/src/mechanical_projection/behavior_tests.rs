@@ -3,9 +3,13 @@ use boardstudio_model::model::Pose3;
 
 fn configuration() -> MechanicalConfiguration {
     serde_json::from_value(serde_json::json!({
-        "boardId": "board", "method": "printed", "mount": "rigid", "integratedPlateFrame": false,
-        "bottomStyle": "sheet", "middleFrame": true, "plateThickness": 1.5, "plateFoamThickness": 3.0,
-        "pcbThickness": 1.6, "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+        "boardId": "board", "method": "printed",
+        "architecture": {
+            "kind": "rigid", "integratedPlateFrame": false,
+            "bottomStyle": "sheet", "middleFrame": true
+        },
+        "plateThickness": 1.5, "plateFoamThickness": 3.0,
+        "pcbThickness": 1.6, "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
         "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
         "mounts": [], "closureMounts": [], "profiles": []
     }))
@@ -267,7 +271,7 @@ fn process_targets_fall_back_to_configuration_roles_before_resolution() {
     assert!(frame_target.preset_configurable && !frame_target.thickness_configurable);
 
     let mut gasket = configuration();
-    gasket.mount = MechanicalMount::Gasket;
+    gasket.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     let top = process_targets(&gasket, None)
         .into_iter()
         .find(|target| target.part_id == "top-case")

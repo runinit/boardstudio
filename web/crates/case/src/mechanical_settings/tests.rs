@@ -62,10 +62,14 @@ fn architecture_kind_switching_preserves_nested_specs() {
     use super::architecture::*;
     use super::gasket::with_gasket_style;
     use boardstudio_model::model::{
-        EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode, StackLayerKind,
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
+        PlateMode, StackLayerKind,
     };
-    assert_eq!(architecture_kind(None), ArchitectureKind::Auto);
-    assert_eq!(default_architecture(ArchitectureKind::Auto), None);
+    assert_eq!(
+        default_architecture(ArchitectureKind::Auto),
+        default_architecture(ArchitectureKind::Tray),
+        "Auto resolves to the default tray until Wave 2D removes it"
+    );
     for kind in [
         ArchitectureKind::Tray,
         ArchitectureKind::Rigid,
@@ -76,45 +80,47 @@ fn architecture_kind_switching_preserves_nested_specs() {
         ArchitectureKind::Sandwich,
         ArchitectureKind::TwoPiece,
     ] {
-        let architecture = default_architecture(kind).expect("default architecture");
-        assert_eq!(architecture_kind(Some(&architecture)), kind);
+        let architecture = default_architecture(kind);
+        assert_eq!(architecture_kind(&architecture), kind);
         architecture.validate().expect("valid default");
     }
     let custom = EnclosureArchitecture::Gasket {
         style: GasketStyle::Tadpole,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: None,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: Default::default(),
+        pad: Default::default(),
         two_piece: None,
     };
     assert_eq!(
-        switch_architecture_kind(Some(&custom), ArchitectureKind::Gasket),
-        Some(custom.clone()),
+        switch_architecture_kind(&custom, ArchitectureKind::Gasket),
+        custom.clone(),
         "same-kind switches keep nested specs"
     );
     assert_eq!(
-        switch_architecture_kind(Some(&custom), ArchitectureKind::Tray),
-        Some(EnclosureArchitecture::Tray),
+        switch_architecture_kind(&custom, ArchitectureKind::Tray),
+        default_architecture(ArchitectureKind::Tray),
         "cross-kind switches reset to defaults"
     );
-    let two_piece = default_architecture(ArchitectureKind::TwoPiece).unwrap();
-    let mut spec = two_piece_of(Some(&two_piece)).unwrap();
+    let two_piece = default_architecture(ArchitectureKind::TwoPiece);
+    let mut spec = two_piece_of(&two_piece).unwrap();
     spec.bezel_margin = 3.0;
     let edited = with_two_piece(&two_piece, spec);
-    assert_eq!(two_piece_of(Some(&edited)).unwrap().bezel_margin, 3.0);
+    assert_eq!(two_piece_of(&edited).unwrap().bezel_margin, 3.0);
     // Margin and overhang accept any typed value verbatim; geometry clamps
     // the *effective* overhang and reports it, the stored number is kept.
-    let mut wide = two_piece_of(Some(&two_piece)).unwrap();
+    let mut wide = two_piece_of(&two_piece).unwrap();
     wide.bezel_margin = 25.0;
     wide.bezel_overhang = 42.0;
     let wide_edited = with_two_piece(&two_piece, wide);
-    let stored = two_piece_of(Some(&wide_edited)).unwrap();
+    let stored = two_piece_of(&wide_edited).unwrap();
     assert_eq!((stored.bezel_margin, stored.bezel_overhang), (25.0, 42.0));
     stored
         .validate()
         .expect("wide margin and overhang are valid");
-    assert_eq!(two_piece_of(Some(&custom)), None);
+    assert_eq!(two_piece_of(&custom), None);
     let restyled = with_gasket_style(&custom, GasketStyle::ORing);
     assert!(matches!(
         restyled,
@@ -123,7 +129,7 @@ fn architecture_kind_switching_preserves_nested_specs() {
             ..
         }
     ));
-    let sandwich = default_architecture(ArchitectureKind::Sandwich).unwrap();
+    let sandwich = default_architecture(ArchitectureKind::Sandwich);
     let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
         panic!("sandwich default carries layers");
     };
@@ -251,7 +257,10 @@ fn attachment_port_options_list_part_ports_and_the_daughterboard_corridor() {
 #[test]
 fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
     use super::gasket::*;
-    use boardstudio_model::model::{EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode};
+    use boardstudio_model::model::{
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
+        PlateMode,
+    };
     let pcb_styles: Vec<_> = gasket_options(GasketCarrier::Pcb)
         .into_iter()
         .map(|(style, _)| style)
@@ -281,8 +290,10 @@ fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
         style: GasketStyle::Tadpole,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: None,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: Default::default(),
+        pad: Default::default(),
         two_piece: None,
     };
     let EnclosureArchitecture::Gasket { style, carrier, .. } =
@@ -300,8 +311,10 @@ fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Pcb,
         plate_mode: PlateMode::Plateless,
-        compression: None,
-        closure: None,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: Default::default(),
+        pad: Default::default(),
         two_piece: None,
     };
     let EnclosureArchitecture::Gasket {
@@ -320,6 +333,7 @@ fn gasket_selectors_filter_and_coerce_unsupported_combinations() {
 
 #[test]
 fn gasket_axis_edits_keep_the_untouched_axes_stable() {
+    use super::architecture::default_tray;
     use super::gasket::*;
     use boardstudio_model::model::{
         CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
@@ -328,8 +342,10 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: Some(default_compression()),
-        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        compression: default_compression(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: Default::default(),
+        pad: Default::default(),
         two_piece: None,
     };
     // Carrier flips Plate <-> Pcb without touching style, plate mode, or closure.
@@ -353,11 +369,8 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
             PlateMode::Plated
         )
     );
-    assert_eq!(compression, &Some(default_compression()));
-    assert_eq!(
-        closure,
-        &Some(CaseClosureSpec::Screws { hardware_id: None })
-    );
+    assert_eq!(compression, &default_compression());
+    assert_eq!(closure, &CaseClosureSpec::default_screws());
     let back = with_carrier(&pcb, GasketCarrier::Plate);
     assert_eq!(back, start);
     // Plate mode and style transitions are equally orthogonal.
@@ -381,40 +394,44 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
     ));
     // Non-gasket architectures pass through untouched.
     assert_eq!(
-        with_carrier(&EnclosureArchitecture::Tray, GasketCarrier::Pcb),
-        EnclosureArchitecture::Tray
+        with_carrier(&default_tray(), GasketCarrier::Pcb),
+        default_tray()
     );
     // Compression edits preserve the other axes too.
-    let cleared = with_compression(&start, None);
+    let mut thickened = default_compression();
+    thickened.free_thickness_mm = 3.0;
+    let edited = with_compression(&start, thickened.clone());
     assert!(matches!(
-        cleared,
+        edited,
         EnclosureArchitecture::Gasket {
-            compression: None,
             carrier: GasketCarrier::Plate,
             ..
         }
     ));
+    let EnclosureArchitecture::Gasket { compression, .. } = &edited else {
+        panic!("expected gasket");
+    };
+    assert_eq!(compression, &thickened);
 }
 
 #[test]
 fn gasket_closure_kinds_keep_tuned_dimensions() {
     use super::gasket::*;
     use boardstudio_model::model::CaseClosureSpec;
-    // Absent and snap closures read as the outboard-screw path the compiler builds.
-    assert_eq!(closure_kind(None), ClosureKind::Screws);
+    // Snap closures read as the outboard-screw path the compiler builds.
     assert_eq!(
-        closure_kind(Some(&CaseClosureSpec::Snap {
+        closure_kind(&CaseClosureSpec::Snap {
             clip_width_mm: 6.0,
             undercut_mm: 0.6,
-        })),
+        }),
         ClosureKind::Screws
     );
     assert_eq!(
-        closure_kind(Some(&CaseClosureSpec::Screws { hardware_id: None })),
+        closure_kind(&CaseClosureSpec::default_screws()),
         ClosureKind::Screws
     );
     let magnets = default_magnets();
-    assert_eq!(closure_kind(Some(&magnets)), ClosureKind::Magnets);
+    assert_eq!(closure_kind(&magnets), ClosureKind::Magnets);
     // Re-selecting a kind keeps tuned values; switching applies curated defaults.
     let tuned = CaseClosureSpec::Magnets {
         diameter_mm: 4.0,
@@ -423,14 +440,10 @@ fn gasket_closure_kinds_keep_tuned_dimensions() {
         radial_clearance_mm: 0.2,
         min_per_half: 6,
     };
-    assert_eq!(closure_for_kind(Some(&tuned), ClosureKind::Magnets), tuned);
+    assert_eq!(closure_for_kind(&tuned, ClosureKind::Magnets), tuned);
     assert_eq!(
-        closure_for_kind(Some(&tuned), ClosureKind::Screws),
-        CaseClosureSpec::Screws { hardware_id: None }
-    );
-    assert_eq!(
-        closure_for_kind(None, ClosureKind::Magnets),
-        default_magnets()
+        closure_for_kind(&tuned, ClosureKind::Screws),
+        CaseClosureSpec::default_screws()
     );
 }
 
@@ -439,7 +452,7 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
     use super::gasket::*;
     use boardstudio_model::model::{CaseClosureSpec, MagneticRailEndCap, MagneticRailProfile};
     let rails = CaseClosureSpec::default_magnetic_rails();
-    assert_eq!(closure_kind(Some(&rails)), ClosureKind::MagneticRails);
+    assert_eq!(closure_kind(&rails), ClosureKind::MagneticRails);
     // Re-selecting Magnetic rails keeps every tuned field, including profile.
     let tuned = CaseClosureSpec::MagneticRails {
         strip_width_mm: 5.0,
@@ -451,10 +464,7 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
         radial_clearance_mm: 0.25,
         profile: MagneticRailProfile::DiscArray { spacing_mm: 7.5 },
     };
-    assert_eq!(
-        closure_for_kind(Some(&tuned), ClosureKind::MagneticRails),
-        tuned
-    );
+    assert_eq!(closure_for_kind(&tuned, ClosureKind::MagneticRails), tuned);
     let bar = CaseClosureSpec::MagneticRails {
         strip_width_mm: 3.0,
         strip_depth_mm: 2.1,
@@ -467,19 +477,16 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
             end_cap: MagneticRailEndCap::Square,
         },
     };
-    assert_eq!(
-        closure_for_kind(Some(&bar), ClosureKind::MagneticRails),
-        bar
-    );
+    assert_eq!(closure_for_kind(&bar, ClosureKind::MagneticRails), bar);
     // Switching between magnetic closures preserves the shared pocket depth and step lip,
-    // while switching from Screws (or None) starts from the curated defaults.
+    // while switching from Screws starts from the curated defaults.
     let CaseClosureSpec::Magnets {
         diameter_mm,
         depth_mm,
         step_height_mm,
         radial_clearance_mm,
         min_per_half,
-    } = closure_for_kind(Some(&tuned), ClosureKind::Magnets)
+    } = closure_for_kind(&tuned, ClosureKind::Magnets)
     else {
         panic!("expected Magnets");
     };
@@ -494,19 +501,15 @@ fn magnetic_rail_closure_kinds_keep_tuned_dimensions() {
         (3.0, 2.0, 3.5, 0.25, 4)
     );
     assert_eq!(
-        closure_for_kind(Some(&tuned), ClosureKind::Screws),
-        CaseClosureSpec::Screws { hardware_id: None }
-    );
-    assert_eq!(
-        closure_for_kind(None, ClosureKind::MagneticRails),
-        CaseClosureSpec::default_magnetic_rails()
+        closure_for_kind(&tuned, ClosureKind::Screws),
+        CaseClosureSpec::default_screws()
     );
     let CaseClosureSpec::MagneticRails {
         strip_depth_mm,
         step_height_mm,
         radial_clearance_mm,
         ..
-    } = closure_for_kind(Some(&default_magnets()), ClosureKind::MagneticRails)
+    } = closure_for_kind(&default_magnets(), ClosureKind::MagneticRails)
     else {
         panic!("expected MagneticRails");
     };
@@ -1362,12 +1365,10 @@ fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
     };
     use boardstudio_web_runtime::test_support::default_mech_config;
 
-    // Auto / legacy Tray config resolves to One-piece tray / Tray / Separate plate.
-    let mut config = default_mech_config("board");
-    config.architecture = None;
-    config.mount = MechanicalMount::Tray;
+    // The default board config is a recessed tray.
+    let config = default_mech_config("board");
     let tray = effective_architecture(&config);
-    assert_eq!(tray, EnclosureArchitecture::Tray);
+    assert_eq!(tray, default_tray());
     assert_eq!(
         construction_axes(&tray),
         (CaseStyle::Tray, MountStyle::Tray, PlateDesign::Separate)
@@ -1382,7 +1383,7 @@ fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
             },
             CaseStyle::Tray
         ),
-        EnclosureArchitecture::Tray
+        default_tray()
     );
     // 2) Top Mount
     let top = with_mount_style(&tray, MountStyle::TopMount);
@@ -1445,7 +1446,7 @@ fn construction_axes_and_transitions_cover_all_five_recipes_and_variants() {
 
     let rigid = EnclosureArchitecture::Rigid {
         integrated_plate_frame: false,
-        bottom_style: Some(MechanicalBottomStyle::Shell),
+        bottom_style: MechanicalBottomStyle::Shell,
         middle_frame: false,
     };
     let rigid_integrated = with_plate_design(&rigid, PlateDesign::Integrated);
@@ -1618,9 +1619,10 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
     let mut config = default_mech_config("board");
-    config.architecture = Some(EnclosureArchitecture::Tray);
-    config.tray_profile = Some(TrayProfile::LowProfile);
-    config.tray_rim_height = Some(6.0);
+    config.architecture = EnclosureArchitecture::Tray {
+        profile: TrayProfile::LowProfile,
+        rim_height_mm: Some(6.0),
+    };
     let document = TestDoc::new("draft-preview")
         .board("board", &[])
         .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -1632,12 +1634,13 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
     let scope: Scope = runtime.scope().unwrap();
     let token: SnapshotToken = accepted.token;
 
-    // Resetting to Tray clears tray_profile & tray_rim_height; helper flags side effects.
+    // Resetting to Tray clears the custom rim height; helper flags side effects.
     let reset_draft = ConstructionDraft {
         base_revision: accepted.document.revision,
-        architecture: EnclosureArchitecture::Tray,
-        tray_profile: Some(TrayProfile::Recessed),
-        tray_rim_height: None,
+        architecture: EnclosureArchitecture::Tray {
+            profile: TrayProfile::Recessed,
+            rim_height_mm: None,
+        },
     };
     let reset_patches = draft_patches(&config, &reset_draft);
     let reset_edits: Vec<_> = reset_patches
@@ -1664,20 +1667,15 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
     }));
 
     // Switching from Tray -> Floating-PCB Gasket auto-places tabs or changes mount.
-    let gasket_arch = with_carrier(
-        &with_mount_style(&EnclosureArchitecture::Tray, MountStyle::Gasket),
-        GasketCarrier::Pcb,
-    );
+    let gasket_arch = with_carrier(&with_mount_style(&default_tray(), MountStyle::Gasket), GasketCarrier::Pcb);
     let gasket_draft = ConstructionDraft {
         base_revision: accepted.document.revision,
         architecture: gasket_arch.clone(),
-        tray_profile: Some(TrayProfile::LowProfile),
-        tray_rim_height: Some(6.0),
     };
     let gasket_patches = draft_patches(&config, &gasket_draft);
     assert_eq!(gasket_patches.len(), 1);
 
-    // Sequence commit applies multi-patch Tray transition cleanly.
+    // Single-patch commit applies the Tray transition cleanly.
     let mut current_identity = ScopedOwner::new(scope, token, accepted.document.revision);
     for patch in reset_patches {
         let req = MechanicalSettingsRequest {
@@ -1704,8 +1702,13 @@ fn construction_draft_detects_dependent_side_effects_and_commits_sequence() {
         .mechanical
         .as_ref()
         .unwrap();
-    assert_eq!(updated.tray_profile, Some(TrayProfile::Recessed));
-    assert_eq!(updated.tray_rim_height, None);
+    assert_eq!(
+        updated.architecture,
+        EnclosureArchitecture::Tray {
+            profile: TrayProfile::Recessed,
+            rim_height_mm: None,
+        }
+    );
 }
 
 #[test]
@@ -1866,8 +1869,7 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
     use boardstudio_core_mechanical::mechanical::edit::preview_edits;
     use boardstudio_model::mirrored_half::{MirrorDestination, MirroredPair};
     use boardstudio_model::model::{
-        EnclosureArchitecture, Layout, Matrix, MechanicalMount, Operation, OutlineFeature, Pose2,
-        ProjectDoc, Vec2,
+        EnclosureArchitecture, Layout, Matrix, Operation, OutlineFeature, Pose2, ProjectDoc, Vec2,
     };
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
@@ -1928,8 +1930,6 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
         let draft = ConstructionDraft {
             base_revision: accepted.document.revision,
             architecture: next_arch.clone(),
-            tray_profile: config.tray_profile,
-            tray_rim_height: config.tray_rim_height,
         };
         let patches = draft_patches(&config, &draft);
         assert!(!patches.is_empty());
@@ -1981,8 +1981,7 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
 
     // 1. Mirrored split board (Split 42 style: Left authored + Right mirrored).
     let mut mirrored_config = default_mech_config("board");
-    mirrored_config.architecture = Some(EnclosureArchitecture::plate_tab_gasket_default());
-    mirrored_config.mount = MechanicalMount::Gasket;
+    mirrored_config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     let mirrored_doc = TestDoc::new("mirrored-split-preview")
         .board("board", &["a"])
         .part("a", 30.0, 20.0)
@@ -2067,8 +2066,7 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
 
     // 2. Non-mirrored single-region board (Main layout).
     let mut single_config = default_mech_config("board");
-    single_config.architecture = Some(EnclosureArchitecture::plate_tab_gasket_default());
-    single_config.mount = MechanicalMount::Gasket;
+    single_config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     let single_doc = TestDoc::new("single-region-preview")
         .board("board", &["a"])
         .part("a", 0.0, 0.0)
@@ -2115,8 +2113,7 @@ fn gasket_tab_preview_reports_per_half_summaries_and_opens_preview_for_removal()
 
     // 3. Non-mirrored multi-region board (two independent polygons, no MirroredPair).
     let mut multi_config = default_mech_config("board");
-    multi_config.architecture = Some(EnclosureArchitecture::plate_tab_gasket_default());
-    multi_config.mount = MechanicalMount::Gasket;
+    multi_config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     let multi_doc = TestDoc::new("multi-region-preview")
         .board("board", &[])
         .switch_definition()
@@ -2183,7 +2180,7 @@ mod placement_draft_case {
     use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
         PlacementDraft, PlacementEvaluator, PlacementItem, commit_placement_draft,
     };
-    use boardstudio_model::model::{Mount, MountKind, Vec2};
+    use boardstudio_model::model::{ClosureMount, ClosureMountKind, Mount, MountKind, Vec2};
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
     fn boss_mount(id: &str, x: f64, y: f64) -> Mount {
@@ -2229,7 +2226,10 @@ mod placement_draft_case {
     ) {
         let mut config = default_mech_config("board");
         config.mounts = vec![boss_mount("s1", 20.0, 20.0), boss_mount("s2", 60.0, 40.0)];
-        config.closure_mounts = Some(vec![boss_mount("c1", 60.0, 10.0)]);
+        config.closure_mounts = Some(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            boss_mount("c1", 60.0, 10.0),
+        )]);
         let document = TestDoc::new(id)
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -2452,16 +2452,14 @@ mod placement_draft_case {
         };
         assert_eq!(at(&stored.mounts, "s1"), Vec2 { x: 24.0, y: 22.0 });
         assert_eq!(at(&stored.mounts, "s3"), Vec2 { x: 40.0, y: 20.0 });
-        assert_eq!(
-            at(
-                stored
-                    .closure_mounts
-                    .as_deref()
-                    .expect("closure mounts survive"),
-                "c1"
-            ),
-            Vec2 { x: 62.0, y: 12.0 }
-        );
+        let stored_closures: Vec<Mount> = stored
+            .closure_mounts
+            .as_deref()
+            .expect("closure mounts survive")
+            .iter()
+            .map(|entry| entry.mount.clone())
+            .collect();
+        assert_eq!(at(&stored_closures, "c1"), Vec2 { x: 62.0, y: 12.0 });
 
         // One Undo reverts every placement edit together: both collections
         // return to the exact pre-Apply mounts in a single step.
@@ -2505,8 +2503,9 @@ mod magnetic_rail_placement_case {
         PlacementObstacleKind, commit_placement_draft,
     };
     use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketPlacement, GasketStyle,
-        MagneticRailProfile, Mount, PlateMode, ResolvedMagneticRail, Vec2,
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
+        GasketPlacement, GasketStyle, MagneticRailProfile, Mount, PlateMode, ResolvedMagneticRail,
+        Vec2,
     };
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
 
@@ -2519,14 +2518,16 @@ mod magnetic_rail_placement_case {
         std::rc::Rc<MechanicalAssembly>,
     ) {
         let mut config = default_mech_config("board");
-        config.architecture = Some(EnclosureArchitecture::Gasket {
+        config.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Pcb,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(closure),
+            compression: GasketCompressionSpec::poron_default(),
+            closure,
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         let document = TestDoc::new(id)
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -3144,8 +3145,8 @@ mod magnetic_rail_placement_case {
 fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
     use crate::cad_presentation::test_support::{attribute_values, contains_rendered_text};
     use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
-        MechanicalMount, Mount, MountKind, PlateMode, Vec2,
+        CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketCarrier,
+        GasketCompressionSpec, GasketStyle, Mount, MountKind, PlateMode, Vec2,
     };
     use boardstudio_model::model::{MIN_CLOSURE_STEP_HEIGHT_MM, MIN_GASKET_DOWNWARD_TRAVEL_MM};
     use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
@@ -3155,26 +3156,28 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
         with_closure_mount: bool,
     ) -> (VirtualDom, Vec<dioxus::core::Mutation>) {
         let mut mech = boardstudio_web_runtime::test_support::default_mech_config("board");
-        mech.mount = MechanicalMount::Gasket;
-        mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: Some(GasketCompressionSpec::poron_default()),
-            closure: Some(closure),
+            compression: GasketCompressionSpec::poron_default(),
+            closure,
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         if with_closure_mount {
-            mech.closure_mounts = Some(vec![Mount {
-                id: "magnet:outline-0:0".into(),
-                at: Vec2 { x: 20.0, y: 5.0 },
-                kind: MountKind::Hole,
-                hole_diameter: 3.3,
-                boss_diameter: None,
-                height: None,
-            }]);
+            mech.closure_mounts = Some(vec![ClosureMount::new(
+                ClosureMountKind::Magnet,
+                Mount {
+                    id: "magnet:outline-0:0".into(),
+                    at: Vec2 { x: 20.0, y: 5.0 },
+                    kind: MountKind::Hole,
+                    hole_diameter: 3.3,
+                    boss_diameter: None,
+                    height: None,
+                },
+            )]);
         }
         let document = boardstudio_web_runtime::test_support::TestDoc::new("inspector-closure")
             .board("board", &[])
@@ -3319,7 +3322,7 @@ fn inspector_closure_bounds_and_visibility_match_core_closure_kind() {
     // 3. Screws: Closure screws and Closure hardware remain visible; gasket
     // closures are added by saving automatic sites, never free-form.
     let (screws_dom, _) =
-        render_gasket_inspector(CaseClosureSpec::Screws { hardware_id: None }, false);
+        render_gasket_inspector(CaseClosureSpec::default_screws(), false);
     assert!(contains_rendered_text(&screws_dom, "Closure screws"));
     assert!(contains_rendered_text(
         &screws_dom,

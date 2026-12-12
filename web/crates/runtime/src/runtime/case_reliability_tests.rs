@@ -84,7 +84,7 @@ fn two_piece_document() -> ProjectDoc {
     let mut config =
         boardstudio_core_mechanical::mechanical::edit::default_configuration(&document, "board")
             .unwrap();
-    config.architecture = Some(EnclosureArchitecture::TwoPiece {
+    config.architecture = EnclosureArchitecture::TwoPiece {
         spec: TwoPieceSpec {
             bezel_top_height: 8.0,
             bezel_margin: 2.0,
@@ -93,7 +93,7 @@ fn two_piece_document() -> ProjectDoc {
             lip: None,
             blocker: None,
         },
-    });
+    };
     document.mechanical = Some(config);
     document
 }

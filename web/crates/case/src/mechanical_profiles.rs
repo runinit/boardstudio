@@ -97,7 +97,7 @@ pub(crate) fn ManufacturingSection(
                             on_commit: { let id = target.part_id.clone(); move |material| send.send(MechanicalSettingsPatch::SetProcessMaterial { part_id: id.clone(), material }) } }
                         if target.thickness_configurable {
                             NumericField { label: "Finished thickness", unit: "mm", step: 0.1,
-                                value: if process.thickness >= 0.0 { process.thickness } else { target.default_thickness },
+                                value: process.thickness.unwrap_or(target.default_thickness),
                                 // Core allows a zero-thickness process override only for soft elements.
                                 min: if target.role.is_soft_element() { 0.0 } else { 0.1 },
                                 max: boardstudio_model::model::MAX_COORDINATE_MM,

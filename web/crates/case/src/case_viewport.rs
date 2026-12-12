@@ -1511,7 +1511,6 @@ mod tests {
 
         let runtime = new_native_runtime();
         let mut mech = default_mech_config("board");
-        mech.mount = boardstudio_model::model::MechanicalMount::Tray;
         mech.mounts = vec![Mount {
             id: "m1".into(),
             kind: MountKind::Boss,
@@ -1724,23 +1723,22 @@ mod tests {
         use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
         use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
         use boardstudio_model::model::{
-            CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, MechanicalMount,
-            PlateMode,
+            CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
+            GasketStyle, PlateMode,
         };
 
         let runtime = new_native_runtime();
         let mut mech = default_mech_config("board");
-        mech.mount = MechanicalMount::Gasket;
-        mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_magnetic_rails(),
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         let document = TestDoc::new("case-rail-drag")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
@@ -1961,22 +1959,22 @@ mod tests {
         use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
         use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
         use boardstudio_model::model::{
-            EnclosureArchitecture, GasketCarrier, GasketStyle, MechanicalMount, PlateMode,
+            CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec,
+            GasketStyle, PlateMode,
         };
 
         let runtime = new_native_runtime();
         let mut mech = default_mech_config("board");
-        mech.mount = MechanicalMount::Gasket;
-        mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         let document = TestDoc::new("case-gasket-handle-edit")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 80.0 })
@@ -2325,37 +2323,43 @@ mod tests {
         use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
         use boardstudio_core_mechanical::mechanical::change::MechanicalMountCollection as Collection;
         use boardstudio_model::model::{
-            CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, MechanicalMount,
-            Mount, MountKind, PlateMode,
+            CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketCarrier,
+            GasketCompressionSpec, GasketStyle, Mount, MountKind, PlateMode,
         };
 
         let runtime = new_native_runtime();
         let mut mech = default_mech_config("board");
-        mech.mount = MechanicalMount::Gasket;
-        mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::Magnets {
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.15,
                 min_per_half: 4,
-            }),
+            },
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
-        mech.closure_mounts = Some(vec![Mount {
-            id: "magnet:missing-region:0".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.2,
-            boss_diameter: None,
-            height: None,
-        }]);
+        };
+        // The mount pins a region id that does not exist, so the drag can
+        // never snap onto an eligible closure site.
+        let mut missing_region = ClosureMount::new(
+            ClosureMountKind::Magnet,
+            Mount {
+                id: "magnet:missing-region:0".into(),
+                at: Vec2 { x: 10.0, y: 10.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 3.2,
+                boss_diameter: None,
+                height: None,
+            },
+        );
+        missing_region.region_id = Some("missing-region".into());
+        mech.closure_mounts = Some(vec![missing_region]);
         let document = TestDoc::new("failed-mount-drag")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })
@@ -2533,7 +2537,7 @@ mod tests {
         use crate::case_handles::ViewerHandleTarget;
         use crate::mechanical_settings::use_mechanical_settings;
         use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
-        use boardstudio_model::model::MechanicalMount;
+        use boardstudio_model::model::EnclosureArchitecture;
         use boardstudio_web_ui_model::{Workspace, store::use_app_store_test_provider};
 
         // Seed scope for the failed enter (empty runtime has no accepted snapshot).
@@ -2548,9 +2552,7 @@ mod tests {
 
         let runtime = new_native_runtime();
         let mut mech = default_mech_config("board");
-        mech.mount = MechanicalMount::Gasket;
-        mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        mech.architecture = EnclosureArchitecture::plate_tab_gasket_default();
         let document = TestDoc::new("legacy-drag-clears-error")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })

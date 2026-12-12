@@ -186,7 +186,6 @@ fn wired_document() -> ProjectDoc {
         topology: HardwareTopology::Unibody,
         transport: HardwareTransport::None,
         instances: Vec::new(),
-        shared_construction: None,
         pairs: Vec::new(),
         boards: vec![ElectricalBoardConfiguration {
             board_id: "board-a".into(),

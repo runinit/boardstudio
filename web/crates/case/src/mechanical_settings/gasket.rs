@@ -3,13 +3,13 @@
 //! [`MechanicalSettingsPatch::SetArchitecture`] patch; the pure helpers below
 //! keep the untouched axes stable when one axis changes.
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
-use super::{MechanicalSettingsPatch, Sender};
+use super::{Button, ButtonVariant, MechanicalSettingsPatch, Sender};
 use boardstudio_model::model::{
     CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
     MIN_CLOSURE_STEP_HEIGHT_MM, MIN_GASKET_DOWNWARD_TRAVEL_MM, MagneticRailEndCap,
     MagneticRailProfile, PlateMode, ResolvedMagneticRail, min_magnetic_rail_disc_pitch_mm,
 };
-use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
+use boardstudio_web_ui_shared::inspector_fields::NumericField;
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, KeyValueRow, SubSection};
 use dioxus::prelude::*;
 
@@ -39,11 +39,11 @@ pub(crate) enum ClosureKind {
 }
 
 /// The closure the compiler builds: only `Magnets` and `MagneticRails` branch to
-/// magnetic closures, so an absent or snap closure reads as outboard screws.
-pub(crate) fn closure_kind(closure: Option<&CaseClosureSpec>) -> ClosureKind {
+/// magnetic closures, so a snap closure reads as outboard screws.
+pub(crate) fn closure_kind(closure: &CaseClosureSpec) -> ClosureKind {
     match closure {
-        Some(CaseClosureSpec::Magnets { .. }) => ClosureKind::Magnets,
-        Some(CaseClosureSpec::MagneticRails { .. }) => ClosureKind::MagneticRails,
+        CaseClosureSpec::Magnets { .. } => ClosureKind::Magnets,
+        CaseClosureSpec::MagneticRails { .. } => ClosureKind::MagneticRails,
         _ => ClosureKind::Screws,
     }
 }
@@ -52,25 +52,20 @@ pub(crate) fn closure_kind(closure: Option<&CaseClosureSpec>) -> ClosureKind {
 /// the curated defaults when the kind changes. Switching between the two magnetic
 /// closures carries the shared interlocking step lip (step height and radial
 /// clearance) and the blind pocket depth, so a tuned lip survives the switch.
-pub(crate) fn closure_for_kind(
-    current: Option<&CaseClosureSpec>,
-    kind: ClosureKind,
-) -> CaseClosureSpec {
+pub(crate) fn closure_for_kind(current: &CaseClosureSpec, kind: ClosureKind) -> CaseClosureSpec {
     match (current, kind) {
-        (Some(existing @ CaseClosureSpec::Screws { .. }), ClosureKind::Screws) => existing.clone(),
-        (Some(existing @ CaseClosureSpec::Magnets { .. }), ClosureKind::Magnets) => {
-            existing.clone()
-        }
-        (Some(existing @ CaseClosureSpec::MagneticRails { .. }), ClosureKind::MagneticRails) => {
+        (existing @ CaseClosureSpec::Screws { .. }, ClosureKind::Screws) => existing.clone(),
+        (existing @ CaseClosureSpec::Magnets { .. }, ClosureKind::Magnets) => existing.clone(),
+        (existing @ CaseClosureSpec::MagneticRails { .. }, ClosureKind::MagneticRails) => {
             existing.clone()
         }
         (
-            Some(CaseClosureSpec::MagneticRails {
+            CaseClosureSpec::MagneticRails {
                 strip_depth_mm,
                 step_height_mm,
                 radial_clearance_mm,
                 ..
-            }),
+            },
             ClosureKind::Magnets,
         ) => {
             let mut next = default_magnets();
@@ -88,12 +83,12 @@ pub(crate) fn closure_for_kind(
             next
         }
         (
-            Some(CaseClosureSpec::Magnets {
+            CaseClosureSpec::Magnets {
                 depth_mm,
                 step_height_mm,
                 radial_clearance_mm,
                 ..
-            }),
+            },
             ClosureKind::MagneticRails,
         ) => {
             let mut next = CaseClosureSpec::default_magnetic_rails();
@@ -110,7 +105,7 @@ pub(crate) fn closure_for_kind(
             }
             next
         }
-        (_, ClosureKind::Screws) => CaseClosureSpec::Screws { hardware_id: None },
+        (_, ClosureKind::Screws) => CaseClosureSpec::default_screws(),
         (_, ClosureKind::Magnets) => default_magnets(),
         (_, ClosureKind::MagneticRails) => CaseClosureSpec::default_magnetic_rails(),
     }
@@ -196,18 +191,14 @@ fn closure_commit<V: 'static>(
 ) -> impl FnMut(V) + 'static {
     let architecture = architecture.clone();
     move |value| {
-        let EnclosureArchitecture::Gasket {
-            closure: Some(closure),
-            ..
-        } = &architecture
-        else {
+        let EnclosureArchitecture::Gasket { closure, .. } = &architecture else {
             return;
         };
         let mut next = closure.clone();
         mutate(&mut next, value);
-        send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-            with_closure(&architecture, Some(next)),
-        )));
+        send.send(MechanicalSettingsPatch::SetArchitecture(
+            with_closure(&architecture, next),
+        ));
     }
 }
 
@@ -308,6 +299,8 @@ pub(crate) fn with_gasket_style(
             plate_mode,
             compression,
             closure,
+            tuning,
+            pad,
             ..
         } => {
             let plate_mode =
@@ -324,6 +317,8 @@ pub(crate) fn with_gasket_style(
                 plate_mode,
                 compression: compression.clone(),
                 closure: closure.clone(),
+                tuning: tuning.clone(),
+                pad: pad.clone(),
             }
         }
         other => other.clone(),
@@ -341,6 +336,8 @@ pub(crate) fn with_carrier(
             plate_mode,
             compression,
             closure,
+            tuning,
+            pad,
             ..
         } => {
             let style =
@@ -365,6 +362,8 @@ pub(crate) fn with_carrier(
                 plate_mode,
                 compression: compression.clone(),
                 closure: closure.clone(),
+                tuning: tuning.clone(),
+                pad: pad.clone(),
             }
         }
         other => other.clone(),
@@ -383,6 +382,8 @@ pub(crate) fn with_plate_mode(
             carrier,
             compression,
             closure,
+            tuning,
+            pad,
             ..
         } => EnclosureArchitecture::Gasket {
             style: *style,
@@ -391,6 +392,8 @@ pub(crate) fn with_plate_mode(
             carrier: *carrier,
             compression: compression.clone(),
             closure: closure.clone(),
+            tuning: tuning.clone(),
+            pad: pad.clone(),
         },
         other => other.clone(),
     }
@@ -398,7 +401,7 @@ pub(crate) fn with_plate_mode(
 
 pub(crate) fn with_closure(
     architecture: &EnclosureArchitecture,
-    closure: Option<CaseClosureSpec>,
+    closure: CaseClosureSpec,
 ) -> EnclosureArchitecture {
     match architecture {
         EnclosureArchitecture::Gasket {
@@ -407,6 +410,8 @@ pub(crate) fn with_closure(
             carrier,
             plate_mode,
             compression,
+            tuning,
+            pad,
             ..
         } => EnclosureArchitecture::Gasket {
             style: *style,
@@ -415,6 +420,8 @@ pub(crate) fn with_closure(
             carrier: *carrier,
             plate_mode: *plate_mode,
             compression: compression.clone(),
+            tuning: tuning.clone(),
+            pad: pad.clone(),
         },
         other => other.clone(),
     }
@@ -422,7 +429,7 @@ pub(crate) fn with_closure(
 
 pub(crate) fn with_compression(
     architecture: &EnclosureArchitecture,
-    compression: Option<GasketCompressionSpec>,
+    compression: GasketCompressionSpec,
 ) -> EnclosureArchitecture {
     match architecture {
         EnclosureArchitecture::Gasket {
@@ -431,6 +438,8 @@ pub(crate) fn with_compression(
             carrier,
             plate_mode,
             closure,
+            tuning,
+            pad,
             ..
         } => EnclosureArchitecture::Gasket {
             style: *style,
@@ -439,6 +448,8 @@ pub(crate) fn with_compression(
             carrier: *carrier,
             plate_mode: *plate_mode,
             closure: closure.clone(),
+            tuning: tuning.clone(),
+            pad: pad.clone(),
         },
         other => other.clone(),
     }
@@ -452,11 +463,11 @@ fn commit_compression(
     let EnclosureArchitecture::Gasket { compression, .. } = &architecture else {
         return;
     };
-    let mut next = compression.clone().unwrap_or_else(default_compression);
+    let mut next = compression.clone();
     mutate(&mut next);
-    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-        with_compression(&architecture, Some(next)),
-    )));
+    send.send(MechanicalSettingsPatch::SetArchitecture(
+        with_compression(&architecture, next),
+    ));
 }
 
 fn compression_commit(
@@ -488,7 +499,26 @@ pub(crate) fn GasketSection(
     else {
         return rsx! {};
     };
-    let active_closure = closure_kind(closure.as_ref());
+    let active_closure = closure_kind(closure);
+    // Hoisted out of `rsx!`: struct patterns with `{ .. }` inside `if let`
+    // confuse the template parser, so match in plain Rust first.
+    let magnet_spec = match closure {
+        spec @ CaseClosureSpec::Magnets { .. } => Some(spec.clone()),
+        _ => None,
+    };
+    let rail_spec = match closure {
+        spec @ CaseClosureSpec::MagneticRails { .. } => Some(spec.clone()),
+        _ => None,
+    };
+    let compression_spec = compression.clone();
+    let reset_compression = {
+        let architecture = architecture.clone();
+        move |_| {
+            send.send(MechanicalSettingsPatch::SetArchitecture(
+                with_compression(&architecture, default_compression()),
+            ));
+        }
+    };
     let carrier_choices = vec![
         VisualChoice::new(
             GasketCarrier::Pcb,
@@ -550,9 +580,9 @@ pub(crate) fn GasketSection(
             on_select: {
                 let architecture = architecture.clone();
                 move |next| {
-                    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
+                    send.send(MechanicalSettingsPatch::SetArchitecture(
                         with_gasket_style(&architecture, next),
-                    )));
+                    ));
                 }
             },
         }
@@ -564,71 +594,60 @@ pub(crate) fn GasketSection(
                 let architecture = architecture.clone();
                 let closure = closure.clone();
                 move |next| {
-                    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                        with_closure(
-                            &architecture,
-                            Some(closure_for_kind(closure.as_ref(), next)),
-                        ),
+                    send.send(MechanicalSettingsPatch::SetArchitecture(with_closure(
+                        &architecture,
+                        closure_for_kind(&closure, next),
                     )));
                 }
             },
         }
-        if let Some(spec @ CaseClosureSpec::Magnets { .. }) = closure.clone() {
+        if let Some(spec) = magnet_spec {
             MagnetClosureFields { architecture: architecture.clone(), spec, send }
         }
-        if let Some(spec @ CaseClosureSpec::MagneticRails { .. }) = closure.clone() {
+        if let Some(spec) = rail_spec {
             MagneticRailFields { architecture: architecture.clone(), spec, summary: rail_summary, send }
         }
-        ToggleField {
-            label: "Custom compression",
-            checked: compression.is_some(),
-            on_commit: {
-                let architecture = architecture.clone();
-                move |enabled: bool| {
-                    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-                        with_compression(&architecture, enabled.then(default_compression)),
-                    )));
-                }
-            },
+        Button {
+            variant: ButtonVariant::Secondary,
+            onclick: reset_compression,
+            "Reset compression to default"
         }
-        if let Some(spec) = compression.clone() {
-            div { class: "od-field-row",
-                NumericField {
-                    label: "Free thickness",
-                    unit: "mm",
-                    value: spec.free_thickness_mm,
-                    min: 0.5,
-                    max: 6.0,
-                    step: 0.1,
-                    on_commit: compression_commit(send, &architecture, |spec, v| spec.free_thickness_mm = v),
-                }
-                NumericField {
-                    label: "Preload",
-                    unit: "%",
-                    value: spec.preload_ratio * 100.0,
-                    min: 0.0,
-                    max: 45.0,
-                    step: 1.0,
-                    on_commit: compression_commit(send, &architecture, |spec, v| spec.preload_ratio = v / 100.0),
-                }
-                NumericField {
-                    label: "Downward travel",
-                    unit: "mm",
-                    value: spec.downward_travel_mm,
-                    min: MIN_GASKET_DOWNWARD_TRAVEL_MM,
-                    max: 2.0,
-                    step: 0.05,
-                    on_commit: compression_commit(send, &architecture, |spec, v| spec.downward_travel_mm = v),
-                }
-                NumericField {
-                    label: "Upward travel",
-                    unit: "mm",
-                    value: spec.upward_travel_mm,
-                    min: 0.0,
-                    max: 2.0,
-                    step: 0.05,
-                    on_commit: compression_commit(send, &architecture, |spec, v| spec.upward_travel_mm = v),
-                }
+        div { class: "od-field-row",
+            NumericField {
+                label: "Free thickness",
+                unit: "mm",
+                value: compression_spec.free_thickness_mm,
+                min: 0.5,
+                max: 6.0,
+                step: 0.1,
+                on_commit: compression_commit(send, &architecture, |spec, v| spec.free_thickness_mm = v),
+            }
+            NumericField {
+                label: "Preload",
+                unit: "%",
+                value: compression_spec.preload_ratio * 100.0,
+                min: 0.0,
+                max: 45.0,
+                step: 1.0,
+                on_commit: compression_commit(send, &architecture, |spec, v| spec.preload_ratio = v / 100.0),
+            }
+            NumericField {
+                label: "Downward travel",
+                unit: "mm",
+                value: compression_spec.downward_travel_mm,
+                min: MIN_GASKET_DOWNWARD_TRAVEL_MM,
+                max: 2.0,
+                step: 0.05,
+                on_commit: compression_commit(send, &architecture, |spec, v| spec.downward_travel_mm = v),
+            }
+            NumericField {
+                label: "Upward travel",
+                unit: "mm",
+                value: compression_spec.upward_travel_mm,
+                min: 0.0,
+                max: 2.0,
+                step: 0.05,
+                on_commit: compression_commit(send, &architecture, |spec, v| spec.upward_travel_mm = v),
             }
         }
     }
@@ -749,10 +768,10 @@ fn MagneticRailFields(
                     let architecture = architecture.clone();
                     let spec = spec.clone();
                     move |kind| {
-                        send.send(MechanicalSettingsPatch::SetArchitecture(Some(with_closure(
+                        send.send(MechanicalSettingsPatch::SetArchitecture(with_closure(
                             &architecture,
-                            Some(with_rail_profile(&spec, kind)),
-                        ))));
+                            with_rail_profile(&spec, kind),
+                        )));
                     }
                 },
             }
@@ -895,7 +914,7 @@ mod closure_tests {
             step_height_mm,
             radial_clearance_mm,
             ..
-        } = closure_for_kind(Some(&tuned), ClosureKind::MagneticRails)
+        } = closure_for_kind(&tuned, ClosureKind::MagneticRails)
         else {
             panic!("rails");
         };
@@ -903,13 +922,13 @@ mod closure_tests {
             (strip_depth_mm, step_height_mm, radial_clearance_mm),
             (2.6, 2.4, 0.3)
         );
-        let rails = closure_for_kind(Some(&tuned), ClosureKind::MagneticRails);
+        let rails = closure_for_kind(&tuned, ClosureKind::MagneticRails);
         let CaseClosureSpec::Magnets {
             depth_mm,
             step_height_mm,
             radial_clearance_mm,
             ..
-        } = closure_for_kind(Some(&rails), ClosureKind::Magnets)
+        } = closure_for_kind(&rails, ClosureKind::Magnets)
         else {
             panic!("magnets");
         };
@@ -917,10 +936,7 @@ mod closure_tests {
             (depth_mm, step_height_mm, radial_clearance_mm),
             (2.6, 2.4, 0.3)
         );
-        assert_eq!(
-            closure_for_kind(Some(&rails), ClosureKind::MagneticRails),
-            rails
-        );
+        assert_eq!(closure_for_kind(&rails, ClosureKind::MagneticRails), rails);
     }
 
     #[test]

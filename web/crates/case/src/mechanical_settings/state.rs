@@ -103,7 +103,7 @@ pub(crate) struct MechanicalSceneData {
     pub(crate) fit_parts: Rc<[MechanicalFitPart]>,
     pub(crate) fit_parts_resolved: bool,
     pub(crate) hardware_mounts: Rc<[MechanicalMountChoice]>,
-    pub(crate) suggested_mounts: Rc<[Mount]>,
+    pub(crate) suggested_mounts: Rc<[ClosureMount]>,
     pub(crate) suggested_suspension_mounts: Rc<[Mount]>,
     pub(crate) findings: Rc<[Finding]>,
     pub(crate) assembly: Option<Rc<MechanicalAssembly>>,
@@ -327,7 +327,7 @@ pub fn use_mechanical_settings(
     );
     let internal_gasket = configuration
         .as_ref()
-        .is_some_and(|config| config.internal_gasket.is_some());
+        .is_some_and(|config| config.architecture.is_gasket());
     let on_request = use_settings_request(&runtime, hole.definition, feedback);
 
     let generation_ready = current.as_ref().is_some_and(|(accepted, _)| {

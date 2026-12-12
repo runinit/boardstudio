@@ -2,16 +2,16 @@ use super::*;
 use boardstudio_model::model::{
     Board, GasketPlacement, HardwareConfiguration, HardwareTopology, HardwareTransport,
     MechanicalConstructionOwnership, MechanicalFeatureValue, MechanicalGasketAnchor,
-    MechanicalGasketLayout, MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance, Vec2,
+    MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance, Vec2,
 };
 use serde_json::json;
 
 fn configuration(board_id: &str) -> MechanicalConfiguration {
     serde_json::from_value(json!({
-        "boardId": board_id, "method":"printed", "mount":"tray",
-        "integratedPlateFrame":false, "bottomStyle":"shell", "middleFrame":false,
+        "boardId": board_id, "method":"printed",
+        "architecture": {"kind":"tray", "profile":"recessed", "rimHeightMm":null},
         "plateThickness":1.5, "plateFoamThickness":3.0, "pcbThickness":1.6,
-        "bottomFoamThickness":2.0, "batteryHeight":0.0, "bottomThickness":3.0,
+        "bottomFoamThickness":2.0, "bottomThickness":3.0,
         "plateToPcb":3.5, "wallThickness":2.0, "clearance":0.3,
         "mounts":[], "closureMounts":[], "profiles":[]
     }))
@@ -58,21 +58,6 @@ fn anchor(id: &str, fraction: f64) -> MechanicalGasketAnchor {
     }
 }
 
-fn gasket_layout(supports: Vec<MechanicalGasketAnchor>) -> MechanicalGasketLayout {
-    MechanicalGasketLayout {
-        auto_size: None,
-        adhesive_thickness: None,
-        minimum_foam_thickness: None,
-        preset_id: None,
-        material: None,
-        length: 80.0,
-        width: 3.0,
-        thickness: 2.0,
-        compression: 0.15,
-        supports,
-    }
-}
-
 fn linked_feature(
     id: &str,
     kind: MechanicalFeatureKind,
@@ -116,10 +101,10 @@ fn document() -> ProjectDoc {
     let mut left = configuration("board");
     left.mounts = vec![mount("mount-1-left", 2.0, 3.0)];
     left.openings = Some(vec![]);
-    left.gasket_layout = Some(gasket_layout(vec![anchor("support-1-left", 0.25)]));
+    left.gasket_supports = vec![anchor("support-1-left", 0.25)];
     let mut right = configuration("board");
     right.mounts = vec![mount("mount-1-right", -2.0, 3.0)];
-    right.gasket_layout = Some(gasket_layout(vec![anchor("support-1-right", 0.25)]));
+    right.gasket_supports = vec![anchor("support-1-right", 0.25)];
     let pair = MechanicalMirrorPair {
         id: "pair-1".into(),
         members: ["left".into(), "right".into()],
@@ -128,7 +113,7 @@ fn document() -> ProjectDoc {
             rotation: 0.0,
         },
         construction: features::shared_construction(&left),
-        construction_source: None,
+        construction_source: "left".into(),
         halves: None,
         features: vec![
             linked_feature(
@@ -180,7 +165,6 @@ fn document() -> ProjectDoc {
             },
         ],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![pair],
     });
     doc
@@ -295,7 +279,6 @@ fn independent_halves() -> ProjectDoc {
             },
         ],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
     doc
@@ -355,7 +338,8 @@ fn the_reviewed_choices_become_the_link_payload_the_review_shows() {
     assert_eq!(members, ["left".to_string(), "right".to_string()]);
     assert_eq!(payload_mapping, mapping);
     assert_eq!(
-        construction_source, "right",
+        construction_source.as_str(),
+        "right",
         "the construction source follows the review's choice"
     );
     assert_eq!(
@@ -376,7 +360,7 @@ fn the_reviewed_choices_become_the_link_payload_the_review_shows() {
     else {
         panic!("a reviewed link is a LinkMirrorPair");
     };
-    assert_eq!(construction_source, "left");
+    assert_eq!(construction_source.as_str(), "left");
     assert_eq!(
         correspondences[0].source_instance_id.as_deref(),
         Some("right"),

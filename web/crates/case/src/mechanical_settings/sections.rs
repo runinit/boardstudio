@@ -2,7 +2,9 @@ use super::visual_cards::{
     CaseSectionDiagram, CaseSectionPreview, VisualChoice, VisualChoicePicker,
 };
 use super::*;
-use boardstudio_model::model::{BATTERY_PRESETS, CaseClosureSpec, EnclosureArchitecture, Vec3};
+use boardstudio_model::model::{
+    BATTERY_PRESETS, CaseClosureSpec, ClosureMount, EnclosureArchitecture, Vec3,
+};
 
 /// Hardware Placement review panel; bound to the scoped placement-draft controller in Pass XD.
 #[path = "hardware_placement.rs"]
@@ -99,8 +101,8 @@ pub(super) fn CaseBuildSummary(
         .iter()
         .find_map(|(method, label, ..)| (*method == config.method).then_some(*label))
         .unwrap_or("Default process");
-    let detail = match config.architecture.as_ref() {
-        Some(EnclosureArchitecture::Gasket { carrier, style, .. }) => {
+    let detail = match &config.architecture {
+        EnclosureArchitecture::Gasket { carrier, style, .. } => {
             format!(
                 "{} · {process}",
                 super::gasket::gasket_summary(*carrier, *style)
@@ -266,7 +268,7 @@ pub(super) fn OpeningsHardwareSection(
     mechanical_state: MechanicalState,
     hole_loaded: bool,
     closure_init_available: bool,
-    suggested: Rc<[Mount]>,
+    suggested: Rc<[ClosureMount]>,
     suggested_suspension_mounts: Rc<[Mount]>,
     gasket_supports: Rc<[MechanicalGasketSupportRow]>,
     fit_parts: Rc<[MechanicalFitPart]>,
@@ -278,9 +280,9 @@ pub(super) fn OpeningsHardwareSection(
     send: Sender,
 ) -> Element {
     let openings = config.openings.as_deref().unwrap_or_default();
-    let is_gasket = boardstudio_core_mechanical::mechanical::types::is_gasket_architecture(&config);
+    let is_gasket = config.architecture.is_gasket();
     let closure = match &config.architecture {
-        Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.as_ref(),
+        EnclosureArchitecture::Gasket { closure, .. } => Some(closure),
         _ => None,
     };
     let is_magnets = matches!(closure, Some(CaseClosureSpec::Magnets { .. }));
@@ -313,7 +315,7 @@ pub(super) fn OpeningsHardwareSection(
                 finding_key: "opening".to_owned(),
                 CaseOpeningsBody { config: config.clone(), auto_ports, editable, send }
             }
-            if config.mount != MechanicalMount::Gasket {
+            if !config.architecture.is_gasket() {
                 MountSection {
                     collection: MechanicalMountCollection::Suspension,
                     label: "Suspension mounts",
@@ -337,7 +339,10 @@ pub(super) fn OpeningsHardwareSection(
                 MountSection {
                     collection: MechanicalMountCollection::Closure,
                     label: closure_label,
-                    mounts: config.active_closure_mounts().cloned().collect(),
+                    mounts: config
+                        .active_closure_mounts()
+                        .map(|entry| entry.mount.clone())
+                        .collect(),
                     allow_add: !is_gasket,
                     magnet_pockets: is_magnets,
                     editable,
@@ -347,7 +352,7 @@ pub(super) fn OpeningsHardwareSection(
             SubSection {
                 title: "Suggested mount locations".to_owned(),
                 badge: (!suggested.is_empty()).then(|| suggested.len().to_string()),
-                SuggestedMountsBody { suggested, internal_gasket: is_gasket, editable, send }
+                SuggestedMountsBody { suggested, is_gasket, editable, send }
             }
             if is_gasket {
                 SubSection {
@@ -356,10 +361,15 @@ pub(super) fn OpeningsHardwareSection(
                     GasketSupportsBody { gasket_supports, on_select_layer, editable, send }
                 }
             }
-            if let Some(internal) = config.internal_gasket.as_ref()
-                && !(is_magnets || is_magnetic_rails)
+            // Screw hardware is live whenever the gasket uses screw closures
+            // (ADR-0043): the closure spec carries the hardware directly, so
+            // gasket projects created via `SetArchitecture` show these controls.
+            if let EnclosureArchitecture::Gasket {
+                closure: CaseClosureSpec::Screws { hardware, .. },
+                ..
+            } = &config.architecture
             {
-                ClosureHardwareSection { hardware: internal.hardware.clone(), editable, send }
+                ClosureHardwareSection { hardware: (**hardware).clone(), editable, send }
             }
             HardwareAndFitsSection {
                 configuration: config.clone(),
@@ -382,14 +392,14 @@ fn FoamAllowancesBody(config: Rc<MechanicalConfiguration>, send: Sender) -> Elem
         {
             let is_sandwich = matches!(
                 config.architecture,
-                Some(boardstudio_model::model::EnclosureArchitecture::Sandwich { .. })
+                boardstudio_model::model::EnclosureArchitecture::Sandwich { .. }
             );
             let is_plateless = matches!(
                 config.architecture,
-                Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+                boardstudio_model::model::EnclosureArchitecture::Gasket {
                     plate_mode: boardstudio_model::model::PlateMode::Plateless,
                     ..
-                })
+                }
             );
             let plate_foam_disabled_reason = if is_sandwich {
                 Some("Foam layers are not generated for stacked sandwich cases.".to_owned())
@@ -539,8 +549,8 @@ fn CaseOpeningsBody(
 
 #[component]
 fn SuggestedMountsBody(
-    suggested: Rc<[Mount]>,
-    internal_gasket: bool,
+    suggested: Rc<[ClosureMount]>,
+    is_gasket: bool,
     editable: bool,
     send: Sender,
 ) -> Element {
@@ -549,11 +559,11 @@ fn SuggestedMountsBody(
             if suggested.is_empty() {
                 p { class: "od-hint", "Resolve the current geometry to see clearance-tested mounting locations." }
             } else {
-                for (index, mount) in suggested.iter().enumerate() { span { key: "{mount.id}", class: "text-xs tabular-nums", "{index + 1}: X {mount.at.x:.1}, Y {mount.at.y:.1} mm" } }
-                if internal_gasket {
+                for (index, mount) in suggested.iter().enumerate() { span { key: "{mount.mount.id}", class: "text-xs tabular-nums", "{index + 1}: X {mount.mount.at.x:.1}, Y {mount.mount.at.y:.1} mm" } }
+                if is_gasket {
                     Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AdoptClosurePositions(mounts.clone())) }, "Adopt closure positions" }
                 } else {
-                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection: MechanicalMountCollection::Suspension, mounts: mounts.clone() }) }, "Adopt suggested mounts" }
+                    Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::SetMountCollection { collection: MechanicalMountCollection::Suspension, mounts: mounts.iter().map(|mount| mount.mount.clone()).collect() }) }, "Adopt suggested mounts" }
                     Button { variant: ButtonVariant::Secondary, onclick: { let mounts = suggested.to_vec(); move |_| send.send(MechanicalSettingsPatch::AddSuggestedClosureMounts(mounts.clone())) }, "Add suggested closure screws" }
                 }
             }

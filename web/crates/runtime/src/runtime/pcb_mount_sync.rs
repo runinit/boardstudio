@@ -168,7 +168,7 @@ fn adoption_needed(
         || desired != &existing.holes
         || assembly.closure_holes_blocking_fabrication()
         || (configuration.effective_closure_mounts().is_none()
-            && configuration.mount != boardstudio_model::model::MechanicalMount::Gasket
+            && !configuration.architecture.is_gasket()
             && !assembly.suggested_mounts.is_empty())
 }
 
@@ -264,7 +264,13 @@ mod tests {
                     Vec2 { x: -8., y: 8. },
                 ];
                 let mut config = default_mech_config("board");
-                config.mount = boardstudio_model::model::MechanicalMount::Rigid;
+                config.architecture =
+                    boardstudio_model::model::EnclosureArchitecture::Rigid {
+                        integrated_plate_frame: false,
+                        bottom_style:
+                            boardstudio_model::model::MechanicalBottomStyle::Shell,
+                        middle_frame: false,
+                    };
                 document.mechanical = Some(config);
             })
             .build()
@@ -416,7 +422,6 @@ mod tests {
             topology: boardstudio_model::model::HardwareTopology::Split,
             transport: boardstudio_model::model::HardwareTransport::None,
             boards: vec![],
-            shared_construction: None,
             instances: vec![boardstudio_model::model::PhysicalBoardInstance {
                 id: "right-flipped".into(),
                 name: "Right".into(),
@@ -429,7 +434,13 @@ mod tests {
                     boardstudio_model::model::MechanicalConstructionOwnership::Local,
                 mechanical: Some({
                     let mut config = default_mech_config("board");
-                    config.mount = boardstudio_model::model::MechanicalMount::Rigid;
+                    config.architecture =
+                        boardstudio_model::model::EnclosureArchitecture::Rigid {
+                            integrated_plate_frame: false,
+                            bottom_style:
+                                boardstudio_model::model::MechanicalBottomStyle::Shell,
+                            middle_frame: false,
+                        };
                     config
                 }),
                 mechanical_disabled: false,
@@ -504,20 +515,18 @@ mod tests {
 
             let mut switched = (*adopted.document).clone();
             let cfg = switched.mechanical.as_mut().unwrap();
-            cfg.mount = boardstudio_model::model::MechanicalMount::Gasket;
             cfg.wall_thickness = 4.0;
-            cfg.internal_gasket =
-                Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-            cfg.gasket_layout =
-                Some(boardstudio_core_mechanical::mechanical::default_gasket_layout());
-            cfg.architecture = Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+            cfg.architecture = boardstudio_model::model::EnclosureArchitecture::Gasket {
                 style: boardstudio_model::model::GasketStyle::PoronStrip,
                 carrier: boardstudio_model::model::GasketCarrier::Pcb,
                 plate_mode: boardstudio_model::model::PlateMode::Plated,
-                compression: None,
-                closure: Some(closure),
+                compression:
+                    boardstudio_model::model::GasketCompressionSpec::poron_default(),
+                closure,
+                tuning: boardstudio_model::model::GasketTuningSpec::default(),
+                pad: boardstudio_model::model::GasketPadSpec::default(),
                 two_piece: None,
-            });
+            };
 
             let runtime = Runtime::new().unwrap();
             runtime.open_project(switched).unwrap();
@@ -571,7 +580,7 @@ mod tests {
                 rotation: 0.0,
             },
             construction: shared,
-            construction_source: Some("left".into()),
+            construction_source: "left".into(),
             halves: None,
             features: Vec::new(),
         };
@@ -581,8 +590,11 @@ mod tests {
                 id: stale_magnet.id.clone(),
                 kind: boardstudio_model::model::MechanicalFeatureKind::ClosureMount,
                 author: "left".into(),
-                value: boardstudio_model::model::MechanicalFeatureValue::Mount {
-                    mount: stale_magnet,
+                value: boardstudio_model::model::MechanicalFeatureValue::ClosureMount {
+                    closure: boardstudio_model::model::ClosureMount::new(
+                        boardstudio_model::model::ClosureMountKind::Magnet,
+                        stale_magnet,
+                    ),
                 },
                 members: Vec::new(),
             },
@@ -607,7 +619,6 @@ mod tests {
             topology: boardstudio_model::model::HardwareTopology::Split,
             transport: boardstudio_model::model::HardwareTransport::None,
             boards: Vec::new(),
-            shared_construction: None,
             instances: vec![inst("left", "left", false), inst("right", "right", true)],
             pairs: vec![pair],
         });
