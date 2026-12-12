@@ -516,6 +516,7 @@ pub fn attach_board_supports(
                 points: circle(support.at, support.hole_diameter, false),
                 hole: true,
             });
+            rebuild_pcb_reference_ops(pcb_reference);
             let mut standoff = crate::mechanical::profiles::plate_case_ir(
                 doc.revision,
                 format!("module-standoff/{}/{}", module.id, support.mount_id),
@@ -535,6 +536,31 @@ pub fn attach_board_supports(
                 ],
             );
             standoff.body.role = BodyRole::Spacer;
+            // Standoffs are preparable BodyOp solids: carry the annulus as an
+            // Extrude so kernel preparation accepts them.
+            if let Ok(groups) =
+                crate::case::group_outer_and_holes(&standoff.contours, &standoff.body.id)
+            {
+                let z = standoff.body.z.unwrap_or(0.0);
+                standoff.body.ops = groups
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (outer, holes))| BodyOp::Extrude {
+                        id: format!("standoff:{index}"),
+                        outer: ExactRing::from_polygon(&outer),
+                        holes: holes
+                            .iter()
+                            .map(|hole| ExactRing::from_polygon(hole))
+                            .collect(),
+                        z_min: z,
+                        z_max: z + standoff.body.thickness,
+                        semantic: None,
+                    })
+                    .collect();
+                if standoff.body.ops.len() > 1 {
+                    standoff.body.allow_multi_shell = true;
+                }
+            }
             bodies.push(standoff);
         }
     }
@@ -571,15 +597,72 @@ fn support_contacts_body(body: &CaseIR, support: &ModuleSupportGeometry) -> bool
 }
 
 fn support_contact_area(body: &CaseIR, support: &ModuleSupportGeometry) -> f64 {
-    let Ok(prepared) = crate::case::prepare(&CaseAssemblyIR {
+    // BodyOp bodies prepare with empty planar regions; their slab footprint
+    // is inferred via BodyDetails. Raw contour bodies (module PCB material)
+    // fall back to direct grouping.
+    if let Ok(prepared) = crate::case::prepare(&CaseAssemblyIR {
         revision: body.revision,
         bodies: vec![body.clone()],
-    }) else {
+    })
+        && let Some(prepared) = prepared.bodies.first()
+    {
+        let details = BodyDetails::new(prepared);
+        if !details.regions.is_empty() {
+            return contact_area_from_regions(
+                details.regions.iter().map(|region| {
+                    (
+                        region.outer.as_ref(),
+                        region.holes.iter().map(|hole| hole.as_ref()).collect(),
+                    )
+                }),
+                support,
+            );
+        }
+    }
+    let Ok(groups) = crate::case::group_outer_and_holes(&body.contours, &body.body.id) else {
         return 0.0;
     };
-    let Some(prepared) = prepared.bodies.first() else {
-        return 0.0;
+    contact_area_from_regions(
+        groups
+            .iter()
+            .map(|(outer, holes)| (outer.as_slice(), holes.iter().map(Vec::as_slice).collect())),
+        support,
+    )
+}
+
+/// Rebuild the host PCB reference Extrude ops after a new drill contour is
+/// pushed so contact checks see the current material.
+fn rebuild_pcb_reference_ops(pcb_reference: &mut CaseIR) {
+    let Ok(groups) =
+        crate::case::group_outer_and_holes(&pcb_reference.contours, &pcb_reference.body.id)
+    else {
+        return;
     };
+    let z = pcb_reference.body.z.unwrap_or(0.0);
+    pcb_reference.body.ops = groups
+        .into_iter()
+        .enumerate()
+        .map(|(index, (outer, holes))| BodyOp::Extrude {
+            id: format!("plate:{index}"),
+            outer: ExactRing::from_polygon(&outer),
+            holes: holes
+                .iter()
+                .map(|hole| ExactRing::from_polygon(hole))
+                .collect(),
+            z_min: z,
+            z_max: z + pcb_reference.body.thickness,
+            semantic: None,
+        })
+        .collect();
+    if pcb_reference.body.ops.len() > 1 {
+        pcb_reference.body.allow_multi_shell = true;
+    }
+}
+
+fn contact_area_from_regions<'a>(
+    regions: impl Iterator<Item = (&'a [Vec2], Vec<&'a [Vec2]>)>,
+    support: &ModuleSupportGeometry,
+) -> f64 {
     let annulus = vec![
         Contour {
             points: circle(support.at, support.outer_diameter, true),
@@ -591,13 +674,13 @@ fn support_contact_area(body: &CaseIR, support: &ModuleSupportGeometry) -> f64 {
         },
     ];
     let mut contact_area = 0.0;
-    for region in &prepared.regions {
+    for (outer, holes) in regions {
         let mut material = vec![Contour {
-            points: region.outer.clone(),
+            points: outer.to_vec(),
             hole: false,
         }];
-        material.extend(region.holes.iter().map(|hole| Contour {
-            points: hole.clone(),
+        material.extend(holes.into_iter().map(|hole| Contour {
+            points: hole.to_vec(),
             hole: true,
         }));
         let contact = intersect_contours(&annulus, &material);

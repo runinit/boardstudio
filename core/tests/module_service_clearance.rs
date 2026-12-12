@@ -1,5 +1,6 @@
 use crate::support::fixture::request;
 use boardstudio_core::CoreEngine;
+use boardstudio_core::model::Contour;
 use serde_json::{Value, json};
 
 fn splitter() -> Value {
@@ -39,39 +40,27 @@ fn splitter_service_clearance_is_bounded_and_preserves_only_holes_that_survive_o
 
     // The real source has 2.2 mm mount holes, 1.1 mm pad drills, and 0.3 mm vias.
     // At 1 mm positive clearance, the latter holes vanish while the mount holes
-    // retain a 0.2 mm opening. Verify that fact through public PrepareCase.
+    // retain a 0.2 mm opening. Verify that fact through the surviving offset
+    // helper (BodyOp preparation no longer applies clearance).
     let source_holes = definition["board"]["holes"].as_array().unwrap();
-    let mut contours = vec![definition["board"]["contours"][0].clone()];
+    let mut contours_json = vec![definition["board"]["contours"][0].clone()];
     for index in [0, 1, 16] {
-        contours.push(json!({"hole":true,"points":source_holes[index]}));
+        contours_json.push(json!({"hole":true,"points":source_holes[index]}));
     }
-    let prepared = request(
-        &mut CoreEngine::new(),
-        json!({"kind":"prepare-case","id":"clearance-profile","ir":{
-            "revision":0,"bodies":[{"revision":0,"contours":contours,
-                "body":{"id":"module-clearance-profile","name":"Module clearance profile","boardId":"board","kind":"plate","thickness":1,"clearance":1}}
-            ]
-        }}),
-    );
-    assert_eq!(prepared["kind"], "case-prepared", "{prepared}");
-    let holes = prepared["ir"]["bodies"][0]["regions"][0]["holes"]
-        .as_array()
-        .unwrap();
+    let contours: Vec<Contour> = serde_json::from_value(Value::Array(contours_json)).unwrap();
+    let offset =
+        boardstudio_core_kernel::case::offset_contours(&contours, 1.0, "module-clearance-profile")
+            .unwrap();
+    let holes: Vec<&Contour> = offset.iter().filter(|contour| contour.hole).collect();
     assert_eq!(
         holes.len(),
         1,
         "the source mount hole survives; the smaller pad drill and via collapse"
     );
     for hole in holes {
-        let points = hole.as_array().unwrap();
-        let xs = points
-            .iter()
-            .map(|point| point["x"].as_f64().unwrap())
-            .collect::<Vec<_>>();
-        let ys = points
-            .iter()
-            .map(|point| point["y"].as_f64().unwrap())
-            .collect::<Vec<_>>();
+        let points = &hole.points;
+        let xs = points.iter().map(|point| point.x).collect::<Vec<_>>();
+        let ys = points.iter().map(|point| point.y).collect::<Vec<_>>();
         let width = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
             - xs.iter().copied().fold(f64::INFINITY, f64::min);
         let height = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)

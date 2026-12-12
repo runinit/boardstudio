@@ -64,16 +64,40 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
         .iter()
         .find(|body| body["body"]["id"] == "module-standoff/module-1/mh1")
         .expect("a separate exported standoff body");
-    assert_eq!(standoff["body"]["kind"], "plate");
+    assert_eq!(standoff["body"]["role"], "spacer");
     assert!((standoff["body"]["z"].as_f64().unwrap() - 0.0).abs() < 1e-8);
     assert!((standoff["body"]["thickness"].as_f64().unwrap() - 3.0).abs() < 1e-8);
+    let contours = standoff["contours"].as_array().unwrap();
     assert!(
-        standoff["contours"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|contour| contour["hole"] == true)
+        contours.iter().any(|contour| contour["hole"] == true),
+        "standoff keeps its bore contour"
     );
+    // BodyOp standoffs carry the annulus as contours + Extrude ops; verify the
+    // real diameters from the settled contours.
+    let width_of = |points: &Vec<Value>| {
+        points
+            .iter()
+            .map(|p| p["x"].as_f64().unwrap())
+            .fold(f64::NEG_INFINITY, f64::max)
+            - points
+                .iter()
+                .map(|p| p["x"].as_f64().unwrap())
+                .fold(f64::INFINITY, f64::min)
+    };
+    let outer_contour = contours
+        .iter()
+        .find(|contour| contour["hole"] == false)
+        .unwrap()["points"]
+        .as_array()
+        .unwrap();
+    assert!((width_of(outer_contour) - 6.0).abs() < 0.05, "{standoff}");
+    let inner_contour = contours
+        .iter()
+        .find(|contour| contour["hole"] == true)
+        .unwrap()["points"]
+        .as_array()
+        .unwrap();
+    assert!((width_of(inner_contour) - 2.8).abs() < 0.05, "{standoff}");
     let prepared = request(
         &mut CoreEngine::new(),
         json!({"id":"standoff","kind":"prepare-case","ir":{"revision":0,"bodies":[standoff]}}),
@@ -84,35 +108,12 @@ fn board_attached_supports_export_host_npth_holes_and_real_standoff_solids() {
         prepared_standoff["body"]["id"],
         "module-standoff/module-1/mh1"
     );
-    assert_eq!(
-        prepared_standoff["regions"][0]["holes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let outer = prepared_standoff["regions"][0]["outer"].as_array().unwrap();
-    let outer_width = outer
-        .iter()
-        .map(|p| p["x"].as_f64().unwrap())
-        .fold(f64::NEG_INFINITY, f64::max)
-        - outer
-            .iter()
-            .map(|p| p["x"].as_f64().unwrap())
-            .fold(f64::INFINITY, f64::min);
-    assert!((outer_width - 6.0).abs() < 0.05, "{prepared_standoff}");
-    let inner = prepared_standoff["regions"][0]["holes"][0]
-        .as_array()
-        .unwrap();
-    let inner_width = inner
-        .iter()
-        .map(|p| p["x"].as_f64().unwrap())
-        .fold(f64::NEG_INFINITY, f64::max)
-        - inner
-            .iter()
-            .map(|p| p["x"].as_f64().unwrap())
-            .fold(f64::INFINITY, f64::min);
-    assert!((inner_width - 2.8).abs() < 0.05, "{prepared_standoff}");
+    let ops = prepared_standoff["body"]["ops"].as_array().unwrap();
+    assert_eq!(ops.len(), 1, "{prepared_standoff}");
+    assert_eq!(ops[0]["op"], "extrude");
+    assert!((ops[0]["zMin"].as_f64().unwrap() - 0.0).abs() < 1e-8);
+    assert!((ops[0]["zMax"].as_f64().unwrap() - 3.0).abs() < 1e-8);
+    assert_eq!(ops[0]["holes"].as_array().unwrap().len(), 1);
 
     let pcb_reference = &assembly["pcbReference"];
     let drilled_hole = pcb_reference["contours"]

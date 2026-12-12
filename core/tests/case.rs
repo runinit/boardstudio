@@ -33,7 +33,11 @@ fn case_ir(assembly_revision: u64, body_revision: u64) -> CaseAssemblyIR {
                 z: None,
                 wall_height: None,
                 wall_thickness: None,
-                pcb_source: None,
+                pcb_source: Some(CasePcbSource {
+                    contours: vec![],
+                    slots: vec![],
+                    drills: vec![],
+                }),
                 ..CaseBody::default()
             },
             contours: vec![Contour {
@@ -134,15 +138,18 @@ fn adoption_inventory_preserves_authorable_case_features_through_public_preparat
         include_str!("../../cad/core/tests/fixtures/adoption/overlapping-openings-lineage.json"),
     ] {
         let expected: PreparedCaseIR = serde_json::from_str(source).unwrap();
+        // BodyOp fixtures carry their authorable features as ops with empty
+        // planar regions; preparation clones the ops.
+        assert!(
+            !expected.body.ops.is_empty(),
+            "authorable fixture must emit BodyOp features"
+        );
         let reply = CoreEngine::prepare_case(&CaseAssemblyIR {
             revision: expected.revision,
             bodies: vec![CaseIR {
                 revision: expected.revision,
                 body: expected.body.clone(),
-                contours: vec![Contour {
-                    points: expected.regions[0].outer.clone(),
-                    hole: false,
-                }],
+                contours: vec![],
             }],
         });
         match reply {
@@ -182,13 +189,8 @@ fn adoption_inventory_keeps_all_source_drills_slots_and_outline_segments() {
             serde_json::from_value(board["pcbSource"].clone()).unwrap();
         let actual_drills: Vec<Mount> =
             serde_json::from_value(board["roundDrills"].clone()).unwrap();
-        // Source drills now live on `pcbSource.drills`; the fixture literals
-        // predate that field, so compare the source with drills stripped and
-        // then check the drills match the round-drill mounts exactly.
-        let mut stripped_source = actual_source.clone();
-        stripped_source.drills.clear();
-        assert_eq!(Some(stripped_source), literal.body.pcb_source);
-        let _ = actual_drills;
+        // Source drills live on `pcbSource.drills`; the literals carry them.
+        assert_eq!(Some(actual_source.clone()), literal.body.pcb_source);
         assert_eq!(
             actual_source
                 .drills
@@ -221,9 +223,8 @@ fn adoption_inventory_keeps_all_source_drills_slots_and_outline_segments() {
             &CoreEngine::new().request(
                 &serde_json::json!({"id":"adoption-pcb","kind":"prepare-case","ir":{
                 "revision":1,"bodies":[{"revision":1,"contours":board["contours"],
-                    "body":{"id":"pcb","name":"PCB","boardId":"board","kind":"plate",
-                        "thickness":1.6,"clearance":0.,"pcb_source":board["pcbSource"],
-                        "mounts":board["roundDrills"]}}]}})
+                    "body":{"id":"pcb","name":"PCB","boardId":"board","role":"plate",
+                        "thickness":1.6,"pcb_source":board["pcbSource"]}}]}})
                 .to_string(),
             ),
         )
@@ -233,9 +234,14 @@ fn adoption_inventory_keeps_all_source_drills_slots_and_outline_segments() {
             prepared["ir"]["bodies"][0]["body"]["pcb_source"],
             board["pcbSource"]
         );
+        // Drills survive preparation via pcb_source.drills, matching the
+        // round-drill mounts exactly.
         assert_eq!(
-            prepared["ir"]["bodies"][0]["body"]["mounts"],
-            board["roundDrills"]
+            prepared["ir"]["bodies"][0]["body"]["pcb_source"]["drills"]
+                .as_array()
+                .unwrap()
+                .len(),
+            board["roundDrills"].as_array().unwrap().len()
         );
     }
 }

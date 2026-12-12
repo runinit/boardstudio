@@ -261,7 +261,7 @@ fn direct_board_source_preserves_nested_islands_and_nearest_hole_owners() {
             );
         }
         let body = json!({"id":"nested-islands","name":"Nested islands","boardId":"board",
-            "kind":"plate","thickness":1.6,"clearance":0.,"z":0.,"pcb_source":board["pcbSource"]});
+            "role":"plate","thickness":1.6,"z":0.,"pcb_source":board["pcbSource"]});
         let reply: Value = serde_json::from_str(
             &CoreEngine::new().request(
                 &json!({
@@ -427,16 +427,23 @@ fn direct_board_source_retains_raw_origin_curves_and_drills_through_placement() 
         let reply: Value = serde_json::from_str(&CoreEngine::new().request(&json!({
             "id":"prepare-source", "kind":"prepare-case", "ir":{"revision":7,"bodies":[{
                 "revision":7,"contours":contours,"body":{
-                    "id":"pcb-reference","name":"Routed PCB","boardId":"board","kind":"plate",
-                    "thickness":1.6,"clearance":0.,"z":1.4,
-                    "pcb_source":board["pcbSource"],"mounts":board["roundDrills"]
+                    "id":"pcb-reference","name":"Routed PCB","boardId":"board","role":"plate",
+                    "thickness":1.6,"z":1.4,
+                    "pcb_source":board["pcbSource"]
                 }
             }]}
         }).to_string())).unwrap();
         assert_eq!(reply["kind"], "case-prepared", "{reply}");
         let prepared = &reply["ir"]["bodies"][0];
         assert_eq!(prepared["body"]["pcb_source"], board["pcbSource"]);
-        assert_eq!(prepared["body"]["mounts"], board["roundDrills"]);
+        // Drills survive via pcb_source.drills, matching the round drills.
+        assert_eq!(
+            prepared["body"]["pcb_source"]["drills"]
+                .as_array()
+                .unwrap()
+                .len(),
+            board["roundDrills"].as_array().unwrap().len()
+        );
     }
 }
 

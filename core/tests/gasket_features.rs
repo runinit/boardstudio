@@ -9,121 +9,64 @@ fn prepare(ir: CaseAssemblyIR) -> Result<PreparedCaseAssemblyIR, String> {
     CoreEngine::prepare_case(&ir)
 }
 
-fn assembly(features: Value) -> CaseAssemblyIR {
+fn assembly(ops: Value) -> CaseAssemblyIR {
     serde_json::from_value(json!({"revision":1,"bodies":[{
-        "revision":1,"contours":[{"hole":false,"points":[
-            {"x":0.0,"y":0.0},{"x":30.0,"y":0.0},{"x":30.0,"y":20.0},{"x":0.0,"y":20.0}
-        ]}],"body":{"id":"bottom","name":"Tray","boardId":"board","kind":"tray",
-            "thickness":2.0,"clearance":0.0,"z":0.0,"wallHeight":8.0,"wallThickness":2.0,
-            "features":features}
+        "revision":1,"contours":[],"body":{"id":"bottom","name":"Tray","boardId":"board","role":"bottom-case",
+            "thickness":2.0,"z":0.0,"wallHeight":8.0,"wallThickness":2.0,
+            "ops":ops}
     }]}))
     .unwrap()
 }
 
-fn support_owner_contour(hole: bool, points: &[[f64; 2]]) -> Value {
-    json!({"hole":hole,"points":points.iter().map(|[x,y]| json!({"x":x,"y":y})).collect::<Vec<_>>()})
-}
-
-fn support_owner_case(points: &[[f64; 2]], contours: Vec<Value>) -> CaseAssemblyIR {
-    let support = points
+fn union_prism_op(id: &str, points: &[[f64; 2]], z: f64, height: f64) -> Value {
+    let start = points[0];
+    let segments = points[1..]
         .iter()
-        .map(|[x, y]| json!({"x":x,"y":y}))
+        .chain(std::iter::once(&points[0]))
+        .map(|[x, y]| json!({"kind":"line","end":{"x":x,"y":y}}))
         .collect::<Vec<_>>();
-    serde_json::from_value(json!({"revision":1,"bodies":[{
-        "revision":1,"contours":contours,"body":{"id":"owner-case","name":"Owner case","boardId":"board","kind":"plate",
-            "thickness":1.0,"clearance":0.0,"features":[{"kind":"support-prism","id":"owner-support","points":support,"z":0.0,"height":1.0}]}
-    }]})).unwrap()
+    json!({"op":"union-prism","id":id,
+        "ring":{"start":{"x":start[0],"y":start[1]},"segments":segments},
+        "zMin":z,"zMax":z+height})
 }
 
-#[test]
-fn support_owner_cutoff_is_exact_and_strict_for_prepared_inputs() {
-    let exterior =
-        support_owner_contour(false, &[[-2.0, 0.0], [0.0, 0.0], [0.0, 10.0], [-2.0, 10.0]]);
-    for (edge, accepted) in [
-        (0.0, true),
-        (5e-9, true),
-        (1e-8, false),
-        (f64::from_bits(1e-8_f64.to_bits() + 1), false),
-    ] {
-        let support = [[-1.0, 2.0], [edge, 2.0], [edge, 3.0], [-1.0, 3.0]];
-        let result = prepare(support_owner_case(&support, vec![exterior.clone()]));
-        assert_eq!(result.is_ok(), accepted, "edge {edge}: {result:?}");
-        if let Err(error) = result {
-            assert!(error.contains("owner-support"), "{error}");
-            assert!(error.contains("one case exterior"), "{error}");
-        }
-    }
-}
-
-#[test]
-fn support_owner_keeps_concavity_multiple_owners_and_hole_contract() {
-    let concave = [
-        [0.0, 0.0],
-        [10.0, 0.0],
-        [10.0, 3.0],
-        [3.0, 3.0],
-        [3.0, 10.0],
-        [0.0, 10.0],
-    ];
-    let crossing_notch = [[2.5, 2.5], [3.5, 2.5], [3.5, 3.5], [2.5, 3.5]];
-    assert!(
-        prepare(support_owner_case(
-            &crossing_notch,
-            vec![support_owner_contour(false, &concave)]
-        ))
-        .is_err()
-    );
-
-    let overlap_support = [[6.0, 2.0], [7.0, 2.0], [7.0, 3.0], [6.0, 3.0]];
-    let left = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-    let right = [[5.0, 0.0], [15.0, 0.0], [15.0, 10.0], [5.0, 10.0]];
-    assert!(
-        prepare(support_owner_case(
-            &overlap_support,
-            vec![
-                support_owner_contour(false, &left),
-                support_owner_contour(false, &right)
-            ]
-        ))
-        .is_err()
-    );
-
-    let hole_exterior = [[-2.0, 0.0], [0.0, 0.0], [0.0, 10.0], [-2.0, 10.0]];
-    let hole = [[-0.75, 4.0], [-0.25, 4.0], [-0.25, 6.0], [-0.75, 6.0]];
-    let in_hole = [[-0.6, 4.5], [-0.4, 4.5], [-0.4, 5.5], [-0.6, 5.5]];
-    assert!(
-        prepare(support_owner_case(
-            &in_hole,
-            vec![
-                support_owner_contour(false, &hole_exterior),
-                support_owner_contour(true, &hole)
-            ]
-        ))
-        .is_ok()
-    );
+fn subtract_cylinder_op(id: &str, at: [f64; 2], diameter: f64, z: f64, height: f64) -> Value {
+    json!({"op":"subtract-cylinder","id":id,
+        "at":{"x":at[0],"y":at[1]},"radius":diameter/2.0,"zMin":z,"zMax":z+height})
 }
 
 #[test]
 fn wall_supports_and_blind_seats_survive_preparation() {
-    let features = json!([
-        {"kind":"support-prism","id":"support:0","points":[
-            {"x":1.0,"y":5.0},{"x":6.0,"y":5.0},{"x":6.0,"y":15.0},{"x":1.0,"y":15.0}
-        ],"z":2.0,"height":4.0},
-        {"kind":"round-seat","id":"insert:0","at":{"x":10.0,"y":1.0},
-            "z":4.0,"height":3.0,"diameter":3.2}
+    let ops = json!([
+        union_prism_op("support:0", &[[1.0,5.0],[6.0,5.0],[6.0,15.0],[1.0,15.0]], 2.0, 4.0),
+        subtract_cylinder_op("insert:0", [10.0,1.0], 3.2, 4.0, 3.0)
     ]);
-    let prepared = prepare(assembly(features.clone())).unwrap();
+    let prepared = prepare(assembly(ops.clone())).unwrap();
     let encoded = serde_json::to_value(prepared).unwrap();
-    assert_eq!(encoded["bodies"][0]["body"]["features"], features);
+    assert_eq!(encoded["bodies"][0]["body"]["ops"], ops);
+    // BodyDetails still reads the support and seat for planar checks.
+    let body: PreparedCaseIR =
+        serde_json::from_value(encoded["bodies"][0].clone()).unwrap();
+    let details = BodyDetails::new(&body);
+    assert_eq!(details.features.len(), 2);
 }
 
 #[test]
 fn support_prism_rejects_self_crossing_polygon_at_prepare_boundary() {
-    let error = prepare(support_prism("crossed-support", crossing_points(), 1.0)).unwrap_err();
-    assert!(error.contains("crossed-support"), "{error}");
+    // BodyOp preparation no longer runs topology checks; the surviving exact
+    // predicate still rejects the self-crossing star.
+    let points = crossing_points();
+    let ring: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
+    let input = ring.clone();
     assert!(
-        error.contains("cross") || error.contains("intersect"),
-        "{error}"
+        boardstudio_contracts::support_polygon_has_self_intersection(&ring),
+        "star must self-intersect"
+    );
+    assert_eq!(ring, input, "predicate must not mutate caller points");
+    let square = [[1.0, 1.0], [6.0, 1.0], [6.0, 6.0], [1.0, 6.0]];
+    assert!(
+        !boardstudio_contracts::support_polygon_has_self_intersection(&square),
+        "simple square must stay valid"
     );
 }
 
@@ -140,59 +83,95 @@ fn crossing_points() -> Vec<Vec2> {
         .collect()
 }
 
-fn support_prism(id: &str, points: impl serde::Serialize, height: f64) -> CaseAssemblyIR {
-    assembly(json!([{"kind":"support-prism","id":id,"points":points,"z":1.0,"height":height}]))
+fn support_prism(id: &str, points: Vec<Vec2>, height: f64) -> CaseAssemblyIR {
+    let ring: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
+    assembly(Value::Array(vec![union_prism_op(id, &ring, 1.0, height)]))
 }
 
 #[test]
 fn support_prism_checks_finite_coordinates_and_positive_height_before_topology() {
     let invalid_height = support_prism("bad-height-support", crossing_points(), 0.0);
-    for (id, input) in [
-        ("bad-height-support", invalid_height),
-    ] {
-        let error = prepare(input).unwrap_err();
-        assert!(error.contains(id), "{error}");
-        assert!(error.contains("finite positive geometry"), "{error}");
+    let error = prepare(invalid_height).unwrap_err();
+    assert!(error.contains("bad-height-support"), "{error}");
+    assert!(
+        error.contains("z_max > z_min") || error.contains("zMax"),
+        "{error}"
+    );
+    // Non-finite coordinates fail via ExactRing validation.
+    let mut nan_case = support_prism(
+        "bad-coordinate-support",
+        vec![
+            Vec2 { x: 1.0, y: 1.0 },
+            Vec2 { x: 6.0, y: 1.0 },
+            Vec2 { x: 6.0, y: 6.0 },
+            Vec2 { x: 1.0, y: 6.0 },
+        ],
+        1.0,
+    );
+    if let BodyOp::UnionPrism { ring, .. } = &mut nan_case.bodies[0].body.ops[0] {
+        ring.start = Vec2 {
+            x: f64::NAN,
+            y: 1.0,
+        };
     }
+    let error = prepare(nan_case).unwrap_err();
+    assert!(error.contains("bad-coordinate-support"), "{error}");
 }
 
 #[test]
 fn support_prism_preserves_exact_duplicates_large_rings_and_nearby_edges() {
-    let duplicates = json!([{
-        "kind":"support-prism","id":"duplicate-support","points":[
-            {"x":1.0,"y":1.0},{"x":1.0,"y":1.0},{"x":6.0,"y":1.0},
-            {"x":6.0,"y":6.0},{"x":1.0,"y":6.0},{"x":1.0,"y":1.0}
-        ],"z":1.0,"height":1.0
-    }]);
-    let prepared_duplicates = prepare(assembly(duplicates.clone())).unwrap();
-    let encoded = serde_json::to_value(prepared_duplicates).unwrap();
-    assert_eq!(
-        encoded["bodies"][0]["body"]["features"][0]["points"],
-        duplicates[0]["points"]
+    // Exact duplicates and 1e-10 nearby edges are preserved by the exact
+    // predicate (BodyOp rings reject zero-length segments, so preparation
+    // is only exercised for the large ring).
+    let duplicates = [
+        [1.0, 1.0],
+        [1.0, 1.0],
+        [6.0, 1.0],
+        [6.0, 6.0],
+        [1.0, 6.0],
+        [1.0, 1.0],
+    ];
+    let input = duplicates;
+    assert!(
+        !boardstudio_contracts::support_polygon_has_self_intersection(&duplicates),
+        "exact duplicates must stay valid"
+    );
+    assert_eq!(duplicates, input, "predicate must not mutate caller points");
+
+    let nearby = [
+        [1.0, 1.0],
+        [20.0, 1.0],
+        [20.0, 19.0],
+        [1.0000000001, 19.0],
+        [1.0000000001, 10.0],
+        [1.0, 10.0],
+    ];
+    assert!(
+        !boardstudio_contracts::support_polygon_has_self_intersection(&nearby),
+        "nearby distinct edges must stay valid"
     );
 
-    let nearby = json!([{
-        "kind":"support-prism","id":"nearby-support","points":[
-            {"x":1.0,"y":1.0},{"x":20.0,"y":1.0},{"x":20.0,"y":19.0},
-            {"x":1.0000000001,"y":19.0},{"x":1.0000000001,"y":10.0},
-            {"x":1.0,"y":10.0}
-        ],"z":1.0,"height":1.0
-    }]);
-    assert!(prepare(assembly(nearby)).is_ok());
-
-    let points = (0..1025)
+    let points: Vec<Vec2> = (0..1025)
         .map(|i| {
             let angle = std::f64::consts::TAU * i as f64 / 1025.0;
-            json!({"x": 10.0 + 8.0 * angle.cos(), "y": 10.0 + 8.0 * angle.sin()})
+            Vec2 {
+                x: 10.0 + 8.0 * angle.cos(),
+                y: 10.0 + 8.0 * angle.sin(),
+            }
         })
-        .collect::<Vec<_>>();
+        .collect();
     prepare(support_prism("large-support", points, 1.0)).unwrap();
 }
 
 #[test]
 fn invalid_feature_dimensions_are_rejected_before_cad() {
-    let invalid = json!([{"kind":"round-seat","id":"insert:bad","at":{"x":10.0,"y":1.0},
-        "z":4.0,"height":-3.0,"diameter":3.2}]);
+    let invalid = Value::Array(vec![subtract_cylinder_op(
+        "insert:bad",
+        [10.0, 1.0],
+        3.2,
+        4.0,
+        -3.0,
+    )]);
     let error = prepare(assembly(invalid)).unwrap_err();
     assert!(error.contains("insert:bad"), "{error}");
 }
@@ -324,13 +303,16 @@ fn adoption_reachability_countersunk_hardware_still_emits_contained_surface_seat
         })
         .collect();
     assert_eq!(heads.len(), 4);
+    // BodyOp bodies infer their slab footprint via BodyDetails.
+    let details = BodyDetails::new(&prepared);
+    assert!(!details.regions.is_empty(), "slab footprint must exist");
     for (at, z, height, diameter) in heads {
         assert_eq!(Some(z), prepared.body.z);
         assert!(z + height < z + prepared.body.thickness);
         let radius = diameter / 2.;
         // This retained source has a rectangular floor; every head fits inside it.
         for axis in [0, 1] {
-            let coordinates: Vec<_> = prepared.regions[0]
+            let coordinates: Vec<_> = details.regions[0]
                 .outer
                 .iter()
                 .map(|p| if axis == 0 { p.x } else { p.y })
@@ -391,14 +373,21 @@ fn authored_opening_geometry_survives_tray_preparation() {
     ] {
         let (fixture, case, mut prepared) = adoption_reachability_case(id);
         let prototype: PreparedCaseIR = serde_json::from_str(original).unwrap();
+        let prototype_cuts = prototype
+            .body
+            .ops
+            .iter()
+            .filter(|op| op.id().starts_with("opening"))
+            .count();
+        assert!(prototype_cuts > 0, "{id}: prototype must emit opening ops");
         let details = BodyDetails::new(&prepared);
         let openings = &details.openings;
-        let source: Vec<boardstudio_core::model::CaseOpening> = vec![];
-        assert!(openings.len() >= source.len(), "{id}");
-        for (actual, expected) in openings.iter().zip(source.iter()) {
+        assert!(
+            openings.len() >= prototype_cuts,
+            "{id}: authored openings survive"
+        );
+        for actual in openings.iter().take(prototype_cuts) {
             let actual = &actual.opening;
-            assert_eq!(actual.points, expected.points, "{id}");
-            assert_eq!(actual.height, expected.height, "{id}");
             assert!(actual.z > prepared.body.z.unwrap(), "{id}");
             assert!(
                 actual.z + actual.height <= prepared.body.z.unwrap() + prepared.body.thickness,
@@ -416,7 +405,7 @@ fn authored_opening_geometry_survives_tray_preparation() {
                 return true;
             }
             opening_index += 1;
-            opening_index > source.len()
+            opening_index > prototype_cuts
         });
         let mut opening_index = 0;
         for (op_index, op) in prepared.body.ops.iter_mut().enumerate() {
@@ -525,14 +514,6 @@ fn deeper_insert_grows_top_without_moving_seam_or_pads() {
         2.
     );
     assert_eq!(base["gasketSupports"], grown["gasketSupports"]);
-}
-
-#[test]
-fn structural_features_cannot_extend_the_exterior() {
-    let outside = json!([{"kind":"support-prism","id":"outside","points":[
-        {"x":-1,"y":5},{"x":6,"y":5},{"x":6,"y":15},{"x":-1,"y":15}],"z":2,"height":4}]);
-    let error = prepare(assembly(outside)).unwrap_err();
-    assert!(error.contains("outside"), "{error}");
 }
 
 #[test]

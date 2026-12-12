@@ -728,6 +728,7 @@ dependencies = [
 name = "boardstudio_core"
 version = "0.1.0"
 dependencies = [
+ "boardstudio-contracts",
  "boardstudio-core-artifact",
  "boardstudio-core-engine",
  "boardstudio-core-kernel",

@@ -180,7 +180,7 @@ fn custom_standalone_keys_can_select_a_socket_and_profiles_resolve_valid_roofs()
 #[test]
 fn support_solids_are_checked_even_when_the_case_shell_is_below_the_cap() {
     let document = doc();
-    let body: CaseBody = serde_json::from_value(json!({"id":"support","name":"Support","boardId":"board","kind":"plate","outlineIds":[],"thickness":1,"clearance":0,"z":0,"features":[{"kind":"support-prism","id":"post","points":[{"x":-1,"y":-1},{"x":1,"y":-1},{"x":1,"y":1},{"x":-1,"y":1}],"z":12,"height":3}]})).unwrap();
+    let body: CaseBody = serde_json::from_value(json!({"id":"support","name":"Support","boardId":"board","role":"plate","thickness":1,"z":0,"ops":[{"op":"union-prism","id":"post","ring":{"start":{"x":-1,"y":-1},"segments":[{"kind":"line","end":{"x":1,"y":-1}},{"kind":"line","end":{"x":1,"y":1}},{"kind":"line","end":{"x":-1,"y":1}},{"kind":"line","end":{"x":-1,"y":-1}}]},"zMin":12,"zMax":15}]})).unwrap();
     let cases = PreparedCaseAssemblyIR {
         revision: document.revision,
         bodies: vec![PreparedCaseIR {

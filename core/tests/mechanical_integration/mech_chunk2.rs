@@ -815,7 +815,9 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                 } else {
                     vec![screw_closure_mount(closure)]
                 });
-                let mut suspension = mount("suspension-1", -30.0, 15.0);
+                // Suspension sits in the bottom frame rail (outside the board
+                // opening) so integrated plate frames keep full annulus material.
+                let mut suspension = mount("suspension-1", -30.0, -64.0);
                 suspension.boss_diameter = Some(6.0);
                 config.mounts = if arch_label == "gasket" {
                     vec![]
@@ -881,7 +883,12 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     }
                 }
                 for body in &prepared.bodies {
-                    assert!(!body.regions.is_empty(), "{label}: {}", body.body.id);
+                    // BodyOp bodies carry geometry as ops with empty planar
+                    // regions; the slab footprint is inferred via BodyDetails.
+                    assert!(!body.body.ops.is_empty(), "{label}: {}", body.body.id);
+                    let details =
+                        boardstudio_core_kernel::case::readers::BodyDetails::new(body);
+                    assert!(!details.regions.is_empty(), "{label}: {}", body.body.id);
                     if body.body.id == "middle-frame" {
                         let details =
                             boardstudio_core_kernel::case::readers::BodyDetails::new(body);

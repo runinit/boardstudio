@@ -188,7 +188,13 @@ fn module_preview_uses_the_resolved_frame_and_preserves_board_holes() {
     let preview = &reply["result"]["preview"];
     let body = &preview["bodies"][0];
     assert!((body["body"]["z"].as_f64().unwrap() + 4.6).abs() < 1e-9);
-    assert_eq!(arr(&body["regions"][0]["holes"]).len(), 1);
+    // BodyOp preview carries the mount drill as an Extrude hole.
+    let ops = arr(&body["body"]["ops"]);
+    let extrude = ops
+        .iter()
+        .find(|op| op["op"] == "extrude")
+        .expect("preview board has an Extrude");
+    assert_eq!(arr(&extrude["holes"]).len(), 1, "{body}");
     let transform = arr(&reply["result"]["modelPlacements"][0]["matrix"]);
     // Independent rigid-frame expectation: flipped X/Z, translated host-top frame + view offset.
     assert_eq!(transform[0], -1.0);

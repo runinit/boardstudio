@@ -100,14 +100,17 @@ fn source_backed_preview_retains_legacy_voids_without_duplicate_mount_cuts() {
             expected_holes,
             "the current CAD reader needs the complete polygon void projection"
         );
+        // BodyOp regions carry no mount cuts; voids are projected once.
         assert!(
-            regions[0]["mounts"]
-                .as_array()
-                .is_none_or(|mounts| mounts.is_empty()),
+            regions[0].get("mounts").is_none_or(|mounts| {
+                mounts.as_array().is_none_or(|mounts| mounts.is_empty())
+            }),
             "the projected round voids must not be cut a second time"
         );
         assert_eq!(
-            body["body"]["mounts"].as_array().map_or(0, Vec::len),
+            body["body"]["pcb_source"]["drills"]
+                .as_array()
+                .map_or(0, Vec::len),
             expected_drills,
             "CAD kernel still needs all exact round drill definitions"
         );

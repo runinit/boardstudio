@@ -2,9 +2,7 @@
   "baselinePreparedBottom": {
     "body": {
       "boardId": "board",
-      "clearance": 0.0,
       "id": "bottom",
-      "kind": "tray",
       "name": "bottom",
       "ops": [
         {
@@ -302,7 +300,7 @@
           "zMin": -1.7500000000000002
         },
         {
-          "id": "land:closure:outline-0:1:5",
+          "id": "land:closure:outline-0:1:7",
           "op": "union-prism",
           "ring": {
             "segments": [
@@ -344,7 +342,7 @@
           "zMin": -1.7500000000000002
         },
         {
-          "id": "land:closure:outline-0:2:6",
+          "id": "land:closure:outline-0:2:10",
           "op": "union-prism",
           "ring": {
             "segments": [
@@ -386,7 +384,7 @@
           "zMin": -1.7500000000000002
         },
         {
-          "id": "land:closure:outline-0:3:7",
+          "id": "land:closure:outline-0:3:13",
           "op": "union-prism",
           "ring": {
             "segments": [
@@ -432,7 +430,7 @@
             "x": -3.75,
             "y": 4.5
           },
-          "id": "bore:closure:outline-0:0:8",
+          "id": "bore:closure:outline-0:0:5",
           "op": "subtract-cylinder",
           "radius": 1.1,
           "zMax": 8.2,
@@ -443,7 +441,7 @@
             "x": -3.75,
             "y": 4.5
           },
-          "id": "head:closure:outline-0:0:9",
+          "id": "head:closure:outline-0:0:6",
           "op": "subtract-cylinder",
           "radius": 2.0,
           "semantic": "counterbore",
@@ -455,7 +453,7 @@
             "x": 103.75,
             "y": 4.5
           },
-          "id": "bore:closure:outline-0:1:10",
+          "id": "bore:closure:outline-0:1:8",
           "op": "subtract-cylinder",
           "radius": 1.1,
           "zMax": 8.2,
@@ -466,7 +464,7 @@
             "x": 103.75,
             "y": 4.5
           },
-          "id": "head:closure:outline-0:1:11",
+          "id": "head:closure:outline-0:1:9",
           "op": "subtract-cylinder",
           "radius": 2.0,
           "semantic": "counterbore",
@@ -478,7 +476,7 @@
             "x": 103.75,
             "y": 65.5
           },
-          "id": "bore:closure:outline-0:2:12",
+          "id": "bore:closure:outline-0:2:11",
           "op": "subtract-cylinder",
           "radius": 1.1,
           "zMax": 8.2,
@@ -489,7 +487,7 @@
             "x": 103.75,
             "y": 65.5
           },
-          "id": "head:closure:outline-0:2:13",
+          "id": "head:closure:outline-0:2:12",
           "op": "subtract-cylinder",
           "radius": 2.0,
           "semantic": "counterbore",
@@ -698,32 +696,7 @@
       "wallThickness": 4.0,
       "z": -4.25
     },
-    "regions": [
-      {
-        "cavities": [],
-        "gaskets": [],
-        "holes": [],
-        "mounts": [],
-        "outer": [
-          {
-            "x": -7.502,
-            "y": 77.502
-          },
-          {
-            "x": -7.502,
-            "y": -7.502
-          },
-          {
-            "x": 107.502,
-            "y": -7.502
-          },
-          {
-            "x": 107.502,
-            "y": 77.502
-          }
-        ]
-      }
-    ],
+    "regions": [],
     "revision": 1
   },
   "baselineSource": "core/tests/fixtures/internal-gasket-v1/rectangle.json",
@@ -924,9 +897,7 @@
       "preparedBody": {
         "body": {
           "boardId": "board",
-          "clearance": 0.0,
           "id": "bottom",
-          "kind": "tray",
           "name": "bottom",
           "ops": [
             {
@@ -1224,7 +1195,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:1:5",
+              "id": "land:closure:outline-0:1:7",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -1266,7 +1237,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:2:6",
+              "id": "land:closure:outline-0:2:10",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -1308,7 +1279,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:3:7",
+              "id": "land:closure:outline-0:3:13",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -1354,7 +1325,7 @@
                 "x": -3.75,
                 "y": 4.5
               },
-              "id": "bore:closure:outline-0:0:8",
+              "id": "bore:closure:outline-0:0:5",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -1365,7 +1336,7 @@
                 "x": -3.75,
                 "y": 4.5
               },
-              "id": "head:closure:outline-0:0:9",
+              "id": "head:closure:outline-0:0:6",
               "op": "subtract-cone",
               "rBottom": 2.0,
               "rTop": 1.1,
@@ -1378,7 +1349,7 @@
                 "x": 103.75,
                 "y": 4.5
               },
-              "id": "bore:closure:outline-0:1:10",
+              "id": "bore:closure:outline-0:1:8",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -1389,7 +1360,7 @@
                 "x": 103.75,
                 "y": 4.5
               },
-              "id": "head:closure:outline-0:1:11",
+              "id": "head:closure:outline-0:1:9",
               "op": "subtract-cone",
               "rBottom": 2.0,
               "rTop": 1.1,
@@ -1402,7 +1373,7 @@
                 "x": 103.75,
                 "y": 65.5
               },
-              "id": "bore:closure:outline-0:2:12",
+              "id": "bore:closure:outline-0:2:11",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -1413,7 +1384,7 @@
                 "x": 103.75,
                 "y": 65.5
               },
-              "id": "head:closure:outline-0:2:13",
+              "id": "head:closure:outline-0:2:12",
               "op": "subtract-cone",
               "rBottom": 2.0,
               "rTop": 1.1,
@@ -1624,32 +1595,7 @@
           "wallThickness": 4.0,
           "z": -4.25
         },
-        "regions": [
-          {
-            "cavities": [],
-            "gaskets": [],
-            "holes": [],
-            "mounts": [],
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ]
-          }
-        ],
+        "regions": [],
         "revision": 1
       },
       "prototypeId": "cone-wall",
@@ -1797,9 +1743,7 @@
       "preparedBody": {
         "body": {
           "boardId": "board",
-          "clearance": 0.0,
           "id": "top-case",
-          "kind": "lid",
           "name": "Top case",
           "ops": [
             {
@@ -2031,51 +1975,7 @@
           "wallThickness": 4.0,
           "z": 8.2
         },
-        "regions": [
-          {
-            "cavities": [],
-            "gaskets": [],
-            "holes": [
-              [
-                {
-                  "x": 100.25,
-                  "y": 70.25
-                },
-                {
-                  "x": 100.25,
-                  "y": -0.25
-                },
-                {
-                  "x": -0.25,
-                  "y": -0.25
-                },
-                {
-                  "x": -0.25,
-                  "y": 70.25
-                }
-              ]
-            ],
-            "mounts": [],
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ]
-          }
-        ],
+        "regions": [],
         "revision": 1
       },
       "prototypeId": "sealed-round-seat",
@@ -2222,9 +2122,7 @@
       "preparedBody": {
         "body": {
           "boardId": "board",
-          "clearance": 0.0,
           "id": "bottom",
-          "kind": "tray",
           "name": "bottom",
           "ops": [
             {
@@ -2522,7 +2420,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:1:5",
+              "id": "land:closure:outline-0:1:7",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -2564,7 +2462,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:2:6",
+              "id": "land:closure:outline-0:2:10",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -2606,7 +2504,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:3:7",
+              "id": "land:closure:outline-0:3:13",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -2652,7 +2550,7 @@
                 "x": -3.75,
                 "y": 4.5
               },
-              "id": "bore:closure:outline-0:0:8",
+              "id": "bore:closure:outline-0:0:5",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -2663,7 +2561,7 @@
                 "x": -3.75,
                 "y": 4.5
               },
-              "id": "head:closure:outline-0:0:9",
+              "id": "head:closure:outline-0:0:6",
               "op": "subtract-cylinder",
               "radius": 2.0,
               "semantic": "counterbore",
@@ -2675,7 +2573,7 @@
                 "x": 103.75,
                 "y": 4.5
               },
-              "id": "bore:closure:outline-0:1:10",
+              "id": "bore:closure:outline-0:1:8",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -2686,7 +2584,7 @@
                 "x": 103.75,
                 "y": 4.5
               },
-              "id": "head:closure:outline-0:1:11",
+              "id": "head:closure:outline-0:1:9",
               "op": "subtract-cylinder",
               "radius": 2.0,
               "semantic": "counterbore",
@@ -2698,7 +2596,7 @@
                 "x": 103.75,
                 "y": 65.5
               },
-              "id": "bore:closure:outline-0:2:12",
+              "id": "bore:closure:outline-0:2:11",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -2709,7 +2607,7 @@
                 "x": 103.75,
                 "y": 65.5
               },
-              "id": "head:closure:outline-0:2:13",
+              "id": "head:closure:outline-0:2:12",
               "op": "subtract-cylinder",
               "radius": 2.0,
               "semantic": "counterbore",
@@ -2960,32 +2858,7 @@
           "wallThickness": 4.0,
           "z": -4.25
         },
-        "regions": [
-          {
-            "cavities": [],
-            "gaskets": [],
-            "holes": [],
-            "mounts": [],
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ]
-          }
-        ],
+        "regions": [],
         "revision": 1
       },
       "prototypeId": "sealed-opening",
@@ -3209,9 +3082,7 @@
       "preparedBody": {
         "body": {
           "boardId": "board",
-          "clearance": 0.0,
           "id": "bottom",
-          "kind": "tray",
           "name": "bottom",
           "ops": [
             {
@@ -3509,7 +3380,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:1:5",
+              "id": "land:closure:outline-0:1:7",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -3551,7 +3422,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:2:6",
+              "id": "land:closure:outline-0:2:10",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -3593,7 +3464,7 @@
               "zMin": -1.7500000000000002
             },
             {
-              "id": "land:closure:outline-0:3:7",
+              "id": "land:closure:outline-0:3:13",
               "op": "union-prism",
               "ring": {
                 "segments": [
@@ -3639,7 +3510,7 @@
                 "x": -3.75,
                 "y": 4.5
               },
-              "id": "bore:closure:outline-0:0:8",
+              "id": "bore:closure:outline-0:0:5",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -3650,7 +3521,7 @@
                 "x": -3.75,
                 "y": 4.5
               },
-              "id": "head:closure:outline-0:0:9",
+              "id": "head:closure:outline-0:0:6",
               "op": "subtract-cylinder",
               "radius": 2.0,
               "semantic": "counterbore",
@@ -3662,7 +3533,7 @@
                 "x": 103.75,
                 "y": 4.5
               },
-              "id": "bore:closure:outline-0:1:10",
+              "id": "bore:closure:outline-0:1:8",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -3673,7 +3544,7 @@
                 "x": 103.75,
                 "y": 4.5
               },
-              "id": "head:closure:outline-0:1:11",
+              "id": "head:closure:outline-0:1:9",
               "op": "subtract-cylinder",
               "radius": 2.0,
               "semantic": "counterbore",
@@ -3685,7 +3556,7 @@
                 "x": 103.75,
                 "y": 65.5
               },
-              "id": "bore:closure:outline-0:2:12",
+              "id": "bore:closure:outline-0:2:11",
               "op": "subtract-cylinder",
               "radius": 1.1,
               "zMax": 8.2,
@@ -3696,7 +3567,7 @@
                 "x": 103.75,
                 "y": 65.5
               },
-              "id": "head:closure:outline-0:2:13",
+              "id": "head:closure:outline-0:2:12",
               "op": "subtract-cylinder",
               "radius": 2.0,
               "semantic": "counterbore",
@@ -4017,32 +3888,7 @@
           "wallThickness": 4.0,
           "z": -4.25
         },
-        "regions": [
-          {
-            "cavities": [],
-            "gaskets": [],
-            "holes": [],
-            "mounts": [],
-            "outer": [
-              {
-                "x": -7.502,
-                "y": 77.502
-              },
-              {
-                "x": -7.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": -7.502
-              },
-              {
-                "x": 107.502,
-                "y": 77.502
-              }
-            ]
-          }
-        ],
+        "regions": [],
         "revision": 1
       },
       "prototypeId": "opening-ring-island",
