@@ -23,18 +23,15 @@ fn configuration() -> MechanicalConfiguration {
     serde_json::from_value(json!({
         "boardId": "board",
         "method": "printed",
-        "mount": "rigid",
+        "architecture": {"kind": "rigid"},
         "plateThickness": 1.5,
         "plateFoamThickness": 0.5,
         "pcbThickness": 1.6,
         "bottomFoamThickness": 0.4,
-        "batteryHeight": 4.0,
         "bottomThickness": 3.0,
         "plateToPcb": 3.5,
         "wallThickness": 2.0,
         "clearance": 0.3,
-        "bottomStyle": "shell",
-        "middleFrame": false,
         "openingAllowance": 0.25,
         "mounts": [],
         "closureMounts": [],
@@ -80,9 +77,10 @@ fn mount(id: &str, x: f64, y: f64) -> Mount {
 
 fn clearance_configuration(clearance: f64, mounts: Vec<Mount>) -> MechanicalConfiguration {
     let mut configuration = serde_json::from_value::<MechanicalConfiguration>(json!({
-        "boardId": "board", "method": "printed", "mount": "rigid",
+        "boardId": "board", "method": "printed",
+        "architecture": {"kind": "rigid"},
         "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
-        "bottomFoamThickness": 0.5, "batteryHeight": 0.0, "bottomThickness": 2.0,
+        "bottomFoamThickness": 0.5, "bottomThickness": 2.0,
         "plateToPcb": 3.0, "wallThickness": 2.0, "clearance": clearance,
         "profiles": [], "mounts": [], "closureMounts": mounts
     }))
@@ -219,7 +217,6 @@ fn mirror_document() -> ProjectDoc {
             mirror_instance("right", vec![mount("mount-1", 7.0, 3.0)]),
         ],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
     doc
@@ -288,8 +285,8 @@ fn an_end_to_end_link_commits_and_one_undo_restores_the_document() {
 
 use boardstudio_core_engine::mechanical::change::MechanicalMountCollection;
 use boardstudio_core_engine::model::{
-    CaseClosureSpec, EnclosureArchitecture, GasketPlacement, MagneticRailAnchor,
-    MechanicalFeatureState, MechanicalFeatureValue, MechanicalMirrorPair,
+    CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketPlacement,
+    MagneticRailAnchor, MechanicalFeatureState, MechanicalFeatureValue, MechanicalMirrorPair,
 };
 
 const RAIL: &str = "board:rail:0";
@@ -297,9 +294,9 @@ const RAIL: &str = "board:rail:0";
 fn with_closure(configuration: &mut MechanicalConfiguration, spec: CaseClosureSpec) {
     let mut architecture = EnclosureArchitecture::plate_tab_gasket_default();
     if let EnclosureArchitecture::Gasket { closure, .. } = &mut architecture {
-        *closure = Some(spec);
+        *closure = spec;
     }
-    configuration.architecture = Some(architecture);
+    configuration.architecture = architecture;
 }
 
 fn rail(id: &str, anchor: f64) -> MagneticRailAnchor {
@@ -396,7 +393,7 @@ fn member_state(doc: &ProjectDoc, feature_id: &str, instance_id: &str) -> Mechan
 }
 
 /// Two linked physical halves whose shared gasket construction uses `spec`.
-fn linked_magnetic_pair(spec: CaseClosureSpec, closure_mounts: Vec<Mount>) -> CoreEngine {
+fn linked_magnetic_pair(spec: CaseClosureSpec, closure_mounts: Vec<ClosureMount>) -> CoreEngine {
     let mut before = mirror_document();
     for instance in &mut before.hardware.as_mut().unwrap().instances {
         let mechanical = instance.mechanical.as_mut().unwrap();
@@ -414,8 +411,8 @@ fn linked_magnetic_pair(spec: CaseClosureSpec, closure_mounts: Vec<Mount>) -> Co
         correspondences.extend(closure_mounts.iter().map(|mount| {
             MechanicalFeatureCorrespondence {
                 kind: MechanicalFeatureKind::ClosureMount,
-                first_feature_id: mount.id.clone(),
-                second_feature_id: mount.id.clone(),
+                first_feature_id: mount.mount.id.clone(),
+                second_feature_id: mount.mount.id.clone(),
                 source_instance_id: None,
             }
         }));
@@ -592,7 +589,13 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
         radial_clearance_mm: 0.2,
         min_per_half: 2,
     };
-    let mut engine = linked_magnetic_pair(magnets, vec![mount("magnet-1", 4.0, 5.0)]);
+    let mut engine = linked_magnetic_pair(
+        magnets,
+        vec![ClosureMount::new(
+            ClosureMountKind::Magnet,
+            mount("magnet-1", 4.0, 5.0),
+        )],
+    );
     let linked = match engine.snapshot() {
         Ok(committed) => committed.document,
         reply => panic!("snapshot failed: {reply:?}"),
@@ -602,8 +605,8 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
             .closure_mounts
             .into_iter()
             .flatten()
-            .find(|mount| mount.id == "magnet-1")
-            .map(|mount| mount.at)
+            .find(|mount| mount.mount.id == "magnet-1")
+            .map(|mount| mount.mount.at)
     };
     assert_eq!(
         member_state(&linked, "magnet-1", "right"),
@@ -627,16 +630,16 @@ fn mirrored_discrete_magnet_sites_move_together_and_undo_as_one_step() {
     assert_eq!(moved.revision, linked.revision + 1);
     assert_eq!(site(&moved, "left"), Some(Vec2 { x: 6.0, y: 5.0 }));
     assert_eq!(site(&moved, "right"), Some(Vec2 { x: -6.0, y: 5.0 }));
-    let MechanicalFeatureValue::Mount { mount: stored } = &pair(&moved)
+    let MechanicalFeatureValue::ClosureMount { closure: stored } = &pair(&moved)
         .features
         .iter()
         .find(|feature| feature.id == "magnet-1")
         .unwrap()
         .value
     else {
-        panic!("a magnet site is a closure mount");
+        panic!("a magnet site stores its typed closure mount");
     };
-    assert_eq!(stored.at, Vec2 { x: 6.0, y: 5.0 });
+    assert_eq!(stored.mount.at, Vec2 { x: 6.0, y: 5.0 });
 
     // Rails are unavailable under a discrete magnet closure, and the batch stays atomic.
     assert!(

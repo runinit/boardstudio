@@ -80,7 +80,7 @@ fn feature_correspondences(
                 .closure_mounts
                 .iter()
                 .flatten()
-                .map(|mount| same(MechanicalFeatureKind::ClosureMount, &mount.id)),
+                .map(|mount| same(MechanicalFeatureKind::ClosureMount, &mount.mount.id)),
         )
         .chain(
             configuration
@@ -91,9 +91,8 @@ fn feature_correspondences(
         )
         .chain(
             configuration
-                .gasket_layout
+                .gasket_supports
                 .iter()
-                .flat_map(|layout| &layout.supports)
                 .map(|support| same(MechanicalFeatureKind::GasketSupport, &support.id)),
         )
         .chain(
@@ -146,7 +145,6 @@ fn validate_mirrored_half_request(
         }
         let source = &setup.source_instance;
         if source.id != *source_instance_id
-            || source.board_id != setup.shared_construction.board_id
             || !doc.boards.iter().any(|board| board.id == source.board_id)
         {
             return Err(

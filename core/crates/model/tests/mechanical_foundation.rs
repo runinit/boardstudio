@@ -1,10 +1,11 @@
+use boardstudio_model::document_format::CURRENT_VERSION;
 use boardstudio_model::model::{ManufacturingProcessProfile, PlateMethod, ProjectDoc};
 use serde_json::{json, to_value};
 
 #[test]
-fn v9_mechanical_fields_default_and_keep_their_wire_shape() {
+fn v10_mechanical_fields_default_and_keep_their_wire_shape() {
     let legacy = json!({
-        "format": "boardstudio/v2", "formatVersion": 9,
+        "format": "boardstudio/v2", "formatVersion": CURRENT_VERSION,
         "id": "legacy", "name": "Legacy", "revision": 7,
         "parameters": {}, "definitions": [], "parts": [], "matrices": [],
         "nets": [], "outline": [], "boards": [],
@@ -14,16 +15,17 @@ fn v9_mechanical_fields_default_and_keep_their_wire_shape() {
                 "half": "left", "role": "central", "flipped": false}]
         },
         "mechanical": {
-            "boardId": "main", "method": "printed", "mount": "tray",
+            "boardId": "main", "method": "printed",
+            "architecture": {"kind": "tray"},
             "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
-            "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+            "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
             "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.4, "profiles": [],
             "partProcesses": [{"partId": "plate", "method": "printed", "material": "PLA",
                 "thickness": 1.5, "constraintsVersion": "2026-09-24"}]
         }
     });
     let mut doc: ProjectDoc = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(doc.format_version, 9);
+    assert_eq!(doc.format_version, CURRENT_VERSION);
     let configuration = doc.mechanical.as_ref().unwrap();
     let instance = &doc.hardware.as_ref().unwrap().instances[0];
     let process = &configuration.part_processes.as_ref().unwrap()[0];

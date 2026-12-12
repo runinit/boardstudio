@@ -441,20 +441,15 @@ mod tests {
     #[test]
     fn unpacking_refuses_every_version_before_reading_the_asset_table() {
         // Each project has a malformed asset table; the version gate must win.
-        for (version, explanation) in [
-            (
-                Some(json!(CURRENT_VERSION - 1)),
-                "Unsupported formatVersion: expected 9",
-            ),
-            (
-                Some(json!(CURRENT_VERSION + 1)),
-                "Unsupported formatVersion: expected 9",
-            ),
-            (Some(json!(0)), "Unsupported formatVersion: expected 9"),
-            (Some(json!("7")), "Unsupported formatVersion: expected 9"),
-            (Some(json!(7.5)), "Unsupported formatVersion: expected 9"),
-            (Some(json!(null)), "Unsupported formatVersion: expected 9"),
-            (None, "Unsupported formatVersion: expected 9"),
+        let explanation = format!("Unsupported formatVersion: expected {CURRENT_VERSION}");
+        for version in [
+            Some(json!(CURRENT_VERSION - 1)),
+            Some(json!(CURRENT_VERSION + 1)),
+            Some(json!(0)),
+            Some(json!("7")),
+            Some(json!(7.5)),
+            Some(json!(null)),
+            None,
         ] {
             let mut document = json!({"format": "boardstudio/v2", "assets": "broken"});
             if let Some(version) = version {
@@ -463,7 +458,7 @@ mod tests {
             let packed =
                 vec![pack(&[("project.json", document.to_string().as_bytes())], None).unwrap()];
             let error = dispatch(ArchiveRequest::UnpackProject, &packed, LIMITS).unwrap_err();
-            assert!(error.contains(explanation), "{document}: {error}");
+            assert!(error.contains(&explanation), "{document}: {error}");
         }
     }
 

@@ -60,13 +60,14 @@ fn document(name: &str, top_mount: bool) -> ProjectDoc {
         );
     }
     let mut config: MechanicalConfiguration = serde_json::from_value(serde_json::json!({
-        "boardId": BOARD, "method": "printed", "mount": "rigid",
+        "boardId": BOARD, "method": "printed",
+        "architecture": {"kind": "rigid"},
         "plateThickness": if top_mount { 1.3 } else { 1.5 }, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
-        "bottomFoamThickness": 0.5, "batteryHeight": if top_mount { 0.0 } else { 4.0 },
+        "bottomFoamThickness": 0.5,
         "bottomThickness": 2.0, "plateToPcb": if top_mount { 2.2 } else { 3.5 },
         "wallThickness": 2.0, "clearance": 0.2, "profiles": []
     })).unwrap();
-    config.architecture = Some(if top_mount {
+    config.architecture = if top_mount {
         EnclosureArchitecture::TopMount {
             two_piece: TwoPieceSpec {
                 bezel_top_height: 8.0,
@@ -79,7 +80,7 @@ fn document(name: &str, top_mount: bool) -> ProjectDoc {
         }
     } else {
         EnclosureArchitecture::floating_pcb_gasket_default()
-    });
+    };
     doc.mechanical = Some(config);
     doc.keycaps = Some(KeycapConfiguration::default());
     doc
@@ -380,11 +381,11 @@ fn stress_workspace_perf_bench() {
         for architecture in ["gasket", "rigid"] {
             let config = document.mechanical.as_mut().unwrap();
             if architecture == "rigid" {
-                config.architecture = Some(EnclosureArchitecture::Rigid {
+                config.architecture = EnclosureArchitecture::Rigid {
                     integrated_plate_frame: false,
-                    bottom_style: None,
+                    bottom_style: MechanicalBottomStyle::default(),
                     middle_frame: false,
-                });
+                };
             }
             let resolve = || CoreEngine::resolve_mechanical(&document, contours);
             let assembly = resolve();

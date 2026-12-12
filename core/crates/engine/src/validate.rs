@@ -517,12 +517,10 @@ pub(super) fn scene_diagnostics(doc: &ProjectDoc) -> SceneDiagnostics {
 
 fn validate_enclosure_ir(doc: &ProjectDoc, findings: &mut Vec<Finding>) {
     let mut check = |owner_id: &str,
-                     architecture: Option<&crate::model::EnclosureArchitecture>,
+                     architecture: &crate::model::EnclosureArchitecture,
                      attachments: &crate::model::ModularAttachments,
                      exterior_profile: &crate::model::ExteriorProfileSpec| {
-        if let Some(arch) = architecture
-            && let Err(message) = arch.validate()
-        {
+        if let Err(message) = architecture.validate() {
             push_err(
                 findings,
                 Scope::Case,
@@ -553,25 +551,17 @@ fn validate_enclosure_ir(doc: &ProjectDoc, findings: &mut Vec<Finding>) {
     if let Some(config) = doc.mechanical.as_ref() {
         check(
             &config.board_id,
-            config.architecture.as_ref(),
+            &config.architecture,
             &config.attachments,
             &config.exterior_profile,
         );
     }
     if let Some(hardware) = doc.hardware.as_ref() {
-        if let Some(shared) = hardware.shared_construction.as_ref() {
-            check(
-                &shared.board_id,
-                shared.architecture.as_ref(),
-                &shared.attachments,
-                &shared.exterior_profile,
-            );
-        }
         for instance in &hardware.instances {
             if let Some(config) = instance.mechanical.as_ref() {
                 check(
                     &instance.id,
-                    config.architecture.as_ref(),
+                    &config.architecture,
                     &config.attachments,
                     &config.exterior_profile,
                 );
@@ -580,7 +570,7 @@ fn validate_enclosure_ir(doc: &ProjectDoc, findings: &mut Vec<Finding>) {
         for pair in &hardware.pairs {
             check(
                 &pair.id,
-                pair.construction.architecture.as_ref(),
+                &pair.construction.architecture,
                 &pair.construction.attachments,
                 &pair.construction.exterior_profile,
             );

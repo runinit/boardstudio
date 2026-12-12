@@ -52,9 +52,10 @@ fn document() -> ProjectDoc {
         "overrides":[]
     }]);
     value["mechanical"] = json!({
-        "boardId":"board","method":"printed","mount":"tray","plateThickness":1.5,
+        "boardId":"board","method":"printed",
+        "architecture":{"kind":"tray"},"plateThickness":1.5,
         "plateFoamThickness":1.0,"pcbThickness":1.6,"bottomFoamThickness":0.5,
-        "batteryHeight":0.0,"bottomThickness":2.0,"plateToPcb":3.5,
+        "bottomThickness":2.0,"plateToPcb":3.5,
         "wallThickness":2.0,"clearance":0.2,"profiles":[]
     });
     serde_json::from_value(value).unwrap()
@@ -90,7 +91,7 @@ fn architecture_edit(carrier: &str) -> MechanicalEdit {
         target: MechanicalTarget::Board {
             board_id: "board".into(),
         },
-        change: MechanicalChange::SetArchitecture(Some(architecture)),
+        change: MechanicalChange::SetArchitecture(architecture),
         mounting_hole: None,
     }
 }

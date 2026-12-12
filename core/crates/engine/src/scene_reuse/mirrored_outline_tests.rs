@@ -213,7 +213,11 @@ fn mirrored_wall_with_new_closure_geometry_recomposes() {
     doc.parts[1].pose.at.x = 28.0;
     let config = doc.mechanical.as_mut().unwrap();
     config.closure_mounts = None;
-    config.mount = MechanicalMount::Rigid;
+    config.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::default(),
+        middle_frame: false,
+    };
     let hole = generators::catalogue()
         .unwrap()
         .into_iter()

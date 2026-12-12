@@ -259,7 +259,15 @@ fn manual_gasket_anchors_are_exact_persistent_and_invalidated_by_outline_changes
     let mut doc = ProjectDoc::empty("gaskets", "Gaskets");
     doc.boards.push(board("board", vec![], 1.6));
     let mut settings = config();
-    settings.architecture = snug_plate_tab_gasket();
+    // The pre-cutover manual phase pinned explicit 12x3 mm pads
+    // (`gasket_layout.length = 12`); the new pad default is 80 mm, whose
+    // manual-anchor fallback length blows the pocket wall budget. Keep
+    // `auto_size` on: the old `auto_size: None` defaulted to true.
+    let mut architecture = snug_plate_tab_gasket();
+    if let EnclosureArchitecture::Gasket { pad, .. } = &mut architecture {
+        pad.length_mm = 12.0;
+    }
+    settings.architecture = architecture;
     doc.mechanical = Some(settings);
     let mut contours = vec![rectangle(0., 0., 130., 90.)];
     let first = resolve(&doc, &contours);

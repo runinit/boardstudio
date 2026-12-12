@@ -115,12 +115,16 @@ fn version_and_linked_target_errors_preserve_the_accepted_snapshot() {
 
     let mut engine = CoreEngine::new();
     let (accepted_doc, accepted_pose) = accepted(engine.open(document()));
-    for version in [0, 7, 8, 10, u32::MAX] {
+    for version in [0, 7, 8, 9, 11, u32::MAX] {
         let mut rejected = accepted_doc.clone();
         rejected.format_version = version;
         assert!(matches!(
             engine.open(rejected),
-            Err(message) if message == "Unsupported formatVersion: expected 9"
+            Err(message) if message
+                == format!(
+                    "Unsupported formatVersion: expected {}",
+                    boardstudio_core_engine::document_format::CURRENT_VERSION
+                )
         ));
     }
     let target_id = "4/pair/part/switch".to_owned();
@@ -232,9 +236,10 @@ fn projection_reflects_hosted_modules_and_physical_mechanical_features() {
     value["hardware"] = json!({"instances":[
         {"id":"left","name":"Left","boardId":"source","half":"left","role":"controller",
          "flipped":false,"mechanical":{
-            "boardId":"source","method":"printed","mount":"rigid","plateThickness":1.5,
+            "boardId":"source","method":"printed",
+            "architecture":{"kind":"rigid"},"plateThickness":1.5,
             "plateFoamThickness":0.5,"pcbThickness":1.6,"bottomFoamThickness":0.4,
-            "batteryHeight":4,"bottomThickness":3,"plateToPcb":3.5,"wallThickness":2,
+            "bottomThickness":3,"plateToPcb":3.5,"wallThickness":2,
             "clearance":0.3,"profiles":[],
             "mounts":[{"id":"mount","at":{"x":3,"y":4},"kind":"hole","holeDiameter":2.2}]
          }},

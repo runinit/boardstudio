@@ -20,10 +20,14 @@ fn fixture() -> ProjectDoc {
     doc
 }
 fn synthetic_outline() -> ProjectDoc {
-    serde_json::from_str(include_str!(
+    let mut document: ProjectDoc = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/synthetic-outline.json"
     ))
-    .unwrap()
+    .unwrap();
+    // The fixture file stays v9 (Lane 2A-2 owns the bump); satisfy the v10
+    // open gate in memory so these scene-reuse tests keep opening it.
+    document.format_version = document_format::CURRENT_VERSION;
+    document
 }
 fn stagger_document(columns: Option<u32>) -> ProjectDoc {
     // Matches the release Chrome profile's authored 5 × 12 fixture.
