@@ -31,6 +31,11 @@ pub(super) fn apply_settings(
             | MechanicalChange::Battery(BatteryChange::SetPlacement { .. })
             | MechanicalChange::Battery(BatteryChange::SetRecessInWedge(_))
             | MechanicalChange::Battery(BatteryChange::SetFollowUnderside(_))
+            | MechanicalChange::Battery(BatteryChange::SetSize(_))
+            | MechanicalChange::Battery(BatteryChange::SetCableWidth(_))
+            | MechanicalChange::Battery(BatteryChange::SetPosition(_))
+            | MechanicalChange::Battery(BatteryChange::SetCableExit(_))
+            | MechanicalChange::Battery(BatteryChange::SetAngle(_))
             | MechanicalChange::Battery(BatteryChange::AutoPlace)
     );
     let inputs = effective_inputs_inner(doc, board_contours, &edit.target, configure_battery)?;
@@ -124,6 +129,10 @@ pub(super) fn apply_settings(
         && !matches!(
             change,
             MechanicalChange::Mount(MountChange::SetSuspensionMounts(_))
+                | MechanicalChange::Mount(MountChange::SetMountCollection {
+                    collection: MountCollection::Suspension,
+                    ..
+                })
                 | MechanicalChange::Mount(MountChange::Remove {
                     collection: MountCollection::Suspension,
                     ..

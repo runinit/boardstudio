@@ -12,7 +12,7 @@ use crate::mechanical::gasket::shared::{
 };
 use crate::mechanical::inputs::fit_battery;
 use crate::mechanical::outline_prep::pcb_tab_obstacles;
-use crate::mechanical::part_geometry::resized_battery_exit;
+use crate::mechanical::part_geometry::{resized_battery_exit, rotated_battery_exit};
 use crate::mechanical::placement::BatteryFit;
 use crate::mechanical::profiles::material_is_valid;
 use crate::model::*;
@@ -203,6 +203,81 @@ fn try_apply_battery(
                 }
             }
             configuration.battery = Some(battery);
+        }
+        MechanicalChange::Battery(BatteryChange::SetSize(size)) => {
+            for value in [size.x, size.y, size.z] {
+                if !value.is_finite() || value < 0.1 {
+                    return Err(
+                        "Battery dimensions and cable width must be at least 0.1 mm.".into(),
+                    );
+                }
+            }
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("The battery envelope was removed before this field update.")?;
+            // A resized cell becomes a custom size and keeps its exit on the same edge.
+            battery.cable_exit = resized_battery_exit(battery, *size);
+            battery.size = *size;
+            battery.preset = None;
+        }
+        MechanicalChange::Battery(BatteryChange::SetCableWidth(width)) => {
+            if !width.is_finite() || *width < 0.1 {
+                return Err("Battery dimensions and cable width must be at least 0.1 mm.".into());
+            }
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("The battery envelope was removed before this field update.")?;
+            battery.cable_width = Some(*width);
+        }
+        MechanicalChange::Battery(BatteryChange::SetPosition(at)) => {
+            for value in [at.x, at.y] {
+                if !coordinate_is_valid(value) {
+                    return Err(
+                        "Battery positions and cable exits must be finite and within ±1,000,000 mm."
+                            .into(),
+                    );
+                }
+            }
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("The battery envelope was removed before this field update.")?;
+            // Moving the cell carries its cable exit along.
+            battery.cable_exit.x += at.x - battery.at.x;
+            battery.cable_exit.y += at.y - battery.at.y;
+            battery.at = *at;
+        }
+        MechanicalChange::Battery(BatteryChange::SetCableExit(cable_exit)) => {
+            for value in [cable_exit.x, cable_exit.y] {
+                if !coordinate_is_valid(value) {
+                    return Err(
+                        "Battery positions and cable exits must be finite and within ±1,000,000 mm."
+                            .into(),
+                    );
+                }
+            }
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("The battery envelope was removed before this field update.")?;
+            battery.cable_exit = *cable_exit;
+        }
+        MechanicalChange::Battery(BatteryChange::SetAngle(angle)) => {
+            if !angle.is_finite() || !(-360.0..=360.0).contains(angle) {
+                return Err(
+                    "Battery angle must be finite and between -360 and 360 degrees.".into(),
+                );
+            }
+            let battery = configuration
+                .battery
+                .as_mut()
+                .ok_or("The battery envelope was removed before this field update.")?;
+            // Rotating the cell carries its cable exit around the cell's own origin.
+            let next = boardstudio_model::model::normalize_battery_angle_deg(*angle);
+            battery.cable_exit = rotated_battery_exit(battery, next);
+            battery.angle_deg = next;
         }
         MechanicalChange::Battery(BatteryChange::AutoPlace) => {
             let battery = configuration
