@@ -91,18 +91,13 @@ pub(super) fn compile_daughterboard(
             hardware: None,
         });
     }
-    if let Some(EnclosureArchitecture::Gasket {
+    if let EnclosureArchitecture::Gasket {
         carrier: GasketCarrier::Pcb,
-        compression,
         ..
-    }) = &ctx.config.architecture
+    } = &ctx.config.architecture
     {
-        let (canonical_travel, _, _) =
+        let (downward_travel, _, _) =
             crate::mechanical::datums::effective_gasket_travel(ctx.config);
-        let downward_travel = compression
-            .as_ref()
-            .map_or(canonical_travel, |c| c.downward_travel_mm)
-            .max(0.0);
         let ffc_clearance =
             (ctx.datums.pcb_bottom - downward_travel) - (bay_floor_z + spec.thickness);
         if ffc_clearance < 2.0 - 1e-6 {

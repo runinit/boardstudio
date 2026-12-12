@@ -270,8 +270,12 @@ impl EnclosureDatums {
         let plate_foam_thickness = config.plate_foam_thickness;
         let bottom_foam_thickness = config.bottom_foam_thickness;
         let bottom_foam_z = pcb_bottom - bottom_foam_thickness;
-        let gasket = GasketSpec::of(&config.architecture)
-            .map(|spec| (GasketSettings::resolve(spec), GasketFoam::resolve(spec, &[])));
+        let gasket = GasketSpec::of(&config.architecture).map(|spec| {
+            (
+                GasketSettings::resolve(spec),
+                GasketFoam::resolve(spec, &[]),
+            )
+        });
         let gasket_travel = config
             .architecture
             .gasket_compression()

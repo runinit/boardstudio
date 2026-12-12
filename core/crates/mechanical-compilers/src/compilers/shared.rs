@@ -9,8 +9,8 @@ use crate::mechanical::ports::AutoPort;
 use crate::mechanical::profiles::plate_case_ir;
 use crate::mechanical::stack::build_stack;
 pub use crate::mechanical::types::{
-    LegacyCutDedup, TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_gasket_architecture,
-    is_monolithic_tray, is_tray_architecture, push_prism_cut,
+    LegacyCutDedup, TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_monolithic_tray,
+    push_prism_cut,
 };
 use crate::model::*;
 use std::collections::BTreeMap;
@@ -44,7 +44,7 @@ pub struct CompiledEnclosure {
     pub gasket_tracks: Vec<MechanicalGasketTrack>,
     pub closure_sites: Vec<MechanicalClosureSite>,
     pub magnetic_rails: Vec<ResolvedMagneticRail>,
-    pub suggested_mounts: Option<Vec<Mount>>,
+    pub suggested_mounts: Option<Vec<ClosureMount>>,
     pub plate_contours: Option<Vec<Contour>>,
     pub nominal_plate_contours: Option<Vec<Contour>>,
     pub extra_ports: Vec<AutoPort>,
@@ -59,45 +59,6 @@ pub(crate) trait ArchitectureCompiler {
     #[cfg(test)]
     fn name(&self) -> &'static str;
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure;
-}
-
-pub(super) fn tray_profile(config: &MechanicalConfiguration) -> TrayProfile {
-    config.tray_profile.unwrap_or_default()
-}
-
-pub(super) fn effective_rigid_flags(config: &MechanicalConfiguration) -> (bool, bool, bool) {
-    match &config.architecture {
-        Some(EnclosureArchitecture::Rigid {
-            integrated_plate_frame,
-            bottom_style,
-            middle_frame,
-        }) => {
-            let sheet = bottom_style
-                .as_ref()
-                .map(|style| {
-                    *style == MechanicalBottomStyle::Sheet
-                        || config.part_processes.iter().flatten().any(|process| {
-                            process.part_id == "bottom"
-                                && matches!(
-                                    process.method,
-                                    PlateMethod::PcbFr4 | PlateMethod::CutSheet
-                                )
-                        })
-                })
-                .unwrap_or_else(|| crate::mechanical::rules::uses_sheet_bottom(config));
-            (*integrated_plate_frame, sheet, *middle_frame)
-        }
-        Some(EnclosureArchitecture::IntegratedPlate { .. }) => (
-            true,
-            crate::mechanical::rules::uses_sheet_bottom(config),
-            config.middle_frame.unwrap_or(false),
-        ),
-        _ => (
-            config.integrated_plate_frame,
-            crate::mechanical::rules::uses_sheet_bottom(config),
-            config.middle_frame.unwrap_or(false),
-        ),
-    }
 }
 
 pub(super) fn push_issue(
@@ -376,7 +337,10 @@ pub(super) fn build_base_enclosure(
             config.plate_to_pcb
                 - datums.floor_z
                 - if is_gasket {
-                    config.gasket_travel.unwrap_or(0.0)
+                    config
+                        .architecture
+                        .gasket_compression()
+                        .map_or(0.0, |compression| compression.downward_travel_mm)
                 } else {
                     0.0
                 }
@@ -663,9 +627,9 @@ pub(super) fn emit_suspension_and_closure_joints(
             pass_through.push("middle-frame".to_string());
         }
     }
-    for mount in ctx.config.active_closure_mounts() {
+    for closure in ctx.config.active_closure_mounts() {
         out.joints.push(closure_joint(
-            mount,
+            &closure.mount,
             ctx.datums,
             ctx.config.clearance,
             "bottom",
@@ -675,9 +639,9 @@ pub(super) fn emit_suspension_and_closure_joints(
     }
     push_suspension_joints(ctx, suspension_kind, out);
     if integrated {
-        for mount in ctx.config.active_closure_mounts() {
+        for closure in ctx.config.active_closure_mounts() {
             out.joints.push(closure_joint(
-                mount,
+                &closure.mount,
                 ctx.datums,
                 ctx.config.clearance,
                 "plate",
@@ -707,13 +671,20 @@ pub(super) fn emit_tray_monolithic_joints(ctx: &CompileContext<'_>, out: &mut Co
 /// configured rim top.
 pub(super) fn raise_tray_rim(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
     let plate_top = ctx.datums.plate_top;
-    let default_top = match tray_profile(ctx.config) {
+    let (profile, rim_height_mm) = match &ctx.config.architecture {
+        EnclosureArchitecture::Tray {
+            profile,
+            rim_height_mm,
+        } => (*profile, *rim_height_mm),
+        _ => (TrayProfile::default(), None),
+    };
+    let default_top = match profile {
         TrayProfile::Recessed => TRAY_RECESSED_RIM_TOP_MM,
         TrayProfile::LowProfile => plate_top - 0.5,
     };
     let min_rim_top = plate_top - 0.5;
     let mut rim_top = default_top;
-    if let Some(authored) = ctx.config.tray_rim_height {
+    if let Some(authored) = rim_height_mm {
         if authored.is_finite() && authored >= min_rim_top - 1e-6 {
             rim_top = authored;
         } else {

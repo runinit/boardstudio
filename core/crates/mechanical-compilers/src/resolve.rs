@@ -205,10 +205,10 @@ fn resolve_outline<'doc, 'a>(
     let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
     let pcb_carrier_gasket = matches!(
         resolver.config.architecture,
-        Some(EnclosureArchitecture::Gasket {
+        EnclosureArchitecture::Gasket {
             carrier: GasketCarrier::Pcb,
             ..
-        })
+        }
     );
     if let Some(base) = resolved.base_board_contours()
         && (pcb_carrier_gasket || monolithic_tray)
@@ -357,12 +357,9 @@ fn check_mounts_clearances_and_bosses(
     datums: &datums::EnclosureDatums,
 ) -> Vec<Mount> {
     if resolver.config.mounts.is_empty()
-        && matches!(
-            resolver.config.mount,
-            MechanicalMount::Tray | MechanicalMount::Rigid
-        )
+        && !resolver.config.architecture.is_gasket()
         && !seed_flags.sheet
-        && !resolver.config.integrated_plate_frame
+        && !crate::mechanical::rules::integrated_plate_frame(resolver.config)
         && !seed_flags.precision_plate_mount
     {
         resolver.issue(

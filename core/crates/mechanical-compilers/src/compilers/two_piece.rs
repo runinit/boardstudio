@@ -559,7 +559,12 @@ fn build_shells(
         (seam, top_z, closure_depth),
     )?;
     if precise {
-        out.suggested_mounts = Some(closures.clone());
+        out.suggested_mounts = Some(
+            closures
+                .iter()
+                .map(|mount| ClosureMount::new(ClosureMountKind::Screw, mount.clone()))
+                .collect(),
+        );
     }
     let mut window = match &spec.blocker {
         Some(blocker) => blocker_windows(ctx, blocker, &window_base).map_err(geometry_error)?,
@@ -939,7 +944,7 @@ fn closures_and_joints(
     let precise = precise_mode(mode);
     let authored = ctx.document.mechanical.as_ref().unwrap_or(config);
     let closure_anchors = if precise {
-        authored.effective_closure_mounts_for(config.architecture.as_ref())
+        authored.effective_closure_mounts_for(&config.architecture)
     } else {
         config.effective_closure_mounts()
     };
@@ -951,7 +956,10 @@ fn closures_and_joints(
     };
     let closure_diameter = mounts::M2_CLEARANCE + 2.0 * placement::radial_wall(config);
     let mut closures = match &closure_anchors {
-        Some(anchors) => anchors.clone(),
+        Some(anchors) => anchors
+            .iter()
+            .map(|closure| closure.mount.clone())
+            .collect(),
         None if precise => mounts::outboard_mounts(
             ctx,
             outer,
@@ -964,14 +972,12 @@ fn closures_and_joints(
         None => placement::closures(config, ctx.contours, outer, ctx.keepouts, wall_height),
     };
     let bezel_margin = match &config.architecture {
-        Some(
-            EnclosureArchitecture::TopMount { two_piece }
-            | EnclosureArchitecture::BottomMount { two_piece }
-            | EnclosureArchitecture::IntegratedPlate { two_piece },
-        ) => config.wall_thickness.max(two_piece.bezel_margin),
-        Some(EnclosureArchitecture::TwoPiece { spec }) => {
-            config.wall_thickness.max(spec.bezel_margin)
+        EnclosureArchitecture::TopMount { two_piece }
+        | EnclosureArchitecture::BottomMount { two_piece }
+        | EnclosureArchitecture::IntegratedPlate { two_piece } => {
+            config.wall_thickness.max(two_piece.bezel_margin)
         }
+        EnclosureArchitecture::TwoPiece { spec } => config.wall_thickness.max(spec.bezel_margin),
         _ => config.wall_thickness,
     };
     require_land(

@@ -1,7 +1,5 @@
 use super::positive_finite;
-use crate::compilers::shared::{
-    CompileContext, CompiledEnclosure, is_gasket_architecture, push_issue,
-};
+use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
 use crate::mechanical::ports::{is_walled_enclosure_body, straddled_bodies};
 use crate::mechanical::profiles::plate_case_ir;
 use crate::model::{BodyRole, Severity};
@@ -41,7 +39,7 @@ pub(super) fn compile_port_inserts(ctx: &CompileContext<'_>, out: &mut CompiledE
             );
             continue;
         }
-        if is_gasket_architecture(ctx.config) {
+        if ctx.config.architecture.is_gasket() {
             push_issue(
                 out,
                 "port-insert-gasket",

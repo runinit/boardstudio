@@ -120,8 +120,7 @@ pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Find
             );
         }
         let expected_thickness = expected_layer_thickness(config, &process.part_id);
-        if expected_thickness.is_some_and(|expected| (thickness - expected).abs() > EPSILON)
-        {
+        if expected_thickness.is_some_and(|expected| (thickness - expected).abs() > EPSILON) {
             push_finding(
                 &mut findings,
                 format!("stack-process:{}", process.part_id),
@@ -642,16 +641,16 @@ mod tests {
             },
         };
         top_mount.closure_mounts = Some(vec![crate::model::ClosureMount::new(
-crate::model::ClosureMountKind::Screw,
-Mount {
-            id: "outboard-1".into(),
-            at: Vec2 { x: 60.0, y: 25.0 },
-            kind: crate::model::MountKind::Boss,
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.8),
-            height: Some(8.0),
-        },
-)]);
+            crate::model::ClosureMountKind::Screw,
+            Mount {
+                id: "outboard-1".into(),
+                at: Vec2 { x: 60.0, y: 25.0 },
+                kind: crate::model::MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(4.8),
+                height: Some(8.0),
+            },
+        )]);
         let top_findings = check(&top_mount, &plate);
         assert!(
             !top_findings
@@ -680,16 +679,16 @@ Mount {
             },
         ];
         rigid.closure_mounts = Some(vec![crate::model::ClosureMount::new(
-crate::model::ClosureMountKind::Screw,
-Mount {
-            id: "dup-b".into(),
-            at: Vec2 { x: 20.5, y: 20.0 },
-            kind: crate::model::MountKind::Boss,
-            hole_diameter: 2.2,
-            boss_diameter: Some(5.0),
-            height: Some(5.0),
-        },
-)]);
+            crate::model::ClosureMountKind::Screw,
+            Mount {
+                id: "dup-b".into(),
+                at: Vec2 { x: 20.5, y: 20.0 },
+                kind: crate::model::MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(5.0),
+                height: Some(5.0),
+            },
+        )]);
         let findings = check(&rigid, &plate);
         let material_finding = findings
             .iter()

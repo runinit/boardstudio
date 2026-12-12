@@ -394,7 +394,11 @@ mod tests {
             assert!(assembly.suggested_mounts.len() >= 2);
             for tab in tabs {
                 let plate_radius = boss_diameter(&config, tab) / 2.0;
-                for closure in &assembly.suggested_mounts {
+                for closure in assembly
+                    .suggested_mounts
+                    .iter()
+                    .map(|closure| &closure.mount)
+                {
                     let closure_radius = boss_diameter(&config, closure) / 2.0;
                     let distance = crate::geometry2d::distance(tab.at, closure.at);
                     assert!(
@@ -447,7 +451,12 @@ mod tests {
         let holes: Vec<_> = top.contours.iter().filter(|ring| ring.hole).collect();
         assert!(!holes.is_empty());
         let mut scallops = 0;
-        for mount in tabs.iter().chain(&assembly.suggested_mounts) {
+        for mount in tabs.iter().chain(
+            assembly
+                .suggested_mounts
+                .iter()
+                .map(|closure| &closure.mount),
+        ) {
             let radius = boss_diameter(&config, mount) / 2.0;
             let inward = Vec2 {
                 x: centroid.x - mount.at.x,

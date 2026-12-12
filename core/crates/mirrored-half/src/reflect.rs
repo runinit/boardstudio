@@ -252,17 +252,13 @@ pub(crate) fn mechanical(
             *opening = pair::reflect_opening(mirror.mapping, opening);
         }
     }
-    for mount in target
-        .mounts
-        .iter_mut()
-        .chain(
-            target
-                .closure_mounts
-                .iter_mut()
-                .flatten()
-                .map(|closure| &mut closure.mount),
-        )
-    {
+    for mount in target.mounts.iter_mut().chain(
+        target
+            .closure_mounts
+            .iter_mut()
+            .flatten()
+            .map(|closure| &mut closure.mount),
+    ) {
         mount.at = pair::forward(mirror.mapping, mount.at);
     }
     if let Some(battery) = &mut target.battery {
@@ -338,9 +334,9 @@ mod tests {
     ) -> crate::model::MechanicalConfiguration {
         let mut config: crate::model::MechanicalConfiguration =
             serde_json::from_value(serde_json::json!({
-                "boardId": "source", "method": "printed", "mount": "tray",
+                "boardId": "source", "method": "printed", "architecture": { "kind": "tray" },
                 "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
-                "bottomFoamThickness": 0.0, "batteryHeight": 6.0, "bottomThickness": 3.0,
+                "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
                 "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
                 "profiles": []
             }))
@@ -395,9 +391,9 @@ mod tests {
     fn profile_config(tenting_angle_deg: f64) -> crate::model::MechanicalConfiguration {
         let mut config: crate::model::MechanicalConfiguration =
             serde_json::from_value(serde_json::json!({
-                "boardId": "source", "method": "printed", "mount": "tray",
+                "boardId": "source", "method": "printed", "architecture": { "kind": "tray" },
                 "plateThickness": 1.5, "plateFoamThickness": 0.0, "pcbThickness": 1.6,
-                "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+                "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
                 "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
                 "profiles": []
             }))

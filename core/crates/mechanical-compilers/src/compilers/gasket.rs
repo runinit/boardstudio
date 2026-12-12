@@ -8,8 +8,10 @@ pub(super) struct GasketCompiler {
     pub(super) style: crate::model::GasketStyle,
     pub(super) carrier: crate::model::GasketCarrier,
     pub(super) plate_mode: PlateMode,
-    pub(super) compression: Option<crate::model::GasketCompressionSpec>,
-    pub(super) closure: Option<CaseClosureSpec>,
+    pub(super) compression: crate::model::GasketCompressionSpec,
+    pub(super) closure: CaseClosureSpec,
+    pub(super) tuning: crate::model::GasketTuningSpec,
+    pub(super) pad: crate::model::GasketPadSpec,
     pub(super) two_piece: Option<crate::model::TwoPieceSpec>,
 }
 
@@ -21,9 +23,8 @@ impl ArchitectureCompiler for GasketCompiler {
 
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
         let mut out = CompiledEnclosure::default();
-        let integrated = ctx.config.integrated_plate_frame;
-        let sheet_bottom = crate::mechanical::rules::uses_sheet_bottom(ctx.config);
-        let middle_frame = ctx.config.middle_frame.unwrap_or(false);
+        let (integrated, sheet_bottom, middle_frame) =
+            crate::mechanical::rules::rigid_flags(ctx.config);
 
         build_base_enclosure(ctx, true, integrated, sheet_bottom, middle_frame, &mut out);
 
@@ -43,8 +44,10 @@ impl ArchitectureCompiler for GasketCompiler {
                     style: self.style,
                     carrier: self.carrier,
                     plate_mode: self.plate_mode,
-                    compression: self.compression.as_ref(),
-                    closure: self.closure.as_ref(),
+                    compression: &self.compression,
+                    closure: &self.closure,
+                    tuning: &self.tuning,
+                    pad: &self.pad,
                     two_piece: self.two_piece.as_ref(),
                 },
                 &mut staging,
@@ -72,10 +75,11 @@ impl ArchitectureCompiler for GasketCompiler {
         // screw mounts must not project spurious PCB holes.
         let is_magnetic_closure = matches!(
             self.closure,
-            Some(CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. })
+            CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }
         );
         if !is_magnetic_closure {
-            for mount in ctx.config.active_closure_mounts() {
+            for closure in ctx.config.active_closure_mounts() {
+                let mount = &closure.mount;
                 let keepout =
                     mount.boss_diameter.unwrap_or(mount.hole_diameter) + 2.0 * ctx.config.clearance;
                 let needs_pcb_hole = ctx.contours.is_empty()
@@ -185,21 +189,21 @@ fn exact_shell_ops_for_lip_step(
             vertical_clearance: lip.vertical_clearance,
         })
         .or(match &compiler.closure {
-            Some(CaseClosureSpec::Magnets {
+            CaseClosureSpec::Magnets {
                 step_height_mm,
                 radial_clearance_mm,
                 ..
-            }) => Some(Step {
+            } => Some(Step {
                 width: 1.0,
                 height: *step_height_mm,
                 radial_clearance: *radial_clearance_mm,
                 vertical_clearance: 0.15,
             }),
-            Some(CaseClosureSpec::MagneticRails {
+            CaseClosureSpec::MagneticRails {
                 step_height_mm,
                 radial_clearance_mm,
                 ..
-            }) => Some(Step {
+            } => Some(Step {
                 width: 1.0,
                 height: *step_height_mm,
                 radial_clearance: *radial_clearance_mm,

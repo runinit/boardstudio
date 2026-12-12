@@ -449,7 +449,11 @@ mod tests {
                 |s| s.tuning().support_clearance_mm = Some(-0.5),
                 "support clearance",
             ),
-            ("tolerance", |s| s.compression().tolerance_mm = -0.1, "tolerance"),
+            (
+                "tolerance",
+                |s| s.compression().tolerance_mm = -0.1,
+                "tolerance",
+            ),
             (
                 "thread_start",
                 |s| s.hardware().thread_start = -1.0,

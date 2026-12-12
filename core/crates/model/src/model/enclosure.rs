@@ -1571,7 +1571,10 @@ mod tests {
             magnet.clone(),
         ]);
         assert_eq!(cfg.effective_closure_mounts(), Some(vec![magnet.clone()]));
-        assert_eq!(cfg.active_closure_mounts().collect::<Vec<_>>(), vec![&magnet]);
+        assert_eq!(
+            cfg.active_closure_mounts().collect::<Vec<_>>(),
+            vec![&magnet]
+        );
 
         cfg.architecture = rails;
         assert_eq!(cfg.effective_closure_mounts(), None);

@@ -105,13 +105,11 @@ pub fn pair_findings(document: &ProjectDoc, board_contours: &[BoardContours]) ->
                             let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.0;
                             !disk_within_contours(point, radius, &contours)
                         }
-                        MechanicalFeatureValue::ClosureMount { closure } => {
-                            !disk_within_contours(
-                                point,
-                                closure.mount.hole_diameter / 2.0,
-                                &contours,
-                            )
-                        }
+                        MechanicalFeatureValue::ClosureMount { closure } => !disk_within_contours(
+                            point,
+                            closure.mount.hole_diameter / 2.0,
+                            &contours,
+                        ),
                         MechanicalFeatureValue::Opening { opening } => {
                             let wall_margin =
                                 instance.mechanical.as_ref().map_or(5.0, |c| {
@@ -334,11 +332,11 @@ pub fn local_conflict(
                     && member.state != MechanicalFeatureState::Local
             })
     };
-    for other in configuration
-        .mounts
-        .iter()
-        .chain(configuration.active_closure_mounts().map(|closure| &closure.mount))
-    {
+    for other in configuration.mounts.iter().chain(
+        configuration
+            .active_closure_mounts()
+            .map(|closure| &closure.mount),
+    ) {
         let radius = other.boss_diameter.unwrap_or(other.hole_diameter) / 2.0;
         if local(&other.id) && footprint.overlaps(&Footprint::Disk(other.at, radius)) {
             return Some(other.id.clone());

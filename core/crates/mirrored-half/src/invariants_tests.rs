@@ -674,9 +674,9 @@ fn mechanical_projection_reflects_points_and_keeps_perimeter_anchors() {
     use crate::model::{GasketPlacement, MagneticRailAnchor, MechanicalConfiguration};
 
     let mut source: MechanicalConfiguration = serde_json::from_value(serde_json::json!({
-        "boardId": "source", "method": "printed", "mount": "gasket",
+        "boardId": "source", "method": "printed", "architecture": { "kind": "gasket", "style": "poron-strip" },
         "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
-        "bottomFoamThickness": 0.4, "batteryHeight": 4.0, "bottomThickness": 3.0,
+        "bottomFoamThickness": 0.4, "bottomThickness": 3.0,
         "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
         "mounts": [{"id": "mount-1", "at": {"x": 2.0, "y": 3.0}, "kind": "hole",
                     "holeDiameter": 2.2}],

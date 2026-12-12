@@ -36,12 +36,10 @@ pub use part_geometry::{
 pub use placement::ClosureProposalCache;
 pub use ports::{auto_port_candidates, part_mounting_candidates};
 pub use profiles::{
-    DEFAULT_BOTTOM_FOAM_THICKNESS, default_layer_process, default_material, default_plate_foam_thickness, default_plate_thickness,
-    empty_assembly, generator_switch_family, inferred_switch_family, is_switch_position,
-    material_is_valid, mounting_datum, normalize_process_profile, normalized_processes,
-    plate_case_ir, switch_mounting_datum,
+    DEFAULT_BOTTOM_FOAM_THICKNESS, default_layer_process, default_material,
+    default_plate_foam_thickness, default_plate_thickness, empty_assembly, generator_switch_family,
+    inferred_switch_family, is_switch_position, material_is_valid, mounting_datum,
+    normalize_process_profile, normalized_processes, plate_case_ir, switch_mounting_datum,
 };
 pub use tilt::SlopedUnderside;
-pub use types::{
-    MechanicalResolver, builtin_profile, expanded_outline, is_monolithic_tray,
-};
+pub use types::{MechanicalResolver, builtin_profile, expanded_outline, is_monolithic_tray};

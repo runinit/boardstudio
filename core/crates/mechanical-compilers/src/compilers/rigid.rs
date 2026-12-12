@@ -1,8 +1,7 @@
 //! Rigid-mount enclosure architecture compiler (integrated plate frame, middle frame, sheet spacers).
 use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, apply_opening_allowance,
-    build_base_enclosure, effective_rigid_flags, emit_suspension_and_closure_joints,
-    push_spacer_bodies,
+    build_base_enclosure, emit_suspension_and_closure_joints, push_spacer_bodies,
 };
 use crate::mechanical::joints::JointKind;
 
@@ -16,7 +15,8 @@ impl ArchitectureCompiler for RigidCompiler {
 
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
         let mut out = CompiledEnclosure::default();
-        let (integrated, sheet_bottom, middle_frame) = effective_rigid_flags(ctx.config);
+        let (integrated, sheet_bottom, middle_frame) =
+            crate::mechanical::rules::rigid_flags(ctx.config);
         let has_middle_frame = sheet_bottom && middle_frame && !integrated;
 
         build_base_enclosure(ctx, false, integrated, sheet_bottom, middle_frame, &mut out);

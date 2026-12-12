@@ -70,9 +70,9 @@ pub fn uses_sheet_bottom(config: &MechanicalConfiguration) -> bool {
             ..
         }
     ) || config.part_processes.iter().flatten().any(|process| {
-            process.part_id == "bottom"
-                && matches!(process.method, PlateMethod::PcbFr4 | PlateMethod::CutSheet)
-        })
+        process.part_id == "bottom"
+            && matches!(process.method, PlateMethod::PcbFr4 | PlateMethod::CutSheet)
+    })
 }
 
 /// Rigid construction flags `(integrated_plate_frame, sheet_bottom, middle_frame)`

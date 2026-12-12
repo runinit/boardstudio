@@ -70,9 +70,10 @@ impl ArchitectureCompiler for SandwichCompiler {
         }
         let outer = outer_rings(ctx.frame_contours);
         let config = ctx.config;
-        let bolts = config.effective_closure_mounts().unwrap_or_else(|| {
-            placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low)
-        });
+        let bolts: Vec<Mount> = match config.effective_closure_mounts() {
+            Some(closures) => closures.into_iter().map(|closure| closure.mount).collect(),
+            None => placement::closures(config, ctx.contours, &outer, ctx.keepouts, high - low),
+        };
         // Manual/profile openings do not vary per layer; clip the same set
         // into every overlapping sandwich layer.
         let (manual_openings, _) = super::shared::enclosure_openings(ctx, false);
@@ -368,14 +369,17 @@ mod tests {
             layers: layers.clone(),
         });
         // Add an outboard bolt outside the 60x40 PCB (e.g., at x = -2.0, y = 20.0).
-        doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![Mount {
-            id: "outboard-bolt".into(),
-            at: Vec2 { x: -2.0, y: 20.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 2.0,
-            boss_diameter: None,
-            height: None,
-        }]);
+        doc.mechanical.as_mut().unwrap().closure_mounts = Some(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            Mount {
+                id: "outboard-bolt".into(),
+                at: Vec2 { x: -2.0, y: 20.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 2.0,
+                boss_diameter: None,
+                height: None,
+            },
+        )]);
         let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
         let compiled = compile(&doc, &pcb, SandwichCompiler { layers });
         assert!(!compiled.generation_blocked, "{:?}", compiled.diagnostics);

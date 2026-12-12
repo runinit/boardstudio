@@ -16,9 +16,8 @@ impl ArchitectureCompiler for TrayCompiler {
 
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure {
         let mut out = CompiledEnclosure::default();
-        let integrated = ctx.config.integrated_plate_frame;
-        let sheet_bottom = crate::mechanical::rules::uses_sheet_bottom(ctx.config);
-        let middle_frame = ctx.config.middle_frame.unwrap_or(false);
+        let (integrated, sheet_bottom, middle_frame) =
+            crate::mechanical::rules::rigid_flags(ctx.config);
         let has_middle_frame = sheet_bottom && middle_frame && !integrated;
 
         build_base_enclosure(ctx, false, integrated, sheet_bottom, middle_frame, &mut out);

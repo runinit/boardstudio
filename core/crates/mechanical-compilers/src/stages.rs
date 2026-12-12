@@ -54,9 +54,9 @@ pub(super) fn run_bezel_probe(
     let mut floor_z = placement.floor_z;
     let precision_plate_mount = matches!(
         resolver.config.architecture,
-        Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
+        EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. }
     );
-    let gasket = compilers::is_gasket_architecture(resolver.config);
+    let gasket = resolver.config.architecture.is_gasket();
     let sheet = construction::uses_sheet_bottom(resolver.config);
     let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
     // Note: keep auto bezel expansion before finalizing battery/closures if closure bezel needs space.
@@ -179,12 +179,12 @@ pub(super) fn seed_closure_and_suspension_mounts(
     datums: &datums::EnclosureDatums,
     proposals: Option<&mut placement::ClosureProposalCache>,
 ) -> ClosureSeedFlags {
-    let gasket = compilers::is_gasket_architecture(effective_config);
+    let gasket = effective_config.architecture.is_gasket();
     let sheet = construction::uses_sheet_bottom(effective_config);
     let monolithic_tray = compilers::is_monolithic_tray(effective_config);
     let precision_plate_mount = matches!(
         effective_config.architecture,
-        Some(EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. })
+        EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. }
     );
     if !gasket && !monolithic_tray && !precision_plate_mount {
         result.suggested_mounts = placement::closures_with_cache(
@@ -194,7 +194,10 @@ pub(super) fn seed_closure_and_suspension_mounts(
             keepouts,
             effective_config.plate_to_pcb - datums.floor_z,
             proposals,
-        );
+        )
+        .into_iter()
+        .map(|mount| ClosureMount::new(ClosureMountKind::Screw, mount))
+        .collect();
         if effective_config.effective_closure_mounts().is_none() && !sheet {
             let switches = keepouts
                 .entries()
@@ -218,18 +221,15 @@ pub(super) fn seed_closure_and_suspension_mounts(
         && !monolithic_tray
         && !precision_plate_mount
     {
-        for mount in &result.suggested_mounts {
-            keepouts.add_mount(mount);
+        for closure in &result.suggested_mounts {
+            keepouts.add_mount(&closure.mount);
         }
         effective_config.closure_mounts = Some(result.suggested_mounts.clone());
     }
     if document.mechanical_auto
-        && matches!(
-            effective_config.mount,
-            MechanicalMount::Tray | MechanicalMount::Rigid
-        )
+        && !gasket
         && !sheet
-        && !effective_config.integrated_plate_frame
+        && !crate::mechanical::rules::integrated_plate_frame(effective_config)
         && !precision_plate_mount
         && effective_config.mounts.is_empty()
         && keepouts
@@ -237,7 +237,8 @@ pub(super) fn seed_closure_and_suspension_mounts(
             .iter()
             .any(|entry| entry.kind == KeepoutKind::SwitchHousing)
     {
-        if effective_config.mount == MechanicalMount::Tray {
+        let tray = effective_config.architecture.is_tray();
+        if tray {
             effective_config.mounts =
                 placement::tray_suspension_mounts(effective_config, contours, keepouts);
         } else {
@@ -259,7 +260,7 @@ pub(super) fn seed_closure_and_suspension_mounts(
         }
         for mount in &mut effective_config.mounts {
             mount.kind = MountKind::Boss;
-            mount.height = Some(if effective_config.mount == MechanicalMount::Tray {
+            mount.height = Some(if tray {
                 datums.pcb_bottom - datums.floor_z
             } else {
                 effective_config.plate_to_pcb - datums.floor_z

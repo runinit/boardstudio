@@ -494,7 +494,9 @@ pub fn install_feature(
         ) => {
             let mut anchor = anchor.clone();
             anchor.id = feature_id.to_owned();
-            upsert_feature_item(&mut configuration.gasket_supports, anchor, |entry| &entry.id);
+            upsert_feature_item(&mut configuration.gasket_supports, anchor, |entry| {
+                &entry.id
+            });
         }
         (MechanicalFeatureKind::MagneticRail, MechanicalFeatureValue::MagneticRail { rail }) => {
             let mut rail = rail.clone();

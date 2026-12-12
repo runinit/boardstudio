@@ -66,8 +66,11 @@ pub(in crate::compilers) fn spec() -> TwoPieceSpec {
 pub(in crate::compilers) fn document(architecture: EnclosureArchitecture) -> ProjectDoc {
     let mut doc = switch_document(vec![], vec![]);
     let mut config = configuration("board");
-    config.architecture = Some(architecture);
-    config.closure_mounts = Some(vec![fastener("case-screw", 2.0, 8.0)]);
+    config.architecture = architecture;
+    config.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        fastener("case-screw", 2.0, 8.0),
+    )]);
     doc.mechanical = Some(config);
     doc
 }
@@ -91,7 +94,7 @@ pub(in crate::compilers) fn compile(
     let config = doc.mechanical.as_ref().unwrap();
     let frame =
         expanded_outline(pcb, config.wall_thickness + config.clearance, doc.revision).unwrap();
-    let d = EnclosureDatums::solve(config, -config.pcb_thickness, config.battery_height);
+    let d = EnclosureDatums::solve(config, -config.pcb_thickness, config.battery_height());
     compiler.compile(&CompileContext {
         document: doc,
         config,
@@ -124,17 +127,16 @@ fn choc_top_mount_keeps_untouched_cavity_walls_exact_across_the_ledge() {
         .collect();
     let mut doc = switch_document(parts, vec![choc]);
     let mut config = configuration("board");
-    config.mount = MechanicalMount::Rigid;
     config.plate_thickness = 1.3;
     config.plate_to_pcb = 2.2;
-    config.architecture = Some(EnclosureArchitecture::TopMount {
+    config.architecture = EnclosureArchitecture::TopMount {
         two_piece: TwoPieceSpec {
             bezel_margin: 2.0,
             bezel_overhang: 0.0,
             parting_seam_z: Some(3.0),
             ..spec()
         },
-    });
+    };
     doc.mechanical = Some(config);
     let pcb = [rectangle(-9.123, -8.456, 27.123, 25.456)];
     doc.boards[0].outline_ids.push("choc-outline".into());
@@ -308,9 +310,9 @@ fn cnc_two_piece_shells_publish_exact_cavities_to_cad() {
     }
 
     let config = doc.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::IntegratedPlate {
+    config.architecture = EnclosureArchitecture::IntegratedPlate {
         two_piece: TwoPieceSpec { lip: None, ..spec },
-    });
+    };
     config.closure_mounts = Some(Vec::new());
     let assembly = resolve(&doc, &pcb);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);

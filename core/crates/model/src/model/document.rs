@@ -601,12 +601,22 @@ pub enum MechanicalFeatureState {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum MechanicalFeatureValue {
     /// A suspension mount.
-    Mount { mount: Mount },
+    Mount {
+        mount: Mount,
+    },
     /// A typed closure mount carrying its closure kind and gasket region.
-    ClosureMount { closure: ClosureMount },
-    Opening { opening: MechanicalOpening },
-    GasketSupport { anchor: MechanicalGasketAnchor },
-    MagneticRail { rail: MagneticRailAnchor },
+    ClosureMount {
+        closure: ClosureMount,
+    },
+    Opening {
+        opening: MechanicalOpening,
+    },
+    GasketSupport {
+        anchor: MechanicalGasketAnchor,
+    },
+    MagneticRail {
+        rail: MagneticRailAnchor,
+    },
 }
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "wire-json", derive(Serialize, Deserialize))]

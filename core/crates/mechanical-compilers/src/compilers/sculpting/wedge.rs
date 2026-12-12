@@ -497,7 +497,7 @@ pub(super) fn apply_typing_wedge(
     // silently emitting a sheet DXF that cannot be cut as drawn.
     if matches!(
         ctx.config.architecture,
-        Some(EnclosureArchitecture::Sandwich { .. })
+        EnclosureArchitecture::Sandwich { .. }
     ) {
         let tilt = if profile.typing_angle_deg > 0.0 {
             format!("Typing angle {:.1}°", profile.typing_angle_deg)

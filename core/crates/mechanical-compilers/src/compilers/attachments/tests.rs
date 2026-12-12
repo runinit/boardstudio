@@ -462,7 +462,7 @@ fn two_piece_with_lip_and_integrated_plate_compose_cleanly_with_attachments() {
         },
     ] {
         let (assembly, _) = resolve_with(|config| {
-            config.architecture = Some(architecture);
+            config.architecture = architecture;
             config.bottom_thickness = 3.0;
             config.attachments.weights.push(WeightBaySpec {
                 thickness: 1.5,

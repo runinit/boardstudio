@@ -314,7 +314,7 @@ fn top_and_bottom_chamfers_emit_continuous_perimeter_bevels() {
     let integrated = arch_doc(
         EnclosureArchitecture::Rigid {
             integrated_plate_frame: true,
-            bottom_style: Some(MechanicalBottomStyle::Sheet),
+            bottom_style: MechanicalBottomStyle::Sheet,
             middle_frame: false,
         },
         ExteriorProfileSpec {
@@ -562,14 +562,17 @@ fn typing_wedge_extends_bottom_entry_holes_and_removes_buried_exposed_weight_poc
         ..ExteriorProfileSpec::default()
     });
     let config = doc.mechanical.as_mut().unwrap();
-    config.closure_mounts = Some(vec![Mount {
-        id: "closure-1".into(),
-        at: Vec2 { x: 4.0, y: 20.0 },
-        kind: MountKind::Hole,
-        hole_diameter: 2.2,
-        boss_diameter: Some(5.0),
-        height: None,
-    }]);
+    config.closure_mounts = Some(vec![ClosureMount::new(
+        ClosureMountKind::Screw,
+        Mount {
+            id: "closure-1".into(),
+            at: Vec2 { x: 4.0, y: 20.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.2,
+            boss_diameter: Some(5.0),
+            height: None,
+        },
+    )]);
     config.attachments.weights.push(WeightBaySpec {
         id: "brass".into(),
         name: "Brass".into(),
@@ -791,7 +794,7 @@ fn angle_profile(angle: f64) -> ExteriorProfileSpec {
 fn arch_doc(architecture: EnclosureArchitecture, profile: ExteriorProfileSpec) -> ProjectDoc {
     let mut doc = switch_document(vec![], vec![]);
     let mut config = configuration("board");
-    config.architecture = Some(architecture);
+    config.architecture = architecture;
     config.exterior_profile = profile;
     doc.mechanical = Some(config);
     doc
@@ -800,18 +803,20 @@ fn arch_doc(architecture: EnclosureArchitecture, profile: ExteriorProfileSpec) -
 fn gasket_fixture_doc(
     profile: ExteriorProfileSpec,
     carrier: GasketCarrier,
-    closure: Option<CaseClosureSpec>,
+    closure: CaseClosureSpec,
 ) -> (ProjectDoc, Vec<Contour>) {
     let (mut document, contours) = rectangle_gasket_fixture();
     let config = document.mechanical.as_mut().unwrap();
-    config.architecture = Some(EnclosureArchitecture::Gasket {
+    config.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier,
         plate_mode: PlateMode::Plated,
-        compression: Some(GasketCompressionSpec::poron_default()),
+        compression: GasketCompressionSpec::poron_default(),
         closure,
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     config.exterior_profile = profile;
     (document, contours)
 }
@@ -933,7 +938,10 @@ fn customizable_typing_angles_wedge_every_architecture() {
         }),
         ("tray-low-profile", |profile| {
             let mut doc = tray_doc(profile, vec![]);
-            doc.mechanical.as_mut().unwrap().tray_profile = Some(TrayProfile::LowProfile);
+            doc.mechanical.as_mut().unwrap().architecture = EnclosureArchitecture::Tray {
+                profile: TrayProfile::LowProfile,
+                rim_height_mm: None,
+            };
             (doc, pcb())
         }),
         ("top-mount", |profile| {
@@ -984,27 +992,27 @@ fn customizable_typing_angles_wedge_every_architecture() {
             gasket_fixture_doc(
                 profile,
                 GasketCarrier::Plate,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
             )
         }),
         ("gasket-pcb-screws", |profile| {
             gasket_fixture_doc(
                 profile,
                 GasketCarrier::Pcb,
-                Some(CaseClosureSpec::Screws { hardware_id: None }),
+                CaseClosureSpec::default_screws(),
             )
         }),
         ("gasket-pcb-magnets", |profile| {
             gasket_fixture_doc(
                 profile,
                 GasketCarrier::Pcb,
-                Some(CaseClosureSpec::Magnets {
+                CaseClosureSpec::Magnets {
                     diameter_mm: 3.0,
                     depth_mm: 2.1,
                     step_height_mm: 3.0,
                     radial_clearance_mm: 0.15,
                     min_per_half: 4,
-                }),
+                },
             )
         }),
     ];
@@ -1123,7 +1131,6 @@ fn tray_with_battery(profile: ExteriorProfileSpec, recess_in_wedge: bool) -> Pro
     let mut doc = tray_doc(profile, vec![]);
     let config = doc.mechanical.as_mut().unwrap();
     config.battery = Some(wedge_battery(recess_in_wedge, Vec2 { x: 30.0, y: 20.0 }));
-    config.battery_height = 6.0;
     doc
 }
 
@@ -1384,7 +1391,7 @@ fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
             ..ExteriorProfileSpec::default()
         },
         GasketCarrier::Plate,
-        Some(CaseClosureSpec::Screws { hardware_id: None }),
+        CaseClosureSpec::default_screws(),
     );
     let config = doc.mechanical.as_mut().expect("config");
     config.battery = Some(MechanicalBattery {
@@ -1401,7 +1408,6 @@ fn gasket_wedge_recess_does_not_double_subtract_gasket_travel() {
         follow_underside: false,
         preset: None,
     });
-    config.battery_height = 6.0;
     let assembly = resolve(&doc, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
@@ -1446,7 +1452,6 @@ fn sloped_battery_doc(profile: ExteriorProfileSpec, at: Vec2) -> ProjectDoc {
     let mut battery = wedge_battery(true, at);
     battery.follow_underside = true;
     config.battery = Some(battery);
-    config.battery_height = 6.0;
     doc
 }
 

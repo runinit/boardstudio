@@ -872,7 +872,10 @@ impl InternalClosureHardware {
             (self.pitch, "Closure hardware pitch"),
             (self.insert_length, "Closure hardware insert_length"),
             (self.seat_lead_depth, "Closure hardware seat_lead_depth"),
-            (self.seat_lead_diameter, "Closure hardware seat_lead_diameter"),
+            (
+                self.seat_lead_diameter,
+                "Closure hardware seat_lead_diameter",
+            ),
             (self.bearing_thickness, "Closure hardware bearing_thickness"),
         ] {
             require_finite_positive(value, label)?;
@@ -880,7 +883,9 @@ impl InternalClosureHardware {
         require_finite_nonnegative(self.thread_start, "Closure hardware thread_start")?;
         require_finite_nonnegative(self.tip_allowance, "Closure hardware tip_allowance")?;
         if self.screw_lengths.is_empty() {
-            return Err("Closure hardware screw_lengths must list at least one screw length.".into());
+            return Err(
+                "Closure hardware screw_lengths must list at least one screw length.".into(),
+            );
         }
         if let Some(bad) = self
             .screw_lengths

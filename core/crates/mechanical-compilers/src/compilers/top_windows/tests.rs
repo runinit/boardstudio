@@ -127,23 +127,28 @@ fn displays_cut_plate_window_and_recess_on_gasket_top_mount_and_sandwich() {
     for source in ["ceoloide/display_nice_view", "ceoloide/display_ssd1306"] {
         let (base_doc, definition) = display_document(source);
 
-        // 2-piece Gasket resolves from the rectangle fixture, which carries
-        // the internal-gasket settings a bare test configuration lacks.
+        // 2-piece Gasket resolves from the rectangle fixture's gasket architecture.
         let mut gasket_doc = base_gasket_doc.clone();
         gasket_doc.definitions.push(definition.clone());
         gasket_doc
             .parts
             .push(part_at("display", &definition.id, DISPLAY_X, DISPLAY_Y));
         gasket_doc.boards[0].part_ids.push("display".into());
-        gasket_doc.mechanical.as_mut().unwrap().architecture =
-            Some(EnclosureArchitecture::Gasket {
-                style: GasketStyle::PoronStrip,
-                carrier: GasketCarrier::Plate,
-                plate_mode: PlateMode::Plated,
-                compression: None,
-                closure: None,
-                two_piece: Some(two_piece_spec(2.0, None, None)),
-            });
+        // Keep the fixture's compression, closure, tuning and pad settings.
+        let EnclosureArchitecture::Gasket {
+            style,
+            carrier,
+            plate_mode,
+            two_piece,
+            ..
+        } = &mut gasket_doc.mechanical.as_mut().unwrap().architecture
+        else {
+            panic!("the rectangle fixture is a gasket build");
+        };
+        *style = GasketStyle::PoronStrip;
+        *carrier = GasketCarrier::Plate;
+        *plate_mode = PlateMode::Plated;
+        *two_piece = Some(two_piece_spec(2.0, None, None));
 
         let mut cases = vec![("gasket", gasket_doc, gasket_contours.clone())];
         for (name, architecture) in [
@@ -162,8 +167,7 @@ fn displays_cut_plate_window_and_recess_on_gasket_top_mount_and_sandwich() {
         ] {
             let mut doc = base_doc.clone();
             let mut cfg = configuration("board");
-            cfg.mount = MechanicalMount::Rigid;
-            cfg.architecture = Some(architecture);
+            cfg.architecture = architecture;
             doc.mechanical = Some(cfg);
             cases.push((name, doc, outline.clone()));
         }
@@ -270,10 +274,9 @@ fn reset_switch_front_cuts_top_access_hole_and_back_cuts_bottom_pinhole() {
     let mut document = switch_document(vec![front, back], vec![definition.clone()]);
     document.mechanical_auto = true;
     let mut config = configuration("board");
-    config.mount = MechanicalMount::Rigid;
-    config.architecture = Some(EnclosureArchitecture::TopMount {
+    config.architecture = EnclosureArchitecture::TopMount {
         two_piece: two_piece_spec(2.0, None, None),
-    });
+    };
     document.mechanical = Some(config);
     let outline = vec![rectangle(0.0, 0.0, 100.0, 70.0)];
 
@@ -355,10 +358,9 @@ fn stacked_pin_header_display_warns_when_proud_of_enclosure() {
             let mut document = switch_document(parts, definitions);
             document.mechanical_auto = true;
             let mut config = configuration("board");
-            config.mount = MechanicalMount::Rigid;
-            config.architecture = Some(EnclosureArchitecture::TopMount {
+            config.architecture = EnclosureArchitecture::TopMount {
                 two_piece: two_piece_spec(2.0, None, None),
-            });
+            };
             document.mechanical = Some(config);
             resolve(&document, &outline)
         };

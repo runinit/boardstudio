@@ -32,14 +32,14 @@ pub mod mechanical {
     pub use boardstudio_core_mechanical_base::mechanical::{
         ClosureProposalCache, DEFAULT_BOTTOM_FOAM_THICKNESS, MechanicalChange, MechanicalEdit,
         MechanicalInputs, MechanicalTarget, auto_port_candidates, battery_keepout, builtin_profile,
-        change, clearance, datums, default_gasket_layout, default_internal_gasket,
-        default_layer_process, default_material, default_plate_foam_thickness,
-        default_plate_thickness, dfm, empty_assembly, exact_lowering, expanded_outline, features,
-        foam, gasket, generator_switch_family, halves, inferred_switch_family, inside_outline,
-        is_gasket_architecture, is_monolithic_tray, is_switch_position, joints, keepouts,
-        material_is_valid, mounting_datum, normalize_process_profile, normalized_processes,
-        outline_prep, pair, part_geometry, part_mounting_candidates, placement, plate_case_ir,
-        ports, profiles, resized_battery_exit, rules, stack, switch_mounting_datum, types,
+        change, clearance, datums, default_layer_process, default_material,
+        default_plate_foam_thickness, default_plate_thickness, dfm, empty_assembly, exact_lowering,
+        expanded_outline, features, foam, gasket, generator_switch_family, halves,
+        inferred_switch_family, inside_outline, is_monolithic_tray, is_switch_position, joints,
+        keepouts, material_is_valid, mounting_datum, normalize_process_profile,
+        normalized_processes, outline_prep, pair, part_geometry, part_mounting_candidates,
+        placement, plate_case_ir, ports, profiles, resized_battery_exit, rules, stack,
+        switch_mounting_datum, types,
     };
 }
 

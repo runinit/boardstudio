@@ -213,12 +213,13 @@ fn construction_matches(
 fn value_matches_kind(kind: MechanicalFeatureKind, value: &MechanicalFeatureValue) -> bool {
     matches!(
         (kind, value),
-        (MechanicalFeatureKind::Mount, MechanicalFeatureValue::Mount { .. })
-            | (
-                MechanicalFeatureKind::ClosureMount,
-                MechanicalFeatureValue::ClosureMount { .. }
-            )
-            | (
+        (
+            MechanicalFeatureKind::Mount,
+            MechanicalFeatureValue::Mount { .. }
+        ) | (
+            MechanicalFeatureKind::ClosureMount,
+            MechanicalFeatureValue::ClosureMount { .. }
+        ) | (
             MechanicalFeatureKind::Opening,
             MechanicalFeatureValue::Opening { .. }
         ) | (

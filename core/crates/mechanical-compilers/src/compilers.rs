@@ -64,52 +64,42 @@ impl ArchitectureCompiler for IntegratedPlateCompiler {
 
 pub(crate) fn select_compiler(config: &MechanicalConfiguration) -> Box<dyn ArchitectureCompiler> {
     match &config.architecture {
-        Some(EnclosureArchitecture::Tray) => Box::new(tray::TrayCompiler),
-        Some(EnclosureArchitecture::Rigid { .. }) => Box::new(rigid::RigidCompiler {}),
-        Some(EnclosureArchitecture::Gasket {
+        EnclosureArchitecture::Tray { .. } => Box::new(tray::TrayCompiler),
+        EnclosureArchitecture::Rigid { .. } => Box::new(rigid::RigidCompiler {}),
+        EnclosureArchitecture::Gasket {
             style,
             carrier,
             plate_mode,
             compression,
             closure,
+            tuning,
+            pad,
             two_piece,
-        }) => Box::new(gasket::GasketCompiler {
+        } => Box::new(gasket::GasketCompiler {
             style: *style,
             carrier: *carrier,
             plate_mode: *plate_mode,
             compression: compression.clone(),
             closure: closure.clone(),
+            tuning: tuning.clone(),
+            pad: pad.clone(),
             two_piece: two_piece.clone(),
         }),
-        Some(EnclosureArchitecture::TopMount { two_piece }) => Box::new(TopMountCompiler {
+        EnclosureArchitecture::TopMount { two_piece } => Box::new(TopMountCompiler {
             two_piece: two_piece.clone(),
         }),
-        Some(EnclosureArchitecture::BottomMount { two_piece }) => Box::new(BottomMountCompiler {
+        EnclosureArchitecture::BottomMount { two_piece } => Box::new(BottomMountCompiler {
             two_piece: two_piece.clone(),
         }),
-        Some(EnclosureArchitecture::IntegratedPlate { two_piece }) => {
-            Box::new(IntegratedPlateCompiler {
-                two_piece: two_piece.clone(),
-            })
-        }
-        Some(EnclosureArchitecture::Sandwich { layers }) => Box::new(sandwich::SandwichCompiler {
+        EnclosureArchitecture::IntegratedPlate { two_piece } => Box::new(IntegratedPlateCompiler {
+            two_piece: two_piece.clone(),
+        }),
+        EnclosureArchitecture::Sandwich { layers } => Box::new(sandwich::SandwichCompiler {
             layers: layers.clone(),
         }),
-        Some(EnclosureArchitecture::TwoPiece { spec }) => {
+        EnclosureArchitecture::TwoPiece { spec } => {
             Box::new(two_piece::TwoPieceCompiler { spec: spec.clone() })
         }
-        None => match config.mount {
-            MechanicalMount::Tray => Box::new(tray::TrayCompiler),
-            MechanicalMount::Rigid => Box::new(rigid::RigidCompiler {}),
-            MechanicalMount::Gasket => Box::new(gasket::GasketCompiler {
-                style: GasketStyle::PoronStrip,
-                carrier: GasketCarrier::Plate,
-                plate_mode: PlateMode::Plated,
-                compression: None,
-                closure: None,
-                two_piece: None,
-            }),
-        },
     }
 }
 
@@ -119,42 +109,31 @@ mod tests {
     use crate::test_support::*;
 
     #[test]
-    fn select_compiler_prefers_architecture_over_legacy_mount_and_falls_back_when_none() {
+    fn select_compiler_dispatches_on_the_architecture() {
         let mut cfg = config();
-        cfg.mount = MechanicalMount::Rigid;
-        cfg.architecture = None;
-        assert_eq!(select_compiler(&cfg).name(), "rigid");
-
-        cfg.mount = MechanicalMount::Tray;
+        cfg.architecture = EnclosureArchitecture::default();
         assert_eq!(select_compiler(&cfg).name(), "tray");
 
-        cfg.mount = MechanicalMount::Gasket;
-        assert_eq!(select_compiler(&cfg).name(), "gasket");
-
-        // Explicit architecture overrides legacy mount.
-        cfg.mount = MechanicalMount::Rigid;
-        cfg.architecture = Some(EnclosureArchitecture::Tray);
-        assert_eq!(select_compiler(&cfg).name(), "tray");
-
-        cfg.architecture = Some(EnclosureArchitecture::Gasket {
+        cfg.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
             two_piece: None,
-        });
+        };
         assert_eq!(select_compiler(&cfg).name(), "gasket");
 
-        cfg.mount = MechanicalMount::Tray;
-        cfg.architecture = Some(EnclosureArchitecture::Rigid {
+        cfg.architecture = EnclosureArchitecture::Rigid {
             integrated_plate_frame: false,
-            bottom_style: None,
+            bottom_style: MechanicalBottomStyle::Shell,
             middle_frame: false,
-        });
+        };
         assert_eq!(select_compiler(&cfg).name(), "rigid");
 
-        cfg.architecture = Some(EnclosureArchitecture::TopMount {
+        cfg.architecture = EnclosureArchitecture::TopMount {
             two_piece: TwoPieceSpec {
                 bezel_top_height: 5.0,
                 bezel_margin: 2.0,
@@ -163,7 +142,7 @@ mod tests {
                 lip: None,
                 blocker: None,
             },
-        });
+        };
         assert_eq!(select_compiler(&cfg).name(), "top-mount");
     }
 }
