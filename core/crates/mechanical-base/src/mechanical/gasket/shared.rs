@@ -622,6 +622,17 @@ pub fn placed_tab_regions(
     board_id: &str,
     rings: &[Contour],
 ) -> std::collections::BTreeSet<usize> {
+    placed_tab_regions_filtered(document, board_id, rings, |_| true)
+}
+
+/// Ring indices on `board_id` with at least one placed `BoardStudio:GasketTab`
+/// root among parts for which `include` returns `true`.
+pub fn placed_tab_regions_filtered(
+    document: &ProjectDoc,
+    board_id: &str,
+    rings: &[Contour],
+    include: impl Fn(&Part) -> bool,
+) -> std::collections::BTreeSet<usize> {
     let mut regions = std::collections::BTreeSet::new();
     let Some(board) = document.boards.iter().find(|board| board.id == board_id) else {
         return regions;
@@ -638,11 +649,9 @@ pub fn placed_tab_regions(
         return regions;
     }
     let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
-    for part in document
-        .parts
-        .iter()
-        .filter(|part| members.contains(part.id.as_str()) && !part.is_visual_only())
-    {
+    for part in document.parts.iter().filter(|part| {
+        members.contains(part.id.as_str()) && !part.is_visual_only() && include(part)
+    }) {
         let Some(definition) = definitions.get(part.definition_id.as_str()) else {
             continue;
         };
