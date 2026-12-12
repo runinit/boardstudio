@@ -578,7 +578,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 
 | Wave | Scope | Mode | Status |
 | --- | --- | --- | --- |
-| **2A** | Format v10 + ADR-0043 + single-authority `EnclosureArchitecture`, `SharedEnclosureSpec`, typed `ClosureMount`, non-legacy ownership, `Option<f64>` thickness | Prep + 3 parallel worktree lanes + Pass XD | Pending |
+| **2A** | Format v10 + ADR-0043 + single-authority `EnclosureArchitecture`, `SharedEnclosureSpec`, typed `ClosureMount`, non-legacy ownership, `Option<f64>` thickness | Prep + 3 parallel worktree lanes + Pass XD | Done (`07a55bd34`; review findings fixed, `MechanicalMountCollection` substring gate item deferred to Wave 2B command collapse) |
 | **2B** | Collapse `MechanicalChange` (82→21) & `MechanicalDimension` (52→8) + unified `ChangeMetadata` + decouple `part_processes` | Prep + 3 parallel worktree lanes + Pass XD | Pending |
 | **2C** | Simplify `edit/ownership.rs` & `feature_lifecycle.rs` + extract `edit/gasket_tabs.rs` (zero-clone `hand_tab_regions`) | 2 parallel worktree lanes + Pass XD | Pending |
 | **2D** | Case UI simplification (`ConstructionDraft` single-patch, remove `ArchitectureKind::Auto`), `check_reduction.py` hard gates, full `check.py` closeout & final review | Coordinator pass + Codex Sol review | Pending |
