@@ -11,8 +11,9 @@ use crate::support::session::{
     board_target, both_instance_inputs, instance_target, mechanical_doc, paired_instance,
 };
 use boardstudio_core::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalFeatureCorrespondence,
-    MechanicalMountCollection, MechanicalTarget,
+    BatteryChange, CriticalFitChange, GasketSupportChange, HardwareChange, MechanicalChange,
+    MechanicalDimension, MechanicalEdit, MechanicalFeatureCorrespondence, MechanicalTarget,
+    MountChange, MountCollection, OpeningChange, PairChange, ProcessChange, ProfileChange,
 };
 #[path = "mechanical_integration/mech_chunk0.rs"]
 mod mech_chunk0;
@@ -213,25 +214,25 @@ fn instance_inputs(
 }
 
 fn move_mount(at: Vec2) -> MechanicalChange {
-    MechanicalChange::SetMountPosition {
-        collection: MechanicalMountCollection::Suspension,
+    MechanicalChange::Mount(MountChange::SetPosition {
+        collection: MountCollection::Suspension,
         mount_id: "mount-1".into(),
         at,
-    }
+    })
 }
 
 fn delete_mount() -> MechanicalChange {
-    MechanicalChange::RemoveMount {
-        collection: MechanicalMountCollection::Suspension,
+    MechanicalChange::Mount(MountChange::Remove {
+        collection: MountCollection::Suspension,
         mount_id: "mount-1".into(),
-    }
+    })
 }
 
 fn local_mount(id: &str) -> MechanicalChange {
-    MechanicalChange::MakeFeatureLocal {
+    MechanicalChange::Pair(PairChange::MakeFeatureLocal {
         feature_id: "mount-1".into(),
         instance_id: id.into(),
-    }
+    })
 }
 
 fn stored_mounts(document: &ProjectDoc, instance_id: &str) -> Vec<Mount> {
@@ -353,7 +354,7 @@ fn link_with_correspondences(
     apply_edit(
         document,
         board_target(),
-        MechanicalChange::LinkMirrorPair {
+        MechanicalChange::Pair(PairChange::Link {
             pair_id: "pair-left-right".into(),
             members: ["left".into(), "right".into()],
             mapping: Pose2 {
@@ -362,7 +363,7 @@ fn link_with_correspondences(
             },
             construction_source: "left".into(),
             correspondences,
-        },
+        }),
         true,
     )
 }
@@ -371,7 +372,7 @@ fn remove_member(document: &mut ProjectDoc, instance_id: &str) -> Result<Vec<Str
     apply_edit(
         document,
         instance_target(instance_id),
-        MechanicalChange::RemovePhysicalInstance,
+        MechanicalChange::Pair(PairChange::RemovePhysicalInstance),
         true,
     )
 }
@@ -403,7 +404,13 @@ fn conflicting_pair_document() -> ProjectDoc {
 }
 
 fn add_opening(document: &mut ProjectDoc) -> String {
-    apply_edit(document, board_target(), MechanicalChange::AddOpening, true).unwrap();
+    apply_edit(
+        document,
+        board_target(),
+        MechanicalChange::Opening(OpeningChange::Add),
+        true,
+    )
+    .unwrap();
     document
         .mechanical
         .as_ref()
@@ -445,7 +452,7 @@ fn add_instance_opening(document: &mut ProjectDoc, instance_id: &str) -> String 
     apply_edit(
         document,
         instance_target(instance_id),
-        MechanicalChange::AddOpening,
+        MechanicalChange::Opening(OpeningChange::Add),
         true,
     )
     .unwrap()

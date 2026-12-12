@@ -385,12 +385,10 @@ fn a_new_local_opening_never_collides_with_a_visible_pair_owned_identity() {
     apply_with_template(
         &mut document,
         instance_target("left"),
-        MechanicalChange::SetOpeningDimension {
+        MechanicalChange::Opening(OpeningChange::SetHeight {
             opening_id: "opening-1".into(),
-            vertex_id: None,
-            field: MechanicalDimension::OpeningHeight,
-            value: 7.0,
-        },
+            height: 7.0,
+        }),
     )
     .unwrap();
     let pair = pair(&document);
@@ -595,9 +593,9 @@ fn pair_dissolution_refuses_an_exhausted_linked_identity_and_keeps_the_pair() {
     let error = apply_with_template(
         &mut document,
         instance_target("right"),
-        MechanicalChange::UnlinkMirrorPair {
+        MechanicalChange::Pair(PairChange::Unlink {
             instance_id: "right".into(),
-        },
+        }),
     )
     .unwrap_err();
 

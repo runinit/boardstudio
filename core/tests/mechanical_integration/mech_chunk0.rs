@@ -91,7 +91,7 @@ fn a_linked_closure_mount_projects_generated_holes_on_both_halves() {
     apply_with_template(
         &mut document,
         board_target(),
-        MechanicalChange::LinkMirrorPair {
+        MechanicalChange::Pair(PairChange::Link {
             pair_id: "pair-left-right".into(),
             members: ["left".into(), "right".into()],
             mapping: Pose2 {
@@ -105,7 +105,7 @@ fn a_linked_closure_mount_projects_generated_holes_on_both_halves() {
                 second_feature_id: "closure-1".into(),
                 source_instance_id: None,
             }],
-        },
+        }),
     )
     .unwrap();
 
@@ -186,10 +186,10 @@ fn removing_the_last_generated_hole_needs_no_mounting_hole_template() {
         &[],
         &crate::support::session::mechanical_edit(
             board_target(),
-            MechanicalChange::SetMountCollection {
-                collection: MechanicalMountCollection::Closure,
+            MechanicalChange::Mount(MountChange::SetMountCollection {
+                collection: MountCollection::Closure,
                 mounts: vec![],
-            },
+            }),
             false,
         ),
     )
@@ -378,12 +378,10 @@ fn disabling_an_unpaired_target_retires_intents_for_its_removed_openings() {
             &[],
             &with_template(
                 board_target(),
-                MechanicalChange::SetOpeningDimension {
+                MechanicalChange::Opening(OpeningChange::SetHeight {
                     opening_id: opening.clone(),
-                    vertex_id: None,
-                    field: MechanicalDimension::OpeningHeight,
-                    value: 5.0,
-                }
+                    height: 5.0,
+                })
             ),
         )
         .unwrap(),
@@ -397,12 +395,10 @@ fn disabling_an_unpaired_target_retires_intents_for_its_removed_openings() {
             &[],
             &with_template(
                 board_target(),
-                MechanicalChange::SetOpeningDimension {
+                MechanicalChange::Opening(OpeningChange::SetHeight {
                     opening_id: opening,
-                    vertex_id: None,
-                    field: MechanicalDimension::OpeningHeight,
-                    value: 5.0,
-                }
+                    height: 5.0,
+                })
             ),
         )
         .unwrap(),
@@ -427,10 +423,10 @@ fn a_local_addition_never_takes_an_omitted_pair_owned_identity() {
     apply_with_template(
         &mut document,
         instance_target("left"),
-        MechanicalChange::OmitFeatureMember {
+        MechanicalChange::Pair(PairChange::OmitFeatureMember {
             feature_id: "opening-1".into(),
             instance_id: "left".into(),
-        },
+        }),
     )
     .unwrap();
     let hidden = instance_inputs(&document, "left");
@@ -454,11 +450,11 @@ fn a_local_addition_never_takes_an_omitted_pair_owned_identity() {
     apply_with_template(
         &mut document,
         instance_target("left"),
-        MechanicalChange::RejoinFeatureMember {
+        MechanicalChange::Pair(PairChange::RejoinFeatureMember {
             feature_id: "opening-1".into(),
             instance_id: "left".into(),
             source_instance_id: "right".into(),
-        },
+        }),
     )
     .unwrap();
     let rejoined = instance_inputs(&document, "left");
@@ -531,9 +527,9 @@ fn a_generic_addition_on_a_paired_half_joins_the_pair() {
     let changed = apply_with_template(
         &mut document,
         instance_target("right"),
-        MechanicalChange::AddMount {
-            collection: MechanicalMountCollection::Suspension,
-        },
+        MechanicalChange::Mount(MountChange::Add {
+            collection: MountCollection::Suspension,
+        }),
     )
     .unwrap();
     let added_id = changed
@@ -560,11 +556,11 @@ fn a_generic_addition_on_a_paired_half_joins_the_pair() {
     apply_with_template(
         &mut document,
         instance_target("right"),
-        MechanicalChange::SetMountPosition {
-            collection: MechanicalMountCollection::Suspension,
+        MechanicalChange::Mount(MountChange::SetPosition {
+            collection: MountCollection::Suspension,
             mount_id: added_id.clone(),
             at: Vec2 { x: 5.0, y: 1.0 },
-        },
+        }),
     )
     .unwrap();
     let (left, right) = both_instance_inputs(&document);
@@ -647,6 +643,26 @@ fn every_construction_family_edit_lands_on_the_edited_half() {
             plate_mode: PlateMode::Plated,
             compression: GasketCompressionSpec::poron_default(),
             closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: None,
+        })
+    };
+    let gasket_torx_drive = || {
+        let mut hardware = CaseClosureSpec::default_screws()
+            .screw_hardware()
+            .expect("default screw hardware")
+            .clone();
+        hardware.drive = boardstudio_core::model::ScrewDrive::Torx;
+        MechanicalChange::SetArchitecture(EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Screws {
+                hardware_id: None,
+                hardware: Box::new(hardware),
+            },
             tuning: GasketTuningSpec::default(),
             pad: GasketPadSpec::default(),
             two_piece: None,
@@ -760,10 +776,7 @@ fn every_construction_family_edit_lands_on_the_edited_half() {
         ),
         (
             "closure drive (recipe)",
-            vec![
-                gasket(),
-                MechanicalChange::SetClosureDrive(boardstudio_core::model::ScrewDrive::Torx),
-            ],
+            vec![gasket_torx_drive()],
             |configuration| {
                 matches!(
                     &configuration.architecture,

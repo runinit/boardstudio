@@ -20,7 +20,7 @@ fn an_explicit_pair_supports_distinct_left_and_right_pcb_designs() {
             target: MechanicalTarget::Board {
                 board_id: "left-board".into(),
             },
-            change: MechanicalChange::LinkMirrorPair {
+            change: MechanicalChange::Pair(PairChange::Link {
                 pair_id: "pair-left-right".into(),
                 members: ["left".into(), "right".into()],
                 mapping: Pose2 {
@@ -34,7 +34,7 @@ fn an_explicit_pair_supports_distinct_left_and_right_pcb_designs() {
                     second_feature_id: "mount-1".into(),
                     source_instance_id: None,
                 }],
-            },
+            }),
             mounting_hole: Some(Box::new(fixture::mounting_hole())),
         },
     )
@@ -153,7 +153,7 @@ fn closure_proposals_use_the_recorded_source() {
     assert!(!proposed.is_empty());
     let link = with_template(
         instance_target("a"),
-        MechanicalChange::LinkMirrorPair {
+        MechanicalChange::Pair(PairChange::Link {
             pair_id: "p".into(),
             members: ["a".into(), "b".into()],
             mapping: Pose2 {
@@ -162,7 +162,7 @@ fn closure_proposals_use_the_recorded_source() {
             },
             construction_source: "b".into(),
             correspondences: vec![],
-        },
+        }),
     );
     apply(&mut document, &accepted, &link).unwrap();
     assert_eq!(pair(&document).construction_source, "b");
@@ -287,7 +287,7 @@ fn removing_a_physical_instance_requires_a_paired_instance_target() {
     let error = apply_with_template(
         &mut document,
         board_target(),
-        MechanicalChange::RemovePhysicalInstance,
+        MechanicalChange::Pair(PairChange::RemovePhysicalInstance),
     )
     .unwrap_err();
     assert!(error.contains("physical-instance target"), "{error}");
@@ -368,7 +368,7 @@ fn a_pcb_violation_blocks_only_its_own_board_export() {
             target: MechanicalTarget::Board {
                 board_id: "wide".into(),
             },
-            change: MechanicalChange::LinkMirrorPair {
+            change: MechanicalChange::Pair(PairChange::Link {
                 pair_id: "pair-left-right".into(),
                 members: ["left".into(), "right".into()],
                 mapping: Pose2 {
@@ -382,7 +382,7 @@ fn a_pcb_violation_blocks_only_its_own_board_export() {
                     "closure-1",
                     Some("left"),
                 )],
-            },
+            }),
             mounting_hole: Some(Box::new(fixture::mounting_hole())),
         },
     )
@@ -450,11 +450,11 @@ fn rejoining_can_take_the_selected_halves_own_geometry_as_the_source() {
     let changed = apply_with_template(
         &mut document,
         instance_target("right"),
-        MechanicalChange::RejoinFeatureMember {
+        MechanicalChange::Pair(PairChange::RejoinFeatureMember {
             feature_id: "mount-1".into(),
             instance_id: "right".into(),
             source_instance_id: "right".into(),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(changed, vec!["mount-1", "right", "pair-left-right", "left"]);
@@ -546,12 +546,16 @@ fn local_fields_stay_per_instance_and_errors_do_not_mutate() {
             &crate::support::session::mechanical_edit(instance_target("left"), change, true),
         )
     };
-    apply_left(&mut document, MechanicalChange::SetBatteryEnabled(true)).unwrap();
     apply_left(
         &mut document,
-        MechanicalChange::AddMount {
-            collection: MechanicalMountCollection::Suspension,
-        },
+        MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
+    )
+    .unwrap();
+    apply_left(
+        &mut document,
+        MechanicalChange::Mount(MountChange::Add {
+            collection: MountCollection::Suspension,
+        }),
     )
     .unwrap();
 
@@ -590,18 +594,18 @@ fn a_linked_change_reports_the_pair_and_both_halves() {
             ("make local", local_mount("right")),
             (
                 "omit",
-                MechanicalChange::OmitFeatureMember {
+                MechanicalChange::Pair(PairChange::OmitFeatureMember {
                     feature_id: "mount-1".into(),
                     instance_id: "right".into(),
-                },
+                }),
             ),
             (
                 "rejoin",
-                MechanicalChange::RejoinFeatureMember {
+                MechanicalChange::Pair(PairChange::RejoinFeatureMember {
                     feature_id: "mount-1".into(),
                     instance_id: "right".into(),
                     source_instance_id: "left".into(),
-                },
+                }),
             ),
         ],
         vec![("delete", delete_mount())],

@@ -20,10 +20,10 @@ fn mount_collections_keep_explicit_empty_and_initialize_absent_ones() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetMountCollection {
-                collection: MechanicalMountCollection::Closure,
+            MechanicalChange::Mount(MountChange::SetMountCollection {
+                collection: MountCollection::Closure,
                 mounts: vec![],
-            },
+            }),
         )
         .unwrap()
         .is_empty(),
@@ -36,10 +36,10 @@ fn mount_collections_keep_explicit_empty_and_initialize_absent_ones() {
     assert_eq!(
         apply_change(
             &mut absent,
-            MechanicalChange::SetMountCollection {
-                collection: MechanicalMountCollection::Closure,
+            MechanicalChange::Mount(MountChange::SetMountCollection {
+                collection: MountCollection::Closure,
                 mounts: vec![],
-            },
+            }),
         )
         .unwrap(),
         vec!["board"]
@@ -56,9 +56,9 @@ fn mount_collections_keep_explicit_empty_and_initialize_absent_ones() {
     // A closure mount added to an explicit empty collection projects its clearance part.
     let changed = apply_change(
         &mut doc,
-        MechanicalChange::AddMount {
-            collection: MechanicalMountCollection::Closure,
-        },
+        MechanicalChange::Mount(MountChange::Add {
+            collection: MountCollection::Closure,
+        }),
     )
     .unwrap();
     assert!(changed.contains(&"board".to_string()));
@@ -76,9 +76,9 @@ fn mount_editing_reports_the_mount_id() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddMount {
-                collection: MechanicalMountCollection::Suspension,
-            },
+            MechanicalChange::Mount(MountChange::Add {
+                collection: MountCollection::Suspension,
+            }),
         )
         .unwrap(),
         vec!["board", "case-mechanical-mount-1"]
@@ -86,12 +86,11 @@ fn mount_editing_reports_the_mount_id() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetMountDimension {
-                collection: MechanicalMountCollection::Suspension,
+            MechanicalChange::Mount(MountChange::SetHoleDiameter {
+                collection: MountCollection::Suspension,
                 mount_id: "case-mechanical-mount-1".into(),
-                field: MechanicalDimension::MountHoleDiameter,
                 value: 3.0,
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "case-mechanical-mount-1"]
@@ -100,11 +99,11 @@ fn mount_editing_reports_the_mount_id() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetMountPosition {
-                collection: MechanicalMountCollection::Suspension,
+            MechanicalChange::Mount(MountChange::SetPosition {
+                collection: MountCollection::Suspension,
                 mount_id: "case-mechanical-mount-1".into(),
                 at: Vec2 { x: 4.0, y: 5.0 },
-            },
+            }),
         )
         .mounts[0]
             .at,
@@ -113,11 +112,11 @@ fn mount_editing_reports_the_mount_id() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetMountKind {
-                collection: MechanicalMountCollection::Suspension,
+            MechanicalChange::Mount(MountChange::SetKind {
+                collection: MountCollection::Suspension,
                 mount_id: "case-mechanical-mount-1".into(),
                 kind: MountKind::Boss,
-            },
+            }),
         )
         .mounts[0]
             .kind,
@@ -126,10 +125,10 @@ fn mount_editing_reports_the_mount_id() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveMount {
-                collection: MechanicalMountCollection::Suspension,
+            MechanicalChange::Mount(MountChange::Remove {
+                collection: MountCollection::Suspension,
                 mount_id: "case-mechanical-mount-1".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "case-mechanical-mount-1"]
@@ -141,7 +140,7 @@ fn mount_editing_reports_the_mount_id() {
 fn openings_and_vertices_apply_and_report_opening_ids() {
     let mut doc = document();
     assert_eq!(
-        apply_change(&mut doc, MechanicalChange::AddOpening).unwrap(),
+        apply_change(&mut doc, MechanicalChange::Opening(OpeningChange::Add)).unwrap(),
         vec!["board", "opening-1"]
     );
     let opening = &stored(&doc).openings.as_ref().unwrap()[0];
@@ -155,12 +154,10 @@ fn openings_and_vertices_apply_and_report_opening_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetOpeningDimension {
+            MechanicalChange::Opening(OpeningChange::SetHeight {
                 opening_id: "opening-1".into(),
-                vertex_id: None,
-                field: MechanicalDimension::OpeningHeight,
-                value: 12.0,
-            },
+                height: 12.0,
+            }),
         )
         .unwrap(),
         vec!["board", "opening-1"]
@@ -169,9 +166,9 @@ fn openings_and_vertices_apply_and_report_opening_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::AddOpeningVertex {
+            MechanicalChange::Opening(OpeningChange::AddVertex {
                 opening_id: "opening-1".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "opening-1", "vertex-5"]
@@ -180,10 +177,10 @@ fn openings_and_vertices_apply_and_report_opening_ids() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::RemoveOpeningVertex {
+            MechanicalChange::Opening(OpeningChange::RemoveVertex {
                 opening_id: "opening-1".into(),
                 vertex_id: "vertex-1".into(),
-            },
+            }),
         )
         .openings
         .as_ref()
@@ -195,9 +192,9 @@ fn openings_and_vertices_apply_and_report_opening_ids() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveOpening {
+            MechanicalChange::Opening(OpeningChange::Remove {
                 opening_id: "opening-1".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "opening-1"]
@@ -214,12 +211,11 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetGasketSupportDimension {
+            MechanicalChange::GasketSupport(GasketSupportChange::SetLength {
                 support_id: "left:0".into(),
                 anchors: vec![anchor("left:0", 0.25)],
-                field: MechanicalDimension::GasketSupportLength,
                 value: 20.0,
-            },
+            }),
         )
         .gasket_supports[0]
             .length
@@ -230,12 +226,11 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
         assert!(
             apply_change(
                 &mut doc,
-                MechanicalChange::SetGasketSupportDimension {
+                MechanicalChange::GasketSupport(GasketSupportChange::SetLength {
                     support_id: "left:0".into(),
                     anchors: vec![anchor("left:0", 0.25)],
-                    field: MechanicalDimension::GasketSupportLength,
                     value: invalid_length,
-                },
+                }),
             )
             .is_err(),
             "expected {invalid_length} mm cut length to be rejected"
@@ -244,12 +239,11 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetGasketSupportDimension {
+            MechanicalChange::GasketSupport(GasketSupportChange::SetLength {
                 support_id: "left:0".into(),
                 anchors: vec![anchor("left:0", 0.25)],
-                field: MechanicalDimension::GasketSupportLength,
                 value: 30.0,
-            },
+            }),
         )
         .gasket_supports[0]
             .length
@@ -259,10 +253,10 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetGasketSupportPlacement {
+            MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
                 support_id: "left:0".into(),
                 anchors: vec![anchor("left:0", 0.4)],
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "left:0"]
@@ -271,11 +265,11 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetGasketSupportUnlinked {
+            MechanicalChange::GasketSupport(GasketSupportChange::Unlink {
                 support_id: "left:0".into(),
                 pair_id: None,
                 anchors: vec![anchor("left:0", 0.4)],
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "left:0"]
@@ -285,7 +279,11 @@ fn gasket_support_dimension_placement_unlinked_and_reset_apply() {
         "an unlinked support keeps its saved placement"
     );
     assert_eq!(
-        apply_change(&mut doc, MechanicalChange::ResetGasketPlacement).unwrap(),
+        apply_change(
+            &mut doc,
+            MechanicalChange::GasketSupport(GasketSupportChange::Reset),
+        )
+        .unwrap(),
         vec!["board"]
     );
     assert!(
@@ -307,10 +305,10 @@ fn gasket_support_placement_accepts_saved_non_standard_length() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetGasketSupportPlacement {
+            MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
                 support_id: "left:0".into(),
                 anchors: vec![legacy(0.4)],
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "left:0"]
@@ -331,12 +329,11 @@ fn legacy_gasket_support_resize_preserves_saved_anchor_metadata() {
 
     set(
         &mut doc,
-        MechanicalChange::SetGasketSupportDimension {
+        MechanicalChange::GasketSupport(GasketSupportChange::SetLength {
             support_id: "left:0".into(),
             anchors,
-            field: MechanicalDimension::GasketSupportLength,
             value: 20.0,
-        },
+        }),
     );
 
     let supports = &stored(&doc).gasket_supports;
@@ -459,10 +456,10 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
     assert_eq!(
         set(
             &mut doc,
-            MechanicalChange::SetProcessThickness {
+            MechanicalChange::Process(ProcessChange::SetThickness {
                 part_id: "plate".into(),
                 thickness: 2.2,
-            },
+            }),
         )
         .plate_thickness,
         2.2
@@ -479,10 +476,10 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
 
     set(
         &mut doc,
-        MechanicalChange::SetProcessMethod {
+        MechanicalChange::Process(ProcessChange::SetMethod {
             part_id: "plate".into(),
             method: PlateMethod::Cnc,
-        },
+        }),
     );
     let processes = stored(&doc).part_processes.as_ref().unwrap();
     assert_eq!(stored(&doc).method, PlateMethod::Cnc);
@@ -493,10 +490,10 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetProcessMaterial {
+            MechanicalChange::Process(ProcessChange::SetMaterial {
                 part_id: "plate".into(),
                 material: "PLA".into(),
-            },
+            }),
         )
         .is_err(),
         "PLA is not available for CNC"
@@ -505,9 +502,9 @@ fn process_overrides_route_standard_thickness_and_preserve_other_targets() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveProcessOverride {
+            MechanicalChange::Process(ProcessChange::RemoveOverride {
                 part_id: "plate".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "plate"]
@@ -552,10 +549,10 @@ fn plate_process_thickness_matches_the_dimension_route_and_foam_default() {
     let mut dimension_route = base;
     apply_change(
         &mut process_route,
-        MechanicalChange::SetProcessThickness {
+        MechanicalChange::Process(ProcessChange::SetThickness {
             part_id: "plate".into(),
             thickness: 2.5,
-        },
+        }),
     )
     .unwrap();
     apply_change(
@@ -602,10 +599,10 @@ fn switch_profile_assignment_and_family_change_apply() {
 
     let changed = apply_change(
         &mut doc,
-        MechanicalChange::AssignSwitchProfile {
+        MechanicalChange::Profile(ProfileChange::AssignSwitch {
             definition_id: "switch-mx".into(),
             family: MechanicalSwitchFamily::ChocV1,
-        },
+        }),
     )
     .unwrap();
     assert_eq!(changed, vec!["board", "switch-mx"]);
@@ -621,10 +618,10 @@ fn switch_profile_assignment_and_family_change_apply() {
     assert!(
         apply_change(
             &mut doc,
-            MechanicalChange::AssignSwitchProfile {
+            MechanicalChange::Profile(ProfileChange::AssignSwitch {
                 definition_id: "switch-mx".into(),
                 family: MechanicalSwitchFamily::ChocV1,
-            },
+            }),
         )
         .unwrap_err()
         .contains("already assigned")
@@ -633,10 +630,10 @@ fn switch_profile_assignment_and_family_change_apply() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::SetSwitchFamily {
+            MechanicalChange::Profile(ProfileChange::SetSwitchFamily {
                 definition_id: "switch-mx".into(),
                 family: MechanicalSwitchFamily::Mx,
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "switch-mx"]
@@ -651,9 +648,9 @@ fn switch_profile_assignment_and_family_change_apply() {
     assert_eq!(
         apply_change(
             &mut doc,
-            MechanicalChange::RemoveProfile {
+            MechanicalChange::Profile(ProfileChange::Remove {
                 definition_id: "switch-mx".into(),
-            },
+            }),
         )
         .unwrap(),
         vec!["board", "switch-mx"]
