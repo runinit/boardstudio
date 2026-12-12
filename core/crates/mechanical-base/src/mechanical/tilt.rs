@@ -345,6 +345,7 @@ impl ResolvedUnderside {
     /// Resolve the clamped underside plane for `outer_contours` and nominal
     /// `[old_base, floor_top]`. Emits chin-clamp / battery-tilt warnings into
     /// `diagnostics` once, without mutating any ops.
+    #[allow(clippy::too_many_arguments)]
     pub fn resolve(
         config: &MechanicalConfiguration,
         datums: &EnclosureDatums,

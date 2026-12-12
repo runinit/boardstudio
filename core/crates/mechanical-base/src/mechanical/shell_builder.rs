@@ -35,6 +35,7 @@ fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
 }
 
 impl ShellBuilder {
+    #[allow(clippy::too_many_arguments)]
     pub fn flat_plate(
         revision: u64,
         id: impl Into<String>,
@@ -92,6 +93,7 @@ impl ShellBuilder {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn walled_tub(
         revision: u64,
         id: impl Into<String>,
@@ -201,6 +203,7 @@ impl ShellBuilder {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn multi_band_shell(
         revision: u64,
         id: impl Into<String>,
@@ -423,6 +426,7 @@ impl ShellBuilder {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn subtract_cone(
         &mut self,
         id_hint: &str,

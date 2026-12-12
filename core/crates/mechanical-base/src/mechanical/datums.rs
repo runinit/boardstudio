@@ -70,8 +70,8 @@ pub fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64, f64, f
 /// bodies (matching CAD `layered.rs` and `part_descriptor_for_body`), or
 /// `[z, z + thickness]` for planar plates.
 pub fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
-    if !body.body.ops.is_empty() {
-        return body_ops_z_span(&body.body.ops);
+    if let Some(span) = body_ops_z_span(&body.body.ops) {
+        return Some(span);
     }
     let z = body.body.z?;
     let wall_height = if body.body.kind == CaseKind::Plate {
@@ -113,8 +113,11 @@ pub fn shell_stock_bands(body: &CaseBody) -> Option<(f64, f64, f64, f64)> {
     })
 }
 
-/// Derive the Z span `(z_min, z_max)` of a body directly from its `BodyOp`s.
-/// Returns `None` when there are no Z-bearing ops.
+/// Derive the stock Z span `(z_min, z_max)` of a body from its additive
+/// `BodyOp`s (`Extrude`, `UnionPrism`, `UnionCylinder`, `StepRabbet`).
+/// Subtractive ops never extend stock, so a body carrying only cuts falls
+/// back to its nominal `z`/`thickness` span in [`body_z_span`].
+/// Returns `None` when there are no additive ops.
 pub fn body_ops_z_span(ops: &[BodyOp]) -> Option<(f64, f64)> {
     let mut z_min = f64::INFINITY;
     let mut z_max = f64::NEG_INFINITY;
@@ -123,18 +126,9 @@ pub fn body_ops_z_span(ops: &[BodyOp]) -> Option<(f64, f64)> {
         let (lo, hi) = match op {
             BodyOp::Extrude { z_min, z_max, .. }
             | BodyOp::UnionPrism { z_min, z_max, .. }
-            | BodyOp::SubtractPrism { z_min, z_max, .. }
             | BodyOp::UnionCylinder { z_min, z_max, .. }
-            | BodyOp::SubtractCylinder { z_min, z_max, .. }
-            | BodyOp::SubtractCone { z_min, z_max, .. }
             | BodyOp::StepRabbet { z_min, z_max, .. } => (*z_min, *z_max),
-            BodyOp::SubtractSlopedPocket {
-                z_max,
-                floor_origin,
-                ..
-            } => (floor_origin.z.min(*z_max), *z_max),
-            BodyOp::CrossBore { origin, depth, .. } => (origin.z, origin.z + depth),
-            BodyOp::ClipPlane { .. } | BodyOp::PerimeterChamfer { .. } => continue,
+            _ => continue,
         };
         if !lo.is_finite() || !hi.is_finite() {
             continue;
