@@ -648,4 +648,3 @@ fn unconfigured_halves_document() -> (ProjectDoc, Vec<BoardContours>) {
         .to_vec();
     (document, accepted)
 }
-
