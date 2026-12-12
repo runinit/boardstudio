@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// Accumulates direct `BodyOp` emission state for the two gasket shells.
 /// Openings lower to `SubtractPrism` ops with `opening:{index}` IDs, and the
 /// feature lists lower in supports-then-seats order, mirroring
-/// `lower_legacy_features_to_ops` exactly.
+/// `lower_features_to_ops` exactly.
 struct ShellAssemblyState {
     openings: Vec<CaseOpening>,
     top_openings: Vec<CaseOpening>,
@@ -693,7 +693,7 @@ impl InternalGasket<'_> {
     }
 
     /// Reduce a legacy `CaseFeature` list to direct `BodyOp`s, mirroring
-    /// `lower_legacy_features_to_ops` (supports before seats so a later support
+    /// `lower_features_to_ops` (supports before seats so a later support
     /// cannot fill a bore where the two overlap).
     fn lower_features_into(
         features: &[CaseFeature],

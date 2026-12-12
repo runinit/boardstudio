@@ -608,14 +608,14 @@ fn blind_seat_points(features: &[(CaseFeature, Option<FeatureSemantic>)]) -> Vec
 
 /// Shell Z-band parameters needed to place mount bosses and through-drills.
 #[derive(Clone, Copy)]
-struct MountShellSpan {
+struct JointShellSpan {
     is_lid: bool,
     base: f64,
     thickness: f64,
     wall_height: f64,
 }
 
-impl MountShellSpan {
+impl JointShellSpan {
     fn from_body(body: &CaseBody) -> Self {
         let wall_height = match body.kind {
             CaseKind::Plate => 0.0,
@@ -637,7 +637,7 @@ impl MountShellSpan {
 /// bounds when the body already carries stock ops, else the nominal scalar
 /// span. Pre-extended tilted shells (stock from `z_deepest - 1.0`) therefore
 /// drill bottom-entry holes all the way down with no wedge-time fixup.
-fn joint_stock_span(body: Option<&CaseIR>, span: MountShellSpan) -> (f64, f64) {
+fn joint_stock_span(body: Option<&CaseIR>, span: JointShellSpan) -> (f64, f64) {
     let scalar = (span.base, span.base + span.thickness + span.wall_height);
     let Some(body) = body else {
         return scalar;
@@ -707,13 +707,13 @@ fn lower_body_joints(
     diagnostics: &mut Vec<Finding>,
 ) -> Vec<BodyOp> {
     let span = body.map_or(
-        MountShellSpan {
+        JointShellSpan {
             is_lid: false,
             base: 0.0,
             thickness: 0.0,
             wall_height: 0.0,
         },
-        |body| MountShellSpan::from_body(&body.body),
+        |body| JointShellSpan::from_body(&body.body),
     );
     let (stock_lo, stock_hi) = joint_stock_span(body, span);
     let mut ops = Vec::new();
@@ -729,7 +729,7 @@ fn lower_body_joints(
 /// Lid bosses hang from the roof slab underside (`base + wall_height - height`),
 /// matching the slab orientation; tray/plate bosses rise from the floor slab.
 fn lower_mounts_to_ops(
-    span: MountShellSpan,
+    span: JointShellSpan,
     stock_lo: f64,
     stock_hi: f64,
     mounts: &[Mount],
