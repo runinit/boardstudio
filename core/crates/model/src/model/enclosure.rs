@@ -352,7 +352,7 @@ fn default_gasket_pad_width() -> f64 {
     3.0
 }
 
-/// Shared gasket structural layout parameters (formerly `InternalGasketConfiguration`).
+/// Shared gasket structural layout parameters (formerly the internal gasket configuration struct).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GasketTuningSpec {

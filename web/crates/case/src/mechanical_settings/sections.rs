@@ -282,7 +282,7 @@ pub(super) fn OpeningsHardwareSection(
     gasket_supports: Rc<[MechanicalGasketSupportRow]>,
     fit_parts: Rc<[MechanicalFitPart]>,
     fit_parts_resolved: bool,
-    hardware_mounts: Rc<[MechanicalMountChoice]>,
+    hardware_mounts: Rc<[MountChoice]>,
     on_select_layer: EventHandler<String>,
     wireless_battery: Option<String>,
     editable: bool,

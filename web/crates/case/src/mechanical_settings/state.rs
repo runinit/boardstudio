@@ -102,7 +102,7 @@ pub(crate) struct MechanicalSceneData {
     pub(crate) gasket_supports: Rc<[MechanicalGasketSupportRow]>,
     pub(crate) fit_parts: Rc<[MechanicalFitPart]>,
     pub(crate) fit_parts_resolved: bool,
-    pub(crate) hardware_mounts: Rc<[MechanicalMountChoice]>,
+    pub(crate) hardware_mounts: Rc<[MountChoice]>,
     pub(crate) suggested_mounts: Rc<[ClosureMount]>,
     pub(crate) suggested_suspension_mounts: Rc<[Mount]>,
     pub(crate) findings: Rc<[Finding]>,

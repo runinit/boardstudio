@@ -1,6 +1,6 @@
 //! Closure hardware, fastener specifications and critical fit dimensions.
 use crate::mechanical_projection::{
-    MechanicalFitPart, MechanicalMountChoice, critical_fit_parts, hardware_mount_choices,
+    MechanicalFitPart, MountChoice, critical_fit_parts, hardware_mount_choices,
 };
 use crate::mechanical_rules::{
     CLOSURE_DIMENSION_FIELDS, CLOSURE_INSERT_PRESETS, COORDINATE, HARDWARE_QUANTITY, SIZE,
@@ -25,7 +25,7 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 
-fn mount_label(choice: &MechanicalMountChoice) -> String {
+fn mount_label(choice: &MountChoice) -> String {
     let kind = if choice.kind == MountKind::Boss {
         "boss"
     } else {
@@ -141,7 +141,7 @@ pub(crate) fn HardwareAndFitsSection(
     configuration: Rc<MechanicalConfiguration>,
     fit_parts: Rc<[MechanicalFitPart]>,
     fit_parts_resolved: bool,
-    hardware_mounts: Rc<[MechanicalMountChoice]>,
+    hardware_mounts: Rc<[MountChoice]>,
     editable: bool,
     send: Sender,
 ) -> Element {
