@@ -204,7 +204,7 @@ fn battery_placement_without_a_yaw_keeps_the_optional_angle_none() {
         "battery": {
             "set-placement": {
                 "at": { "x": 1.0, "y": 2.0 },
-                "cable_exit": { "x": 3.0, "y": 4.0 }
+                "cableExit": { "x": 3.0, "y": 4.0 }
             }
         }
     }))
