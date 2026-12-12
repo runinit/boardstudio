@@ -149,7 +149,8 @@ fn overlapping_cutouts_make_one_preparable_plate_aperture() {
         .iter()
         .find(|b| b.body.id == "plate")
         .unwrap();
-    let holes = &plate.regions[0].holes;
+    let details = BodyDetails::new(plate);
+    let holes = &details.regions[0].holes;
     assert_eq!(holes.len(), 1);
     assert!((polygon_signed_area(&holes[0]).abs() - 28.0).abs() < 1e-5);
 

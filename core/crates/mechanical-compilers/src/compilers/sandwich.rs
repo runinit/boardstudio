@@ -343,7 +343,7 @@ mod tests {
                     body.body.z,
                     body.body.thickness
                 ),
-                (id, Some(role), Some(z), thickness)
+                (id, role, Some(z), thickness)
             );
             assert!(
                 BodyDetails::new(&prepare_body(body))

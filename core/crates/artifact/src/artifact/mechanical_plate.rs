@@ -83,7 +83,7 @@ pub(super) fn export(
 mod tests {
     use super::*;
     use crate::geometry2d::contour_bounds;
-    use crate::model::{BodyRole, CaseKind, EnclosureArchitecture, TwoPieceSpec};
+    use crate::model::{BodyRole, EnclosureArchitecture, TwoPieceSpec};
     use std::process::Command;
     /// `kicad-cli` without an AppImage launcher's library paths, which break KiCad's binaries.
     fn kicad_cli() -> Command {
@@ -174,7 +174,7 @@ mod tests {
                 .bodies
                 .iter()
                 .find(|entry| {
-                    entry.body.kind == CaseKind::Plate && entry.body.role == Some(BodyRole::Plate)
+                    entry.body.role == BodyRole::Plate
                 })
                 .unwrap();
             let (nominal_min, _) = contour_bounds(&assembly.nominal_plate_contours);

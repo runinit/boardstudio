@@ -340,11 +340,9 @@ fn inventory_production_body_ops() {
         for ir in &assembly.case.bodies {
             let body = &ir.body;
             let entry = format!(
-                "{scenario} :: {} (role={:?}, kind={:?}, has_gasket={}, has_pcb_source={}, ops={})",
+                "{scenario} :: {} (role={:?}, has_pcb_source={}, ops={})",
                 body.id,
                 body.effective_role(),
-                body.kind,
-                body.gasket.is_some(),
                 body.pcb_source.is_some(),
                 body.ops.len(),
             );
@@ -352,12 +350,8 @@ fn inventory_production_body_ops() {
                 empty_ops.push(entry);
             } else {
                 assert!(
-                    body.gasket.is_none()
-                        && body.pcb_source.is_none()
-                        && body.mounts.as_ref().is_none_or(Vec::is_empty)
-                        && body.features.as_ref().is_none_or(Vec::is_empty)
-                        && body.openings.as_ref().is_none_or(Vec::is_empty),
-                    "{entry} mixes ops with legacy fields"
+                    body.pcb_source.is_none(),
+                    "{entry} mixes ops with pcb_source"
                 );
                 populated_ops.push(entry);
             }

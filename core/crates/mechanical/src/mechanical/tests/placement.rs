@@ -687,9 +687,9 @@ fn internal_default_hardware_follows_the_retainer_process() {
             profile == ManufacturingProcessProfile::Jlc3dpSla
         );
         let top_case = body(&assembly, "top-case");
-        assert_eq!(top_case.body.role, Some(BodyRole::TopCase));
+        assert_eq!(top_case.body.role, BodyRole::TopCase);
         assert!(BodyDetails::read_features(&top_case.body).any(|detail| {
-            matches!(detail.feature.as_ref(), CaseFeature::RoundSeat { id, .. } if id.starts_with(seat))
+            matches!(&detail.kind, crate::case::readers::OpFeatureKind::RoundSeat { .. } if detail.id.starts_with(seat))
         }));
         assert_eq!(
             assembly
@@ -947,7 +947,15 @@ fn assert_plate_captive_inside_tray<'a>(
             );
         }
     }
-    assert_eq!(plate.body.mounts.iter().flatten().count(), 0);
+    assert_eq!(
+        plate
+            .body
+            .ops
+            .iter()
+            .filter(|op| op.id().starts_with("hole:") || op.id().starts_with("boss:"))
+            .count(),
+        0
+    );
     (tray, plate)
 }
 

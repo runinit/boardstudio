@@ -572,7 +572,7 @@ pub(super) fn flat_body(
     .build())
 }
 
-/// Flat housing layer (`shell-stock:{i}` extrusions, `CaseKind::Plate`):
+/// Flat housing layer (`shell-stock:{i}` extrusions, `BodyRole::Plate`):
 /// bezels without a skirt, the middle frame, and sandwich layers.
 pub(super) fn flat_shell(
     ctx: &CompileContext<'_>,

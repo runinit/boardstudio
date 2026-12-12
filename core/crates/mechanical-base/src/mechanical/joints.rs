@@ -184,13 +184,14 @@ pub struct CompiledJoints {
     pub diagnostics: Vec<Finding>,
 }
 
-/// Per-body mounts and tagged seat features accumulated during [`compile_joints`],
-/// lowered to [`BodyOp`]s once the body's full joint set is known (blind-seat
-/// drill suppression needs every seat center up front).
+/// Per-body mounts and staged seat/support ops accumulated during
+/// [`compile_joints`], validated and extended to final [`BodyOp`]s once the
+/// body's full joint set is known (blind-seat drill suppression needs every
+/// seat center up front).
 #[derive(Default)]
 struct BodyJoints {
     mounts: Vec<Mount>,
-    features: Vec<(CaseFeature, Option<FeatureSemantic>)>,
+    features: Vec<BodyOp>,
 }
 
 fn body_accepts_boss(body: Option<&CaseIR>, config: &MechanicalConfiguration) -> bool {
@@ -413,28 +414,30 @@ pub fn compile_joints(
                     } else {
                         (joint.hole_diameter, hw.head_diameter)
                     };
-                    CaseFeature::ConicalSeat {
+                    BodyOp::SubtractCone {
                         id: cb_id,
                         at: joint.at,
-                        z: cb_z,
-                        height: cb_height,
-                        diameter,
-                        end_diameter,
+                        r_bottom: diameter / 2.0,
+                        r_top: end_diameter / 2.0,
+                        z_min: cb_z,
+                        z_max: cb_z + cb_height,
+                        semantic: Some(head_semantic),
                     }
                 } else {
-                    CaseFeature::RoundSeat {
+                    BodyOp::SubtractCylinder {
                         id: cb_id,
                         at: joint.at,
-                        z: cb_z,
-                        height: cb_height,
-                        diameter: hw.head_diameter,
+                        radius: hw.head_diameter / 2.0,
+                        z_min: cb_z,
+                        z_max: cb_z + cb_height,
+                        semantic: Some(head_semantic),
                     }
                 };
                 per_body
                     .entry(entry_id.clone())
                     .or_default()
                     .features
-                    .push((feature, Some(head_semantic)));
+                    .push(feature);
             }
             if joint.hardware.is_some() && has_receiver {
                 compiled.hardware.push(MechanicalHardwareSpecification {
@@ -562,16 +565,14 @@ fn emit_receiver_seat(
             .entry(joint.receiver_body_id.clone())
             .or_default()
             .features
-            .push((
-                CaseFeature::RoundSeat {
-                    id: seat_id,
-                    at: joint.at,
-                    z: seat_z,
-                    height: seat_height,
-                    diameter: hw.pilot_diameter,
-                },
-                Some(semantic),
-            ));
+            .push(BodyOp::SubtractCylinder {
+                id: seat_id,
+                at: joint.at,
+                radius: hw.pilot_diameter / 2.0,
+                z_min: seat_z,
+                z_max: seat_z + seat_height,
+                semantic: Some(semantic),
+            });
     }
 }
 
@@ -585,15 +586,16 @@ fn is_blind_receiver_semantic(semantic: FeatureSemantic) -> bool {
     )
 }
 
-/// XY centers of blind-receiver seat features, used to suppress the matching
+/// XY centers of blind-receiver seat bores, used to suppress the matching
 /// full-height mount drills so bores never punch through the far exterior face.
-fn blind_seat_points(features: &[(CaseFeature, Option<FeatureSemantic>)]) -> Vec<Vec2> {
+fn blind_seat_points(features: &[BodyOp]) -> Vec<Vec2> {
     features
         .iter()
-        .filter_map(|(feature, semantic)| {
-            let at = match feature {
-                CaseFeature::RoundSeat { at, .. } | CaseFeature::ConicalSeat { at, .. } => at,
-                CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => return None,
+        .filter_map(|op| {
+            let (at, semantic) = match op {
+                BodyOp::SubtractCylinder { at, semantic, .. }
+                | BodyOp::SubtractCone { at, semantic, .. } => (at, semantic),
+                _ => return None,
             };
             (*semantic)
                 .filter(|semantic| is_blind_receiver_semantic(*semantic))
@@ -613,12 +615,17 @@ struct JointShellSpan {
 
 impl JointShellSpan {
     fn from_body(body: &CaseBody) -> Self {
-        let wall_height = body
-            .wall_height
-            .filter(|h| h.is_finite() && *h > 0.0)
-            .unwrap_or(0.0);
+        // Flat plates ignore nominal wall values; lids hang bosses from the
+        // roof slab while trays and plates rise them from the floor slab.
+        let wall_height = if body.effective_role() == BodyRole::Plate {
+            0.0
+        } else {
+            body.wall_height
+                .filter(|h| h.is_finite() && *h > 0.0)
+                .unwrap_or(0.0)
+        };
         Self {
-            is_lid: false,
+            is_lid: body.effective_role() == BodyRole::TopCase,
             base: body.z.unwrap_or(0.0),
             thickness: body.thickness,
             wall_height,
@@ -683,20 +690,19 @@ fn unique_joint_op_id(ops: &[BodyOp], base: &str) -> String {
     }
 }
 
-/// Lower one body's mounts and tagged seat features to [`BodyOp`]s.
+/// Lower one body's mounts and staged seat/support ops to final [`BodyOp`]s.
 ///
 /// Mounts become `boss:` `UnionCylinder` unions plus `hole:` `SubtractCylinder`
 /// through-drills spanning the body's stock; blind-receiver seats suppress
-/// their mount drill. Every feature variant lowers (`RoundSeat` to cylinder,
-/// `ConicalSeat` to cone, `SupportPrism` to union prism, `PrismPocket` to
-/// subtract prism). On pre-extended stock (a tilted shell extruded from
+/// their mount drill. Staged seat/support ops are validated and extended to
+/// the stock floor. On pre-extended stock (a tilted shell extruded from
 /// `stock_z_min = z_deepest - 1.0`), cuts starting at the nominal base extend
 /// down to the stock floor, and bottom-entry countersink cones gain a downward
 /// clearance cylinder so the wedge clip cannot bury them.
 fn lower_body_joints(
     body: Option<&CaseIR>,
     mounts: &[Mount],
-    features: &[(CaseFeature, Option<FeatureSemantic>)],
+    features: &[BodyOp],
     diagnostics: &mut Vec<Finding>,
 ) -> Vec<BodyOp> {
     let span = body.map_or(
@@ -726,7 +732,7 @@ fn lower_mounts_to_ops(
     stock_lo: f64,
     stock_hi: f64,
     mounts: &[Mount],
-    features: &[(CaseFeature, Option<FeatureSemantic>)],
+    features: &[BodyOp],
     ops: &mut Vec<BodyOp>,
 ) {
     // Blind receivers terminate in bounded seat bores; skip their mount drills
@@ -773,29 +779,30 @@ fn lower_mounts_to_ops(
     }
 }
 
-/// Lower tagged seat features to exact [`BodyOp`]s.
+/// Validate staged seat/support ops and extend them to the stock floor.
 ///
-/// As in legacy CAD and motion checks, supports lower before seats so a later
-/// support cannot fill a bore where the two overlap. Invalid geometry reports
-/// a `mechanical:joint-geometry` error and skips that feature instead of
-/// silently dropping it. Equal-diameter conical seats lower to cylinders.
+/// Supports lower before seats so a later support cannot fill a bore where
+/// the two overlap. Invalid geometry reports a `mechanical:joint-geometry`
+/// error and skips that op instead of silently dropping it. Equal-diameter
+/// cones lower to cylinders.
 fn lower_features_to_ops(
     nominal_base: f64,
     stock_lo: f64,
-    features: &[(CaseFeature, Option<FeatureSemantic>)],
+    features: &[BodyOp],
     diagnostics: &mut Vec<Finding>,
     ops: &mut Vec<BodyOp>,
 ) {
-    let (supports, seats) = features
-        .iter()
-        .partition::<Vec<_>, _>(|pair| matches!(pair.0, CaseFeature::SupportPrism { .. }));
-    for (feature, semantic) in supports.into_iter().chain(seats) {
-        let id = match feature {
-            CaseFeature::RoundSeat { id, .. }
-            | CaseFeature::ConicalSeat { id, .. }
-            | CaseFeature::SupportPrism { id, .. }
-            | CaseFeature::PrismPocket { id, .. } => id.clone(),
-        };
+    let (supports, seats) = features.iter().partition::<Vec<_>, _>(|op| {
+        matches!(
+            op,
+            BodyOp::UnionPrism {
+                allow_exterior: false,
+                ..
+            }
+        )
+    });
+    for staged in supports.into_iter().chain(seats) {
+        let id = staged.id().to_string();
         let invalid = |what: &str| Finding {
             id: "mechanical:joint-geometry".into(),
             severity: Severity::Error,
@@ -803,19 +810,23 @@ fn lower_features_to_ops(
             message: format!("Joint feature '{id}' ({what}) has invalid geometry; it was skipped."),
             target_ids: vec![id.clone()],
         };
-        match feature {
-            CaseFeature::RoundSeat {
+        let valid_span = |z_min: f64, z_max: f64| {
+            z_min.is_finite() && z_max.is_finite() && z_max > z_min
+        };
+        match staged {
+            BodyOp::SubtractCylinder {
                 at,
-                z,
-                height,
-                diameter,
+                radius,
+                z_min,
+                z_max,
+                semantic,
                 ..
             } => {
-                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                if !valid_span(*z_min, *z_max) {
                     diagnostics.push(invalid("round-seat"));
                     continue;
                 }
-                if !diameter.is_finite() || *diameter <= 0.0 {
+                if !radius.is_finite() || *radius <= 0.0 {
                     diagnostics.push(invalid("round-seat"));
                     continue;
                 }
@@ -823,98 +834,106 @@ fn lower_features_to_ops(
                 ops.push(BodyOp::SubtractCylinder {
                     id: op_id,
                     at: *at,
-                    radius: diameter / 2.0,
-                    z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
-                    z_max: z + height,
+                    radius: *radius,
+                    z_min: extend_to_stock_floor(*z_min, nominal_base, stock_lo),
+                    z_max: *z_max,
                     semantic: *semantic,
                 });
             }
-            CaseFeature::ConicalSeat {
+            BodyOp::SubtractCone {
                 at,
-                z,
-                height,
-                diameter,
-                end_diameter,
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                semantic,
                 ..
             } => {
-                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                if !valid_span(*z_min, *z_max) {
                     diagnostics.push(invalid("conical-seat"));
                     continue;
                 }
-                if !diameter.is_finite()
-                    || !end_diameter.is_finite()
-                    || *diameter <= 0.0
-                    || *end_diameter <= 0.0
+                if !r_bottom.is_finite()
+                    || !r_top.is_finite()
+                    || *r_bottom <= 0.0
+                    || *r_top <= 0.0
                 {
                     diagnostics.push(invalid("conical-seat"));
                     continue;
                 }
-                // `diameter` is the bore at `z`, `end_diameter` at `z + height`.
                 let op_id = unique_joint_op_id(ops, &id);
-                if diameter == end_diameter {
+                if r_bottom == r_top {
                     ops.push(BodyOp::SubtractCylinder {
                         id: op_id,
                         at: *at,
-                        radius: diameter / 2.0,
-                        z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
-                        z_max: z + height,
+                        radius: *r_bottom,
+                        z_min: extend_to_stock_floor(*z_min, nominal_base, stock_lo),
+                        z_max: *z_max,
                         semantic: *semantic,
                     });
                 } else {
                     ops.push(BodyOp::SubtractCone {
                         id: op_id.clone(),
                         at: *at,
-                        r_bottom: diameter / 2.0,
-                        r_top: end_diameter / 2.0,
-                        z_min: *z,
-                        z_max: z + height,
+                        r_bottom: *r_bottom,
+                        r_top: *r_top,
+                        z_min: *z_min,
+                        z_max: *z_max,
                         semantic: *semantic,
                     });
                     // Keep the countersink cone angle intact and add a straight
                     // clearance extension underneath on pre-extended stock so
                     // the wedge clip cannot bury a tilted bottom countersink.
-                    if *z <= nominal_base + 1e-6 && *z > stock_lo + 1e-6 {
+                    if *z_min <= nominal_base + 1e-6 && *z_min > stock_lo + 1e-6 {
                         let ext_id = unique_joint_op_id(ops, &format!("{op_id}:wedge-ext"));
                         ops.push(BodyOp::SubtractCylinder {
                             id: ext_id,
                             at: *at,
-                            radius: diameter / 2.0,
+                            radius: *r_bottom,
                             z_min: stock_lo,
-                            z_max: *z,
+                            z_max: *z_min,
                             semantic: *semantic,
                         });
                     }
                 }
             }
-            CaseFeature::SupportPrism {
-                points, z, height, ..
+            BodyOp::UnionPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic,
+                ..
             } => {
-                if points.len() < 3 {
+                if ring.validate().is_err() {
                     diagnostics.push(invalid("support-prism"));
                     continue;
                 }
-                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                if !valid_span(*z_min, *z_max) {
                     diagnostics.push(invalid("support-prism"));
                     continue;
                 }
                 let op_id = unique_joint_op_id(ops, &id);
                 ops.push(BodyOp::UnionPrism {
                     id: op_id,
-                    ring: ExactRing::from_polygon(points),
-                    z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
-                    z_max: z + height,
+                    ring: ring.clone(),
+                    z_min: extend_to_stock_floor(*z_min, nominal_base, stock_lo),
+                    z_max: *z_max,
                     allow_exterior: false,
                     semantic: *semantic,
                 });
             }
-            CaseFeature::PrismPocket {
-                ring, z, height, ..
+            BodyOp::SubtractPrism {
+                ring,
+                z_min,
+                z_max,
+                semantic,
+                ..
             } => {
                 if ring.validate().is_err() {
                     diagnostics.push(invalid("prism-pocket"));
                     continue;
                 }
-                if !z.is_finite() || !height.is_finite() || *height <= 0.0 {
+                if !valid_span(*z_min, *z_max) {
                     diagnostics.push(invalid("prism-pocket"));
                     continue;
                 }
@@ -922,11 +941,13 @@ fn lower_features_to_ops(
                 ops.push(BodyOp::SubtractPrism {
                     id: op_id,
                     ring: ring.clone(),
-                    z_min: extend_to_stock_floor(*z, nominal_base, stock_lo),
-                    z_max: z + height,
+                    z_min: extend_to_stock_floor(*z_min, nominal_base, stock_lo),
+                    z_max: *z_max,
                     semantic: *semantic,
                 });
             }
+            // Joint accumulation only stages seat/support ops.
+            _ => {}
         }
     }
 }
@@ -1769,66 +1790,55 @@ mod tests {
     fn feature_lowering_covers_every_variant_and_reports_invalid_geometry() {
         let ring = ExactRing::from_polygon(&rectangle(0.0, 0.0, 4.0, 4.0).points);
         let features = vec![
-            (
-                CaseFeature::RoundSeat {
-                    id: "round".into(),
-                    at: Vec2 { x: 1.0, y: 1.0 },
-                    z: 0.0,
-                    height: 1.0,
-                    diameter: 2.0,
-                },
-                Some(FeatureSemantic::Counterbore),
-            ),
-            (
-                CaseFeature::ConicalSeat {
-                    id: "cone".into(),
-                    at: Vec2 { x: 2.0, y: 2.0 },
-                    z: 0.0,
-                    height: 1.0,
-                    diameter: 4.0,
-                    end_diameter: 2.0,
-                },
-                Some(FeatureSemantic::Countersink),
-            ),
-            (
-                CaseFeature::ConicalSeat {
-                    id: "straight".into(),
-                    at: Vec2 { x: 3.0, y: 3.0 },
-                    z: 0.0,
-                    height: 1.0,
-                    diameter: 2.0,
-                    end_diameter: 2.0,
-                },
-                None,
-            ),
-            (
-                CaseFeature::SupportPrism {
-                    id: "rib".into(),
-                    points: rectangle(10.0, 10.0, 14.0, 14.0).points,
-                    z: 0.0,
-                    height: 1.0,
-                },
-                None,
-            ),
-            (
-                CaseFeature::PrismPocket {
-                    id: "pocket".into(),
-                    ring,
-                    z: 0.0,
-                    height: 1.0,
-                },
-                Some(FeatureSemantic::MagnetPocket),
-            ),
-            (
-                CaseFeature::RoundSeat {
-                    id: "broken".into(),
-                    at: Vec2 { x: 4.0, y: 4.0 },
-                    z: 0.0,
-                    height: 1.0,
-                    diameter: -1.0,
-                },
-                None,
-            ),
+            BodyOp::SubtractCylinder {
+                id: "round".into(),
+                at: Vec2 { x: 1.0, y: 1.0 },
+                radius: 1.0,
+                z_min: 0.0,
+                z_max: 1.0,
+                semantic: Some(FeatureSemantic::Counterbore),
+            },
+            BodyOp::SubtractCone {
+                id: "cone".into(),
+                at: Vec2 { x: 2.0, y: 2.0 },
+                r_bottom: 2.0,
+                r_top: 1.0,
+                z_min: 0.0,
+                z_max: 1.0,
+                semantic: Some(FeatureSemantic::Countersink),
+            },
+            BodyOp::SubtractCone {
+                id: "straight".into(),
+                at: Vec2 { x: 3.0, y: 3.0 },
+                r_bottom: 1.0,
+                r_top: 1.0,
+                z_min: 0.0,
+                z_max: 1.0,
+                semantic: None,
+            },
+            BodyOp::UnionPrism {
+                id: "rib".into(),
+                ring: ExactRing::from_polygon(&rectangle(10.0, 10.0, 14.0, 14.0).points),
+                z_min: 0.0,
+                z_max: 1.0,
+                allow_exterior: false,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "pocket".into(),
+                ring,
+                z_min: 0.0,
+                z_max: 1.0,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+            },
+            BodyOp::SubtractCylinder {
+                id: "broken".into(),
+                at: Vec2 { x: 4.0, y: 4.0 },
+                radius: -0.5,
+                z_min: 0.0,
+                z_max: 1.0,
+                semantic: None,
+            },
         ];
         let mut diagnostics = Vec::new();
         let mut ops = Vec::new();

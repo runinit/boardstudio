@@ -509,40 +509,24 @@ fn obstacles_name_the_exact_obstructing_part() {
 }
 
 #[test]
-fn kernel_rejections_match_case_prepare_diagnostics() {
+fn draft_mount_rejections_name_cutout_and_exterior_obstacles() {
     let hole = rect(40.0, 20.0, 60.0, 40.0);
     let mut snapshot = snapshot();
     snapshot.holes = vec![hole.clone()];
     let mut evaluator = evaluator(snapshot, &empty_document());
-    let prepare = |mount: &Mount| {
-        let body: CaseBody = serde_json::from_value(json!({
-            "id": "plate", "name": "plate", "boardId": "board", "kind": "plate",
-            "thickness": 1.5, "clearance": 0.0, "mounts": [mount],
-        }))
-        .unwrap();
-        crate::case::prepare(&CaseAssemblyIR {
-            revision: 0,
-            bodies: vec![CaseIR {
-                revision: 0,
-                body,
-                contours: vec![
-                    rectangle(0.0, 0.0, 100.0, 60.0),
-                    Contour {
-                        points: hole.clone(),
-                        hole: true,
-                    },
-                ],
-            }],
-        })
-    };
-    for (at, kind) in [
-        (v(50.0, 30.0), PlacementObstacleKind::CutoutHole),
-        (v(120.0, 30.0), PlacementObstacleKind::CaseExterior),
+    for (at, kind, reason) in [
+        (
+            v(50.0, 30.0),
+            PlacementObstacleKind::CutoutHole,
+            "inside a cutout hole",
+        ),
+        (
+            v(120.0, 30.0),
+            PlacementObstacleKind::CaseExterior,
+            "outside the case exterior",
+        ),
     ] {
         let item = plain_hole("m", at);
-        let PlacementItem::Mount { mount, .. } = &item else {
-            unreachable!()
-        };
         let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
         assert!(
             evaluation
@@ -551,16 +535,15 @@ fn kernel_rejections_match_case_prepare_diagnostics() {
                 .any(|obstacle| obstacle.kind == kind && !obstacle.near),
             "{evaluation:?}"
         );
-        let kernel = prepare(mount).expect_err("kernel must reject the mount");
-        assert_eq!(evaluation.kernel_rejection("plate"), Some(kernel));
+        let rejection = evaluation
+            .kernel_rejection("plate")
+            .expect("rejection names the obstacle");
+        assert!(rejection.contains(reason), "{rejection}");
+        assert!(rejection.contains("'m'"), "{rejection}");
     }
     let item = plain_hole("m", v(20.0, 30.0));
-    let PlacementItem::Mount { mount, .. } = &item else {
-        unreachable!()
-    };
     let evaluation = evaluator.evaluate_item(&PlacementDraft::default(), &item);
     assert_eq!(evaluation.kernel_rejection("plate"), None);
-    assert!(prepare(mount).is_ok());
 }
 
 #[test]

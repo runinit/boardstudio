@@ -91,41 +91,4 @@ pub struct Gasket {
     pub depth: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CaseKind {
-    Plate,
-    Tray,
-    Lid,
-}
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum CaseFeature {
-    SupportPrism {
-        id: String,
-        points: Vec<Vec2>,
-        z: f64,
-        height: f64,
-    },
-    RoundSeat {
-        id: String,
-        at: Vec2,
-        z: f64,
-        height: f64,
-        diameter: f64,
-    },
-    ConicalSeat {
-        id: String,
-        at: Vec2,
-        z: f64,
-        height: f64,
-        diameter: f64,
-        end_diameter: f64,
-    },
-    PrismPocket {
-        id: String,
-        ring: ExactRing,
-        z: f64,
-        height: f64,
-    },
-}

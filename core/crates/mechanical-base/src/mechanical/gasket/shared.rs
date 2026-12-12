@@ -898,7 +898,6 @@ pub fn apply_plate_tabs(
 pub fn subtract_plate_cuts(
     result: &mut MechanicalAssembly,
     cuts: &[Vec<Vec2>],
-    slot_semantics: &[String],
 ) -> Result<(), String> {
     if !cuts.is_empty() {
         // Every cut is a simple ring: counter-clockwise orientation keeps each

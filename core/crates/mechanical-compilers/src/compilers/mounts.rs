@@ -693,7 +693,7 @@ mod tests {
         );
         assert!(assembly.stack.iter().all(|layer| layer.id != "plate"));
         let top = body(&assembly, "top-case");
-        assert_eq!(top.body.role, Some(BodyRole::TopCase));
+        assert_eq!(top.body.role, BodyRole::TopCase);
         assert!(top.body.ops.iter().any(|op| matches!(op, BodyOp::Extrude { holes, z_min, z_max, .. } if holes.len() >= 3 && (*z_min, *z_max) == (3.5, 5.0))));
         assert!(top.body.ops.iter().any(|op| matches!(op, BodyOp::Extrude { holes, z_min, z_max, .. } if holes.len() == 1 && (*z_min, *z_max) == (5.0, 8.0))));
         assert!(top.body.z.unwrap() <= 3.5);

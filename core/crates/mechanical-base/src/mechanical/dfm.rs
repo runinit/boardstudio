@@ -8,7 +8,7 @@ use crate::geometry2d::{
     points_bounds, ring_distance,
 };
 use crate::model::*;
-use boardstudio_contracts::polygon_contains;
+use boardstudio_contracts::{polygon_contains, polygon_signed_area};
 
 pub const LEGACY_VERSION: &str = LEGACY_DFM_VERSION;
 pub const JLC_VERSION: &str = JLC_DFM_VERSION;
@@ -870,11 +870,22 @@ pub fn check_with_fixes(
             });
         }
         let details = BodyDetails::new(part);
+        // Boolean splinters (micron-scale slivers sibling to the real pocket
+        // at the same depth) must not shadow the milled pocket: break depth
+        // ties by sampled area so tooling follows the dominant cavity.
         if let Some(cavity) = details
             .regions
             .iter()
             .flat_map(|region| &region.cavities)
-            .max_by(|a, b| (a.span.high - a.span.low).total_cmp(&(b.span.high - b.span.low)))
+            .max_by(|a, b| {
+                (a.span.high - a.span.low)
+                    .total_cmp(&(b.span.high - b.span.low))
+                    .then_with(|| {
+                        polygon_signed_area(&a.points)
+                            .abs()
+                            .total_cmp(&polygon_signed_area(&b.points).abs())
+                    })
+            })
         {
             check.pocket_tool(cavity.span.high - cavity.span.low, cavity.corner_radius);
         }

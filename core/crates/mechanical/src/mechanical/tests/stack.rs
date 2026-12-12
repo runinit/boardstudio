@@ -215,18 +215,20 @@ fn integrated_frame_uses_lid_and_separate_bottom() {
         .find(|b| b.body.id == "plate")
         .unwrap()
         .body;
-    assert_eq!(plate.kind, CaseKind::Lid);
+    assert_eq!(plate.role, BodyRole::Plate);
+    assert!(plate.wall_height.is_some_and(|wall| wall > 0.0));
     assert!((plate.z.unwrap() + plate.wall_height.unwrap() - 3.5).abs() < 1e-9);
-    assert_eq!(
-        resolved
-            .case
-            .bodies
-            .iter()
-            .find(|b| b.body.id == "bottom")
-            .unwrap()
-            .body
-            .kind,
-        CaseKind::Plate
+    let bottom = &resolved
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.id == "bottom")
+        .unwrap()
+        .body;
+    assert_eq!(bottom.role, BodyRole::BottomCase);
+    assert!(
+        !bottom.ops.iter().any(|op| op.id().starts_with("cavity:")),
+        "separate bottom stays a flat sheet"
     );
 }
 #[test]
@@ -244,7 +246,7 @@ fn gasket_mode_places_discrete_supports_and_retaining_frame_from_defaults() {
             .case
             .bodies
             .iter()
-            .any(|b| b.body.id == "top-case" && b.body.role == Some(BodyRole::TopCase))
+            .any(|b| b.body.id == "top-case" && b.body.role == BodyRole::TopCase)
     );
     assert!(
         BodyDetails::new(&prepare_body(body(&result, "bottom")))
@@ -313,7 +315,7 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
         .iter()
         .find(|b| b.body.id == "top-case")
         .unwrap();
-    assert_eq!(top_case.body.role, Some(BodyRole::TopCase));
+    assert_eq!(top_case.body.role, BodyRole::TopCase);
     assert!(
         (bottom.z.unwrap() + bottom.thickness + bottom.wall_height.unwrap()
             - top_case.body.z.unwrap())
@@ -608,8 +610,7 @@ fn pure_middle_frame_produces_exact_outer_and_inner_ring_contours_for_printed_an
         .iter()
         .find(|b| b.body.id == "middle-frame")
         .unwrap();
-    assert_eq!(mid.body.role, Some(BodyRole::MidLayer));
-    assert_eq!(mid.body.kind, CaseKind::Plate);
+    assert_eq!(mid.body.role, BodyRole::MidLayer);
     assert_eq!(mid.body.wall_height, None);
     let outers: Vec<_> = mid.contours.iter().filter(|c| !c.hole).collect();
     let holes: Vec<_> = mid.contours.iter().filter(|c| c.hole).collect();
@@ -641,7 +642,6 @@ fn pure_middle_frame_produces_exact_outer_and_inner_ring_contours_for_printed_an
         .iter()
         .find(|b| b.body.id == "middle-frame")
         .unwrap();
-    assert!(cnc_mid.body.cavity_corner_radius.is_some());
     let cnc_hole = cnc_mid.contours.iter().find(|c| c.hole).unwrap();
     assert!(cnc_hole.points.len() > 4);
     assert!(!cnc.diagnostics.iter().any(|f| {
@@ -676,7 +676,15 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
         .find(|b| b.body.id == "plate")
         .unwrap();
     assert!(
-        !plate.body.mounts.iter().flatten().any(|m| m.id == "m1"),
+        !plate.body.ops.iter().any(|op| {
+            let id = op.id();
+            id.contains("m1")
+                && (id.starts_with("hole:")
+                    || id.starts_with("boss:")
+                    || id.starts_with("seat:")
+                    || id.starts_with("counterbore:")
+                    || id.starts_with("countersink:"))
+        }),
         "Tray architecture must not drill suspension holes through plate"
     );
     assert!(
@@ -710,14 +718,14 @@ fn resolve_dispatches_via_architecture_and_warns_cleanly_for_wave5b_variants() {
             .case
             .bodies
             .iter()
-            .any(|body| body.body.role == Some(BodyRole::TopCase))
+            .any(|body| body.body.role == BodyRole::TopCase)
     );
     assert!(
         two_piece
             .case
             .bodies
             .iter()
-            .any(|body| body.body.role == Some(BodyRole::BottomCase))
+            .any(|body| body.body.role == BodyRole::BottomCase)
     );
 }
 

@@ -524,6 +524,10 @@ impl<'a> BodyDetails<'a> {
             {
                 return;
             }
+            // The corner fillets are fitted per corner: tight outline bends
+            // (battery dips, narrow necks) clamp below the requested radius
+            // while intact corners keep it. Report the largest fitted arc so
+            // tooling follows the designed radius instead of a clamped remnant.
             let corner_radius = corner_radius.or_else(|| {
                 ring.segments
                     .iter()
@@ -533,7 +537,7 @@ impl<'a> BodyDetails<'a> {
                         }
                         RingSegment::Line { .. } => None,
                     })
-                    .min_by(f64::total_cmp)
+                    .max_by(f64::total_cmp)
             });
             region.cavities.push(Cavity {
                 points: Cow::Owned(points),

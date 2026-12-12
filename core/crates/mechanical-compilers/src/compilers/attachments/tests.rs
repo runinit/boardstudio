@@ -210,8 +210,7 @@ fn exposed_weight_sits_flush_with_pocket_fasteners_and_stack_layer() {
     let bottom_z = harness.datums.bottom_z;
     let weight = find_body(&out, "weight:brass");
     assert_eq!(weight.body.name, "brass weight");
-    assert_eq!(weight.body.role, Some(BodyRole::Weight));
-    assert_eq!(weight.body.kind, CaseKind::Plate);
+    assert_eq!(weight.body.role, BodyRole::Weight);
     assert_eq!(weight.body.z, Some(bottom_z));
     assert_eq!(weight.body.thickness, 3.0);
     let (lo, hi) = crate::geometry2d::points_bounds(&weight.contours[0].points);
@@ -400,7 +399,7 @@ fn oversize_weight_warns_but_still_prepares() {
         });
     });
     assert!(has_diagnostic(&assembly, "mechanical:weight-footprint"));
-    assert!(body(&assembly, "weight:huge").body.role == Some(BodyRole::Weight));
+    assert!(body(&assembly, "weight:huge").body.role == BodyRole::Weight);
     assert_prepares(&assembly);
 }
 
@@ -439,7 +438,7 @@ fn weight_fastener_joints_carry_absolute_z_without_pcb_holes() {
         harness.datums.bottom_thickness,
         harness.contours.clone(),
     );
-    bottom.body.role = Some(BodyRole::BottomCase);
+    bottom.body.role = BodyRole::BottomCase;
     out.bodies.push(bottom);
     compile_attachments(&harness.context(&[]), &mut out);
     let joints: Vec<_> = out
@@ -481,8 +480,7 @@ fn badges_cover_all_sides_with_valid_poses() {
     compile_attachments(&harness.context(&[]), &mut out);
     for id in ["top", "bottom", "front", "rear", "left", "right"] {
         let badge = find_body(&out, &format!("badge:{id}"));
-        assert_eq!(badge.body.role, Some(BodyRole::Badge));
-        assert_eq!(badge.body.kind, CaseKind::Plate);
+        assert_eq!(badge.body.role, BodyRole::Badge);
         assert_eq!(badge.body.thickness, 1.0);
         assert!(
             badge.body.pose.validate().is_ok(),
@@ -843,13 +841,11 @@ fn walled_seed(
         body: CaseBody {
             id: id.into(),
             name: id.into(),
-            role: Some(role),
+            role,
             z: Some(z),
             wall_height: Some(wall_height),
             wall_thickness: Some(2.0),
             thickness: 2.0,
-            clearance: 0.0,
-            kind: CaseKind::Tray,
             board_id: "board".into(),
             ..CaseBody::default()
         },
@@ -914,7 +910,7 @@ fn port_insert_settles_across_a_straddled_seam() {
         .iter()
         .find(|body| body.body.id == "usb-insert")
         .expect("pre-allocated insert shell");
-    assert_eq!(shell.body.role, Some(BodyRole::PortInsert));
+    assert_eq!(shell.body.role, BodyRole::PortInsert);
     assert!(shell.contours.is_empty());
 
     let mut findings = Vec::new();
@@ -1043,8 +1039,7 @@ fn side_panels_mount_every_side_with_valid_poses() {
     assert_prepares(&assembly);
     for id in ["rear", "front", "left", "right"] {
         let panel = body(&assembly, &format!("side-panel:{id}"));
-        assert_eq!(panel.body.role, Some(BodyRole::SidePanel));
-        assert_eq!(panel.body.kind, CaseKind::Plate);
+        assert_eq!(panel.body.role, BodyRole::SidePanel);
         assert_eq!(panel.body.thickness, 1.5);
         assert!(
             panel.body.pose.validate().is_ok(),

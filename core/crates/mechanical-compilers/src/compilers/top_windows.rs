@@ -14,7 +14,7 @@
 //! roof over a framed bezel lands as a [`BodyOp::UnionPrism`].
 
 use crate::mechanical::clearance::resolve_top_interfaces;
-use crate::mechanical::datums::body_z_span;
+use crate::mechanical::datums::{body_ops_z_span, body_z_span};
 use crate::mechanical::gasket::shared::case_finding;
 use crate::mechanical::keepouts::edge_distance;
 use crate::mechanical::profiles::transform_part_points;
@@ -210,7 +210,9 @@ impl Cutter<'_> {
             (
                 lo,
                 hi,
-                body_ir.body.wall_height.unwrap_or(0.0) > 0.0,
+                // Tray = bottom shell only: top-case lids carry skirt walls
+                // too, and must still bridge roof stock over the keywell.
+                body_ir.body.effective_role() == BodyRole::BottomCase,
                 body_ir.contours.iter().any(|c| c.hole),
                 body_ir.body.id.clone(),
             )
@@ -488,19 +490,36 @@ fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
 }
 
 /// Z band of the body's top solid that a downward window aperture must pierce:
-/// the full slab for plates, the roof slab above the skirt for lids, and the
-/// rim-wall band above the floor for trays (the tray floor itself is never cut).
+/// the full slab for plates, the roof slab at the top of stock for lids, and
+/// the rim-wall band above the floor for trays (the tray floor itself is never
+/// cut).
 fn roof_band(body: &CaseIR) -> Option<(f64, f64)> {
     let z = body.body.z?;
     let thickness = body.body.thickness;
     if !z.is_finite() || !thickness.is_finite() || thickness <= 0.0 {
         return None;
     }
-    let wall = body.body.wall_height.unwrap_or(0.0);
-    if wall.is_finite() && wall > 0.0 {
-        Some((z + thickness, z + thickness + wall))
-    } else {
-        Some((z, z + thickness))
+    match body.body.effective_role() {
+        // Lid roofs sit at the top of stock. Thickness covers the roof slab
+        // (two-piece) or the full shell height (gasket), so anchor the band
+        // to the stock top instead of stacking slab below wall like a tray.
+        BodyRole::TopCase => {
+            let wall = body.body.wall_height.unwrap_or(0.0);
+            let top = body_ops_z_span(&body.body.ops)
+                .map_or(z + thickness + wall.max(0.0), |(_, hi)| hi);
+            if !top.is_finite() || top <= z {
+                return None;
+            }
+            Some(((top - thickness).max(z), top))
+        }
+        BodyRole::BottomCase => {
+            let wall = body.body.wall_height.unwrap_or(0.0);
+            if !wall.is_finite() || wall <= 0.0 {
+                return None;
+            }
+            Some((z + thickness, z + thickness + wall))
+        }
+        _ => Some((z, z + thickness)),
     }
 }
 

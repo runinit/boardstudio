@@ -57,12 +57,10 @@ fn walled_body(
         body: CaseBody {
             id: id.into(),
             name: id.into(),
-            role: Some(role),
+            role,
             z: Some(z),
             wall_height,
             thickness,
-            clearance: 0.0,
-            kind: CaseKind::Tray,
             board_id: "board".into(),
             ..CaseBody::default()
         },
@@ -87,7 +85,6 @@ fn seam_port() -> CaseOpening {
 
 fn insert_body() -> CaseIR {
     let mut slot = walled_body("usb-insert", BodyRole::PortInsert, 0.0, None, 0.0);
-    slot.body.kind = CaseKind::Plate;
     slot.body.z = None;
     slot.contours = Vec::new();
     slot
@@ -457,17 +454,12 @@ fn seam_ports_split_across_two_bodies_with_exact_clips() {
     assert_eq!(top[0].1, 3.5);
     assert_eq!(top[0].2, 6.0);
     assert!(bodies[2].body.ops.is_empty());
-    // Zero pre-populated openings: cuts land only as BodyOp prisms.
-    for body in &bodies {
-        assert!(body.body.openings.is_none());
-    }
 }
 
 #[test]
 fn seam_ports_split_across_three_stacked_layers() {
     // bottom: [-4, 2.5] (z=-4, t=2, wall=4.5); mid: [2.5, 4.5] (Plate); top: [4.5, 11.0]
-    let mut mid = walled_body("middle-frame", BodyRole::MidLayer, 2.5, None, 2.0);
-    mid.body.kind = CaseKind::Plate;
+    let mid = walled_body("middle-frame", BodyRole::MidLayer, 2.5, None, 2.0);
     let mut bodies = vec![
         walled_body("bottom", BodyRole::BottomCase, -4.0, Some(4.5), 2.0),
         mid,
@@ -520,7 +512,6 @@ fn single_body_ports_are_cut_directly_without_pre_population() {
         panic!("expected one direct cut");
     };
     assert_eq!((cut.1, cut.2), (1.5, 6.0));
-    assert!(bodies[0].body.openings.is_none());
 }
 
 #[test]

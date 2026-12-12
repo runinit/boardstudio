@@ -360,7 +360,7 @@ impl<'a> MechanicalResolver<'a> {
                 );
             }
         }
-        self.result.pcb_reference = Some(plate_case_ir(
+        let mut reference = plate_case_ir(
             self.document.revision,
             "pcb-reference",
             "PCB reference",
@@ -368,7 +368,32 @@ impl<'a> MechanicalResolver<'a> {
             Some(pcb_bottom),
             config.pcb_thickness,
             pcb_reference_contours,
-        ));
+        );
+        // The PCB reference is a flat plate over its z/thickness so kernel
+        // preparation accepts it, mirroring the nominal PCB reference.
+        reference.body.ops = crate::case::group_outer_and_holes(&reference.contours, "pcb-reference")
+            .map(|groups| {
+                groups
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (outer, holes))| BodyOp::Extrude {
+                        id: format!("plate:{index}"),
+                        outer: ExactRing::from_polygon(&outer),
+                        holes: holes
+                            .iter()
+                            .map(|hole| ExactRing::from_polygon(hole))
+                            .collect(),
+                        z_min: pcb_bottom,
+                        z_max: pcb_bottom + config.pcb_thickness,
+                        semantic: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if reference.body.ops.len() > 1 {
+            reference.body.allow_multi_shell = true;
+        }
+        self.result.pcb_reference = Some(reference);
     }
 
     /// Cuts switch-plate apertures for front-mounted non-switch components

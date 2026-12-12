@@ -232,7 +232,7 @@ fn strict_cnc_top_case_accepts_the_two_piece_lower_skirt_cavity() {
 
     let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
     let top = body(&assembly, "top-case");
-    assert_eq!(top.body.kind, CaseKind::Lid);
+    assert_eq!(top.body.role, BodyRole::TopCase);
     assert!(top.body.wall_height.unwrap() > 0.0);
     assert!(top.body.thickness > 0.0);
     assert!(
@@ -360,7 +360,7 @@ fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
     let top = body(&assembly, "top-case");
-    assert_eq!(top.body.kind, CaseKind::Lid);
+    assert_eq!(top.body.role, BodyRole::TopCase);
     assert_eq!(top.body.wall_height, Some(1.5));
     assert_eq!(bottom.body.wall_thickness, Some(4.0));
     assert_eq!(
@@ -478,7 +478,6 @@ fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
                 })
                 .collect();
             assert_eq!(spans.len(), 1, "{id}");
-            assert!(shell.body.openings.is_none());
             let span = spans[0];
             if alignment.is_some() {
                 let mut ops = shell.body.ops.iter();
@@ -556,7 +555,7 @@ fn stage3_finishing_bounds_blind_drills_and_relieves_the_alignment_lip() {
             1.0,
             vec![rectangle(0.0, 0.0, 60.0, 40.0)],
         );
-        ir.body.role = Some(role);
+        ir.body.role = role;
         ir
     };
     let mut top = shell("top-case", BodyRole::TopCase);

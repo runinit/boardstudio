@@ -340,7 +340,7 @@ fn case_shell_collision(
         return false;
     }
     details.regions.iter().any(|region| {
-        let in_cavity = false
+        let in_cavity = body.role == BodyRole::BottomCase
             && region.cavities.iter().any(|cavity| {
                 cavity.span.low < min_z
                     && cavity.span.high >= stock.high.min(max_z)
@@ -537,10 +537,10 @@ mod tests {
         };
         let outer = square(15.);
         let cavity = square(12.);
-        let legacy = PreparedCaseIR {
+        let base = PreparedCaseIR {
             revision: 0,
             body: CaseBody {
-                kind: CaseKind::Tray,
+                role: BodyRole::BottomCase,
                 thickness: 2.,
                 wall_height: Some(6.),
                 wall_thickness: Some(3.),
@@ -550,8 +550,6 @@ mod tests {
                 outer: outer.to_vec(),
                 holes: vec![],
                 cavities: vec![cavity.to_vec()],
-                gaskets: vec![],
-                mounts: vec![],
             }],
         };
         let stock = |id: &str, low, high, holes| BodyOp::Extrude {
@@ -569,7 +567,7 @@ mod tests {
             z_max: 8.,
             semantic: None,
         };
-        let mut lowered = legacy.clone();
+        let mut lowered = base.clone();
         lowered.regions[0].cavities.clear();
         for ops in [
             vec![stock("bottom-stock:0", 0., 8., vec![]), pocket],
@@ -587,7 +585,7 @@ mod tests {
             let mut ops_only = lowered.clone();
             ops_only.regions.clear();
             for (radius, min_z, collision) in [(9., 3., false), (9., 1., true), (12., 3., true)] {
-                for part in [&legacy, &lowered, &ops_only] {
+                for part in [&lowered, &ops_only] {
                     assert_eq!(
                         case_shell_collision(
                             &part.body,

@@ -107,36 +107,51 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
                 _ => None,
             };
             let wall_value = wall.map_or(0.8, value);
-            body.body.kind = CaseKind::Tray;
+            body.body.role = BodyRole::BottomCase;
             body.body.wall_height = Some(4.0);
             body.body.wall_thickness = Some(wall_value);
-            body.body.thickness = value(floor);
-            body.body.cavity_corner_radius = cavity_corner_radius(&config, "bottom", 4.0);
+            let floor_value = value(floor);
+            body.body.thickness = floor_value;
             let diameter = value(hole);
-            body.body.mounts = Some(vec![Mount {
-                id: "boss".into(),
-                at: Vec2 {
-                    x: diameter / 2.0 + value(web),
-                    y: 25.0,
+            let mount_at = Vec2 {
+                x: diameter / 2.0 + value(web),
+                y: 25.0,
+            };
+            let stock_top = floor_value + 4.0;
+            body.body.ops = vec![
+                BodyOp::Extrude {
+                    id: "stock".into(),
+                    outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+                    holes: vec![],
+                    z_min: 0.0,
+                    z_max: stock_top,
+                    semantic: None,
                 },
-                kind: MountKind::Boss,
-                hole_diameter: diameter,
-                boss_diameter: Some(diameter + 2.0 * boss.map_or(0.1, |wall| wall + step)),
-                height: Some(1.0),
-            }]);
-            body.body
-                .feature_semantics
-                .insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
-            body.body
-                .feature_semantics
-                .insert("tap:test".into(), FeatureSemantic::TappedHole);
-            body.body.features = Some(vec![CaseFeature::RoundSeat {
-                id: "pocket".into(),
-                at: Vec2 { x: 25.0, y: 25.0 },
-                z: value(floor),
-                height: 4.0,
-                diameter: 3.0,
-            }]);
+                BodyOp::UnionCylinder {
+                    id: "boss:boss".into(),
+                    at: mount_at,
+                    radius: (diameter + 2.0 * boss.map_or(0.1, |wall| wall + step)) / 2.0,
+                    z_min: 0.0,
+                    z_max: 1.0,
+                    semantic: None,
+                },
+                BodyOp::SubtractCylinder {
+                    id: "hole:boss".into(),
+                    at: mount_at,
+                    radius: diameter / 2.0,
+                    z_min: 0.0,
+                    z_max: stock_top,
+                    semantic: None,
+                },
+                BodyOp::SubtractCylinder {
+                    id: "pocket".into(),
+                    at: Vec2 { x: 25.0, y: 25.0 },
+                    radius: 1.5,
+                    z_min: floor_value,
+                    z_max: stock_top,
+                    semantic: None,
+                },
+            ];
             let findings = check_part(&config, &body);
             for (code, target, severity) in [
                 ("wall", "bottom", wall.and_then(expected)),
@@ -173,33 +188,40 @@ fn process_rules_cover_heat_set_taps_powder_and_side_access() {
         let (mut config, mut body) = fixture(profile);
         config.part_processes.as_mut().unwrap()[0].material = material.into();
         body.body.thickness = 8.0;
-        body.body.openings = Some(vec![CaseOpening {
-            points: rectangle(-2.0, 10.0, 3.0, 20.1).points,
-            z: 2.0,
-            height: 4.0,
-        }]);
-        body.body
-            .feature_semantics
-            .insert("insert:test".into(), FeatureSemantic::HeatSetInsert);
-        body.body
-            .feature_semantics
-            .insert("tap:test".into(), FeatureSemantic::TappedHole);
-        body.body.features = Some(vec![
-            CaseFeature::RoundSeat {
+        body.body.role = BodyRole::BottomCase;
+        body.body.ops = vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 8.0,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "opening:0".into(),
+                ring: ExactRing::from_polygon(&rectangle(-2.0, 10.0, 3.0, 20.1).points),
+                z_min: 2.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
                 id: "insert:test".into(),
                 at: Vec2 { x: 24.0, y: 24.0 },
-                z: 6.0,
-                height: 2.0,
-                diameter: 1.8,
+                radius: 0.9,
+                z_min: 6.0,
+                z_max: 8.0,
+                semantic: Some(FeatureSemantic::HeatSetInsert),
             },
-            CaseFeature::RoundSeat {
+            BodyOp::SubtractCylinder {
                 id: "tap:test".into(),
                 at: Vec2 { x: 32.0, y: 24.0 },
-                z: 6.0,
-                height: 2.0,
-                diameter: 2.0,
+                radius: 1.0,
+                z_min: 6.0,
+                z_max: 8.0,
+                semantic: Some(FeatureSemantic::TappedHole),
             },
-        ]);
+        ];
         let findings = check_part(&config, &body);
         assert_eq!(
             diagnostic(&findings, "heat-set", "insert:test"),
@@ -219,16 +241,61 @@ fn process_rules_cover_heat_set_taps_powder_and_side_access() {
                 (port == code).then_some(Severity::Warning)
             );
         }
-        let opening = &mut body.body.openings.as_mut().unwrap()[0];
-        opening.points = rectangle(-2.0, 10.0, 3.0, 20.0).points;
+        let opening = body
+            .body
+            .ops
+            .iter_mut()
+            .find(|op| op.id() == "opening:0")
+            .unwrap();
+        let BodyOp::SubtractPrism { ring, .. } = opening else {
+            panic!("expected the side-port prism");
+        };
+        *ring = ExactRing::from_polygon(&rectangle(-2.0, 10.0, 3.0, 20.0).points);
         assert_eq!(
             diagnostic(&check_part(&config, &body), "bridge", "opening:0"),
             None
         );
-        body.body.openings.as_mut().unwrap()[0].height = 6.0;
+        let opening = body
+            .body
+            .ops
+            .iter_mut()
+            .find(|op| op.id() == "opening:0")
+            .unwrap();
+        let BodyOp::SubtractPrism { z_max, .. } = opening else {
+            panic!("expected the side-port prism");
+        };
+        *z_max = 8.0;
         let findings = check_part(&config, &body);
         assert_eq!(diagnostic(&findings, "bridge", "opening:0"), None);
         assert_eq!(diagnostic(&findings, "side-port", "opening:0"), None);
+    }
+}
+
+/// Counter-clockwise rounded rectangle; `None` builds sharp corners.
+fn pocket_ring(x0: f64, y0: f64, x1: f64, y1: f64, radius: Option<f64>) -> ExactRing {
+    let Some(r) = radius else {
+        return ExactRing::from_polygon(&rectangle(x0, y0, x1, y1).points);
+    };
+    let line = |x, y| RingSegment::Line {
+        end: Vec2 { x, y },
+    };
+    let arc = |x, y, cx, cy| RingSegment::Arc {
+        end: Vec2 { x, y },
+        center: Vec2 { x: cx, y: cy },
+        ccw: true,
+    };
+    ExactRing {
+        start: Vec2 { x: x0 + r, y: y0 },
+        segments: vec![
+            line(x1 - r, y0),
+            arc(x1, y0 + r, x1 - r, y0 + r),
+            line(x1, y1 - r),
+            arc(x1 - r, y1, x1 - r, y1 - r),
+            line(x0 + r, y1),
+            arc(x0, y1 - r, x0 + r, y1 - r),
+            line(x0, y0 + r),
+            arc(x0 + r, y0, x0 + r, y0 + r),
+        ],
     }
 }
 
@@ -239,7 +306,7 @@ fn cnc_pocket_depth_and_radius_are_checked_independently() {
         [(JlcCncMetal, 1.0, 1.5, 6.0), (JlcCncPlastic, 1.5, 2.0, 4.0)]
     {
         let (config, mut body) = fixture(profile);
-        body.body.kind = CaseKind::Tray;
+        body.body.role = BodyRole::BottomCase;
         body.body.wall_thickness = Some(2.0);
         for (radius, depth, radius_severity, depth_severity) in [
             (None, 3.0, Some(Severity::Error), None),
@@ -257,8 +324,25 @@ fn cnc_pocket_depth_and_radius_are_checked_independently() {
                 Some(Severity::Error),
             ),
         ] {
-            body.body.cavity_corner_radius = radius;
             body.body.wall_height = Some(depth);
+            let stock_top = 3.0 + depth;
+            body.body.ops = vec![
+                BodyOp::Extrude {
+                    id: "stock".into(),
+                    outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 50.0, 50.0).points),
+                    holes: vec![],
+                    z_min: 0.0,
+                    z_max: stock_top,
+                    semantic: None,
+                },
+                BodyOp::SubtractPrism {
+                    id: "cavity:0".into(),
+                    ring: pocket_ring(5.0, 5.0, 45.0, 45.0, radius),
+                    z_min: 3.0,
+                    z_max: stock_top,
+                    semantic: None,
+                },
+            ];
             let findings = check_part(&config, &body);
             assert_eq!(
                 diagnostic(&findings, "cavity-radius", "bottom"),
@@ -303,7 +387,7 @@ fn screens_every_manufactured_body_and_uses_its_own_profile() {
         bodies: ids
             .into_iter()
             .map(|id| {
-                plate_case_ir(
+                let mut body = plate_case_ir(
                     0,
                     id,
                     id,
@@ -311,7 +395,16 @@ fn screens_every_manufactured_body_and_uses_its_own_profile() {
                     Some(0.),
                     0.9,
                     vec![rectangle(0., 0., 8., 8.)],
-                )
+                );
+                body.body.ops = vec![BodyOp::Extrude {
+                    id: "base".into(),
+                    outer: ExactRing::from_polygon(&body.contours[0].points),
+                    holes: vec![],
+                    z_min: 0.0,
+                    z_max: 0.9,
+                    semantic: None,
+                }];
+                body
             })
             .collect(),
     };
@@ -420,17 +513,15 @@ fn with_ops(
     mut ops: Vec<BodyOp>,
 ) -> (MechanicalConfiguration, CaseIR) {
     let (config, mut body) = fixture(profile);
-    if !ops.is_empty() {
-        let base = BodyOp::Extrude {
-            id: "base".into(),
-            outer: ExactRing::from_polygon(&body.contours[0].points),
-            holes: vec![],
-            z_min: body.body.z.unwrap_or(0.0),
-            z_max: body.body.z.unwrap_or(0.0) + body.body.thickness,
-            semantic: None,
-        };
-        ops.insert(0, base);
-    }
+    let base = BodyOp::Extrude {
+        id: "base".into(),
+        outer: ExactRing::from_polygon(&body.contours[0].points),
+        holes: vec![],
+        z_min: body.body.z.unwrap_or(0.0),
+        z_max: body.body.z.unwrap_or(0.0) + body.body.thickness,
+        semantic: None,
+    };
+    ops.insert(0, base);
     body.body.ops = ops;
     (config, body)
 }
@@ -608,8 +699,12 @@ fn profiled_cnc_cavities_clear_sharp_pcb_corners() {
                 .iter()
                 .find(|body| body.body.id == "bottom")
                 .unwrap();
-            assert_eq!(bottom.body.cavity_corner_radius, Some(radius));
             let details = BodyDetails::new(bottom);
+            let corner = details.regions[0].cavities[0].corner_radius;
+            assert!(
+                corner.is_some_and(|corner| (corner - radius).abs() < 1e-9),
+                "{profile:?}: expected cavity corner radius {radius}, got {corner:?}"
+            );
             let pocket = details.regions[0].cavities[0].points.as_ref();
             assert!(pocket.len() > pcb.points.len());
             let pocket = Contour {

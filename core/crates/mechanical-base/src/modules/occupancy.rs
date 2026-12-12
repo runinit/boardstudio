@@ -896,71 +896,55 @@ mod tests {
         let outer = rect_points(0., 0., 30., 30.);
         let cavity = rect_points(2., 2., 28., 28.);
         let at = Vec2 { x: 10., y: 10. };
-        let mount = Mount {
-            id: "post".into(),
-            at,
-            kind: MountKind::Boss,
-            hole_diameter: 2.,
-            boss_diameter: Some(6.),
-            height: Some(3.),
-        };
-        let legacy = PreparedCaseIR {
+        let prepared = PreparedCaseIR {
             revision: 0,
             body: CaseBody {
-                kind: CaseKind::Tray,
+                role: BodyRole::BottomCase,
                 thickness: 2.,
                 wall_height: Some(6.),
                 wall_thickness: Some(2.),
-                mounts: Some(vec![mount.clone()]),
+                ops: vec![
+                    BodyOp::Extrude {
+                        id: "stock".into(),
+                        outer: ExactRing::from_polygon(&outer),
+                        holes: vec![],
+                        z_min: 0.,
+                        z_max: 8.,
+                        semantic: None,
+                    },
+                    BodyOp::SubtractPrism {
+                        id: "cavity:0".into(),
+                        ring: ExactRing::from_polygon(&cavity),
+                        z_min: 2.,
+                        z_max: 8.,
+                        semantic: None,
+                    },
+                    BodyOp::UnionCylinder {
+                        id: "boss:post".into(),
+                        at,
+                        radius: 3.,
+                        z_min: 2.,
+                        z_max: 5.,
+                        semantic: None,
+                    },
+                    BodyOp::SubtractCylinder {
+                        id: "hole:post".into(),
+                        at,
+                        radius: 1.,
+                        z_min: 0.,
+                        z_max: 8.,
+                        semantic: None,
+                    },
+                ],
                 ..CaseBody::default()
             },
             regions: vec![PreparedCaseRegion {
-                outer: outer.clone(),
+                outer,
                 holes: vec![],
-                cavities: vec![cavity.clone()],
-                gaskets: vec![],
-                mounts: vec![mount],
+                cavities: vec![],
             }],
         };
-        let mut lowered = legacy.clone();
-        lowered.regions[0].cavities.clear();
-        lowered.regions[0].mounts.clear();
-        lowered.body.mounts = None;
-        lowered.body.ops = vec![
-            BodyOp::Extrude {
-                id: "stock".into(),
-                outer: ExactRing::from_polygon(&outer),
-                holes: vec![],
-                z_min: 0.,
-                z_max: 8.,
-                semantic: None,
-            },
-            BodyOp::SubtractPrism {
-                id: "cavity:0".into(),
-                ring: ExactRing::from_polygon(&cavity),
-                z_min: 2.,
-                z_max: 8.,
-                semantic: None,
-            },
-            BodyOp::UnionCylinder {
-                id: "boss:post".into(),
-                at,
-                radius: 3.,
-                z_min: 2.,
-                z_max: 5.,
-                semantic: None,
-            },
-            BodyOp::SubtractCylinder {
-                id: "hole:post".into(),
-                at,
-                radius: 1.,
-                z_min: 0.,
-                z_max: 8.,
-                semantic: None,
-            },
-        ];
-        let legacy = BodyDetails::new(&legacy);
-        let lowered = BodyDetails::new(&lowered);
+        let details = BodyDetails::new(&prepared);
         for (x, y, z, blocked) in [
             (20., 20., 3., false), // inside the cavity
             (20., 20., 1., true),  // in the floor
@@ -977,9 +961,7 @@ mod tests {
                 height: 0.5,
             };
             let solids = std::slice::from_ref(&solid);
-            let expected = case_overlaps(&legacy, solids, 0.);
-            assert_eq!(!expected.is_empty(), blocked, "{x}, {y}, {z}");
-            assert_eq!(case_overlaps(&lowered, solids, 0.), expected);
+            assert_eq!(!case_overlaps(&details, solids, 0.).is_empty(), blocked, "{x}, {y}, {z}");
         }
     }
 
@@ -998,7 +980,11 @@ mod tests {
             2.0,
             vec![rectangle(0., 0., 30., 30.)],
         );
-        body.body.kind = CaseKind::Tray;
+        body.body.pcb_source = Some(crate::model::CasePcbSource {
+            contours: vec![],
+            slots: vec![],
+            drills: vec![],
+        });
         body.body.wall_height = Some(6.0);
         body.body.wall_thickness = Some(2.0);
         let mut bodies = vec![body];
@@ -1075,10 +1061,6 @@ mod tests {
                 }) if (*z_min, *z_max, *radius) == (-6.0, 2.0, 1.1)
             ),
             "bore through the stock: {ops:?}"
-        );
-        assert!(
-            bodies[0].body.mounts.is_none(),
-            "no legacy mounts are staged"
         );
     }
 

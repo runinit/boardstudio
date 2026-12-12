@@ -12,13 +12,12 @@ use std::collections::BTreeMap;
 
 /// Accumulates direct `BodyOp` emission state for the two gasket shells.
 /// Openings lower to `SubtractPrism` ops with `opening:{index}` IDs, and the
-/// feature lists lower in supports-then-seats order, mirroring
-/// `lower_features_to_ops` exactly.
+/// staged feature ops append in supports-then-seats order.
 struct ShellAssemblyState {
     openings: Vec<CaseOpening>,
     top_openings: Vec<CaseOpening>,
-    bottom_features: Vec<CaseFeature>,
-    top_features: Vec<CaseFeature>,
+    bottom_features: Vec<BodyOp>,
+    top_features: Vec<BodyOp>,
     bottom_semantics: BTreeMap<String, FeatureSemantic>,
     top_semantics: BTreeMap<String, FeatureSemantic>,
 }
@@ -30,7 +29,7 @@ fn semantic_for(
     semantics.remove(op_id)
 }
 
-fn push_support_prism(
+pub(super) fn push_support_prism(
     ops: &mut Vec<BodyOp>,
     id: String,
     points: Vec<Vec2>,
@@ -48,7 +47,7 @@ fn push_support_prism(
     });
 }
 
-fn push_round_seat(
+pub(super) fn push_round_seat(
     ops: &mut Vec<BodyOp>,
     id: String,
     at: Vec2,
@@ -68,7 +67,7 @@ fn push_round_seat(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_conical_seat(
+pub(super) fn push_conical_seat(
     ops: &mut Vec<BodyOp>,
     id: String,
     at: Vec2,
@@ -100,7 +99,7 @@ fn push_conical_seat(
     }
 }
 
-fn push_prism_pocket(
+pub(super) fn push_prism_pocket(
     ops: &mut Vec<BodyOp>,
     id: String,
     ring: ExactRing,
@@ -367,7 +366,7 @@ impl InternalGasket<'_> {
                 );
             }
             if !cuts.is_empty() {
-                subtract_plate_cuts(result, &cuts, &[])?;
+                subtract_plate_cuts(result, &cuts)?;
                 result.nominal_plate_contours = result.plate_contours.clone();
             }
             // A floating switch plate never touches the case: inset it so the
@@ -408,13 +407,12 @@ impl InternalGasket<'_> {
                         crate::geometry2d::regular_polygon(pin_at, r, r, 24, true)
                     })
                     .collect();
-                subtract_plate_cuts(result, &cuts, &[])?;
+                subtract_plate_cuts(result, &cuts)?;
             }
             GasketStyle::LeafSpring => {
                 let mut cuts = Vec::with_capacity(chosen.len() * 2);
-                let mut semantics = Vec::with_capacity(chosen.len() * 2);
-                for (id, c, length, width) in chosen {
-                    for (side, sign) in [("left", -1.), ("right", 1.)] {
+                for (_id, c, length, width) in chosen {
+                    for sign in [-1., 1.] {
                         let offset = sign * (length / 2. + TAB_MARGIN + LEAF_SLOT_WIDTH / 2.);
                         let slot_center = Candidate {
                             at: add(c.at, scale(c.tangent, offset)),
@@ -426,10 +424,9 @@ impl InternalGasket<'_> {
                             LEAF_SLOT_INWARD,
                             env.pad_inner + width + TAB_MARGIN,
                         ));
-                        semantics.push(format!("leaf-slot:{id}:{side}"));
                     }
                 }
-                subtract_plate_cuts(result, &cuts, &semantics)?;
+                subtract_plate_cuts(result, &cuts)?;
             }
             _ => {}
         }
@@ -501,12 +498,15 @@ impl InternalGasket<'_> {
             {
                 continue;
             }
-            shells.bottom_features.push(CaseFeature::SupportPrism {
-                id: format!("retainer:{id}"),
-                points: shelf,
-                z: env.floor_z,
-                height: env.contact - env.floor_z,
-            });
+            let retainer_idx = shells.bottom_features.len();
+            push_support_prism(
+                &mut shells.bottom_features,
+                format!("retainer:{id}:{retainer_idx}"),
+                shelf,
+                env.floor_z,
+                env.contact - env.floor_z,
+                None,
+            );
         }
         Ok(())
     }
@@ -523,17 +523,20 @@ impl InternalGasket<'_> {
             0.
         };
         for (id, c, length, width) in chosen {
-            shells.bottom_features.push(CaseFeature::SupportPrism {
-                id: format!("tower:{id}"),
-                points: rectangle(
+            let tower_idx = shells.bottom_features.len();
+            push_support_prism(
+                &mut shells.bottom_features,
+                format!("tower:{id}:{tower_idx}"),
+                rectangle(
                     c,
                     *length + 2. * (TAB_MARGIN + sock_extra),
                     -env.front,
                     env.outer_offset - self.settings.tolerance,
                 ),
-                z: env.floor_z,
-                height: env.contact - env.floor_z,
-            });
+                env.floor_z,
+                env.contact - env.floor_z,
+                None,
+            );
             let pocket = rectangle(
                 c,
                 *length + 2. * (TAB_MARGIN + sock_extra + env.clearance),
@@ -574,28 +577,26 @@ impl InternalGasket<'_> {
                     let lower_depth = env
                         .compressed
                         .clamp(0.2, (env.contact - env.floor_z).max(0.2));
-                    let lower_id = format!("tadpole-seat-lower:{id}");
-                    shells
-                        .bottom_semantics
-                        .insert(lower_id.clone(), FeatureSemantic::GasketSeat);
-                    shells.bottom_features.push(CaseFeature::RoundSeat {
-                        id: lower_id,
-                        at: pin_at,
-                        z: env.contact - lower_depth,
-                        height: lower_depth,
-                        diameter: seat_dia,
-                    });
-                    let upper_id = format!("tadpole-seat-upper:{id}");
-                    shells
-                        .top_semantics
-                        .insert(upper_id.clone(), FeatureSemantic::GasketSeat);
-                    shells.top_features.push(CaseFeature::RoundSeat {
-                        id: upper_id,
-                        at: pin_at,
-                        z: env.parting,
-                        height: split_void + (env.compressed + 0.3).min(env.top_height * 0.5),
-                        diameter: seat_dia,
-                    });
+                    let lower_idx = shells.bottom_features.len();
+                    push_round_seat(
+                        &mut shells.bottom_features,
+                        format!("tadpole-seat-lower:{id}:{lower_idx}"),
+                        pin_at,
+                        env.contact - lower_depth,
+                        lower_depth,
+                        seat_dia,
+                        Some(FeatureSemantic::GasketSeat),
+                    );
+                    let upper_idx = shells.top_features.len();
+                    push_round_seat(
+                        &mut shells.top_features,
+                        format!("tadpole-seat-upper:{id}:{upper_idx}"),
+                        pin_at,
+                        env.parting,
+                        split_void + (env.compressed + 0.3).min(env.top_height * 0.5),
+                        seat_dia,
+                        Some(FeatureSemantic::GasketSeat),
+                    );
                 }
                 GasketStyle::PoronStrip | GasketStyle::ORing => {
                     if split_void > 1e-9 {
@@ -686,92 +687,20 @@ impl InternalGasket<'_> {
         Ok(Some(step))
     }
 
-    /// Reduce a legacy `CaseFeature` list to direct `BodyOp`s, mirroring
-    /// `lower_features_to_ops` (supports before seats so a later support
-    /// cannot fill a bore where the two overlap).
-    fn lower_features_into(
-        features: &[CaseFeature],
-        semantics: &mut BTreeMap<String, FeatureSemantic>,
-        ops: &mut Vec<BodyOp>,
-    ) -> Result<(), String> {
-        let (supports, seats) = features
-            .iter()
-            .partition::<Vec<_>, _>(|feature| matches!(feature, CaseFeature::SupportPrism { .. }));
-        for feature in supports.into_iter().chain(seats) {
-            match feature {
-                CaseFeature::RoundSeat {
-                    id,
-                    at,
-                    z,
-                    height,
-                    diameter,
-                } => {
-                    let idx = ops.len();
-                    push_round_seat(
-                        ops,
-                        format!("{id}:{idx}"),
-                        *at,
-                        *z,
-                        *height,
-                        *diameter,
-                        semantic_for(id, semantics),
-                    );
+    /// Append staged shell feature ops to `ops`, supports before seats so a
+    /// later support cannot fill a bore where the two overlap.
+    fn lower_features_into(features: Vec<BodyOp>, ops: &mut Vec<BodyOp>) {
+        let (supports, seats) = features.into_iter().partition::<Vec<_>, _>(|op| {
+            matches!(
+                op,
+                BodyOp::UnionPrism {
+                    allow_exterior: false,
+                    ..
                 }
-                CaseFeature::ConicalSeat {
-                    id,
-                    at,
-                    z,
-                    height,
-                    diameter,
-                    end_diameter,
-                } => {
-                    let idx = ops.len();
-                    push_conical_seat(
-                        ops,
-                        format!("{id}:{idx}"),
-                        *at,
-                        *z,
-                        *height,
-                        *diameter,
-                        *end_diameter,
-                        semantic_for(id, semantics),
-                    );
-                }
-                CaseFeature::SupportPrism {
-                    id,
-                    points,
-                    z,
-                    height,
-                } => {
-                    let idx = ops.len();
-                    push_support_prism(
-                        ops,
-                        format!("{id}:{idx}"),
-                        points.clone(),
-                        *z,
-                        *height,
-                        semantic_for(id, semantics),
-                    );
-                }
-                CaseFeature::PrismPocket {
-                    id,
-                    ring,
-                    z,
-                    height,
-                } => {
-                    let idx = ops.len();
-                    push_prism_pocket(
-                        ops,
-                        format!("{id}:{idx}"),
-                        ring.clone(),
-                        *z,
-                        *height,
-                        semantic_for(id, semantics),
-                    );
-                }
-            }
-        }
-        Ok(())
+            )
+        });
+        ops.extend(supports);
+        ops.extend(seats);
     }
 
     /// Lower openings onto `ops` with `opening:{index}` IDs (mirroring the
@@ -805,24 +734,18 @@ impl InternalGasket<'_> {
             self.build_magnetic_rail_features(
                 &mut shells.bottom_features,
                 &mut shells.top_features,
-                &mut shells.bottom_semantics,
-                &mut shells.top_semantics,
                 result,
             )?;
         } else if self.is_magnets() {
             self.build_magnet_features(
                 &mut shells.bottom_features,
                 &mut shells.top_features,
-                &mut shells.bottom_semantics,
-                &mut shells.top_semantics,
                 result,
             )?;
         } else {
             self.build_closure_features(
                 &mut shells.bottom_features,
                 &mut shells.top_features,
-                &mut shells.bottom_semantics,
-                &mut shells.top_semantics,
                 &mut shells.openings,
                 result,
             );
@@ -904,21 +827,13 @@ impl InternalGasket<'_> {
             self.top_contours(),
         );
         let mut top_ops: Vec<BodyOp> = Vec::new();
-        Self::lower_features_into(
-            &shells.bottom_features,
-            &mut shells.bottom_semantics,
-            &mut bottom_ops,
-        )?;
+        Self::lower_features_into(shells.bottom_features, &mut bottom_ops);
         Self::lower_openings_into(
             shells.openings,
             &mut shells.bottom_semantics,
             &mut bottom_ops,
         );
-        Self::lower_features_into(
-            &shells.top_features,
-            &mut shells.top_semantics,
-            &mut top_ops,
-        )?;
+        Self::lower_features_into(shells.top_features, &mut top_ops);
         Self::lower_openings_into(shells.top_openings, &mut shells.top_semantics, &mut top_ops);
         // Extrude the top band, then cut the key window with filleted corners.
         let outer_contours = self.outer.to_vec();
@@ -1109,21 +1024,13 @@ impl InternalGasket<'_> {
         }
         let mut bottom_ops: Vec<BodyOp> = Vec::new();
         let mut top_ops: Vec<BodyOp> = Vec::new();
-        Self::lower_features_into(
-            &shells.bottom_features,
-            &mut shells.bottom_semantics,
-            &mut bottom_ops,
-        )?;
+        Self::lower_features_into(shells.bottom_features, &mut bottom_ops);
         Self::lower_openings_into(
             shells.openings,
             &mut shells.bottom_semantics,
             &mut bottom_ops,
         );
-        Self::lower_features_into(
-            &shells.top_features,
-            &mut shells.top_semantics,
-            &mut top_ops,
-        )?;
+        Self::lower_features_into(shells.top_features, &mut top_ops);
         Self::lower_openings_into(shells.top_openings, &mut shells.top_semantics, &mut top_ops);
         Self::apply_ops(&mut bottom, bottom_ops)?;
         Self::apply_ops(&mut top, top_ops)?;

@@ -13,7 +13,7 @@ use crate::test_support::{
 
 fn body_z_span(body: &CaseIR) -> (f64, f64) {
     let base = body.body.z.unwrap_or(0.0);
-    let wall = if body.body.kind == CaseKind::Plate {
+    let wall = if body.body.role == BodyRole::Plate {
         0.0
     } else {
         body.body.wall_height.unwrap_or(0.0)
@@ -38,33 +38,25 @@ fn assert_blind_roofs_safe(assembly: &MechanicalAssembly, min_roof: f64) {
             );
             *checked += 1;
         };
-        for feature in body.body.features.iter().flatten() {
-            let (id, z, height) = match feature {
-                CaseFeature::RoundSeat { id, z, height, .. }
-                | CaseFeature::ConicalSeat { id, z, height, .. } => (id, *z, *height),
-                CaseFeature::SupportPrism { .. } | CaseFeature::PrismPocket { .. } => continue,
-            };
-            let Some(semantic) = body.body.feature_semantics.get(id).copied() else {
-                continue;
-            };
-            if matches!(
-                semantic,
-                FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole
-            ) {
-                check_interval(id, z, z + height, &mut checked);
-            }
-        }
         for op in &body.body.ops {
-            if let BodyOp::SubtractCylinder {
-                id,
-                z_min,
-                z_max,
-                semantic: Some(FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole),
-                ..
-            } = op
-            {
-                check_interval(id, *z_min, *z_max, &mut checked);
-            }
+            let (id, z_min, z_max) = match op {
+                BodyOp::SubtractCylinder {
+                    id,
+                    z_min,
+                    z_max,
+                    semantic: Some(FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole),
+                    ..
+                }
+                | BodyOp::SubtractCone {
+                    id,
+                    z_min,
+                    z_max,
+                    semantic: Some(FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole),
+                    ..
+                } => (id, *z_min, *z_max),
+                _ => continue,
+            };
+            check_interval(id, z_min, z_max, &mut checked);
         }
     }
     assert!(

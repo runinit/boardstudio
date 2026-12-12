@@ -40,25 +40,9 @@ fn ring_points(ring: &ExactRing) -> Vec<Vec2> {
     points
 }
 
-/// Tagged cuts on a body across both representations (legacy openings and
-/// lowered [`BodyOp::SubtractPrism`] ops).
+/// Tagged cuts on a body from its lowered [`BodyOp::SubtractPrism`] ops.
 fn cuts(body: &CaseIR) -> Vec<Cut> {
     let mut out = Vec::new();
-    if let Some(openings) = body.body.openings.as_ref() {
-        for (index, opening) in openings.iter().enumerate() {
-            let key = format!("opening:{index}");
-            if let Some(semantic) = body.body.feature_semantics.get(&key) {
-                let (min, max) = points_bounds(&opening.points);
-                out.push(Cut {
-                    semantic: *semantic,
-                    min,
-                    max,
-                    z: opening.z,
-                    height: opening.height,
-                });
-            }
-        }
-    }
     for op in &body.body.ops {
         if let BodyOp::SubtractPrism {
             ring,
@@ -519,7 +503,7 @@ fn iface_definition(id: &str, interfaces: Vec<TopInterface>) -> PartDefinition {
     def
 }
 
-fn legacy_bodies() -> Vec<CaseIR> {
+fn plain_bodies() -> Vec<CaseIR> {
     let contours = || vec![rectangle(0.0, 0.0, 100.0, 70.0)];
     vec![
         CaseIR {
@@ -527,8 +511,7 @@ fn legacy_bodies() -> Vec<CaseIR> {
             body: CaseBody {
                 id: "plate".into(),
                 name: "plate".into(),
-                role: Some(BodyRole::Plate),
-                kind: CaseKind::Plate,
+                role: BodyRole::Plate,
                 board_id: "board".into(),
                 thickness: 1.5,
                 z: Some(3.5),
@@ -541,8 +524,7 @@ fn legacy_bodies() -> Vec<CaseIR> {
             body: CaseBody {
                 id: "top-case".into(),
                 name: "top-case".into(),
-                role: Some(BodyRole::TopCase),
-                kind: CaseKind::Plate,
+                role: BodyRole::TopCase,
                 board_id: "board".into(),
                 thickness: 3.0,
                 z: Some(5.0),
@@ -555,8 +537,7 @@ fn legacy_bodies() -> Vec<CaseIR> {
             body: CaseBody {
                 id: "bottom".into(),
                 name: "bottom".into(),
-                role: Some(BodyRole::BottomCase),
-                kind: CaseKind::Tray,
+                role: BodyRole::BottomCase,
                 board_id: "board".into(),
                 thickness: 2.0,
                 z: Some(-4.0),
@@ -591,7 +572,7 @@ fn face_selects_physical_shell_and_id_or_recess_selects_semantic() {
                     vec![test_iface(iface_id, face, recess)],
                 )],
             );
-            let mut bodies = legacy_bodies();
+            let mut bodies = plain_bodies();
             let mut diagnostics = Vec::new();
             apply(&document, &config, &mut bodies, &mut diagnostics);
             assert!(
@@ -621,16 +602,16 @@ fn face_selects_physical_shell_and_id_or_recess_selects_semantic() {
                     assert_has_cut(target, semantic, min, max, z, h);
                 }
                 assert!(
-                    bottom.body.openings.is_none(),
+                    cuts(bottom).is_empty(),
                     "side {side:?} face {face:?} must not cut the floor"
                 );
             } else {
                 assert!(
-                    plate.body.openings.is_none(),
+                    cuts(plate).is_empty(),
                     "side {side:?} face {face:?} must not cut the plate"
                 );
                 assert!(
-                    top.body.openings.is_none(),
+                    cuts(top).is_empty(),
                     "side {side:?} face {face:?} must not cut the top shell"
                 );
                 assert_has_cut(
@@ -661,11 +642,11 @@ fn visual_only_parts_and_invalid_interfaces_are_skipped_with_findings() {
             vec![test_iface("display-x", TopInterfaceFace::Top, true)],
         )],
     );
-    let mut bodies = legacy_bodies();
+    let mut bodies = plain_bodies();
     let mut diagnostics = Vec::new();
     apply(&document, &config, &mut bodies, &mut diagnostics);
     assert!(diagnostics.is_empty());
-    assert!(bodies.iter().all(|body| body.body.openings.is_none()));
+    assert!(bodies.iter().all(|body| cuts(body).is_empty()));
 
     let mut broken = test_iface("broken", TopInterfaceFace::Top, false);
     broken.body.clear();
@@ -673,7 +654,7 @@ fn visual_only_parts_and_invalid_interfaces_are_skipped_with_findings() {
         vec![part_at("p", "def", 50.0, 35.0)],
         vec![iface_definition("def", vec![broken])],
     );
-    let mut bodies = legacy_bodies();
+    let mut bodies = plain_bodies();
     let mut diagnostics = Vec::new();
     apply(&document, &config, &mut bodies, &mut diagnostics);
     assert_eq!(diagnostics.len(), 1);
@@ -682,7 +663,7 @@ fn visual_only_parts_and_invalid_interfaces_are_skipped_with_findings() {
         "mechanical:top-interface-invalid:p:broken"
     );
     assert_eq!(diagnostics[0].severity, Severity::Warning);
-    assert!(bodies.iter().all(|body| body.body.openings.is_none()));
+    assert!(bodies.iter().all(|body| cuts(body).is_empty()));
 }
 
 #[test]
@@ -697,7 +678,7 @@ fn generator_fallback_resolves_live_registry_interfaces() {
     let mut part = part_at("display", "disp", DISPLAY_X, DISPLAY_Y);
     part.generator_parameters = Some(std::collections::BTreeMap::new());
     let document = switch_document(vec![part], vec![def]);
-    let mut bodies = legacy_bodies();
+    let mut bodies = plain_bodies();
     let mut diagnostics = Vec::new();
     apply(&document, &config, &mut bodies, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -747,7 +728,7 @@ fn bodies_with_ops_receive_tagged_subtract_prisms() {
             vec![test_iface("display-x", TopInterfaceFace::Top, true)],
         )],
     );
-    let mut bodies = legacy_bodies();
+    let mut bodies = plain_bodies();
     for body in &mut bodies {
         body.body.ops.push(BodyOp::SubtractPrism {
             id: format!("seed:{}", body.body.id),
@@ -760,13 +741,6 @@ fn bodies_with_ops_receive_tagged_subtract_prisms() {
     let mut diagnostics = Vec::new();
     apply(&document, &config, &mut bodies, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    for body in &bodies {
-        assert!(
-            body.body.openings.is_none(),
-            "body '{}' must not mix ops with legacy openings",
-            body.body.id
-        );
-    }
     // Plate cutout, window aperture, and recess pocket all land as tagged ops.
     for (id, min, max, z, h) in [
         (

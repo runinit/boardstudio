@@ -79,7 +79,7 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
             .case
             .bodies
             .iter()
-            .filter(|b| b.body.role == Some(BodyRole::GasketElement))
+            .filter(|b| b.body.role == BodyRole::GasketElement)
             .collect();
         assert!(
             !gasket_bodies.is_empty(),
@@ -159,7 +159,7 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                         details
                             .features
                             .iter()
-                            .any(|f| matches!(f.feature.as_ref(), CaseFeature::SupportPrism { id, .. } if id.starts_with("retainer:")))
+                            .any(|f| matches!(&f.kind, crate::case::readers::OpFeatureKind::SupportPrism { .. } if f.id.starts_with("retainer:")))
                     );
                 // B4: Closure lands must remain outside every O-ring relief channel opening.
                 let gasket_openings: Vec<_> = details
@@ -169,14 +169,15 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                     .map(|detail| &detail.opening)
                     .collect();
                 for feature in details.features {
-                    if let CaseFeature::RoundSeat { id, at, .. } = feature.feature.as_ref()
-                        && id.starts_with("closure:")
+                    if let crate::case::readers::OpFeatureKind::RoundSeat { at, .. } = &feature.kind
+                        && feature.id.starts_with("closure:")
                     {
                         assert!(
                             gasket_openings.iter().all(|opening| {
                                 !boardstudio_contracts::polygon_contains(&opening.points, *at)
                             }),
-                            "O-ring channel must not cut away closure land {id} at {at:?}"
+                            "O-ring channel must not cut away closure land {} at {at:?}",
+                            feature.id
                         );
                     }
                 }
@@ -189,13 +190,12 @@ fn all_five_gasket_styles_compile_and_prepare_cleanly() {
                         .iter()
                         .all(|m| m.material.as_deref() == Some("Leaf-spring gasket pad"))
                 );
-                let plate = body(&assembly, "plate");
                 assert!(
-                    plate
-                        .body
-                        .feature_semantics
-                        .values()
-                        .any(|s| *s == FeatureSemantic::ReliefSlot)
+                    assembly
+                        .plate_contours
+                        .iter()
+                        .any(|c| !c.hole && c.points.len() > 4),
+                    "Leaf-spring plate should have relief slot notches"
                 );
             }
         }
@@ -647,7 +647,7 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
         .case
         .bodies
         .iter()
-        .filter(|entry| entry.body.role == Some(BodyRole::GasketElement))
+        .filter(|entry| entry.body.role == BodyRole::GasketElement)
         .collect();
     assert!(!pads.is_empty());
     for pad in &pads {
@@ -665,16 +665,17 @@ fn blossom_plate_tab_gasket_seats_and_outboard_screw_closure() {
     // Outboard bottom-entry screws with blind upper receivers.
     assert!(
         BodyDetails::read_features(&lower.body).any(|feature| matches!(
-            feature.feature.as_ref(),
-            CaseFeature::RoundSeat { id, .. } if id.starts_with("bore:")
+            &feature.kind,
+            crate::case::readers::OpFeatureKind::RoundSeat { .. }
+            if feature.id.starts_with("bore:")
         ))
     );
     let top = body(&assembly, "top-case");
     assert!(
         BodyDetails::read_features(&top.body).any(|feature| matches!(
-            feature.feature.as_ref(),
-            CaseFeature::RoundSeat { id, .. }
-            if id.starts_with("insert:") || id.starts_with("tap:")
+            &feature.kind,
+            crate::case::readers::OpFeatureKind::RoundSeat { .. }
+            if feature.id.starts_with("insert:") || feature.id.starts_with("tap:")
         ))
     );
     assert!(
@@ -759,7 +760,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
         .case
         .bodies
         .iter()
-        .filter(|entry| entry.body.role == Some(BodyRole::GasketElement))
+        .filter(|entry| entry.body.role == BodyRole::GasketElement)
     {
         if pad.body.id.ends_with(":lower") {
             assert_close(pad.body.z.unwrap(), 1.8);
@@ -1087,9 +1088,12 @@ fn screw_lands_clear_the_swept_tab_envelope() {
     // Closure rails stay outside the swept PCB + tab + lateral envelope.
     let bottom = body(&assembly, "bottom");
     let lands: Vec<_> = BodyDetails::read_features(&bottom.body)
-        .filter_map(|detail| match detail.feature.into_owned() {
-            CaseFeature::SupportPrism { id, points, .. } if id.starts_with("land:") => Some(points),
-            _ => None,
+        .filter_map(|detail| {
+            let crate::case::readers::OpFeatureKind::SupportPrism { points, .. } = &detail.kind
+            else {
+                return None;
+            };
+            detail.id.starts_with("land:").then(|| (*points).clone())
         })
         .collect();
     assert!(!lands.is_empty());
@@ -1160,7 +1164,7 @@ fn split_floating_pcb_gasket_synthesizes_tabs_and_magnets_per_half() {
         .case
         .bodies
         .iter()
-        .filter(|entry| entry.body.role == Some(BodyRole::GasketElement))
+        .filter(|entry| entry.body.role == BodyRole::GasketElement)
     {
         if pad.body.id.ends_with(":lower") {
             assert_close(pad.body.z.unwrap(), -3.3);
@@ -1423,10 +1427,9 @@ fn magnetic_rails_bar_closure_builds_opposed_prism_pockets_for_cnc_and_printed()
         assert!(
             !assembly.case.bodies.iter().any(|b| b.body.id == "bottom"
                 && b.body
-                    .mounts
+                    .ops
                     .iter()
-                    .flatten()
-                    .any(|m| m.id == "stale-closure")),
+                    .any(|op| op.id().contains("stale-closure"))),
             "{method:?} projected stale closure mount"
         );
         assert!(

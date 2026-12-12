@@ -3,8 +3,8 @@ use crate::geometry2d::{contour_bounds, points_bounds};
 use crate::mechanical::part_geometry::battery_keepout;
 use crate::mechanical::resolve;
 use crate::test_support::{
-    assert_close, assert_prepares, body, body_by_role, configuration, framed_sandwich_layers,
-    rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
+    BodyDetails, assert_close, assert_prepares, body, body_by_role, configuration,
+    framed_sandwich_layers, rectangle, rectangle_gasket_fixture, switch_document, two_piece_spec,
 };
 use boardstudio_core_mechanical_base::mechanical::shell_builder::has_arcs;
 
@@ -103,12 +103,6 @@ fn typing_wedge_slopes_down_toward_the_rear() {
     assert!(!bottom.body.ops.is_empty());
     // Contours stay intact so preparation still populates DFM regions.
     assert!(!bottom.contours.is_empty());
-    assert!(
-        bottom.body.mounts.is_none()
-            && bottom.body.features.is_none()
-            && bottom.body.openings.is_none(),
-        "lowered shells keep zero mixed legacy fields"
-    );
     let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
     assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
     let theta = 6.0f64.to_radians();
@@ -254,7 +248,7 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
     );
     let config = doc.mechanical.clone().expect("mechanical config");
     let contours = vec![rectangle(0.0, 0.0, 60.0, 40.0)];
-    let mut plate = ShellBuilder::flat_plate(
+    let plate = ShellBuilder::flat_plate(
         doc.revision,
         "plate",
         "plate",
@@ -266,7 +260,6 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
     )
     .expect("seed plate shell")
     .build();
-    plate.body.kind = CaseKind::Lid;
     let datums = crate::mechanical::datums::EnclosureDatums::solve(
         crate::mechanical::datums::DatumSolveInput::new(&config, 3.5),
     );
@@ -510,7 +503,7 @@ fn banded_lid_shell_keeps_walls_below_roof() {
         None,
     );
     let top = shell.build();
-    assert_eq!(top.body.kind, CaseKind::Lid);
+    assert_eq!(top.body.role, BodyRole::TopCase);
     let stock = top
         .body
         .ops
@@ -665,7 +658,6 @@ fn cnc_cavity_corner_radius_preserved_when_sculpting_lowers_shell() {
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
-    assert!(bottom.body.cavity_corner_radius.is_some());
     assert!(
         bottom.body.ops.iter().any(|op| matches!(
             op,
@@ -896,8 +888,7 @@ fn wedge_bottom_seed(harness: &WedgeHarness, flat_bottom: &CaseIR) -> CaseIR {
     )
     .expect("seed bottom shell")
     .build();
-    if flat_bottom.body.kind == CaseKind::Plate {
-        seed.body.kind = CaseKind::Plate;
+    if flat_bottom.body.wall_height.is_none() {
         seed.body.wall_height = None;
         seed.body.wall_thickness = None;
     }
@@ -908,7 +899,7 @@ fn wedge_bottom_seed(harness: &WedgeHarness, flat_bottom: &CaseIR) -> CaseIR {
 /// datum while the plane drops to `z_rear` at the rear edge, the floor/mating
 /// interface (`body.z + thickness == flat_top`) never moves, the front floor
 /// never thins, stock extends 1 mm below the rear corner for the clip, and the
-/// `BodyOp` body carries zero legacy fields with empty prepared cavities.
+/// prepared cavities stay empty.
 #[track_caller]
 fn assert_typing_wedge(
     case: &CaseAssemblyIR,
@@ -936,25 +927,6 @@ fn assert_typing_wedge(
         if shell.body.ops.is_empty() {
             continue;
         }
-        assert!(
-            shell
-                .body
-                .mounts
-                .as_ref()
-                .is_none_or(|mounts| mounts.is_empty())
-                && shell
-                    .body
-                    .features
-                    .as_ref()
-                    .is_none_or(|features| features.is_empty())
-                && shell
-                    .body
-                    .openings
-                    .as_ref()
-                    .is_none_or(|openings| openings.is_empty()),
-            "{label} @{angle_deg}: {} mixes BodyOp ops with legacy fields",
-            shell.body.id
-        );
         assert!(
             prep.regions.iter().all(|region| region.cavities.is_empty()),
             "{label} @{angle_deg}: {} prepared cavities must stay empty for BodyOp bodies",
@@ -1222,7 +1194,10 @@ fn split_two_half_tray_tilts_both_halves_on_one_datum() {
         .iter()
         .find(|prep| prep.body.id == "bottom")
         .unwrap();
-    assert_eq!(prepared_bottom.regions.len(), 2);
+    // Ops bodies carry no prepared contour regions; the slab extrusions at
+    // the exterior face supply one footprint region per split half.
+    let details = BodyDetails::new(prepared_bottom);
+    assert_eq!(details.regions.len(), 2);
 }
 
 fn wedge_battery(recess_in_wedge: bool, at: Vec2) -> MechanicalBattery {

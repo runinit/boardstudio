@@ -1,12 +1,13 @@
 //! Continuous straight-run magnetic closure rails (`Bar` and `DiscArray`).
 use super::super::shared::*;
+use super::assembly::{push_prism_pocket, push_round_seat, push_support_prism};
 use super::constants::{OFFSET_GRID_ALLOWANCE, TAB_MARGIN};
 use super::placement::{self, Run};
 use super::state::InternalGasket;
 use super::validation::remaining_wall;
 use crate::geometry2d::{add, overlaps, polygon_within_contours as contained, scale, sub};
 use crate::model::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
 pub(super) struct RailSpec {
@@ -915,10 +916,8 @@ impl InternalGasket<'_> {
 
     pub(super) fn build_magnetic_rail_features(
         &self,
-        bottom_features: &mut Vec<CaseFeature>,
-        top_features: &mut Vec<CaseFeature>,
-        bottom_semantics: &mut BTreeMap<String, FeatureSemantic>,
-        top_semantics: &mut BTreeMap<String, FeatureSemantic>,
+        bottom_features: &mut Vec<BodyOp>,
+        top_features: &mut Vec<BodyOp>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let Some(spec) = self.magnetic_rail_spec() else {
@@ -962,12 +961,15 @@ impl InternalGasket<'_> {
                 normal: rail.normal,
                 anchor: rail.anchor,
             };
-            bottom_features.push(CaseFeature::SupportPrism {
-                id: format!("magnet-rail-land:{}", rail.id),
-                points: self.rail_land_poly(&c, rail.length, &spec, 0.0),
-                z: env.floor_z,
-                height: env.parting - env.floor_z,
-            });
+            let land_idx = bottom_features.len();
+            push_support_prism(
+                bottom_features,
+                format!("magnet-rail-land:{}:{land_idx}", rail.id),
+                self.rail_land_poly(&c, rail.length, &spec, 0.0),
+                env.floor_z,
+                env.parting - env.floor_z,
+                None,
+            );
             match spec.profile {
                 MagneticRailProfile::Bar { end_cap } => {
                     let rounded = |is_cnc: bool| match end_cap {
@@ -975,11 +977,11 @@ impl InternalGasket<'_> {
                         MagneticRailEndCap::Rounded => true,
                         MagneticRailEndCap::Square => false,
                     };
-                    let lower_id = format!("magnet-rail-lower:{}", rail.id);
-                    bottom_semantics.insert(lower_id.clone(), FeatureSemantic::MagnetRail);
-                    bottom_features.push(CaseFeature::PrismPocket {
-                        id: lower_id,
-                        ring: bar_channel_ring(
+                    let lower_idx = bottom_features.len();
+                    push_prism_pocket(
+                        bottom_features,
+                        format!("magnet-rail-lower:{}:{lower_idx}", rail.id),
+                        bar_channel_ring(
                             rail.channel_center,
                             rail.tangent,
                             rail.normal,
@@ -987,14 +989,15 @@ impl InternalGasket<'_> {
                             rail.channel_width,
                             rounded(bottom_cnc),
                         ),
-                        z: env.parting - spec.pocket_depth,
-                        height: spec.pocket_depth,
-                    });
-                    let upper_id = format!("magnet-rail-upper:{}", rail.id);
-                    top_semantics.insert(upper_id.clone(), FeatureSemantic::MagnetRail);
-                    top_features.push(CaseFeature::PrismPocket {
-                        id: upper_id,
-                        ring: bar_channel_ring(
+                        env.parting - spec.pocket_depth,
+                        spec.pocket_depth,
+                        Some(FeatureSemantic::MagnetRail),
+                    );
+                    let upper_idx = top_features.len();
+                    push_prism_pocket(
+                        top_features,
+                        format!("magnet-rail-upper:{}:{upper_idx}", rail.id),
+                        bar_channel_ring(
                             rail.channel_center,
                             rail.tangent,
                             rail.normal,
@@ -1002,9 +1005,10 @@ impl InternalGasket<'_> {
                             rail.channel_width,
                             rounded(top_cnc),
                         ),
-                        z: env.parting,
-                        height: spec.pocket_depth,
-                    });
+                        env.parting,
+                        spec.pocket_depth,
+                        Some(FeatureSemantic::MagnetRail),
+                    );
                     let any_rounded = rounded(bottom_cnc) || rounded(top_cnc);
                     let bar_length = if any_rounded {
                         (rail.length - rail.channel_width).max(1.0)
@@ -1035,24 +1039,26 @@ impl InternalGasket<'_> {
                 }
                 MagneticRailProfile::DiscArray { .. } => {
                     for (index, &disc_at) in rail.disc_centers.iter().enumerate() {
-                        let lower_id = format!("magnet-rail-disc-lower:{}:{index}", rail.id);
-                        bottom_semantics.insert(lower_id.clone(), FeatureSemantic::MagnetRail);
-                        bottom_features.push(CaseFeature::RoundSeat {
-                            id: lower_id,
-                            at: disc_at,
-                            z: env.parting - spec.pocket_depth,
-                            height: spec.pocket_depth,
-                            diameter: rail.channel_width,
-                        });
-                        let upper_id = format!("magnet-rail-disc-upper:{}:{index}", rail.id);
-                        top_semantics.insert(upper_id.clone(), FeatureSemantic::MagnetRail);
-                        top_features.push(CaseFeature::RoundSeat {
-                            id: upper_id,
-                            at: disc_at,
-                            z: env.parting,
-                            height: spec.pocket_depth,
-                            diameter: rail.channel_width,
-                        });
+                        let lower_idx = bottom_features.len();
+                        push_round_seat(
+                            bottom_features,
+                            format!("magnet-rail-disc-lower:{}:{index}:{lower_idx}", rail.id),
+                            disc_at,
+                            env.parting - spec.pocket_depth,
+                            spec.pocket_depth,
+                            rail.channel_width,
+                            Some(FeatureSemantic::MagnetRail),
+                        );
+                        let upper_idx = top_features.len();
+                        push_round_seat(
+                            top_features,
+                            format!("magnet-rail-disc-upper:{}:{index}:{upper_idx}", rail.id),
+                            disc_at,
+                            env.parting,
+                            spec.pocket_depth,
+                            rail.channel_width,
+                            Some(FeatureSemantic::MagnetRail),
+                        );
                     }
                     result
                         .generated_materials

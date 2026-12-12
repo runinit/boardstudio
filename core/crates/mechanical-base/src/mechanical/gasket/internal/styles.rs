@@ -1,5 +1,6 @@
 //! Closure-style feature builders: screw-land and magnetic-closure features.
 use super::super::shared::*;
+use super::assembly::{push_conical_seat, push_round_seat, push_support_prism};
 use super::constants::*;
 use super::envelope::closure_land;
 use super::state::InternalGasket;
@@ -9,10 +10,8 @@ use crate::model::*;
 impl InternalGasket<'_> {
     pub(super) fn build_closure_features(
         &self,
-        bottom_features: &mut Vec<CaseFeature>,
-        top_features: &mut Vec<CaseFeature>,
-        bottom_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
-        top_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
+        bottom_features: &mut Vec<BodyOp>,
+        top_features: &mut Vec<BodyOp>,
         openings: &mut Vec<CaseOpening>,
         result: &mut MechanicalAssembly,
     ) {
@@ -20,53 +19,63 @@ impl InternalGasket<'_> {
         let hardware = &self.settings.hardware;
         for (id, c) in &self.closures {
             let at = add(c.at, scale(c.normal, env.front + env.closure_radius));
-            bottom_features.push(CaseFeature::SupportPrism {
-                id: format!("land:{id}"),
-                points: closure_land(c, env, 0., self.settings.tolerance),
-                z: env.floor_z,
-                height: env.parting - env.floor_z,
-            });
-            bottom_features.push(CaseFeature::RoundSeat {
-                id: format!("bore:{id}"),
-                at,
-                z: env.bottom_z,
-                height: env.parting - env.bottom_z,
-                diameter: hardware.hole_diameter,
-            });
-            let head_id = format!("head:{id}");
-            bottom_semantics.insert(
-                head_id.clone(),
-                match hardware.head_profile {
-                    ScrewHeadProfile::Flat => FeatureSemantic::Counterbore,
-                    ScrewHeadProfile::Countersunk => FeatureSemantic::Countersink,
-                },
+            let land_idx = bottom_features.len();
+            push_support_prism(
+                bottom_features,
+                format!("land:{id}:{land_idx}"),
+                closure_land(c, env, 0., self.settings.tolerance),
+                env.floor_z,
+                env.parting - env.floor_z,
+                None,
             );
-            bottom_features.push(match hardware.head_profile {
-                ScrewHeadProfile::Flat => CaseFeature::RoundSeat {
-                    id: head_id,
+            let bore_idx = bottom_features.len();
+            push_round_seat(
+                bottom_features,
+                format!("bore:{id}:{bore_idx}"),
+                at,
+                env.bottom_z,
+                env.parting - env.bottom_z,
+                hardware.hole_diameter,
+                None,
+            );
+            let head_semantic = match hardware.head_profile {
+                ScrewHeadProfile::Flat => FeatureSemantic::Counterbore,
+                ScrewHeadProfile::Countersunk => FeatureSemantic::Countersink,
+            };
+            let head_id = format!("head:{id}:{}", bottom_features.len());
+            match hardware.head_profile {
+                ScrewHeadProfile::Flat => push_round_seat(
+                    bottom_features,
+                    head_id,
                     at,
-                    z: env.bottom_z,
-                    height: hardware.head_height,
-                    diameter: hardware.head_diameter,
-                },
-                ScrewHeadProfile::Countersunk => CaseFeature::ConicalSeat {
-                    id: head_id,
+                    env.bottom_z,
+                    hardware.head_height,
+                    hardware.head_diameter,
+                    Some(head_semantic),
+                ),
+                ScrewHeadProfile::Countersunk => push_conical_seat(
+                    bottom_features,
+                    head_id,
                     at,
-                    z: env.bottom_z,
-                    height: hardware.head_height,
-                    diameter: hardware.head_diameter,
-                    end_diameter: hardware.hole_diameter,
-                },
-            });
+                    env.bottom_z,
+                    hardware.head_height,
+                    hardware.head_diameter,
+                    hardware.hole_diameter,
+                    Some(head_semantic),
+                ),
+            }
             if env.boss_depth > 0. {
                 let boss_front = env.front + env.closure_radius - env.boss_radius;
                 let boss_outer = env.front + env.closure_radius + env.boss_radius;
-                top_features.push(CaseFeature::SupportPrism {
-                    id: format!("closure-boss:{id}"),
-                    points: rectangle(c, 2. * env.boss_radius, -boss_front, boss_outer),
-                    z: env.parting - env.boss_depth,
-                    height: env.boss_depth + env.top_height / 2.,
-                });
+                let boss_idx = top_features.len();
+                push_support_prism(
+                    top_features,
+                    format!("closure-boss:{id}:{boss_idx}"),
+                    rectangle(c, 2. * env.boss_radius, -boss_front, boss_outer),
+                    env.parting - env.boss_depth,
+                    env.boss_depth + env.top_height / 2.,
+                    None,
+                );
                 openings.push(CaseOpening {
                     points: rectangle(
                         c,
@@ -96,25 +105,27 @@ impl InternalGasket<'_> {
                     FeatureSemantic::HeatSetInsertLead,
                 )
             };
-            let seat_id = format!("{seat}:{id}");
-            top_semantics.insert(seat_id.clone(), seat_semantic);
-            top_features.push(CaseFeature::RoundSeat {
-                id: seat_id,
+            let seat_idx = top_features.len();
+            push_round_seat(
+                top_features,
+                format!("{seat}:{id}:{seat_idx}"),
                 at,
-                z: env.parting - env.boss_depth,
-                height: hardware.seat_depth,
+                env.parting - env.boss_depth,
+                hardware.seat_depth,
                 diameter,
-            });
-            let lead_id = format!("{seat}-lead:{id}");
-            top_semantics.insert(lead_id.clone(), lead_semantic);
-            top_features.push(CaseFeature::ConicalSeat {
-                id: lead_id,
+                Some(seat_semantic),
+            );
+            let lead_idx = top_features.len();
+            push_conical_seat(
+                top_features,
+                format!("{seat}-lead:{id}:{lead_idx}"),
                 at,
-                z: env.parting - env.boss_depth,
-                height: hardware.seat_lead_depth,
-                diameter: lead,
-                end_diameter: diameter,
-            });
+                env.parting - env.boss_depth,
+                hardware.seat_lead_depth,
+                lead,
+                diameter,
+                Some(lead_semantic),
+            );
             let insert = (!tapped).then_some((
                 "insert",
                 "top-case",
@@ -149,10 +160,8 @@ impl InternalGasket<'_> {
     /// each upper rail, so closure force never touches the floating assembly.
     pub(super) fn build_magnet_features(
         &self,
-        bottom_features: &mut Vec<CaseFeature>,
-        top_features: &mut Vec<CaseFeature>,
-        bottom_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
-        top_semantics: &mut std::collections::BTreeMap<String, FeatureSemantic>,
+        bottom_features: &mut Vec<BodyOp>,
+        top_features: &mut Vec<BodyOp>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
         let env = self.env;
@@ -172,30 +181,35 @@ impl InternalGasket<'_> {
         }
         for (id, c) in &self.closures {
             let at = self.magnet_center(c);
-            bottom_features.push(CaseFeature::SupportPrism {
-                id: format!("magnet-land:{id}"),
-                points: self.closure_land_poly(c, 0., self.settings.tolerance),
-                z: env.floor_z,
-                height: env.parting - env.floor_z,
-            });
-            let lower_id = format!("magnet-pocket-lower:{id}");
-            bottom_semantics.insert(lower_id.clone(), FeatureSemantic::MagnetPocket);
-            bottom_features.push(CaseFeature::RoundSeat {
-                id: lower_id,
+            let land_idx = bottom_features.len();
+            push_support_prism(
+                bottom_features,
+                format!("magnet-land:{id}:{land_idx}"),
+                self.closure_land_poly(c, 0., self.settings.tolerance),
+                env.floor_z,
+                env.parting - env.floor_z,
+                None,
+            );
+            let lower_idx = bottom_features.len();
+            push_round_seat(
+                bottom_features,
+                format!("magnet-pocket-lower:{id}:{lower_idx}"),
                 at,
-                z: env.parting - pocket_depth,
-                height: pocket_depth,
-                diameter: pocket_diameter,
-            });
-            let upper_id = format!("magnet-pocket-upper:{id}");
-            top_semantics.insert(upper_id.clone(), FeatureSemantic::MagnetPocket);
-            top_features.push(CaseFeature::RoundSeat {
-                id: upper_id,
+                env.parting - pocket_depth,
+                pocket_depth,
+                pocket_diameter,
+                Some(FeatureSemantic::MagnetPocket),
+            );
+            let upper_idx = top_features.len();
+            push_round_seat(
+                top_features,
+                format!("magnet-pocket-upper:{id}:{upper_idx}"),
                 at,
-                z: env.parting,
-                height: pocket_depth,
-                diameter: pocket_diameter,
-            });
+                env.parting,
+                pocket_depth,
+                pocket_diameter,
+                Some(FeatureSemantic::MagnetPocket),
+            );
             result
                 .generated_materials
                 .push(MechanicalMaterialSpecification {

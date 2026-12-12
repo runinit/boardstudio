@@ -101,7 +101,7 @@ fn resolution_blocks_a_backside_component_on_a_finalized_daughterboard_boss() {
             .bodies
             .iter()
             .find(|body| body.body.id == "bottom")
-            .map(|shell| (&shell.body.z, &shell.body.mounts))
+            .map(|shell| (&shell.body.z, shell.body.ops.len()))
     );
 }
 

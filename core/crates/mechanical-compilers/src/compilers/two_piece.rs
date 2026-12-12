@@ -1107,12 +1107,11 @@ fn band_extrusions(
 #[allow(clippy::too_many_arguments)]
 fn shell_body(
     ctx: &CompileContext<'_>,
-    (id, name, role, kind): (&str, &str, BodyRole, CaseKind),
+    (id, name, role): (&str, &str, BodyRole),
     z: f64,
     thickness: f64,
     wall_height: Option<f64>,
     wall_thickness: f64,
-    radius: Option<f64>,
     contours: Vec<Contour>,
     ops: Vec<BodyOp>,
 ) -> CaseIR {
@@ -1399,33 +1398,21 @@ fn staged_shells(
     });
     let bottom = shell_body(
         ctx,
-        (
-            "bottom",
-            "Bottom case",
-            BodyRole::BottomCase,
-            CaseKind::Tray,
-        ),
+        ("bottom", "Bottom case", BodyRole::BottomCase),
         bottom_z,
         bottom_thickness,
         Some(p.wall_height),
         p.wall,
-        None,
         outer.to_vec(),
         bottom_ops,
     );
-    let top_kind = if p.skirt_height.is_some() {
-        CaseKind::Lid
-    } else {
-        CaseKind::Plate
-    };
     let top = shell_body(
         ctx,
-        ("top-case", "Top case", BodyRole::TopCase, top_kind),
+        ("top-case", "Top case", BodyRole::TopCase),
         seam,
         p.top_thickness,
         p.skirt_height,
         p.wall,
-        None,
         top_profile.to_vec(),
         top_ops,
     );
