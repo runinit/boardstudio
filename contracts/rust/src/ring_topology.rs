@@ -232,6 +232,7 @@ fn segments_touch((a, b): (&Pt, &Pt), (c, d): (&Pt, &Pt)) -> bool {
     straddles(a, b, c, d) && straddles(c, d, a, b)
 }
 
+#[cfg(test)]
 fn segment_hits(a: &Pt, b: &Pt, c: &Pt, d: &Pt) -> Vec<(Rat, Rat)> {
     let r = b.sub(a);
     let s = d.sub(c);
@@ -515,6 +516,7 @@ fn locate(p: &Pt, ring: &Ring, reference_edge: Option<(&Pt, &Pt)>) -> Location {
         Location::Outside
     }
 }
+#[cfg(test)]
 fn add_breaks(a: &Ring, b: &Ring, ba: &mut [Vec<Rat>], bb: &mut [Vec<Rat>]) -> bool {
     let mut any_hit = false;
     for (i, j) in cross_ring_candidates(&a.edges, &b.edges) {
@@ -530,6 +532,7 @@ fn add_breaks(a: &Ring, b: &Ring, ba: &mut [Vec<Rat>], bb: &mut [Vec<Rat>]) -> b
     }
     any_hit
 }
+#[cfg(test)]
 fn integrate(
     poly: &Ring,
     other: &Ring,
@@ -572,12 +575,14 @@ fn integrate(
 /// Exact area of `subject \ clip` for two simple, finite rings.
 /// Fails closed for self intersections/touches and adjacent backtracking. Valid
 /// cross-ring tangencies and coincident collinear boundary spans are supported.
+#[cfg(test)]
 fn difference_area(subject: &[[f64; 2]], clip: &[[f64; 2]]) -> Result<Rat, String> {
     let a = validate_poly(subject).map_err(|e| format!("support ring: {e}"))?;
     let b = validate_poly(clip).map_err(|e| format!("exterior ring: {e}"))?;
     difference_area_validated(&a, &b)
 }
 
+#[cfg(test)]
 fn difference_area_validated(a: &Ring, b: &Ring) -> Result<Rat, String> {
     if a.bounds.max_x < b.bounds.min_x
         || b.bounds.max_x < a.bounds.min_x
@@ -606,15 +611,6 @@ fn difference_area_validated(a: &Ring, b: &Ring) -> Result<Rat, String> {
         ));
     }
     Ok(result)
-}
-
-pub(super) fn outside_area_below_owner_cutoff(
-    support: &[[f64; 2]],
-    exterior: &[[f64; 2]],
-) -> Result<bool, String> {
-    let area = difference_area(support, exterior)?;
-    let cutoff = Rat::from_float(1e-8).ok_or("owner area cutoff is not finite")?;
-    Ok(area < cutoff)
 }
 
 fn rings_intersect(a: &Ring, b: &Ring) -> bool {

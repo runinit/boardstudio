@@ -12,7 +12,7 @@ mod part_types;
 mod polygon;
 mod primitives;
 pub mod qualification;
-mod support_owner;
+mod ring_topology;
 
 pub use self::export::{ExportMeshOptions, ExportMeshQuality, StlVerificationReport};
 pub use self::part_types::{
@@ -33,11 +33,11 @@ pub use self::collision::{
 };
 
 pub use self::case::{
-    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseFeature, CaseIR, CaseKind, CaseOpening,
+    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR,
     CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, Gasket,
-    GasketContactZone, Mount, MountKind, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
-    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, PreparedGasketRegion, RecessSpec,
+    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic,
+    GasketContactZone, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
+    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
     RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,9 +149,9 @@ pub struct KeycapSpec {
 /// responsible for vertex-count, area, and height checks.
 ///
 /// Delegates to the X-sweep cached exact predicate in
-/// `support_owner` so both entry points share one collinear-touching semantic.
+/// `ring_topology` so both entry points share one collinear-touching semantic.
 pub fn support_polygon_has_self_intersection(points: &[[f64; 2]]) -> bool {
-    support_owner::ring_has_self_intersection(points)
+    ring_topology::ring_has_self_intersection(points)
 }
 
 /// A normalized profile region: counter-clockwise exterior and clockwise holes.
@@ -168,21 +168,7 @@ pub fn normalize_case_profile_region(
     exterior: &[[f64; 2]],
     holes: &[Vec<[f64; 2]>],
 ) -> Result<NormalizedProfileRegion, String> {
-    support_owner::normalize_case_profile_region(exterior, holes)
-}
-
-/// Tests whether the exact planar area outside a support prism and one exterior
-/// is strictly below the existing unit-height owner cutoff of `1e-8 mm³`.
-///
-/// Coordinates are interpreted as their exact represented f64 values. The
-/// routine accepts only finite, nonzero-area simple rings (exact consecutive
-/// and closing duplicates are normalized in a local copy). It returns a
-/// validation error for unsupported operands and never changes either input.
-pub fn support_polygon_outside_area_below_owner_cutoff(
-    support: &[[f64; 2]],
-    exterior: &[[f64; 2]],
-) -> Result<bool, String> {
-    support_owner::outside_area_below_owner_cutoff(support, exterior)
+    ring_topology::normalize_case_profile_region(exterior, holes)
 }
 
 #[cfg(test)]

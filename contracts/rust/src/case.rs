@@ -1,6 +1,5 @@
 use crate::primitives::{MAX_COORDINATE_MM, MechanicalShape, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
 fn is_false(value: &bool) -> bool {
@@ -928,8 +927,8 @@ impl ExplosionGroup {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CaseBody {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<BodyRole>,
+    #[serde(default)]
+    pub role: BodyRole,
     #[serde(
         rename = "explosionGroup",
         default,
@@ -942,23 +941,11 @@ pub struct CaseBody {
     pub ops: Vec<BodyOp>,
     #[serde(rename = "allowMultiShell", default, skip_serializing_if = "is_false")]
     pub allow_multi_shell: bool,
-    #[serde(
-        rename = "featureSemantics",
-        default,
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub feature_semantics: BTreeMap<String, FeatureSemantic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub features: Option<Vec<CaseFeature>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub openings: Option<Vec<CaseOpening>>,
     pub id: String,
     pub name: String,
     #[serde(rename = "boardId")]
     pub board_id: String,
-    pub kind: CaseKind,
     pub thickness: f64,
-    pub clearance: f64,
     #[serde(rename = "materialId", skip_serializing_if = "Option::is_none")]
     pub material_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -968,54 +955,32 @@ pub struct CaseBody {
     #[serde(rename = "wallThickness", skip_serializing_if = "Option::is_none")]
     pub wall_thickness: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cavity_corner_radius: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mounts: Option<Vec<Mount>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcb_source: Option<CasePcbSource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gasket: Option<Gasket>,
 }
 
 impl CaseBody {
-    /// Typed body role, falling back to `CaseKind` for minimal test fixtures that omit `role`.
     pub fn effective_role(&self) -> BodyRole {
-        if let Some(role) = self.role {
-            return role;
-        }
-        match self.kind {
-            CaseKind::Plate => BodyRole::Plate,
-            CaseKind::Tray => BodyRole::BottomCase,
-            CaseKind::Lid => BodyRole::TopCase,
-        }
+        self.role
     }
 }
 
 impl Default for CaseBody {
     fn default() -> Self {
         Self {
-            role: None,
+            role: BodyRole::default(),
             explosion_group: None,
             pose: Pose3::IDENTITY,
             ops: Vec::new(),
             allow_multi_shell: false,
-            feature_semantics: BTreeMap::new(),
-            features: None,
-            openings: None,
             id: String::new(),
             name: String::new(),
             board_id: String::new(),
-            kind: CaseKind::Plate,
             thickness: 0.0,
-            clearance: 0.0,
             material_id: None,
             z: None,
             wall_height: None,
             wall_thickness: None,
-            cavity_corner_radius: None,
-            mounts: None,
             pcb_source: None,
-            gasket: None,
         }
     }
 }
@@ -1071,75 +1036,6 @@ pub struct CasePcbSlot {
     pub geometry: MechanicalShape,
 }
 
-/// Exact additions and seats, evaluated after shell cavities and before access openings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum CaseFeature {
-    SupportPrism {
-        id: String,
-        points: Vec<Vec2>,
-        z: f64,
-        height: f64,
-    },
-    RoundSeat {
-        id: String,
-        at: Vec2,
-        z: f64,
-        height: f64,
-        diameter: f64,
-    },
-    ConicalSeat {
-        id: String,
-        at: Vec2,
-        z: f64,
-        height: f64,
-        diameter: f64,
-        #[serde(rename = "endDiameter")]
-        end_diameter: f64,
-    },
-    PrismPocket {
-        id: String,
-        ring: ExactRing,
-        z: f64,
-        height: f64,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Mount {
-    pub id: String,
-    pub at: Vec2,
-    pub kind: MountKind,
-    #[serde(rename = "holeDiameter")]
-    pub hole_diameter: f64,
-    #[serde(rename = "bossDiameter", skip_serializing_if = "Option::is_none")]
-    pub boss_diameter: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub height: Option<f64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MountKind {
-    Hole,
-    Boss,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Gasket {
-    pub inset: f64,
-    pub width: f64,
-    pub depth: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CaseKind {
-    Plate,
-    Tray,
-    Lid,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Contour {
     pub points: Vec<Vec2>,
@@ -1171,14 +1067,6 @@ pub struct PreparedCaseRegion {
     pub outer: Vec<Vec2>,
     pub holes: Vec<Vec<Vec2>>,
     pub cavities: Vec<Vec<Vec2>>,
-    pub gaskets: Vec<PreparedGasketRegion>,
-    pub mounts: Vec<Mount>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PreparedGasketRegion {
-    pub outer: Vec<Vec2>,
-    pub holes: Vec<Vec<Vec2>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1187,34 +1075,22 @@ pub struct PreparedCaseAssemblyIR {
     pub bodies: Vec<PreparedCaseIR>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CaseOpening {
-    pub points: Vec<Vec2>,
-    pub z: f64,
-    pub height: f64,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, to_value};
 
     #[test]
-    fn legacy_case_body_preserves_pcb_source_and_omits_unset_cavity_radius() {
+    fn case_body_round_trips_with_typed_role_and_pcb_source() {
         let legacy = json!({
-            "id": "tray", "name": "Tray", "boardId": "main", "kind": "tray",
-            "thickness": 3.0, "clearance": 0.4,
+            "id": "tray", "name": "Tray", "boardId": "main", "role": "bottom-case",
+            "thickness": 3.0,
             "pcb_source": {"contours": [], "slots": []}
         });
-        let mut body: CaseBody = serde_json::from_value(legacy.clone()).unwrap();
-        assert_eq!(body.cavity_corner_radius, None);
+        let body: CaseBody = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(body.role, BodyRole::BottomCase);
         assert!(body.pcb_source.is_some());
         assert_eq!(to_value(&body).unwrap(), legacy);
-
-        body.cavity_corner_radius = Some(1.5);
-        let encoded = to_value(&body).unwrap();
-        assert_eq!(encoded["cavity_corner_radius"], 1.5);
-        assert_eq!(encoded["pcb_source"], legacy["pcb_source"]);
-        assert_eq!(serde_json::from_value::<CaseBody>(encoded).unwrap(), body);
+        assert_eq!(serde_json::from_value::<CaseBody>(legacy).unwrap(), body);
     }
 }
