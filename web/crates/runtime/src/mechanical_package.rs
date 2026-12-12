@@ -1,5 +1,6 @@
 //! Native-testable formatting for mechanical export package files.
 
+use boardstudio_core_kernel::case::readers::body_mount_drills;
 use boardstudio_model::model::{
     BodyRole, CaseIR, EnclosureArchitecture, Finding, MechanicalAssembly, MechanicalConfiguration,
     PlateMethod, ProjectDoc, Severity,
@@ -261,8 +262,7 @@ pub(crate) fn mechanical_fabrication_notes(
         .iter()
         .find(|body| case_body_role(assembly, body) == BodyRole::Plate);
     let mounts = plate_body
-        .and_then(|body| body.body.mounts.as_ref())
-        .cloned()
+        .map(|body| body_mount_drills(&body.body))
         .unwrap_or_default();
     let method = serialized_enum_label(&configuration.method);
     let mount = match &configuration.architecture {
@@ -291,7 +291,7 @@ pub(crate) fn mechanical_fabrication_notes(
             .map(|item| {
                 format!(
                     "{}: diameter {} mm at ({}, {}) mm",
-                    item.id, item.hole_diameter, item.at.x, item.at.y
+                    item.id, item.diameter, item.at.x, item.at.y
                 )
             })
             .collect::<Vec<_>>()
@@ -600,15 +600,14 @@ pub(crate) fn critical_fit_drawing(
         .bodies
         .iter()
         .find(|body| case_body_role(assembly, body) == BodyRole::Plate)
-        .and_then(|body| body.body.mounts.as_ref())
         .into_iter()
-        .flatten()
+        .flat_map(|body| body_mount_drills(&body.body))
         .map(|mount| {
             format!(
                 "<circle cx=\"{}\" cy=\"{}\" r=\"{}\"/>",
                 mount.at.x,
                 -mount.at.y,
-                mount.hole_diameter / 2.0
+                mount.diameter / 2.0
             )
         })
         .collect::<String>();
@@ -654,8 +653,11 @@ pub(crate) fn critical_fit_drawing(
             .bodies
             .iter()
             .find(|entry| entry.body.id == item.part_id)
-            .and_then(|entry| entry.body.mounts.as_ref())
-            .and_then(|mounts| mounts.iter().find(|mount| mount.id == item.feature_id))
+            .and_then(|entry| {
+                body_mount_drills(&entry.body)
+                    .into_iter()
+                    .find(|mount| mount.id == item.feature_id)
+            })
             .ok_or_else(|| {
                 format!(
                     "Hardware {} is not linked to a generated mounting feature.",

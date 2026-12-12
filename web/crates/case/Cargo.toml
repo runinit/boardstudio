@@ -8,6 +8,7 @@ description = "BoardStudio Case workspace features: case viewer and bodies, mech
 
 [dependencies]
 boardstudio-application = { path = "../../../application" }
+boardstudio-core-kernel = { path = "../../../core/crates/kernel" }
 boardstudio-core-mechanical = { path = "../../../core/crates/mechanical" }
 boardstudio-model = { path = "../../../core/crates/model" }
 boardstudio-web-host = { path = "../host", features = ["page"] }

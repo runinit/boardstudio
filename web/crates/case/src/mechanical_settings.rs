@@ -19,6 +19,7 @@ use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
+use boardstudio_core_kernel::case::readers::body_mount_drills;
 use boardstudio_core_mechanical::mechanical::change::{
     BatteryChange, MechanicalEdit, MechanicalTarget,
 };
@@ -125,9 +126,8 @@ pub(crate) fn MechanicalDiagnosticsPopup(on_show_finding: EventHandler<String>) 
             .case
             .bodies
             .iter()
-            .filter_map(|body| body.body.mounts.as_ref())
-            .flatten()
-            .any(|mount| mount.id.starts_with(MechanicalAssembly::UNSAVED_PCB_HOLES))
+            .flat_map(|body| body_mount_drills(&body.body))
+            .any(|drill| drill.id.starts_with(MechanicalAssembly::UNSAVED_PCB_HOLES))
     });
     rsx! {
         DiagnosticsSection {

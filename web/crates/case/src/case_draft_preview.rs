@@ -7,8 +7,8 @@ use crate::draft_mesh::{
 use crate::runtime::CadScene;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_model::model::{
-    BodyOp, BodyRole, CaseIR, CaseKind, Contour, FeatureSemantic, MechanicalAssembly,
-    PreparedCaseAssemblyIR, Vec2, polygon_contains, polygon_signed_area,
+    BodyOp, BodyRole, CaseIR, Contour, FeatureSemantic, MechanicalAssembly, PreparedCaseAssemblyIR,
+    Vec2, polygon_contains, polygon_signed_area,
 };
 use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadResult};
 use std::rc::Rc;
@@ -57,19 +57,28 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
     } else {
         board_contours
     };
+    let role = body.effective_role();
     let base = body.z.unwrap_or(0.0);
     let wall = body.wall_height.unwrap_or(0.0).max(0.0);
-    let slab_base = if body.kind == CaseKind::Lid {
-        base + wall
-    } else {
-        base
-    };
+    // A top case or integrated plate hangs its walls below the roof slab; every
+    // other body raises them from its slab.
+    let hanging_walls = matches!(role, BodyRole::Plate | BodyRole::TopCase);
+    let slab_base = if hanging_walls { base + wall } else { base };
     let slab_top = slab_base + body.thickness;
-    let has_rim = wall > 0.0 && body.kind != CaseKind::Plate;
-    let open_slab = matches!(
-        body.effective_role(),
-        BodyRole::TopCase | BodyRole::MidLayer
-    );
+    // A flat sheet bottom reports the stack's wall height, but its stock stops
+    // at the floor.
+    let flat_sheet = role == BodyRole::BottomCase
+        && body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::Extrude { z_max, .. } => Some(*z_max),
+                _ => None,
+            })
+            .reduce(f64::max)
+            .is_some_and(|top| top <= slab_top + 1e-7);
+    let has_rim = wall > 0.0 && !flat_sheet;
+    let open_slab = matches!(role, BodyRole::TopCase | BodyRole::MidLayer);
     let pose = (!body.pose.is_identity()).then_some(body.pose);
     let wedge = body.ops.iter().find_map(|op| match op {
         BodyOp::ClipPlane {
@@ -108,10 +117,10 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
                 .wall_thickness
                 .and_then(|width| inset_ring(ring, width));
             let cavity = inset.as_deref().or(opening).unwrap_or_default();
-            let (low, high) = if body.kind == CaseKind::Tray {
-                (slab_top, slab_top + wall)
-            } else {
+            let (low, high) = if hanging_walls {
                 (base, slab_base)
+            } else {
+                (slab_top, slab_top + wall)
             };
             prisms.push(
                 hollow_rim_mesh(ring, cavity, low, high, pose)
@@ -224,7 +233,7 @@ mod tests {
 
     fn draft_case_ir(
         id: &str,
-        kind: CaseKind,
+        role: BodyRole,
         thickness: f64,
         z: f64,
         wall_height: f64,
@@ -238,7 +247,7 @@ mod tests {
                 id: id.into(),
                 name: id.into(),
                 board_id: "board".into(),
-                kind,
+                role: Some(role),
                 thickness,
                 clearance: 0.0,
                 z: Some(z),
@@ -258,7 +267,7 @@ mod tests {
         // Plate: single solid slab, no rim.
         let plate = draft_case_ir(
             "plate",
-            CaseKind::Plate,
+            BodyRole::Plate,
             2.,
             0.,
             0.,
@@ -272,7 +281,7 @@ mod tests {
         // coincident interface diagonals crease and must be emitted.
         let tray = draft_case_ir(
             "tray",
-            CaseKind::Tray,
+            BodyRole::BottomCase,
             2.,
             0.,
             4.,
@@ -285,7 +294,7 @@ mod tests {
         // Tray with a real rim wall: slab + hollow rim, deduped interface.
         let rimmed = draft_case_ir(
             "rimmed",
-            CaseKind::Tray,
+            BodyRole::BottomCase,
             2.,
             0.,
             4.,
@@ -296,7 +305,7 @@ mod tests {
         // Lid: slab on top of its rim.
         let lid = draft_case_ir(
             "lid",
-            CaseKind::Lid,
+            BodyRole::TopCase,
             2.,
             0.,
             4.,
@@ -308,7 +317,7 @@ mod tests {
         // the opening, so slab and rim coincide and crease their diagonals).
         let mut bezel = draft_case_ir(
             "bezel",
-            CaseKind::Tray,
+            BodyRole::BottomCase,
             2.,
             0.,
             4.,
@@ -320,7 +329,7 @@ mod tests {
         // Sloped typing-wedge tray.
         let mut wedge = draft_case_ir(
             "wedge",
-            CaseKind::Tray,
+            BodyRole::BottomCase,
             2.,
             0.,
             4.,
@@ -343,7 +352,15 @@ mod tests {
         }];
         assert_body_edges_match(&draft_body(&wedge, &[]).unwrap());
         // Posed tray: rotated frame plus translation.
-        let mut posed = draft_case_ir("posed", CaseKind::Tray, 2., 0., 4., Some(1.0), vec![outer]);
+        let mut posed = draft_case_ir(
+            "posed",
+            BodyRole::BottomCase,
+            2.,
+            0.,
+            4.,
+            Some(1.0),
+            vec![outer],
+        );
         let (sin, cos) = 30f64.to_radians().sin_cos();
         posed.body.pose = Pose3 {
             origin: Vec3 {
@@ -371,7 +388,7 @@ mod tests {
         // Two disjoint outer contours append two slab+rim stacks.
         let split = draft_case_ir(
             "split",
-            CaseKind::Tray,
+            BodyRole::BottomCase,
             2.,
             0.,
             4.,
@@ -382,6 +399,35 @@ mod tests {
             ],
         );
         assert_body_edges_match(&draft_body(&split, &[]).unwrap());
+    }
+
+    #[test]
+    fn flat_sheet_bottom_draws_no_rim_despite_its_stack_wall_height() {
+        let outer = rect_contour(0., 0., 10., 10., false);
+        let mut sheet = draft_case_ir(
+            "sheet",
+            BodyRole::BottomCase,
+            2.,
+            0.,
+            4.,
+            Some(1.0),
+            vec![outer.clone()],
+        );
+        let stock = |z_max| BodyOp::Extrude {
+            id: "shell-stock:0".into(),
+            outer: boardstudio_model::model::ExactRing::from_polygon(&outer.points),
+            holes: vec![],
+            z_min: 0.,
+            z_max,
+            semantic: None,
+        };
+        sheet.body.ops = vec![stock(2.)];
+        let mesh = draft_body(&sheet, &[]).unwrap();
+        assert_eq!(mesh.edge_starts.as_ref().unwrap().len(), 12 * 3);
+        // A tray's stock rises past its floor slab, so the same body keeps a rim.
+        sheet.body.ops = vec![stock(6.)];
+        let mesh = draft_body(&sheet, &[]).unwrap();
+        assert!(mesh.edge_starts.as_ref().unwrap().len() > 12 * 3);
     }
 
     #[test]
