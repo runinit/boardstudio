@@ -162,7 +162,6 @@ pub(super) fn apply_automatic_battery(
 /// Computed once inside [`seed_closure_and_suspension_mounts`] so the
 /// pipeline cannot drift from the seeding decisions.
 pub(super) struct ClosureSeedFlags {
-    pub gasket: bool,
     pub sheet: bool,
     pub precision_plate_mount: bool,
 }
@@ -271,7 +270,6 @@ pub(super) fn seed_closure_and_suspension_mounts(
             .clone_from(&effective_config.mounts);
     }
     ClosureSeedFlags {
-        gasket,
         sheet,
         precision_plate_mount,
     }

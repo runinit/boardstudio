@@ -658,7 +658,6 @@ fn resolve_inner(
         proposals,
     );
     let precision_plate_mount = seed_flags.precision_plate_mount;
-    let gasket = seed_flags.gasket;
     if !precision_plate_mount
         && let Some(finding) = clearance::unsaved_pcb_holes(document, &effective_config, contours)
     {
