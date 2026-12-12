@@ -39,12 +39,48 @@ impl ArchitectureCompiler for GasketCompiler {
         // Capture shell openings before the shells are re-planned: the
         // replacement bottom/top are rebuilt from scratch, so the input can
         // no longer be read back off a body mid-build.
-        let shell_openings = staging
+        let shell_openings: Vec<crate::model::CaseOpening> = staging
             .case
             .bodies
             .iter()
             .find(|b| b.body.role == Some(BodyRole::BottomCase))
-            .and_then(|b| b.body.openings.clone())
+            .map(|b| {
+                let mut openings: Vec<crate::model::CaseOpening> = b
+                    .body
+                    .ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        crate::model::BodyOp::SubtractPrism {
+                            id,
+                            ring,
+                            z_min,
+                            z_max,
+                            ..
+                        } if id.starts_with("opening:") => {
+                            let mut points = vec![ring.start];
+                            points.extend(ring.segments.iter().map(|segment| match *segment {
+                                crate::model::RingSegment::Line { end } => end,
+                                crate::model::RingSegment::Arc { end, .. } => end,
+                            }));
+                            if points.last() == points.first() && points.len() > 1 {
+                                points.pop();
+                            }
+                            Some(crate::model::CaseOpening {
+                                points,
+                                z: *z_min,
+                                height: z_max - z_min,
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if openings.is_empty() {
+                    if let Some(legacy) = &b.body.openings {
+                        openings = legacy.clone();
+                    }
+                }
+                openings
+            })
             .unwrap_or_default();
         if !staging.generation_blocked
             && let Err(message) = crate::mechanical::gasket::generate(
