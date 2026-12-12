@@ -70,7 +70,7 @@ class DragBrowserTests(unittest.TestCase):
                 smoke = drag.Smoke(Mock())
                 initial = {"revision": 3}
                 rigid = {"revision": 4, "hardware": {"instances": [
-                    {"mechanical": {"mount": "rigid"}}, {"mechanical": None},
+                    {"mechanical": {"architecture": {"kind": "rigid"}}}, {"mechanical": None},
                 ]}}
                 events = []
                 smoke.project = Mock(return_value=initial)
@@ -156,7 +156,7 @@ class DragBrowserTests(unittest.TestCase):
                 smoke = drag.Smoke(Mock())
                 initial = {"revision": 3}
                 gasket = {"revision": 4, "hardware": {"instances": [
-                    {"mechanical": {"mount": "gasket"}}, {"mechanical": None},
+                    {"mechanical": {"architecture": {"kind": "gasket"}}}, {"mechanical": None},
                 ]}}
                 events = []
                 smoke.project = Mock(return_value=initial)
