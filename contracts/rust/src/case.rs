@@ -1025,6 +1025,16 @@ impl Default for CaseBody {
 pub struct CasePcbSource {
     pub contours: Vec<CasePcbSourceContour>,
     pub slots: Vec<CasePcbSlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drills: Vec<CasePcbDrill>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CasePcbDrill {
+    pub id: String,
+    pub at: Vec2,
+    pub diameter: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

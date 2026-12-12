@@ -53,6 +53,7 @@ fn fast_preview_eligibility_is_limited_to_unfeatured_linear_plates() {
             ir.body.pcb_source = Some(CasePcbSource {
                 contours: vec![],
                 slots: vec![],
+                drills: vec![],
             })
         }),
         ("gasket dimensions", |ir| {

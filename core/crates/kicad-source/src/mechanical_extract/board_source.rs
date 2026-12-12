@@ -106,7 +106,7 @@ pub fn extract_board_source(
     }
     let mut slots = Vec::new();
     let round_drills = extract_drills(root, center, &mut slots)?;
-    Ok((CasePcbSource { contours, slots }, round_drills))
+    Ok((CasePcbSource { contours, slots, drills: Vec::new() }, round_drills))
 }
 
 fn tab_validation_contour(contour: &CasePcbSourceContour) -> Result<Contour, ArtifactError> {
