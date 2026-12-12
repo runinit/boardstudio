@@ -4,7 +4,6 @@ use super::{
     ARC_CHORD_ERROR, BandFolder, Difference, Intersect, Section, Union, Z_EPSILON, ZRange, bands,
     circle, combine, ring_path, section_material,
 };
-use crate::case::readers::BodyDetails;
 use crate::geometry2d::{FloatPath, aabbs_overlap, convex_hull, polygon_path};
 use crate::mechanical::profiles::transform_part_points;
 use crate::mechanical::tilt::SlopedUnderside;
@@ -93,204 +92,6 @@ fn pcb_stock_sections(pcb: &CaseIR) -> Option<Vec<Section>> {
     Some(sections)
 }
 
-struct LegacyBounds {
-    base: f64,
-    slab_bottom: f64,
-    slab_top: f64,
-    wall_bottom: f64,
-    wall_top: f64,
-}
-
-fn append_legacy_region_sections(
-    sections: &mut Vec<Section>,
-    body: &CaseBody,
-    region: &PreparedCaseRegion,
-    bounds: &LegacyBounds,
-) {
-    let stock = std::iter::once(&region.outer)
-        .chain(&region.holes)
-        .map(|points| polygon_path(points))
-        .collect::<Vec<_>>();
-    sections.push(Section::new(
-        bounds.slab_bottom,
-        bounds.slab_top,
-        stock.clone(),
-        Union,
-    ));
-    if body.kind != CaseKind::Plate && bounds.wall_top > bounds.wall_bottom {
-        let cavities = region
-            .cavities
-            .iter()
-            .map(|p| polygon_path(p))
-            .collect::<Vec<_>>();
-        if region.holes.is_empty() && !cavities.is_empty() {
-            // Zero-overlay wall: with no slab holes the stock is a lone
-            // outer ring, so the wall is exactly outer-minus-cavities.
-            // Emit the CCW outer plus CW cavities directly (0 overlays)
-            // instead of spending a Difference on them; even-odd
-            // consumers read this identically, and the orientation is
-            // already correct for future NonZero batching.
-            let mut wall = Vec::with_capacity(1 + cavities.len());
-            wall.push(crate::geometry::ensure_ccw(&stock[0]));
-            wall.extend(
-                cavities
-                    .iter()
-                    .map(|cavity| crate::geometry::ensure_cw(cavity)),
-            );
-            sections.push(Section::new(
-                bounds.wall_bottom,
-                bounds.wall_top,
-                wall,
-                Union,
-            ));
-        } else {
-            sections.push(Section::new(
-                bounds.wall_bottom,
-                bounds.wall_top,
-                combine(&stock, &cavities, Difference),
-                Union,
-            ));
-        }
-    }
-    if let Some(gasket) = &body.gasket {
-        let (low, high) = if body.kind == CaseKind::Lid {
-            (bounds.wall_bottom, bounds.wall_bottom + gasket.depth)
-        } else {
-            (bounds.wall_top - gasket.depth, bounds.wall_top)
-        };
-        sections.extend(region.gaskets.iter().map(|groove| {
-            let profile = std::iter::once(&groove.outer)
-                .chain(&groove.holes)
-                .map(|points| polygon_path(points))
-                .collect();
-            Section::new(low, high, profile, Difference)
-        }));
-    }
-}
-
-fn collect_legacy_mount_sections(
-    sections: &mut Vec<Section>,
-    prepared: &PreparedCaseIR,
-    body: &CaseBody,
-    bounds: &LegacyBounds,
-) -> Vec<Section> {
-    let mut mount_cuts = Vec::new();
-    for mount in prepared.regions.iter().flat_map(|region| &region.mounts) {
-        let mut low = bounds.base;
-        let mut high = bounds.slab_top.max(bounds.wall_top);
-        if let (MountKind::Boss, Some(diameter), Some(height)) =
-            (&mount.kind, mount.boss_diameter, mount.height)
-        {
-            let z = if body.kind == CaseKind::Lid {
-                bounds.wall_top - height
-            } else {
-                bounds.slab_top
-            };
-            sections.push(
-                Section::new(
-                    z,
-                    z + height,
-                    vec![circle(mount.at, diameter / 2.0, true)],
-                    Union,
-                )
-                .support(&mount.id),
-            );
-            low = low.min(z);
-            high = high.max(z + height);
-        }
-        mount_cuts.push(Section::new(
-            low,
-            high,
-            vec![circle(mount.at, mount.hole_diameter / 2.0, false)],
-            Difference,
-        ));
-    }
-    mount_cuts
-}
-
-fn append_legacy_feature_sections(
-    sections: &mut Vec<Section>,
-    details: &BodyDetails<'_>,
-    mount_cuts: Vec<Section>,
-) {
-    for detail in &details.features {
-        if let CaseFeature::SupportPrism {
-            id,
-            points,
-            z,
-            height,
-        } = detail.feature.as_ref()
-        {
-            sections
-                .push(Section::new(*z, z + height, vec![polygon_path(points)], Union).support(id));
-        }
-    }
-    sections.extend(mount_cuts);
-    for detail in &details.features {
-        let (z, height, profile) = match detail.feature.as_ref() {
-            CaseFeature::RoundSeat {
-                at,
-                z,
-                height,
-                diameter,
-                ..
-            } => (*z, *height, vec![circle(*at, diameter / 2.0, false)]),
-            CaseFeature::ConicalSeat {
-                at,
-                z,
-                height,
-                diameter,
-                end_diameter,
-                ..
-            } => (
-                *z,
-                *height,
-                vec![circle(*at, diameter.min(*end_diameter) / 2.0, false)],
-            ),
-            CaseFeature::PrismPocket {
-                ring, z, height, ..
-            } => (*z, *height, vec![ring_path(ring)]),
-            CaseFeature::SupportPrism { .. } => continue,
-        };
-        sections.push(Section::new(z, z + height, profile, Difference));
-    }
-    sections.extend(details.openings.iter().map(|detail| {
-        let opening = &detail.opening;
-        Section::new(
-            opening.z,
-            opening.z + opening.height,
-            vec![polygon_path(&opening.points)],
-            Difference,
-        )
-    }));
-}
-
-fn legacy_sections(prepared: &PreparedCaseIR) -> Vec<Section> {
-    let body = &prepared.body;
-    let details = BodyDetails::new(prepared);
-    let base = body.z.unwrap_or(0.0);
-    let (slab_bottom, slab_top) = crate::mechanical::datums::plate_stock_range(body);
-    let wall_height = body.wall_height.unwrap_or(0.0);
-    let (wall_bottom, wall_top) = match body.kind {
-        CaseKind::Lid => (base, slab_bottom),
-        _ => (slab_top, slab_top + wall_height),
-    };
-    let bounds = LegacyBounds {
-        base,
-        slab_bottom,
-        slab_top,
-        wall_bottom,
-        wall_top,
-    };
-    let mut sections = Vec::new();
-    for region in &prepared.regions {
-        append_legacy_region_sections(&mut sections, body, region, &bounds);
-    }
-    let mount_cuts = collect_legacy_mount_sections(&mut sections, prepared, body, &bounds);
-    append_legacy_feature_sections(&mut sections, &details, mount_cuts);
-    sections
-}
-
 fn exact_section(op: &BodyOp) -> Option<Section> {
     let (low, high, profile, rule) = match op {
         BodyOp::Extrude {
@@ -375,11 +176,7 @@ fn exact_section(op: &BodyOp) -> Option<Section> {
 }
 
 pub fn sections(body: &PreparedCaseIR) -> Vec<Section> {
-    if body.body.ops.is_empty() {
-        legacy_sections(body)
-    } else {
-        body.body.ops.iter().filter_map(exact_section).collect()
-    }
+    body.body.ops.iter().filter_map(exact_section).collect()
 }
 
 fn keep_half_plane(
@@ -626,8 +423,11 @@ fn collect_moving_bodies(
     document: Option<&ProjectDoc>,
     travel: &Travel,
 ) -> Result<Vec<MovingBody>, String> {
-    let is_moving =
-        |body: &CaseBody| matches!(body.id.as_str(), "plate" | "plate-foam" | "bottom-foam");
+    let is_moving = |body: &CaseBody| {
+        body.role == Some(BodyRole::Plate)
+            || (body.role == Some(BodyRole::Foam)
+                && body.explosion_group == Some(ExplosionGroup::Plate))
+    };
     let mut moving = Vec::new();
     let mut clipper = crate::geometry::OutlineClipper::default();
     for body in prepared.bodies.iter().filter(|body| is_moving(&body.body)) {
@@ -938,10 +738,8 @@ fn check_case(
     for body in &prepared.bodies {
         let role = body.body.effective_role();
         if role.is_soft_element()
-            || matches!(
-                body.body.id.as_str(),
-                "plate" | "plate-foam" | "bottom-foam"
-            )
+            || role == BodyRole::Plate
+            || (role == BodyRole::Foam && body.body.explosion_group == Some(ExplosionGroup::Plate))
         {
             continue;
         }

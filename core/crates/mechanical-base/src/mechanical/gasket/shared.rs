@@ -889,7 +889,7 @@ pub fn apply_plate_tabs(
         .case
         .bodies
         .iter_mut()
-        .find(|b| b.body.id == "plate")
+        .find(|b| b.body.role == Some(BodyRole::Plate))
         .ok_or("Plate is missing")?
         .contours = result.plate_contours.clone();
     Ok(())
@@ -942,7 +942,7 @@ pub fn subtract_plate_cuts(
         .case
         .bodies
         .iter_mut()
-        .find(|b| b.body.id == "plate")
+        .find(|b| b.body.role == Some(BodyRole::Plate))
         .ok_or("Plate is missing")?;
     plate.contours = result.plate_contours.clone();
     for id in slot_semantics {
@@ -974,15 +974,28 @@ pub fn push_gasket_element_body(
     thickness: f64,
     contours: Vec<Contour>,
 ) {
-    let mut body = plate_case_ir(
+    let mut body = crate::mechanical::shell_builder::ShellBuilder::flat_plate(
         revision,
-        &id,
+        id.clone(),
         id.replace(':', " "),
         &config.board_id,
-        Some(z),
+        BodyRole::GasketElement,
+        z,
         thickness,
         contours,
-    );
+    )
+    .map(|builder| builder.build())
+    .unwrap_or_else(|_| {
+        plate_case_ir(
+            revision,
+            &id,
+            id.replace(':', " "),
+            &config.board_id,
+            Some(z),
+            thickness,
+            vec![],
+        )
+    });
     body.body.role = Some(BodyRole::GasketElement);
     result.case.bodies.push(body);
     result.stack.push(MechanicalStackLayer { id, z, thickness });
