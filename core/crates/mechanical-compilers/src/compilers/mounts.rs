@@ -242,6 +242,29 @@ mod tests {
             .unwrap_or_else(|| panic!("Missing {prefix} at {at:?}"))
     }
 
+    /// Suspension mounts drilled through the switch plate, rebuilt from its
+    /// `hole:*` ops exactly as joint lowering derives pass-through mounts.
+    fn plate_tabs(assembly: &MechanicalAssembly) -> Vec<Mount> {
+        body(assembly, "plate")
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractCylinder { id, at, radius, .. } => {
+                    id.strip_prefix("hole:").map(|mount_id| Mount {
+                        id: mount_id.into(),
+                        at: *at,
+                        kind: MountKind::Hole,
+                        hole_diameter: 2.0 * radius,
+                        boss_diameter: None,
+                        height: None,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn extrusion_covers(op: &BodyOp, point: Vec2, low: f64, high: f64) -> bool {
         let BodyOp::Extrude {
             outer,
@@ -329,7 +352,7 @@ mod tests {
         let top = body(&assembly, "top-case");
         let bottom = body(&assembly, "bottom");
         assert_eq!(plate.body.z.unwrap() + plate.body.thickness, 5.0);
-        let tabs = plate.body.mounts.as_ref().unwrap();
+        let tabs = &plate_tabs(&assembly);
         assert!(tabs.len() >= 2);
         assert!((5..55).any(|x| !inside_outline(
             Vec2 {
@@ -388,8 +411,7 @@ mod tests {
             let config = doc.mechanical.as_ref().unwrap().clone();
             let assembly = resolve(&doc, &pcb);
             assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-            let plate = body(&assembly, "plate");
-            let tabs = plate.body.mounts.as_ref().unwrap();
+            let tabs = &plate_tabs(&assembly);
             assert!(tabs.len() >= 2);
             assert!(assembly.suggested_mounts.len() >= 2);
             for tab in tabs {
@@ -442,9 +464,8 @@ mod tests {
         let pcb = [rectangle(0.0, 0.0, 80.0, 44.0)];
         let assembly = resolve(&doc, &pcb);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
-        let plate = body(&assembly, "plate");
         let top = body(&assembly, "top-case");
-        let tabs = plate.body.mounts.as_ref().unwrap();
+        let tabs = &plate_tabs(&assembly);
         assert!(tabs.len() >= 2);
         assert!(assembly.suggested_mounts.len() >= 2);
         let centroid = Vec2 { x: 40.0, y: 22.0 };
@@ -528,7 +549,7 @@ mod tests {
         let top = body(&assembly, "top-case");
         let bottom = body(&assembly, "bottom");
         assert_eq!(plate.body.z, Some(3.5));
-        let tabs = plate.body.mounts.as_ref().unwrap();
+        let tabs = &plate_tabs(&assembly);
         assert!(tabs.len() >= 2);
         let floor = bottom.body.z.unwrap() + bottom.body.thickness;
         for tab in tabs {

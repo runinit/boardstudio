@@ -2,10 +2,9 @@ use super::*;
 use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
 pub(in crate::compilers) use crate::test_support::body;
 use crate::test_support::{
-    body_openings, catalogue_definition, configuration, definition, part_at, rectangle,
-    switch_document, two_piece_spec,
+    catalogue_definition, configuration, definition, part_at, rectangle, switch_document,
+    two_piece_spec,
 };
-use std::collections::BTreeMap;
 
 #[test]
 fn overhang_inset_clamps_to_the_largest_inset_that_leaves_an_opening() {
@@ -459,9 +458,29 @@ fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
         let assembly = resolve(&doc, &pcb);
         assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
         assert!(crate::case::prepare(&assembly.case).is_ok());
-        for (id, low, high) in [("bottom", 1.3, 3.0), ("top-case", 3.0, 6.2)] {
+        // Port shares split at each shell's op stock span, so with a lip the
+        // bottom share also clears the tongue (seam + lip height).
+        let bottom_high = if alignment.is_some() { 3.8 } else { 3.0 };
+        for (id, low, high) in [("bottom", 1.3, bottom_high), ("top-case", 3.0, 6.2)] {
             let shell = body(&assembly, id);
-            let span = if alignment.is_some() {
+            let spans: Vec<_> = shell
+                .body
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    BodyOp::SubtractPrism {
+                        z_min,
+                        z_max,
+                        semantic: Some(FeatureSemantic::PortCutout),
+                        ..
+                    } => Some((*z_min, *z_max)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(spans.len(), 1, "{id}");
+            assert!(shell.body.openings.is_none());
+            let span = spans[0];
+            if alignment.is_some() {
                 let mut ops = shell.body.ops.iter();
                 let Some(BodyOp::StepRabbet {
                     z_min,
@@ -488,34 +507,13 @@ fn usb_cutout_follows_the_parting_seam_with_and_without_an_alignment_lip() {
                 };
                 assert_eq!(*inset, expected_inset);
                 assert!((z_max - z_min - expected_depth).abs() < 1e-9);
-                let spans: Vec<_> = shell
-                    .body
-                    .ops
-                    .iter()
-                    .filter_map(|op| match op {
-                        BodyOp::SubtractPrism {
-                            z_min,
-                            z_max,
-                            semantic: Some(FeatureSemantic::PortCutout),
-                            ..
-                        } => Some((*z_min, *z_max)),
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(spans.len(), 1);
                 if id == "bottom" {
                     assert!(shell.body.ops.iter().any(|op| matches!(
                         op, BodyOp::SubtractPrism { id, z_min, z_max, .. }
                             if id.starts_with("lip-clearance:") && (*z_min, *z_max) == (3.0, 3.8)
                     )));
                 }
-                assert!(shell.body.openings.is_none());
-                spans[0]
-            } else {
-                let openings = body_openings(shell);
-                assert_eq!(openings.len(), 1);
-                (openings[0].z, openings[0].z + openings[0].height)
-            };
+            }
             assert!(
                 (span.0 - low).abs() < 1e-9 && (span.1 - high).abs() < 1e-9,
                 "{id}: {span:?}"
@@ -546,239 +544,119 @@ fn seam_must_be_strictly_between_floor_and_bezel_top() {
 }
 
 #[test]
-fn shared_lowering_translates_every_feature_variant() {
-    let mut semantics = BTreeMap::from([
-        ("seat".into(), FeatureSemantic::HeatSetInsert),
-        ("cone".into(), FeatureSemantic::Countersink),
-    ]);
-    let mut ops = Vec::new();
-    lower_legacy_features_to_ops(
-        &[
-            CaseFeature::RoundSeat {
-                id: "seat".into(),
-                at: Vec2 { x: 10.0, y: 10.0 },
-                z: 3.5,
-                height: 2.0,
-                diameter: 3.2,
-            },
-            CaseFeature::ConicalSeat {
-                id: "cone".into(),
-                at: Vec2 { x: 20.0, y: 20.0 },
-                z: 3.5,
-                height: 1.0,
-                diameter: 4.0,
-                end_diameter: 2.2,
-            },
-            CaseFeature::SupportPrism {
-                id: "rib".into(),
-                points: vec![
-                    Vec2 { x: 30.0, y: 30.0 },
-                    Vec2 { x: 34.0, y: 30.0 },
-                    Vec2 { x: 34.0, y: 34.0 },
-                    Vec2 { x: 30.0, y: 34.0 },
-                ],
-                z: 3.5,
-                height: 1.0,
-            },
-            // Equal-diameter cones lower to straight cylinders.
-            CaseFeature::ConicalSeat {
-                id: "straight".into(),
-                at: Vec2 { x: 40.0, y: 20.0 },
-                z: 3.5,
-                height: 1.0,
-                diameter: 2.2,
-                end_diameter: 2.2,
-            },
-        ],
-        &mut semantics,
-        &mut ops,
-    )
-    .unwrap();
-    assert!(
-        matches!(&ops[1], BodyOp::SubtractCylinder { id, radius, z_min, z_max, semantic, .. }
-                if id.starts_with("seat") && (*radius - 1.6).abs() < 1e-9
-                    && (*z_min, *z_max) == (3.5, 5.5)
-                    && *semantic == Some(FeatureSemantic::HeatSetInsert)),
-        "{ops:?}"
-    );
-    assert!(
-        matches!(&ops[2], BodyOp::SubtractCone { id, r_bottom, r_top, semantic, .. }
-                if id.starts_with("cone") && (*r_bottom - 2.0).abs() < 1e-9
-                    && (*r_top - 1.1).abs() < 1e-9
-                    && *semantic == Some(FeatureSemantic::Countersink)),
-        "{ops:?}"
-    );
-    assert!(
-        matches!(&ops[0], BodyOp::UnionPrism { id, z_min, z_max, allow_exterior, .. }
-                if id.starts_with("rib") && (*z_min, *z_max) == (3.5, 4.5) && !allow_exterior),
-        "{ops:?}"
-    );
-    assert!(
-        matches!(&ops[3], BodyOp::SubtractCylinder { id, .. } if id.starts_with("straight")),
-        "{ops:?}"
-    );
-    assert!(semantics.is_empty(), "{semantics:?}");
-}
-
-#[test]
-fn shared_lowering_reports_degenerate_features_instead_of_dropping_them() {
-    for (feature, fragment) in [
-        (
-            CaseFeature::RoundSeat {
-                id: "flat".into(),
-                at: Vec2 { x: 0.0, y: 0.0 },
-                z: 0.0,
-                height: 0.0,
-                diameter: 2.0,
-            },
-            "'flat'",
-        ),
-        (
-            CaseFeature::SupportPrism {
-                id: "line".into(),
-                points: vec![Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 1.0, y: 0.0 }],
-                z: 0.0,
-                height: 1.0,
-            },
-            "'line'",
-        ),
-    ] {
-        let error = lower_legacy_features_to_ops(
-            std::slice::from_ref(&feature),
-            &mut BTreeMap::new(),
-            &mut Vec::new(),
-        )
-        .unwrap_err();
-        assert!(error.contains(fragment), "{error}");
-    }
-}
-
-#[test]
-fn pending_shells_lower_every_variant_and_bound_blind_drills() {
-    let mut shell = plate_case_ir(
-        0,
-        "top-case",
-        "Top case",
-        "board",
-        Some(3.5),
-        4.5,
-        vec![rectangle(0.0, 0.0, 60.0, 40.0)],
-    );
-    shell.body.mounts = Some(vec![
-        Mount {
-            id: "blind".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 2.2,
-            boss_diameter: None,
-            height: None,
+fn stage3_finishing_bounds_blind_drills_and_relieves_the_alignment_lip() {
+    let ring = |x0, y0, x1, y1| ExactRing::from_polygon(&rectangle(x0, y0, x1, y1).points);
+    let shell = |id: &str, role| {
+        let mut ir = crate::mechanical::plate_case_ir(
+            0,
+            id,
+            id,
+            "board",
+            Some(0.0),
+            1.0,
+            vec![rectangle(0.0, 0.0, 60.0, 40.0)],
+        );
+        ir.body.role = Some(role);
+        ir
+    };
+    let mut top = shell("top-case", BodyRole::TopCase);
+    top.body.ops = vec![
+        BodyOp::Extrude {
+            id: "shell-stock:0".into(),
+            outer: ring(0.0, 0.0, 60.0, 40.0),
+            holes: Vec::new(),
+            z_min: 3.0,
+            z_max: 8.0,
+            semantic: None,
         },
-        Mount {
-            id: "through".into(),
+        BodyOp::SubtractCylinder {
+            id: "seat:blind:1".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            radius: 1.6,
+            z_min: 3.0,
+            z_max: 4.5,
+            semantic: Some(FeatureSemantic::HeatSetInsert),
+        },
+        BodyOp::SubtractCylinder {
+            id: "hole:blind".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            radius: 1.1,
+            z_min: 3.0,
+            z_max: 8.0,
+            semantic: None,
+        },
+        BodyOp::SubtractCylinder {
+            id: "hole:through".into(),
             at: Vec2 { x: 50.0, y: 30.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 2.2,
-            boss_diameter: None,
-            height: None,
+            radius: 1.1,
+            z_min: 3.0,
+            z_max: 8.0,
+            semantic: None,
         },
-    ]);
-    shell.body.features = Some(vec![
-        CaseFeature::RoundSeat {
-            id: "seat:blind".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            z: 5.0,
-            height: 1.5,
-            diameter: 3.2,
+        // A port dipping below the lip top relieves the tongue; the integrated
+        // underside relief never does.
+        BodyOp::SubtractPrism {
+            id: "port:4".into(),
+            ring: ring(20.0, -1.0, 30.0, 3.0),
+            z_min: 2.0,
+            z_max: 5.0,
+            semantic: Some(FeatureSemantic::PortCutout),
         },
-        CaseFeature::ConicalSeat {
-            id: "cone".into(),
-            at: Vec2 { x: 20.0, y: 20.0 },
-            z: 6.5,
-            height: 1.0,
-            diameter: 4.0,
-            end_diameter: 2.2,
+        BodyOp::SubtractPrism {
+            id: "underside-relief:0:0".into(),
+            ring: ring(40.0, 10.0, 45.0, 15.0),
+            z_min: 3.0,
+            z_max: 4.0,
+            semantic: Some(FeatureSemantic::ReliefSlot),
         },
-        CaseFeature::SupportPrism {
-            id: "rib".into(),
-            points: vec![
-                Vec2 { x: 30.0, y: 30.0 },
-                Vec2 { x: 34.0, y: 30.0 },
-                Vec2 { x: 34.0, y: 34.0 },
-                Vec2 { x: 30.0, y: 34.0 },
-            ],
-            z: 3.5,
-            height: 1.0,
+    ];
+    let mut bottom = shell("bottom", BodyRole::BottomCase);
+    bottom.body.ops = vec![
+        BodyOp::Extrude {
+            id: "bottom-stock:0".into(),
+            outer: ring(0.0, 0.0, 60.0, 40.0),
+            holes: Vec::new(),
+            z_min: -4.0,
+            z_max: 3.8,
+            semantic: None,
         },
-    ]);
-    shell
+        BodyOp::StepRabbet {
+            id: "alignment-lip:0".into(),
+            ring: ring(0.0, 0.0, 60.0, 40.0),
+            z_min: 3.0,
+            z_max: 3.8,
+            inset: 1.0,
+            semantic: Some(FeatureSemantic::AlignmentLip),
+        },
+    ];
+    let mut bodies = vec![bottom, top];
+    relieve_alignment_lips(&mut bodies);
+    let top_ids: Vec<&str> = bodies[1].body.ops.iter().map(BodyOp::id).collect();
+    assert!(
+        !top_ids.contains(&"hole:blind"),
+        "blind drill dropped: {top_ids:?}"
+    );
+    assert!(
+        top_ids.contains(&"hole:through"),
+        "through drill stays: {top_ids:?}"
+    );
+    assert!(top_ids.contains(&"seat:blind:1"), "seat stays: {top_ids:?}");
+    let relief: Vec<_> = bodies[0]
         .body
-        .feature_semantics
-        .insert("seat:blind".into(), FeatureSemantic::HeatSetInsert);
-    let stock = vec![BodyOp::Extrude {
-        id: "stock:0".into(),
-        outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
-        holes: Vec::new(),
-        z_min: 3.5,
-        z_max: 8.0,
-        semantic: None,
-    }];
-    let mut bodies = vec![shell];
-    let diagnostics = lower_pending_exact_shells(&mut bodies, vec![("top-case".into(), stock)]);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let ops = &bodies[0].body.ops;
-    assert!(
-        ops.iter().any(
-            |op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id.starts_with("seat:blind"))
-        ),
-        "round seat lowers: {ops:?}"
-    );
-    assert!(
-        ops.iter()
-            .any(|op| matches!(op, BodyOp::SubtractCone { id, .. } if id.starts_with("cone"))),
-        "conical seat lowers: {ops:?}"
-    );
-    assert!(
-        ops.iter()
-            .any(|op| matches!(op, BodyOp::UnionPrism { id, .. } if id.starts_with("rib"))),
-        "support prism lowers: {ops:?}"
-    );
-    assert!(
-        !ops.iter()
-            .any(|op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id == "hole:blind")),
-        "blind drill suppressed: {ops:?}"
-    );
-    assert!(
-        ops.iter()
-            .any(|op| matches!(op, BodyOp::SubtractCylinder { id, .. } if id == "hole:through")),
-        "through drill stays: {ops:?}"
-    );
-    // Invalid features surface as error diagnostics, never silent drops.
-    let mut shell = plate_case_ir(
-        0,
-        "top-case",
-        "Top case",
-        "board",
-        Some(3.5),
-        4.5,
-        vec![rectangle(0.0, 0.0, 60.0, 40.0)],
-    );
-    shell.body.features = Some(vec![CaseFeature::RoundSeat {
-        id: "flat".into(),
-        at: Vec2 { x: 10.0, y: 10.0 },
-        z: 5.0,
-        height: 0.0,
-        diameter: 3.2,
-    }]);
-    let mut bodies = vec![shell];
-    let diagnostics = lower_pending_exact_shells(&mut bodies, vec![("top-case".into(), vec![])]);
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].id, "mechanical:exact-shell-lowering");
-    assert_eq!(diagnostics[0].severity, Severity::Error);
-    assert!(
-        diagnostics[0].message.contains("'flat'"),
-        "{}",
-        diagnostics[0].message
-    );
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            BodyOp::SubtractPrism {
+                id, z_min, z_max, ..
+            } if id.starts_with("lip-clearance:") => Some((*z_min, *z_max)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(relief, vec![(2.0, 3.8)]);
+    // Idempotent on settled bodies without a lip.
+    let mut plain = vec![shell("bottom", BodyRole::BottomCase)];
+    relieve_alignment_lips(&mut plain);
+    assert!(plain[0].body.ops.is_empty());
 }
 
 #[test]
@@ -801,65 +679,5 @@ fn integrated_plate_rejects_seams_above_plate_bottom() {
         finding.message.contains("switch web"),
         "{}",
         finding.message
-    );
-}
-
-#[test]
-fn lid_boss_hangs_from_the_roof_slab() {
-    // Lid stock: walls `[2.0, 6.0)`, roof slab `[6.0, 8.0]`. Lid bosses hang
-    // from `wall_z_max - height` (matching `sculpting::ensure_ops_shell`);
-    // the drifted `base + thickness` would float the boss `[4.0, 7.0]`
-    // half-embedded in the roof slab.
-    let mut shell = plate_case_ir(
-        0,
-        "top-case",
-        "Top case",
-        "board",
-        Some(2.0),
-        2.0,
-        vec![rectangle(0.0, 0.0, 60.0, 40.0)],
-    );
-    shell.body.kind = CaseKind::Lid;
-    shell.body.wall_height = Some(4.0);
-    shell.body.mounts = Some(vec![Mount {
-        id: "lid-boss".into(),
-        at: Vec2 { x: 10.0, y: 10.0 },
-        kind: MountKind::Boss,
-        hole_diameter: 2.0,
-        boss_diameter: Some(5.0),
-        height: Some(3.0),
-    }]);
-    let stock = vec![BodyOp::Extrude {
-        id: "stock:0".into(),
-        outer: ExactRing::from_polygon(&rectangle(0.0, 0.0, 60.0, 40.0).points),
-        holes: Vec::new(),
-        z_min: 2.0,
-        z_max: 8.0,
-        semantic: None,
-    }];
-    let mut bodies = vec![shell];
-    let diagnostics = lower_pending_exact_shells(&mut bodies, vec![("top-case".into(), stock)]);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let ops = &bodies[0].body.ops;
-    let mut boss = None;
-    let mut drill = None;
-    for op in ops {
-        match op {
-            BodyOp::UnionCylinder {
-                id, z_min, z_max, ..
-            } if id == "boss:lid-boss" => boss = Some((*z_min, *z_max)),
-            BodyOp::SubtractCylinder {
-                id, z_min, z_max, ..
-            } if id == "hole:lid-boss" => drill = Some((*z_min, *z_max)),
-            _ => {}
-        }
-    }
-    assert_eq!(
-        boss.unwrap_or_else(|| panic!("lid boss lowers: {ops:?}")),
-        (3.0, 6.0)
-    );
-    assert_eq!(
-        drill.unwrap_or_else(|| panic!("lid drill lowers: {ops:?}")),
-        (2.0, 8.0)
     );
 }

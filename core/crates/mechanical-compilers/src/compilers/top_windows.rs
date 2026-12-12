@@ -10,11 +10,9 @@
 //! - a pinhole through the bottom floor for interfaces targeting the physical
 //!   bottom face.
 //!
-//! Like `ports.rs`, cuts land in legacy `body.openings` + `feature_semantics`
-//! unless the body already carries [`BodyOp`]s, in which case they become
-//! [`BodyOp::SubtractPrism`] ops (a body must never combine both forms).
+//! Every cut lands as a tagged [`BodyOp::SubtractPrism`]; a bridged display
+//! roof over a framed bezel lands as a [`BodyOp::UnionPrism`].
 
-use super::shared::{LegacyCutDedup, push_prism_cut};
 use crate::mechanical::clearance::resolve_top_interfaces;
 use crate::mechanical::datums::body_z_span;
 use crate::mechanical::gasket::shared::case_finding;
@@ -175,24 +173,19 @@ impl Cutter<'_> {
             let Some((layer_lo, layer_hi)) = body_z_span(body_ir) else {
                 continue;
             };
-            let is_plate = body_ir.body.id == "plate" || role == BodyRole::Plate;
+            let is_plate = role == BodyRole::Plate;
             let crosses_z = layer_hi > part_lo + 1e-6 && layer_lo < part_hi - 1e-6;
             if !is_plate && !crosses_z {
                 continue;
             }
             for ring in &rings {
-                push_prism_cut(
+                push_cut(
                     &mut body_ir.body,
                     &cut_id(part, iface, "plate"),
                     ExactRing::from_polygon(ring),
-                    CaseOpening {
-                        points: ring.clone(),
-                        z: layer_lo,
-                        height: layer_hi - layer_lo,
-                    },
-                    Some(semantic),
-                    Some(semantic),
-                    LegacyCutDedup::Append,
+                    layer_lo,
+                    layer_hi,
+                    semantic,
                 );
             }
         }
@@ -228,18 +221,18 @@ impl Cutter<'_> {
         // cover polygon across the interior keywell hole, then hollow beneath
         // the roof for module body clearance before cutting the aperture and
         // acrylic recess ledge.
-        let (bridged, cover_rings) = if !is_tray && has_holes {
+        let (bridge, cover_rings) = if !is_tray && has_holes {
             let cover_margin = (self.config.wall_thickness).max(2.0);
             let cover = self.offset_rings(body_world, cover_margin, &body_id, part, iface);
-            let bridged = if let Some(body_ir) = self.bodies.get_mut(index) {
-                bridge_frame_holes(body_ir, &cover)
-            } else {
-                false
-            };
-            (bridged, cover)
+            let bridge = self
+                .bodies
+                .get_mut(index)
+                .and_then(|body_ir| bridge_frame_holes(body_ir, &cover));
+            (bridge, cover)
         } else {
-            (false, Vec::new())
+            (None, Vec::new())
         };
+        let bridged = bridge.is_some();
 
         let (roof_lo, roof_hi) = if bridged {
             let desired_roof = iface
@@ -271,48 +264,54 @@ impl Cutter<'_> {
         let Some(body_ir) = self.bodies.get_mut(index) else {
             return;
         };
+        // The bridged cover becomes real roof stock before any cut: insert it
+        // right after the base extrusions so earlier and later cuts still apply.
+        for ring in bridge.into_iter().flatten() {
+            let ops = &mut body_ir.body.ops;
+            let id = unique_op_id(ops, &cut_id(part, iface, "roof"));
+            let at = ops
+                .iter()
+                .rposition(|op| matches!(op, BodyOp::Extrude { .. }))
+                .map_or(0, |last| last + 1);
+            ops.insert(
+                at,
+                BodyOp::UnionPrism {
+                    id,
+                    ring: ExactRing::from_polygon(&ring),
+                    z_min: roof_lo,
+                    z_max: roof_hi,
+                    allow_exterior: false,
+                    semantic: None,
+                },
+            );
+        }
         for ring in body_clearance {
-            push_prism_cut(
+            push_cut(
                 &mut body_ir.body,
                 &cut_id(part, iface, "cavity"),
                 ExactRing::from_polygon(&ring),
-                CaseOpening {
-                    points: ring,
-                    z: shell_lo,
-                    height: roof_lo - shell_lo,
-                },
-                Some(semantic),
-                Some(semantic),
-                LegacyCutDedup::Append,
+                shell_lo,
+                roof_lo,
+                semantic,
             );
         }
-        push_prism_cut(
+        push_cut(
             &mut body_ir.body,
             &cut_id(part, iface, "window"),
             ExactRing::from_polygon(aperture_world),
-            CaseOpening {
-                points: aperture_world.to_vec(),
-                z: roof_lo,
-                height: roof_hi - roof_lo,
-            },
-            Some(semantic),
-            Some(semantic),
-            LegacyCutDedup::Append,
+            roof_lo,
+            roof_hi,
+            semantic,
         );
         if let Some((_, pocket_top)) = pocket {
             for ring in wide {
-                push_prism_cut(
+                push_cut(
                     &mut body_ir.body,
                     &cut_id(part, iface, "recess"),
                     ExactRing::from_polygon(&ring),
-                    CaseOpening {
-                        points: ring,
-                        z: roof_lo,
-                        height: pocket_top - roof_lo,
-                    },
-                    Some(semantic),
-                    Some(semantic),
-                    LegacyCutDedup::Append,
+                    roof_lo,
+                    pocket_top,
+                    semantic,
                 );
             }
         }
@@ -321,27 +320,24 @@ impl Cutter<'_> {
     fn cut_bottom(&mut self, part: &Part, evaluated: &Part, iface: &TopInterface) {
         let local: &[Vec2] = iface.aperture.as_deref().unwrap_or(&iface.body);
         let points = as_ccw(transform_part_points(evaluated, local));
-        for body_ir in self.bodies.iter_mut().filter(|body| {
-            body.body.id == "bottom" && body.body.effective_role() == BodyRole::BottomCase
-        }) {
+        for body_ir in self
+            .bodies
+            .iter_mut()
+            .filter(|body| body.body.effective_role() == BodyRole::BottomCase)
+        {
             let (Some(z), thickness) = (body_ir.body.z, body_ir.body.thickness) else {
                 continue;
             };
             if !z.is_finite() || !thickness.is_finite() || thickness <= 0.0 {
                 continue;
             }
-            push_prism_cut(
+            push_cut(
                 &mut body_ir.body,
                 &cut_id(part, iface, "pinhole"),
                 ExactRing::from_polygon(&points),
-                CaseOpening {
-                    points: points.clone(),
-                    z,
-                    height: thickness,
-                },
-                Some(FeatureSemantic::AccessHole),
-                Some(FeatureSemantic::AccessHole),
-                LegacyCutDedup::Append,
+                z,
+                z + thickness,
+                FeatureSemantic::AccessHole,
             );
         }
     }
@@ -397,12 +393,15 @@ impl Cutter<'_> {
     }
 }
 
-/// Subtract a display bezel cover polygon from any interior hole contours of a
-/// framed top shell so solid roof material exists over the display before
-/// cutting the viewing aperture and acrylic recess pocket.
-fn bridge_frame_holes(body_ir: &mut CaseIR, cover: &[Vec<Vec2>]) -> bool {
+/// Bridge a display bezel cover polygon across the interior hole contours of
+/// a framed top shell so solid roof material exists over the display before
+/// cutting the viewing aperture and acrylic recess pocket. Returns the cover
+/// rings that fill hole area (empty when the cover misses every hole), or
+/// `None` when the shell has no holes to bridge. The body's profile contours
+/// keep the bridged keywell for preparation and port fitting.
+fn bridge_frame_holes(body_ir: &mut CaseIR, cover: &[Vec<Vec2>]) -> Option<Vec<Vec<Vec2>>> {
     if cover.is_empty() {
-        return false;
+        return None;
     }
     let outers: Vec<Contour> = body_ir
         .contours
@@ -410,14 +409,17 @@ fn bridge_frame_holes(body_ir: &mut CaseIR, cover: &[Vec<Vec2>]) -> bool {
         .filter(|c| !c.hole)
         .cloned()
         .collect();
-    let holes: Vec<Contour> = body_ir
+    let hole_as_solids: Vec<Contour> = body_ir
         .contours
         .iter()
         .filter(|c| c.hole)
-        .cloned()
+        .map(|c| Contour {
+            hole: false,
+            points: c.points.clone(),
+        })
         .collect();
-    if holes.is_empty() || outers.is_empty() {
-        return false;
+    if hole_as_solids.is_empty() || outers.is_empty() {
+        return None;
     }
     let cover_contours: Vec<Contour> = cover
         .iter()
@@ -426,18 +428,20 @@ fn bridge_frame_holes(body_ir: &mut CaseIR, cover: &[Vec<Vec2>]) -> bool {
             points: points.clone(),
         })
         .collect();
-    let hole_as_solids: Vec<Contour> = holes
-        .iter()
-        .map(|c| Contour {
-            hole: false,
-            points: c.points.clone(),
-        })
+    let overlay = |rule| {
+        crate::geometry2d::shapes_ref_to_contours(&crate::geometry::overlay(
+            &crate::geometry2d::paths(&hole_as_solids),
+            &crate::geometry2d::paths(&cover_contours),
+            rule,
+        ))
+    };
+    let remaining_holes = overlay(crate::geometry::BooleanOverlayRule::Difference);
+    // Islands inside a fill are frame stock already, so only exteriors union.
+    let fill = overlay(crate::geometry::BooleanOverlayRule::Intersect)
+        .into_iter()
+        .filter(|ring| !ring.hole && ring.points.len() >= 3)
+        .map(|ring| ring.points)
         .collect();
-    let remaining_holes = crate::geometry2d::shapes_ref_to_contours(&crate::geometry::overlay(
-        &crate::geometry2d::paths(&hole_as_solids),
-        &crate::geometry2d::paths(&cover_contours),
-        crate::geometry::BooleanOverlayRule::Difference,
-    ));
     let mut updated = outers;
     for ring in remaining_holes {
         if ring.points.len() >= 3 {
@@ -450,7 +454,37 @@ fn bridge_frame_holes(body_ir: &mut CaseIR, cover: &[Vec<Vec2>]) -> bool {
         }
     }
     body_ir.contours = updated;
-    true
+    Some(fill)
+}
+
+/// Push a tagged prism cut with an id unique within the body (`{hint}:{n}`).
+fn push_cut(
+    body: &mut CaseBody,
+    id_hint: &str,
+    ring: ExactRing,
+    z_min: f64,
+    z_max: f64,
+    semantic: FeatureSemantic,
+) {
+    let id = format!("{id_hint}:{}", body.ops.len());
+    body.ops.push(BodyOp::SubtractPrism {
+        id,
+        ring,
+        z_min,
+        z_max,
+        semantic: Some(semantic),
+    });
+}
+
+fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
+    let taken = |id: &str| ops.iter().any(|op| op.id() == id);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|counter| format!("{base}:{counter}"))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_else(|| base.to_string())
 }
 
 /// Z band of the body's top solid that a downward window aperture must pierce:
@@ -498,9 +532,7 @@ fn is_upper_shell(
     }
     match body.body.effective_role() {
         BodyRole::TopCase | BodyRole::MidLayer => true,
-        BodyRole::BottomCase if body.body.id == "bottom" => {
-            rim_overlaps_aperture(body, aperture, config)
-        }
+        BodyRole::BottomCase => rim_overlaps_aperture(body, aperture, config),
         _ => false,
     }
 }

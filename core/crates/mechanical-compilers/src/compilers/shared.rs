@@ -6,13 +6,14 @@ use crate::mechanical::exact_lowering::FilletOps;
 use crate::mechanical::joints::{JointKind, JointSpec};
 use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::ports::AutoPort;
-use crate::mechanical::profiles::plate_case_ir;
 use crate::mechanical::stack::build_stack;
+use crate::mechanical::tilt::ResolvedUnderside;
 pub use crate::mechanical::types::{
     LegacyCutDedup, TRAY_PLATE_DRIVER_HOLE_MM, TRAY_RECESSED_RIM_TOP_MM, is_monolithic_tray,
     push_prism_cut,
 };
 use crate::model::*;
+use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 use std::collections::BTreeMap;
 
 pub struct CompileContext<'a> {
@@ -277,10 +278,62 @@ pub(super) fn build_base_enclosure(
     middle_frame: bool,
     out: &mut CompiledEnclosure,
 ) {
+    build_base_bodies(
+        ctx,
+        BaseFlags {
+            is_gasket,
+            integrated,
+            sheet_bottom,
+            middle_frame,
+            raise_tray_rim: false,
+        },
+        out,
+    );
+}
+
+/// Tray base enclosure. A monolithic tub (neither integrated nor sheet
+/// bottom) raises its perimeter wall from the plate underside to the
+/// configured rim top instead of stopping flush at the plate.
+pub(super) fn build_tray_enclosure(
+    ctx: &CompileContext<'_>,
+    integrated: bool,
+    sheet_bottom: bool,
+    middle_frame: bool,
+    out: &mut CompiledEnclosure,
+) {
+    build_base_bodies(
+        ctx,
+        BaseFlags {
+            is_gasket: false,
+            integrated,
+            sheet_bottom,
+            middle_frame,
+            raise_tray_rim: !integrated && !sheet_bottom,
+        },
+        out,
+    );
+}
+
+#[derive(Clone, Copy)]
+struct BaseFlags {
+    is_gasket: bool,
+    integrated: bool,
+    sheet_bottom: bool,
+    middle_frame: bool,
+    raise_tray_rim: bool,
+}
+
+fn build_base_bodies(ctx: &CompileContext<'_>, flags: BaseFlags, out: &mut CompiledEnclosure) {
+    let BaseFlags {
+        is_gasket,
+        integrated,
+        sheet_bottom,
+        middle_frame,
+        raise_tray_rim,
+    } = flags;
     let config = ctx.config;
     let datums = ctx.datums;
     let revision = ctx.document.revision;
-    let board_id = config.board_id.clone();
 
     out.stack.extend(build_stack(
         config,
@@ -293,110 +346,169 @@ pub(super) fn build_base_enclosure(
 
     validate_sheet_and_middle_frame(integrated, sheet_bottom, middle_frame, out);
 
-    for (id, role, kind, z, thickness, body_contours) in [
-        (
+    // Walled bodies rise from the floor to the plate underside, less the
+    // gasket's downward travel.
+    let nominal_wall = config.plate_to_pcb
+        - datums.floor_z
+        - if is_gasket {
+            config
+                .architecture
+                .gasket_compression()
+                .map_or(0.0, |compression| compression.downward_travel_mm)
+        } else {
+            0.0
+        };
+    // Raw auto-ports are left to Stage 3 port fitting; only manual and
+    // profile openings are cut here.
+    let (manual, _) = enclosure_openings(ctx, false);
+
+    if config.plate_thickness > 0.0 {
+        let plate = if integrated {
+            let radius = dfm::cavity_corner_radius(config, "plate", nominal_wall);
+            let contours =
+                cnc_body_contours(config, revision, ctx.plate_contours.to_vec(), radius, out);
+            lid_shell(
+                ctx,
+                ShellSpec {
+                    id: "plate",
+                    name: "plate",
+                    role: BodyRole::Plate,
+                    z: datums.bottom_z + datums.bottom_thickness,
+                    thickness: config.plate_thickness,
+                    wall_height: nominal_wall,
+                    wall_thickness: config.wall_thickness,
+                    radius,
+                    contours,
+                },
+            )
+            .map(|mut plate| {
+                push_opening_ops(&mut plate, &manual, None);
+                plate
+            })
+        } else {
+            let contours =
+                cnc_body_contours(config, revision, ctx.plate_contours.to_vec(), None, out);
+            flat_body(
+                ctx,
+                "plate",
+                "plate",
+                BodyRole::Plate,
+                config.plate_to_pcb,
+                config.plate_thickness,
+                contours,
+            )
+        };
+        push_built(
+            out,
             "plate",
-            BodyRole::Plate,
-            if integrated {
-                CaseKind::Lid
-            } else {
-                CaseKind::Plate
+            plate.map(|mut plate| {
+                plate.body.wall_thickness = Some(config.wall_thickness);
+                plate
+            }),
+        );
+    }
+
+    if datums.bottom_thickness > 0.0 {
+        let tray = !integrated && !sheet_bottom;
+        let mut wall_height = (!integrated).then_some(nominal_wall);
+        let mut radius = if tray {
+            dfm::cavity_corner_radius(config, "bottom", nominal_wall)
+        } else {
+            None
+        };
+        let mut contours =
+            cnc_body_contours(config, revision, ctx.frame_contours.to_vec(), radius, out);
+        if raise_tray_rim {
+            let rim_wall = tray_rim_wall_height(ctx, out);
+            // The deeper recessed pocket needs a corner radius solved for its
+            // true depth (the CNC depth-to-radius rule), not the nominal
+            // shallow-wall radius, plus the matching outer CNC relief so the
+            // rounded cavity stays clear of sharp PCB corners.
+            let new_radius = dfm::cavity_corner_radius(config, "bottom", rim_wall);
+            let old_relief = dfm::cavity_clearance(config.clearance, radius) - config.clearance;
+            let new_relief = dfm::cavity_clearance(config.clearance, new_radius) - config.clearance;
+            if new_relief > old_relief + 1e-9 {
+                match crate::mechanical::types::expanded_outline(
+                    &contours,
+                    new_relief - old_relief,
+                    revision,
+                ) {
+                    Ok(expanded) if expanded.len() == contours.len() => contours = expanded,
+                    Ok(_) => push_issue(
+                        out,
+                        "cnc-cavity-clearance",
+                        Severity::Error,
+                        "CNC corner clearance merges disconnected case regions.",
+                        vec![],
+                    ),
+                    Err(message) => push_issue(
+                        out,
+                        "cnc-cavity-clearance",
+                        Severity::Error,
+                        &message,
+                        vec![],
+                    ),
+                }
+            }
+            wall_height = Some(rim_wall);
+            radius = new_radius;
+        }
+        let bottom = bottom_shell(
+            ctx,
+            ShellSpec {
+                id: "bottom",
+                name: "bottom",
+                role: BodyRole::BottomCase,
+                z: datums.bottom_z,
+                thickness: datums.bottom_thickness,
+                wall_height: if tray {
+                    wall_height.unwrap_or(0.0)
+                } else {
+                    0.0
+                },
+                wall_thickness: config.wall_thickness,
+                radius,
+                contours,
             },
-            if integrated {
-                datums.bottom_z + datums.bottom_thickness
-            } else {
-                config.plate_to_pcb
-            },
-            config.plate_thickness,
-            ctx.plate_contours.to_vec(),
-        ),
-        (
-            "bottom",
-            BodyRole::BottomCase,
-            if integrated || sheet_bottom {
-                CaseKind::Plate
-            } else {
-                CaseKind::Tray
-            },
-            datums.bottom_z,
-            datums.bottom_thickness,
-            ctx.frame_contours.to_vec(),
-        ),
+            &mut out.diagnostics,
+        )
+        .map(|mut bottom| {
+            if !tray {
+                bottom.body.kind = CaseKind::Plate;
+            }
+            bottom.body.wall_height = wall_height;
+            if !integrated {
+                push_opening_ops(&mut bottom, &manual, None);
+            }
+            bottom
+        });
+        push_built(out, "bottom", bottom);
+    }
+
+    for (id, z, thickness, contours) in [
         (
             "plate-foam",
-            BodyRole::Foam,
-            CaseKind::Plate,
             datums.plate_foam_z,
             config.plate_foam_thickness,
-            ctx.plate_foam_contours.to_vec(),
+            ctx.plate_foam_contours,
         ),
         (
             "bottom-foam",
-            BodyRole::Foam,
-            CaseKind::Plate,
             datums.bottom_foam_z,
             config.bottom_foam_thickness,
-            ctx.bottom_foam_contours.to_vec(),
+            ctx.bottom_foam_contours,
         ),
     ] {
         if thickness <= 0.0 {
             continue;
         }
-        let wall_height = (kind != CaseKind::Plate || (id == "bottom" && !integrated)).then(|| {
-            config.plate_to_pcb
-                - datums.floor_z
-                - if is_gasket {
-                    config
-                        .architecture
-                        .gasket_compression()
-                        .map_or(0.0, |compression| compression.downward_travel_mm)
-                } else {
-                    0.0
-                }
-        });
-        let cavity_corner_radius = wall_height
-            .filter(|_| kind != CaseKind::Plate)
-            .and_then(|height| dfm::cavity_corner_radius(config, id, height));
-        let body_contours =
-            cnc_body_contours(config, revision, body_contours, cavity_corner_radius, out);
-        let (openings, feature_semantics) =
-            if (id == "bottom" && !integrated) || (id == "plate" && integrated) {
-                // Skip raw auto-port openings when an upstream error already
-                // blocked generation: Stage 3 port fitting and gasket shell
-                // generation will not run, so un-fitted port corridors would
-                // only emit spurious cascade DFM web errors on placeholder walls.
-                let (openings, semantics) =
-                    enclosure_openings(ctx, (!sheet_bottom || integrated) && !ctx.prior_blocked);
-                (Some(openings), semantics)
-            } else {
-                (None, BTreeMap::new())
-            };
-
-        out.bodies.push(CaseIR {
-            revision,
-            contours: body_contours,
-            body: CaseBody {
-                role: Some(role),
-                feature_semantics,
-                features: None,
-                openings,
-                id: id.into(),
-                name: id.into(),
-                board_id: board_id.clone(),
-                kind,
-                thickness,
-                clearance: 0.0,
-                material_id: None,
-                z: Some(z),
-                wall_height,
-                wall_thickness: Some(config.wall_thickness),
-                mounts: Some(Vec::new()),
-                cavity_corner_radius,
-                pcb_source: None,
-                gasket: None,
-                ..CaseBody::default()
-            },
-        });
+        let contours = cnc_body_contours(config, revision, contours.to_vec(), None, out);
+        let foam =
+            flat_body(ctx, id, id, BodyRole::Foam, z, thickness, contours).map(|mut foam| {
+                foam.body.wall_thickness = Some(config.wall_thickness);
+                foam
+            });
+        push_built(out, id, foam);
     }
 
     if sheet_bottom && middle_frame && !integrated {
@@ -404,8 +516,258 @@ pub(super) fn build_base_enclosure(
     }
 }
 
-/// Pure single-pass middle-frame ring builder (outer perimeter + inward `-wall_thickness` cutout),
-/// replacing the former clone-bottom / CaseKind::Tray / case::prepare / mutate-to-Plate hack.
+/// Inputs for one housing body built through [`ShellBuilder`].
+pub(super) struct ShellSpec<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub role: BodyRole,
+    /// Nominal base: the bottom of a floor slab or of a lid's wall band.
+    pub z: f64,
+    /// Floor (tray) or roof (lid) slab thickness.
+    pub thickness: f64,
+    /// Wall band above the floor (tray) or below the roof (lid); `0.0` for a
+    /// flat slab.
+    pub wall_height: f64,
+    pub wall_thickness: f64,
+    pub radius: Option<f64>,
+    pub contours: Vec<Contour>,
+}
+
+/// Push a built body, or block generation with a
+/// `mechanical:shell-lowering:{id}` error when its ops could not be built.
+pub(super) fn push_built(out: &mut CompiledEnclosure, id: &str, body: Result<CaseIR, String>) {
+    match body {
+        Ok(body) => out.bodies.push(body),
+        Err(message) => push_issue(
+            out,
+            &format!("shell-lowering:{id}"),
+            Severity::Error,
+            &message,
+            vec![id.into()],
+        ),
+    }
+}
+
+/// Flat sheet body (`plate:{i}` extrusions): plates, foams, spacers, and
+/// sandwich switch-plate layers.
+pub(super) fn flat_body(
+    ctx: &CompileContext<'_>,
+    id: &str,
+    name: &str,
+    role: BodyRole,
+    z: f64,
+    thickness: f64,
+    contours: Vec<Contour>,
+) -> Result<CaseIR, String> {
+    Ok(ShellBuilder::flat_plate(
+        ctx.document.revision,
+        id,
+        name,
+        ctx.config.board_id.clone(),
+        role,
+        z,
+        thickness,
+        contours,
+    )?
+    .build())
+}
+
+/// Flat housing layer (`shell-stock:{i}` extrusions, `CaseKind::Plate`):
+/// bezels without a skirt, the middle frame, and sandwich layers.
+pub(super) fn flat_shell(
+    ctx: &CompileContext<'_>,
+    id: &str,
+    name: &str,
+    role: BodyRole,
+    z: f64,
+    thickness: f64,
+    contours: Vec<Contour>,
+) -> Result<CaseIR, String> {
+    let mut builder = ShellBuilder::multi_band_shell(
+        ctx.document.revision,
+        id,
+        name,
+        ctx.config.board_id.clone(),
+        role,
+        z,
+        thickness,
+        None,
+        None,
+        contours.clone(),
+    );
+    builder.extrude_band("shell-stock", &contours, z, z + thickness, None)?;
+    let mut body = builder.build();
+    body.body.kind = CaseKind::Plate;
+    Ok(body)
+}
+
+/// Lid with its walls below the roof slab: `shell-stock:{i}` over
+/// `[z, z + wall_height + thickness]`, then arc-filleted `cavity:{i}:{j}`
+/// windows offset `wall_thickness` inside each exterior over the wall band.
+pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result<CaseIR, String> {
+    let ShellSpec {
+        id,
+        name,
+        role,
+        z,
+        thickness,
+        wall_height,
+        wall_thickness,
+        radius,
+        contours,
+    } = spec;
+    let wall_top = z + wall_height.max(0.0);
+    let mut builder = ShellBuilder::multi_band_shell(
+        ctx.document.revision,
+        id,
+        name,
+        ctx.config.board_id.clone(),
+        role,
+        z,
+        thickness,
+        Some(wall_height),
+        Some(wall_thickness),
+        contours.clone(),
+    );
+    builder.extrude_band("shell-stock", &contours, z, wall_top + thickness, None)?;
+    if wall_top > z {
+        for (i, (outer, _)) in crate::case::group_outer_and_holes(&contours, id)?
+            .into_iter()
+            .enumerate()
+        {
+            for (j, ring) in filleted_cavity_rings(&outer, wall_thickness, radius, id)?
+                .into_iter()
+                .enumerate()
+            {
+                builder.subtract_prism(&format!("cavity:{i}:{j}"), ring, z, wall_top, None);
+            }
+        }
+    }
+    let mut body = builder.build();
+    body.body.cavity_corner_radius = radius;
+    Ok(body)
+}
+
+/// Bottom housing through [`ShellBuilder::walled_tub`]: floor slab plus an
+/// optional arc-filleted wall band (`wall_height == 0.0` leaves a flat floor
+/// slab). With an underside tilt the stock extrudes from below the deepest
+/// wedge corner of the final `contours`.
+pub(super) fn bottom_shell(
+    ctx: &CompileContext<'_>,
+    spec: ShellSpec<'_>,
+    diagnostics: &mut Vec<Finding>,
+) -> Result<CaseIR, String> {
+    let floor = spec.z + spec.thickness;
+    let underside = bottom_underside(ctx, &spec.contours, spec.z, floor, spec.id, diagnostics);
+    let mut body = ShellBuilder::walled_tub(
+        ctx.document.revision,
+        spec.id,
+        spec.name,
+        ctx.config.board_id.clone(),
+        spec.z,
+        floor,
+        floor + spec.wall_height.max(0.0),
+        spec.wall_thickness,
+        spec.radius,
+        underside,
+        spec.contours,
+    )?
+    .build();
+    body.body.role = Some(spec.role);
+    Ok(body)
+}
+
+/// Underside tilt resolved on a bottom shell's final exterior, or `None` when
+/// the exterior profile carries no typing/tenting angle.
+pub(super) fn bottom_underside(
+    ctx: &CompileContext<'_>,
+    contours: &[Contour],
+    base: f64,
+    floor: f64,
+    id: &str,
+    diagnostics: &mut Vec<Finding>,
+) -> Option<ResolvedUnderside> {
+    if !ctx.has_underside_tilt() {
+        return None;
+    }
+    ResolvedUnderside::resolve(
+        ctx.config,
+        ctx.datums,
+        contours,
+        base,
+        floor,
+        None,
+        id,
+        diagnostics,
+    )
+}
+
+/// Inner cavity windows `wall_thickness` inside `outer`, as exact rings with
+/// arc fillets of `radius` when the profile accepts them.
+pub(super) fn filleted_cavity_rings(
+    outer: &[Vec2],
+    wall_thickness: f64,
+    radius: Option<f64>,
+    id: &str,
+) -> Result<Vec<ExactRing>, String> {
+    let raw = crate::case::offset_polygon(outer, -wall_thickness, id)?;
+    let filleted = radius.and_then(|radius| {
+        crate::case::fillet_profile_with_arcs(outer, &raw, outer, radius, false)
+    });
+    Ok(match filleted {
+        Some(((_, sampled), (_, exact))) => sampled
+            .iter()
+            .enumerate()
+            .map(|(j, points)| {
+                exact
+                    .get(j)
+                    .filter(|ring| has_arcs(ring))
+                    .cloned()
+                    .unwrap_or_else(|| ExactRing::from_polygon(points))
+            })
+            .collect(),
+        None => raw
+            .iter()
+            .map(|points| ExactRing::from_polygon(points))
+            .collect(),
+    })
+}
+
+pub(super) fn has_arcs(ring: &ExactRing) -> bool {
+    ring.segments
+        .iter()
+        .any(|segment| matches!(segment, RingSegment::Arc { .. }))
+}
+
+/// Cut manual/profile openings into `body` as `opening:{index}` prisms,
+/// clipped to `band` when given.
+pub(super) fn push_opening_ops(
+    body: &mut CaseIR,
+    openings: &[CaseOpening],
+    band: Option<(f64, f64)>,
+) {
+    let mut index = 0;
+    for opening in openings {
+        let span = match band {
+            Some((lo, hi)) => clip_z(opening, lo, hi),
+            None => Some((opening.z, opening.z + opening.height)),
+        };
+        let Some((z_min, z_max)) = span else {
+            continue;
+        };
+        let ops = &mut body.body.ops;
+        ops.push(BodyOp::SubtractPrism {
+            id: format!("opening:{index}:{}", ops.len()),
+            ring: ExactRing::from_polygon(&opening.points),
+            z_min,
+            z_max,
+            semantic: None,
+        });
+        index += 1;
+    }
+}
+
+/// Pure single-pass middle-frame ring builder (outer perimeter + inward `-wall_thickness` cutout).
 pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
     let config = ctx.config;
     let revision = ctx.document.revision;
@@ -439,6 +801,7 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
                 return;
             }
         };
+        // Sampled fillets keep the frame's legacy faceted window walls.
         let final_holes = if let Some(radius) = cavity_corner_radius
             && !region_holes.is_empty()
         {
@@ -454,32 +817,23 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
     let mut rings = outer_contours;
     rings.extend(holes);
 
-    let (openings, feature_semantics) = enclosure_openings(ctx, true);
-    out.bodies.push(CaseIR {
-        revision,
-        contours: rings,
-        body: CaseBody {
-            role: Some(BodyRole::MidLayer),
-            feature_semantics,
-            features: None,
-            openings: Some(openings),
-            id: "middle-frame".into(),
-            name: "Middle frame".into(),
-            board_id: config.board_id.clone(),
-            kind: CaseKind::Plate,
-            thickness: frame_thickness,
-            clearance: 0.0,
-            material_id: None,
-            z: Some(frame_z),
-            wall_height: None,
-            wall_thickness: Some(config.wall_thickness),
-            mounts: Some(Vec::new()),
-            cavity_corner_radius,
-            pcb_source: None,
-            gasket: None,
-            ..CaseBody::default()
-        },
+    let (manual, _) = enclosure_openings(ctx, false);
+    let frame = flat_shell(
+        ctx,
+        "middle-frame",
+        "Middle frame",
+        BodyRole::MidLayer,
+        frame_z,
+        frame_thickness,
+        rings,
+    )
+    .map(|mut frame| {
+        frame.body.wall_thickness = Some(config.wall_thickness);
+        frame.body.cavity_corner_radius = cavity_corner_radius;
+        push_opening_ops(&mut frame, &manual, None);
+        frame
     });
+    push_built(out, "middle-frame", frame);
     out.stack.push(MechanicalStackLayer {
         id: "middle-frame".into(),
         z: frame_z,
@@ -488,8 +842,6 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
 }
 
 pub(super) fn push_spacer_bodies(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
-    let revision = ctx.document.revision;
-    let config = ctx.config;
     for support in ctx.suspension_bosses {
         let (Some(diameter), Some(support_height)) = (support.boss_diameter, support.height) else {
             continue;
@@ -502,17 +854,16 @@ pub(super) fn push_spacer_bodies(ctx: &CompileContext<'_>, out: &mut CompiledEnc
             points: crate::geometry2d::regular_polygon(support.at, d / 2.0, d / 2.0, 64, true),
         };
         let id = format!("spacer:{}", support.id);
-        let mut spacer = plate_case_ir(
-            revision,
+        let spacer = flat_body(
+            ctx,
             &id,
             &id,
-            &config.board_id,
-            Some(ctx.datums.floor_z),
+            BodyRole::Spacer,
+            ctx.datums.floor_z,
             support_height,
             vec![ring(diameter, false), ring(support.hole_diameter, true)],
         );
-        spacer.body.role = Some(BodyRole::Spacer);
-        out.bodies.push(spacer);
+        push_built(out, &id, spacer);
         out.stack.push(MechanicalStackLayer {
             id,
             z: ctx.datums.floor_z,
@@ -676,9 +1027,9 @@ pub(super) fn emit_tray_monolithic_joints(ctx: &CompileContext<'_>, out: &mut Co
     push_suspension_joints(ctx, JointKind::TrayStandoff, out);
 }
 
-/// Raises the monolithic tray perimeter wall from the plate underside to the
-/// configured rim top.
-pub(super) fn raise_tray_rim(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
+/// Wall height of a monolithic tray tub raised from the floor to the
+/// configured rim top (not just the plate underside).
+fn tray_rim_wall_height(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) -> f64 {
     let plate_top = ctx.datums.plate_top;
     let (profile, rim_height_mm) = match &ctx.config.architecture {
         EnclosureArchitecture::Tray {
@@ -708,52 +1059,13 @@ pub(super) fn raise_tray_rim(ctx: &CompileContext<'_>, out: &mut CompiledEnclosu
             );
         }
     }
-    let Some(bottom) = out
-        .bodies
-        .iter_mut()
-        .find(|entry| entry.body.id == "bottom")
-    else {
-        return;
-    };
-    let wall_height = (rim_top - ctx.datums.floor_z).max(0.0);
-    bottom.body.wall_height = Some(wall_height);
-    // The deeper recessed pocket needs a corner radius solved for its true
-    // depth (the CNC depth-to-radius rule), not the nominal shallow-wall
-    // radius, plus the matching outer CNC relief so the rounded cavity stays
-    // clear of sharp PCB corners.
-    let old_radius = bottom.body.cavity_corner_radius;
-    let new_radius = dfm::cavity_corner_radius(ctx.config, "bottom", wall_height);
-    bottom.body.cavity_corner_radius = new_radius;
-    let old_relief = dfm::cavity_clearance(ctx.config.clearance, old_radius) - ctx.config.clearance;
-    let new_relief = dfm::cavity_clearance(ctx.config.clearance, new_radius) - ctx.config.clearance;
-    let mut relief_error = None;
-    if new_relief > old_relief + 1e-9 {
-        match crate::mechanical::types::expanded_outline(
-            &bottom.contours,
-            new_relief - old_relief,
-            ctx.document.revision,
-        ) {
-            Ok(expanded) if expanded.len() == bottom.contours.len() => {
-                bottom.contours = expanded;
-            }
-            Ok(_) => {
-                relief_error =
-                    Some("CNC corner clearance merges disconnected case regions.".to_string());
-            }
-            Err(message) => {
-                relief_error = Some(message);
-            }
-        }
-    }
-    if let Some(message) = relief_error {
-        push_issue(
-            out,
-            "cnc-cavity-clearance",
-            Severity::Error,
-            &message,
-            vec![],
-        );
-    }
+    (rim_top - ctx.datums.floor_z).max(0.0)
+}
+
+/// Whether `body` is the separate flat switch plate (not an integrated
+/// plate frame with walls).
+fn is_flat_plate(body: &CaseBody) -> bool {
+    body.role == Some(BodyRole::Plate) && body.wall_height.unwrap_or(0.0) <= 0.0
 }
 
 /// Cuts coaxial driver-access holes into the captive switch plate above each
@@ -765,14 +1077,15 @@ pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut Co
     use crate::geometry2d::{inside_outline, regular_polygon};
     let radius = TRAY_PLATE_DRIVER_HOLE_MM / 2.0;
     let web = dfm::minimum_web(ctx.config);
-    let Some(plate) = out
+    let Some(index) = out
         .bodies
         .iter()
-        .find(|entry| entry.body.id == "plate" && entry.body.kind == CaseKind::Plate)
+        .position(|entry| is_flat_plate(&entry.body))
     else {
         return;
     };
-    let mut holes: Vec<Vec<Vec2>> = Vec::new();
+    let plate = &out.bodies[index];
+    let mut holes: Vec<(&Mount, Vec<Vec2>)> = Vec::new();
     let mut blocked_standoffs: Vec<String> = Vec::new();
     for mount in ctx
         .suspension_bosses
@@ -785,14 +1098,14 @@ pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut Co
         let clear_of_plate = plate.contours.iter().all(|ring| {
             crate::mechanical::keepouts::edge_distance(&ring.points, mount.at) > radius + web
         });
-        let clear_of_holes = holes.iter().all(|ring| {
+        let clear_of_holes = holes.iter().all(|(_, ring)| {
             crate::mechanical::keepouts::edge_distance(ring, mount.at) > 2.0 * radius + web
         });
         if !clear_of_plate || !clear_of_holes {
             blocked_standoffs.push(mount.id.clone());
             continue;
         }
-        holes.push(regular_polygon(mount.at, radius, radius, 64, true));
+        holes.push((mount, regular_polygon(mount.at, radius, radius, 64, true)));
     }
     if !blocked_standoffs.is_empty() {
         push_issue(
@@ -803,14 +1116,21 @@ pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut Co
             blocked_standoffs,
         );
     }
-    let Some(plate) = out
-        .bodies
-        .iter_mut()
-        .find(|entry| entry.body.id == "plate" && entry.body.kind == CaseKind::Plate)
-    else {
-        return;
-    };
-    for points in holes {
+    let plate = &mut out.bodies[index];
+    let z_min = plate.body.z.unwrap_or(0.0);
+    let z_max = z_min + plate.body.thickness;
+    for (mount, points) in holes {
+        // The analytic cylinder cuts the plate; the sampled ring keeps the
+        // plate profile (contours, FR4/DXF export) in step with it.
+        let ops = &mut plate.body.ops;
+        ops.push(BodyOp::SubtractCylinder {
+            id: format!("driver-access:{}", mount.id),
+            at: mount.at,
+            radius,
+            z_min,
+            z_max,
+            semantic: Some(FeatureSemantic::AccessHole),
+        });
         let hole = Contour { hole: true, points };
         plate.contours.push(hole.clone());
         if let Some(current) = out.plate_contours.as_mut() {
@@ -826,7 +1146,28 @@ pub(super) fn apply_opening_allowance(ctx: &CompileContext<'_>, out: &mut Compil
     let mut staging =
         crate::mechanical::profiles::empty_assembly(ctx.document.revision, ctx.plate_contours);
     staging.case.bodies = std::mem::take(&mut out.bodies);
+    let nominal: Vec<Option<Vec<Contour>>> = staging
+        .case
+        .bodies
+        .iter()
+        .map(|entry| is_flat_plate(&entry.body).then(|| entry.contours.clone()))
+        .collect();
     crate::mechanical_checks::apply_allowance(ctx.config, &mut staging);
+    // The allowance rewrites the plate profile; re-extrude its stock to match.
+    for (entry, nominal) in staging.case.bodies.iter_mut().zip(nominal) {
+        if nominal.is_some_and(|nominal| nominal != entry.contours)
+            && let Err(message) = ShellBuilder::rebuild_flat_extrudes(entry, entry.contours.clone())
+        {
+            staging.diagnostics.push(Finding {
+                id: format!("mechanical:shell-lowering:{}", entry.body.id),
+                severity: Severity::Error,
+                scope: Scope::Case,
+                message,
+                target_ids: vec![entry.body.id.clone()],
+            });
+            staging.generation_blocked = true;
+        }
+    }
     out.bodies = staging.case.bodies;
     out.plate_contours = Some(staging.plate_contours);
     out.nominal_plate_contours = Some(staging.nominal_plate_contours);
@@ -866,15 +1207,4 @@ pub(super) fn clip_z(opening: &CaseOpening, lo: f64, hi: f64) -> Option<(f64, f6
     let lo = opening.z.max(lo);
     let hi = (opening.z + opening.height).min(hi);
     (hi > lo).then_some((lo, hi))
-}
-
-pub(super) fn push_opening(body: &mut CaseIR, points: Vec<Vec2>, lo: f64, hi: f64) -> usize {
-    let list = body.body.openings.get_or_insert_with(Vec::new);
-    let pos = list.len();
-    list.push(CaseOpening {
-        points,
-        z: lo,
-        height: hi - lo,
-    });
-    pos
 }
