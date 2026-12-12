@@ -91,9 +91,12 @@ mod tests {
         let configuration = || {
             serde_json::from_value::<boardstudio_model::model::MechanicalConfiguration>(
                 serde_json::json!({
-                    "boardId": "main-board", "method": "printed", "mount": "tray",
+                    "boardId": "main-board", "method": "printed",
+                    "architecture": {
+                        "kind": "tray", "profile": "recessed", "rimHeightMm": null
+                    },
                     "plateThickness": 1.5, "plateFoamThickness": 0.5, "pcbThickness": 1.6,
-                    "bottomFoamThickness": 2.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+                    "bottomFoamThickness": 2.0, "bottomThickness": 3.0,
                     "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
                     "mounts": [], "closureMounts": [], "profiles": []
                 }),
@@ -118,7 +121,6 @@ mod tests {
                     }
                 ],
                 "boards": [],
-                "sharedConstruction": configuration(),
                 "pairs": [{
                     "id": "pair-left-right",
                     "members": ["left", "right"],
@@ -126,12 +128,15 @@ mod tests {
                     // board, so the right half's linked mount cannot fit its outline.
                     "mapping": { "at": { "x": 100.0, "y": 0.0 }, "rotation": 0.0 },
                     "construction": {
-                        "method": "printed", "mount": "tray", "integratedPlateFrame": false,
-                        "bottomStyle": "shell", "middleFrame": false,
+                        "method": "printed",
+                        "architecture": {
+                            "kind": "tray", "profile": "recessed", "rimHeightMm": null
+                        },
                         "plateThickness": 1.5, "plateFoamThickness": 0.5,
                         "bottomFoamThickness": 2.0, "bottomThickness": 3.0,
                         "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3
                     },
+                    "constructionSource": "left",
                     "features": [{
                         "id": "mount-shared",
                         "kind": "mount",

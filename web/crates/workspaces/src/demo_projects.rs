@@ -455,7 +455,7 @@ fn try_split42(name: &str) -> Result<ProjectDoc, String> {
             target: MechanicalTarget::Board {
                 board_id: "demo-board".into(),
             },
-            change: MechanicalChange::SetArchitecture(Some(split42_gasket_default())),
+            change: MechanicalChange::SetArchitecture(split42_gasket_default()),
             mounting_hole: None,
         }),
     })?;
@@ -534,9 +534,9 @@ fn try_stress_grid(name: &str, rows: u32, cols: u32) -> Result<ProjectDoc, Strin
             target: MechanicalTarget::Board {
                 board_id: "demo-board".into(),
             },
-            change: MechanicalChange::SetArchitecture(Some(
+            change: MechanicalChange::SetArchitecture(
                 EnclosureArchitecture::floating_pcb_gasket_default(),
-            )),
+            ),
             mounting_hole: None,
         }),
     })?;

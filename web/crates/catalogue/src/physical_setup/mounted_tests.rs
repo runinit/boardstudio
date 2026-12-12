@@ -108,7 +108,6 @@ fn split_hardware(
         transport: HardwareTransport::None,
         instances: vec![left, right],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     }
 }
@@ -241,7 +240,7 @@ fn explicit_link_proposals_store_reviewed_choices_scope_to_their_boards_and_reje
             },
             "the review's translated/rotated map is not an inferred identity transform"
         );
-        assert_eq!(link.construction_source, "right");
+        assert_eq!(link.construction_source.as_str(), "right");
         assert_eq!(link.correspondences, vec![reviewed]);
     }
 
@@ -339,7 +338,7 @@ fn explicit_link_proposals_store_reviewed_choices_scope_to_their_boards_and_reje
             .mirror_pair
             .expect("opposite-flip distinct halves propose a mechanical pair");
         assert_eq!(link.members, ["left".to_string(), "right".to_string()]);
-        assert_eq!(link.construction_source, "left");
+        assert_eq!(link.construction_source.as_str(), "left");
         // The declared map is the same board-local X reflection; it is non-identity
         // and is stored explicitly rather than read from names or an axis.
         assert_eq!(
@@ -426,7 +425,7 @@ fn mirror_pair_link_review_lists_candidates_for_eligible_halves_and_none_otherwi
             }),
             "the declared transforms imply the physical reflection"
         );
-        assert_eq!(review.construction_source, "left");
+        assert_eq!(review.construction_source.as_str(), "left");
         assert_eq!(
             review.correspondences,
             shared_mount_and_opening("mount-1", "opening-1"),
@@ -535,7 +534,7 @@ fn an_eligible_setup_proposal_establishes_its_pair_on_the_proposed_document() {
         link.members,
         ["left-new".to_string(), "right-new".to_string()]
     );
-    assert_eq!(link.construction_source, "left-new");
+    assert_eq!(link.construction_source.as_str(), "left-new");
     // The mapping is the physical board-local X reflection about zero.
     assert_eq!(
         link.mapping,
@@ -677,7 +676,6 @@ fn setup_proposals_without_a_pair_need_no_template_and_a_pair_that_needs_one_abo
                 settings,
             )],
             boards: vec![],
-            shared_construction: None,
             pairs: vec![],
         });
         let proposal = propose_split(&doc);
@@ -711,7 +709,7 @@ fn stored_pair(doc: &ProjectDoc, id: &str, first: &str, second: &str) -> Mechani
             boardstudio_core_mechanical_compilers::mechanical::features::shared_construction(
                 &mechanical(doc, 4.2),
             ),
-        construction_source: None,
+        construction_source: first.into(),
         halves: None,
         features: vec![],
     }
@@ -725,8 +723,14 @@ fn reversible_split_start() -> ProjectDoc {
     let (mut doc, mut settings) = reversible_document_with_mount();
     settings.openings = Some(vec![opening("opening-1")]);
     settings.closure_mounts = Some(vec![
-        mount("closure-1", 4.0, 20.0),
-        mount("closure-2", 20.0, 4.0),
+        boardstudio_model::model::ClosureMount::new(
+            boardstudio_model::model::ClosureMountKind::Screw,
+            mount("closure-1", 4.0, 20.0),
+        ),
+        boardstudio_model::model::ClosureMount::new(
+            boardstudio_model::model::ClosureMountKind::Screw,
+            mount("closure-2", 20.0, 4.0),
+        ),
     ]);
     doc.mechanical = Some(settings.clone());
     doc.hardware = Some(HardwareConfiguration {
@@ -742,7 +746,6 @@ fn reversible_split_start() -> ProjectDoc {
             settings,
         )],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
     doc
@@ -795,7 +798,6 @@ fn reuse_board_half(start: &ProjectDoc) -> ProjectDoc {
         MirroredIdRule,
     };
     let source = start.hardware.as_ref().unwrap().instances[0].clone();
-    let shared_construction = source.mechanical.clone().unwrap();
     let mut engine = CoreEngine::new();
     engine
         .open(start.clone())
@@ -823,7 +825,6 @@ fn reuse_board_half(start: &ProjectDoc) -> ProjectDoc {
             physical_setup: Some(MirroredHalfPhysicalSetup {
                 topology: HardwareTopology::Split,
                 transport: HardwareTransport::Wireless,
-                shared_construction,
                 source_instance: source,
             }),
             companion_mode: Default::default(),

@@ -74,10 +74,15 @@ mod tests {
                     "id": "pair-main-mirror", "members": ["instance-main", "instance-mirror"],
                     "mapping": {"at": {"x": 200.0, "y": 0.0}, "rotation": 0.0},
                     "construction": {
-                        "method": "printed", "mount": "rigid", "integratedPlateFrame": false,
+                        "method": "printed",
+                        "architecture": {
+                            "kind": "rigid", "integratedPlateFrame": false,
+                            "bottomStyle": "shell", "middleFrame": false
+                        },
                         "plateThickness": 1.5, "plateFoamThickness": 0.0, "bottomFoamThickness": 0.0,
                         "bottomThickness": 2.0, "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.2
                     },
+                    "constructionSource": "instance-main",
                     "halves": {"sourceBoardId": "board-main", "mirrorBoardId": "board-mirror"}
                 }]
             }))

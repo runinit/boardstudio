@@ -1,11 +1,10 @@
 use super::*;
 
 #[test]
-fn topology_preserves_flipped_primary_and_shared_construction_and_adds_reversible_secondary() {
+fn topology_preserves_flipped_primary_and_local_mechanics_and_adds_reversible_secondary() {
     let mut doc = document();
     let primary = instance(&doc, "primary", "right", true);
     let primary_mechanical = primary.mechanical.clone();
-    let shared = mechanical(&doc, 6.0);
     let electrical = ElectricalBoardConfiguration {
         board_id: "board-a".into(),
         controller_part_id: Some("electrical-u1".into()),
@@ -16,7 +15,6 @@ fn topology_preserves_flipped_primary_and_shared_construction_and_adds_reversibl
         transport: HardwareTransport::None,
         instances: vec![primary.clone()],
         boards: vec![electrical.clone()],
-        shared_construction: Some(shared.clone()),
         pairs: vec![],
     });
     doc.parameters.insert("unrelated".into(), json!("keep"));
@@ -40,7 +38,6 @@ fn topology_preserves_flipped_primary_and_shared_construction_and_adds_reversibl
     assert_eq!(hardware.topology, HardwareTopology::Split);
     assert_eq!(hardware.transport, HardwareTransport::Wireless);
     assert_eq!(hardware.boards, vec![electrical]);
-    assert_eq!(hardware.shared_construction, Some(shared));
     assert_eq!(hardware.instances[0].id, primary.id);
     assert!(
         hardware.instances[0].flipped,
@@ -111,21 +108,16 @@ fn a_fresh_setup_half_owns_its_configuration_instead_of_the_legacy_overlay() {
         "the new half reads back its own value"
     );
 
-    // A shared-field write on the legacy source (where a legacy member's edit routes)
-    // does not reach the new half.
-    let mut legacy_member_edit = proposal.document.clone();
-    legacy_member_edit
-        .hardware
-        .as_mut()
-        .expect("hardware")
-        .shared_construction
-        .as_mut()
-        .expect("the setup still writes a shared construction for existing halves")
-        .wall_thickness = 9.0;
+    // A shared-field write on the canonical board configuration (where a
+    // board-scoped edit routes) does not reach the new half.
+    let mut board_edit = proposal.document.clone();
+    let mut edited_canonical = own.clone();
+    edited_canonical.wall_thickness = 9.0;
+    board_edit.mechanical = Some(edited_canonical);
     assert_eq!(
-        resolved(&legacy_member_edit).wall_thickness,
+        resolved(&board_edit).wall_thickness,
         own.wall_thickness,
-        "a shared-field edit on a legacy member cannot reach a local half"
+        "a shared-field edit on the board configuration cannot reach a local half"
     );
 
     // A split whose retained primary sits on another board is never pair-linked
@@ -148,7 +140,6 @@ fn a_fresh_setup_half_owns_its_configuration_instead_of_the_legacy_overlay() {
         transport: HardwareTransport::None,
         instances: vec![foreign],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
     let split = propose_with_mirror_pair(
@@ -184,7 +175,7 @@ fn a_fresh_setup_half_owns_its_configuration_instead_of_the_legacy_overlay() {
 }
 
 #[test]
-fn topology_falls_back_to_board_matching_primary_and_resolved_mechanics_for_shared_construction() {
+fn topology_falls_back_to_board_matching_primary_and_keeps_local_mechanics() {
     let mut doc = document();
     let primary = instance(&doc, "board-primary", "left", false);
     let primary_mechanical = primary.mechanical.clone();
@@ -195,7 +186,6 @@ fn topology_falls_back_to_board_matching_primary_and_resolved_mechanics_for_shar
         transport: HardwareTransport::Wired,
         instances: vec![another_board, primary.clone()],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
     let result = propose(
@@ -213,7 +203,7 @@ fn topology_falls_back_to_board_matching_primary_and_resolved_mechanics_for_shar
     let hardware = result.hardware.unwrap();
     assert_eq!(hardware.instances.len(), 1);
     assert_eq!(hardware.instances[0].id, primary.id);
-    assert_eq!(hardware.shared_construction, primary_mechanical);
+    assert_eq!(hardware.instances[0].mechanical, primary_mechanical);
     assert_eq!(hardware.transport, HardwareTransport::None);
 }
 
@@ -237,13 +227,13 @@ fn new_split_instances_share_canonical_board_mechanics_or_the_defaults_factory()
         )
         .unwrap();
         let hardware = result.hardware.unwrap();
-        let shared = hardware.shared_construction.as_ref().unwrap();
-        assert_eq!(shared.board_id, "board-a");
-        assert_eq!(hardware.instances[0].mechanical.as_ref(), Some(shared));
-        assert_eq!(hardware.instances[1].mechanical.as_ref(), Some(shared));
+        let first = hardware.instances[0].mechanical.as_ref().unwrap();
+        let second = hardware.instances[1].mechanical.as_ref().unwrap();
+        assert_eq!(first.board_id, "board-a");
+        assert_eq!(first, second);
         assert!(hardware.instances[1].flipped);
         if canonical_thickness.is_some() {
-            assert_eq!(Some(shared), doc.mechanical.as_ref());
+            assert_eq!(Some(first), doc.mechanical.as_ref());
         }
     }
 }
@@ -259,7 +249,6 @@ fn transport_changes_only_the_transport_field_and_noops_or_unsetup_changes_are_s
             board_id: "board-a".into(),
             ..Default::default()
         }],
-        shared_construction: Some(mechanical(&doc, 5.0)),
         pairs: vec![],
     });
     let accepted = doc.clone();
@@ -398,57 +387,74 @@ fn reversible_changes_document_flag_and_only_eligible_existing_part_overrides() 
 #[test]
 fn pair_correspondences_and_find_feature_exclude_foreign_closure_mounts() {
     use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
+        CaseClosureSpec, ClosureMount, ClosureMountKind, EnclosureArchitecture, GasketCarrier,
+        GasketCompressionSpec, GasketPadSpec, GasketStyle, GasketTuningSpec, PlateMode,
     };
 
-    let foreign_magnet = Mount {
-        id: "magnet:outline-0:0".into(),
-        at: Vec2 { x: 10.0, y: 10.0 },
-        kind: MountKind::Hole,
-        hole_diameter: 3.1,
-        boss_diameter: Some(6.0),
-        height: None,
-    };
-    let active_screw = Mount {
-        id: "closure:outline-0:0".into(),
-        at: Vec2 { x: 20.0, y: 10.0 },
-        kind: MountKind::Boss,
-        hole_diameter: 2.2,
-        boss_diameter: Some(4.5),
-        height: Some(3.0),
-    };
+    let foreign_magnet = ClosureMount::new(
+        ClosureMountKind::Magnet,
+        Mount {
+            id: "magnet:outline-0:0".into(),
+            at: Vec2 { x: 10.0, y: 10.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.1,
+            boss_diameter: Some(6.0),
+            height: None,
+        },
+    );
+    let active_screw = ClosureMount::new(
+        ClosureMountKind::GasketScrew,
+        Mount {
+            id: "closure:outline-0:0".into(),
+            at: Vec2 { x: 20.0, y: 10.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(4.5),
+            height: Some(3.0),
+        },
+    );
     let doc = document();
     let mut cfg = mechanical(&doc, 6.0);
-    cfg.architecture = Some(EnclosureArchitecture::Gasket {
+    cfg.architecture = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: None,
-        closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
         two_piece: None,
-    });
+    };
     cfg.closure_mounts = Some(vec![foreign_magnet.clone(), active_screw.clone()]);
 
     assert!(
         find_feature(
             &cfg,
             MechanicalFeatureKind::ClosureMount,
-            &foreign_magnet.id
+            &foreign_magnet.mount.id
         )
         .is_none()
     );
-    assert!(find_feature(&cfg, MechanicalFeatureKind::ClosureMount, &active_screw.id).is_some());
+    assert!(
+        find_feature(
+            &cfg,
+            MechanicalFeatureKind::ClosureMount,
+            &active_screw.mount.id
+        )
+        .is_some()
+    );
 
     let correspondences = correspondences_between(&cfg, &cfg);
     assert!(
         correspondences
             .iter()
-            .all(|c| c.first_feature_id != foreign_magnet.id),
+            .all(|c| c.first_feature_id != foreign_magnet.mount.id),
         "foreign closure mounts must not be proposed as pair correspondences: {correspondences:?}"
     );
     assert!(
         correspondences.iter().any(|c| {
-            c.kind == MechanicalFeatureKind::ClosureMount && c.first_feature_id == active_screw.id
+            c.kind == MechanicalFeatureKind::ClosureMount
+                && c.first_feature_id == active_screw.mount.id
         }),
         "active closure mounts must still be proposed: {correspondences:?}"
     );

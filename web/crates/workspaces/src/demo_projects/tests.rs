@@ -115,10 +115,10 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
     assert!(
         matches!(
             mechanical.architecture,
-            Some(EnclosureArchitecture::Gasket {
+            EnclosureArchitecture::Gasket {
                 carrier: boardstudio_model::model::GasketCarrier::Plate,
                 ..
-            })
+            }
         ),
         "Split 42 should open as Plate-Tab Gasket without PCB gasket tabs: {:?}",
         mechanical.architecture
@@ -367,9 +367,9 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
                     target: MechanicalTarget::Board {
                         board_id: "demo-board".into(),
                     },
-                    change: MechanicalChange::SetArchitecture(Some(
+                    change: MechanicalChange::SetArchitecture(
                         EnclosureArchitecture::floating_pcb_gasket_default(),
-                    )),
+                    ),
                     mounting_hole: None,
                 }),
             })
@@ -462,7 +462,6 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         transport: HardwareTransport::Wireless,
         instances: vec![],
         boards: vec![],
-        shared_construction: None,
         pairs: vec![],
     });
 
@@ -486,10 +485,11 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     );
     // Raise the gasket bezel to 12.0 mm so the stacked nice!view (top 9.0 mm
     // + 0.25 mm upward gasket travel) clears the 2.5 mm acrylic-recessed roof.
-    if let Some(EnclosureArchitecture::Gasket { two_piece, .. }) = doc
+    if let EnclosureArchitecture::Gasket { two_piece, .. } = &mut doc
         .mechanical
         .as_mut()
-        .and_then(|m| m.architecture.as_mut())
+        .expect("wireless fixture mechanical")
+        .architecture
     {
         *two_piece = Some(boardstudio_model::model::TwoPieceSpec {
             parting_seam_z: None,
@@ -507,10 +507,10 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
     assert!(
         matches!(
             mechanical.architecture,
-            Some(EnclosureArchitecture::Gasket {
+            EnclosureArchitecture::Gasket {
                 carrier: GasketCarrier::Pcb,
                 ..
-            })
+            }
         ),
         "wireless fixture keeps the Floating-PCB Tab Gasket: {:?}",
         mechanical.architecture
@@ -688,7 +688,13 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
             "Floating-PCB Gasket",
             EnclosureArchitecture::floating_pcb_gasket_default(),
         ),
-        ("Recessed Tray", EnclosureArchitecture::Tray),
+        (
+            "Recessed Tray",
+            EnclosureArchitecture::Tray {
+                profile: Default::default(),
+                rim_height_mm: None,
+            },
+        ),
         (
             "Top Mount",
             EnclosureArchitecture::TopMount {
@@ -757,7 +763,7 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
                         target: MechanicalTarget::Board {
                             board_id: "demo-board".into(),
                         },
-                        change: MechanicalChange::SetArchitecture(Some(arch)),
+                        change: MechanicalChange::SetArchitecture(arch),
                         mounting_hole: None,
                     }),
                 },
@@ -1294,10 +1300,10 @@ fn stress_demos_build_through_core_with_valid_outline_mechanical_and_keycaps() {
         assert!(
             matches!(
                 mechanical.architecture,
-                Some(EnclosureArchitecture::Gasket {
+                EnclosureArchitecture::Gasket {
                     carrier: boardstudio_model::model::GasketCarrier::Pcb,
                     ..
-                })
+                }
             ),
             "{name} should configure Floating-PCB gasket: {:?}",
             mechanical.architecture
@@ -1669,9 +1675,9 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
                     target: MechanicalTarget::Board {
                         board_id: "demo-board".into(),
                     },
-                    change: MechanicalChange::SetArchitecture(Some(
+                    change: MechanicalChange::SetArchitecture(
                         EnclosureArchitecture::floating_pcb_gasket_default(),
-                    )),
+                    ),
                     mounting_hole: None,
                 }),
             },
@@ -1767,7 +1773,7 @@ fn split42_pcb_gasket_kicad_export_carries_eight_tab_footprints() {
 #[test]
 fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_cutouts() {
     use boardstudio_core_mechanical_compilers::mechanical::inputs::effective_document_with_contours;
-    use boardstudio_model::model::{ExteriorProfileSpec, MechanicalMount, Severity};
+    use boardstudio_model::model::{ExteriorProfileSpec, Severity, TrayProfile};
 
     let target = MechanicalTarget::Board {
         board_id: "demo-board".into(),
@@ -1794,7 +1800,12 @@ fn split42_sloped_battery_auto_place_and_follow_toggle_keep_case_unblocked_with_
         let mut builder = DemoBuilder::open(doc).expect("open");
         if make_tray {
             builder
-                .commit(change(MechanicalChange::SetMount(MechanicalMount::Tray)))
+                .commit(change(MechanicalChange::SetArchitecture(
+                    boardstudio_model::model::EnclosureArchitecture::Tray {
+                        profile: TrayProfile::default(),
+                        rim_height_mm: None,
+                    },
+                )))
                 .expect("tray");
         }
         if typing > 0.0 || tenting != 0.0 {
@@ -1907,7 +1918,7 @@ fn split42_rounded_corners_never_cut_into_the_flush_controller_body() {
 /// check. All three fixed, the board opens clean and the case generates.
 #[test]
 fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
-    use boardstudio_model::model::{BlockerSpec, MechanicalMount, Severity, TwoPieceSpec};
+    use boardstudio_model::model::{BlockerSpec, Severity, TwoPieceSpec};
     // Default seam (plate underside), plus a seam 0.1 mm below the stock USB
     // port's underside, which exercises the seam-film port merge end to end.
     for parting_seam_z in [None, Some(1.0)] {
@@ -1926,8 +1937,7 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
             }
         }
         let mech = doc.mechanical.as_mut().expect("demo mechanical");
-        mech.mount = MechanicalMount::Rigid;
-        mech.architecture = Some(EnclosureArchitecture::TopMount {
+        mech.architecture = EnclosureArchitecture::TopMount {
             two_piece: TwoPieceSpec {
                 parting_seam_z,
                 bezel_top_height: 8.0,
@@ -1939,7 +1949,7 @@ fn split42_top_mount_with_blocker_and_rounded_corners_generates_a_case() {
                     blocked_regions: Vec::new(),
                 }),
             },
-        });
+        };
         let mut engine = CoreEngine::new();
         let opened = engine.open(doc.clone()).expect("open Split 42");
         let pcb_errors: Vec<_> = opened

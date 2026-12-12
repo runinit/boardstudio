@@ -3,8 +3,8 @@
 use crate::mechanical_rules::dimension_range;
 use boardstudio_core_mechanical::mechanical::change::MechanicalDimension;
 use boardstudio_model::model::{
-    BodyRole, DfmQuickFix, ManufacturingProcessProfile, MechanicalAssembly, MechanicalBottomStyle,
-    MechanicalConfiguration, MechanicalMount, MechanicalPartProcess, MechanicalPartProfile,
+    BodyRole, DfmQuickFix, EnclosureArchitecture, ManufacturingProcessProfile, MechanicalAssembly,
+    MechanicalConfiguration, MechanicalPartProcess, MechanicalPartProfile,
     MechanicalStabilizerOverride, MechanicalSwitchFamily, Mount, MountKind, Part, PartDescriptor,
     PartFieldDescriptor, ProjectDoc, Vec2,
 };
@@ -559,7 +559,7 @@ pub fn process_targets(
             configuration.bottom_thickness,
         ),
     ];
-    if configuration.mount == MechanicalMount::Gasket {
+    if configuration.architecture.is_gasket() {
         seeds.push((
             BodyRole::TopCase,
             "top-case",
@@ -568,7 +568,13 @@ pub fn process_targets(
         ));
     }
     if boardstudio_core_mechanical::mechanical::rules::uses_sheet_bottom(configuration)
-        && configuration.middle_frame == Some(true)
+        && matches!(
+            configuration.architecture,
+            EnclosureArchitecture::Rigid {
+                middle_frame: true,
+                ..
+            }
+        )
     {
         seeds.push((
             BodyRole::MidLayer,
@@ -636,14 +642,14 @@ pub fn critical_fit_parts(
     }
     let is_sandwich = matches!(
         configuration.architecture,
-        Some(boardstudio_model::model::EnclosureArchitecture::Sandwich { .. })
+        boardstudio_model::model::EnclosureArchitecture::Sandwich { .. }
     );
     let is_plateless = matches!(
         configuration.architecture,
-        Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+        boardstudio_model::model::EnclosureArchitecture::Gasket {
             plate_mode: boardstudio_model::model::PlateMode::Plateless,
             ..
-        })
+        }
     );
     [
         (!is_plateless).then_some(("plate", "Plate")),
@@ -652,8 +658,14 @@ pub fn critical_fit_parts(
         (!is_sandwich && configuration.bottom_foam_thickness > 0.0)
             .then_some(("bottom-foam", "Bottom foam")),
         Some(("bottom", "Bottom")),
-        (configuration.bottom_style == Some(MechanicalBottomStyle::Sheet)
-            && configuration.middle_frame == Some(true))
+        matches!(
+            configuration.architecture,
+            EnclosureArchitecture::Rigid {
+                bottom_style: boardstudio_model::model::MechanicalBottomStyle::Sheet,
+                middle_frame: true,
+                ..
+            }
+        )
         .then_some(("middle-frame", "Middle frame")),
     ]
     .into_iter()
@@ -681,20 +693,22 @@ pub fn hardware_mount_choices(
         x: mount.at.x,
         y: mount.at.y,
     };
-    let (part_id, part_name) =
-        if configuration.mount == boardstudio_model::model::MechanicalMount::Rigid {
-            ("plate", "Plate")
-        } else {
-            ("bottom", "Bottom")
-        };
-    let suspension = (configuration.mount != boardstudio_model::model::MechanicalMount::Gasket)
+    let (part_id, part_name) = if matches!(
+        configuration.architecture,
+        EnclosureArchitecture::Rigid { .. }
+    ) {
+        ("plate", "Plate")
+    } else {
+        ("bottom", "Bottom")
+    };
+    let suspension = (!configuration.architecture.is_gasket())
         .then_some(&configuration.mounts)
         .into_iter()
         .flatten()
         .map(|mount| choice(part_id, part_name, mount));
     let closure = configuration
         .active_closure_mounts()
-        .map(|mount| choice("bottom", "Bottom", mount));
+        .map(|entry| choice("bottom", "Bottom", &entry.mount));
     suspension.chain(closure).collect()
 }
 
@@ -746,9 +760,13 @@ mod tests {
 
     fn configuration() -> MechanicalConfiguration {
         serde_json::from_value(json!({
-            "boardId": "board", "method": "printed", "mount": "rigid", "integratedPlateFrame": false,
-            "bottomStyle": "sheet", "middleFrame": true, "plateThickness": 1.5, "plateFoamThickness": 3.0,
-            "pcbThickness": 1.6, "bottomFoamThickness": 0.0, "batteryHeight": 0.0, "bottomThickness": 3.0,
+            "boardId": "board", "method": "printed",
+            "architecture": {
+                "kind": "rigid", "integratedPlateFrame": false,
+                "bottomStyle": "sheet", "middleFrame": true
+            },
+            "plateThickness": 1.5, "plateFoamThickness": 3.0,
+            "pcbThickness": 1.6, "bottomFoamThickness": 0.0, "bottomThickness": 3.0,
             "plateToPcb": 3.5, "wallThickness": 2.0, "clearance": 0.3,
             "mounts": [{"id": "m1", "at": {"x": 1.0, "y": 2.0}, "kind": "hole", "holeDiameter": 2.2}],
             "closureMounts": [], "profiles": []
@@ -803,27 +821,35 @@ mod tests {
 
     #[test]
     fn hardware_mount_choices_excludes_foreign_closure_mounts() {
+        use boardstudio_model::model::{ClosureMount, ClosureMountKind};
+
         let mut c = configuration();
         c.mounts.clear();
-        let screw = Mount {
-            id: "closure:outline-0:0".into(),
-            at: Vec2 { x: 1.0, y: 2.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 2.2,
-            boss_diameter: None,
-            height: None,
-        };
-        let magnet = Mount {
-            id: "magnet:outline-0:0".into(),
-            at: Vec2 { x: 3.0, y: 4.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.1,
-            boss_diameter: Some(5.5),
-            height: None,
-        };
+        let screw = ClosureMount::new(
+            ClosureMountKind::Screw,
+            Mount {
+                id: "closure:outline-0:0".into(),
+                at: Vec2 { x: 1.0, y: 2.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 2.2,
+                boss_diameter: None,
+                height: None,
+            },
+        );
+        let magnet = ClosureMount::new(
+            ClosureMountKind::Magnet,
+            Mount {
+                id: "magnet:outline-0:0".into(),
+                at: Vec2 { x: 3.0, y: 4.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 3.1,
+                boss_diameter: Some(5.5),
+                height: None,
+            },
+        );
         c.closure_mounts = Some(vec![screw, magnet]);
 
-        c.architecture = None;
+        // A rigid tray authorizes the screw mounts; the magnet stays foreign.
         let ids = |cfg: &MechanicalConfiguration| -> Vec<String> {
             hardware_mount_choices(cfg, &[])
                 .into_iter()
@@ -832,30 +858,34 @@ mod tests {
         };
         assert_eq!(ids(&c), ["closure:outline-0:0"]);
 
-        c.architecture = Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+        c.architecture = boardstudio_model::model::EnclosureArchitecture::Gasket {
             style: boardstudio_model::model::GasketStyle::PoronStrip,
             carrier: boardstudio_model::model::GasketCarrier::Pcb,
             plate_mode: boardstudio_model::model::PlateMode::Plated,
-            compression: None,
-            closure: Some(boardstudio_model::model::CaseClosureSpec::Magnets {
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: boardstudio_model::model::CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.15,
                 min_per_half: 4,
-            }),
+            },
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         assert_eq!(ids(&c), ["magnet:outline-0:0"]);
 
-        c.architecture = Some(boardstudio_model::model::EnclosureArchitecture::Gasket {
+        c.architecture = boardstudio_model::model::EnclosureArchitecture::Gasket {
             style: boardstudio_model::model::GasketStyle::PoronStrip,
             carrier: boardstudio_model::model::GasketCarrier::Pcb,
             plate_mode: boardstudio_model::model::PlateMode::Plated,
-            compression: None,
-            closure: Some(boardstudio_model::model::CaseClosureSpec::default_magnetic_rails()),
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: boardstudio_model::model::CaseClosureSpec::default_magnetic_rails(),
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         assert!(ids(&c).is_empty());
     }
 
@@ -890,9 +920,16 @@ mod tests {
         assert!(profile_targets(&doc, "board", Some(&c)).is_empty());
         assert!(stabilizer_fits(&doc, &c).is_empty());
 
-        c.mount = MechanicalMount::Gasket;
-        c.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
+        c.architecture = boardstudio_model::model::EnclosureArchitecture::Gasket {
+            style: boardstudio_model::model::GasketStyle::PoronStrip,
+            carrier: boardstudio_model::model::GasketCarrier::Plate,
+            plate_mode: boardstudio_model::model::PlateMode::Plated,
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: boardstudio_model::model::CaseClosureSpec::default_screws(),
+            tuning: Default::default(),
+            pad: Default::default(),
+            two_piece: None,
+        };
         let gasket_targets = process_targets(&c, None);
         assert_eq!(
             gasket_targets
@@ -902,7 +939,11 @@ mod tests {
             Some("Top case")
         );
 
-        c.middle_frame = Some(true);
+        c.architecture = boardstudio_model::model::EnclosureArchitecture::Rigid {
+            integrated_plate_frame: false,
+            bottom_style: boardstudio_model::model::MechanicalBottomStyle::Sheet,
+            middle_frame: true,
+        };
         c.part_processes = Some(vec![
             boardstudio_core_mechanical::mechanical::default_layer_process(
                 "bottom",

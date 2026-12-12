@@ -372,9 +372,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
         if let Some(config) = mechanical_settings.configuration()
             && let Some(mech_scene) = mechanical_settings.scene.as_ref()
         {
-            if config.mount == boardstudio_model::model::MechanicalMount::Gasket
-                && !mech_scene.gasket_supports.is_empty()
-            {
+            if config.architecture.is_gasket() && !mech_scene.gasket_supports.is_empty() {
                 groups.push(0);
             }
             if !mech_scene.suggested_mounts.is_empty()
@@ -386,7 +384,7 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
             {
                 groups.push(1);
             }
-            if config.internal_gasket.is_some() || config.battery.is_some() {
+            if config.architecture.is_gasket() || config.battery.is_some() {
                 groups.push(2);
             }
         }
@@ -537,7 +535,7 @@ pub fn on_show_mechanical_finding_handler(
                 && configuration.is_some_and(|config| {
                     config
                         .active_closure_mounts()
-                        .any(|mount| target(&mount.id))
+                        .any(|mount| target(&mount.mount.id))
                 }))
         {
             Some("[data-case-finding='closure']")

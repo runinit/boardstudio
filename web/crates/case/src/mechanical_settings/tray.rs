@@ -1,16 +1,13 @@
 //! Tray profile controls: the Recessed/High-Profile vs Low-Profile/Floating-Key
-//! selector plus the optional authored rim height. Each control commits its own
-//! [`MechanicalSettingsPatch`] (`SetTrayProfile` / `SetTrayRimHeight`); the pure
-//! helpers below supply the option labels and the profile-aware rim default.
+//! selector plus the optional authored rim height. Each control commits a
+//! whole-struct [`MechanicalSettingsPatch::SetArchitecture`] patch carrying
+//! `EnclosureArchitecture::Tray { profile, rim_height_mm }`; the pure helpers
+//! below supply the option labels and the profile-aware rim default.
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
 use super::{MechanicalSettingsPatch, Sender};
-use boardstudio_model::model::TrayProfile;
+use boardstudio_model::model::{EnclosureArchitecture, TrayProfile};
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
 use dioxus::prelude::*;
-
-pub(crate) fn effective_tray_profile(profile: Option<TrayProfile>) -> TrayProfile {
-    profile.unwrap_or_default()
-}
 
 /// Seed for the custom rim height toggle: the compiler's MX-nominal default rim
 /// for the profile (Recessed frames the keycaps at `+8.0 mm`, Low-Profile stays
@@ -27,11 +24,10 @@ pub(crate) fn default_rim_height(profile: TrayProfile) -> f64 {
 /// the Construction fields so the surrounding fieldset owns editability.
 #[component]
 pub(crate) fn TraySection(
-    tray_profile: Option<TrayProfile>,
-    tray_rim_height: Option<f64>,
+    profile: TrayProfile,
+    rim_height_mm: Option<f64>,
     send: Sender,
 ) -> Element {
-    let profile = effective_tray_profile(tray_profile);
     let options = vec![
         VisualChoice::new(
             TrayProfile::Recessed,
@@ -51,18 +47,26 @@ pub(crate) fn TraySection(
             label: "Tray profile",
             selected: Some(profile),
             options,
-            on_select: move |next| send.send(MechanicalSettingsPatch::SetTrayProfile(next)),
+            on_select: move |next| send.send(MechanicalSettingsPatch::SetArchitecture(
+                EnclosureArchitecture::Tray {
+                    profile: next,
+                    rim_height_mm: None,
+                },
+            )),
         }
         ToggleField {
             label: "Custom rim height",
-            checked: tray_rim_height.is_some(),
+            checked: rim_height_mm.is_some(),
             on_commit: move |enabled: bool| {
-                send.send(MechanicalSettingsPatch::SetTrayRimHeight(
-                    enabled.then(|| default_rim_height(profile)),
+                send.send(MechanicalSettingsPatch::SetArchitecture(
+                    EnclosureArchitecture::Tray {
+                        profile,
+                        rim_height_mm: enabled.then(|| default_rim_height(profile)),
+                    },
                 ));
             },
         }
-        if let Some(rim) = tray_rim_height {
+        if let Some(rim) = rim_height_mm {
             NumericField {
                 label: "Rim height",
                 unit: "mm",
@@ -71,7 +75,12 @@ pub(crate) fn TraySection(
                 max: 25.0,
                 step: 0.5,
                 on_commit: move |value| {
-                    send.send(MechanicalSettingsPatch::SetTrayRimHeight(Some(value)));
+                    send.send(MechanicalSettingsPatch::SetArchitecture(
+                        EnclosureArchitecture::Tray {
+                            profile,
+                            rim_height_mm: Some(value),
+                        },
+                    ));
                 },
             }
         }

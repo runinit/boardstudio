@@ -29,10 +29,9 @@ use boardstudio_core_mechanical::mechanical::{
     evaluate_edit,
 };
 use boardstudio_model::model::{
-    DfmQuickFix, EditOperation, Finding, GasketPlacement, HardwareTransport, MechanicalAssembly,
-    MechanicalConfiguration, MechanicalConstructionOwnership, MechanicalGasketAnchor,
-    MechanicalGasketSupport, MechanicalMount, Mount, MountKind, PartDefinition, PlateMethod,
-    Severity,
+    ClosureMount, DfmQuickFix, EditOperation, Finding, GasketPlacement, HardwareTransport,
+    MechanicalAssembly, MechanicalConfiguration, MechanicalGasketAnchor, MechanicalGasketSupport,
+    Mount, MountKind, PartDefinition, PlateMethod, Severity,
 };
 use boardstudio_web_runtime::captured_case::captured_case_inputs_cached;
 #[cfg(target_arch = "wasm32")]
@@ -340,7 +339,7 @@ fn MechanicalSettingsBody(
         return rsx! {
             GasketSupportInspector {
                 support: support.clone(),
-                pcb_tab: config.architecture.as_ref().is_some_and(|architecture| architecture.uses_pcb_gasket_tabs()),
+                pcb_tab: config.architecture.uses_pcb_gasket_tabs(),
                 supports: scene.gasket_supports.clone(),
                 editable,
                 banner,
@@ -373,7 +372,7 @@ fn MechanicalSettingsBody(
     });
     let closure_init_available = !unsaved_pcb_holes
         && config.effective_closure_mounts().is_none()
-        && config.mount != MechanicalMount::Gasket
+        && !config.architecture.is_gasket()
         && !scene.suggested_mounts.is_empty();
     let _ = (on_show_finding, unsaved_pcb_holes);
     let stack_count = resolved_stack_rows(&scene.layers).len();
@@ -483,11 +482,7 @@ fn HardwarePlacementDockPanel() -> Element {
                     ),
                     gasket: sections::hardware_placement::PlacementGasketSelection::for_item(
                         &candidate.item,
-                        session
-                            .config
-                            .architecture
-                            .as_ref()
-                            .is_some_and(|a| a.uses_pcb_gasket_tabs()),
+                        session.config.architecture.uses_pcb_gasket_tabs(),
                         placement.gasket_length_error(id),
                     ),
                 }

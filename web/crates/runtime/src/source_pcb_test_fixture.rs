@@ -49,11 +49,15 @@ pub fn document(sha256: &str) -> ProjectDoc {
     });
     document.mechanical = Some(
         serde_json::from_value(serde_json::json!({
-            "boardId":board_id,"method":"printed","mount":"rigid",
+            "boardId":board_id,"method":"printed",
+            "architecture": {
+                "kind": "rigid", "integratedPlateFrame": false,
+                "bottomStyle": "shell", "middleFrame": false
+            },
             "plateThickness":1.5,"plateFoamThickness":0.5,"pcbThickness":1.6,
-            "bottomFoamThickness":0.4,"batteryHeight":4.,"bottomThickness":3.,
+            "bottomFoamThickness":0.4,"bottomThickness":3.,
             "plateToPcb":3.5,"wallThickness":2.,"clearance":0.3,
-            "bottomStyle":"shell","middleFrame":false,"openingAllowance":0.25,
+            "openingAllowance":0.25,
             "mounts":[],"closureMounts":[],"profiles":[]
         }))
         .unwrap(),

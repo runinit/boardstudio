@@ -31,10 +31,9 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 use boardstudio_core_mechanical::mechanical::resolve;
 use boardstudio_model::model::{
     BoardContours, CaseClosureSpec, Contour, EditOperation, EnclosureArchitecture,
-    ExteriorProfileSpec, InternalGasketConfiguration, MagneticRailAnchor, MechanicalAssembly,
-    MechanicalBottomStyle, MechanicalConfiguration, MechanicalGasketLayout,
-    MechanicalGasketSupport, MechanicalGasketTrack, MechanicalMount, ModularAttachments,
-    PartDefinition, PlateMethod, ProjectDoc, TrayProfile, Vec2,
+    ExteriorProfileSpec, MagneticRailAnchor, MechanicalAssembly, MechanicalConfiguration,
+    MechanicalGasketSupport, MechanicalGasketTrack, ModularAttachments, PartDefinition,
+    PlateMethod, ProjectDoc, Vec2,
 };
 use boardstudio_web_runtime::captured_case::{
     captured_case_inputs_cached, effective_inputs_cached, live_clearance_snapshot_cached,
@@ -51,23 +50,19 @@ pub(crate) const PLACEMENT_COARSE_NUDGE_MM: f64 = 1.0;
 /// Fine nudge step (`Arrow`) in millimetres.
 pub(crate) const PLACEMENT_FINE_NUDGE_MM: f64 = 0.1;
 
-/// Structural fingerprint of the active scope's case construction and mount
-/// architecture so external construction changes invalidate the active draft.
+/// Structural fingerprint of the active scope's case construction so external
+/// construction changes invalidate the active draft. The stored
+/// [`EnclosureArchitecture`] is the single authority (ADR-0043): tray profile,
+/// rim height, rigid flags, gasket specs and closure live inside it, so they
+/// are fingerprinted through it rather than as separate fields. (Wave 2D slims
+/// this struct further.)
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ConstructionFingerprint {
     board_id: String,
-    mount: MechanicalMount,
     method: PlateMethod,
-    architecture: Option<EnclosureArchitecture>,
-    closure: Option<CaseClosureSpec>,
+    architecture: EnclosureArchitecture,
     magnetic_rails: Option<Vec<MagneticRailAnchor>>,
     pinned_closure_mount_ids: Option<Vec<String>>,
-    bottom_style: Option<MechanicalBottomStyle>,
-    middle_frame: Option<bool>,
-    tray_profile: Option<TrayProfile>,
-    integrated_plate_frame: bool,
-    internal_gasket: Option<InternalGasketConfiguration>,
-    gasket_layout: Option<MechanicalGasketLayout>,
     attachments: ModularAttachments,
     exterior_profile: ExteriorProfileSpec,
     plate_thickness: f64,
@@ -82,24 +77,12 @@ pub(crate) struct ConstructionFingerprint {
 
 impl ConstructionFingerprint {
     pub(crate) fn from_configuration(config: &MechanicalConfiguration) -> Self {
-        let closure = match &config.architecture {
-            Some(EnclosureArchitecture::Gasket { closure, .. }) => closure.clone(),
-            _ => None,
-        };
         Self {
             board_id: config.board_id.clone(),
-            mount: config.mount.clone(),
             method: config.method.clone(),
             architecture: config.architecture.clone(),
-            closure,
             magnetic_rails: config.magnetic_rails.clone(),
             pinned_closure_mount_ids: config.pinned_closure_mount_ids.clone(),
-            bottom_style: config.bottom_style.clone(),
-            middle_frame: config.middle_frame,
-            tray_profile: config.tray_profile,
-            integrated_plate_frame: config.integrated_plate_frame,
-            internal_gasket: config.internal_gasket.clone(),
-            gasket_layout: config.gasket_layout.clone(),
             attachments: config.attachments.clone(),
             exterior_profile: config.exterior_profile.clone(),
             plate_thickness: config.plate_thickness,
@@ -1382,7 +1365,7 @@ fn resolve_mount_target_point(
     let is_gasket_closure = collection == Collection::Closure
         && matches!(
             session.config.architecture,
-            Some(EnclosureArchitecture::Gasket { .. })
+            EnclosureArchitecture::Gasket { .. }
         );
     if !is_gasket_closure {
         return Ok(point);
@@ -1431,15 +1414,15 @@ fn explain_fill_rail_run_failure(
 
 fn magnetic_rail_limits(config: &MechanicalConfiguration) -> (f64, f64) {
     match &config.architecture {
-        Some(EnclosureArchitecture::Gasket {
+        EnclosureArchitecture::Gasket {
             closure:
-                Some(CaseClosureSpec::MagneticRails {
+                CaseClosureSpec::MagneticRails {
                     min_segment_length_mm,
                     min_wall_mm,
                     ..
-                }),
+                },
             ..
-        }) => (*min_segment_length_mm, *min_wall_mm),
+        } => (*min_segment_length_mm, *min_wall_mm),
         _ => (15.0, 1.0),
     }
 }
@@ -1590,7 +1573,7 @@ fn build_regeneration_suggestions(
     let mut cleared_config = current_config.clone();
     cleared_config.mounts.clear();
     cleared_config.closure_mounts = None;
-    cleared_config.gasket_layout = None;
+    cleared_config.gasket_supports.clear();
     cleared_config.magnetic_rails =
         (!suppressed_rails.is_empty()).then(|| suppressed_rails.to_vec());
     cleared_config.pinned_closure_mount_ids = None;
@@ -1599,7 +1582,7 @@ fn build_regeneration_suggestions(
     let mut suggestions = Vec::new();
     let suspension = if !fresh.suggested_suspension_mounts.is_empty() {
         fresh.suggested_suspension_mounts
-    } else if current_config.mount != MechanicalMount::Gasket {
+    } else if !current_config.architecture.is_gasket() {
         current_config.mounts.clone()
     } else {
         Vec::new()
@@ -1612,19 +1595,30 @@ fn build_regeneration_suggestions(
     }
     let is_rail_closure = matches!(
         current_config.architecture,
-        Some(EnclosureArchitecture::Gasket {
-            closure: Some(CaseClosureSpec::MagneticRails { .. }),
+        EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::MagneticRails { .. },
             ..
-        })
+        }
     );
-    let closures = if is_rail_closure {
+    let closures: Vec<boardstudio_model::model::Mount> = if is_rail_closure {
         Vec::new()
     } else if !fresh.suggested_mounts.is_empty() || !fresh.generation_blocked {
-        fresh.suggested_mounts
+        fresh
+            .suggested_mounts
+            .into_iter()
+            .map(|entry| entry.mount)
+            .collect()
     } else {
         current_config
             .effective_closure_mounts()
-            .unwrap_or_else(|| current_assembly.suggested_mounts.clone())
+            .map(|mounts| mounts.into_iter().map(|entry| entry.mount).collect())
+            .unwrap_or_else(|| {
+                current_assembly
+                    .suggested_mounts
+                    .iter()
+                    .map(|entry| entry.mount.clone())
+                    .collect()
+            })
     };
     for mount in closures {
         suggestions.push(PlacementItem::Mount {
@@ -1688,8 +1682,8 @@ mod tests {
     use super::*;
     use crate::shared_viewer::{Viewport3dCommand, Viewport3dQueries};
     use boardstudio_model::model::{
-        HardwareConfiguration, MechanicalMirrorPair, Mount, MountKind, PhysicalBoardInstance,
-        SharedEnclosureSpec,
+        ClosureMount, ClosureMountKind, HardwareConfiguration, MechanicalMirrorPair, Mount,
+        MountKind, PhysicalBoardInstance, SharedEnclosureSpec,
     };
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
     use dioxus::core::VirtualDom;
@@ -1715,14 +1709,17 @@ mod tests {
                 height: Some(3.0),
             },
         ];
-        mech.closure_mounts = Some(vec![Mount {
-            id: "closure-1".into(),
-            kind: MountKind::Boss,
-            at: Vec2 { x: 10.0, y: 50.0 },
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.0),
-            height: Some(3.0),
-        }]);
+        mech.closure_mounts = Some(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            Mount {
+                id: "closure-1".into(),
+                kind: MountKind::Boss,
+                at: Vec2 { x: 10.0, y: 50.0 },
+                hole_diameter: 2.2,
+                boss_diameter: Some(4.0),
+                height: Some(3.0),
+            },
+        )]);
         TestDoc::new("placement-test")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
@@ -2070,7 +2067,7 @@ mod tests {
                     at: Vec2 { x: 100.0, y: 0.0 },
                     rotation: 0.0,
                 },
-                construction_source: None,
+                construction_source: "left".into(),
                 halves: None,
                 features: vec![],
             }],
@@ -2098,20 +2095,21 @@ mod tests {
     }
 
     fn magnetic_rails_test_doc() -> ProjectDoc {
-        use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
+        use boardstudio_model::model::{
+            GasketCarrier, GasketCompressionSpec, GasketStyle, PlateMode,
+        };
 
         let mut mech = default_mech_config("board");
-        mech.mount = MechanicalMount::Gasket;
-        mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_magnetic_rails(),
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         TestDoc::new("magnetic-rails-placement")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 180.0, y: 80.0 })
@@ -2300,21 +2298,22 @@ mod tests {
     #[test]
     fn construction_fingerprint_detects_magnetic_closure_and_rail_pin_changes() {
         let mut config = default_mech_config("board");
-        config.mount = MechanicalMount::Gasket;
-        config.architecture = Some(EnclosureArchitecture::Gasket {
+        config.architecture = EnclosureArchitecture::Gasket {
             style: boardstudio_model::model::GasketStyle::PoronStrip,
             carrier: boardstudio_model::model::GasketCarrier::Plate,
             plate_mode: boardstudio_model::model::PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::Magnets {
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.2,
                 min_per_half: 4,
-            }),
+            },
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         let base = ConstructionFingerprint::from_configuration(&config);
 
         let mut pinned_changed = config.clone();
@@ -2325,10 +2324,10 @@ mod tests {
         );
 
         let mut magnet_dim_changed = config.clone();
-        if let Some(EnclosureArchitecture::Gasket {
-            closure: Some(CaseClosureSpec::Magnets { diameter_mm, .. }),
+        if let EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Magnets { diameter_mm, .. },
             ..
-        }) = &mut magnet_dim_changed.architecture
+        } = &mut magnet_dim_changed.architecture
         {
             *diameter_mm = 4.0;
         }
@@ -2338,8 +2337,8 @@ mod tests {
         );
 
         let mut rails_mode = config.clone();
-        if let Some(EnclosureArchitecture::Gasket { closure, .. }) = &mut rails_mode.architecture {
-            *closure = Some(CaseClosureSpec::default_magnetic_rails());
+        if let EnclosureArchitecture::Gasket { closure, .. } = &mut rails_mode.architecture {
+            *closure = CaseClosureSpec::default_magnetic_rails();
         }
         let fp_rails = ConstructionFingerprint::from_configuration(&rails_mode);
         assert_ne!(base, fp_rails);
@@ -2377,14 +2376,16 @@ mod tests {
 
         let mut doc = magnetic_rails_test_doc();
         let mech = doc.mechanical.as_mut().unwrap();
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::ORing,
             carrier: GasketCarrier::Pcb,
             plate_mode: PlateMode::Plateless,
-            compression: None,
-            closure: Some(CaseClosureSpec::default_magnetic_rails()),
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_magnetic_rails(),
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
 
         let runtime = new_native_runtime();
         runtime.open_project(doc).unwrap();
@@ -2440,43 +2441,50 @@ mod tests {
         use boardstudio_model::model::{GasketCarrier, GasketStyle, PlateMode};
 
         let mut config = default_mech_config("board");
-        config.mount = MechanicalMount::Gasket;
-        config.architecture = Some(EnclosureArchitecture::Gasket {
+        config.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::Magnets {
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.2,
                 min_per_half: 4,
-            }),
+            },
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         // Saved closure_mounts holds only a foreign screw entry (wrong closure kind).
-        config.closure_mounts = Some(vec![Mount {
-            id: "closure:outline-0:0".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            kind: MountKind::Boss,
-            hole_diameter: 2.2,
-            boss_diameter: Some(4.5),
-            height: Some(3.0),
-        }]);
+        config.closure_mounts = Some(vec![ClosureMount::new(
+            ClosureMountKind::GasketScrew,
+            Mount {
+                id: "closure:outline-0:0".into(),
+                at: Vec2 { x: 10.0, y: 10.0 },
+                kind: MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(4.5),
+                height: Some(3.0),
+            },
+        )]);
         let doc = TestDoc::new("regen-foreign-fallback")
             .board("board", &[])
             // Empty contours ensure the fresh regeneration resolve is blocked with no suggestions.
             .with(|doc| doc.mechanical = Some(config.clone()))
             .build();
-        let fallback_mount = Mount {
-            id: "magnet:outline-0:0".into(),
-            at: Vec2 { x: 20.0, y: 5.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.1,
-            boss_diameter: Some(6.0),
-            height: None,
-        };
+        let fallback_mount = ClosureMount::new(
+            ClosureMountKind::Magnet,
+            Mount {
+                id: "magnet:outline-0:0".into(),
+                at: Vec2 { x: 20.0, y: 5.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 3.1,
+                boss_diameter: Some(6.0),
+                height: None,
+            },
+        );
         let mut current_assembly =
             boardstudio_core_mechanical::mechanical::profiles::empty_assembly(doc.revision, &[]);
         current_assembly.suggested_mounts = vec![fallback_mount.clone()];
@@ -2493,7 +2501,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(closure_ids, vec![fallback_mount.id]);
+        assert_eq!(closure_ids, vec![fallback_mount.mount.id]);
     }
 
     #[test]
@@ -2515,17 +2523,16 @@ mod tests {
         }
 
         let mut mech = default_mech_config("board");
-        mech.mount = MechanicalMount::Gasket;
-        mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
+        };
         let doc = TestDoc::new("gasket-length-controller")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 140.0, y: 80.0 })
@@ -2698,17 +2705,18 @@ mod tests {
 
         let runtime = new_native_runtime();
         let mut short_doc = magnetic_rails_test_doc();
-        if let Some(EnclosureArchitecture::Gasket {
+        if let EnclosureArchitecture::Gasket {
             closure:
-                Some(CaseClosureSpec::MagneticRails {
+                CaseClosureSpec::MagneticRails {
                     min_segment_length_mm,
                     ..
-                }),
+                },
             ..
-        }) = short_doc
+        } = &mut short_doc
             .mechanical
             .as_mut()
-            .and_then(|m| m.architecture.as_mut())
+            .expect("magnetic rails mechanical")
+            .architecture
         {
             // Larger than the 80 mm vertical edge, smaller than the 180 mm horizontal edge.
             *min_segment_length_mm = 90.0;
@@ -2865,31 +2873,37 @@ mod tests {
 
         // 2. Discrete magnet snapping failure never places at an unsnapped coordinate.
         let mut mag_mech = default_mech_config("board");
-        mag_mech.mount = MechanicalMount::Gasket;
-        mag_mech.internal_gasket =
-            Some(boardstudio_core_mechanical::mechanical::default_internal_gasket());
-        mag_mech.architecture = Some(EnclosureArchitecture::Gasket {
+        mag_mech.architecture = EnclosureArchitecture::Gasket {
             style: GasketStyle::PoronStrip,
             carrier: GasketCarrier::Plate,
             plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: Some(CaseClosureSpec::Magnets {
+            compression: boardstudio_model::model::GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Magnets {
                 diameter_mm: 3.0,
                 depth_mm: 2.1,
                 step_height_mm: 3.0,
                 radial_clearance_mm: 0.15,
                 min_per_half: 4,
-            }),
+            },
+            tuning: Default::default(),
+            pad: Default::default(),
             two_piece: None,
-        });
-        mag_mech.closure_mounts = Some(vec![Mount {
-            id: "magnet:missing-region:0".into(),
-            at: Vec2 { x: 10.0, y: 10.0 },
-            kind: MountKind::Hole,
-            hole_diameter: 3.2,
-            boss_diameter: None,
-            height: None,
-        }]);
+        };
+        // The mount pins a region id that does not exist, so no closure site
+        // can accept it.
+        let mut missing_region = ClosureMount::new(
+            ClosureMountKind::Magnet,
+            Mount {
+                id: "magnet:missing-region:0".into(),
+                at: Vec2 { x: 10.0, y: 10.0 },
+                kind: MountKind::Hole,
+                hole_diameter: 3.2,
+                boss_diameter: None,
+                height: None,
+            },
+        );
+        missing_region.region_id = Some("missing-region".into());
+        mag_mech.closure_mounts = Some(vec![missing_region]);
         let mag_doc = TestDoc::new("magnet-unsnapped-error")
             .board("board", &[])
             .rect_outline("board", Vec2::default(), Vec2 { x: 120.0, y: 80.0 })

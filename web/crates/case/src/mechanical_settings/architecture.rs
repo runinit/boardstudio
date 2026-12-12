@@ -4,7 +4,7 @@
 //! keep current nested specs when the kind is unchanged and supply valid
 //! defaults when it changes.
 use super::gasket::{GasketSection, default_compression, with_carrier};
-use super::tray::{TraySection, effective_tray_profile};
+use super::tray::TraySection;
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
 use super::{MechanicalSettingsEdit, MechanicalSettingsPatch, Sender, submit_settings_request};
 use boardstudio_application::{AcceptedSnapshot, Scope};
@@ -15,7 +15,7 @@ use boardstudio_core_mechanical::mechanical::edit::{
 };
 use boardstudio_model::model::{
     AlignmentLipSpec, BlockerSpec, CaseClosureSpec, EnclosureArchitecture, GasketCarrier,
-    GasketStyle, MechanicalBottomStyle, MechanicalConfiguration, MechanicalMount, PlateMode,
+    GasketCompressionSpec, GasketStyle, MechanicalBottomStyle, MechanicalConfiguration, PlateMode,
     StackLayerKind, StackLayerSpec, TrayProfile, TwoPieceSpec,
 };
 use boardstudio_web_ui_model::try_use_app_store;
@@ -30,6 +30,9 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArchitectureKind {
+    /// Wave 2D deletes this (nothing constructs it anymore); it stays until
+    /// then so the picker match arms keep compiling.
+    #[allow(dead_code)]
     Auto,
     Tray,
     Rigid,
@@ -41,32 +44,25 @@ pub(crate) enum ArchitectureKind {
     TwoPiece,
 }
 
-pub(crate) fn architecture_kind(architecture: Option<&EnclosureArchitecture>) -> ArchitectureKind {
+pub(crate) fn architecture_kind(architecture: &EnclosureArchitecture) -> ArchitectureKind {
     match architecture {
-        None => ArchitectureKind::Auto,
-        Some(EnclosureArchitecture::Tray) => ArchitectureKind::Tray,
-        Some(EnclosureArchitecture::Rigid { .. }) => ArchitectureKind::Rigid,
-        Some(EnclosureArchitecture::Gasket { .. }) => ArchitectureKind::Gasket,
-        Some(EnclosureArchitecture::TopMount { .. }) => ArchitectureKind::TopMount,
-        Some(EnclosureArchitecture::BottomMount { .. }) => ArchitectureKind::BottomMount,
-        Some(EnclosureArchitecture::IntegratedPlate { .. }) => ArchitectureKind::IntegratedPlate,
-        Some(EnclosureArchitecture::Sandwich { .. }) => ArchitectureKind::Sandwich,
-        Some(EnclosureArchitecture::TwoPiece { .. }) => ArchitectureKind::TwoPiece,
+        EnclosureArchitecture::Tray { .. } => ArchitectureKind::Tray,
+        EnclosureArchitecture::Rigid { .. } => ArchitectureKind::Rigid,
+        EnclosureArchitecture::Gasket { .. } => ArchitectureKind::Gasket,
+        EnclosureArchitecture::TopMount { .. } => ArchitectureKind::TopMount,
+        EnclosureArchitecture::BottomMount { .. } => ArchitectureKind::BottomMount,
+        EnclosureArchitecture::IntegratedPlate { .. } => ArchitectureKind::IntegratedPlate,
+        EnclosureArchitecture::Sandwich { .. } => ArchitectureKind::Sandwich,
+        EnclosureArchitecture::TwoPiece { .. } => ArchitectureKind::TwoPiece,
     }
 }
 
-/// Effective architecture shown in the unified picker: resolves `None`
-/// (legacy auto-follow) from `config.mount` so the user always sees a concrete
-/// construction without a separate Mount Style dropdown.
+/// Effective architecture kind shown in the unified picker. The stored
+/// architecture is the single authority (ADR-0043), so this is a direct read.
+/// (`ArchitectureKind::Auto` is retained for the Wave 2D final cleanup and is
+/// no longer produced here.)
 pub(crate) fn effective_architecture_kind(config: &MechanicalConfiguration) -> ArchitectureKind {
-    match architecture_kind(config.architecture.as_ref()) {
-        ArchitectureKind::Auto => match config.mount {
-            MechanicalMount::Tray => ArchitectureKind::Tray,
-            MechanicalMount::Rigid => ArchitectureKind::Rigid,
-            MechanicalMount::Gasket => ArchitectureKind::Gasket,
-        },
-        explicit => explicit,
-    }
+    architecture_kind(&config.architecture)
 }
 
 pub(crate) fn default_two_piece() -> TwoPieceSpec {
@@ -126,39 +122,56 @@ pub(crate) fn default_stack_layer(id: String) -> StackLayerSpec {
     }
 }
 
-pub(crate) fn default_architecture(kind: ArchitectureKind) -> Option<EnclosureArchitecture> {
+pub(crate) fn default_tray() -> EnclosureArchitecture {
+    EnclosureArchitecture::Tray {
+        profile: TrayProfile::default(),
+        rim_height_mm: None,
+    }
+}
+
+pub(crate) fn default_gasket() -> EnclosureArchitecture {
+    EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::default_screws(),
+        tuning: Default::default(),
+        pad: Default::default(),
+        two_piece: None,
+    }
+}
+
+/// Test-only presets until the picker commits whole architectures directly
+/// (Wave 2D); production paths use [`default_tray`], [`default_gasket`] and
+/// the `with_*` axis helpers.
+#[cfg(test)]
+pub(crate) fn default_architecture(kind: ArchitectureKind) -> EnclosureArchitecture {
     use ArchitectureKind::*;
     match kind {
-        Auto => None,
-        Tray => Some(EnclosureArchitecture::Tray),
-        Rigid => Some(EnclosureArchitecture::Rigid {
+        Auto => default_tray(),
+        Tray => default_tray(),
+        Rigid => EnclosureArchitecture::Rigid {
             integrated_plate_frame: false,
-            bottom_style: Some(MechanicalBottomStyle::Shell),
+            bottom_style: MechanicalBottomStyle::Shell,
             middle_frame: false,
-        }),
-        Gasket => Some(EnclosureArchitecture::Gasket {
-            style: GasketStyle::PoronStrip,
-            carrier: GasketCarrier::Plate,
-            plate_mode: PlateMode::Plated,
-            compression: None,
-            closure: None,
-            two_piece: None,
-        }),
-        TopMount => Some(EnclosureArchitecture::TopMount {
+        },
+        Gasket => default_gasket(),
+        TopMount => EnclosureArchitecture::TopMount {
             two_piece: default_two_piece(),
-        }),
-        BottomMount => Some(EnclosureArchitecture::BottomMount {
+        },
+        BottomMount => EnclosureArchitecture::BottomMount {
             two_piece: default_two_piece(),
-        }),
-        IntegratedPlate => Some(EnclosureArchitecture::IntegratedPlate {
+        },
+        IntegratedPlate => EnclosureArchitecture::IntegratedPlate {
             two_piece: default_two_piece(),
-        }),
-        Sandwich => Some(EnclosureArchitecture::Sandwich {
+        },
+        Sandwich => EnclosureArchitecture::Sandwich {
             layers: default_sandwich_layers(),
-        }),
-        TwoPiece => Some(EnclosureArchitecture::TwoPiece {
+        },
+        TwoPiece => EnclosureArchitecture::TwoPiece {
             spec: default_two_piece(),
-        }),
+        },
     }
 }
 
@@ -166,24 +179,22 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> Option<EnclosureAr
 /// and supplying valid defaults otherwise.
 #[cfg(test)]
 pub(crate) fn switch_architecture_kind(
-    current: Option<&EnclosureArchitecture>,
+    current: &EnclosureArchitecture,
     kind: ArchitectureKind,
-) -> Option<EnclosureArchitecture> {
+) -> EnclosureArchitecture {
     if architecture_kind(current) == kind {
-        return current.cloned();
+        return current.clone();
     }
     default_architecture(kind)
 }
 
 /// The nested two-piece spec for the four data-carrying two-piece variants.
-pub(crate) fn two_piece_of(architecture: Option<&EnclosureArchitecture>) -> Option<TwoPieceSpec> {
+pub(crate) fn two_piece_of(architecture: &EnclosureArchitecture) -> Option<TwoPieceSpec> {
     match architecture {
-        Some(
-            EnclosureArchitecture::TopMount { two_piece }
-            | EnclosureArchitecture::BottomMount { two_piece }
-            | EnclosureArchitecture::IntegratedPlate { two_piece },
-        ) => Some(two_piece.clone()),
-        Some(EnclosureArchitecture::TwoPiece { spec }) => Some(spec.clone()),
+        EnclosureArchitecture::TopMount { two_piece }
+        | EnclosureArchitecture::BottomMount { two_piece }
+        | EnclosureArchitecture::IntegratedPlate { two_piece } => Some(two_piece.clone()),
+        EnclosureArchitecture::TwoPiece { spec } => Some(spec.clone()),
         _ => None,
     }
 }
@@ -289,25 +300,19 @@ pub(crate) enum PlateDesign {
     Plateless,
 }
 
+/// The stored architecture is the single authority (ADR-0043): no legacy
+/// flat-field fallback.
 pub(crate) fn effective_architecture(config: &MechanicalConfiguration) -> EnclosureArchitecture {
-    match &config.architecture {
-        Some(arch) => arch.clone(),
-        None => match effective_architecture_kind(config) {
-            ArchitectureKind::Rigid => EnclosureArchitecture::Rigid {
-                integrated_plate_frame: config.integrated_plate_frame,
-                bottom_style: config.bottom_style.clone(),
-                middle_frame: config.middle_frame.unwrap_or(false),
-            },
-            kind => default_architecture(kind).unwrap_or(EnclosureArchitecture::Tray),
-        },
-    }
+    config.architecture.clone()
 }
 
 pub(crate) fn construction_axes(
     architecture: &EnclosureArchitecture,
 ) -> (CaseStyle, MountStyle, PlateDesign) {
     match architecture {
-        EnclosureArchitecture::Tray => (CaseStyle::Tray, MountStyle::Tray, PlateDesign::Separate),
+        EnclosureArchitecture::Tray { .. } => {
+            (CaseStyle::Tray, MountStyle::Tray, PlateDesign::Separate)
+        }
         EnclosureArchitecture::TopMount { .. } => (
             CaseStyle::TwoPiece,
             MountStyle::TopMount,
@@ -364,18 +369,30 @@ pub(crate) fn with_case_style(
         return current.clone();
     }
     match style {
-        CaseStyle::Tray => EnclosureArchitecture::Tray,
+        CaseStyle::Tray => default_tray(),
         CaseStyle::TwoPiece => EnclosureArchitecture::TopMount {
-            two_piece: two_piece_of(Some(current)).unwrap_or_else(default_two_piece),
+            two_piece: two_piece_of(current).unwrap_or_else(default_two_piece),
         },
         CaseStyle::Sandwich => EnclosureArchitecture::Sandwich {
             layers: default_sandwich_layers(),
         },
         CaseStyle::Shell => EnclosureArchitecture::Rigid {
             integrated_plate_frame: false,
-            bottom_style: Some(MechanicalBottomStyle::Shell),
+            bottom_style: MechanicalBottomStyle::Shell,
             middle_frame: false,
         },
+    }
+}
+
+/// Current tray settings when the architecture is a tray, else the defaults a
+/// fresh tray starts from.
+pub(crate) fn tray_settings_of(architecture: &EnclosureArchitecture) -> (TrayProfile, Option<f64>) {
+    match architecture {
+        EnclosureArchitecture::Tray {
+            profile,
+            rim_height_mm,
+        } => (*profile, *rim_height_mm),
+        _ => (TrayProfile::default(), None),
     }
 }
 
@@ -383,9 +400,15 @@ pub(crate) fn with_mount_style(
     current: &EnclosureArchitecture,
     mount: MountStyle,
 ) -> EnclosureArchitecture {
-    let two_piece = || two_piece_of(Some(current)).unwrap_or_else(default_two_piece);
+    let two_piece = || two_piece_of(current).unwrap_or_else(default_two_piece);
     match mount {
-        MountStyle::Tray => EnclosureArchitecture::Tray,
+        MountStyle::Tray => {
+            let (profile, rim_height_mm) = tray_settings_of(current);
+            EnclosureArchitecture::Tray {
+                profile,
+                rim_height_mm,
+            }
+        }
         MountStyle::TopMount => match current {
             EnclosureArchitecture::TopMount { .. } => current.clone(),
             _ => EnclosureArchitecture::TopMount {
@@ -400,20 +423,13 @@ pub(crate) fn with_mount_style(
         },
         MountStyle::Gasket => match current {
             EnclosureArchitecture::Gasket { .. } => current.clone(),
-            _ => EnclosureArchitecture::Gasket {
-                style: GasketStyle::PoronStrip,
-                carrier: GasketCarrier::Plate,
-                plate_mode: PlateMode::Plated,
-                compression: None,
-                closure: None,
-                two_piece: None,
-            },
+            _ => default_gasket(),
         },
         MountStyle::Rigid => match current {
             EnclosureArchitecture::Rigid { .. } => current.clone(),
             _ => EnclosureArchitecture::Rigid {
                 integrated_plate_frame: false,
-                bottom_style: Some(MechanicalBottomStyle::Shell),
+                bottom_style: MechanicalBottomStyle::Shell,
                 middle_frame: false,
             },
         },
@@ -455,6 +471,8 @@ pub(crate) fn with_plate_design(
                 carrier,
                 compression,
                 closure,
+                tuning,
+                pad,
                 two_piece,
                 ..
             } => EnclosureArchitecture::Gasket {
@@ -463,6 +481,8 @@ pub(crate) fn with_plate_design(
                 plate_mode: PlateMode::Plated,
                 compression: compression.clone(),
                 closure: closure.clone(),
+                tuning: tuning.clone(),
+                pad: pad.clone(),
                 two_piece: two_piece.clone(),
             },
             other => other.clone(),
@@ -490,7 +510,7 @@ pub(crate) fn with_plate_design(
                     two_piece: two_piece.clone().unwrap_or_else(default_two_piece),
                 }
             }
-            EnclosureArchitecture::Tray | EnclosureArchitecture::Sandwich { .. } => {
+            EnclosureArchitecture::Tray { .. } | EnclosureArchitecture::Sandwich { .. } => {
                 EnclosureArchitecture::IntegratedPlate {
                     two_piece: default_two_piece(),
                 }
@@ -502,6 +522,8 @@ pub(crate) fn with_plate_design(
                 carrier,
                 compression,
                 closure,
+                tuning,
+                pad,
                 two_piece,
                 ..
             } => {
@@ -530,6 +552,8 @@ pub(crate) fn with_plate_design(
                     plate_mode: PlateMode::Plateless,
                     compression: compression.clone(),
                     closure: closure.clone(),
+                    tuning: tuning.clone(),
+                    pad: pad.clone(),
                     two_piece: two_piece.clone(),
                 }
             }
@@ -537,8 +561,10 @@ pub(crate) fn with_plate_design(
                 style: GasketStyle::PoronStrip,
                 carrier: GasketCarrier::Pcb,
                 plate_mode: PlateMode::Plateless,
-                compression: Some(default_compression()),
-                closure: Some(CaseClosureSpec::Screws { hardware_id: None }),
+                compression: default_compression(),
+                closure: CaseClosureSpec::default_screws(),
+                tuning: Default::default(),
+                pad: Default::default(),
                 two_piece: None,
             },
         },
@@ -549,49 +575,23 @@ pub(crate) fn with_plate_design(
 pub(crate) struct ConstructionDraft {
     pub(crate) base_revision: u64,
     pub(crate) architecture: EnclosureArchitecture,
-    pub(crate) tray_profile: Option<TrayProfile>,
-    pub(crate) tray_rim_height: Option<f64>,
 }
 
 pub(crate) fn draft_patches(
     config: &MechanicalConfiguration,
     draft: &ConstructionDraft,
 ) -> Vec<MechanicalSettingsPatch> {
-    let mut patches = Vec::new();
-    let current_arch = effective_architecture(config);
-    let arch_changed = draft.architecture != current_arch
-        || (config.architecture.is_none() && draft.architecture != EnclosureArchitecture::Tray);
-    if arch_changed {
-        patches.push(MechanicalSettingsPatch::SetArchitecture(Some(
+    // Single-authority construction (ADR-0043): tray profile and rim height
+    // live inside `EnclosureArchitecture::Tray`, so one `SetArchitecture`
+    // patch carries every construction change. (Wave 2D finalizes the
+    // `ArchitectureKind::Auto` deletion and the single-patch UX cleanup.)
+    if draft.architecture == effective_architecture(config) {
+        Vec::new()
+    } else {
+        vec![MechanicalSettingsPatch::SetArchitecture(
             draft.architecture.clone(),
-        )));
+        )]
     }
-    if draft.architecture == EnclosureArchitecture::Tray {
-        let mut current_profile = if arch_changed {
-            None
-        } else {
-            config.tray_profile
-        };
-        let mut current_rim = if arch_changed {
-            None
-        } else {
-            config.tray_rim_height
-        };
-        if draft.tray_profile != current_profile
-            && let Some(profile) = draft.tray_profile
-        {
-            patches.push(MechanicalSettingsPatch::SetTrayProfile(profile));
-            current_profile = Some(profile);
-            current_rim = None;
-        }
-        let _ = current_profile;
-        if draft.tray_rim_height != current_rim {
-            patches.push(MechanicalSettingsPatch::SetTrayRimHeight(
-                draft.tray_rim_height,
-            ));
-        }
-    }
-    patches
 }
 
 pub(crate) fn has_dependent_side_effects(preview: &MechanicalEditPreview) -> bool {
@@ -606,14 +606,6 @@ pub(crate) fn has_dependent_side_effects(preview: &MechanicalEditPreview) -> boo
                 | MechanicalDependentChange::ProcessNormalized { .. }
         )
     })
-}
-
-fn mount_name(mount: &MechanicalMount) -> &'static str {
-    match mount {
-        MechanicalMount::Tray => "Tray",
-        MechanicalMount::Rigid => "Rigid",
-        MechanicalMount::Gasket => "Gasket",
-    }
 }
 
 fn gasket_tab_region_breakdown(regions: &[GasketTabRegionSummary]) -> String {
@@ -651,9 +643,6 @@ pub(crate) fn dependent_change_summary(
                 mount_style_label(mount_style),
                 plate_design_label(plate_design)
             )
-        }
-        MechanicalDependentChange::MountChanged { from, to } => {
-            format!("Mount changes: {} -> {}", mount_name(from), mount_name(to))
         }
         MechanicalDependentChange::TrayProfileReset => {
             "Resets tray profile override to default (Recessed)".to_owned()
@@ -773,24 +762,21 @@ fn layer_kind_options() -> Vec<(StackLayerKind, String)> {
 
 fn commit_two_piece(
     send: Sender,
-    architecture: Option<EnclosureArchitecture>,
+    architecture: EnclosureArchitecture,
     mutate: impl FnOnce(&mut TwoPieceSpec),
 ) {
-    let Some(architecture) = architecture.as_ref() else {
-        return;
-    };
-    let Some(mut spec) = two_piece_of(Some(architecture)) else {
+    let Some(mut spec) = two_piece_of(&architecture) else {
         return;
     };
     mutate(&mut spec);
-    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
-        with_two_piece(architecture, spec),
-    )));
+    send.send(MechanicalSettingsPatch::SetArchitecture(
+        with_two_piece(&architecture, spec),
+    ));
 }
 
 fn two_piece_commit<V: 'static>(
     send: Sender,
-    architecture: &Option<EnclosureArchitecture>,
+    architecture: &EnclosureArchitecture,
     mut apply: impl FnMut(&mut TwoPieceSpec, V) + 'static,
 ) -> impl FnMut(V) + 'static {
     let architecture = architecture.clone();
@@ -798,9 +784,9 @@ fn two_piece_commit<V: 'static>(
 }
 
 fn commit_layers(send: Sender, arch: &EnclosureArchitecture, layers: Vec<StackLayerSpec>) {
-    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
+    send.send(MechanicalSettingsPatch::SetArchitecture(
         with_stack_layers(arch, layers),
-    )));
+    ));
 }
 
 fn layer_field_commit<V: 'static>(
@@ -927,27 +913,17 @@ const PLATE_DESIGN_CARDS: [(PlateDesign, &str, &str, CaseSectionDiagram); 3] = [
 ];
 
 fn rigid_fields(config: &MechanicalConfiguration) -> (MechanicalBottomStyle, bool, bool) {
-    match config.architecture.as_ref() {
-        Some(EnclosureArchitecture::Rigid {
+    match &config.architecture {
+        EnclosureArchitecture::Rigid {
             bottom_style,
             middle_frame,
             integrated_plate_frame,
-        }) => (
-            bottom_style
-                .clone()
-                .or_else(|| config.bottom_style.clone())
-                .unwrap_or(MechanicalBottomStyle::Shell),
+        } => (
+            bottom_style.clone(),
             *middle_frame,
             *integrated_plate_frame,
         ),
-        _ => (
-            config
-                .bottom_style
-                .clone()
-                .unwrap_or(MechanicalBottomStyle::Shell),
-            config.middle_frame.unwrap_or(false),
-            config.integrated_plate_frame,
-        ),
+        _ => (MechanicalBottomStyle::Shell, false, false),
     }
 }
 
@@ -957,13 +933,13 @@ fn commit_rigid(
     middle_frame: bool,
     integrated_plate_frame: bool,
 ) {
-    send.send(MechanicalSettingsPatch::SetArchitecture(Some(
+    send.send(MechanicalSettingsPatch::SetArchitecture(
         EnclosureArchitecture::Rigid {
             integrated_plate_frame,
-            bottom_style: Some(bottom_style),
+            bottom_style,
             middle_frame,
         },
-    )));
+    ));
 }
 
 #[component]
@@ -1010,7 +986,7 @@ fn RigidSection(config: Rc<MechanicalConfiguration>, send: Sender) -> Element {
 
 #[component]
 fn TwoPieceSection(
-    architecture: Option<EnclosureArchitecture>,
+    architecture: EnclosureArchitecture,
     two_piece: TwoPieceSpec,
     send: Sender,
 ) -> Element {
@@ -1232,27 +1208,19 @@ pub(crate) fn ConstructionEditor(
         || effective_architecture(&config),
         |d| d.architecture.clone(),
     );
-    let active_tray_profile = current_draft
-        .as_ref()
-        .map_or(config.tray_profile, |d| d.tray_profile);
-    let tray_rim = config.tray_rim_height;
     let (case_style, mount_style, plate_design) = construction_axes(&active_arch);
 
     let stage_or_commit = {
         let config = config.clone();
         let accepted = accepted.clone();
         let scope = scope.clone();
-        move |next_arch: EnclosureArchitecture,
-              next_tray_profile: Option<TrayProfile>,
-              next_tray_rim_height: Option<f64>| {
+        move |next_arch: EnclosureArchitecture| {
             let base_revision = accepted
                 .as_ref()
                 .map_or(send.identity.peek().revision, |a| a.document.revision);
             let candidate = ConstructionDraft {
                 base_revision,
                 architecture: next_arch,
-                tray_profile: next_tray_profile,
-                tray_rim_height: next_tray_rim_height,
             };
             let patches = draft_patches(&config, &candidate);
             if patches.is_empty() {
@@ -1315,12 +1283,7 @@ pub(crate) fn ConstructionEditor(
                     let mut stage_or_commit = stage_or_commit.clone();
                     move |style| {
                         let next_arch = with_case_style(&active_arch, style);
-                        let (profile, rim) = if next_arch == EnclosureArchitecture::Tray {
-                            (None, None)
-                        } else {
-                            (active_tray_profile, tray_rim)
-                        };
-                        stage_or_commit(next_arch, profile, rim);
+                        stage_or_commit(next_arch);
                     }
                 },
             }
@@ -1334,12 +1297,7 @@ pub(crate) fn ConstructionEditor(
                     let mut stage_or_commit = stage_or_commit.clone();
                     move |mount| {
                         let next_arch = with_mount_style(&active_arch, mount);
-                        let (profile, rim) = if next_arch == EnclosureArchitecture::Tray {
-                            (None, None)
-                        } else {
-                            (active_tray_profile, tray_rim)
-                        };
-                        stage_or_commit(next_arch, profile, rim);
+                        stage_or_commit(next_arch);
                     }
                 },
             }
@@ -1353,14 +1311,14 @@ pub(crate) fn ConstructionEditor(
                     let mut stage_or_commit = stage_or_commit.clone();
                     move |plate| {
                         let next_arch = with_plate_design(&active_arch, plate);
-                        stage_or_commit(next_arch, active_tray_profile, tray_rim);
+                        stage_or_commit(next_arch);
                     }
                 },
             }
-            if compact && matches!(active_arch, EnclosureArchitecture::Tray) {
+            if compact && matches!(active_arch, EnclosureArchitecture::Tray { .. }) {
                 SelectField::<TrayProfile> {
                     label: "Tray profile".to_owned(),
-                    value: effective_tray_profile(active_tray_profile),
+                    value: tray_settings_of(&active_arch).0,
                     options: vec![
                         (TrayProfile::Recessed, "Recessed".to_owned()),
                         (TrayProfile::LowProfile, "Low-profile".to_owned()),
@@ -1370,7 +1328,11 @@ pub(crate) fn ConstructionEditor(
                         let active_arch = active_arch.clone();
                         let mut stage_or_commit = stage_or_commit.clone();
                         move |profile| {
-                            stage_or_commit(active_arch.clone(), Some(profile), None);
+                            let (_, rim_height_mm) = tray_settings_of(&active_arch);
+                            stage_or_commit(EnclosureArchitecture::Tray {
+                                profile,
+                                rim_height_mm,
+                            });
                         }
                     },
                 }
@@ -1391,7 +1353,7 @@ pub(crate) fn ConstructionEditor(
                         let mut stage_or_commit = stage_or_commit.clone();
                         move |next_carrier| {
                             let next_arch = with_carrier(&active_arch, next_carrier);
-                            stage_or_commit(next_arch, active_tray_profile, tray_rim);
+                            stage_or_commit(next_arch);
                         }
                     },
                 }
@@ -1481,34 +1443,29 @@ pub(crate) fn ConstructionEditor(
                     aria_label: "Construction details",
                     disabled: !editable || current_draft.is_some(),
                     match effective_architecture_kind(&config) {
-                        ArchitectureKind::Tray => rsx! {
-                            TraySection {
-                                tray_profile: config.tray_profile,
-                                tray_rim_height: config.tray_rim_height,
-                                send,
+                        ArchitectureKind::Tray => {
+                            let (profile, rim_height_mm) =
+                                tray_settings_of(&config.architecture);
+                            rsx! {
+                                TraySection {
+                                    profile,
+                                    rim_height_mm,
+                                    send,
+                                }
                             }
-                        },
+                        }
                         ArchitectureKind::Gasket => {
-                            let gasket_arch = match config.architecture.as_ref() {
-                                Some(arch @ EnclosureArchitecture::Gasket { .. }) => arch.clone(),
-                                _ => EnclosureArchitecture::Gasket {
-                                    style: GasketStyle::PoronStrip,
-                                    carrier: GasketCarrier::Plate,
-                                    plate_mode: PlateMode::Plated,
-                                    compression: None,
-                                    closure: None,
-                                    two_piece: None,
-                                },
+                            let gasket_arch = match &config.architecture {
+                                arch @ EnclosureArchitecture::Gasket { .. } => arch.clone(),
+                                _ => default_gasket(),
                             };
-                            let tray_profile = config.tray_profile;
-                            let tray_rim_height = config.tray_rim_height;
                             let mut stage_for_gasket = stage_or_commit.clone();
                             rsx! {
                                 GasketSection {
                                     architecture: gasket_arch,
                                     send,
                                     on_architecture_change: move |next| {
-                                        stage_for_gasket(next, tray_profile, tray_rim_height);
+                                        stage_for_gasket(next);
                                     },
                                 }
                             }
@@ -1518,18 +1475,15 @@ pub(crate) fn ConstructionEditor(
                         | ArchitectureKind::BottomMount
                         | ArchitectureKind::IntegratedPlate
                         | ArchitectureKind::TwoPiece => {
-                            if let Some(two_piece) = two_piece_of(config.architecture.as_ref()) {
+                            if let Some(two_piece) = two_piece_of(&config.architecture) {
                                 rsx! { TwoPieceSection { architecture: config.architecture.clone(), two_piece, send } }
                             } else {
                                 rsx! {}
                             }
                         }
                         ArchitectureKind::Sandwich => {
-                            if let Some(arch) = config.architecture.clone() {
-                                rsx! { SandwichSection { arch, send } }
-                            } else {
-                                rsx! {}
-                            }
+                            let arch = config.architecture.clone();
+                            rsx! { SandwichSection { arch, send } }
                         }
                         ArchitectureKind::Auto => rsx! {},
                     }
@@ -1545,7 +1499,7 @@ mod sandwich_preset_tests {
 
     #[test]
     fn default_sandwich_clears_pcb_and_has_upper_bezel() {
-        let Some(EnclosureArchitecture::Sandwich { layers }) =
+        let EnclosureArchitecture::Sandwich { layers } =
             default_architecture(ArchitectureKind::Sandwich)
         else {
             panic!("expected sandwich preset");

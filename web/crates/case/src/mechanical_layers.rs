@@ -217,7 +217,7 @@ pub(crate) fn ContextualLayerInspector(
                 }
             }
             if let Some(thickness) = layer.resolved_body_thickness { p { class: "text-muted-foreground text-sm", "Resolved thickness {thickness:.2} mm." } }
-            if configuration.internal_gasket.is_some()
+            if configuration.architecture.is_gasket()
                 && matches!(layer.role, Some(BodyRole::TopCase | BodyRole::BottomCase))
             {
                 Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm, onclick: move |_| on_select_layer.call(String::new()), "Edit shared closure hardware" }

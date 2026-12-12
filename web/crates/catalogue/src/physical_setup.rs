@@ -101,10 +101,6 @@ impl PhysicalSetupProposal {
             .iter()
             .find(|item| item.id == link.members[1])
             .ok_or("Physical setup mirror instance is unavailable")?;
-        let shared_construction = hardware
-            .shared_construction
-            .clone()
-            .ok_or("Physical setup shared construction is unavailable")?;
         let labels = MirroredHalfLabels {
             source: Some(MirroredHalfLabel {
                 name: Some(source.name.clone()),
@@ -130,7 +126,6 @@ impl PhysicalSetupProposal {
                 physical_setup: Some(MirroredHalfPhysicalSetup {
                     topology: hardware.topology,
                     transport: hardware.transport,
-                    shared_construction,
                     source_instance: source,
                 }),
                 companion_mode: Default::default(),
@@ -349,12 +344,6 @@ fn propose_topology(
     } else {
         HardwareTransport::None
     };
-    hardware.shared_construction = Some(
-        hardware
-            .shared_construction
-            .clone()
-            .unwrap_or_else(|| mechanical.clone()),
-    );
 
     let primary = if let Some(retained) = retained {
         let mut primary = retained.clone();
@@ -812,18 +801,14 @@ fn find_feature(
         }
         MechanicalFeatureKind::ClosureMount => configuration
             .active_closure_mounts()
-            .any(|mount| mount.id == feature_id),
+            .any(|mount| mount.mount.id == feature_id),
         MechanicalFeatureKind::Opening => contains_id(
             configuration.openings.as_deref().unwrap_or_default(),
             |opening| opening.id.as_str(),
             feature_id,
         ),
         MechanicalFeatureKind::GasketSupport => contains_id(
-            configuration
-                .gasket_layout
-                .as_ref()
-                .map(|layout| layout.supports.as_slice())
-                .unwrap_or_default(),
+            configuration.gasket_supports.as_slice(),
             |support| support.id.as_str(),
             feature_id,
         ),
@@ -857,7 +842,7 @@ fn correspondences_between(
         MechanicalFeatureKind::ClosureMount,
         &first_closures,
         &second_closures,
-        |mount| mount.id.as_str(),
+        |mount| mount.mount.id.as_str(),
     ));
     correspondences.extend(correspondences_for(
         MechanicalFeatureKind::Opening,
@@ -867,16 +852,8 @@ fn correspondences_between(
     ));
     correspondences.extend(correspondences_for(
         MechanicalFeatureKind::GasketSupport,
-        first
-            .gasket_layout
-            .as_ref()
-            .map(|layout| layout.supports.as_slice())
-            .unwrap_or_default(),
-        second
-            .gasket_layout
-            .as_ref()
-            .map(|layout| layout.supports.as_slice())
-            .unwrap_or_default(),
+        first.gasket_supports.as_slice(),
+        second.gasket_supports.as_slice(),
         |support| support.id.as_str(),
     ));
     correspondences
