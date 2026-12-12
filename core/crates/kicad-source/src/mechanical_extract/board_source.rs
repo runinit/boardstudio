@@ -114,7 +114,14 @@ pub fn extract_board_source(
             diameter: mount.hole_diameter,
         })
         .collect();
-    Ok((CasePcbSource { contours, slots, drills }, round_drills))
+    Ok((
+        CasePcbSource {
+            contours,
+            slots,
+            drills,
+        },
+        round_drills,
+    ))
 }
 
 fn tab_validation_contour(contour: &CasePcbSourceContour) -> Result<Contour, ArtifactError> {

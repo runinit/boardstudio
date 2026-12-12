@@ -887,7 +887,9 @@ pub fn check_with_fixes(
         let base = details.stock.low;
         let top = details.stock.high;
         check.check_geometry(&details.regions);
-        let nut_floor = (body.role == Some(BodyRole::BottomCase) && config.architecture.is_gasket()).then_some(floor);
+        let nut_floor = (body.role == Some(BodyRole::BottomCase)
+            && config.architecture.is_gasket())
+        .then_some(floor);
         check.openings(&details, base, top, nut_floor);
         check.seats(&details.features, base, top);
         check.hardware(&assembly.generated_hardware);

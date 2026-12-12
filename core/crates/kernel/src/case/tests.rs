@@ -414,6 +414,7 @@ fn mounts_are_claimed_across_regions_and_unclaimed_authored_mounts_are_rejected(
     body.body.pcb_source = Some(crate::model::CasePcbSource {
         contours: vec![],
         slots: vec![],
+        drills: vec![],
     });
     let imported = prepare_body(&body).unwrap();
     assert_eq!(imported.regions[0].mounts, [left]);

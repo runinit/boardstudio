@@ -189,8 +189,24 @@ fn adoption_inventory_keeps_all_source_drills_slots_and_outline_segments() {
             serde_json::from_value(board["pcbSource"].clone()).unwrap();
         let actual_drills: Vec<Mount> =
             serde_json::from_value(board["roundDrills"].clone()).unwrap();
-        assert_eq!(Some(actual_source), literal.body.pcb_source);
-        assert_eq!(Some(actual_drills), literal.body.mounts);
+        // Source drills now live on `pcbSource.drills`; the fixture literals
+        // predate that field, so compare the source with drills stripped and
+        // then check the drills match the round-drill mounts exactly.
+        let mut stripped_source = actual_source.clone();
+        stripped_source.drills.clear();
+        assert_eq!(Some(stripped_source), literal.body.pcb_source);
+        assert_eq!(Some(actual_drills.clone()), literal.body.mounts);
+        assert_eq!(
+            actual_source
+                .drills
+                .iter()
+                .map(|drill| (drill.id.clone(), drill.at, drill.diameter))
+                .collect::<Vec<_>>(),
+            actual_drills
+                .iter()
+                .map(|mount| (mount.id.clone(), mount.at, mount.hole_diameter))
+                .collect::<Vec<_>>()
+        );
         let drills = board["roundDrills"].as_array().unwrap();
         let slots = board["pcbSource"]["slots"].as_array().unwrap();
         assert_eq!(drills.len(), if source.contains("pad-1") { 2 } else { 1 });
