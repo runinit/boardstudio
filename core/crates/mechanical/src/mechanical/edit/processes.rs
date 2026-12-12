@@ -50,8 +50,13 @@ pub(super) fn normalize_processes(
         }
         normalize_process_profile(process);
     }
+    // The screw-closure insert installation follows the top-case process, so it
+    // reconciles only when the change actually affects the relevant method or
+    // process. In particular a gasket `SetArchitecture` carries the user's
+    // explicit closure-hardware choice inside the architecture and must never
+    // clobber it; untouched defaults still follow the process at resolve time
+    // (`prepare_gasket_inputs`).
     if top_level_method_change
-        || matches!(change, MechanicalChange::SetArchitecture(architecture) if architecture.is_gasket())
         || matches!(
             change,
             MechanicalChange::Process(ProcessChange::SetPreset { part_id, .. })

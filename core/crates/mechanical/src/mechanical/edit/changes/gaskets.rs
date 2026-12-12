@@ -39,6 +39,9 @@ pub(super) fn try_apply(
             anchors,
             value,
         }) => {
+            if !crate::mechanical::rules::is_standard_gasket_support_length(*value) {
+                return Err("Cut length must be at least 20 mm in 10 mm increments.".into());
+            }
             validate_gasket_anchor_selection(support_id, anchors, true)?;
             upsert_gasket_anchors(
                 configuration,
@@ -55,6 +58,9 @@ pub(super) fn try_apply(
             anchors,
             value,
         }) => {
+            if !value.is_finite() || *value < 0.5 {
+                return Err("Pad width must be at least 0.5 mm.".into());
+            }
             validate_gasket_anchor_selection(support_id, anchors, true)?;
             upsert_gasket_anchors(
                 configuration,
