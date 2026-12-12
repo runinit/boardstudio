@@ -1,6 +1,6 @@
 //! Continuous straight-run magnetic closure rails (`Bar` and `DiscArray`).
 use super::super::shared::*;
-use super::assembly::{push_prism_pocket, push_round_seat, push_support_prism};
+use crate::mechanical::shell_builder::ShellBuilder;
 use super::constants::{OFFSET_GRID_ALLOWANCE, TAB_MARGIN};
 use super::placement::{self, Run};
 use super::state::InternalGasket;
@@ -962,7 +962,7 @@ impl InternalGasket<'_> {
                 anchor: rail.anchor,
             };
             let land_idx = bottom_features.len();
-            push_support_prism(
+            ShellBuilder::push_support_prism(
                 bottom_features,
                 format!("magnet-rail-land:{}:{land_idx}", rail.id),
                 self.rail_land_poly(&c, rail.length, &spec, 0.0),
@@ -978,7 +978,7 @@ impl InternalGasket<'_> {
                         MagneticRailEndCap::Square => false,
                     };
                     let lower_idx = bottom_features.len();
-                    push_prism_pocket(
+                    ShellBuilder::push_prism_pocket(
                         bottom_features,
                         format!("magnet-rail-lower:{}:{lower_idx}", rail.id),
                         bar_channel_ring(
@@ -994,7 +994,7 @@ impl InternalGasket<'_> {
                         Some(FeatureSemantic::MagnetRail),
                     );
                     let upper_idx = top_features.len();
-                    push_prism_pocket(
+                    ShellBuilder::push_prism_pocket(
                         top_features,
                         format!("magnet-rail-upper:{}:{upper_idx}", rail.id),
                         bar_channel_ring(
@@ -1040,7 +1040,7 @@ impl InternalGasket<'_> {
                 MagneticRailProfile::DiscArray { .. } => {
                     for (index, &disc_at) in rail.disc_centers.iter().enumerate() {
                         let lower_idx = bottom_features.len();
-                        push_round_seat(
+                        ShellBuilder::push_round_seat(
                             bottom_features,
                             format!("magnet-rail-disc-lower:{}:{index}:{lower_idx}", rail.id),
                             disc_at,
@@ -1050,7 +1050,7 @@ impl InternalGasket<'_> {
                             Some(FeatureSemantic::MagnetRail),
                         );
                         let upper_idx = top_features.len();
-                        push_round_seat(
+                        ShellBuilder::push_round_seat(
                             top_features,
                             format!("magnet-rail-disc-upper:{}:{index}:{upper_idx}", rail.id),
                             disc_at,

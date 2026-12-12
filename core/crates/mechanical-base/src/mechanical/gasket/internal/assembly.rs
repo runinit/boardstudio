@@ -29,109 +29,6 @@ fn semantic_for(
     semantics.remove(op_id)
 }
 
-pub(super) fn push_support_prism(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    points: Vec<Vec2>,
-    z: f64,
-    height: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::UnionPrism {
-        semantic,
-        id,
-        ring: ExactRing::from_polygon(&points),
-        z_min: z,
-        z_max: z + height,
-        allow_exterior: false,
-    });
-}
-
-pub(super) fn push_round_seat(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    at: Vec2,
-    z: f64,
-    height: f64,
-    diameter: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::SubtractCylinder {
-        semantic,
-        id,
-        at,
-        radius: diameter / 2.0,
-        z_min: z,
-        z_max: z + height,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_conical_seat(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    at: Vec2,
-    z: f64,
-    height: f64,
-    diameter: f64,
-    end_diameter: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    if diameter == end_diameter {
-        ops.push(BodyOp::SubtractCylinder {
-            semantic,
-            id,
-            at,
-            radius: diameter / 2.0,
-            z_min: z,
-            z_max: z + height,
-        });
-    } else {
-        ops.push(BodyOp::SubtractCone {
-            semantic,
-            id,
-            at,
-            r_bottom: diameter / 2.0,
-            r_top: end_diameter / 2.0,
-            z_min: z,
-            z_max: z + height,
-        });
-    }
-}
-
-pub(super) fn push_prism_pocket(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    ring: ExactRing,
-    z: f64,
-    height: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::SubtractPrism {
-        semantic,
-        id,
-        ring,
-        z_min: z,
-        z_max: z + height,
-    });
-}
-
-fn push_opening(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    points: Vec<Vec2>,
-    z: f64,
-    height: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::SubtractPrism {
-        semantic,
-        id,
-        ring: ExactRing::from_polygon(&points),
-        z_min: z,
-        z_max: z + height,
-    });
-}
 
 impl InternalGasket<'_> {
     /// Floor hard-stop bosses beneath component-free PCB zones. Each stop tops
@@ -274,7 +171,7 @@ impl InternalGasket<'_> {
         };
         for (stop_id, disc) in stops {
             let idx = bottom.body.ops.len();
-            push_support_prism(
+            ShellBuilder::push_support_prism(
                 &mut bottom.body.ops,
                 format!("{stop_id}:{idx}"),
                 disc,
@@ -499,7 +396,7 @@ impl InternalGasket<'_> {
                 continue;
             }
             let retainer_idx = shells.bottom_features.len();
-            push_support_prism(
+            ShellBuilder::push_support_prism(
                 &mut shells.bottom_features,
                 format!("retainer:{id}:{retainer_idx}"),
                 shelf,
@@ -524,7 +421,7 @@ impl InternalGasket<'_> {
         };
         for (id, c, length, width) in chosen {
             let tower_idx = shells.bottom_features.len();
-            push_support_prism(
+            ShellBuilder::push_support_prism(
                 &mut shells.bottom_features,
                 format!("tower:{id}:{tower_idx}"),
                 rectangle(
@@ -578,7 +475,7 @@ impl InternalGasket<'_> {
                         .compressed
                         .clamp(0.2, (env.contact - env.floor_z).max(0.2));
                     let lower_idx = shells.bottom_features.len();
-                    push_round_seat(
+                    ShellBuilder::push_round_seat(
                         &mut shells.bottom_features,
                         format!("tadpole-seat-lower:{id}:{lower_idx}"),
                         pin_at,
@@ -588,7 +485,7 @@ impl InternalGasket<'_> {
                         Some(FeatureSemantic::GasketSeat),
                     );
                     let upper_idx = shells.top_features.len();
-                    push_round_seat(
+                    ShellBuilder::push_round_seat(
                         &mut shells.top_features,
                         format!("tadpole-seat-upper:{id}:{upper_idx}"),
                         pin_at,
@@ -713,7 +610,7 @@ impl InternalGasket<'_> {
         for (index, opening) in openings.into_iter().enumerate() {
             let key = format!("opening:{index}");
             let idx = ops.len();
-            push_opening(
+            ShellBuilder::push_opening(
                 ops,
                 format!("{key}:{idx}"),
                 opening.points,

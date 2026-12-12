@@ -1,6 +1,6 @@
 //! Closure-style feature builders: screw-land and magnetic-closure features.
 use super::super::shared::*;
-use super::assembly::{push_conical_seat, push_round_seat, push_support_prism};
+use crate::mechanical::shell_builder::ShellBuilder;
 use super::constants::*;
 use super::envelope::closure_land;
 use super::state::InternalGasket;
@@ -20,7 +20,7 @@ impl InternalGasket<'_> {
         for (id, c) in &self.closures {
             let at = add(c.at, scale(c.normal, env.front + env.closure_radius));
             let land_idx = bottom_features.len();
-            push_support_prism(
+            ShellBuilder::push_support_prism(
                 bottom_features,
                 format!("land:{id}:{land_idx}"),
                 closure_land(c, env, 0., self.settings.tolerance),
@@ -29,7 +29,7 @@ impl InternalGasket<'_> {
                 None,
             );
             let bore_idx = bottom_features.len();
-            push_round_seat(
+            ShellBuilder::push_round_seat(
                 bottom_features,
                 format!("bore:{id}:{bore_idx}"),
                 at,
@@ -44,7 +44,7 @@ impl InternalGasket<'_> {
             };
             let head_id = format!("head:{id}:{}", bottom_features.len());
             match hardware.head_profile {
-                ScrewHeadProfile::Flat => push_round_seat(
+                ScrewHeadProfile::Flat => ShellBuilder::push_round_seat(
                     bottom_features,
                     head_id,
                     at,
@@ -53,7 +53,7 @@ impl InternalGasket<'_> {
                     hardware.head_diameter,
                     Some(head_semantic),
                 ),
-                ScrewHeadProfile::Countersunk => push_conical_seat(
+                ScrewHeadProfile::Countersunk => ShellBuilder::push_conical_seat(
                     bottom_features,
                     head_id,
                     at,
@@ -68,7 +68,7 @@ impl InternalGasket<'_> {
                 let boss_front = env.front + env.closure_radius - env.boss_radius;
                 let boss_outer = env.front + env.closure_radius + env.boss_radius;
                 let boss_idx = top_features.len();
-                push_support_prism(
+                ShellBuilder::push_support_prism(
                     top_features,
                     format!("closure-boss:{id}:{boss_idx}"),
                     rectangle(c, 2. * env.boss_radius, -boss_front, boss_outer),
@@ -106,7 +106,7 @@ impl InternalGasket<'_> {
                 )
             };
             let seat_idx = top_features.len();
-            push_round_seat(
+            ShellBuilder::push_round_seat(
                 top_features,
                 format!("{seat}:{id}:{seat_idx}"),
                 at,
@@ -116,7 +116,7 @@ impl InternalGasket<'_> {
                 Some(seat_semantic),
             );
             let lead_idx = top_features.len();
-            push_conical_seat(
+            ShellBuilder::push_conical_seat(
                 top_features,
                 format!("{seat}-lead:{id}:{lead_idx}"),
                 at,
@@ -182,7 +182,7 @@ impl InternalGasket<'_> {
         for (id, c) in &self.closures {
             let at = self.magnet_center(c);
             let land_idx = bottom_features.len();
-            push_support_prism(
+            ShellBuilder::push_support_prism(
                 bottom_features,
                 format!("magnet-land:{id}:{land_idx}"),
                 self.closure_land_poly(c, 0., self.settings.tolerance),
@@ -191,7 +191,7 @@ impl InternalGasket<'_> {
                 None,
             );
             let lower_idx = bottom_features.len();
-            push_round_seat(
+            ShellBuilder::push_round_seat(
                 bottom_features,
                 format!("magnet-pocket-lower:{id}:{lower_idx}"),
                 at,
@@ -201,7 +201,7 @@ impl InternalGasket<'_> {
                 Some(FeatureSemantic::MagnetPocket),
             );
             let upper_idx = top_features.len();
-            push_round_seat(
+            ShellBuilder::push_round_seat(
                 top_features,
                 format!("magnet-pocket-upper:{id}:{upper_idx}"),
                 at,

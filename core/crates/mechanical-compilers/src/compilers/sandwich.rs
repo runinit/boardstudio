@@ -3,7 +3,7 @@ use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, ShellSpec, apply_opening_allowance,
     bottom_shell, closure_joint, flat_body, flat_shell, push_built, push_issue, push_opening_ops,
 };
-use super::two_piece::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
+use super::shared::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
 use crate::mechanical::{dfm, joints::JointKind, placement};
 use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
