@@ -5,7 +5,9 @@ use super::super::inputs::{effective_document_with_contours, effective_inputs};
 use super::projection::project_changed;
 use super::types::{instance_configuration_mut, pair_at, pair_owner_ids, physical_hardware};
 use crate::model::*;
-use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+use boardstudio_model::mechanical::change::{
+    MechanicalChange, MechanicalEdit, MechanicalTarget, PairChange,
+};
 
 /// Applies one per-feature lifecycle action and projects the result.
 pub(super) fn apply_feature_lifecycle(
@@ -14,19 +16,19 @@ pub(super) fn apply_feature_lifecycle(
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
     let changed = match &edit.change {
-        MechanicalChange::MakeFeatureLocal {
+        MechanicalChange::Pair(PairChange::MakeFeatureLocal {
             feature_id,
             instance_id,
-        } => make_feature_local(doc, board_contours, feature_id, instance_id)?,
-        MechanicalChange::OmitFeatureMember {
+        }) => make_feature_local(doc, board_contours, feature_id, instance_id)?,
+        MechanicalChange::Pair(PairChange::OmitFeatureMember {
             feature_id,
             instance_id,
-        } => omit_feature_member(doc, board_contours, feature_id, instance_id)?,
-        MechanicalChange::RejoinFeatureMember {
+        }) => omit_feature_member(doc, board_contours, feature_id, instance_id)?,
+        MechanicalChange::Pair(PairChange::RejoinFeatureMember {
             feature_id,
             instance_id,
             source_instance_id,
-        } => rejoin_feature_member(
+        }) => rejoin_feature_member(
             doc,
             board_contours,
             feature_id,

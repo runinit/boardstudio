@@ -221,13 +221,15 @@ fn sync_mirrored_mechanical_pair(
         target: crate::mechanical::MechanicalTarget::Instance {
             instance_id: source_instance_id.to_owned(),
         },
-        change: crate::mechanical::MechanicalChange::LinkMirrorPair {
-            pair_id: pair_id.to_owned(),
-            members: [source_instance_id.to_owned(), mirror_instance_id.to_owned()],
-            mapping,
-            construction_source: source_instance_id.to_owned(),
-            correspondences: feature_correspondences(&mirror_inputs.configuration),
-        },
+        change: crate::mechanical::MechanicalChange::Pair(
+            crate::mechanical::change::PairChange::Link {
+                pair_id: pair_id.to_owned(),
+                members: [source_instance_id.to_owned(), mirror_instance_id.to_owned()],
+                mapping,
+                construction_source: source_instance_id.to_owned(),
+                correspondences: feature_correspondences(&mirror_inputs.configuration),
+            },
+        ),
         mounting_hole: mounting_hole.cloned().map(Box::new),
     };
     changed.extend(crate::mechanical::edit::apply_with_ledger(

@@ -1,7 +1,6 @@
 use super::*;
 use crate::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalFeatureCorrespondence,
-    MechanicalMountCollection,
+    MechanicalChange, MechanicalDimension, MechanicalFeatureCorrespondence, MountCollection,
 };
 use crate::mechanical::{effective_inputs, features};
 use crate::model::{
@@ -1874,7 +1873,7 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
     apply_change(
         &mut doc,
         MechanicalChange::SetMountCollection {
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
             mounts: vec![mount("m1", 2.0, 2.0), mount("m2", 10.0, 2.0)],
         },
     )
@@ -1902,7 +1901,7 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
     apply_change(
         &mut doc,
         MechanicalChange::SetMountCollection {
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
             mounts: vec![mount("m1", 2.0, 2.0)],
         },
     )
@@ -1915,7 +1914,7 @@ fn closure_mount_pins_store_deduplicate_and_prune_on_mount_removal() {
     apply_change(
         &mut doc,
         MechanicalChange::RemoveMount {
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
             mount_id: "m1".into(),
         },
     )
@@ -3186,7 +3185,7 @@ fn mount_positions_enforce_the_coordinate_limit() {
     let error = apply_change(
         &mut doc,
         MechanicalChange::SetMountCollection {
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
             mounts: vec![mount(limit + 1.0, 0.0)],
         },
     )
@@ -3196,7 +3195,7 @@ fn mount_positions_enforce_the_coordinate_limit() {
     apply_change(
         &mut doc,
         MechanicalChange::SetMountCollection {
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
             mounts: vec![mount(limit, -limit)],
         },
     )
@@ -3215,7 +3214,7 @@ fn mount_positions_enforce_the_coordinate_limit() {
             apply_change(
                 &mut doc,
                 MechanicalChange::SetMountPosition {
-                    collection: MechanicalMountCollection::Suspension,
+                    collection: MountCollection::Suspension,
                     mount_id: "m".into(),
                     at,
                 },
@@ -3227,7 +3226,7 @@ fn mount_positions_enforce_the_coordinate_limit() {
     apply_change(
         &mut doc,
         MechanicalChange::SetMountPosition {
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
             mount_id: "m".into(),
             at: Vec2 { x: 1.0, y: 2.0 },
         },
@@ -3245,7 +3244,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
         apply_change(
             &mut doc,
             MechanicalChange::AddMount {
-                collection: MechanicalMountCollection::Closure,
+                collection: MountCollection::Closure,
             },
         )
         .is_err()
@@ -3254,7 +3253,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
         apply_change(
             &mut doc,
             MechanicalChange::SetMountCollection {
-                collection: MechanicalMountCollection::Closure,
+                collection: MountCollection::Closure,
                 mounts: vec![stale_closure_mount("closure:x")],
             },
         )
@@ -3264,7 +3263,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     apply_change(
         &mut doc,
         MechanicalChange::AddMount {
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
         },
     )
     .unwrap();
@@ -3282,7 +3281,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
         apply_change(
             &mut screws,
             MechanicalChange::AddMount {
-                collection: MechanicalMountCollection::Closure,
+                collection: MountCollection::Closure,
             },
         )
         .is_err(),
@@ -3291,7 +3290,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     apply_change(
         &mut screws,
         MechanicalChange::SetMountCollection {
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
             mounts: vec![stale_closure_mount("closure:outline-0:0")],
         },
     )
@@ -3313,7 +3312,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     apply_change(
         &mut magnets,
         MechanicalChange::SetMountCollection {
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
             mounts: vec![stale_closure_mount("magnet:outline-0:0")],
         },
     )
@@ -3329,7 +3328,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
         apply_change(
             &mut legacy,
             MechanicalChange::RemoveMount {
-                collection: MechanicalMountCollection::Suspension,
+                collection: MountCollection::Suspension,
                 mount_id: "case-mechanical-mount-9".into(),
             },
         )
@@ -3341,7 +3340,7 @@ fn ring_bound_gasket_closures_stay_restricted_while_screws_are_placeable() {
     apply_change(
         &mut rigid,
         MechanicalChange::RemoveMount {
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
             mount_id: "case-mechanical-mount-9".into(),
         },
     )

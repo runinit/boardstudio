@@ -16,7 +16,9 @@ use super::types::{
 };
 use crate::mechanical::profiles::default_configuration;
 use crate::model::*;
-use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+use boardstudio_model::mechanical::change::{
+    MechanicalChange, MechanicalEdit, MechanicalTarget, PairChange,
+};
 
 /// Writes the effective configuration back to the target's stored slot.
 ///
@@ -494,13 +496,13 @@ pub(super) fn link_mirror_pair(
     _board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
-    let MechanicalChange::LinkMirrorPair {
+    let MechanicalChange::Pair(PairChange::Link {
         pair_id,
         members,
         mapping,
         construction_source,
         correspondences,
-    } = &edit.change
+    }) = &edit.change
     else {
         return Err("The link operation was dispatched with another change.".into());
     };
@@ -950,7 +952,7 @@ pub(super) fn unlink_mirror_pair(
     _board_id: &str,
     edit: &MechanicalEdit,
 ) -> Result<Vec<String>, String> {
-    let MechanicalChange::UnlinkMirrorPair { instance_id } = &edit.change else {
+    let MechanicalChange::Pair(PairChange::Unlink { instance_id }) = &edit.change else {
         return Err("The unlink operation was dispatched with another change.".into());
     };
     let pair_index = pair_index(doc, instance_id).ok_or_else(|| {

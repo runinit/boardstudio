@@ -56,7 +56,7 @@ fn mount(id: &str, at: Vec2, hole: f64, boss: f64, height: Option<f64>) -> Mount
 fn closure(id: &str, at: Vec2) -> PlacementItem {
     PlacementItem::Mount {
         mount: mount(id, at, 2.2, 4.0, None),
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     }
 }
 
@@ -67,14 +67,14 @@ fn plain_hole(id: &str, at: Vec2) -> PlacementItem {
             boss_diameter: None,
             ..mount(id, at, 2.2, 0.0, None)
         },
-        collection: MechanicalMountCollection::Suspension,
+        collection: MountCollection::Suspension,
     }
 }
 
 fn suspension(id: &str, at: Vec2) -> PlacementItem {
     PlacementItem::Mount {
         mount: mount(id, at, 2.2, 4.0, None),
-        collection: MechanicalMountCollection::Suspension,
+        collection: MountCollection::Suspension,
     }
 }
 
@@ -123,7 +123,7 @@ fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
     let evaluator = evaluator(snapshot(), &empty_document());
     let m2 = PlacementItem::Mount {
         mount: mount("m2", v(5.0, 5.0), 2.2, 4.0, Some(3.0)),
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     let Some(PlacementGeometry::ScrewBore(bore)) = evaluator.geometry(&m2) else {
         panic!("closure mount must yield a screw bore");
@@ -131,7 +131,7 @@ fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
     assert_eq!(bore.thread, ScrewThread::M2);
     assert_eq!(bore.thread.label(), "M2");
     assert_eq!(bore.board_id, "board");
-    assert_eq!(bore.collection, MechanicalMountCollection::Closure);
+    assert_eq!(bore.collection, MountCollection::Closure);
     assert_point(bore.at, v(5.0, 5.0));
     assert_close(bore.bore_radius, 1.1);
     assert_close(bore.outer_radius, 2.0);
@@ -144,7 +144,7 @@ fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
             boss_diameter: None,
             ..mount("m3", v(50.0, 30.0), 3.2, 0.0, None)
         },
-        collection: MechanicalMountCollection::Suspension,
+        collection: MountCollection::Suspension,
     };
     let Some(PlacementGeometry::ScrewBore(bore)) = evaluator.geometry(&m3) else {
         panic!("suspension hole must yield a screw bore");
@@ -158,7 +158,7 @@ fn screw_bores_report_full_size_m2_and_m3_geometry_per_board() {
 
     let degenerate = PlacementItem::Mount {
         mount: mount("bad", v(f64::NAN, 0.0), 2.2, 4.0, None),
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     assert_eq!(evaluator.geometry(&degenerate), None);
 }
@@ -567,11 +567,11 @@ fn draft_siblings_replace_accepted_mounts_and_retired_hardware_is_ignored() {
     snapshot.mounts = vec![
         (
             mount("old", v(30.0, 30.0), 2.2, 4.0, None),
-            MechanicalMountCollection::Suspension,
+            MountCollection::Suspension,
         ),
         (
             mount("kept", v(70.0, 30.0), 2.2, 4.0, None),
-            MechanicalMountCollection::Closure,
+            MountCollection::Closure,
         ),
     ];
     // The accepted mount's own hardware keepout stays in the snapshot.
@@ -761,7 +761,7 @@ fn commit_edits_batch_every_changed_collection_and_linked_support() {
     let MechanicalChange::SetMountCollection { collection, mounts } = &edits[0].change else {
         panic!("{:?}", edits[0].change);
     };
-    assert_eq!(*collection, MechanicalMountCollection::Closure);
+    assert_eq!(*collection, MountCollection::Closure);
     assert_eq!(
         mounts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["c1", "c2"]
@@ -854,7 +854,7 @@ fn applying_a_draft_commits_all_edits_atomically_or_nothing() {
     failing.push(MechanicalEdit {
         target: board_target(),
         change: MechanicalChange::SetMountPosition {
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
             mount_id: "missing".into(),
             at: v(1.0, 1.0),
         },
@@ -1104,7 +1104,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
         edits.iter().any(|edit| matches!(
             &edit.change,
             MechanicalChange::SetMountCollection {
-                collection: MechanicalMountCollection::Closure,
+                collection: MountCollection::Closure,
                 ..
             }
         )),
@@ -1143,7 +1143,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
             at: off_track,
             ..seed.clone()
         },
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     draft.place(off_item.clone());
     let off_eval = evaluator.evaluate_item(&draft, &off_item);
@@ -1167,7 +1167,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
             at: snapped,
             ..seed.clone()
         },
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     draft.place(snapped_item.clone());
     let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
@@ -1215,7 +1215,7 @@ fn gasket_screw_closure_snaps_to_eligible_sites_and_off_track_screw_blocks() {
             &[MechanicalEdit {
                 target: board_target(),
                 change: MechanicalChange::SetMountCollection {
-                    collection: MechanicalMountCollection::Closure,
+                    collection: MountCollection::Closure,
                     mounts,
                 },
                 mounting_hole: Some(Box::new(mounting_hole_template())),
@@ -1854,7 +1854,7 @@ fn discrete_magnet_pins_persist_only_for_dragged_sites_across_apply_and_reopen()
     let mut next = base.clone();
     next.place(PlacementItem::Mount {
         mount: moved_mount,
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     });
 
     let target = MechanicalTarget::Board {
@@ -1944,7 +1944,7 @@ fn discrete_magnet_drag_apply_allows_subsequent_diameter_clearance_and_wall_edit
     let mut next = base.clone();
     next.place(PlacementItem::Mount {
         mount: moved_mount,
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     });
     let edits = next.commit_edits(&base, &target, Some(&mounting_hole_template()));
     apply_batch_with_ledger(
@@ -2569,7 +2569,7 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
             at: off_perimeter,
             ..mount.clone()
         },
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     draft.place(off_item.clone());
     let off_eval = evaluator.evaluate_item(&draft, &off_item);
@@ -2589,7 +2589,7 @@ fn discrete_magnet_off_perimeter_site_is_flagged_and_snap_closure_site_recovers_
             at: snapped,
             ..mount.clone()
         },
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     draft.place(snapped_item.clone());
     let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);
@@ -2703,7 +2703,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
             at: site_in_b,
             ..mount_a.clone()
         },
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     draft.place(cross_region_item.clone());
     let cross_eval = evaluator.evaluate_item(&draft, &cross_region_item);
@@ -2753,7 +2753,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
                     at: site.center,
                     ..mount_a.clone()
                 },
-                collection: MechanicalMountCollection::Closure,
+                collection: MountCollection::Closure,
             };
             let mut probe_draft = draft.clone();
             probe_draft.place(probe_item.clone());
@@ -2775,7 +2775,7 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
             at: snapped_a,
             ..mount_a.clone()
         },
-        collection: MechanicalMountCollection::Closure,
+        collection: MountCollection::Closure,
     };
     draft.place(snapped_item.clone());
     let snapped_eval = evaluator.evaluate_item(&draft, &snapped_item);

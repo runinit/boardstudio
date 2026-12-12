@@ -13,7 +13,7 @@ use crate::mechanical::stack;
 use crate::mechanical::types::{MechanicalResolver, expanded_outline};
 use crate::model::*;
 use boardstudio_core_kernel::geometry::tessellate_exact_ring;
-use boardstudio_model::mechanical::change::MechanicalMountCollection;
+use boardstudio_model::mechanical::change::MountCollection;
 
 /// Cached, immutable clearance context for one accepted `(scope, revision)`.
 pub(super) fn build_live_snapshot_impl(
@@ -106,11 +106,11 @@ pub(super) fn build_live_snapshot_impl(
     let is_gasket = gasket_spec.is_some();
     let magnetic_shell = gasket_spec
         .and_then(|spec| derive_magnetic_shell(&config, spec, assembly, &outer, document.revision));
-    let mut mounts: Vec<(Mount, MechanicalMountCollection)> = config
+    let mut mounts: Vec<(Mount, MountCollection)> = config
         .mounts
         .iter()
         .cloned()
-        .map(|mount| (mount, MechanicalMountCollection::Suspension))
+        .map(|mount| (mount, MountCollection::Suspension))
         .collect();
     let effective_closures = config.effective_closure_mounts();
     let mut closure_mounts: Vec<ClosureMount> = effective_closures.clone().unwrap_or_default();
@@ -136,7 +136,7 @@ pub(super) fn build_live_snapshot_impl(
             if let Some(region_id) = closure.region_id {
                 closure_regions.insert(closure.mount.id.clone(), region_id);
             }
-            mounts.push((closure.mount, MechanicalMountCollection::Closure));
+            mounts.push((closure.mount, MountCollection::Closure));
         }
     }
     let (travel_down, travel_up, travel_tolerance) = gasket_spec.map_or((0.0, 0.0, 0.0), |spec| {

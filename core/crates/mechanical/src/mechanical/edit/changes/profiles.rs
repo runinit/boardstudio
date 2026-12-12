@@ -5,7 +5,7 @@ use super::super::validation::{
 };
 use crate::mechanical::profiles::inferred_switch_family;
 use crate::model::*;
-use boardstudio_model::mechanical::change::MechanicalChange;
+use boardstudio_model::mechanical::change::{MechanicalChange, ProfileChange};
 
 /// Applies one change in this domain, or `None` when another domain owns it.
 pub(super) fn try_apply(
@@ -16,10 +16,10 @@ pub(super) fn try_apply(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::AssignSwitchProfile {
+        MechanicalChange::Profile(ProfileChange::AssignSwitch {
             definition_id,
             family,
-        } => {
+        }) => {
             validate_profile_target(
                 document,
                 board_id,
@@ -59,10 +59,10 @@ pub(super) fn try_apply(
             configuration.profiles.push(profile);
             changed.push(definition_id.clone());
         }
-        MechanicalChange::AssignStabilizerProfile {
+        MechanicalChange::Profile(ProfileChange::AssignStabilizer {
             definition_id,
             source,
-        } => {
+        }) => {
             if !matches!(
                 source,
                 MechanicalBuiltinProfile::MxStab2u | MechanicalBuiltinProfile::MxStab625u
@@ -88,7 +88,7 @@ pub(super) fn try_apply(
             configuration.profiles.push(profile);
             changed.push(definition_id.clone());
         }
-        MechanicalChange::AssignImportedGeometryProfile { definition_id } => {
+        MechanicalChange::Profile(ProfileChange::AssignImportedGeometry { definition_id }) => {
             let (part, definition) = validate_profile_target(
                 document,
                 board_id,
@@ -116,7 +116,7 @@ pub(super) fn try_apply(
             });
             changed.push(definition_id.clone());
         }
-        MechanicalChange::UpdateProfile(next) => {
+        MechanicalChange::Profile(ProfileChange::Update(next)) => {
             if configuration.board_id != board_id {
                 return Err("The mechanical configuration belongs to another board.".into());
             }
@@ -187,7 +187,7 @@ pub(super) fn try_apply(
             *profile = next.clone();
             changed.push(definition_id);
         }
-        MechanicalChange::RemoveProfile { definition_id } => {
+        MechanicalChange::Profile(ProfileChange::Remove { definition_id }) => {
             if configuration.board_id != board_id {
                 return Err("The mechanical configuration belongs to another board.".into());
             }
@@ -200,10 +200,10 @@ pub(super) fn try_apply(
             }
             changed.push(definition_id.clone());
         }
-        MechanicalChange::SetSwitchFamily {
+        MechanicalChange::Profile(ProfileChange::SetSwitchFamily {
             definition_id,
             family,
-        } => {
+        }) => {
             if !configuration
                 .profiles
                 .iter()

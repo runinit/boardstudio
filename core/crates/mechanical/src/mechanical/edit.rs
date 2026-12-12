@@ -14,7 +14,9 @@
 use crate::model::*;
 
 use super::inputs::effective_inputs_inner;
-use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
+use boardstudio_model::mechanical::change::{
+    MechanicalChange, MechanicalEdit, MechanicalTarget, OpeningChange, PairChange, ProcessChange,
+};
 
 mod changes;
 mod closures;
@@ -343,12 +345,12 @@ fn collect_dependent_changes(
         let is_direct_process_edit = edits.iter().any(|edit| {
             matches!(
                 edit.change,
-                MechanicalChange::AddProcessOverride { .. }
-                    | MechanicalChange::RemoveProcessOverride { .. }
-                    | MechanicalChange::SetProcessMethod { .. }
-                    | MechanicalChange::SetProcessMaterial { .. }
-                    | MechanicalChange::SetManufacturingPreset { .. }
-                    | MechanicalChange::SetProcessThickness { .. }
+                MechanicalChange::Process(ProcessChange::AddOverride { .. })
+                    | MechanicalChange::Process(ProcessChange::RemoveOverride { .. })
+                    | MechanicalChange::Process(ProcessChange::SetMethod { .. })
+                    | MechanicalChange::Process(ProcessChange::SetMaterial { .. })
+                    | MechanicalChange::Process(ProcessChange::SetPreset { .. })
+                    | MechanicalChange::Process(ProcessChange::SetThickness { .. })
             )
         });
         if !is_direct_process_edit && before.part_processes != after.part_processes {
@@ -562,21 +564,18 @@ fn addressed_entity_is_gone(
             .is_some_and(|entry| entry.vertices.iter().any(|v| v.id == vertex_id))
     };
     match change {
-        MechanicalChange::RemoveOpening { opening_id }
-        | MechanicalChange::AddOpeningVertex { opening_id } => !opening(opening_id),
-        MechanicalChange::RemoveOpeningVertex {
-            opening_id,
-            vertex_id,
-        } => !opening(opening_id) || !vertex(opening_id, vertex_id),
-        MechanicalChange::SetOpeningDimension {
-            opening_id,
-            vertex_id,
-            ..
-        } => {
+        MechanicalChange::Opening(OpeningChange::Remove { opening_id })
+        | MechanicalChange::Opening(OpeningChange::AddVertex { opening_id }) => {
             !opening(opening_id)
-                || vertex_id
-                    .as_deref()
-                    .is_some_and(|vertex_id| !vertex(opening_id, vertex_id))
+        }
+        MechanicalChange::Opening(OpeningChange::RemoveVertex {
+            opening_id,
+            vertex_id,
+        }) => !opening(opening_id) || !vertex(opening_id, vertex_id),
+        MechanicalChange::Opening(OpeningChange::SetBottomZ { opening_id, .. })
+        | MechanicalChange::Opening(OpeningChange::SetHeight { opening_id, .. })
+        | MechanicalChange::Opening(OpeningChange::SetVertexPosition { opening_id, .. }) => {
+            !opening(opening_id)
         }
         _ => false,
     }
@@ -615,16 +614,16 @@ fn apply_staged(
         MechanicalChange::InitializeClosures => {
             initialize_closures(doc, board_contours, &edit.target, &board_id, edit)
         }
-        MechanicalChange::LinkMirrorPair { .. } => link_mirror_pair(doc, &board_id, edit),
-        MechanicalChange::UnlinkMirrorPair { .. } => {
+        MechanicalChange::Pair(PairChange::Link { .. }) => link_mirror_pair(doc, &board_id, edit),
+        MechanicalChange::Pair(PairChange::Unlink { .. }) => {
             unlink_mirror_pair(doc, board_contours, &board_id, edit)
         }
-        MechanicalChange::RemovePhysicalInstance => {
+        MechanicalChange::Pair(PairChange::RemovePhysicalInstance) => {
             remove_physical_instance(doc, board_contours, edit)
         }
-        MechanicalChange::MakeFeatureLocal { .. }
-        | MechanicalChange::OmitFeatureMember { .. }
-        | MechanicalChange::RejoinFeatureMember { .. } => {
+        MechanicalChange::Pair(PairChange::MakeFeatureLocal { .. })
+        | MechanicalChange::Pair(PairChange::OmitFeatureMember { .. })
+        | MechanicalChange::Pair(PairChange::RejoinFeatureMember { .. }) => {
             apply_feature_lifecycle(doc, board_contours, edit)
         }
         change => apply_settings(doc, board_contours, edit, change, &board_id, identities),

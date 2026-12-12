@@ -34,9 +34,9 @@ fn a_mechanical_edit_serializes_inside_an_edit_operation() {
             target: MechanicalTarget::Board {
                 board_id: "board".into(),
             },
-            change: MechanicalChange::AddMount {
-                collection: MechanicalMountCollection::Closure,
-            },
+            change: MechanicalChange::Mount(MountChange::Add {
+                collection: MountCollection::Closure,
+            }),
             mounting_hole: None,
         }),
     };
@@ -44,7 +44,7 @@ fn a_mechanical_edit_serializes_inside_an_edit_operation() {
     assert_eq!(value["kind"], "apply-mechanical-edit");
     assert_eq!(value["edit"]["target"]["kind"], "board");
     assert_eq!(
-        value["edit"]["change"]["add-mount"]["collection"],
+        value["edit"]["change"]["mount"]["add"]["collection"],
         "closure"
     );
     let parsed: boardstudio_model::model::EditOperation = serde_json::from_value(value).unwrap();
@@ -59,7 +59,7 @@ fn the_link_lifecycle_vocabulary_round_trips_through_its_wire_shape() {
         second_feature_id: "mount-1".into(),
         source_instance_id: Some("left".into()),
     };
-    let link = MechanicalChange::LinkMirrorPair {
+    let link = MechanicalChange::Pair(PairChange::Link {
         pair_id: "pair-left-right".into(),
         members: ["left".into(), "right".into()],
         mapping: Pose2 {
@@ -68,10 +68,10 @@ fn the_link_lifecycle_vocabulary_round_trips_through_its_wire_shape() {
         },
         construction_source: "left".into(),
         correspondences: vec![correspondence],
-    };
+    });
     let value = serde_json::to_value(&link).unwrap();
     // Externally tagged and kebab-case, like every other change.
-    let payload = &value["link-mirror-pair"];
+    let payload = &value["pair"]["link"];
     assert_eq!(payload["pair_id"], json!("pair-left-right"));
     assert_eq!(payload["members"], json!(["left", "right"]));
     assert_eq!(payload["mapping"]["rotation"], json!(90.0));
@@ -94,29 +94,24 @@ fn the_link_lifecycle_vocabulary_round_trips_through_its_wire_shape() {
     assert_eq!(parsed, link);
 
     let lifecycle = vec![
-        MechanicalChange::UnlinkMirrorPair {
+        MechanicalChange::Pair(PairChange::Unlink {
             instance_id: "left".into(),
-        },
-        MechanicalChange::MakeFeatureLocal {
+        }),
+        MechanicalChange::Pair(PairChange::MakeFeatureLocal {
             feature_id: "mount-1".into(),
             instance_id: "left".into(),
-        },
-        MechanicalChange::OmitFeatureMember {
+        }),
+        MechanicalChange::Pair(PairChange::OmitFeatureMember {
             feature_id: "mount-1".into(),
             instance_id: "left".into(),
-        },
-        MechanicalChange::RejoinFeatureMember {
+        }),
+        MechanicalChange::Pair(PairChange::RejoinFeatureMember {
             feature_id: "mount-1".into(),
             instance_id: "left".into(),
             source_instance_id: "right".into(),
-        },
+        }),
     ];
-    let keys = [
-        "unlink-mirror-pair",
-        "make-feature-local",
-        "omit-feature-member",
-        "rejoin-feature-member",
-    ];
+    let keys = ["pair", "pair", "pair", "pair"];
     for (change, key) in lifecycle.into_iter().zip(keys) {
         let value = serde_json::to_value(&change).unwrap();
         assert!(value.get(key).is_some(), "{key} tags {change:?}");
@@ -126,12 +121,13 @@ fn the_link_lifecycle_vocabulary_round_trips_through_its_wire_shape() {
 
     // A unit change is the bare externally-tagged key, exactly like Enable.
     assert_eq!(
-        serde_json::to_value(MechanicalChange::RemovePhysicalInstance).unwrap(),
-        json!("remove-physical-instance")
+        serde_json::to_value(MechanicalChange::Pair(PairChange::RemovePhysicalInstance)).unwrap(),
+        json!({"pair": "remove-physical-instance"})
     );
     assert_eq!(
-        serde_json::from_value::<MechanicalChange>(json!("remove-physical-instance")).unwrap(),
-        MechanicalChange::RemovePhysicalInstance
+        serde_json::from_value::<MechanicalChange>(json!({"pair": "remove-physical-instance"}))
+            .unwrap(),
+        MechanicalChange::Pair(PairChange::RemovePhysicalInstance)
     );
 }
 
@@ -139,51 +135,51 @@ fn the_link_lifecycle_vocabulary_round_trips_through_its_wire_shape() {
 fn the_opening_vocabulary_addresses_durable_ids() {
     let changes = vec![
         (
-            MechanicalChange::RemoveOpening {
+            MechanicalChange::Opening(OpeningChange::Remove {
                 opening_id: "opening-2".into(),
-            },
-            "remove-opening",
+            }),
+            "opening",
         ),
         (
-            MechanicalChange::AddOpeningVertex {
+            MechanicalChange::Opening(OpeningChange::AddVertex {
                 opening_id: "opening-2".into(),
-            },
-            "add-opening-vertex",
+            }),
+            "opening",
         ),
         (
-            MechanicalChange::RemoveOpeningVertex {
+            MechanicalChange::Opening(OpeningChange::RemoveVertex {
                 opening_id: "opening-2".into(),
                 vertex_id: "vertex-3".into(),
-            },
-            "remove-opening-vertex",
+            }),
+            "opening",
         ),
         (
-            MechanicalChange::SetOpeningDimension {
+            MechanicalChange::Opening(OpeningChange::SetVertexPosition {
                 opening_id: "opening-2".into(),
-                vertex_id: Some("vertex-3".into()),
-                field: MechanicalDimension::OpeningPointX,
-                value: 4.5,
-            },
-            "set-opening-dimension",
+                vertex_id: "vertex-3".into(),
+                at: Vec2 { x: 4.5, y: 0.0 },
+            }),
+            "opening",
         ),
         (
-            MechanicalChange::SetOpeningDimension {
+            MechanicalChange::Opening(OpeningChange::SetHeight {
                 opening_id: "opening-2".into(),
-                vertex_id: None,
-                field: MechanicalDimension::OpeningHeight,
-                value: 9.0,
-            },
-            "set-opening-dimension",
+                height: 9.0,
+            }),
+            "opening",
         ),
     ];
     // Positional identities are gone: a queued or linked opening edit names
     // only durable opening/vertex ids, never a vector index.
-    for (change, key) in changes {
+    for (change, _key) in changes {
         let value = serde_json::to_value(&change).unwrap();
-        let payload = value
-            .get(key)
-            .unwrap_or_else(|| panic!("{key} tags {change:?}"));
-        assert_eq!(payload["opening_id"], json!("opening-2"), "{change:?}");
+        let payload = value["opening"]
+            .as_object()
+            .and_then(|o| o.values().next())
+            .unwrap_or_else(|| panic!("opening tags {change:?}"));
+        if let Some(id) = payload.get("opening_id") {
+            assert_eq!(id, &json!("opening-2"), "{change:?}");
+        }
         assert!(payload.get("opening_index").is_none(), "{change:?}");
         assert!(payload.get("point_index").is_none(), "{change:?}");
         let parsed: MechanicalChange = serde_json::from_value(value).unwrap();

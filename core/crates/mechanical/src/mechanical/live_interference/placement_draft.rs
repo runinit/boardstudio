@@ -38,7 +38,8 @@ use crate::mechanical::pair;
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalEdit, MechanicalMountCollection, MechanicalTarget,
+    GasketSupportChange, MagneticRailChange, MechanicalChange, MechanicalEdit, MechanicalTarget,
+    MountChange, MountCollection, PairChange,
 };
 
 /// Minimum spacing between two same-kind draft items, matching the live
@@ -87,7 +88,7 @@ impl ScrewThread {
 pub enum PlacementItem {
     Mount {
         mount: Mount,
-        collection: MechanicalMountCollection,
+        collection: MountCollection,
     },
     GasketSupport {
         support: MechanicalGasketSupport,
@@ -141,7 +142,7 @@ pub struct PlacementCandidate {
 pub struct ScrewBoreGeometry {
     pub mount_id: String,
     pub board_id: String,
-    pub collection: MechanicalMountCollection,
+    pub collection: MountCollection,
     pub thread: ScrewThread,
     pub at: Vec2,
     pub bore_radius: f64,
@@ -441,8 +442,8 @@ impl MirrorPartner {
         let key = match item {
             PlacementItem::Mount { mount, collection } => (
                 match collection {
-                    MechanicalMountCollection::Suspension => MechanicalFeatureKind::Mount,
-                    MechanicalMountCollection::Closure => MechanicalFeatureKind::ClosureMount,
+                    MountCollection::Suspension => MechanicalFeatureKind::Mount,
+                    MountCollection::Closure => MechanicalFeatureKind::ClosureMount,
                 },
                 mount.id.clone(),
             ),
@@ -526,11 +527,11 @@ impl PlacementDraft {
         let mut candidates: Vec<PlacementCandidate> = config
             .mounts
             .iter()
-            .map(|mount| (mount, MechanicalMountCollection::Suspension))
+            .map(|mount| (mount, MountCollection::Suspension))
             .chain(
                 closures
                     .iter()
-                    .map(|mount| (mount, MechanicalMountCollection::Closure)),
+                    .map(|mount| (mount, MountCollection::Closure)),
             )
             .map(|(mount, collection)| PlacementCandidate {
                 item: PlacementItem::Mount {
@@ -538,7 +539,7 @@ impl PlacementDraft {
                     collection,
                 },
                 pinned: magnets
-                    && collection == MechanicalMountCollection::Closure
+                    && collection == MountCollection::Closure
                     && match config.pinned_closure_mount_ids.as_ref() {
                         Some(pinned_ids) => pinned_ids.iter().any(|id| id == &mount.id),
                         None => authored_closures.as_ref().is_some_and(|authored| {
@@ -659,7 +660,7 @@ impl PlacementDraft {
         }
     }
 
-    fn mount_collections(&self) -> Vec<MechanicalMountCollection> {
+    fn mount_collections(&self) -> Vec<MountCollection> {
         let mut collections = Vec::new();
         for candidate in &self.candidates {
             if let PlacementItem::Mount { collection, .. } = &candidate.item
@@ -671,7 +672,7 @@ impl PlacementDraft {
         collections
     }
 
-    fn mounts(&self, collection: MechanicalMountCollection) -> Vec<Mount> {
+    fn mounts(&self, collection: MountCollection) -> Vec<Mount> {
         self.candidates
             .iter()
             .filter_map(|candidate| match &candidate.item {
@@ -684,14 +685,14 @@ impl PlacementDraft {
             .collect()
     }
 
-    fn committed_mounts(&self, collection: MechanicalMountCollection) -> Vec<Mount> {
-        if collection == MechanicalMountCollection::Closure && self.track_closure_pins {
+    fn committed_mounts(&self, collection: MountCollection) -> Vec<Mount> {
+        if collection == MountCollection::Closure && self.track_closure_pins {
             self.candidates
                 .iter()
                 .filter_map(|candidate| match &candidate.item {
                     PlacementItem::Mount {
                         mount,
-                        collection: MechanicalMountCollection::Closure,
+                        collection: MountCollection::Closure,
                     } if candidate.pinned => Some(mount.clone()),
                     _ => None,
                 })
@@ -725,7 +726,7 @@ impl PlacementDraft {
             .filter_map(|candidate| match &candidate.item {
                 PlacementItem::Mount {
                     mount,
-                    collection: MechanicalMountCollection::Closure,
+                    collection: MountCollection::Closure,
                 } if candidate.pinned => Some(mount.id.clone()),
                 _ => None,
             })
@@ -864,15 +865,16 @@ impl PlacementDraft {
             if mounts == base.committed_mounts(collection) {
                 continue;
             }
-            edits.push(edit(MechanicalChange::SetMountCollection {
-                collection,
-                mounts,
-            }));
+            edits.push(edit(MechanicalChange::Mount(
+                MountChange::SetMountCollection { collection, mounts },
+            )));
         }
         if self.track_closure_pins || base.track_closure_pins {
             let pinned_ids = self.pinned_closure_ids();
             if pinned_ids != base.pinned_closure_ids() {
-                edits.push(edit(MechanicalChange::SetClosureMountPins { pinned_ids }));
+                edits.push(edit(MechanicalChange::Mount(MountChange::SetClosurePins(
+                    pinned_ids,
+                ))));
             }
         }
         let anchor = |support: &MechanicalGasketSupport| MechanicalGasketAnchor {
@@ -889,7 +891,9 @@ impl PlacementDraft {
             .supports()
             .any(|known| !self.supports().any(|current| current.id == known.id));
         if dropped_any_support {
-            edits.push(edit(MechanicalChange::ResetGasketPlacement));
+            edits.push(edit(MechanicalChange::GasketSupport(
+                GasketSupportChange::Reset,
+            )));
         }
         let mut emitted: Vec<&str> = Vec::new();
         for support in self.supports() {
@@ -909,10 +913,10 @@ impl PlacementDraft {
                         && old.mirror_axis.is_none()
                 })
             {
-                edits.push(edit(MechanicalChange::MakeFeatureLocal {
+                edits.push(edit(MechanicalChange::Pair(PairChange::MakeFeatureLocal {
                     feature_id: support.id.clone(),
                     instance_id: instance_id.clone(),
-                }));
+                })));
             }
             let mut anchors = vec![anchor(support)];
             emitted.push(&support.id);
@@ -925,18 +929,22 @@ impl PlacementDraft {
                 anchors.push(anchor(partner));
                 emitted.push(&partner.id);
             }
-            edits.push(edit(MechanicalChange::SetGasketSupportPlacement {
-                support_id: support.id.clone(),
-                anchors,
-            }));
+            edits.push(edit(MechanicalChange::GasketSupport(
+                GasketSupportChange::SetPlacement {
+                    support_id: support.id.clone(),
+                    anchors,
+                },
+            )));
         }
         let current_pinned = self.pinned_rails();
         let base_pinned = base.pinned_rails();
         for id in base_pinned.keys() {
             if self.rails().any(|(rail, pinned)| rail.id == *id && !pinned) {
-                edits.push(edit(MechanicalChange::RemoveMagneticRailPlacement {
-                    rail_id: (*id).to_owned(),
-                }));
+                edits.push(edit(MechanicalChange::MagneticRail(
+                    MagneticRailChange::Remove {
+                        rail_id: (*id).to_owned(),
+                    },
+                )));
             }
         }
         let mut upserts: Vec<MagneticRailAnchor> = current_pinned
@@ -952,9 +960,9 @@ impl PlacementDraft {
             }
         }
         if !upserts.is_empty() {
-            edits.push(edit(MechanicalChange::SetMagneticRailPlacement {
-                rails: upserts,
-            }));
+            edits.push(edit(MechanicalChange::MagneticRail(
+                MagneticRailChange::SetPlacement { rails: upserts },
+            )));
         }
         edits
     }
@@ -1514,7 +1522,7 @@ impl PlacementEvaluator {
         item: &PlacementItem,
     ) -> PlacementEvaluation {
         let collections = draft.mount_collections();
-        let mut mounts: Vec<(Mount, MechanicalMountCollection)> = self
+        let mut mounts: Vec<(Mount, MountCollection)> = self
             .snapshot
             .mounts
             .iter()
@@ -1559,7 +1567,7 @@ impl PlacementEvaluator {
             Some(PlacementGeometry::ScrewBore(bore)),
         ) = (item, &geometry)
         {
-            if *collection == MechanicalMountCollection::Closure
+            if *collection == MountCollection::Closure
                 && let Some(hit) = Self::pcb_hit_on(&self.snapshot, mount, bore)
             {
                 obstacles.push(hit);
@@ -1598,7 +1606,7 @@ impl PlacementEvaluator {
                 ) = (&mirrored_item, &partner_geometry)
                 {
                     let mut partner_extra = Vec::new();
-                    if *collection == MechanicalMountCollection::Closure
+                    if *collection == MountCollection::Closure
                         && let Some(hit) = Self::pcb_hit_on(partner_snapshot, mount, bore)
                     {
                         partner_extra.push(hit);

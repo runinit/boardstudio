@@ -6,7 +6,7 @@ use crate::geometry2d::*;
 use crate::mechanical::gasket::gasket_pad_footprint;
 use crate::mechanical::keepouts::{mount_radius, mount_z_band};
 use crate::model::*;
-use boardstudio_model::mechanical::change::MechanicalMountCollection;
+use boardstudio_model::mechanical::change::MountCollection;
 
 /// One lowered footprint: polygon plus optional circle fast path over one Z band.
 pub(super) struct LoweredShape {
@@ -457,7 +457,7 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
             let mut shapes = vec![circle_shape(mount.at, radius, band, required)?];
             // Tray standoffs also test the driver-access radius above the PCB,
             // mirroring `MountSearch::upper_clearance` (keycaps ignored there).
-            if *collection == MechanicalMountCollection::Suspension
+            if *collection == MountCollection::Suspension
                 && let Some(driver_radius) = snapshot.tray_driver_radius
                 && let Some(mut upper) = circle_shape(
                     mount.at,

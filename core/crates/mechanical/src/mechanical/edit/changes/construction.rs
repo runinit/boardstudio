@@ -2,7 +2,9 @@
 use super::super::processes::{
     is_process_target, process_default_thickness, process_mut, stabilizer_target_exists,
 };
-use super::super::validation::{set_dimension, upsert_item, validate_dimension};
+use super::super::validation::{
+    coordinate_is_valid, set_dimension, upsert_item, validate_dimension,
+};
 use crate::mechanical::gasket::shared::{
     AUTO_PLACED_GASKET_TAB_PROP, canonical_tab_part_id, canonical_tab_sites_for_board,
     is_auto_placed_gasket_tab, is_gasket_tab_definition, outer_rings, placed_tab_regions,
@@ -15,7 +17,7 @@ use crate::mechanical::placement::BatteryFit;
 use crate::mechanical::profiles::material_is_valid;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalTarget,
+    BatteryChange, MechanicalChange, MechanicalTarget, PartMountingChange, ProcessChange,
 };
 use boardstudio_model::mirrored_half::{MirrorDestination, MirrorOverride};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,7 +59,7 @@ fn try_apply_battery(
     target: &MechanicalTarget,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::SetBatteryEnabled(enabled) => {
+        MechanicalChange::Battery(BatteryChange::SetEnabled(enabled)) => {
             if document
                 .hardware
                 .as_ref()
@@ -85,7 +87,7 @@ fn try_apply_battery(
                 configuration.battery = None;
             }
         }
-        MechanicalChange::SetBatteryPreset(preset) => {
+        MechanicalChange::Battery(BatteryChange::SetPreset(preset)) => {
             let mut battery = configuration
                 .battery
                 .clone()
@@ -120,16 +122,22 @@ fn try_apply_battery(
             battery.preset = preset.clone();
             configuration.battery = Some(battery);
         }
-        MechanicalChange::SetBatteryPlacement {
+        MechanicalChange::Battery(BatteryChange::SetPlacement {
             at,
             cable_exit,
             angle_deg,
-        } => {
+        }) => {
             for value in [at.x, at.y, cable_exit.x, cable_exit.y] {
-                validate_dimension(MechanicalDimension::BatteryPositionX, value)?;
+                if !coordinate_is_valid(value) {
+                    return Err("Battery positions must be finite and within ±1,000,000 mm.".into());
+                }
             }
-            if let Some(angle) = angle_deg {
-                validate_dimension(MechanicalDimension::BatteryAngle, *angle)?;
+            if let Some(angle) = angle_deg
+                && !(-360.0..=360.0).contains(angle)
+            {
+                return Err(
+                    "Battery angle must be finite and between -360 and 360 degrees.".into(),
+                );
             }
             let battery = configuration
                 .battery
@@ -141,14 +149,14 @@ fn try_apply_battery(
                 battery.angle_deg = boardstudio_model::model::normalize_battery_angle_deg(*angle);
             }
         }
-        MechanicalChange::SetBatteryRecessInWedge(recess_in_wedge) => {
+        MechanicalChange::Battery(BatteryChange::SetRecessInWedge(recess_in_wedge)) => {
             let battery = configuration
                 .battery
                 .as_mut()
                 .ok_or("Add a battery envelope before changing its wedge recess.")?;
             battery.recess_in_wedge = *recess_in_wedge;
         }
-        MechanicalChange::SetBatteryFollowUnderside(follow_underside) => {
+        MechanicalChange::Battery(BatteryChange::SetFollowUnderside(follow_underside)) => {
             let mut battery = configuration
                 .battery
                 .clone()
@@ -196,7 +204,7 @@ fn try_apply_battery(
             }
             configuration.battery = Some(battery);
         }
-        MechanicalChange::AutoPlaceBattery => {
+        MechanicalChange::Battery(BatteryChange::AutoPlace) => {
             let battery = configuration
                 .battery
                 .clone()
@@ -270,25 +278,6 @@ fn try_apply_body_and_architecture(
             configuration.exterior_profile = profile.clone();
         }
         MechanicalChange::SetDimension { field, value } => {
-            if matches!(
-                *field,
-                MechanicalDimension::GasketSupportLength | MechanicalDimension::GasketSupportWidth
-            ) {
-                return Err(
-                    "Gasket support dimensions require a current support selection.".into(),
-                );
-            }
-            if matches!(
-                *field,
-                MechanicalDimension::OpeningBottomZ
-                    | MechanicalDimension::OpeningHeight
-                    | MechanicalDimension::OpeningPointX
-                    | MechanicalDimension::OpeningPointY
-            ) {
-                return Err(
-                    "Opening dimensions require a current access opening selection.".into(),
-                );
-            }
             validate_dimension(*field, *value)?;
             set_dimension(configuration, *field, *value)?;
         }
@@ -305,7 +294,7 @@ fn try_apply_process(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::AddProcessOverride { part_id } => {
+        MechanicalChange::Process(ProcessChange::AddOverride { part_id }) => {
             if !is_process_target(part_id) {
                 return Err("The selected Case part is no longer available.".into());
             }
@@ -331,7 +320,7 @@ fn try_apply_process(
                 ));
             changed.push(part_id.clone());
         }
-        MechanicalChange::RemoveProcessOverride { part_id } => {
+        MechanicalChange::Process(ProcessChange::RemoveOverride { part_id }) => {
             let processes = configuration.part_processes.as_mut().ok_or_else(|| {
                 "The selected process override is no longer available.".to_owned()
             })?;
@@ -342,7 +331,7 @@ fn try_apply_process(
             }
             changed.push(part_id.clone());
         }
-        MechanicalChange::SetProcessMethod { part_id, method } => {
+        MechanicalChange::Process(ProcessChange::SetMethod { part_id, method }) => {
             if !is_process_target(part_id) || part_id.ends_with("foam") {
                 return Err("The selected process method is not available.".into());
             }
@@ -361,7 +350,7 @@ fn try_apply_process(
             }
             changed.push(part_id.clone());
         }
-        MechanicalChange::SetProcessMaterial { part_id, material } => {
+        MechanicalChange::Process(ProcessChange::SetMaterial { part_id, material }) => {
             let process = process_mut(configuration, part_id)?;
             if !material_is_valid(part_id, &process.method, material) {
                 return Err("The selected material is not available for this process.".into());
@@ -377,7 +366,7 @@ fn try_apply_process(
             }
             changed.push(part_id.clone());
         }
-        MechanicalChange::SetManufacturingPreset { part_id, profile } => {
+        MechanicalChange::Process(ProcessChange::SetPreset { part_id, profile }) => {
             if !is_process_target(part_id) || part_id.ends_with("foam") {
                 return Err(
                     "The selected manufacturing preset is not available for this part.".into(),
@@ -416,7 +405,7 @@ fn try_apply_process(
             }
             changed.push(part_id.clone());
         }
-        MechanicalChange::SetProcessThickness { part_id, thickness } => {
+        MechanicalChange::Process(ProcessChange::SetThickness { part_id, thickness }) => {
             if !is_process_target(part_id) {
                 return Err("The selected Case part is no longer available.".into());
             }
@@ -463,7 +452,10 @@ fn try_apply_part_mounting(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::SetAutoPortEnabled { part_id, enabled } => {
+        MechanicalChange::PartMounting(PartMountingChange::SetAutoPortEnabled {
+            part_id,
+            enabled,
+        }) => {
             if !crate::mechanical::ports::auto_port_candidates(document, board_id)
                 .any(|(part, _)| part.id == *part_id)
             {
@@ -477,7 +469,7 @@ fn try_apply_part_mounting(
                 disabled.sort();
             }
         }
-        MechanicalChange::SetPartSocket { part_id, socket } => {
+        MechanicalChange::PartMounting(PartMountingChange::SetSocket { part_id, socket }) => {
             if let Some(socket) = socket {
                 socket.validate()?;
             }
@@ -487,10 +479,10 @@ fn try_apply_part_mounting(
                 changed.push(part_id.clone());
             }
         }
-        MechanicalChange::SetPartStackedOn {
+        MechanicalChange::PartMounting(PartMountingChange::SetStackedOn {
             part_id,
             stacked_on,
-        } => {
+        }) => {
             if let Some(spec) = stacked_on {
                 spec.validate()?;
                 validate_part_stacking(document, board_id, part_id, spec)?;

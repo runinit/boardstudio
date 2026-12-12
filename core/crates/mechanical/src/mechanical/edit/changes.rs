@@ -1,11 +1,10 @@
 //! Default configurations and application of one typed mechanical change.
 use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalTarget,
+    MechanicalChange, MechanicalDimension, MechanicalTarget, ProcessChange, ProfileChange,
 };
 
 use super::identity::IdentityFloor;
 use super::processes::{initial_switch_family, normalize_processes, profile_family};
-use super::validation::dimension_skips_process_normalization;
 pub use crate::mechanical::profiles::default_configuration;
 use crate::model::*;
 
@@ -63,10 +62,14 @@ pub(super) fn apply_change(
             field: MechanicalDimension::PlateThickness,
             value,
         } => Some(*value),
-        MechanicalChange::SetProcessThickness { part_id, thickness } if part_id == "plate" => {
+        MechanicalChange::Process(ProcessChange::SetThickness { part_id, thickness })
+            if part_id == "plate" =>
+        {
             Some(*thickness)
         }
-        MechanicalChange::SetSwitchFamily { .. } => Some(configuration.plate_thickness),
+        MechanicalChange::Profile(ProfileChange::SetSwitchFamily { .. }) => {
+            Some(configuration.plate_thickness)
+        }
         _ => None,
     };
     if let Some(new_plate_thickness) = new_plate_thickness
@@ -124,93 +127,73 @@ pub(super) fn apply_change(
 /// half's ordinary configuration, so the generated holes the projection
 /// derives can appear, disappear or move.
 pub(super) fn change_effects(change: &MechanicalChange) -> (bool, bool) {
+    use boardstudio_model::mechanical::change::{
+        GasketSupportChange, MagneticRailChange, MountChange, OpeningChange, PairChange,
+        ProcessChange, ProfileChange,
+    };
     match change {
-        // Geometry that projects but never normalizes: openings, mount
-        // repositioning, gasket placement and reset.
-        MechanicalChange::AddOpening
-        | MechanicalChange::RemoveOpening { .. }
-        | MechanicalChange::AddOpeningVertex { .. }
-        | MechanicalChange::RemoveOpeningVertex { .. }
-        | MechanicalChange::SetOpeningDimension { .. }
-        | MechanicalChange::SetMountPosition { .. }
-        | MechanicalChange::SetGasketSupportPlacement { .. }
-        | MechanicalChange::ResetGasketPlacement
-        | MechanicalChange::SetMagneticRailPlacement { .. }
-        | MechanicalChange::RemoveMagneticRailPlacement { .. }
-        | MechanicalChange::ResetMagneticRailPlacement => (false, true),
-        // Pure settings that normalize without moving generated holes.
+        MechanicalChange::Opening(OpeningChange::Add)
+        | MechanicalChange::Opening(OpeningChange::Remove { .. })
+        | MechanicalChange::Opening(OpeningChange::AddVertex { .. })
+        | MechanicalChange::Opening(OpeningChange::RemoveVertex { .. })
+        | MechanicalChange::Opening(OpeningChange::SetVertexPosition { .. })
+        | MechanicalChange::Opening(OpeningChange::SetBottomZ { .. })
+        | MechanicalChange::Opening(OpeningChange::SetHeight { .. })
+        | MechanicalChange::Mount(MountChange::SetPosition { .. })
+        | MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement { .. })
+        | MechanicalChange::GasketSupport(GasketSupportChange::Reset)
+        | MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { .. })
+        | MechanicalChange::MagneticRail(MagneticRailChange::Remove { .. })
+        | MechanicalChange::MagneticRail(MagneticRailChange::Reset) => (false, true),
         MechanicalChange::SetMethod(_)
         | MechanicalChange::SetArchitecture(_)
         | MechanicalChange::SetAttachments(_)
         | MechanicalChange::SetExteriorProfile(_)
-        | MechanicalChange::SetGasketSupportDimension { .. }
-        | MechanicalChange::SetGasketSupportUnlinked { .. }
-        | MechanicalChange::AddProcessOverride { .. }
-        | MechanicalChange::RemoveProcessOverride { .. }
-        | MechanicalChange::SetProcessMethod { .. }
-        | MechanicalChange::SetProcessMaterial { .. }
-        | MechanicalChange::SetManufacturingPreset { .. }
-        | MechanicalChange::SetProcessThickness { .. } => (true, false),
-        // Geometry that does both: mounts, closure mounts, profiles and the pair
-        // lifecycle (whose normalization arm is unreachable but kept normalizing).
+        | MechanicalChange::GasketSupport(GasketSupportChange::SetLength { .. })
+        | MechanicalChange::GasketSupport(GasketSupportChange::SetWidth { .. })
+        | MechanicalChange::GasketSupport(GasketSupportChange::Unlink { .. })
+        | MechanicalChange::Process(ProcessChange::AddOverride { .. })
+        | MechanicalChange::Process(ProcessChange::RemoveOverride { .. })
+        | MechanicalChange::Process(ProcessChange::SetMethod { .. })
+        | MechanicalChange::Process(ProcessChange::SetMaterial { .. })
+        | MechanicalChange::Process(ProcessChange::SetPreset { .. })
+        | MechanicalChange::Process(ProcessChange::SetThickness { .. }) => (true, false),
         MechanicalChange::Enable
         | MechanicalChange::Disable
         | MechanicalChange::ResetToDefaults
         | MechanicalChange::InitializeClosures
-        | MechanicalChange::AddMount { .. }
-        | MechanicalChange::AddSuggestedClosureMounts(_)
-        | MechanicalChange::SetMountCollection { .. }
-        | MechanicalChange::AdoptClosurePositions(_)
-        | MechanicalChange::SetMountDimension { .. }
-        | MechanicalChange::SetMountKind { .. }
-        | MechanicalChange::RemoveMount { .. }
-        | MechanicalChange::AssignSwitchProfile { .. }
-        | MechanicalChange::AssignStabilizerProfile { .. }
-        | MechanicalChange::AssignImportedGeometryProfile { .. }
-        | MechanicalChange::UpdateProfile(_)
-        | MechanicalChange::RemoveProfile { .. }
-        | MechanicalChange::SetSwitchFamily { .. }
-        | MechanicalChange::LinkMirrorPair { .. }
-        | MechanicalChange::UnlinkMirrorPair { .. }
-        | MechanicalChange::RemovePhysicalInstance
-        | MechanicalChange::MakeFeatureLocal { .. }
-        | MechanicalChange::OmitFeatureMember { .. }
-        | MechanicalChange::RejoinFeatureMember { .. } => (true, true),
-        // Pure settings that do neither: battery, closure hardware, critical
-        // fits, hardware items, part mounting and stabilizers.
-        MechanicalChange::SetAutoPortEnabled { .. }
-        | MechanicalChange::SetPartSocket { .. }
-        | MechanicalChange::SetPartStackedOn { .. }
-        | MechanicalChange::SetBatteryEnabled(_)
-        | MechanicalChange::SetBatteryPreset(_)
-        | MechanicalChange::SetBatteryPlacement { .. }
-        | MechanicalChange::SetBatteryRecessInWedge(_)
-        | MechanicalChange::SetBatteryFollowUnderside(_)
-        | MechanicalChange::AutoPlaceBattery
-        | MechanicalChange::SetClosureInsertPreset(_)
-        | MechanicalChange::SetClosureDrive(_)
-        | MechanicalChange::SetClosureInstallation(_)
-        | MechanicalChange::SetClosureFixedLength(_)
-        | MechanicalChange::SetClosureThread(_)
-        | MechanicalChange::SetClosureScrewLengths(_)
-        | MechanicalChange::SetClosureHeadProfile(_)
-        | MechanicalChange::SetClosureLengthDatum(_)
-        | MechanicalChange::SetClosureMountPins { .. }
-        | MechanicalChange::AddCriticalFit { .. }
-        | MechanicalChange::RemoveCriticalFit { .. }
-        | MechanicalChange::SetCriticalFitText { .. }
-        | MechanicalChange::SetCriticalFitPart { .. }
-        | MechanicalChange::SetCriticalFitPoint { .. }
-        | MechanicalChange::AddHardware { .. }
-        | MechanicalChange::RemoveHardware { .. }
-        | MechanicalChange::SetHardwareMount { .. }
-        | MechanicalChange::SetHardwareText { .. }
-        | MechanicalChange::SetHardwareDimension { .. }
+        | MechanicalChange::Mount(MountChange::Add { .. })
+        | MechanicalChange::Mount(MountChange::AddSuggestedClosures(_))
+        | MechanicalChange::Mount(MountChange::SetSuspensionMounts(_))
+        | MechanicalChange::Mount(MountChange::SetClosureMounts(_))
+        | MechanicalChange::Mount(MountChange::SetMountCollection { .. })
+        | MechanicalChange::Mount(MountChange::AdoptClosurePositions(_))
+        | MechanicalChange::Mount(MountChange::SetHoleDiameter { .. })
+        | MechanicalChange::Mount(MountChange::SetBossDiameter { .. })
+        | MechanicalChange::Mount(MountChange::SetBossHeight { .. })
+        | MechanicalChange::Mount(MountChange::SetKind { .. })
+        | MechanicalChange::Mount(MountChange::Remove { .. })
+        | MechanicalChange::Profile(ProfileChange::AssignSwitch { .. })
+        | MechanicalChange::Profile(ProfileChange::AssignStabilizer { .. })
+        | MechanicalChange::Profile(ProfileChange::AssignImportedGeometry { .. })
+        | MechanicalChange::Profile(ProfileChange::Update(_))
+        | MechanicalChange::Profile(ProfileChange::Remove { .. })
+        | MechanicalChange::Profile(ProfileChange::SetSwitchFamily { .. })
+        | MechanicalChange::Pair(PairChange::Link { .. })
+        | MechanicalChange::Pair(PairChange::Unlink { .. })
+        | MechanicalChange::Pair(PairChange::RemovePhysicalInstance)
+        | MechanicalChange::Pair(PairChange::MakeFeatureLocal { .. })
+        | MechanicalChange::Pair(PairChange::OmitFeatureMember { .. })
+        | MechanicalChange::Pair(PairChange::RejoinFeatureMember { .. }) => (true, true),
+        MechanicalChange::Battery(_)
+        | MechanicalChange::Hardware(_)
+        | MechanicalChange::PartMounting(_)
+        | MechanicalChange::Mount(MountChange::SetClosurePins(_))
+        | MechanicalChange::CriticalFit(_)
         | MechanicalChange::SetStabilizerKind(_) => (false, false),
-        MechanicalChange::SetDimension { field, .. } => (
-            !dimension_skips_process_normalization(*field),
-            matches!(field, MechanicalDimension::Clearance),
-        ),
+        MechanicalChange::SetDimension { field, .. } => {
+            (true, matches!(field, MechanicalDimension::Clearance))
+        }
     }
 }
 

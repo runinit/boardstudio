@@ -20,7 +20,7 @@ mod tests;
 mod types;
 
 #[cfg(test)]
-use boardstudio_model::mechanical::change::MechanicalMountCollection;
+use boardstudio_model::mechanical::change::MountCollection;
 use geometry::evaluate;
 #[cfg(test)]
 use types::SnapshotKeepout;

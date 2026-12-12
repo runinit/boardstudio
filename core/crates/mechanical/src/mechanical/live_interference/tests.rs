@@ -13,12 +13,7 @@ fn v(x: f64, y: f64) -> Vec2 {
     Vec2 { x, y }
 }
 
-fn drag_mount(
-    id: &str,
-    at: Vec2,
-    boss_diameter: f64,
-    collection: MechanicalMountCollection,
-) -> DragTarget {
+fn drag_mount(id: &str, at: Vec2, boss_diameter: f64, collection: MountCollection) -> DragTarget {
     DragTarget::Mount {
         mount: boss(id, at, boss_diameter),
         collection,
@@ -143,10 +138,7 @@ fn keepout_kinds_map_to_named_blockers_and_clear_poses_are_empty() {
     );
     // Mount-owned hardware is reported by the sibling group, not twice.
     let mut snapshot = base_snapshot();
-    snapshot.mounts = vec![(
-        boss("m9", v(90.0, 50.0), 5.0),
-        MechanicalMountCollection::Suspension,
-    )];
+    snapshot.mounts = vec![(boss("m9", v(90.0, 50.0), 5.0), MountCollection::Suspension)];
     snapshot.keepouts = vec![keepout(
         "m9",
         KeepoutKind::ExistingHardware,
@@ -199,13 +191,13 @@ fn z_disjoint_and_self_or_pair_poses_produce_no_hits() {
 
     let mut snapshot = base_snapshot();
     let own = boss("m1", v(50.0, 30.0), 5.0);
-    snapshot.mounts = vec![(own.clone(), MechanicalMountCollection::Suspension)];
+    snapshot.mounts = vec![(own.clone(), MountCollection::Suspension)];
     assert!(
         evaluate_drag(
             &snapshot,
             &DragTarget::Mount {
                 mount: own,
-                collection: MechanicalMountCollection::Suspension,
+                collection: MountCollection::Suspension,
             }
         )
         .is_empty()
@@ -233,12 +225,7 @@ fn circle_deficits_are_exact_and_courtyard_shortfalls_stay_amber() {
     snapshot.keepouts = vec![housing];
     let hits = evaluate_drag(
         &snapshot,
-        &drag_mount(
-            "m1",
-            v(54.0, 30.0),
-            4.0,
-            MechanicalMountCollection::Suspension,
-        ),
+        &drag_mount("m1", v(54.0, 30.0), 4.0, MountCollection::Suspension),
     );
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].kind, LiveBlockerKind::Switch);
@@ -246,12 +233,7 @@ fn circle_deficits_are_exact_and_courtyard_shortfalls_stay_amber() {
     assert_point(hits[0].marker_pose.at, v(52.5, 30.0));
     let hits = evaluate_drag(
         &snapshot,
-        &drag_mount(
-            "m1",
-            v(55.25, 30.0),
-            4.0,
-            MechanicalMountCollection::Suspension,
-        ),
+        &drag_mount("m1", v(55.25, 30.0), 4.0, MountCollection::Suspension),
     );
     assert_eq!(hits.len(), 1);
     assert_close(hits[0].deficit_mm, 0.25);
@@ -259,12 +241,7 @@ fn circle_deficits_are_exact_and_courtyard_shortfalls_stay_amber() {
     assert!(
         evaluate_drag(
             &snapshot,
-            &drag_mount(
-                "m1",
-                v(56.0, 30.0),
-                4.0,
-                MechanicalMountCollection::Suspension
-            ),
+            &drag_mount("m1", v(56.0, 30.0), 4.0, MountCollection::Suspension),
         )
         .is_empty()
     );
@@ -332,7 +309,7 @@ fn walls_corners_and_holes_report_case_wall_hits() {
     ] {
         let hits = evaluate_drag(
             &snapshot,
-            &drag_mount("m1", v(x, 30.0), 5.0, MechanicalMountCollection::Suspension),
+            &drag_mount("m1", v(x, 30.0), 5.0, MountCollection::Suspension),
         );
         match expected {
             None => assert!(hits.is_empty(), "x={x}: {hits:?}"),
@@ -353,16 +330,13 @@ fn walls_corners_and_holes_report_case_wall_hits() {
 #[test]
 fn siblings_cover_mounts_supports_tracks_and_tabs() {
     let mut snapshot = base_snapshot();
-    snapshot.mounts = vec![(
-        boss("m2", v(50.0, 30.0), 5.0),
-        MechanicalMountCollection::Suspension,
-    )];
+    snapshot.mounts = vec![(boss("m2", v(50.0, 30.0), 5.0), MountCollection::Suspension)];
     for (at, expected_deficit, expected_near) in
         [(v(54.0, 30.0), 1.5, false), (v(55.25, 30.0), -0.25, true)]
     {
         let hits = evaluate_drag(
             &snapshot,
-            &drag_mount("m1", at, 5.0, MechanicalMountCollection::Closure),
+            &drag_mount("m1", at, 5.0, MountCollection::Closure),
         );
         assert_eq!(hits.len(), 1, "{at:?}");
         assert_eq!(hits[0].kind, LiveBlockerKind::SiblingMount);
@@ -423,7 +397,7 @@ fn siblings_cover_mounts_supports_tracks_and_tabs() {
         &snapshot,
         &DragTarget::Mount {
             mount: boss("m1", v(57.0, 30.0), 5.0),
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
         },
     );
     assert_eq!(hits.len(), 1);
@@ -481,7 +455,7 @@ fn travel_widening_tray_driver_and_battery_port_targets() {
         &snapshot,
         &DragTarget::Mount {
             mount: standoff.clone(),
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
         },
     );
     assert_eq!(hits.len(), 1);
@@ -493,7 +467,7 @@ fn travel_widening_tray_driver_and_battery_port_targets() {
             &snapshot,
             &DragTarget::Mount {
                 mount: standoff,
-                collection: MechanicalMountCollection::Suspension,
+                collection: MountCollection::Suspension,
             }
         )
         .is_empty()
@@ -579,11 +553,11 @@ fn degenerate_targets_return_empty_and_hits_sort_worst_first_capped() {
         component("p1", rect(40.0, 20.0, 50.0, 30.0), (f64::NAN, 1.0)),
         DragTarget::Mount {
             mount: boss("m1", v(f64::INFINITY, 30.0), 5.0),
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
         },
         DragTarget::Mount {
             mount: boss("m1", v(50.0, 30.0), f64::NAN),
-            collection: MechanicalMountCollection::Suspension,
+            collection: MountCollection::Suspension,
         },
         DragTarget::GasketSupport {
             support: zero_tangent,
@@ -759,12 +733,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
     }
     let hits = evaluate_drag(
         &snapshot,
-        &drag_mount(
-            "mx",
-            v(20.0, 23.0),
-            5.0,
-            MechanicalMountCollection::Suspension,
-        ),
+        &drag_mount("mx", v(20.0, 23.0), 5.0, MountCollection::Suspension),
     );
     assert!(
         hits.iter()
@@ -791,12 +760,7 @@ fn built_snapshot_reuses_compiler_keepouts_for_switch_socket_battery_and_port() 
     assert!(
         evaluate_drag(
             &snapshot,
-            &drag_mount(
-                "mx",
-                v(90.0, 10.0),
-                5.0,
-                MechanicalMountCollection::Suspension
-            ),
+            &drag_mount("mx", v(90.0, 10.0), 5.0, MountCollection::Suspension),
         )
         .is_empty()
     );
@@ -985,7 +949,7 @@ fn assert_mount_sweep_parity(
         let assembly = crate::mechanical::resolve(&make_document(at), contours);
         let hits = evaluate_drag(
             &snapshot,
-            &drag_mount("m1", at, 5.0, MechanicalMountCollection::Suspension),
+            &drag_mount("m1", at, 5.0, MountCollection::Suspension),
         );
         if hits.iter().any(|hit| hit.deficit_mm > 0.0) {
             red_count += 1;
@@ -1076,9 +1040,10 @@ fn gasket_pad_polygon_matches_compiled_pad_and_upper_band() {
     assert!(min.x < -5.0, "envelope outer offset, got {min:?}");
     for closure in &assembly.suggested_mounts {
         assert!(
-            snapshot.mounts.iter().any(|(m, c)| {
-                m.id == closure.mount.id && *c == MechanicalMountCollection::Closure
-            }),
+            snapshot
+                .mounts
+                .iter()
+                .any(|(m, c)| { m.id == closure.mount.id && *c == MountCollection::Closure }),
             "missing gasket closure {}",
             closure.mount.id
         );
@@ -1147,9 +1112,10 @@ fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
     let snapshot = snapshot_for(&base_document, &contours, &assembly);
     for closure in &assembly.suggested_mounts {
         assert!(
-            snapshot.mounts.iter().any(|(m, c)| {
-                m.id == closure.mount.id && *c == MechanicalMountCollection::Closure
-            }),
+            snapshot
+                .mounts
+                .iter()
+                .any(|(m, c)| { m.id == closure.mount.id && *c == MountCollection::Closure }),
             "missing auto closure {}",
             closure.mount.id
         );
@@ -1162,7 +1128,7 @@ fn built_snapshot_adopts_auto_closure_mounts_as_siblings() {
         &snapshot,
         &DragTarget::Mount {
             mount: dragged,
-            collection: MechanicalMountCollection::Closure,
+            collection: MountCollection::Closure,
         },
     );
     assert!(
@@ -1247,10 +1213,7 @@ fn evaluate_drag_ignoring_skips_co_dragged_siblings() {
         (0.0, 2.0),
     )];
     let mut mount_snapshot = base_snapshot();
-    mount_snapshot.mounts = vec![(
-        boss("m2", v(50.0, 30.0), 5.0),
-        MechanicalMountCollection::Suspension,
-    )];
+    mount_snapshot.mounts = vec![(boss("m2", v(50.0, 30.0), 5.0), MountCollection::Suspension)];
     let mut support_snapshot = base_snapshot();
     support_snapshot.supports = vec![support("s2", v(50.0, 30.0))];
 
@@ -1262,12 +1225,7 @@ fn evaluate_drag_ignoring_skips_co_dragged_siblings() {
         ),
         (
             mount_snapshot,
-            drag_mount(
-                "m1",
-                v(54.0, 30.0),
-                5.0,
-                MechanicalMountCollection::Suspension,
-            ),
+            drag_mount("m1", v(54.0, 30.0), 5.0, MountCollection::Suspension),
             "m2",
         ),
         (

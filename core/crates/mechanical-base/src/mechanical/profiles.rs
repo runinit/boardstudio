@@ -185,20 +185,6 @@ pub fn normalize_process_profile(process: &mut MechanicalPartProcess) {
 
 pub fn normalized_processes(config: &MechanicalConfiguration) -> Vec<MechanicalPartProcess> {
     let mut processes = config.part_processes.clone().unwrap_or_default();
-    for (part_id, thickness) in [
-        ("plate", config.plate_thickness),
-        ("plate-foam", config.plate_foam_thickness),
-        ("bottom-foam", config.bottom_foam_thickness),
-        ("bottom", config.bottom_thickness),
-    ] {
-        if !processes.iter().any(|process| process.part_id == part_id) {
-            processes.push(default_layer_process(
-                part_id,
-                config.method.clone(),
-                thickness,
-            ));
-        }
-    }
     for process in &mut processes {
         if process.part_id.ends_with("foam") {
             process.method = PlateMethod::CutSheet;

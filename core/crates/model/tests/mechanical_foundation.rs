@@ -197,37 +197,46 @@ fn non_default_battery_yaw_and_wedge_recess_round_trip() {
 
 #[test]
 fn battery_placement_without_a_yaw_keeps_the_optional_angle_none() {
-    use boardstudio_model::mechanical::change::MechanicalChange;
+    use boardstudio_model::mechanical::change::{BatteryChange, MechanicalChange};
     use boardstudio_model::model::Vec2;
 
     let change: MechanicalChange = serde_json::from_value(json!({
-        "set-battery-placement": {
-            "at": { "x": 1.0, "y": 2.0 },
-            "cable_exit": { "x": 3.0, "y": 4.0 }
+        "battery": {
+            "set-placement": {
+                "at": { "x": 1.0, "y": 2.0 },
+                "cable_exit": { "x": 3.0, "y": 4.0 }
+            }
         }
     }))
     .expect("a placement without an angle loads");
     match change {
-        MechanicalChange::SetBatteryPlacement { angle_deg, .. } => {
+        MechanicalChange::Battery(BatteryChange::SetPlacement { angle_deg, .. }) => {
             assert_eq!(angle_deg, None);
         }
         other => panic!("unexpected change {other:?}"),
     }
-    // A placement that never carries a yaw keeps the legacy two-field wire shape.
-    let legacy = to_value(MechanicalChange::SetBatteryPlacement {
+    // A placement that never carries a yaw keeps the optional angle none.
+    let legacy = to_value(MechanicalChange::Battery(BatteryChange::SetPlacement {
         at: Vec2 { x: 1.0, y: 2.0 },
         cable_exit: Vec2 { x: 3.0, y: 4.0 },
         angle_deg: None,
-    })
+    }))
     .expect("serializes");
-    assert!(legacy["set-battery-placement"].get("angle_deg").is_none());
-    let turned = to_value(MechanicalChange::SetBatteryPlacement {
+    assert!(
+        legacy["battery"]["set-placement"]
+            .get("angle_deg")
+            .is_none()
+    );
+    let turned = to_value(MechanicalChange::Battery(BatteryChange::SetPlacement {
         at: Vec2 { x: 1.0, y: 2.0 },
         cable_exit: Vec2 { x: 3.0, y: 4.0 },
         angle_deg: Some(-90.0),
-    })
+    }))
     .expect("serializes");
-    assert_eq!(turned["set-battery-placement"]["angle_deg"], json!(-90.0));
+    assert_eq!(
+        turned["battery"]["set-placement"]["angle_deg"],
+        json!(-90.0)
+    );
 }
 
 #[test]
@@ -362,12 +371,12 @@ fn tenting_angle_validation_accepts_the_inclusive_range_and_rejects_outside() {
 
 #[test]
 fn battery_follow_underside_change_round_trips() {
-    use boardstudio_model::mechanical::change::MechanicalChange;
+    use boardstudio_model::mechanical::change::{BatteryChange, MechanicalChange};
 
     for value in [true, false] {
-        let change = MechanicalChange::SetBatteryFollowUnderside(value);
+        let change = MechanicalChange::Battery(BatteryChange::SetFollowUnderside(value));
         let encoded = to_value(&change).expect("serializes");
-        assert_eq!(encoded["set-battery-follow-underside"], json!(value));
+        assert_eq!(encoded["battery"]["set-follow-underside"], json!(value));
         assert_eq!(
             serde_json::from_value::<MechanicalChange>(encoded).expect("round-trips"),
             change

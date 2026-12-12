@@ -1233,10 +1233,14 @@ mod tests {
             value
         );
 
-        let set_change = crate::mechanical::change::MechanicalChange::SetMagneticRailPlacement {
-            rails: vec![anchor],
-        };
-        let reset_change = crate::mechanical::change::MechanicalChange::ResetMagneticRailPlacement;
+        let set_change = crate::mechanical::change::MechanicalChange::MagneticRail(
+            crate::mechanical::change::MagneticRailChange::SetPlacement {
+                rails: vec![anchor],
+            },
+        );
+        let reset_change = crate::mechanical::change::MechanicalChange::MagneticRail(
+            crate::mechanical::change::MagneticRailChange::Reset,
+        );
         for change in [set_change, reset_change] {
             let wire = serde_json::to_string(&change).unwrap();
             let round: crate::mechanical::change::MechanicalChange =

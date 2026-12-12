@@ -1,7 +1,7 @@
 //! Continuous magnetic rail placement and reset changes.
 use super::super::validation::upsert_item;
 use crate::model::*;
-use boardstudio_model::mechanical::change::MechanicalChange;
+use boardstudio_model::mechanical::change::{MagneticRailChange, MechanicalChange};
 
 const RAILS_UNAVAILABLE: &str = "The current configuration no longer uses magnetic rail closures.";
 
@@ -72,7 +72,7 @@ pub(super) fn try_apply(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::SetMagneticRailPlacement { rails } => {
+        MechanicalChange::MagneticRail(MagneticRailChange::SetPlacement { rails }) => {
             if !has_magnetic_rail_closure(configuration) {
                 return Err(RAILS_UNAVAILABLE.into());
             }
@@ -85,7 +85,7 @@ pub(super) fn try_apply(
                 upsert_item(stored, rail, |entry| &entry.id);
             }
         }
-        MechanicalChange::RemoveMagneticRailPlacement { rail_id } => {
+        MechanicalChange::MagneticRail(MagneticRailChange::Remove { rail_id }) => {
             if !has_magnetic_rail_closure(configuration) {
                 return Err(RAILS_UNAVAILABLE.into());
             }
@@ -106,7 +106,7 @@ pub(super) fn try_apply(
             }
             changed.push(removed.id);
         }
-        MechanicalChange::ResetMagneticRailPlacement => {
+        MechanicalChange::MagneticRail(MagneticRailChange::Reset) => {
             if !has_magnetic_rail_closure(configuration) {
                 return Err(RAILS_UNAVAILABLE.into());
             }

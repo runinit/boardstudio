@@ -1,10 +1,9 @@
 //! Gasket support placement and reset changes.
 use super::super::validation::{
-    upsert_item, validate_dimension, validate_gasket_anchor_selection,
-    validate_gasket_support_anchors,
+    upsert_item, validate_gasket_anchor_selection, validate_gasket_support_anchors,
 };
 use crate::model::*;
-use boardstudio_model::mechanical::change::{MechanicalChange, MechanicalDimension};
+use boardstudio_model::mechanical::change::{GasketSupportChange, MechanicalChange};
 
 fn upsert_gasket_anchors(
     configuration: &mut MechanicalConfiguration,
@@ -35,48 +34,51 @@ pub(super) fn try_apply(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::SetGasketSupportDimension {
+        MechanicalChange::GasketSupport(GasketSupportChange::SetLength {
             support_id,
             anchors,
-            field,
             value,
-        } => {
-            if !matches!(
-                *field,
-                MechanicalDimension::GasketSupportLength | MechanicalDimension::GasketSupportWidth
-            ) {
-                return Err("The selected gasket field is unavailable.".into());
-            }
-            validate_dimension(*field, *value)?;
+        }) => {
             validate_gasket_anchor_selection(support_id, anchors, true)?;
-            let is_length = *field == MechanicalDimension::GasketSupportLength;
             upsert_gasket_anchors(
                 configuration,
                 support_id,
                 anchors,
                 |anchor| {
-                    if is_length {
-                        anchor.length = Some(*value);
-                    } else {
-                        anchor.width = Some(*value);
-                    }
+                    anchor.length = Some(*value);
                 },
                 changed,
             )?;
         }
-        MechanicalChange::SetGasketSupportPlacement {
+        MechanicalChange::GasketSupport(GasketSupportChange::SetWidth {
             support_id,
             anchors,
-        } => {
+            value,
+        }) => {
+            validate_gasket_anchor_selection(support_id, anchors, true)?;
+            upsert_gasket_anchors(
+                configuration,
+                support_id,
+                anchors,
+                |anchor| {
+                    anchor.width = Some(*value);
+                },
+                changed,
+            )?;
+        }
+        MechanicalChange::GasketSupport(GasketSupportChange::SetPlacement {
+            support_id,
+            anchors,
+        }) => {
             validate_gasket_anchor_selection(support_id, anchors, false)?;
             validate_gasket_support_anchors(anchors)?;
             upsert_gasket_anchors(configuration, support_id, anchors, |_| {}, changed)?;
         }
-        MechanicalChange::SetGasketSupportUnlinked {
+        MechanicalChange::GasketSupport(GasketSupportChange::Unlink {
             support_id,
             pair_id,
             anchors,
-        } => {
+        }) => {
             validate_gasket_anchor_selection(support_id, anchors, true)?;
             let pair_is_present = pair_id
                 .as_ref()
@@ -102,7 +104,7 @@ pub(super) fn try_apply(
                 changed,
             )?;
         }
-        MechanicalChange::ResetGasketPlacement => {
+        MechanicalChange::GasketSupport(GasketSupportChange::Reset) => {
             if !configuration.architecture.is_gasket() {
                 return Err("The current configuration no longer contains gasket supports.".into());
             }

@@ -13,7 +13,7 @@ use crate::geometry2d::*;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
-use boardstudio_model::mechanical::change::MechanicalMountCollection;
+use boardstudio_model::mechanical::change::MountCollection;
 
 /// Z-overlap epsilon, matching `Keepout::intersects_z_range`.
 const Z_EPSILON: f64 = 1e-6;
@@ -494,7 +494,7 @@ fn check_closure_site(
     let DragTarget::Mount { mount, collection } = target else {
         return;
     };
-    if *collection != MechanicalMountCollection::Closure || snapshot.closure_sites.is_empty() {
+    if *collection != MountCollection::Closure || snapshot.closure_sites.is_empty() {
         return;
     }
     let mount_region = snapshot.closure_regions.get(&mount.id);

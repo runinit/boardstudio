@@ -12,7 +12,8 @@ use super::projection::{
 use crate::mechanical::types::resolve_target;
 use crate::model::*;
 use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalDimension, MechanicalEdit, MechanicalMountCollection,
+    BatteryChange, MechanicalChange, MechanicalEdit, MountChange, MountCollection,
+    PartMountingChange, ProcessChange,
 };
 
 pub(super) fn apply_settings(
@@ -26,25 +27,11 @@ pub(super) fn apply_settings(
     validate_supplied_template(edit.mounting_hole.as_deref())?;
     let configure_battery = matches!(
         change,
-        MechanicalChange::SetBatteryPreset(_)
-            | MechanicalChange::SetBatteryPlacement { .. }
-            | MechanicalChange::SetBatteryRecessInWedge(_)
-            | MechanicalChange::SetBatteryFollowUnderside(_)
-            | MechanicalChange::AutoPlaceBattery
-    ) || matches!(
-        change,
-        MechanicalChange::SetDimension {
-            field: MechanicalDimension::BatteryWidth
-                | MechanicalDimension::BatteryDepth
-                | MechanicalDimension::BatteryHeight
-                | MechanicalDimension::BatteryCableWidth
-                | MechanicalDimension::BatteryPositionX
-                | MechanicalDimension::BatteryPositionY
-                | MechanicalDimension::BatteryCableExitX
-                | MechanicalDimension::BatteryCableExitY
-                | MechanicalDimension::BatteryAngle,
-            ..
-        }
+        MechanicalChange::Battery(BatteryChange::SetPreset(_))
+            | MechanicalChange::Battery(BatteryChange::SetPlacement { .. })
+            | MechanicalChange::Battery(BatteryChange::SetRecessInWedge(_))
+            | MechanicalChange::Battery(BatteryChange::SetFollowUnderside(_))
+            | MechanicalChange::Battery(BatteryChange::AutoPlace)
     );
     let inputs = effective_inputs_inner(doc, board_contours, &edit.target, configure_battery)?;
     let automatic = inputs.automatic;
@@ -53,22 +40,27 @@ pub(super) fn apply_settings(
     if automatic
         && matches!(
             change,
-            MechanicalChange::AddMount {
-                collection: MechanicalMountCollection::Suspension,
+            MechanicalChange::Mount(MountChange::Add {
+                collection: MountCollection::Suspension,
+            }) | MechanicalChange::Mount(MountChange::SetPosition {
+                collection: MountCollection::Suspension,
                 ..
-            } | MechanicalChange::SetMountDimension {
-                collection: MechanicalMountCollection::Suspension,
+            }) | MechanicalChange::Mount(MountChange::SetKind {
+                collection: MountCollection::Suspension,
                 ..
-            } | MechanicalChange::SetMountPosition {
-                collection: MechanicalMountCollection::Suspension,
+            }) | MechanicalChange::Mount(MountChange::Remove {
+                collection: MountCollection::Suspension,
                 ..
-            } | MechanicalChange::SetMountKind {
-                collection: MechanicalMountCollection::Suspension,
+            }) | MechanicalChange::Mount(MountChange::SetHoleDiameter {
+                collection: MountCollection::Suspension,
                 ..
-            } | MechanicalChange::RemoveMount {
-                collection: MechanicalMountCollection::Suspension,
+            }) | MechanicalChange::Mount(MountChange::SetBossDiameter {
+                collection: MountCollection::Suspension,
                 ..
-            }
+            }) | MechanicalChange::Mount(MountChange::SetBossHeight {
+                collection: MountCollection::Suspension,
+                ..
+            })
         )
     {
         configuration.mounts =
@@ -98,10 +90,10 @@ pub(super) fn apply_settings(
     };
     let needs_initialization = !matches!(
         change,
-        MechanicalChange::SetAutoPortEnabled { .. }
-            | MechanicalChange::SetManufacturingPreset { .. }
-            | MechanicalChange::SetPartSocket { .. }
-            | MechanicalChange::SetPartStackedOn { .. }
+        MechanicalChange::PartMounting(PartMountingChange::SetAutoPortEnabled { .. })
+            | MechanicalChange::Process(ProcessChange::SetPreset { .. })
+            | MechanicalChange::PartMounting(PartMountingChange::SetSocket { .. })
+            | MechanicalChange::PartMounting(PartMountingChange::SetStackedOn { .. })
     ) && edit.mounting_hole.is_some()
         && configuration.effective_closure_mounts().is_none()
         && !configuration.architecture.is_gasket();
@@ -110,7 +102,8 @@ pub(super) fn apply_settings(
     // decides the no-op. The handler pushes only when the value differs.
     let part_mounting_changed = matches!(
         change,
-        MechanicalChange::SetPartSocket { .. } | MechanicalChange::SetPartStackedOn { .. }
+        MechanicalChange::PartMounting(PartMountingChange::SetSocket { .. })
+            | MechanicalChange::PartMounting(PartMountingChange::SetStackedOn { .. })
     ) && !changed.is_empty();
     if configuration == before && !needs_initialization && !materializing && !part_mounting_changed
     {
@@ -130,13 +123,11 @@ pub(super) fn apply_settings(
         && configuration.mounts.is_empty()
         && !matches!(
             change,
-            MechanicalChange::SetMountCollection {
-                collection: MechanicalMountCollection::Suspension,
-                ..
-            } | MechanicalChange::RemoveMount {
-                collection: MechanicalMountCollection::Suspension,
-                ..
-            }
+            MechanicalChange::Mount(MountChange::SetSuspensionMounts(_))
+                | MechanicalChange::Mount(MountChange::Remove {
+                    collection: MountCollection::Suspension,
+                    ..
+                })
         )
     {
         configuration.mounts =

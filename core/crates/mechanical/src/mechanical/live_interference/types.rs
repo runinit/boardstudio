@@ -1,7 +1,7 @@
 use super::super::keepouts::KeepoutKind;
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
-use boardstudio_model::mechanical::change::MechanicalMountCollection;
+use boardstudio_model::mechanical::change::MountCollection;
 
 /// One retained keepout in a snapshot.
 #[derive(Clone, Debug)]
@@ -67,7 +67,7 @@ pub struct LiveClearanceSnapshot {
     pub(super) magnetic_shell: Option<MagneticShell>,
     /// Compiler-published eligible gasket closure sites (screws or magnets).
     pub(super) closure_sites: Vec<MechanicalClosureSite>,
-    pub(super) mounts: Vec<(Mount, MechanicalMountCollection)>,
+    pub(super) mounts: Vec<(Mount, MountCollection)>,
     /// Typed case region of each region-bound closure mount, keyed by mount id.
     /// Hand-added closures carry no region and may sit on any region's sites.
     pub(super) closure_regions: std::collections::BTreeMap<String, String>,
@@ -130,9 +130,9 @@ pub(super) fn magnetic_min_wall(snapshot: &LiveClearanceSnapshot) -> f64 {
 
 pub(super) fn is_magnet_mount(
     snapshot: &LiveClearanceSnapshot,
-    collection: MechanicalMountCollection,
+    collection: MountCollection,
 ) -> bool {
-    collection == MechanicalMountCollection::Closure
+    collection == MountCollection::Closure
         && matches!(snapshot.closure_spec, Some(CaseClosureSpec::Magnets { .. }))
 }
 
@@ -201,7 +201,7 @@ pub enum DragTarget {
     },
     Mount {
         mount: Mount,
-        collection: MechanicalMountCollection,
+        collection: MountCollection,
     },
     MagneticRail {
         rail: ResolvedMagneticRail,
@@ -232,11 +232,11 @@ pub(super) fn sanitized(value: f64) -> f64 {
 pub(super) fn mount_top(
     snapshot: &LiveClearanceSnapshot,
     mount: &Mount,
-    collection: MechanicalMountCollection,
+    collection: MountCollection,
 ) -> f64 {
     match collection {
-        MechanicalMountCollection::Closure => snapshot.plate_bottom,
-        MechanicalMountCollection::Suspension => {
+        MountCollection::Closure => snapshot.plate_bottom,
+        MountCollection::Suspension => {
             if mount
                 .id
                 .starts_with(crate::mechanical::placement::MOUNT_PROPOSAL_PREFIX)

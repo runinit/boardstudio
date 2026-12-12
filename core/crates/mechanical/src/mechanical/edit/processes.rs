@@ -1,6 +1,6 @@
 //! Layer process normalization, material options and configuration accessors.
 
-use super::super::change::MechanicalChange;
+use super::super::change::{MechanicalChange, ProcessChange};
 use super::super::{
     inferred_switch_family, is_switch_position, material_is_valid, normalize_process_profile,
 };
@@ -16,7 +16,7 @@ pub(super) fn normalize_processes(
     let top_level_method_change = matches!(change, MechanicalChange::SetMethod(_))
         || matches!(
             change,
-            MechanicalChange::SetProcessMethod { part_id, .. } if part_id == "plate"
+            MechanicalChange::Process(ProcessChange::SetMethod { part_id, .. }) if part_id == "plate"
         );
     for process in processes.iter_mut() {
         let is_standard = matches!(
@@ -54,10 +54,10 @@ pub(super) fn normalize_processes(
         || matches!(change, MechanicalChange::SetArchitecture(architecture) if architecture.is_gasket())
         || matches!(
             change,
-            MechanicalChange::SetManufacturingPreset { part_id, .. }
-            | MechanicalChange::SetProcessMethod { part_id, .. }
-            | MechanicalChange::SetProcessMaterial { part_id, .. }
-            | MechanicalChange::RemoveProcessOverride { part_id }
+            MechanicalChange::Process(ProcessChange::SetPreset { part_id, .. })
+            | MechanicalChange::Process(ProcessChange::SetMethod { part_id, .. })
+            | MechanicalChange::Process(ProcessChange::SetMaterial { part_id, .. })
+            | MechanicalChange::Process(ProcessChange::RemoveOverride { part_id })
                 if matches!(part_id.as_str(), "plate" | "top-case")
         )
     {

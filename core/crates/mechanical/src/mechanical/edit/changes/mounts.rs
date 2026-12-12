@@ -1,15 +1,12 @@
 //! Mounts, closure mounts and hardware, and critical-fit changes.
 use super::super::identity::{IdentityFloor, identity_index_for, reserve_identity};
 use super::super::processes::{critical_fit_mut, hardware_mut};
-use super::super::validation::closure_hardware_mut;
-use super::super::validation::{
-    coordinate_is_valid, find_item_mut, validate_dimension, validate_mounts,
-};
+use super::super::validation::{coordinate_is_valid, find_item_mut, validate_mounts};
 use super::types::{MOUNT_UNAVAILABLE, remove_item};
 use crate::model::*;
 use boardstudio_model::mechanical::change::{
-    MechanicalChange, MechanicalCriticalFitTextField, MechanicalDimension,
-    MechanicalHardwareTextField, MechanicalMountCollection,
+    CriticalFitChange, HardwareChange, MechanicalChange, MechanicalHardwareTextField, MountChange,
+    MountCollection,
 };
 
 /// Drops the gasket-only closure mounts (gasket screws and magnet pockets) when the
@@ -30,16 +27,16 @@ pub(super) fn cleanup_gasket_state(configuration: &mut MechanicalConfiguration) 
 
 fn mount_mut<'a>(
     configuration: &'a mut MechanicalConfiguration,
-    collection: MechanicalMountCollection,
+    collection: MountCollection,
     id: &str,
 ) -> Result<&'a mut Mount, String> {
     match collection {
-        MechanicalMountCollection::Suspension => find_item_mut(
+        MountCollection::Suspension => find_item_mut(
             &mut configuration.mounts,
             |mount| mount.id == id,
             MOUNT_UNAVAILABLE,
         ),
-        MechanicalMountCollection::Closure => find_item_mut(
+        MountCollection::Closure => find_item_mut(
             configuration
                 .closure_mounts
                 .as_deref_mut()
@@ -79,9 +76,6 @@ pub(super) fn try_apply(
     identity_floor: IdentityFloor,
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
-    if let Some(()) = try_apply_closure_hardware(configuration, change)? {
-        return Ok(Some(()));
-    }
     if let Some(()) = try_apply_critical_fit(configuration, change, identity_floor, changed)? {
         return Ok(Some(()));
     }
@@ -91,68 +85,6 @@ pub(super) fn try_apply(
     try_apply_mounts(configuration, change, document, identity_floor, changed)
 }
 
-fn try_apply_closure_hardware(
-    configuration: &mut MechanicalConfiguration,
-    change: &MechanicalChange,
-) -> Result<Option<()>, String> {
-    match change {
-        MechanicalChange::SetClosureInsertPreset(id) => {
-            let hardware = closure_hardware_mut(configuration)?;
-            *hardware = hardware.with_insert_preset(id)?;
-        }
-        MechanicalChange::SetClosureDrive(drive) => {
-            closure_hardware_mut(configuration)?.drive = drive.clone();
-        }
-        MechanicalChange::SetClosureInstallation(installation) => {
-            closure_hardware_mut(configuration)?.installation = installation.clone();
-        }
-        MechanicalChange::SetClosureFixedLength(length) => {
-            let hardware = closure_hardware_mut(configuration)?;
-            if let Some(length) = length
-                && (!length.is_finite()
-                    || *length <= 0.0
-                    || !hardware.screw_lengths.contains(length))
-            {
-                return Err(
-                    "Choose an available positive screw length or automatic length.".into(),
-                );
-            }
-            hardware.fixed_length = *length;
-        }
-        MechanicalChange::SetClosureThread(thread) => {
-            if thread.trim().is_empty() {
-                return Err("The closure thread designation must not be empty.".into());
-            }
-            closure_hardware_mut(configuration)?.thread = thread.trim().to_owned();
-        }
-        MechanicalChange::SetClosureScrewLengths(lengths) => {
-            if lengths.is_empty()
-                || lengths
-                    .iter()
-                    .any(|length| !length.is_finite() || *length <= 0.0)
-            {
-                return Err("Enter positive lengths separated by commas.".into());
-            }
-            let hardware = closure_hardware_mut(configuration)?;
-            hardware.screw_lengths = lengths.clone();
-            if hardware
-                .fixed_length
-                .is_some_and(|fixed| !hardware.screw_lengths.contains(&fixed))
-            {
-                hardware.fixed_length = None;
-            }
-        }
-        MechanicalChange::SetClosureHeadProfile(profile) => {
-            closure_hardware_mut(configuration)?.head_profile = profile.clone();
-        }
-        MechanicalChange::SetClosureLengthDatum(datum) => {
-            closure_hardware_mut(configuration)?.length_datum = datum.clone();
-        }
-        _ => return Ok(None),
-    }
-    Ok(Some(()))
-}
-
 fn try_apply_critical_fit(
     configuration: &mut MechanicalConfiguration,
     change: &MechanicalChange,
@@ -160,7 +92,7 @@ fn try_apply_critical_fit(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::AddCriticalFit { part_id } => {
+        MechanicalChange::CriticalFit(CriticalFitChange::Add { part_id }) => {
             if part_id.is_empty() {
                 return Err("A generated part must be selected for a critical fit.".into());
             }
@@ -192,7 +124,7 @@ fn try_apply_critical_fit(
                 });
             changed.push(fit_id);
         }
-        MechanicalChange::RemoveCriticalFit { fit_id } => {
+        MechanicalChange::CriticalFit(CriticalFitChange::Remove { fit_id }) => {
             let removed = remove_item(
                 configuration.critical_fits.as_mut(),
                 |item| item.id == *fit_id,
@@ -200,39 +132,27 @@ fn try_apply_critical_fit(
             )?;
             changed.push(removed.id);
         }
-        MechanicalChange::SetCriticalFitText {
-            fit_id,
-            field,
-            value,
-        } => {
-            let fit = critical_fit_mut(configuration, fit_id)?;
-            match field {
-                MechanicalCriticalFitTextField::Label => fit.label = value.clone(),
-                MechanicalCriticalFitTextField::Tolerance => fit.tolerance = value.clone(),
-            }
+        MechanicalChange::CriticalFit(CriticalFitChange::SetLabel { fit_id, value }) => {
+            critical_fit_mut(configuration, fit_id)?.label = value.clone();
             changed.push(fit_id.clone());
         }
-        MechanicalChange::SetCriticalFitPart { fit_id, part_id } => {
+        MechanicalChange::CriticalFit(CriticalFitChange::SetTolerance { fit_id, value }) => {
+            critical_fit_mut(configuration, fit_id)?.tolerance = value.clone();
+            changed.push(fit_id.clone());
+        }
+        MechanicalChange::CriticalFit(CriticalFitChange::SetPart { fit_id, part_id }) => {
             if part_id.is_empty() {
                 return Err("A generated part must be selected for a critical fit.".into());
             }
             critical_fit_mut(configuration, fit_id)?.part_id = part_id.clone();
             changed.push(fit_id.clone());
         }
-        MechanicalChange::SetCriticalFitPoint {
-            fit_id,
-            field,
-            value,
-        } => {
-            let endpoint: fn(&mut MechanicalCriticalFit) -> &mut f64 = match field {
-                MechanicalDimension::CriticalFitFromX => |fit| &mut fit.from.x,
-                MechanicalDimension::CriticalFitFromY => |fit| &mut fit.from.y,
-                MechanicalDimension::CriticalFitToX => |fit| &mut fit.to.x,
-                MechanicalDimension::CriticalFitToY => |fit| &mut fit.to.y,
-                _ => return Err("The selected critical-fit endpoint is unavailable.".into()),
-            };
-            validate_dimension(*field, *value)?;
-            *endpoint(critical_fit_mut(configuration, fit_id)?) = *value;
+        MechanicalChange::CriticalFit(CriticalFitChange::SetFrom { fit_id, at }) => {
+            critical_fit_mut(configuration, fit_id)?.from = *at;
+            changed.push(fit_id.clone());
+        }
+        MechanicalChange::CriticalFit(CriticalFitChange::SetTo { fit_id, at }) => {
+            critical_fit_mut(configuration, fit_id)?.to = *at;
             changed.push(fit_id.clone());
         }
         _ => return Ok(None),
@@ -247,10 +167,10 @@ fn try_apply_hardware(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::AddHardware {
+        MechanicalChange::Hardware(HardwareChange::Add {
             part_id,
             feature_id,
-        } => {
+        }) => {
             if part_id.is_empty() || feature_id.is_empty() {
                 return Err("Link the hardware to a generated mount feature.".into());
             }
@@ -284,7 +204,7 @@ fn try_apply_hardware(
             );
             changed.push(hardware_id);
         }
-        MechanicalChange::RemoveHardware { hardware_id } => {
+        MechanicalChange::Hardware(HardwareChange::Remove { hardware_id }) => {
             let removed = remove_item(
                 configuration.hardware.as_mut(),
                 |item| item.id == *hardware_id,
@@ -292,11 +212,11 @@ fn try_apply_hardware(
             )?;
             changed.push(removed.id);
         }
-        MechanicalChange::SetHardwareMount {
+        MechanicalChange::Hardware(HardwareChange::SetMount {
             hardware_id,
             part_id,
             feature_id,
-        } => {
+        }) => {
             if part_id.is_empty() || feature_id.is_empty() {
                 return Err("Link the hardware to a generated mount feature.".into());
             }
@@ -305,11 +225,11 @@ fn try_apply_hardware(
             entry.feature_id = feature_id.clone();
             changed.push(hardware_id.clone());
         }
-        MechanicalChange::SetHardwareText {
+        MechanicalChange::Hardware(HardwareChange::SetText {
             hardware_id,
             field,
             value,
-        } => {
+        }) => {
             let entry = hardware_mut(configuration, hardware_id)?;
             match field {
                 MechanicalHardwareTextField::Designation => entry.designation = value.clone(),
@@ -319,24 +239,14 @@ fn try_apply_hardware(
             }
             changed.push(hardware_id.clone());
         }
-        MechanicalChange::SetHardwareDimension {
-            hardware_id,
-            field,
-            value,
-        } => {
+        MechanicalChange::Hardware(HardwareChange::SetLength { hardware_id, value }) => {
             let entry = hardware_mut(configuration, hardware_id)?;
-            if !matches!(
-                field,
-                MechanicalDimension::HardwareLength | MechanicalDimension::HardwareQuantity
-            ) {
-                return Err("The selected hardware dimension is unavailable.".into());
-            }
-            validate_dimension(*field, *value)?;
-            if *field == MechanicalDimension::HardwareLength {
-                entry.length = *value;
-            } else {
-                entry.quantity = *value as u32;
-            }
+            entry.length = *value;
+            changed.push(hardware_id.clone());
+        }
+        MechanicalChange::Hardware(HardwareChange::SetQuantity { hardware_id, value }) => {
+            let entry = hardware_mut(configuration, hardware_id)?;
+            entry.quantity = *value;
             changed.push(hardware_id.clone());
         }
         _ => return Ok(None),
@@ -352,10 +262,8 @@ fn try_apply_mounts(
     changed: &mut Vec<String>,
 ) -> Result<Option<()>, String> {
     match change {
-        MechanicalChange::AddMount { collection } => {
-            if *collection == MechanicalMountCollection::Closure
-                && configuration.architecture.is_gasket()
-            {
+        MechanicalChange::Mount(MountChange::Add { collection }) => {
+            if *collection == MountCollection::Closure && configuration.architecture.is_gasket() {
                 // Gasket closures only build on eligible closure-track sites,
                 // which a free-form mount at the origin never is.
                 return Err("Adding closure screws is unavailable for a gasket enclosure; save the automatic closure locations and move them along the closure track.".into());
@@ -393,9 +301,9 @@ fn try_apply_mounts(
                 boss_diameter: Some(5.0),
                 height: Some(5.0),
             };
-            match collection {
-                MechanicalMountCollection::Suspension => configuration.mounts.push(mount),
-                MechanicalMountCollection::Closure => {
+            match *collection {
+                MountCollection::Suspension => configuration.mounts.push(mount),
+                MountCollection::Closure => {
                     let kind = new_closure_kind(configuration);
                     configuration
                         .closure_mounts
@@ -405,7 +313,7 @@ fn try_apply_mounts(
             }
             changed.push(id);
         }
-        MechanicalChange::AddSuggestedClosureMounts(suggestions) => {
+        MechanicalChange::Mount(MountChange::AddSuggestedClosures(suggestions)) => {
             if configuration.architecture.is_gasket() {
                 return Err("Adding closure screws is unavailable for a gasket enclosure.".into());
             }
@@ -435,7 +343,7 @@ fn try_apply_mounts(
             }
             validate_mounts(mounts.iter().map(|closure| &closure.mount))?;
         }
-        MechanicalChange::SetClosureMountPins { pinned_ids } => {
+        MechanicalChange::Mount(MountChange::SetClosurePins(pinned_ids)) => {
             if pinned_ids.iter().any(|id| id.is_empty()) {
                 return Err("Pinned closure mount ids must be non-empty.".into());
             }
@@ -449,16 +357,13 @@ fn try_apply_mounts(
             changed.extend(deduped.iter().cloned());
             configuration.pinned_closure_mount_ids = Some(deduped);
         }
-        MechanicalChange::SetMountCollection { collection, mounts } => {
+        MechanicalChange::Mount(MountChange::SetMountCollection { collection, mounts }) => {
             validate_mounts(mounts.iter())?;
-            match collection {
-                MechanicalMountCollection::Suspension => {
+            match *collection {
+                MountCollection::Suspension => {
                     configuration.mounts = mounts.clone();
                 }
-                MechanicalMountCollection::Closure => {
-                    // Magnetic rails are carved from the gasket ring and cannot
-                    // take free-form ids; magnet pockets and screw closures are
-                    // ordinary editable collections.
+                MountCollection::Closure => {
                     if gasket_rail_closure(configuration) {
                         let existing = configuration
                             .closure_mounts
@@ -476,8 +381,6 @@ fn try_apply_mounts(
                             );
                         }
                     }
-                    // Entries keep their saved kind and region by id; new
-                    // entries take the active architecture's closure kind.
                     let kind = new_closure_kind(configuration);
                     let saved = configuration.closure_mounts.take().unwrap_or_default();
                     let closures = mounts
@@ -497,7 +400,16 @@ fn try_apply_mounts(
                 }
             }
         }
-        MechanicalChange::AdoptClosurePositions(mounts) => {
+        MechanicalChange::Mount(MountChange::SetSuspensionMounts(mounts)) => {
+            validate_mounts(mounts.iter())?;
+            configuration.mounts = mounts.clone();
+        }
+        MechanicalChange::Mount(MountChange::SetClosureMounts(closures)) => {
+            validate_mounts(closures.iter().map(|c| &c.mount))?;
+            configuration.closure_mounts = Some(closures.clone());
+            prune_closure_pins(configuration);
+        }
+        MechanicalChange::Mount(MountChange::AdoptClosurePositions(mounts)) => {
             if !configuration.architecture.is_gasket() {
                 return Err("Closure positions can only be adopted for an internal gasket.".into());
             }
@@ -505,32 +417,43 @@ fn try_apply_mounts(
             configuration.closure_mounts = Some(mounts.clone());
             prune_closure_pins(configuration);
         }
-        MechanicalChange::SetMountDimension {
+        MechanicalChange::Mount(MountChange::SetHoleDiameter {
             collection,
             mount_id,
-            field,
             value,
-        } => {
-            validate_dimension(*field, *value)?;
+        }) => {
             let mount = mount_mut(configuration, *collection, mount_id)?;
-            match field {
-                MechanicalDimension::MountPositionX => mount.at.x = *value,
-                MechanicalDimension::MountPositionY => mount.at.y = *value,
-                MechanicalDimension::MountHoleDiameter => mount.hole_diameter = *value,
-                MechanicalDimension::MountBossDiameter => mount.boss_diameter = Some(*value),
-                MechanicalDimension::MountBossHeight if mount.kind == MountKind::Boss => {
-                    mount.height = Some(*value)
-                }
-                _ => return Err("The selected mount dimension is unavailable.".into()),
+            mount.hole_diameter = *value;
+            validate_mounts(std::slice::from_ref(mount))?;
+            changed.push(mount_id.clone());
+        }
+        MechanicalChange::Mount(MountChange::SetBossDiameter {
+            collection,
+            mount_id,
+            value,
+        }) => {
+            let mount = mount_mut(configuration, *collection, mount_id)?;
+            mount.boss_diameter = Some(*value);
+            validate_mounts(std::slice::from_ref(mount))?;
+            changed.push(mount_id.clone());
+        }
+        MechanicalChange::Mount(MountChange::SetBossHeight {
+            collection,
+            mount_id,
+            value,
+        }) => {
+            let mount = mount_mut(configuration, *collection, mount_id)?;
+            if mount.kind == MountKind::Boss {
+                mount.height = Some(*value);
             }
             validate_mounts(std::slice::from_ref(mount))?;
             changed.push(mount_id.clone());
         }
-        MechanicalChange::SetMountPosition {
+        MechanicalChange::Mount(MountChange::SetPosition {
             collection,
             mount_id,
             at,
-        } => {
+        }) => {
             if mount_id.is_empty() || !coordinate_is_valid(at.x) || !coordinate_is_valid(at.y) {
                 return Err("Mount positions must be finite and within ±1,000,000 mm.".into());
             }
@@ -538,24 +461,24 @@ fn try_apply_mounts(
             mount.at = *at;
             changed.push(mount_id.clone());
         }
-        MechanicalChange::SetMountKind {
+        MechanicalChange::Mount(MountChange::SetKind {
             collection,
             mount_id,
             kind,
-        } => {
+        }) => {
             let mount = mount_mut(configuration, *collection, mount_id)?;
             mount.kind = kind.clone();
             changed.push(mount_id.clone());
         }
-        MechanicalChange::RemoveMount {
+        MechanicalChange::Mount(MountChange::Remove {
             collection,
             mount_id,
-        } => {
+        }) => {
             if mount_id.is_empty() {
                 return Err(MOUNT_UNAVAILABLE.into());
             }
-            let removed = match collection {
-                MechanicalMountCollection::Suspension => {
+            let removed = match *collection {
+                MountCollection::Suspension => {
                     if configuration.architecture.is_gasket() {
                         return Err("Suspension mounts are unavailable for a gasket mount.".into());
                     }
@@ -565,7 +488,7 @@ fn try_apply_mounts(
                         MOUNT_UNAVAILABLE,
                     )?
                 }
-                MechanicalMountCollection::Closure => {
+                MountCollection::Closure => {
                     let removed = remove_item(
                         configuration.closure_mounts.as_mut(),
                         |closure| closure.mount.id == *mount_id,

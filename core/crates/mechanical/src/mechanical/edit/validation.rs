@@ -3,18 +3,6 @@
 use super::super::change::MechanicalDimension;
 use crate::model::*;
 
-pub(super) fn closure_hardware_mut(
-    configuration: &mut MechanicalConfiguration,
-) -> Result<&mut InternalClosureHardware, String> {
-    match &mut configuration.architecture {
-        EnclosureArchitecture::Gasket {
-            closure: CaseClosureSpec::Screws { hardware, .. },
-            ..
-        } => Ok(hardware),
-        _ => Err("Internal gasket closure hardware is no longer available.".into()),
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum ProfileTargetKind {
     Switch,
@@ -151,9 +139,13 @@ pub(super) fn validate_gasket_support_anchors(
                 anchor.id
             ));
         }
-        if let Some(width) = anchor.width {
-            validate_dimension(MechanicalDimension::GasketSupportWidth, width)
-                .map_err(|message| format!("Gasket support {:?} width: {message}", anchor.id))?;
+        if let Some(width) = anchor.width
+            && !(width.is_finite() && width >= 0.5)
+        {
+            return Err(format!(
+                "Gasket support {:?} width: Pad width must be at least 0.5 mm.",
+                anchor.id
+            ));
         }
     }
     Ok(())
@@ -265,9 +257,6 @@ pub(super) fn validate_mount_positive(value: f64, label: &str) -> Result<(), Str
 
 enum DimensionAction {
     Config(fn(&mut MechanicalConfiguration, f64)),
-    Closure(fn(&mut InternalClosureHardware) -> &mut f64),
-    Battery(fn(&mut MechanicalBattery, f64)),
-    NeedsSelection(&'static str, bool),
 }
 
 fn classify_dimension(field: MechanicalDimension) -> DimensionAction {
@@ -281,89 +270,7 @@ fn classify_dimension(field: MechanicalDimension) -> DimensionAction {
         WallThickness => DimensionAction::Config(|c, v| c.wall_thickness = v),
         Clearance => DimensionAction::Config(|c, v| c.clearance = v),
         OpeningAllowance => DimensionAction::Config(|c, v| c.opening_allowance = Some(v)),
-        MountPositionX | MountPositionY | MountHoleDiameter | MountBossDiameter
-        | MountBossHeight => DimensionAction::NeedsSelection(
-            "Mount dimensions require a current mount selection.",
-            false,
-        ),
-        GasketSupportLength | GasketSupportWidth => DimensionAction::NeedsSelection(
-            "Gasket support dimensions require a current support selection.",
-            false,
-        ),
-        OpeningBottomZ | OpeningHeight | OpeningPointX | OpeningPointY => {
-            DimensionAction::NeedsSelection(
-                "Opening dimensions require a current access opening selection.",
-                true,
-            )
-        }
-        CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => {
-            DimensionAction::NeedsSelection(
-                "Critical-fit endpoint dimensions require a current fit selection.",
-                false,
-            )
-        }
-        HardwareLength | HardwareQuantity => DimensionAction::NeedsSelection(
-            "Hardware dimensions require a current hardware selection.",
-            false,
-        ),
-        ClosureThreadDiameter => DimensionAction::Closure(|h| &mut h.thread_diameter),
-        ClosurePitch => DimensionAction::Closure(|h| &mut h.pitch),
-        ClosureHeadDiameter => DimensionAction::Closure(|h| &mut h.head_diameter),
-        ClosureHeadHeight => DimensionAction::Closure(|h| &mut h.head_height),
-        ClosureHoleDiameter => DimensionAction::Closure(|h| &mut h.hole_diameter),
-        ClosureInsertDiameter => DimensionAction::Closure(|h| &mut h.insert_diameter),
-        ClosureInsertLength => DimensionAction::Closure(|h| &mut h.insert_length),
-        ClosureSeatDiameter => DimensionAction::Closure(|h| &mut h.seat_diameter),
-        ClosureSeatDepth => DimensionAction::Closure(|h| &mut h.seat_depth),
-        ClosureEngagement => DimensionAction::Closure(|h| &mut h.engagement),
-        ClosureThreadStart => DimensionAction::Closure(|h| &mut h.thread_start),
-        ClosureTipAllowance => DimensionAction::Closure(|h| &mut h.tip_allowance),
-        ClosureBottomingClearance => DimensionAction::Closure(|h| &mut h.bottoming_clearance),
-        ClosureRoof => DimensionAction::Closure(|h| &mut h.roof),
-        ClosureSurround => DimensionAction::Closure(|h| &mut h.surround),
-        ClosureSeatLeadDepth => DimensionAction::Closure(|h| &mut h.seat_lead_depth),
-        ClosureSeatLeadDiameter => DimensionAction::Closure(|h| &mut h.seat_lead_diameter),
-        ClosureBearingThickness => DimensionAction::Closure(|h| &mut h.bearing_thickness),
-        // A resized cell becomes a custom size and keeps its exit on the same edge.
-        BatteryWidth => DimensionAction::Battery(|b, v| resize_battery(b, Vec3 { x: v, ..b.size })),
-        BatteryDepth => DimensionAction::Battery(|b, v| resize_battery(b, Vec3 { y: v, ..b.size })),
-        BatteryHeight => {
-            DimensionAction::Battery(|b, v| resize_battery(b, Vec3 { z: v, ..b.size }))
-        }
-        BatteryCableWidth => DimensionAction::Battery(|b, v| b.cable_width = Some(v)),
-        // Moving the cell carries its cable exit along.
-        BatteryPositionX => DimensionAction::Battery(|b, v| {
-            b.cable_exit.x += v - b.at.x;
-            b.at.x = v;
-        }),
-        BatteryPositionY => DimensionAction::Battery(|b, v| {
-            b.cable_exit.y += v - b.at.y;
-            b.at.y = v;
-        }),
-        BatteryCableExitX => DimensionAction::Battery(|b, v| b.cable_exit.x = v),
-        BatteryCableExitY => DimensionAction::Battery(|b, v| b.cable_exit.y = v),
-        // Rotating the cell carries its cable exit around the cell's own origin.
-        BatteryAngle => DimensionAction::Battery(|b, v| {
-            let next = boardstudio_model::model::normalize_battery_angle_deg(v);
-            b.cable_exit = crate::mechanical::rotated_battery_exit(b, next);
-            b.angle_deg = next;
-        }),
     }
-}
-
-fn resize_battery(battery: &mut MechanicalBattery, size: Vec3) {
-    battery.cable_exit = crate::mechanical::resized_battery_exit(battery, size);
-    battery.size = size;
-    battery.preset = None;
-}
-
-pub(super) fn dimension_skips_process_normalization(field: MechanicalDimension) -> bool {
-    matches!(
-        classify_dimension(field),
-        DimensionAction::Closure(_)
-            | DimensionAction::Battery(_)
-            | DimensionAction::NeedsSelection(_, true)
-    )
 }
 
 pub(super) fn set_dimension(
@@ -373,48 +280,8 @@ pub(super) fn set_dimension(
 ) -> Result<(), String> {
     match classify_dimension(field) {
         DimensionAction::Config(set) => set(configuration, value),
-        DimensionAction::Closure(slot) => *slot(closure_hardware_mut(configuration)?) = value,
-        DimensionAction::Battery(set) => {
-            let battery = configuration
-                .battery
-                .as_mut()
-                .ok_or("The battery envelope was removed before this field update.")?;
-            set(battery, value);
-        }
-        DimensionAction::NeedsSelection(message, _) => return Err(message.into()),
     }
     Ok(())
-}
-
-/// Human label for a `Closure*` dimension validation error. Called only
-/// for `Closure*` fields; any other field falls back to the generic label.
-fn closure_dimension_message(field: MechanicalDimension) -> &'static str {
-    use MechanicalDimension::*;
-    match field {
-        ClosureThreadDiameter => "Closure thread diameter must be finite and greater than zero.",
-        ClosurePitch => "Closure thread pitch must be finite and greater than zero.",
-        ClosureHeadDiameter => "Closure head diameter must be finite and greater than zero.",
-        ClosureHeadHeight => "Closure head height must be finite and greater than zero.",
-        ClosureHoleDiameter => "Closure hole diameter must be finite and greater than zero.",
-        ClosureInsertDiameter => "Closure insert diameter must be finite and greater than zero.",
-        ClosureInsertLength => "Closure insert length must be finite and greater than zero.",
-        ClosureSeatDiameter => "Closure seat diameter must be finite and greater than zero.",
-        ClosureSeatDepth => "Closure seat depth must be finite and greater than zero.",
-        ClosureEngagement => "Closure thread engagement must be finite and greater than zero.",
-        ClosureBottomingClearance => {
-            "Closure bottoming clearance must be finite and greater than zero."
-        }
-        ClosureRoof => "Closure roof thickness must be finite and greater than zero.",
-        ClosureSurround => "Closure surround thickness must be finite and greater than zero.",
-        ClosureSeatLeadDepth => "Closure seat lead-in depth must be finite and greater than zero.",
-        ClosureSeatLeadDiameter => {
-            "Closure seat lead-in diameter must be finite and greater than zero."
-        }
-        ClosureBearingThickness => {
-            "Closure bearing thickness must be finite and greater than zero."
-        }
-        _ => "Mechanical dimensions must be finite and greater than zero.",
-    }
 }
 
 pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Result<(), String> {
@@ -424,65 +291,14 @@ pub(super) fn validate_dimension(field: MechanicalDimension, value: f64) -> Resu
             (-1.0..=1.0).contains(&value),
             "Opening allowance must be between −1 and 1 mm.",
         ),
-        BatteryWidth | BatteryDepth | BatteryHeight | BatteryCableWidth => (
-            value >= 0.1,
-            "Battery dimensions and cable width must be at least 0.1 mm.",
-        ),
-        HardwareLength => (value >= 0.1, "Hardware length must be at least 0.1 mm."),
-        OpeningHeight => (
-            value >= 0.1,
-            "Access opening height must be at least 0.1 mm.",
-        ),
-        HardwareQuantity => (
-            value >= 1.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX),
-            "Hardware quantity must be a positive whole number.",
-        ),
-        GasketSupportLength => (
-            crate::mechanical::rules::is_standard_gasket_support_length(value),
-            "Cut length must be at least 20 mm in 10 mm increments.",
-        ),
-        GasketSupportWidth => (value >= 0.5, "Pad width must be at least 0.5 mm."),
-        BatteryPositionX | BatteryPositionY | BatteryCableExitX | BatteryCableExitY => (
-            coordinate_is_valid(value),
-            "Battery positions and cable exits must be finite and within ±1,000,000 mm.",
-        ),
-        BatteryAngle => (
-            (-360.0..=360.0).contains(&value),
-            "Battery angle must be finite and between -360 and 360 degrees.",
-        ),
-        CriticalFitFromX | CriticalFitFromY | CriticalFitToX | CriticalFitToY => (
-            coordinate_is_valid(value),
-            "Critical-fit coordinates must be finite and within ±1,000,000 mm.",
-        ),
-        OpeningBottomZ | OpeningPointX | OpeningPointY | MountPositionX | MountPositionY => (
-            coordinate_is_valid(value),
-            "Mechanical coordinates must be finite and within ±1,000,000 mm.",
-        ),
-        PlateThickness | PcbThickness | BottomThickness | WallThickness | MountHoleDiameter
-        | MountBossDiameter | MountBossHeight => (
+        PlateThickness | PcbThickness | BottomThickness | WallThickness => (
             value > 0.0,
             "Mechanical dimensions must be finite and greater than zero.",
         ),
-        ClosureThreadDiameter
-        | ClosurePitch
-        | ClosureHeadDiameter
-        | ClosureHeadHeight
-        | ClosureHoleDiameter
-        | ClosureInsertDiameter
-        | ClosureInsertLength
-        | ClosureSeatDiameter
-        | ClosureSeatDepth
-        | ClosureEngagement
-        | ClosureBottomingClearance
-        | ClosureRoof
-        | ClosureSurround
-        | ClosureSeatLeadDepth
-        | ClosureSeatLeadDiameter
-        | ClosureBearingThickness => (value > 0.0, closure_dimension_message(field)),
-        _ => (
-            value >= 0.0,
-            "Mechanical dimensions must be finite and nonnegative.",
-        ),
+        Clearance => (value >= 0.0, "Clearance must be nonnegative."),
+        PlateFoamThickness | BottomFoamThickness => {
+            (value >= 0.0, "Foam thickness must be nonnegative.")
+        }
     };
     if valid && value.is_finite() {
         Ok(())
