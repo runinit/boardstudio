@@ -451,32 +451,19 @@ fn miter_inset(ring: &Ring, d: f64) -> Result<Ring, String> {
     if d == 0.0 {
         return Ok(ring.clone());
     }
-    let (n, pts): (_, Vec<_>) = (ring.len(), ring.iter().map(|&p| rings::mm(p)).collect());
-    let ns: Vec<[f64; 2]> = (0..n)
-        .map(|i| {
-            let (a, b) = (pts[i], pts[(i + 1) % n]);
-            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
-            (l > 0.0)
-                .then(|| [-(b[1] - a[1]) / l, (b[0] - a[0]) / l])
-                .ok_or_else(|| "chamfer zero-length edge".into())
-        })
-        .collect::<Result<_, String>>()?;
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let (n0, n1) = (ns[(i + n - 1) % n], ns[i]);
-        let (mx, my) = (n0[0] + n1[0], n0[1] + n1[1]);
-        let len = mx.hypot(my);
-        let cos_h = if len > 0.0 {
-            (mx * n0[0] + my * n0[1]) / len
-        } else {
-            0.0
-        };
-        if cos_h < 0.2 {
-            return Err("chamfer outline corner is too sharp to bevel".into());
-        }
-        let k = d / cos_h / len;
-        out.push(rings::grid_pt(pts[i][0] + mx * k, pts[i][1] + my * k)?);
+    let pts: Vec<[f64; 2]> = ring.iter().map(|&p| rings::mm(p)).collect();
+    let inset = crate::inset::inset_ccw_polygon(&pts, d)?;
+    if inset.points.len() != ring.len() {
+        return Err(format!(
+            "chamfer size {d} mm exceeds a corner radius or edge"
+        ));
     }
+    let out: Ring = inset
+        .points
+        .iter()
+        .map(|&[x, y]| rings::grid_pt(x, y))
+        .collect::<Result<_, _>>()?;
+    let n = ring.len();
     for i in 0..n {
         let j = (i + 1) % n;
         let dx = i64::from(ring[j].x - ring[i].x) * i64::from(out[j].x - out[i].x);

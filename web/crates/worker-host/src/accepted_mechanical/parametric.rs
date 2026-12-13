@@ -436,19 +436,73 @@ mod tests {
         assert!(err.starts_with("compile:"));
         assert!(!sent);
 
-        // When mesh_body rejects a body (e.g. bottom chamfer after ClipPlane), the
-        // entire PreviewParametric frame is withheld and send_preview is not called.
+        // Bottom chamfer on a wedged tray succeeds and emits a live preview packet.
+        let mut chamfer_packet = None;
+        let (chamfer_bytes, _) = resolve_frame_with_cache(
+            &mut cache,
+            &parametric_frame(1, 4, MechanicalPreviewPatch::BottomChamferMm(0.5)),
+            |packet| {
+                chamfer_packet = Some(packet);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let chamfer_reply: ParametricPreviewReply = serde_json::from_slice(&chamfer_bytes).unwrap();
+        assert_eq!(chamfer_reply.base_revision, 4);
+        assert!(!chamfer_reply.blocked);
+        let chamfer_meshes =
+            decode_bspv(&chamfer_packet.expect("chamfer preview packet")).expect("valid BSPV");
+        assert!(chamfer_meshes.iter().any(|(_, m)| m.id == "bottom"
+            && !m.positions.is_empty()
+            && !m.edge_starts.is_empty()));
+        assert!(
+            chamfer_meshes
+                .iter()
+                .any(|(_, m)| m.id == "plate" && !m.positions.is_empty())
+        );
+
+        // When mesh_body genuinely rejects a body (coordinates outside the ±2048 mm grid),
+        // the entire PreviewParametric frame is withheld and send_preview is not called.
+        let mut out_of_grid_doc = tray_document("doc-oob", 5);
+        out_of_grid_doc.outline[0] = serde_json::from_value(serde_json::json!({
+            "kind": "polygon", "id": "outline", "operation": "add",
+            "points": [{"x": 2500.0, "y": 0.0}, {"x": 2620.0, "y": 0.0}, {"x": 2620.0, "y": 60.0}, {"x": 2500.0, "y": 60.0}]
+        }))
+        .unwrap();
+        let pts = |x, y| Vec2 { x, y };
+        let oob_contours = vec![BoardContours {
+            board_id: "board".into(),
+            contours: vec![Contour {
+                points: vec![
+                    pts(2500.0, 0.0),
+                    pts(2620.0, 0.0),
+                    pts(2620.0, 60.0),
+                    pts(2500.0, 60.0),
+                ],
+                hole: false,
+            }],
+        }];
+        let oob_frame = serde_json::to_vec(&MechanicalWorkerFrame::Mechanical(MechanicalRequest {
+            session_epoch: 9,
+            document: Cow::Borrowed(&out_of_grid_doc),
+            target: board_target(),
+            board_contours: Cow::Borrowed(&oob_contours),
+            outline: None,
+            physical_contours: None,
+        }))
+        .unwrap();
+        resolve_frame_with_cache(&mut cache, &oob_frame, |_| Ok(())).unwrap();
         let mut mesh_sent = false;
         let mesh_err = resolve_frame_with_cache(
             &mut cache,
-            &parametric_frame(1, 4, MechanicalPreviewPatch::BottomChamferMm(0.5)),
+            &parametric_frame(9, 5, MechanicalPreviewPatch::WallThickness(2.5)),
             |_| {
                 mesh_sent = true;
                 Ok(())
             },
         )
         .unwrap_err();
-        assert!(mesh_err.starts_with("mesh:"));
+        assert!(mesh_err.starts_with("mesh:"), "{mesh_err}");
         assert!(!mesh_sent);
 
         // One failing body in preview_case_bodies_packet withholds the whole packet.
@@ -465,6 +519,6 @@ mod tests {
         .unwrap();
         let mut bad_body = compiled.bodies[0].clone();
         bad_body.body.ops.clear();
-        assert!(preview_case_bodies_packet(&[bad_body]).is_err());
+        assert!(preview_case_bodies_packet(&[compiled.bodies[0].clone(), bad_body]).is_err());
     }
 }

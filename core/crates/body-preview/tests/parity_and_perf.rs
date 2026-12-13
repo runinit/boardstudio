@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use boardstudio_body_preview::{PreviewMesh, PreviewOptions, mesh_body};
-use boardstudio_contracts::{BodyOp, CaseBody, ExactRing, RingSegment, Vec2, Vec3};
+use boardstudio_contracts::{BodyOp, CaseBody, ExactRing, Pose3, RingSegment, Vec2, Vec3};
 use serde::Deserialize;
 
-const FIXTURES: &[(&str, usize)] = &[
-    ("macro-12", 0),
-    ("studio-60", 0),
-    ("split-42", 0),
-    ("wedged-battery", 1),
-    ("cross-bored", 0),
-    ("gasket-magnetic-rails", 0),
+const FIXTURES: &[&str] = &[
+    "macro-12",
+    "studio-60",
+    "split-42",
+    "wedged-battery",
+    "cross-bored",
+    "gasket-magnetic-rails",
 ];
 
 fn fixtures_dir() -> PathBuf {
@@ -452,26 +452,8 @@ fn assert_triangle_mesh_closed_and_positive_volume(body_id: &str, mesh: &Preview
 fn verify_fixture_parity(name: &str) -> usize {
     let bodies = load_bodies(name);
     assert!(!bodies.is_empty());
-    let (opts, mut fallbacks) = (PreviewOptions::default(), 0);
+    let (opts, fallbacks) = (PreviewOptions::default(), 0);
     for body in &bodies {
-        let chamfer_after_cut = body
-            .ops
-            .iter()
-            .position(|op| matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. }))
-            .is_some_and(|cut| {
-                body.ops[cut..]
-                    .iter()
-                    .any(|op| matches!(op, BodyOp::PerimeterChamfer { .. }))
-            });
-        if chamfer_after_cut {
-            assert!(
-                mesh_body(body, &opts)
-                    .unwrap_err()
-                    .contains("PerimeterChamfer")
-            );
-            fallbacks += 1;
-            continue;
-        }
         let mesh = mesh_body(body, &opts).unwrap_or_else(|e| panic!("{name}/{}: {e}", body.id));
         let vol = assert_triangle_mesh_closed_and_positive_volume(&body.id, &mesh);
         assert!(!mesh.edge_starts.is_empty() && mesh.edge_starts.len() == mesh.edge_ends.len());
@@ -507,7 +489,7 @@ fn fixture_digests_and_matrix_pin() {
     )
     .expect("parse");
     let mut seen_ops = BTreeSet::new();
-    for &(name, _) in FIXTURES {
+    for &name in FIXTURES {
         let bodies = load_bodies(name);
         assert!(!bodies.is_empty());
         for b in &bodies {
@@ -547,9 +529,113 @@ fn fixture_digests_and_matrix_pin() {
 
 #[test]
 fn parity_all_fixtures() {
-    for &(name, min_fb) in FIXTURES {
-        assert!(verify_fixture_parity(name) >= min_fb, "{name}");
+    for &name in FIXTURES {
+        assert_eq!(
+            verify_fixture_parity(name),
+            0,
+            "{name} expected 0 fallbacks"
+        );
     }
+}
+
+#[test]
+fn wedged_bottom_chamfer_parity_plain_and_with_interior_hole() {
+    let p = |x, y| Vec2 { x, y };
+    let v = |x, y, z| Vec3 { x, y, z };
+    let rect =
+        |x0, y0, x1, y1| ExactRing::from_polygon(&[p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)]);
+    let angle = 6.0_f64.to_radians();
+    let normal = v(0.0, -angle.sin(), -angle.cos());
+    let s = 0.8;
+    let z_mid = 2.0 - 15.0 * angle.tan();
+    let bevel_vol = (40.0 + 30.0) * s * s - 4.0 / 3.0 * s * s * s;
+    let expected_min_z = 2.0 - (30.0 - s) * angle.tan();
+    let make_body = |id: &str, holes: Vec<ExactRing>, post_clip_pocket: Option<BodyOp>| {
+        let mut ops = vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect(0.0, 0.0, 40.0, 30.0),
+                holes,
+                z_min: -5.0,
+                z_max: 12.0,
+                semantic: None,
+            },
+            BodyOp::ClipPlane {
+                id: "wedge".into(),
+                origin: v(0.0, 0.0, 2.0),
+                normal,
+                semantic: None,
+            },
+        ];
+        ops.extend(post_clip_pocket);
+        ops.push(BodyOp::PerimeterChamfer {
+            id: "chamfer:bottom".into(),
+            size: s,
+            top: false,
+            target_normal: Some(normal),
+            semantic: None,
+        });
+        CaseBody {
+            id: id.into(),
+            name: id.into(),
+            board_id: "b".into(),
+            role: Default::default(),
+            thickness: 12.0,
+            material_id: None,
+            z: None,
+            wall_height: None,
+            wall_thickness: None,
+            explosion_group: None,
+            pose: Pose3::IDENTITY,
+            allow_multi_shell: false,
+            pcb_source: None,
+            ops,
+        }
+    };
+    let opts = PreviewOptions::default();
+    let check_case = |body: CaseBody, expected_vol: f64| {
+        let mesh = mesh_body(&body, &opts).unwrap();
+        let vol = assert_triangle_mesh_closed_and_positive_volume(&body.id, &mesh);
+        assert!(
+            (vol - expected_vol).abs() <= 1e-3 * expected_vol,
+            "{}: vol {vol} vs {expected_vol}",
+            body.id
+        );
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for ch in mesh.positions.as_chunks::<3>().0 {
+            for k in 0..3 {
+                (lo[k], hi[k]) = (lo[k].min(f64::from(ch[k])), hi[k].max(f64::from(ch[k])));
+            }
+        }
+        let exp_lo = [0.0, 0.0, expected_min_z];
+        let exp_hi = [40.0, 30.0, 12.0];
+        for k in 0..3 {
+            assert!((lo[k] - exp_lo[k]).abs() < 1e-3 && (hi[k] - exp_hi[k]).abs() < 1e-3);
+        }
+    };
+    let plain_vol = 40.0 * 30.0 * (12.0 - z_mid) - bevel_vol;
+    check_case(make_body("wedged-plain", vec![], None), plain_vol);
+    let hole_vol = 10.0 * 10.0 * (12.0 - z_mid);
+    check_case(
+        make_body("wedged-holed", vec![rect(15.0, 10.0, 25.0, 20.0)], None),
+        plain_vol - hole_vol,
+    );
+    let pocket_vol = 10.0 * 10.0 * (12.0 - (6.0 - 15.0 * angle.tan()));
+    check_case(
+        make_body(
+            "wedged-post-clip-pocket",
+            vec![],
+            Some(BodyOp::SubtractSlopedPocket {
+                id: "pocket".into(),
+                ring: rect(15.0, 10.0, 25.0, 20.0),
+                z_max: 12.0,
+                floor_origin: v(0.0, 0.0, 6.0),
+                floor_normal: normal,
+                semantic: None,
+            }),
+        ),
+        plain_vol - pocket_vol,
+    );
 }
 
 #[test]
