@@ -56,6 +56,8 @@ Read [00-agent-guardrails-and-gate.md](00-agent-guardrails-and-gate.md) FIRST �
 
 ## 4. Multi-Provider Routing & Review Protocol
 
+> **Current routing authority:** Active waves follow [model routing](../../agents/model-routing.md) rather than the historical Wave 1–3 provider table below.
+
 Never let one provider both invent policy and self-grade its own diffs. Split **Orchestration**, **Implementation**, and **Adversarial Review** across providers (`serviceTier: "default"`, `fastMode: false`):
 - **Implementation preference:** Use **Pi — Muse Spark 1.3 Contributor** (`providerInstanceId: "pi"`, `model: "meta/muse-spark-1.3-contributor"`, `options: { thinking: "xhigh" }`) as the primary implementation route across all implementation tracks. Keep **Muse** Spark 1.3 (`muse-spark-1.3`), **Codex** (`gpt-6.1-terra` / `gpt-6.2-sol`), and **Antigravity Hydrogen** (`gemini-4-hydrogen`) as secondary/fallbacks only when primary usage is unavailable or explicitly requested.
 - **Reviews only on Claude:** Reserve **Claude (`claude-opus-5-5`, `claude-sonnet-5-5`) strictly for read-only reviews** (no new implementation delegations on Claude). Keep **Antigravity Neon High** (`gemini-4-neon`, `thought_level: "high"`) for wave-end gate & feature-parity audits.

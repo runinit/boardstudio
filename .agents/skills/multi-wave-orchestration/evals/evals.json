@@ -41,5 +41,55 @@
         "Enforce a tight 750 line limit on the new submodule and replace multi-line imports with use module::* globs to fit under it."
       ]
     }
+  },
+  {
+    "eval_name": "pin-saved-math-before-extraction",
+    "learning_id": "retro-20261213-pin-saved-math-before-extraction",
+    "prompt": "Write the math-consolidation constraint for a lane brief introducing a BatteryFrame::to_world transform helper across battery geometry functions where rotated_battery_exit persists its Vec2 output via rotate_point.",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "assert_eq!"
+      },
+      {
+        "type": "content",
+        "pattern": "rotated_battery_exit"
+      },
+      {
+        "type": "must_not",
+        "pattern": "etc\\."
+      }
+    ],
+    "samples": {
+      "passing": "Keep rotated_battery_exit using crate::geometry2d::rotate_point (out of BatteryFrame::to_world scope) per CODING_STANDARDS.md, and add a non-axis 30-degree assert_eq! regression test before extracting BatteryFrame::to_world for the other transform callers.",
+      "failing": [
+        "Consolidate rotated_battery_exit, battery_envelope, etc. onto BatteryFrame::to_world; existing close(..., 1e-9) tests verify behavior."
+      ]
+    }
+  },
+  {
+    "eval_name": "separate-deletion-from-modularity-split",
+    "learning_id": "retro-20261213-deletion-vs-modularity-split",
+    "prompt": "Estimate and scope a refactoring plan that splits dfm.rs into dfm.rs + dfm/blind_sweep.rs and extracts a shared region_ids_for_rings helper used across planning.rs and assembly.rs.",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "Modularity Split"
+      },
+      {
+        "type": "content",
+        "pattern": "assembly.rs"
+      },
+      {
+        "type": "must_not",
+        "pattern": "500 LOC saved from splitting"
+      }
+    ],
+    "samples": {
+      "passing": "Tag dfm/blind_sweep extraction as [Modularity Split] (0 net LOC estimate, extracting helpers only at >=3 callers or complexity fixes) and run a crate-wide rg caller inventory for region_ids_for_rings covering assembly.rs alongside planning.rs.",
+      "failing": [
+        "Project ~500 LOC saved from splitting dfm.rs into dfm/blind_sweep.rs and update only planning.rs callers."
+      ]
+    }
   }
 ]

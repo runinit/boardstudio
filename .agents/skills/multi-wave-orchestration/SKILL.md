@@ -19,7 +19,7 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
   `model: "gemini-4-neon"`, `options: { thought_level: "low" }`,
   `workspaceStrategy: { type: "root" }`).
 - Each wave coordinator runs its 2–3 parallel worktree lanes, merges onto `dev`, runs
-  gates + mandatory read-only **Codex Sol** review, updates the plan's Wave Tracker,
+  gates + mandatory read-only review per `docs/agents/model-routing.md`, updates the plan's Wave Tracker,
   commits on `dev`, and reports back to the hub via `t3_thread_send`.
 - The hub verifies clean `dev` state / worktree removal and launches the next wave.
 
@@ -30,6 +30,10 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
 2. Commit the plan and any spec updates (`DESIGN.md`, `PRODUCT.md`) on the
    feature branch **before** launching worktree delegates so every worktree
    inherits the same baseline.
+3. Separate **`[Layer/Dead-Code Deletion]`** slices from **`[Modularity Split]`** slices and size expectations accurately:
+   - Count moved file-split lines as `0` net LOC in plan estimates rather than projecting deletion-sized savings from reorganizations.
+   - Require `>= 3` callers, a real bug fix, or an algorithmic complexity fix before extracting cross-module helper structs/functions (avoid 2-caller parameter-bag helpers).
+   - Run a crate-wide `rg` caller inventory for every new canonical helper during planning so all callers migrate together, or explicitly record deferred callers for follow-up.
 
 ## 2. Slice Lanes for Zero Merge Conflicts
 - **Strictly disjoint file ownership:** No file may appear in more than one
@@ -53,6 +57,8 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
   intentionally retiring their feature.
 - **Spread across providers (with quota fallback & failed-429 cleanup):** Call `orchestrator_capabilities` first and cap at 2–3 concurrent worktrees following `docs/agents/model-routing.md` (primary non-Claude pool: `antigravity` / `gemini-4-hydrogen`, `muse` / `muse-spark-1.3`, `acpRegistry_cmd` free models `meta/muse-ember` & `reflection/beam-contributor:free`, `deepseek/deepseek-v4.1-flash` fallback; reserve `claudeAgent` / `claude-opus-5-5` for hardest lanes & final reviews, and skip `Flint 1.1` on multi-file Rust refactors). If a provider hits 429/quota, fall back cleanly to an unused pool rather than blocking the wave, and only prune the failed-429 orphaned `t3-*` worktree/branch **after** verifying `git -C <wt> status --short` is empty and HEAD matches the wave base (never touch dirty active sibling worktrees).
 - **Follow the plan's `--max-file-lines` caps without inventing tighter ones:** Copy the wave plan's exact caps into lane briefs rather than inventing tighter per-file splits, so delegates do not introduce glob imports (`::*`), `#[allow(unused_imports)]`, or line-golf compression just to satisfy an unspec'd line ceiling.
+- **Make delegate briefs self-contained & pin persisted math first:** Include exact file paths for referenced cross-module/cross-crate helpers (not only owned files) and link `CODING_STANDARDS.md`. When consolidating persisted geometry, pose, or transform helpers, enumerate exact functions in and out of scope (never `"etc."`) and add a non-axis (`30°`/`37°`), non-zero-origin `assert_eq!` pin *before* extracting helpers.
+- **Incremental WIP commits & mid-run 429 salvage:** Instruct multi-file delegates (`>2` files) to make clean incremental WIP commits after each logical milestone so quota exhaustion does not lose completed work. When a mid-run 429 occurs, check `git -C <wt> status --short` and `git -C <wt> diff`/`log` to salvage valid edits before pruning the worktree.
 - **Verifiable lane receipts & anti-polling:** Every worktree delegate MUST leave a clean committed worktree (`git status --short` empty) and return exact test command + exit code + passed test counts (never prose-only summaries). Coordinators MUST NOT wake on repeated empty polling turns — wait for completion notifications, and only inspect once via `t3_thread_read` if a lane exceeds ~30 min with no commit.
 - **Avoid unnecessary foundational-crate churn:** Do not edit foundational crates
   (`web/crates/ui-primitives`, `core/crates/mechanical-base`) across separate
@@ -60,10 +66,9 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
   merge so `lint` (`incremental = false`), `test`, and `wasm-check`
   (`incremental = false`) do not rebuild the full workspace graph repeatedly.
 - **Keep delegate verification fast:** Inside worktrees, run only crate-scoped
-  `cargo test -p ...` / `cargo clippy -p ...` or Python checks under blocking
-  `flock 9` (`exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9`,
-  `export BOARDSTUDIO_BUILD_LOCK_FD=9 TMPDIR="$HOME/.cache/tmp"`). Reserve
-  `scripts/check.py quick` / full `scripts/check.py` for the coordinator merge pass.
+  `cargo test -p ...` / `cargo clippy -p ...` or Python checks under
+  `scripts/with-build-lock.sh <cmd>`. Reserve `scripts/check.py quick` / full
+  `scripts/check.py` for the coordinator merge pass.
 
 ## 3. Coordinator Merge Pass (`Pass XD`)
 1. Verify each completed lane left a clean committed branch with real command output (if a lane returned only a prose summary or uncommitted edits, re-run its checks before merging). Merge completed lane commits into the feature branch and **immediately** `git worktree remove` each merged worktree (and check `df -h .` > 50 GiB free).
@@ -72,7 +77,7 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
    - Run `git diff --stat <wave-base>..HEAD` and inspect any new or growing prod file `> 500` LOC or any fixture file `> 500` lines (check `ls -lh` byte sizes alongside `wc -l` so single-line minified JSON files are never misread as empty).
    - Run wave-applicable `--forbid-symbol` / `--max-file-lines` / word-boundary-anchored `--max-pattern` checks (e.g., `\bops\.is_empty\(\)`, never unanchored `ops\.is_empty\(\)`).
    - When invoking `docs/plans/clean-slate-reduction/check_reduction.py`, always pass `--check-formatted` (never measure unformatted single-line LOC); on hybrid feature+refactor tracks that add new crates/features alongside `--must-delete` files, pass `--relocation-mode same-dir --advisory-test` so structural gates catch sibling copy-paste without incentivizing line-golfing or test merging.
-4. Run the pre-review merge gate under `exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9` (`export BOARDSTUDIO_BUILD_LOCK_FD=9 TMPDIR="$HOME/.cache/tmp"`):
+4. Run the pre-review merge gate via `scripts/with-build-lock.sh`:
    - **Pre-review merge gate (all waves):** Run `cargo fmt --all --check`,
      `python3 scripts/check.py repo tooling`, and `python3 scripts/check.py quick`
      (plus any wave-specific targeted gate such as `check.py case-live` or
@@ -94,7 +99,7 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
      `python3 scripts/build-web.py --providers-only --fast` once in a new worktree (or
      `--providers-only` after `cad/` changes) before `browser` / `quick`, or run
      `python3 scripts/check.py build browser`.
-4. Before fast-forwarding `dev` (or any target branch), inspect
+5. Before fast-forwarding `dev` (or any target branch), inspect
    `git worktree list` to verify whether `dev` is checked out in another
    worktree with uncommitted WIP. If so, move that worktree onto
    `wip/<branch>-<date>` (`git -C <path> switch -c ...`) and advance `dev`
