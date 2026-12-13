@@ -83,8 +83,6 @@ pub fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
     (top > z).then_some((z, top))
 }
 
-/// Returns `(slab_z_min, slab_z_max, wall_z_min, wall_z_max)` for a legacy shell.
-///
 /// Derive the stock Z span `(z_min, z_max)` of a body from its additive
 /// `BodyOp`s (`Extrude`, `UnionPrism`, `UnionCylinder`, `StepRabbet`).
 /// Subtractive ops never extend stock, so a body carrying only cuts falls

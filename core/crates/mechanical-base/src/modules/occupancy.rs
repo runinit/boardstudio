@@ -636,27 +636,15 @@ fn support_contact_area(body: &CaseIR, support: &ModuleSupportGeometry) -> f64 {
 /// Rebuild the host PCB reference Extrude ops after a new drill contour is
 /// pushed so contact checks see the current material.
 fn rebuild_pcb_reference_ops(pcb_reference: &mut CaseIR) {
-    let Ok(groups) =
-        crate::case::group_outer_and_holes(&pcb_reference.contours, &pcb_reference.body.id)
-    else {
-        return;
-    };
     let z = pcb_reference.body.z.unwrap_or(0.0);
-    pcb_reference.body.ops = groups
-        .into_iter()
-        .enumerate()
-        .map(|(index, (outer, holes))| BodyOp::Extrude {
-            id: format!("plate:{index}"),
-            outer: ExactRing::from_polygon(&outer),
-            holes: holes
-                .iter()
-                .map(|hole| ExactRing::from_polygon(hole))
-                .collect(),
-            z_min: z,
-            z_max: z + pcb_reference.body.thickness,
-            semantic: None,
-        })
-        .collect();
+    let thickness = pcb_reference.body.thickness;
+    pcb_reference.body.ops = crate::mechanical::shell_builder::ShellBuilder::grouped_extrude_ops(
+        &pcb_reference.contours,
+        z,
+        z + thickness,
+        "plate",
+    )
+    .unwrap_or_default();
     if pcb_reference.body.ops.len() > 1 {
         pcb_reference.body.allow_multi_shell = true;
     }

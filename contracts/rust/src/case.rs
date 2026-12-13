@@ -978,6 +978,9 @@ impl CaseBody {
         }
     }
 
+    // Wall detection prefers the typed `wall_height` metadata; the op-ID
+    // and stock-height checks are a fallback for fixtures and imported
+    // bodies that carry walled shell ops without that metadata.
     fn plate_has_walls(&self) -> bool {
         if self.wall_height.is_some_and(|h| h.is_finite() && h > 0.0) {
             return true;

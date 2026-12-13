@@ -248,18 +248,23 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
     );
     let config = doc.mechanical.clone().expect("mechanical config");
     let contours = vec![rectangle(0.0, 0.0, 60.0, 40.0)];
-    let plate = ShellBuilder::flat_plate(
+    let mut plate_builder = ShellBuilder::multi_band_shell(
         doc.revision,
         "plate",
         "plate",
         "board",
         BodyRole::Plate,
         3.5,
-        3.0,
+        1.5,
+        Some(6.0),
+        Some(2.0),
         contours.clone(),
-    )
-    .expect("seed plate shell")
-    .build();
+    );
+    plate_builder
+        .extrude_band("shell-stock", &[rectangle(0.0, 0.0, 60.0, 40.0)], 3.5, 11.0)
+        .expect("lid stock band");
+    let plate = plate_builder.build();
+    assert!(plate.body.is_lid_shell(), "seed must be a lid-like plate");
     let datums = crate::mechanical::datums::EnclosureDatums::solve(
         crate::mechanical::datums::DatumSolveInput::new(&config, 3.5),
     );
@@ -488,7 +493,13 @@ fn banded_lid_shell_keeps_walls_below_roof() {
     shell
         .extrude_band("shell-stock", &[rectangle(0.0, 0.0, 60.0, 40.0)], 2.0, 10.0)
         .expect("lid stock band");
-    shell.subtract_filleted_cavities("cavity", &[rectangle(2.0, 2.0, 58.0, 38.0)], 2.0, 8.0);
+    shell.subtract_prism(
+        "cavity:0",
+        ExactRing::from_polygon(&rectangle(2.0, 2.0, 58.0, 38.0).points),
+        2.0,
+        8.0,
+        None,
+    );
     let top = shell.build();
     assert_eq!(top.body.role, BodyRole::TopCase);
     let stock = top

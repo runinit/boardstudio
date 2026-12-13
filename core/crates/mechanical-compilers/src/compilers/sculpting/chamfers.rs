@@ -41,7 +41,7 @@ fn top_shell_indices(bodies: &[CaseIR]) -> Vec<usize> {
     let integrated_lids: Vec<usize> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, shell)| shell.body.role == BodyRole::Plate)
+        .filter(|(_, shell)| shell.body.is_lid_shell())
         .map(|(index, _)| index)
         .collect();
     if !integrated_lids.is_empty() {

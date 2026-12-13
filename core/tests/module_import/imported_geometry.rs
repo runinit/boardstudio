@@ -307,7 +307,22 @@ fn module_import_retains_source_outline_support_and_every_round_drill() {
         other => panic!("expected prepared case, got {other:?}"),
     };
     assert_eq!(prepared.body.pcb_source, Some(profile));
-    let _ = mounts;
+    let drills = &prepared
+        .body
+        .pcb_source
+        .as_ref()
+        .expect("pcb source retained")
+        .drills;
+    assert_eq!(drills.len(), mounts.len(), "mount drills must be preserved");
+    for mount in &mounts {
+        assert!(
+            drills.iter().any(|drill| {
+                drill.at == mount.at && (drill.diameter - mount.hole_diameter).abs() < 1e-9
+            }),
+            "mount {} must survive as a pcb drill",
+            mount.id
+        );
+    }
     assert_eq!(prepared.regions.len(), 1);
 }
 

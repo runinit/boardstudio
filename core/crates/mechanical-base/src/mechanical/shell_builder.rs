@@ -50,24 +50,13 @@ impl ShellBuilder {
         contours: Vec<Contour>,
     ) -> Result<Self, String> {
         let id = id.into();
-        let mut ops = Vec::new();
         // An empty outline still yields a metadata body (generation is
         // blocked upstream by `frame-outline`); only grouped contours emit ops.
-        let grouped = if contours.is_empty() {
+        let ops = if contours.is_empty() {
             Vec::new()
         } else {
-            group_outer_and_holes(&contours, &id)?
+            Self::grouped_extrude_ops(&contours, z, z + thickness, "plate")?
         };
-        for (i, (outer, holes)) in grouped.into_iter().enumerate() {
-            ops.push(BodyOp::Extrude {
-                id: format!("plate:{i}"),
-                outer: ExactRing::from_polygon(&outer),
-                holes: holes.iter().map(|h| ExactRing::from_polygon(h)).collect(),
-                z_min: z,
-                z_max: z + thickness,
-                semantic: None,
-            });
-        }
         let body = CaseBody {
             id: id.clone(),
             name: name.into(),
@@ -450,26 +439,6 @@ impl ShellBuilder {
         });
     }
 
-    pub fn subtract_filleted_cavities(
-        &mut self,
-        id_prefix: &str,
-        cavities: &[Contour],
-        z_min: f64,
-        z_max: f64,
-    ) -> &mut Self {
-        for (i, c) in cavities.iter().enumerate() {
-            let base = unique_op_id(&self.ops, &format!("{id_prefix}:{i}"));
-            self.ops.push(BodyOp::SubtractPrism {
-                id: base,
-                ring: ExactRing::from_polygon(&c.points),
-                z_min,
-                z_max,
-                semantic: None,
-            });
-        }
-        self
-    }
-
     pub fn add_alignment_tongue(&mut self, outer: &[Contour], lip: LipStepSpec) -> &mut Self {
         // The tongue rises exactly `height`; vertical clearance belongs to
         // the mating rabbet, which must clear the tongue tip.
@@ -637,6 +606,54 @@ impl ShellBuilder {
         }
     }
 
+    /// Grouped `Extrude` ops for a flat stock layer: one op per outer
+    /// contour, carrying that outer's holes, over `[z_min, z_max]`.
+    pub fn grouped_extrude_ops(
+        contours: &[Contour],
+        z_min: f64,
+        z_max: f64,
+        id_prefix: &str,
+    ) -> Result<Vec<BodyOp>, String> {
+        Ok(group_outer_and_holes(contours, id_prefix)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, (outer, holes))| BodyOp::Extrude {
+                id: format!("{id_prefix}:{i}"),
+                outer: ExactRing::from_polygon(&outer),
+                holes: holes.iter().map(|h| ExactRing::from_polygon(h)).collect(),
+                z_min,
+                z_max,
+                semantic: None,
+            })
+            .collect())
+    }
+
+    /// Rewrite the holes of a walled body's stock `Extrude` ops from
+    /// adjusted contours (e.g. an opening allowance), keeping every
+    /// extrude's outer, Z span and the body's other ops untouched. The
+    /// i-th extrude takes the holes of the i-th grouped outer contour.
+    pub fn rewrite_extrude_holes(
+        body: &mut CaseIR,
+        new_contours: &[Contour],
+    ) -> Result<(), String> {
+        let grouped = group_outer_and_holes(new_contours, &body.body.id)?;
+        let mut index = 0usize;
+        for op in body.body.ops.iter_mut() {
+            if let BodyOp::Extrude { holes, .. } = op {
+                let Some((_, new_holes)) = grouped.get(index) else {
+                    break;
+                };
+                *holes = new_holes
+                    .iter()
+                    .map(|h| ExactRing::from_polygon(h))
+                    .collect();
+                index += 1;
+            }
+        }
+        body.contours = new_contours.to_vec();
+        Ok(())
+    }
+
     pub fn rebuild_flat_extrudes(
         body: &mut CaseIR,
         new_contours: Vec<Contour>,
@@ -652,21 +669,7 @@ impl ShellBuilder {
         // rebuild extrudes from new_contours using body z/thickness
         let z = body.body.z.unwrap_or(0.0);
         let thickness = body.body.thickness;
-        let id = body.body.id.clone();
-        let mut new_ops: Vec<BodyOp> = Vec::new();
-        for (i, (outer, holes)) in group_outer_and_holes(&new_contours, &id)?
-            .into_iter()
-            .enumerate()
-        {
-            new_ops.push(BodyOp::Extrude {
-                id: format!("plate:{i}"),
-                outer: ExactRing::from_polygon(&outer),
-                holes: holes.iter().map(|h| ExactRing::from_polygon(h)).collect(),
-                z_min: z,
-                z_max: z + thickness,
-                semantic: None,
-            });
-        }
+        let mut new_ops = Self::grouped_extrude_ops(&new_contours, z, z + thickness, "plate")?;
         new_ops.extend(preserved);
         body.body.ops = new_ops;
         body.contours = new_contours;
@@ -861,31 +864,6 @@ mod tests {
         );
         let ir = builder.build();
         assert_eq!(ir.contours, contours);
-    }
-
-    #[test]
-    fn subtract_filleted_cavities_pushes_ops() {
-        let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
-        let mut builder = ShellBuilder::flat_plate(
-            1,
-            "p",
-            "plate",
-            "board",
-            BodyRole::Plate,
-            0.0,
-            2.0,
-            contours.clone(),
-        )
-        .unwrap();
-        let cav = vec![rectangle(2.0, 2.0, 4.0, 4.0)];
-        builder.subtract_filleted_cavities("cav", &cav, 0.0, 2.0);
-        let ir = builder.build();
-        assert!(
-            ir.body
-                .ops
-                .iter()
-                .any(|op| matches!(op, BodyOp::SubtractPrism { .. }))
-        );
     }
 
     #[test]

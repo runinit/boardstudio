@@ -575,7 +575,7 @@ pub(super) fn flat_body(
     .build())
 }
 
-/// Flat housing layer (`shell-stock:{i}` extrusions, `BodyRole::Plate`):
+/// Flat housing layer (`shell-stock:{i}` extrusions, flat roles such as `BodyRole::Plate`/`MidLayer`):
 /// bezels without a skirt, the middle frame, and sandwich layers.
 pub(super) fn flat_shell(
     ctx: &CompileContext<'_>,
@@ -829,7 +829,6 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
     )
     .map(|mut frame| {
         frame.body.wall_thickness = Some(config.wall_thickness);
-        let _ = cavity_corner_radius;
         push_opening_ops(&mut frame, &manual, None);
         frame
     });
@@ -1140,28 +1139,9 @@ pub(super) fn apply_opening_allowance(ctx: &CompileContext<'_>, out: &mut Compil
     let mut staging =
         crate::mechanical::profiles::empty_assembly(ctx.document.revision, ctx.plate_contours);
     staging.case.bodies = std::mem::take(&mut out.bodies);
-    let nominal: Vec<Option<Vec<Contour>>> = staging
-        .case
-        .bodies
-        .iter()
-        .map(|entry| entry.body.is_flat_plate().then(|| entry.contours.clone()))
-        .collect();
+    // `apply_allowance` itself re-lowers the plate stock (flat extrusions
+    // rebuilt, lid-like stock holes rewritten), so no second pass is needed.
     crate::mechanical_checks::apply_allowance(ctx.config, &mut staging);
-    // The allowance rewrites the plate profile; re-extrude its stock to match.
-    for (entry, nominal) in staging.case.bodies.iter_mut().zip(nominal) {
-        if nominal.is_some_and(|nominal| nominal != entry.contours)
-            && let Err(message) = ShellBuilder::rebuild_flat_extrudes(entry, entry.contours.clone())
-        {
-            staging.diagnostics.push(Finding {
-                id: format!("mechanical:shell-lowering:{}", entry.body.id),
-                severity: Severity::Error,
-                scope: Scope::Case,
-                message,
-                target_ids: vec![entry.body.id.clone()],
-            });
-            staging.generation_blocked = true;
-        }
-    }
     out.bodies = staging.case.bodies;
     out.plate_contours = Some(staging.plate_contours);
     out.nominal_plate_contours = Some(staging.nominal_plate_contours);

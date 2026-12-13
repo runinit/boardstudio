@@ -1,6 +1,7 @@
 //! Local process screening; these checks are not supplier approval.
 use crate::model::{
-    Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, Scope, Severity, Vec2,
+    BodyRole, Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, Scope,
+    Severity, Vec2,
 };
 use boardstudio_contracts::polygon_contains;
 
@@ -52,15 +53,24 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
         }
     }
     assembly.plate_contours = adjusted.clone();
-    if let Some(plate) = assembly
+    for plate in assembly
         .case
         .bodies
         .iter_mut()
-        .find(|entry| entry.body.is_flat_plate())
+        .filter(|entry| entry.body.role == BodyRole::Plate)
     {
-        // The plate keeps exact-shell ops alongside its contours: rebuild the
-        // flat extrusions from the adjusted outline so CAD matches the allowance.
-        if let Err(error) = ShellBuilder::rebuild_flat_extrudes(plate, adjusted) {
+        // The plate keeps exact-shell ops alongside its contours: rebuild a
+        // flat plate's extrusions from the adjusted outline, and rewrite a
+        // lid-like integrated plate's stock-extrude holes in place, so CAD
+        // matches the allowance without losing walls, roof or bosses.
+        let result = if plate.body.is_flat_plate() {
+            ShellBuilder::rebuild_flat_extrudes(plate, adjusted.clone())
+        } else if plate.body.is_lid_shell() {
+            ShellBuilder::rewrite_extrude_holes(plate, &adjusted)
+        } else {
+            continue;
+        };
+        if let Err(error) = result {
             assembly.diagnostics.push(failure(format!(
                 "Opening allowance produced plate contours that cannot lower to exact-shell ops ({error}). Reduce the allowance or choose a compatible profile."
             )));
@@ -874,5 +884,27 @@ mod tests {
             BodyOp::SubtractPrism { id, z_min, z_max, .. }
                 if id == "cavity:0:0" && (*z_min - -4.6).abs() < 1e-9 && (*z_max - 3.5).abs() < 1e-9
         )));
+        // The allowance must reach the lid plate's stock-extrude holes and
+        // its contours, not just the assembly plate contours.
+        let stock_holes = body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::Extrude { id, holes, .. } if id == "shell-stock:0" => Some(holes),
+                _ => None,
+            })
+            .expect("shell stock extrude");
+        assert_eq!(stock_holes.len(), 1);
+        assert_ne!(
+            stock_holes[0],
+            ExactRing::from_polygon(&[
+                Vec2 { x: 20.0, y: 20.0 },
+                Vec2 { x: 30.0, y: 20.0 },
+                Vec2 { x: 30.0, y: 30.0 },
+                Vec2 { x: 20.0, y: 30.0 },
+            ]),
+            "allowance must grow the stock-extrude hole"
+        );
+        assert_eq!(assembly.case.bodies[0].contours, assembly.plate_contours);
     }
 }
