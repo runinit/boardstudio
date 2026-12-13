@@ -205,11 +205,12 @@ fn split42_has_clean_two_region_outline_and_resolves_case_with_usb_cutouts() {
         );
     }
     assert!(
-        !assembly.gasket_supports.is_empty() && assembly.gasket_supports.iter().all(|support| {
-            boardstudio_core_mechanical_base::mechanical::rules::is_standard_gasket_support_length(
-                support.length,
-            )
-        }),
+        !assembly.gasket_supports.is_empty()
+            && assembly.gasket_supports.iter().all(|support| {
+                boardstudio_core::mechanical::rules::is_standard_gasket_support_length(
+                    support.length,
+                )
+            }),
         "Split 42 auto-placed gaskets must use >= 20 mm 10 mm-increment lengths: {:?}",
         assembly.gasket_supports
     );

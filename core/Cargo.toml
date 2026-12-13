@@ -29,6 +29,7 @@ test-support = []
 
 [dependencies]
 boardstudio-core-artifact = { path = "crates/artifact" }
+boardstudio-core-electronics = { path = "crates/electronics" }
 boardstudio-core-engine = { path = "crates/engine" }
 boardstudio-core-kernel = { path = "crates/kernel" }
 boardstudio-core-mechanical = { path = "crates/mechanical" }

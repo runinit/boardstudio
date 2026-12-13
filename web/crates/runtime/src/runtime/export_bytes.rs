@@ -592,7 +592,7 @@ impl Runtime {
             .or_else(|| {
                 configuration.and_then(|configuration| configuration.controller_part_id.clone())
             });
-        let plan = boardstudio_core_mechanical::electrical::resolve(ElectricalPlanRequest {
+        let plan = boardstudio_core_electronics::electrical::resolve(ElectricalPlanRequest {
             document: (*snapshot.document).clone(),
             instance_id: instance_id.map(str::to_owned),
             mode: configuration.map_or(ElectricalMode::Matrix, |configuration| configuration.mode),

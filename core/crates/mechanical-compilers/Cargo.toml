@@ -9,6 +9,7 @@ description = "BoardStudio Core enclosure architecture compilers and assembly re
 [dependencies]
 boardstudio-model = { path = "../model" }
 boardstudio-core-kernel = { path = "../kernel" }
+boardstudio-core-modules = { path = "../modules" }
 boardstudio-core-mechanical-base = { path = "../mechanical-base" }
 boardstudio-contracts = { path = "../../../contracts/rust" }
 serde = { version = "1", features = ["derive"] }

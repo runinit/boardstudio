@@ -12,8 +12,6 @@ pub(crate) use boardstudio_core_kernel::{case, generators, matrix};
 #[path = "../../mechanical-base/src/test_support.rs"]
 #[allow(dead_code)]
 pub(crate) mod test_support;
-pub use boardstudio_core_mechanical_base::{
-    electrical, electrical_peripherals, keymap, mechanical_checks, modules,
-};
+pub use boardstudio_core_mechanical_base::mechanical_checks;
 
 pub mod mechanical;

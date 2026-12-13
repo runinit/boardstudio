@@ -14,7 +14,7 @@ use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, EditResolver, ReadModel, Resolution, Scope, SnapshotToken,
 };
-use boardstudio_core_mechanical_base::electrical::ElectricalMode;
+use boardstudio_core_electronics::electrical::ElectricalMode;
 use boardstudio_model::model::{EditOperation, PartKind};
 use boardstudio_web_ui_model::{
     AppStore, PtrArc, Workspace,

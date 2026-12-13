@@ -1,6 +1,6 @@
 //! Controller pin budget over every required signal, allocated or not, and
 //! the protected-assignment review a wiring-mode switch must pass.
-use boardstudio_core_mechanical_base::electrical::{self, ElectricalMode, ElectricalPlan};
+use boardstudio_core_electronics::electrical::{self, ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::ElectricalHandoffBaseline;
 
 /// Pin demand of one plan. `required` counts every scan line, direct key and

@@ -13,6 +13,7 @@ test-support = []
 [dependencies]
 boardstudio-application = { path = "../../../application" }
 boardstudio-core-artifact = { path = "../../../core/crates/artifact" }
+boardstudio-core-electronics = { path = "../../../core/crates/electronics" }
 boardstudio-core-engine = { path = "../../../core/crates/engine" }
 boardstudio-core-kernel = { path = "../../../core/crates/kernel" }
 boardstudio-core-mechanical = { path = "../../../core/crates/mechanical" }

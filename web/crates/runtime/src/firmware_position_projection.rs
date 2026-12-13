@@ -1,6 +1,6 @@
 //! Immutable selected-board firmware-position values projected from an accepted electrical plan.
 use boardstudio_application::{AcceptedSnapshot, Scope, SnapshotToken};
-use boardstudio_core_mechanical::electrical::ElectricalPlan;
+use boardstudio_core_electronics::electrical::ElectricalPlan;
 use boardstudio_model::model::ProjectDoc;
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -219,7 +219,7 @@ fn part_reference(document: &ProjectDoc, part_id: &str) -> String {
 mod tests {
     use super::*;
     use boardstudio_application::{SessionEpoch, SnapshotToken};
-    use boardstudio_core_mechanical::electrical::{ElectricalMode, ElectricalPlanRequest};
+    use boardstudio_core_electronics::electrical::{ElectricalMode, ElectricalPlanRequest};
     use serde_json::json;
 
     fn document() -> ProjectDoc {
@@ -293,7 +293,7 @@ mod tests {
     }
 
     fn resolve(document: &ProjectDoc) -> ElectricalPlan {
-        boardstudio_core_mechanical::electrical::resolve(ElectricalPlanRequest {
+        boardstudio_core_electronics::electrical::resolve(ElectricalPlanRequest {
             document: document.clone(),
             instance_id: None,
             mode: ElectricalMode::Matrix,

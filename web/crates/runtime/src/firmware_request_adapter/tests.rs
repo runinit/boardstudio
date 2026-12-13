@@ -1,8 +1,8 @@
-use boardstudio_core_engine::firmware::{FirmwareScanMode, ScanPin, SplitTransport};
-use boardstudio_core_mechanical::{
+use boardstudio_core_electronics::{
     electrical::{ElectricalAssignment, ElectricalDiagnostic, ElectricalMode, ElectricalPlan},
     electrical_peripherals::PeripheralRequirement,
 };
+use boardstudio_core_engine::firmware::{FirmwareScanMode, ScanPin, SplitTransport};
 use boardstudio_model::model::{
     Board, ElectricalBoardConfiguration, HardwareConfiguration, HardwareTransport, ProjectDoc,
 };

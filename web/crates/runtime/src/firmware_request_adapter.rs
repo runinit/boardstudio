@@ -1,7 +1,7 @@
 //! Private translation from an accepted electrical plan to the existing firmware worker request.
 //!
 //! It maps accepted electrical facts without assembling plans or generating DTS.
-use boardstudio_core_mechanical::{
+use boardstudio_core_electronics::{
     electrical::{ElectricalMode, ElectricalPlan},
     electrical_peripherals::PeripheralRequirement,
 };
@@ -465,7 +465,7 @@ fn legacy_bindings<'a>(
         .map(|board| &board.key_bindings)
 }
 fn keys_for_bindings(
-    assignments: &[boardstudio_core_mechanical::electrical::ElectricalAssignment],
+    assignments: &[boardstudio_core_electronics::electrical::ElectricalAssignment],
     auxiliary: &[(String, &String)],
     bindings: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Vec<String> {

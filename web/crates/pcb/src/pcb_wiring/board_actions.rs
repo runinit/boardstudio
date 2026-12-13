@@ -1,4 +1,4 @@
-use boardstudio_core_mechanical_base::electrical::ElectricalPlan;
+use boardstudio_core_electronics::electrical::ElectricalPlan;
 use boardstudio_model::model::ElectricalHandoffBaseline;
 use boardstudio_web_ui_model::AppStore;
 use boardstudio_web_ui_shared::inspector_fields::TOUCH_CLS;

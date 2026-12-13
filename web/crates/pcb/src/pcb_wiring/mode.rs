@@ -8,7 +8,7 @@ use crate::runtime::Runtime;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope,
 };
-use boardstudio_core_mechanical_base::electrical::{self, ElectricalMode, ElectricalPlan};
+use boardstudio_core_electronics::electrical::{self, ElectricalMode, ElectricalPlan};
 use boardstudio_model::model::{EditOperation, ProjectDoc};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -72,7 +72,7 @@ fn resolve_plan_in_mode(
     board_id: &str,
     mode: ElectricalMode,
 ) -> ElectricalPlan {
-    use boardstudio_core_mechanical_base::electrical::{ElectricalPlanRequest, resolve};
+    use boardstudio_core_electronics::electrical::{ElectricalPlanRequest, resolve};
 
     let configuration = document.hardware.as_ref().and_then(|hardware| {
         hardware
@@ -259,7 +259,7 @@ pub(super) fn pcb_source(runtime: &Runtime) -> Option<(AcceptedSnapshot, PcbWiri
 #[cfg(test)]
 pub(super) mod test_support {
     use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
-    use boardstudio_core_mechanical_base::electrical::ElectricalPlan;
+    use boardstudio_core_electronics::electrical::ElectricalPlan;
     use boardstudio_model::model::{Board, ProjectDoc, SceneDelta};
     use std::sync::Arc;
 

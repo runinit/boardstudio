@@ -1,6 +1,6 @@
 use crate::runtime::Runtime;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution};
-use boardstudio_core_mechanical_base::electrical::materialize;
+use boardstudio_core_electronics::electrical::materialize;
 use boardstudio_model::model::{EditOperation, ProjectDoc};
 use boardstudio_web_ui_model::{
     setup_guide::{SetupGuidePreferences, SetupGuideStage, stage_readiness},

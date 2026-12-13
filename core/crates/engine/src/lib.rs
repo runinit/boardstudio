@@ -3,15 +3,15 @@
 
 pub mod archive;
 pub use boardstudio_core_artifact::artifact;
-pub use boardstudio_core_mechanical::{electrical, electrical_peripherals};
+pub use boardstudio_core_electronics::{electrical, electrical_peripherals};
 pub use boardstudio_model::electrical_jumpers;
 pub use boardstudio_model::electrical_profiles;
 pub mod firmware;
 mod keycaps;
-use boardstudio_core_mechanical::keymap;
+use boardstudio_core_electronics::keymap;
 pub use boardstudio_core_mechanical::mechanical;
-use boardstudio_core_mechanical::modules;
 use boardstudio_core_mirrored_half as mirrored_half;
+use boardstudio_core_modules::modules;
 pub use boardstudio_model::document_format;
 pub use boardstudio_model::model;
 use std::sync::{Arc, Mutex};

@@ -28,7 +28,7 @@ use boardstudio_application::{
     AcceptedSnapshot, Completion, CoreEngine, Durability, Effect, JobId, Lifecycle, OperationId,
     ReadModel, SaveResult, Scope, Session, SnapshotToken, TerminalOutcome,
 };
-use boardstudio_core_mechanical::electrical::{
+use boardstudio_core_electronics::electrical::{
     ElectricalMode, ElectricalPlan, ElectricalPlanRequest,
 };
 use boardstudio_model::model::{

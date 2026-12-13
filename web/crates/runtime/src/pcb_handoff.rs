@@ -6,8 +6,8 @@
 
 use crate::portable_archive::pack_files;
 use boardstudio_application::{AcceptedSnapshot, OperationId, Scope};
+use boardstudio_core_electronics::electrical::ElectricalPlan;
 use boardstudio_core_kernel::hash::sha256_hex;
-use boardstudio_core_mechanical::electrical::ElectricalPlan;
 use boardstudio_model::model::{ExportTarget, PrepareExportRequest};
 use serde_json::json;
 use std::collections::BTreeMap;

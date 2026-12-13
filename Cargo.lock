@@ -261,8 +261,8 @@ dependencies = [
  "boardstudio-core-artifact",
  "boardstudio-core-kernel",
  "boardstudio-core-kicad-source",
- "boardstudio-core-mechanical-base",
  "boardstudio-core-mechanical-compilers",
+ "boardstudio-core-modules",
  "boardstudio-footprints",
  "boardstudio-model",
  "kiutils_sexpr",
@@ -286,11 +286,13 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-contracts",
  "boardstudio-core-artifact",
+ "boardstudio-core-electronics",
  "boardstudio-core-engine",
  "boardstudio-core-kernel",
  "boardstudio-core-kicad-source",
  "boardstudio-core-mechanical",
  "boardstudio-core-mirrored-half",
+ "boardstudio-core-modules",
  "boardstudio-model",
  "serde",
  "serde_json",
@@ -342,6 +344,7 @@ dependencies = [
  "boardstudio-contracts",
  "boardstudio-core-kernel",
  "boardstudio-core-kicad-source",
+ "boardstudio-core-modules",
  "boardstudio-footprints",
  "boardstudio-model",
  "serde",
@@ -355,6 +358,7 @@ dependencies = [
  "boardstudio-contracts",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical-base",
+ "boardstudio-core-modules",
  "boardstudio-model",
  "serde",
  "serde_json",
@@ -636,6 +640,7 @@ name = "boardstudio-web-pcb"
 version = "0.1.0"
 dependencies = [
  "boardstudio-application",
+ "boardstudio-core-electronics",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical-base",
  "boardstudio-model",
@@ -655,6 +660,7 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-application",
  "boardstudio-core-artifact",
+ "boardstudio-core-electronics",
  "boardstudio-core-engine",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",
@@ -746,8 +752,8 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-application",
  "boardstudio-board-mesh",
+ "boardstudio-core-electronics",
  "boardstudio-core-kernel",
- "boardstudio-core-mechanical-base",
  "boardstudio-core-mechanical-compilers",
  "boardstudio-model",
  "boardstudio-web-catalogue",
@@ -767,6 +773,7 @@ version = "0.1.0"
 dependencies = [
  "boardstudio-contracts",
  "boardstudio-core-artifact",
+ "boardstudio-core-electronics",
  "boardstudio-core-engine",
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical",

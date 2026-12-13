@@ -4,7 +4,7 @@
 //! plain board/part edit synchronously through `Runtime::commit`, and each
 //! resolver revalidates against the accepted document it receives.
 use boardstudio_application::{AcceptedSnapshot, EditResolver};
-use boardstudio_core_mechanical_base::electrical::{ElectricalMode, ElectricalPlan};
+use boardstudio_core_electronics::electrical::{ElectricalMode, ElectricalPlan};
 
 use boardstudio_model::model::{
     Board, ElectricalBoardConfiguration, Net, PartDefinition, PartKind, ProjectDoc,
