@@ -2397,7 +2397,7 @@
                 "zMin": -1.85
               },
               {
-                "id": "land:closure:outline-0:1:13",
+                "id": "land:closure:outline-0:1:11",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -2439,7 +2439,7 @@
                 "zMin": -1.85
               },
               {
-                "id": "land:closure:outline-0:2:16",
+                "id": "land:closure:outline-0:2:12",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -2481,7 +2481,7 @@
                 "zMin": -1.85
               },
               {
-                "id": "land:closure:outline-0:3:19",
+                "id": "land:closure:outline-0:3:13",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -2523,7 +2523,7 @@
                 "zMin": -1.85
               },
               {
-                "id": "land:closure:outline-0:4:22",
+                "id": "land:closure:outline-0:4:14",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -2565,7 +2565,7 @@
                 "zMin": -1.85
               },
               {
-                "id": "land:closure:outline-0:5:25",
+                "id": "land:closure:outline-0:5:15",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -2607,145 +2607,7 @@
                 "zMin": -1.85
               },
               {
-                "at": {
-                  "x": -89.25,
-                  "y": -53.900000000000006
-                },
-                "id": "bore:closure:outline-0:0:11",
-                "op": "subtract-cylinder",
-                "radius": 1.1,
-                "zMax": 6.700000000000001,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": -89.25,
-                  "y": -53.900000000000006
-                },
-                "id": "head:closure:outline-0:0:12",
-                "op": "subtract-cylinder",
-                "radius": 2.0,
-                "semantic": "counterbore",
-                "zMax": -3.8499999999999996,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": 8.900000000000006,
-                  "y": -65.25
-                },
-                "id": "bore:closure:outline-0:1:14",
-                "op": "subtract-cylinder",
-                "radius": 1.1,
-                "zMax": 6.700000000000001,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": 8.900000000000006,
-                  "y": -65.25
-                },
-                "id": "head:closure:outline-0:1:15",
-                "op": "subtract-cylinder",
-                "radius": 2.0,
-                "semantic": "counterbore",
-                "zMax": -3.8499999999999996,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": 81.25,
-                  "y": -53.1
-                },
-                "id": "bore:closure:outline-0:2:17",
-                "op": "subtract-cylinder",
-                "radius": 1.1,
-                "zMax": 6.700000000000001,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": 81.25,
-                  "y": -53.1
-                },
-                "id": "head:closure:outline-0:2:18",
-                "op": "subtract-cylinder",
-                "radius": 2.0,
-                "semantic": "counterbore",
-                "zMax": -3.8499999999999996,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": 81.25,
-                  "y": 53.900000000000006
-                },
-                "id": "bore:closure:outline-0:3:20",
-                "op": "subtract-cylinder",
-                "radius": 1.1,
-                "zMax": 6.700000000000001,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": 81.25,
-                  "y": 53.900000000000006
-                },
-                "id": "head:closure:outline-0:3:21",
-                "op": "subtract-cylinder",
-                "radius": 2.0,
-                "semantic": "counterbore",
-                "zMax": -3.8499999999999996,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": -16.900000000000006,
-                  "y": 65.25
-                },
-                "id": "bore:closure:outline-0:4:23",
-                "op": "subtract-cylinder",
-                "radius": 1.1,
-                "zMax": 6.700000000000001,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": -16.900000000000006,
-                  "y": 65.25
-                },
-                "id": "head:closure:outline-0:4:24",
-                "op": "subtract-cylinder",
-                "radius": 2.0,
-                "semantic": "counterbore",
-                "zMax": -3.8499999999999996,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": -89.25,
-                  "y": 53.1
-                },
-                "id": "bore:closure:outline-0:5:26",
-                "op": "subtract-cylinder",
-                "radius": 1.1,
-                "zMax": 6.700000000000001,
-                "zMin": -4.85
-              },
-              {
-                "at": {
-                  "x": -89.25,
-                  "y": 53.1
-                },
-                "id": "head:closure:outline-0:5:27",
-                "op": "subtract-cylinder",
-                "radius": 2.0,
-                "semantic": "counterbore",
-                "zMax": -3.8499999999999996,
-                "zMin": -4.85
-              },
-              {
-                "id": "opening:0:28",
+                "id": "opening:0:16",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -2788,7 +2650,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:1:29",
+                "id": "opening:1:17",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -2831,7 +2693,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:2:30",
+                "id": "opening:2:18",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -2874,7 +2736,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:3:31",
+                "id": "opening:3:19",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -2917,7 +2779,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:4:32",
+                "id": "opening:4:20",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -2960,7 +2822,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:5:33",
+                "id": "opening:5:21",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3003,7 +2865,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:6:34",
+                "id": "opening:6:22",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3046,7 +2908,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:7:35",
+                "id": "opening:7:23",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3089,7 +2951,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:8:36",
+                "id": "opening:8:24",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3132,7 +2994,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:9:37",
+                "id": "opening:9:25",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3175,7 +3037,7 @@
                 "zMin": 1.8
               },
               {
-                "id": "opening:10:38",
+                "id": "opening:10:26",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3217,7 +3079,7 @@
                 "zMin": 5.050000000000001
               },
               {
-                "id": "opening:11:39",
+                "id": "opening:11:27",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3259,7 +3121,7 @@
                 "zMin": 5.050000000000001
               },
               {
-                "id": "opening:12:40",
+                "id": "opening:12:28",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3301,7 +3163,7 @@
                 "zMin": 5.050000000000001
               },
               {
-                "id": "opening:13:41",
+                "id": "opening:13:29",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3343,7 +3205,7 @@
                 "zMin": 5.050000000000001
               },
               {
-                "id": "opening:14:42",
+                "id": "opening:14:30",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3385,7 +3247,7 @@
                 "zMin": 5.050000000000001
               },
               {
-                "id": "opening:15:43",
+                "id": "opening:15:31",
                 "op": "subtract-prism",
                 "ring": {
                   "segments": [
@@ -3425,6 +3287,144 @@
                 },
                 "zMax": 6.7,
                 "zMin": 5.050000000000001
+              },
+              {
+                "at": {
+                  "x": -89.25,
+                  "y": -53.900000000000006
+                },
+                "id": "bore:closure:outline-0:0",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 6.7,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": -89.25,
+                  "y": -53.900000000000006
+                },
+                "id": "head:closure:outline-0:0",
+                "op": "subtract-cylinder",
+                "radius": 2.0,
+                "semantic": "counterbore",
+                "zMax": -3.8499999999999996,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": 8.900000000000006,
+                  "y": -65.25
+                },
+                "id": "bore:closure:outline-0:1",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 6.7,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": 8.900000000000006,
+                  "y": -65.25
+                },
+                "id": "head:closure:outline-0:1",
+                "op": "subtract-cylinder",
+                "radius": 2.0,
+                "semantic": "counterbore",
+                "zMax": -3.8499999999999996,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": 81.25,
+                  "y": -53.1
+                },
+                "id": "bore:closure:outline-0:2",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 6.7,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": 81.25,
+                  "y": -53.1
+                },
+                "id": "head:closure:outline-0:2",
+                "op": "subtract-cylinder",
+                "radius": 2.0,
+                "semantic": "counterbore",
+                "zMax": -3.8499999999999996,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": 81.25,
+                  "y": 53.900000000000006
+                },
+                "id": "bore:closure:outline-0:3",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 6.7,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": 81.25,
+                  "y": 53.900000000000006
+                },
+                "id": "head:closure:outline-0:3",
+                "op": "subtract-cylinder",
+                "radius": 2.0,
+                "semantic": "counterbore",
+                "zMax": -3.8499999999999996,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": -16.900000000000006,
+                  "y": 65.25
+                },
+                "id": "bore:closure:outline-0:4",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 6.7,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": -16.900000000000006,
+                  "y": 65.25
+                },
+                "id": "head:closure:outline-0:4",
+                "op": "subtract-cylinder",
+                "radius": 2.0,
+                "semantic": "counterbore",
+                "zMax": -3.8499999999999996,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": -89.25,
+                  "y": 53.1
+                },
+                "id": "bore:closure:outline-0:5",
+                "op": "subtract-cylinder",
+                "radius": 1.1,
+                "zMax": 6.7,
+                "zMin": -4.85
+              },
+              {
+                "at": {
+                  "x": -89.25,
+                  "y": 53.1
+                },
+                "id": "head:closure:outline-0:5",
+                "op": "subtract-cylinder",
+                "radius": 2.0,
+                "semantic": "counterbore",
+                "zMax": -3.8499999999999996,
+                "zMin": -4.85
               }
             ],
             "role": "bottom-case",
@@ -4113,7 +4113,7 @@
                 "zMin": 5.3500000000000005
               },
               {
-                "id": "closure-boss:closure:outline-0:1:3",
+                "id": "closure-boss:closure:outline-0:1:1",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -4155,7 +4155,7 @@
                 "zMin": 5.3500000000000005
               },
               {
-                "id": "closure-boss:closure:outline-0:2:6",
+                "id": "closure-boss:closure:outline-0:2:2",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -4197,7 +4197,7 @@
                 "zMin": 5.3500000000000005
               },
               {
-                "id": "closure-boss:closure:outline-0:3:9",
+                "id": "closure-boss:closure:outline-0:3:3",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -4239,7 +4239,7 @@
                 "zMin": 5.3500000000000005
               },
               {
-                "id": "closure-boss:closure:outline-0:4:12",
+                "id": "closure-boss:closure:outline-0:4:4",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -4281,7 +4281,7 @@
                 "zMin": 5.3500000000000005
               },
               {
-                "id": "closure-boss:closure:outline-0:5:15",
+                "id": "closure-boss:closure:outline-0:5:5",
                 "op": "union-prism",
                 "ring": {
                   "segments": [
@@ -4327,7 +4327,7 @@
                   "x": -89.25,
                   "y": -53.900000000000006
                 },
-                "id": "insert:closure:outline-0:0:1",
+                "id": "insert:closure:outline-0:0",
                 "op": "subtract-cylinder",
                 "radius": 1.4,
                 "semantic": "heat-set-insert",
@@ -4339,7 +4339,7 @@
                   "x": -89.25,
                   "y": -53.900000000000006
                 },
-                "id": "insert-lead:closure:outline-0:0:2",
+                "id": "insert-lead:closure:outline-0:0",
                 "op": "subtract-cone",
                 "rBottom": 1.5,
                 "rTop": 1.4,
@@ -4352,7 +4352,7 @@
                   "x": 8.900000000000006,
                   "y": -65.25
                 },
-                "id": "insert:closure:outline-0:1:4",
+                "id": "insert:closure:outline-0:1",
                 "op": "subtract-cylinder",
                 "radius": 1.4,
                 "semantic": "heat-set-insert",
@@ -4364,7 +4364,7 @@
                   "x": 8.900000000000006,
                   "y": -65.25
                 },
-                "id": "insert-lead:closure:outline-0:1:5",
+                "id": "insert-lead:closure:outline-0:1",
                 "op": "subtract-cone",
                 "rBottom": 1.5,
                 "rTop": 1.4,
@@ -4377,7 +4377,7 @@
                   "x": 81.25,
                   "y": -53.1
                 },
-                "id": "insert:closure:outline-0:2:7",
+                "id": "insert:closure:outline-0:2",
                 "op": "subtract-cylinder",
                 "radius": 1.4,
                 "semantic": "heat-set-insert",
@@ -4389,7 +4389,7 @@
                   "x": 81.25,
                   "y": -53.1
                 },
-                "id": "insert-lead:closure:outline-0:2:8",
+                "id": "insert-lead:closure:outline-0:2",
                 "op": "subtract-cone",
                 "rBottom": 1.5,
                 "rTop": 1.4,
@@ -4402,7 +4402,7 @@
                   "x": 81.25,
                   "y": 53.900000000000006
                 },
-                "id": "insert:closure:outline-0:3:10",
+                "id": "insert:closure:outline-0:3",
                 "op": "subtract-cylinder",
                 "radius": 1.4,
                 "semantic": "heat-set-insert",
@@ -4414,7 +4414,7 @@
                   "x": 81.25,
                   "y": 53.900000000000006
                 },
-                "id": "insert-lead:closure:outline-0:3:11",
+                "id": "insert-lead:closure:outline-0:3",
                 "op": "subtract-cone",
                 "rBottom": 1.5,
                 "rTop": 1.4,
@@ -4427,7 +4427,7 @@
                   "x": -16.900000000000006,
                   "y": 65.25
                 },
-                "id": "insert:closure:outline-0:4:13",
+                "id": "insert:closure:outline-0:4",
                 "op": "subtract-cylinder",
                 "radius": 1.4,
                 "semantic": "heat-set-insert",
@@ -4439,7 +4439,7 @@
                   "x": -16.900000000000006,
                   "y": 65.25
                 },
-                "id": "insert-lead:closure:outline-0:4:14",
+                "id": "insert-lead:closure:outline-0:4",
                 "op": "subtract-cone",
                 "rBottom": 1.5,
                 "rTop": 1.4,
@@ -4452,7 +4452,7 @@
                   "x": -89.25,
                   "y": 53.1
                 },
-                "id": "insert:closure:outline-0:5:16",
+                "id": "insert:closure:outline-0:5",
                 "op": "subtract-cylinder",
                 "radius": 1.4,
                 "semantic": "heat-set-insert",
@@ -4464,7 +4464,7 @@
                   "x": -89.25,
                   "y": 53.1
                 },
-                "id": "insert-lead:closure:outline-0:5:17",
+                "id": "insert-lead:closure:outline-0:5",
                 "op": "subtract-cone",
                 "rBottom": 1.5,
                 "rTop": 1.4,
