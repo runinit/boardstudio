@@ -1,9 +1,14 @@
 //! Shared gasket types, tab geometry, and placement helpers.
 
+use crate::compilers::shared::CompiledEnclosure;
 pub use crate::geometry2d::paths;
 use crate::geometry2d::{FloatPath, add, distance, inside_outline, overlaps, scale, sub};
+pub use crate::geometry2d::{
+    clip_half_plane, compass_side, non_zero_union as union, ring_edge_lengths as ring_edges,
+};
 use crate::mechanical::inputs;
 use crate::mechanical::profiles::plate_case_ir;
+use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MechanicalTarget;
 
@@ -53,49 +58,7 @@ pub fn gasket_pad_footprint(
         pad_inner + width,
     )
 }
-pub fn union(contours: &[Contour], extras: &[Vec<Vec2>]) -> Vec<Contour> {
-    if extras.is_empty() {
-        return contours.to_vec();
-    }
-    // Every extra is a simple ring, so counter-clockwise orientation keeps
-    // each clip shape's winding in `{0, 1}`: one `NonZero` union folds all
-    // remaining extras at once instead of a sequential overlay chain. NEVER
-    // batch overlapping polygons here under `FillRule::EvenOdd`. Subject
-    // rings keep their hole-matched orientation (CCW outers, CW holes) so
-    // holes still subtract under `NonZero`.
-    let subject: Vec<FloatPath> = contours
-        .iter()
-        .map(|contour| {
-            let path: FloatPath = contour
-                .points
-                .iter()
-                .map(|point| [point.x, point.y])
-                .collect();
-            if contour.hole {
-                crate::geometry::ensure_cw(&path)
-            } else {
-                crate::geometry::ensure_ccw(&path)
-            }
-        })
-        .collect();
-    let clips: Vec<Vec<FloatPath>> = extras
-        .iter()
-        .map(|extra| {
-            vec![crate::geometry::ensure_ccw(
-                &extra
-                    .iter()
-                    .map(|point| [point.x, point.y])
-                    .collect::<Vec<_>>(),
-            )]
-        })
-        .collect();
-    let shapes = crate::geometry::overlay_non_zero(
-        &subject,
-        &clips,
-        crate::geometry::BooleanOverlayRule::Union,
-    );
-    crate::geometry2d::shapes_ref_to_contours(&shapes)
-}
+
 pub fn simple_ring(contour: &Contour) -> Contour {
     let mut points = contour.points.clone();
     if points.first() == points.last() {
@@ -714,23 +677,11 @@ pub fn is_pcb_tab_support_id(id: &str) -> bool {
 
 pub use crate::mechanical::rules::{GasketFoam, GasketSettings, GasketSpec};
 
-pub fn ring_edges(ring: &Contour) -> (Vec<f64>, f64) {
-    let lengths: Vec<f64> = ring
-        .points
-        .iter()
-        .enumerate()
-        .map(|(i, a)| distance(*a, ring.points[(i + 1) % ring.points.len()]))
-        .collect();
-    let perimeter = lengths.iter().sum::<f64>();
-    (lengths, perimeter)
-}
-
 pub use crate::mechanical::types::case_finding;
 
 pub fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
-    contours
+    crate::geometry2d::outer_rings(contours)
         .iter()
-        .filter(|c| !c.hole)
         .map(simple_ring)
         .filter(|c| c.points.len() >= 3)
         .collect()
@@ -739,16 +690,6 @@ pub fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
 pub fn anchor_distance(a: f64, b: f64) -> f64 {
     let d = (a - b).abs();
     d.min(1. - d)
-}
-
-pub fn compass_side(normal: Vec2) -> usize {
-    if normal.x.abs() > normal.y.abs() {
-        if normal.x > 0. { 0 } else { 1 }
-    } else if normal.y > 0. {
-        2
-    } else {
-        3
-    }
 }
 
 /// Returns `true` when the outward normals cover at least three compass sides
@@ -771,32 +712,28 @@ pub fn has_balanced_perimeter_coverage(normals: &[Vec2]) -> bool {
 }
 
 pub fn apply_plate_tabs(
-    result: &mut MechanicalAssembly,
+    out: &mut CompiledEnclosure,
     nominal: &[Contour],
     tabs: &[Vec<Vec2>],
 ) -> Result<(), String> {
-    result.plate_contours = union(nominal, tabs);
-    result
-        .case
-        .bodies
+    let plate_contours = union(nominal, tabs);
+    out.bodies
         .iter_mut()
         .find(|b| b.body.role == BodyRole::Plate)
         .ok_or("Plate is missing")?
-        .contours = result.plate_contours.clone();
+        .contours = plate_contours.clone();
+    out.plate_contours = Some(plate_contours);
     Ok(())
 }
 
-pub fn subtract_plate_cuts(
-    result: &mut MechanicalAssembly,
-    cuts: &[Vec<Vec2>],
-) -> Result<(), String> {
+pub fn subtract_plate_cuts(out: &mut CompiledEnclosure, cuts: &[Vec<Vec2>]) -> Result<(), String> {
+    let plate_contours = out.plate_contours.get_or_insert_with(Vec::new);
     if !cuts.is_empty() {
         // Every cut is a simple ring: counter-clockwise orientation keeps each
         // clip shape's winding at `{1}`, so one `NonZero` difference removes
         // the union of all cuts (duplicates and overlaps subtract exactly
         // once). NEVER batch overlapping cuts here under `FillRule::EvenOdd`.
-        let subject: Vec<FloatPath> = result
-            .plate_contours
+        let subject: Vec<FloatPath> = plate_contours
             .iter()
             .map(|contour| {
                 let path: FloatPath = contour
@@ -826,15 +763,14 @@ pub fn subtract_plate_cuts(
             &clips,
             crate::geometry::BooleanOverlayRule::Difference,
         );
-        result.plate_contours = crate::geometry2d::shapes_ref_to_contours(&shapes);
+        *plate_contours = crate::geometry2d::shapes_ref_to_contours(&shapes);
     }
-    let plate = result
-        .case
+    let plate = out
         .bodies
         .iter_mut()
         .find(|b| b.body.role == BodyRole::Plate)
         .ok_or("Plate is missing")?;
-    plate.contours = result.plate_contours.clone();
+    plate.contours = plate_contours.clone();
     Ok(())
 }
 
@@ -852,7 +788,7 @@ pub fn tadpole_pin_radii(width: f64) -> (f64, f64) {
 pub fn push_gasket_element_body(
     config: &MechanicalConfiguration,
     revision: u64,
-    result: &mut MechanicalAssembly,
+    out: &mut CompiledEnclosure,
     id: String,
     z: f64,
     thickness: f64,
@@ -881,14 +817,14 @@ pub fn push_gasket_element_body(
         )
     });
     body.body.role = BodyRole::GasketElement;
-    result.case.bodies.push(body);
-    result.stack.push(MechanicalStackLayer { id, z, thickness });
+    out.bodies.push(body);
+    out.stack.push(MechanicalStackLayer { id, z, thickness });
 }
 
 pub fn push_gasket_pad_bodies(
     config: &MechanicalConfiguration,
     revision: u64,
-    result: &mut MechanicalAssembly,
+    out: &mut CompiledEnclosure,
     support_id: &str,
     pad: Vec<Vec2>,
     sides: [(&str, f64); 2],
@@ -898,7 +834,7 @@ pub fn push_gasket_pad_bodies(
         push_gasket_element_body(
             config,
             revision,
-            result,
+            out,
             format!("gasket:{support_id}:{side}"),
             z,
             compressed,
@@ -907,7 +843,7 @@ pub fn push_gasket_pad_bodies(
                 points: pad.clone(),
             }],
         );
-        if let Some(body) = result.case.bodies.last_mut() {
+        if let Some(body) = out.bodies.last_mut() {
             body.body.explosion_group = match side {
                 "upper" => Some(ExplosionGroup::UpperGasket),
                 "lower" => Some(ExplosionGroup::LowerGasket),
@@ -993,17 +929,82 @@ pub fn pair_gasket_features(
     )
 }
 
-pub fn record_support_fit_errors(result: &mut MechanicalAssembly) {
-    for support in &result.gasket_supports {
+pub fn record_support_fit_errors(out: &mut CompiledEnclosure) {
+    let Some(gasket) = out.gasket_outputs.as_ref() else {
+        return;
+    };
+    for support in &gasket.supports {
         if let Some(message) = &support.fit_error {
-            result.diagnostics.push(case_finding(
+            out.diagnostics.push(case_finding(
                 format!("gasket-fit:{}", support.id),
                 Severity::Error,
                 message.clone(),
                 vec![format!("gasket:{}:lower", support.id)],
             ));
-            result.generation_blocked = true;
+            out.generation_blocked = true;
         }
+    }
+}
+
+pub(crate) fn closure_needs_pcb_hole(mount: &Mount, clearance: f64, contours: &[Contour]) -> bool {
+    let keepout = mount.boss_diameter.unwrap_or(mount.hole_diameter) + 2.0 * clearance;
+    contours.is_empty() || crate::mechanical::clearance::overlaps_pcb(mount.at, keepout, contours)
+}
+
+pub(crate) fn saved_closure_pcb_requirement(
+    config: &MechanicalConfiguration,
+    id: &str,
+    contours: &[Contour],
+) -> (bool, Option<f64>) {
+    config
+        .active_closure_mounts()
+        .find(|closure| closure.mount.id == id)
+        .map_or((false, None), |closure| {
+            let mount = &closure.mount;
+            (
+                closure_needs_pcb_hole(mount, config.clearance, contours),
+                mount.boss_diameter.map(|d| d + 2.0 * config.clearance),
+            )
+        })
+}
+
+pub(crate) fn closure_hardware_spec(
+    hardware: &InternalClosureHardware,
+    screw_length: f64,
+    seat_entry_z: f64,
+) -> crate::mechanical::joints::JointHardwareSpec {
+    let tapped = hardware.installation == InsertInstallation::Tapped;
+    let (pilot_diameter, lead, seat_semantic) = if tapped {
+        (
+            hardware.thread_diameter - hardware.pitch,
+            hardware.thread_diameter,
+            FeatureSemantic::TappedHole,
+        )
+    } else {
+        (
+            hardware.seat_diameter,
+            hardware.seat_lead_diameter,
+            FeatureSemantic::HeatSetInsert,
+        )
+    };
+    crate::mechanical::joints::JointHardwareSpec {
+        designation: "Custom screw".into(),
+        thread: hardware.thread.clone(),
+        thread_diameter: hardware.thread_diameter,
+        pilot_diameter,
+        seat_depth: hardware.seat_depth,
+        head_diameter: hardware.head_diameter,
+        head_height: hardware.head_height,
+        head_profile: hardware.head_profile.clone(),
+        screw_length,
+        seat_lead: Some((lead, hardware.seat_lead_depth)),
+        seat_entry_z: Some(seat_entry_z),
+        seat_semantic: Some(seat_semantic),
+        insert_length: (!tapped).then_some(hardware.insert_length),
+        hardware_notes: Some(format!(
+            "Custom geometry {}: process and fit require review",
+            hardware.id
+        )),
     }
 }
 
@@ -1216,36 +1217,6 @@ pub fn magnetic_rail_disc_centers(
     }
 }
 
-fn clip_half_plane(pts: Vec<(f64, f64)>, bound: f64, keep_ge: bool) -> Vec<(f64, f64)> {
-    let inside = |y: f64| if keep_ge { y >= bound } else { y <= bound };
-    let mut out = Vec::with_capacity(pts.len() + 2);
-    for i in 0..pts.len() {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
-        let a_in = inside(a.1);
-        let b_in = inside(b.1);
-        let interp = || {
-            let denom = b.1 - a.1;
-            let frac = if denom.abs() > 1e-12 {
-                (bound - a.1) / denom
-            } else {
-                0.0
-            };
-            (a.0 + frac * (b.0 - a.0), bound)
-        };
-        match (a_in, b_in) {
-            (true, true) => out.push(b),
-            (true, false) => out.push(interp()),
-            (false, true) => {
-                out.push(interp());
-                out.push(b);
-            }
-            (false, false) => {}
-        }
-    }
-    out
-}
-
 pub fn clip_polygon_to_band(
     poly: &[Vec2],
     p0: Vec2,
@@ -1451,4 +1422,139 @@ pub fn build_live_gasket_outputs(
         upper_bar_rounded: i.bar_rounded.1,
     });
     (gasket, shell)
+}
+
+pub(crate) fn fallback_gasket_live_outputs(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    frame_contours: &[Contour],
+    stack: &[MechanicalStackLayer],
+    bottom_contours: Option<&[Contour]>,
+    spec: GasketSpec<'_>,
+) -> (Vec<Contour>, LiveGasketContext, Option<LiveMagneticShell>) {
+    let settings = GasketSettings::resolve(spec);
+    let clearance = config.clearance.max(spec.compression.tolerance_mm).max(0.0);
+    let compressed = spec.compression.free_thickness_mm * (1.0 - spec.compression.preload_ratio);
+    let front = (spec.tuning.support_clearance_mm.unwrap_or(config.clearance)
+        + spec.compression.tolerance_mm)
+        .max(spec.compression.lateral_clearance_mm);
+    let o_ring = spec.style == GasketStyle::ORing;
+    let rail_inner = front
+        + if o_ring {
+            spec.compression.free_thickness_mm.clamp(1.5, 4.0) + clearance
+        } else {
+            0.0
+        };
+    let wall = spec.two_piece.map_or(config.wall_thickness, |tp| {
+        config.wall_thickness.max(tp.bezel_margin)
+    });
+    let (step_rc, fallback_offset, pocket_depth, min_wall, is_magnetic) = match spec.closure {
+        CaseClosureSpec::Magnets {
+            diameter_mm: d,
+            depth_mm: z,
+            radial_clearance_mm: rc,
+            ..
+        } => (*rc, Some(rail_inner + 2.1 + clearance + d), *z, 1.0, true),
+        CaseClosureSpec::MagneticRails {
+            strip_width_mm: w,
+            strip_depth_mm: z,
+            recess_clearance_mm: rec,
+            min_wall_mm: mw,
+            radial_clearance_mm: rc,
+            ..
+        } => (*rc, Some(rail_inner + 2.0 * (mw + rec) + w), *z, *mw, true),
+        _ => (0.0, None, 0.0, 0.0, false),
+    };
+    let step_dims = spec
+        .two_piece
+        .and_then(|tp| tp.lip.as_ref())
+        .map(|lip| (lip.width, lip.radial_clearance))
+        .or_else(|| is_magnetic.then_some((1.0, step_rc)));
+    let groove_inner = step_dims.map_or(0.0, |(w, rc)| (wall + rc).max(w + rc + 0.4));
+    let fallback_offset = fallback_offset
+        .map(|base| base + groove_inner + 0.002)
+        .filter(|o| o.is_finite());
+    let outer_shell_contours = fallback_offset
+        .filter(|&o| o > config.wall_thickness + config.clearance)
+        .and_then(|o| expanded_outline(contours, o, document.revision).ok())
+        .filter(|r| !r.is_empty())
+        .or_else(|| {
+            bottom_contours
+                .filter(|r| r.iter().any(|c| !c.hole && c.points.len() >= 3))
+                .map(<[Contour]>::to_vec)
+        })
+        .unwrap_or_else(|| frame_contours.to_vec());
+
+    let carrier = if spec.plate_mode == PlateMode::Plateless && o_ring {
+        GasketCarrier::Pcb
+    } else {
+        spec.carrier
+    };
+    let (carrier_bottom, carrier_top) = match carrier {
+        GasketCarrier::Plate => (
+            config.plate_to_pcb,
+            config.plate_to_pcb + config.plate_thickness,
+        ),
+        GasketCarrier::Pcb => (-config.pcb_thickness, 0.0),
+    };
+    let (contact, seam) = (carrier_bottom - compressed, carrier_top + compressed);
+    let parting = spec
+        .two_piece
+        .and_then(|tp| tp.parting_seam_z)
+        .unwrap_or(seam);
+    let occupied_bottom = stack
+        .iter()
+        .filter(|l| matches!(l.id.as_str(), "pcb" | "bottom-foam" | "battery"))
+        .map(|l| l.z)
+        .fold(-config.pcb_thickness, f64::min);
+    let floor = crate::mechanical::datums::gasket_floor_and_bottom(
+        config,
+        &settings,
+        -config.pcb_thickness,
+        occupied_bottom,
+        spec.compression.downward_travel_mm,
+    )
+    .0;
+    let tower_width = fallback_offset.unwrap_or(config.wall_thickness + config.clearance)
+        - spec.compression.tolerance_mm
+        - front;
+    let bezel_top = spec.two_piece.map_or(
+        if spec.plate_mode == PlateMode::Plateless {
+            8.0
+        } else {
+            8.5
+        },
+        |tp| tp.bezel_top_height,
+    );
+    let roof = bezel_top
+        .max(parting + pocket_depth + min_wall)
+        .max(parting + settings.hardware.roof);
+    let step_interior = if is_magnetic {
+        offset_step_interior(&outer_shell_contours, groove_inner)
+    } else {
+        Vec::new()
+    };
+    let (pockets, bar_rounded) = closure_magnetic_hints(config, spec.closure, parting);
+    let (live_gasket, magnetic_shell) = build_live_gasket_outputs(LiveGasketOutputsInput {
+        style: spec.style,
+        carrier,
+        is_magnetic,
+        front,
+        pad_inner: sanitized_nonneg(front) + 0.5,
+        tower_width,
+        floor,
+        contact,
+        seam: parting,
+        roof,
+        carrier_bottom,
+        carrier_top,
+        compressed,
+        step_interior,
+        top_cutouts: Vec::new(),
+        gasket_grooves: Vec::new(),
+        pockets,
+        bar_rounded,
+    });
+    (outer_shell_contours, live_gasket, magnetic_shell)
 }

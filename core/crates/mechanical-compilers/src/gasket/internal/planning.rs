@@ -1,13 +1,18 @@
 use super::super::shared::*;
 use super::constants::*;
 use super::envelope::{closure_land, magnet_land};
+use super::perimeter_fit::{
+    build_region, check_outline_staleness, format_fit_error, nearest_ring_index,
+    remaining_wall_failure, resolve_saved_track_candidate,
+};
 use super::placement;
 use super::state::InternalGasket;
 use super::tabs::{candidates, reflect};
 use super::validation::remaining_wall;
+use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{
-    add, distance, overlaps, point_segment_distance, points_bounds,
-    polygon_within_contours as contained, regular_polygon, scale, sub,
+    add, distance, overlaps, points_bounds, polygon_within_contours as contained, regular_polygon,
+    scale, sub,
 };
 use crate::mechanical::inputs;
 use crate::mechanical::types::expanded_outline;
@@ -155,9 +160,7 @@ impl SupportFitFailure {
             Self::RemainingWall {
                 remaining,
                 required,
-            } => format!(
-                "the pocket leaves {remaining:.2} mm of wall, below the {required:.2} mm minimum"
-            ),
+            } => remaining_wall_failure("pocket", *remaining, *required),
             Self::WallBuffer => "the pocket's minimum-wall buffer leaves the case outline".into(),
         }
     }
@@ -542,7 +545,7 @@ impl InternalGasket<'_> {
     fn resolve_closures_with_policy(
         &self,
         caps: &[Vec<Vec2>],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
         policy: &ClosureSitePolicy<'_>,
     ) -> Result<Vec<(String, Candidate)>, String> {
         // Test containment against each region's own outer half only: the
@@ -570,7 +573,9 @@ impl InternalGasket<'_> {
                 )
             })
             .collect();
-        result.closure_sites = available_by_region
+        out.gasket_outputs
+            .get_or_insert_with(Default::default)
+            .closure_sites = available_by_region
             .iter()
             .enumerate()
             .flat_map(|(index, available)| {
@@ -686,34 +691,36 @@ impl InternalGasket<'_> {
         } else {
             ClosureMountKind::GasketScrew
         };
-        result.suggested_mounts = closures
-            .iter()
-            .zip(closure_regions)
-            .map(|((id, c), region)| {
-                let at = if self.is_magnets() {
-                    (policy.center)(c)
-                } else {
-                    self.config
-                        .closure_mounts
-                        .iter()
-                        .flatten()
-                        .find(|closure| closure.mount.id == *id)
-                        .map_or_else(|| (policy.center)(c), |closure| closure.mount.at)
-                };
-                ClosureMount {
-                    kind,
-                    region_id: Some(region),
-                    mount: Mount {
-                        id: id.clone(),
-                        at,
-                        kind: MountKind::Hole,
-                        hole_diameter: policy.hole_diameter,
-                        boss_diameter: Some(2. * policy.land_half),
-                        height: None,
-                    },
-                }
-            })
-            .collect();
+        out.suggested_mounts = Some(
+            closures
+                .iter()
+                .zip(closure_regions)
+                .map(|((id, c), region)| {
+                    let at = if self.is_magnets() {
+                        (policy.center)(c)
+                    } else {
+                        self.config
+                            .closure_mounts
+                            .iter()
+                            .flatten()
+                            .find(|closure| closure.mount.id == *id)
+                            .map_or_else(|| (policy.center)(c), |closure| closure.mount.at)
+                    };
+                    ClosureMount {
+                        kind,
+                        region_id: Some(region),
+                        mount: Mount {
+                            id: id.clone(),
+                            at,
+                            kind: MountKind::Hole,
+                            hole_diameter: policy.hole_diameter,
+                            boss_diameter: Some(2. * policy.land_half),
+                            height: None,
+                        },
+                    }
+                })
+                .collect(),
+        );
         Ok(closures)
     }
 
@@ -721,12 +728,15 @@ impl InternalGasket<'_> {
         &mut self,
         caps: &[Vec<Vec2>],
         slot_offset: &dyn Fn(&str) -> f64,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         if self.is_magnetic_rails() {
             self.closures.clear();
-            result.suggested_mounts.clear();
-            result.closure_sites.clear();
+            out.suggested_mounts = Some(Vec::new());
+            out.gasket_outputs
+                .get_or_insert_with(Default::default)
+                .closure_sites
+                .clear();
             return Ok(());
         }
         self.closures = if self.is_magnets() {
@@ -751,7 +761,7 @@ impl InternalGasket<'_> {
                         >= self.env.groove_inner_offset + MAGNET_MIN_WALL_MM
                 },
             };
-            self.resolve_closures_with_policy(caps, result, &policy)?
+            self.resolve_closures_with_policy(caps, out, &policy)?
         } else {
             let env = self.env;
             let policy = ClosureSitePolicy {
@@ -766,7 +776,7 @@ impl InternalGasket<'_> {
                 center: &|c| add(c.at, scale(c.normal, env.front + env.closure_radius)),
                 wall_ok: &|_| true,
             };
-            self.resolve_closures_with_policy(caps, result, &policy)?
+            self.resolve_closures_with_policy(caps, out, &policy)?
         };
         Ok(())
     }
@@ -910,7 +920,7 @@ impl InternalGasket<'_> {
         planned: &mut std::vec::IntoIter<(Candidate, f64)>,
         chosen: &mut Vec<PlacedSupport>,
         slot: usize,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let foam = self.foam;
         let automatic = foam.auto_size;
@@ -929,42 +939,33 @@ impl InternalGasket<'_> {
             // An invalid saved anchor degrades to an editable `fit_error` at a
             // fallback track position (matching the magnetic rail path) instead
             // of failing the entire assembly resolution.
-            let (c, anchor_error) = match on_track(region, saved.anchor) {
-                Some(c) => (c, None),
-                None => {
-                    let fallback = on_track(region, saved.anchor.rem_euclid(1.0))
-                        .or_else(|| on_track(region, 0.5));
-                    match fallback {
-                        Some(c) => (
-                            c,
-                            Some(format!(
-                                "Support {support_id} has an invalid perimeter anchor; move it to confirm its position."
-                            )),
-                        ),
-                        None => {
-                            return Err(format!(
-                                "Support {support_id} has an invalid perimeter anchor."
-                            ));
-                        }
-                    }
-                }
-            };
+            let (c, anchor_error) = resolve_saved_track_candidate(
+                region,
+                saved.anchor,
+                &format!("Support {support_id}"),
+            )?;
             occupies_track = anchor_error.is_none()
                 && length.is_finite()
                 && width.is_finite()
                 && length > 0.
                 && width > 0.;
             let error = anchor_error.or_else(|| {
-                if saved.region_id != region.id || saved.outline_key != region.key {
-                    Some("Outline changed; move this gasket to confirm its position.".to_string())
+                if let Some(msg) = check_outline_staleness(
+                    Some(&saved.region_id),
+                    &saved.outline_key,
+                    region,
+                    "gasket",
+                ) {
+                    Some(msg)
                 } else if !length.is_finite() || !width.is_finite() {
                     Some("Gasket dimensions must be finite.".to_string())
                 } else if length <= 0. || width <= 0. {
                     Some("Gasket length and width must be positive.".to_string())
                 } else if let Some(failure) = self.valid_support_reason(&c, length, width, None) {
-                    Some(format!(
-                        "Gasket does not fit here ({}); shorten it or move it clear of corners, closures and other supports.",
-                        failure.describe()
+                    Some(format_fit_error(
+                        "Gasket does not fit here",
+                        &failure.describe(),
+                        "shorten it or move it clear of corners, closures and other supports.",
                     ))
                 } else if chosen.iter().any(|(_, other, other_length, other_width)| {
                     overlaps(
@@ -983,8 +984,10 @@ impl InternalGasket<'_> {
                 Some((c, length)) => (c, length, None),
                 None => {
                     occupies_track = false;
-                    let occupied: Vec<_> = result
-                        .gasket_supports
+                    let occupied: Vec<_> = out
+                        .gasket_outputs
+                        .as_ref()
+                        .map_or(&[][..], |g| g.supports.as_slice())
                         .iter()
                         .filter(|support| support.region_id == region.id)
                         .map(|support| compass_side(support.normal))
@@ -1019,28 +1022,31 @@ impl InternalGasket<'_> {
             fit_error = Some("Gasket dimensions must be finite.".into());
             occupies_track = false;
         }
-        result.gasket_supports.push(MechanicalGasketSupport {
-            fit_error,
-            placement: Some(if saved.is_some() {
-                GasketPlacement::User
-            } else {
-                GasketPlacement::Generated
-            }),
-            id: support_id.clone(),
-            region_id: region.id.clone(),
-            outline_key: region.key.clone(),
-            anchor: candidate.anchor,
-            at: candidate.at,
-            tangent: candidate.tangent,
-            normal: candidate.normal,
-            length,
-            width,
-            z: self.env.contact,
-            thickness: self.env.compressed,
-            pair_id: None,
-            mirror_axis: None,
-            unlinked: saved.is_some_and(|s| s.unlinked),
-        });
+        out.gasket_outputs
+            .get_or_insert_with(Default::default)
+            .supports
+            .push(MechanicalGasketSupport {
+                fit_error,
+                placement: Some(if saved.is_some() {
+                    GasketPlacement::User
+                } else {
+                    GasketPlacement::Generated
+                }),
+                id: support_id.clone(),
+                region_id: region.id.clone(),
+                outline_key: region.key.clone(),
+                anchor: candidate.anchor,
+                at: candidate.at,
+                tangent: candidate.tangent,
+                normal: candidate.normal,
+                length,
+                width,
+                z: self.env.contact,
+                thickness: self.env.compressed,
+                pair_id: None,
+                mirror_axis: None,
+                unlinked: saved.is_some_and(|s| s.unlinked),
+            });
         if occupies_track {
             chosen.push((support_id, candidate, length, width));
         }
@@ -1051,24 +1057,21 @@ impl InternalGasket<'_> {
         &self,
         index: usize,
         chosen: &mut Vec<PlacedSupport>,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let foam = self.foam;
         let settings = self.settings;
         let ring = &self.rings[index];
         let automatic = foam.auto_size;
         let automatic_count = settings.auto_count;
-        let id = region_id(self.document, &self.config.board_id, ring, index);
-        let key = outline_key(ring);
         // Editing tracks cover the entire perimeter. Fit is a separate result.
-        let region = Region {
-            id: id.clone(),
-            key,
-            tracks: placement::tracks(ring, &id),
-        };
+        let region = build_region(self.document, &self.config.board_id, ring, index);
+        let id = region.id.clone();
         let prefix = format!("{id}:");
-        let linked: Vec<_> = result
-            .gasket_supports
+        let linked: Vec<_> = out
+            .gasket_outputs
+            .as_ref()
+            .map_or(&[][..], |g| g.supports.as_slice())
             .iter()
             .filter(|support| support.region_id == id && support.pair_id.is_some())
             .filter_map(|support| {
@@ -1222,20 +1225,24 @@ impl InternalGasket<'_> {
                     .iter()
                     .any(|(id, ..)| *id == format!("{prefix}{slot}"))
             {
-                self.resolve_slot(&region, &mut planned, chosen, slot, result)?;
+                self.resolve_slot(&region, &mut planned, chosen, slot, out)?;
             }
         }
-        result.gasket_tracks.extend(region.tracks);
+        out.gasket_outputs
+            .get_or_insert_with(Default::default)
+            .tracks
+            .extend(region.tracks);
         Ok(())
     }
 
     /// Suspension points for a PCB-carried gasket come straight from the
     /// resolved or synthesized tabs: each contact pad becomes one support, and
     /// pair-projected plate-tab supports do not apply (tabs mirror as parts).
-    fn plan_pcb_tabs(&self, result: &mut MechanicalAssembly) -> Result<Vec<PlacedSupport>, String> {
+    fn plan_pcb_tabs(&self, out: &mut CompiledEnclosure) -> Result<Vec<PlacedSupport>, String> {
+        let gasket_out = out.gasket_outputs.get_or_insert_with(Default::default);
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
-            result.gasket_tracks.extend(placement::tracks(ring, &id));
+            gasket_out.tracks.extend(placement::tracks(ring, &id));
         }
         let mut chosen = Vec::new();
         for tab in self.pcb_tabs {
@@ -1255,9 +1262,10 @@ impl InternalGasket<'_> {
                 tab.width,
                 tab.part_id.as_deref(),
             ) {
-                Some(format!(
-                    "Gasket tab pocket does not fit here ({}); move the tab clear of corners, closures, and other tabs.",
-                    failure.describe()
+                Some(format_fit_error(
+                    "Gasket tab pocket does not fit here",
+                    &failure.describe(),
+                    "move the tab clear of corners, closures, and other tabs.",
                 ))
             } else if chosen.iter().any(|(_, other, other_length, other_width)| {
                 overlaps(
@@ -1273,7 +1281,7 @@ impl InternalGasket<'_> {
                 None
             };
             let support_id = format!("{}:{}", id, tab.tab_id);
-            result.gasket_supports.push(MechanicalGasketSupport {
+            gasket_out.supports.push(MechanicalGasketSupport {
                 fit_error,
                 placement: Some(if tab.synthesized {
                     GasketPlacement::Generated
@@ -1297,8 +1305,8 @@ impl InternalGasket<'_> {
             });
             chosen.push((support_id, tab.candidate.clone(), tab.length, tab.width));
         }
-        result
-            .gasket_supports
+        gasket_out
+            .supports
             .sort_unstable_by(|a, b| a.region_id.cmp(&b.region_id).then_with(|| a.id.cmp(&b.id)));
         Ok(chosen)
     }
@@ -1306,23 +1314,23 @@ impl InternalGasket<'_> {
     pub(super) fn resolve_support_layout(
         &self,
         projected: &[MechanicalGasketSupport],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<Vec<PlacedSupport>, String> {
-        let mut chosen = self.plan_supports(projected, result)?;
-        self.reconcile_mirrors(&mut chosen, result)?;
-        self.plan_auto_magnetic_rails(&chosen, result)?;
-        self.validate_layout(&chosen, result);
+        let mut chosen = self.plan_supports(projected, out)?;
+        self.reconcile_mirrors(&mut chosen, out)?;
+        self.plan_auto_magnetic_rails(&chosen, out)?;
+        self.validate_layout(&chosen, out);
         Ok(chosen)
     }
 
     fn plan_supports(
         &self,
         projected: &[MechanicalGasketSupport],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<Vec<PlacedSupport>, String> {
         if self.carrier == GasketCarrier::Pcb {
             let _ = projected;
-            return self.plan_pcb_tabs(result);
+            return self.plan_pcb_tabs(out);
         }
         let mut chosen = Vec::new();
         for mut support in projected.iter().cloned() {
@@ -1358,21 +1366,13 @@ impl InternalGasket<'_> {
                         .rsplit_once(':')
                         .and_then(|(_, value)| value.parse::<usize>().ok())?;
                     (slot < limit).then_some(())?;
-                    self.rings
-                        .iter()
-                        .enumerate()
-                        .map(|(index, ring)| {
-                            let id = region_id(self.document, &self.config.board_id, ring, index);
-                            let dist = ring
-                                .points
-                                .iter()
-                                .zip(ring.points.iter().cycle().skip(1))
-                                .map(|(&a, &b)| point_segment_distance(support.at, a, b))
-                                .fold(f64::INFINITY, f64::min);
-                            (dist, id, outline_key(ring))
-                        })
-                        .min_by(|(a, ..), (b, ..)| a.total_cmp(b))
-                        .map(|(_, id, key)| (id, key))
+                    nearest_ring_index(self.rings, support.at).map(|index| {
+                        let ring = &self.rings[index];
+                        (
+                            region_id(self.document, &self.config.board_id, ring, index),
+                            outline_key(ring),
+                        )
+                    })
                 });
             let Some((id, key)) = region else {
                 if support.fit_error.is_none() {
@@ -1381,7 +1381,10 @@ impl InternalGasket<'_> {
                             .into(),
                     );
                 }
-                result.gasket_supports.push(support);
+                out.gasket_outputs
+                    .get_or_insert_with(Default::default)
+                    .supports
+                    .push(support);
                 continue;
             };
             support.region_id = id;
@@ -1395,18 +1398,19 @@ impl InternalGasket<'_> {
                 anchor: support.anchor,
             };
             chosen.push((support.id.clone(), candidate, support.length, support.width));
-            result.gasket_supports.push(support);
+            out.gasket_outputs
+                .get_or_insert_with(Default::default)
+                .supports
+                .push(support);
         }
         for index in 0..self.rings.len() {
-            self.plan_region(index, &mut chosen, result)?;
+            self.plan_region(index, &mut chosen, out)?;
         }
+        let gasket_out = out.gasket_outputs.get_or_insert_with(Default::default);
         if let Some(saved) = self.foam.supports.iter().find(|s| {
             s.placement != Some(GasketPlacement::Generated)
                 && !is_pcb_tab_support_id(&s.id)
-                && !result
-                    .gasket_supports
-                    .iter()
-                    .any(|support| support.id == s.id)
+                && !gasket_out.supports.iter().any(|support| support.id == s.id)
         }) {
             return Err(format!(
                 "Saved support {} cannot be discarded by a count or region change; remove it explicitly.",
@@ -1414,7 +1418,7 @@ impl InternalGasket<'_> {
             ));
         }
         // Placement prioritizes pinned supports; presentation keeps stable slot order.
-        result.gasket_supports.sort_unstable_by(|a, b| {
+        gasket_out.supports.sort_unstable_by(|a, b| {
             let slot = |id: &str| {
                 id.rsplit(':')
                     .next()
@@ -1432,7 +1436,7 @@ impl InternalGasket<'_> {
     fn reconcile_mirrors(
         &self,
         chosen: &mut Vec<PlacedSupport>,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         // PCB tabs mirror as placed parts through the outline composer, so
         // there are no follower support placements to reconcile here.
@@ -1440,12 +1444,13 @@ impl InternalGasket<'_> {
             let _ = chosen;
             return Ok(());
         }
+        let gasket_out = out.gasket_outputs.get_or_insert_with(Default::default);
         for layout in &self.document.layouts {
             let Some(link) = &layout.mirror_link else {
                 continue;
             };
-            for slot in 0..result
-                .gasket_supports
+            for slot in 0..gasket_out
+                .supports
                 .iter()
                 .filter_map(|s| s.id.rsplit(':').next()?.parse::<usize>().ok())
                 .max()
@@ -1454,18 +1459,18 @@ impl InternalGasket<'_> {
                 let source_id = format!("{}:{slot}", link.source_id);
                 let target_id = format!("{}:{slot}", layout.id);
                 let Some((source, target)) =
-                    find_mirror_pair_indices(&result.gasket_supports, &source_id, &target_id)
+                    find_mirror_pair_indices(&gasket_out.supports, &source_id, &target_id)
                 else {
                     continue;
                 };
                 let (master, follower) =
-                    if result.gasket_supports[target].placement == Some(GasketPlacement::User) {
+                    if gasket_out.supports[target].placement == Some(GasketPlacement::User) {
                         (target, source)
                     } else {
                         (source, target)
                     };
-                let master_support = result.gasket_supports[master].clone();
-                let follower_support = result.gasket_supports[follower].clone();
+                let master_support = gasket_out.supports[master].clone();
+                let follower_support = gasket_out.supports[follower].clone();
                 // Internal tabs require a bounded capture fraction and resolve toward
                 // the user-pinned master; outer shells clamp and snap to nearest instead.
                 let reflected = reflect_x(master_support.at, link.axis_x);
@@ -1476,8 +1481,8 @@ impl InternalGasket<'_> {
                         "Pinned linked supports {source_id} and {target_id} disagree; explicitly move or unlink them."
                     ));
                 }
-                let tracks: Vec<_> = result
-                    .gasket_tracks
+                let tracks: Vec<_> = gasket_out
+                    .tracks
                     .iter()
                     .filter(|t| t.region_id == follower_support.region_id)
                     .cloned()
@@ -1510,19 +1515,20 @@ impl InternalGasket<'_> {
                     master_support.width,
                     None,
                 );
-                let support = &mut result.gasket_supports[follower];
+                let support = &mut gasket_out.supports[follower];
                 support.length = master_support.length;
                 support.width = master_support.width;
                 support.fit_error = match conflict {
-                    Some(failure) => Some(format!(
-                        "Linked gasket does not fit ({}); resize, move or unlink it.",
-                        failure.describe()
+                    Some(failure) => Some(format_fit_error(
+                        "Linked gasket does not fit",
+                        &failure.describe(),
+                        "resize, move or unlink it.",
                     )),
                     None => master_support.fit_error.clone(),
                 };
                 apply_mirrored_placement(support, &candidate);
                 support.placement = master_support.placement.clone();
-                link_mirror_pair(&mut result.gasket_supports, master, follower, link.axis_x);
+                link_mirror_pair(&mut gasket_out.supports, master, follower, link.axis_x);
                 // The follower occupies track space exactly when its master
                 // does: an invalid master placeholder reserves nothing.
                 let master_occupies = chosen.iter().any(|(id, ..)| *id == master_support.id);
@@ -1545,8 +1551,8 @@ impl InternalGasket<'_> {
                 }
             }
         }
-        for support in result
-            .gasket_supports
+        for support in gasket_out
+            .supports
             .iter_mut()
             .filter(|support| support.pair_id.is_some() && support.mirror_axis.is_none())
         {
@@ -1570,9 +1576,10 @@ impl InternalGasket<'_> {
                     .or_else(|| {
                         self.valid_support_reason(candidate, *length, *width, None)
                             .map(|failure| {
-                                format!(
-                                    "Linked gasket does not fit ({}); resize, move or unlink it.",
-                                    failure.describe()
+                                format_fit_error(
+                                    "Linked gasket does not fit",
+                                    &failure.describe(),
+                                    "resize, move or unlink it.",
                                 )
                             })
                     });
@@ -1589,7 +1596,6 @@ mod tests {
     use super::super::tabs::PcbTab;
     use super::*;
     use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-    use crate::mechanical::profiles::empty_assembly;
     use crate::test_support::{self, configuration, rect_points};
 
     /// Synthetic single-region gasket over a 100×60 ring in an 8 mm outer
@@ -1688,6 +1694,7 @@ mod tests {
                 suppressed_rail_zones: Vec::new(),
                 pcb_tabs: &self.tabs,
                 shell_openings: &self.shell_openings,
+                accepted_contours: &self.base_rings,
                 two_piece: None,
                 env: &self.env,
             }
@@ -1872,18 +1879,19 @@ mod tests {
             unlinked: false,
         }];
         let gasket = harness.gasket();
-        let mut result = empty_assembly(harness.document.revision, &[]);
+        let mut out = CompiledEnclosure::default();
         let mut planned = Vec::new().into_iter();
         let mut chosen = Vec::new();
         gasket
-            .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut result)
+            .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut out)
             .unwrap();
         assert!(
             chosen.is_empty(),
             "a fallback placeholder reserves no track"
         );
-        assert_eq!(result.gasket_supports.len(), 1);
-        let support = &result.gasket_supports[0];
+        let supports = &out.gasket_outputs.as_ref().unwrap().supports;
+        assert_eq!(supports.len(), 1);
+        let support = &supports[0];
         assert_eq!(support.id, "board:0");
         assert!(
             support
@@ -1908,13 +1916,16 @@ mod tests {
             unlinked: false,
         }];
         let gasket = valid.gasket();
-        let mut result = empty_assembly(valid.document.revision, &[]);
+        let mut out = CompiledEnclosure::default();
         let mut planned = Vec::new().into_iter();
         let mut chosen = Vec::new();
         gasket
-            .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut result)
+            .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut out)
             .unwrap();
-        assert_eq!(result.gasket_supports[0].fit_error, None);
+        assert_eq!(
+            out.gasket_outputs.as_ref().unwrap().supports[0].fit_error,
+            None
+        );
 
         // A region without tracks cannot place even a fallback.
         let mut trackless = FitHarness::new();
@@ -1929,7 +1940,7 @@ mod tests {
             unlinked: false,
         }];
         let gasket = trackless.gasket();
-        let mut result = empty_assembly(trackless.document.revision, &[]);
+        let mut out = CompiledEnclosure::default();
         let mut planned = Vec::new().into_iter();
         let mut chosen = Vec::new();
         let region = Region {
@@ -1939,7 +1950,7 @@ mod tests {
         };
         assert!(
             gasket
-                .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut result)
+                .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut out)
                 .is_err()
         );
     }
@@ -1961,17 +1972,19 @@ mod tests {
         // `1.15` falls back to the same track position as the valid `0.15`.
         harness.foam.supports = vec![saved("board:0", 0.15), saved("board:1", 1.15)];
         let gasket = harness.gasket();
-        let mut result = empty_assembly(harness.document.revision, &[]);
+        let mut out = CompiledEnclosure::default();
         let mut planned = Vec::new().into_iter();
         let mut chosen = Vec::new();
         for slot in [1, 0] {
             gasket
-                .resolve_slot(&region, &mut planned, &mut chosen, slot, &mut result)
+                .resolve_slot(&region, &mut planned, &mut chosen, slot, &mut out)
                 .unwrap();
         }
         let error = |id: &str| {
-            result
-                .gasket_supports
+            out.gasket_outputs
+                .as_ref()
+                .unwrap()
+                .supports
                 .iter()
                 .find(|support| support.id == id)
                 .and_then(|support| support.fit_error.clone())
@@ -2237,18 +2250,17 @@ mod tests {
             unlinked: false,
         };
         let gasket = harness.gasket();
-        let mut result = empty_assembly(harness.document.revision, &[]);
+        let mut out = CompiledEnclosure::default();
         let chosen = gasket
-            .resolve_support_layout(&[projected_tab], &mut result)
+            .resolve_support_layout(&[projected_tab], &mut out)
             .expect("Pcb -> Plate transition must ignore saved and projected PCB-tab supports");
         assert!(!chosen.is_empty());
+        let supports = &out.gasket_outputs.as_ref().unwrap().supports;
         assert!(
-            result
-                .gasket_supports
+            supports
                 .iter()
                 .all(|support| !is_pcb_tab_support_id(&support.id)),
-            "plate supports must exclude all PCB-tab supports: {:?}",
-            result.gasket_supports
+            "plate supports must exclude all PCB-tab supports: {supports:?}"
         );
     }
 }

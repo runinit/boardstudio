@@ -1,5 +1,6 @@
 //! Versioned internal plate-tab construction. Legacy projects never enter this path.
 use super::shared::*;
+use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::polygon_within_contours as contained;
 use crate::mechanical::dfm;
 use crate::mechanical::keepouts::KeepoutMap;
@@ -10,6 +11,7 @@ mod constants;
 mod envelope;
 mod magnetic_rails;
 pub mod motion;
+mod perimeter_fit;
 mod placement;
 mod planning;
 mod state;
@@ -76,15 +78,15 @@ fn build_planning_rings_and_tabs(
     rings: &[Contour],
     keepouts: &KeepoutMap,
     openings: &[CaseOpening],
-    missing_tab_diag: Option<&mut MechanicalAssembly>,
+    missing_tab_diag: Option<&mut CompiledEnclosure>,
 ) -> Result<(Vec<PcbTab>, Vec<Contour>), String> {
     if carrier != GasketCarrier::Pcb {
         return Ok((Vec::new(), rings.to_vec()));
     }
     let discovered = placed_pcb_tabs(document, config, rings)?;
     let tabs = if discovered.is_empty() {
-        if let Some(result) = missing_tab_diag {
-            result.diagnostics.push(case_finding(
+        if let Some(out) = missing_tab_diag {
+            out.diagnostics.push(case_finding(
                 "mechanical:pcb-gasket-tabs-missing",
                 Severity::Warning,
                 "Floating-PCB gasket synthesized preview tabs because no BoardStudio:GasketTab footprints are placed on the PCB; generate or place gasket tabs before manufacturing so PCB and case stay synchronized.",
@@ -117,7 +119,7 @@ pub(super) fn generate(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     spec: GasketSpec<'_>,
-    result: &mut MechanicalAssembly,
+    out: &mut CompiledEnclosure,
     inputs: GasketInputs<'_>,
 ) -> Result<(), String> {
     let GasketInputs {
@@ -134,17 +136,17 @@ pub(super) fn generate(
     let travel = prepared.travel;
     validate(config, settings, foam, spec, travel)?;
     if dfm::process_profile(config, "top-case") == Some(ManufacturingProcessProfile::Jlc3dpSla) {
-        result.diagnostics.push(case_finding(
+        out.diagnostics.push(case_finding(
             "mechanical:gasket-sla-tap", Severity::Warning,
             "SLA resin is brittle. Hand-tap the pilot gently or choose press-fit or captive hardware.",
             vec!["top-case".into()],
         ));
     }
     // Both plated and plateless builds plan base rings from the pre-tab base
-    // outline (`result.plate_contours` when available) so plateless PCB tabs
+    // outline (`out.plate_contours` when available) so plateless PCB tabs
     // are never unioned twice or projected off the PCB.
-    let nominal = if !result.plate_contours.is_empty() {
-        result.plate_contours.clone()
+    let nominal = if let Some(plate) = out.plate_contours.as_ref().filter(|p| !p.is_empty()) {
+        plate.clone()
     } else {
         accepted_contours.to_vec()
     };
@@ -159,7 +161,7 @@ pub(super) fn generate(
         &rings,
         keepouts,
         shell_openings,
-        Some(result),
+        Some(out),
     )?;
     let (env, caps) = resolve_internal_envelope(
         &EnvelopeContext {
@@ -169,7 +171,7 @@ pub(super) fn generate(
             spec,
             foam,
         },
-        result,
+        out,
         component_volumes,
         &planning_rings,
         &tabs,
@@ -202,23 +204,8 @@ pub(super) fn generate(
         .and_then(|spec| spec.blocker.as_ref())
         && !caps.is_empty()
     {
-        let cap_contours: Vec<Contour> = caps
-            .iter()
-            .map(|points| Contour {
-                hole: false,
-                points: points.clone(),
-            })
-            .collect();
-        let windows = expanded_outline(&cap_contours, blocker.gap_mm, document.revision)?;
-        let mut windowed = crate::geometry2d::shapes_ref_to_contours(&crate::geometry::overlay(
-            &crate::geometry2d::paths(&windows),
-            &crate::geometry2d::paths(&top_opening),
-            crate::geometry::BooleanOverlayRule::Intersect,
-        ));
-        for region in &blocker.blocked_regions {
-            windowed = crate::geometry2d::subtract_polygon(&windowed, region);
-        }
-        top_opening = windowed;
+        top_opening =
+            crate::compilers::shared::blocker_windows(document, config, blocker, &top_opening)?;
     }
     // Lane D2 owns post-finalization floor/travel validation; staging keeps
     // only the XY containment check so already-placed components still resolve
@@ -259,23 +246,24 @@ pub(super) fn generate(
         suppressed_rail_zones: vec![],
         pcb_tabs: &tabs,
         shell_openings,
+        accepted_contours,
         two_piece: spec.two_piece,
         env: &env,
     };
-    gasket.publish_live_outputs(None, None, result);
-    gasket.resolve_closures(&caps, &|_| 0., result)?;
+    gasket.publish_live_outputs(None, None, out);
+    gasket.resolve_closures(&caps, &|_| 0., out)?;
     let pair_features = pair_gasket_features(document, config, accepted_contours)?;
     gasket.plan_user_magnetic_rails(
         pair_features.magnetic_rails,
         pair_features.suppressed_magnetic_rails,
         pair_features.remote_linked_rail_ids,
-        result,
+        out,
     )?;
     let projected = &pair_features.gasket_supports;
     let chosen = if gasket.is_magnetic_rails() || gasket.carrier == GasketCarrier::Pcb {
-        gasket.resolve_support_layout(projected, result)?
+        gasket.resolve_support_layout(projected, out)?
     } else if foam.supports.is_empty() && projected.is_empty() {
-        gasket.plan_automatic_layout(&caps, result)?
+        gasket.plan_automatic_layout(&caps, out)?
     } else {
         // Choose closure sites against the automatic suspension before applying
         // anchors. A pad edited at a recovered site must see the same screws in
@@ -285,23 +273,23 @@ pub(super) fn generate(
             ..foam.clone()
         };
         gasket.foam = &automatic;
-        let mut trial = crate::mechanical::profiles::empty_assembly(result.revision, &[]);
+        let mut trial = CompiledEnclosure::default();
         if gasket.plan_automatic_layout(&caps, &mut trial).is_ok()
             && !trial.generation_blocked
-            && !trial.suggested_mounts.is_empty()
+            && let Some(mounts) = trial.suggested_mounts.filter(|m| !m.is_empty())
         {
-            result.suggested_mounts = trial.suggested_mounts;
+            out.suggested_mounts = Some(mounts);
         }
         gasket.foam = foam;
-        gasket.resolve_support_layout(projected, result)?
+        gasket.resolve_support_layout(projected, out)?
     };
-    if result.generation_blocked {
+    if out.generation_blocked {
         return Ok(());
     }
-    gasket.build_case(&chosen, shell_openings.to_vec(), result)?;
+    gasket.build_case(&chosen, shell_openings.to_vec(), out)?;
     // Lane D2 validates motion post-finalization against the real moving PCB
     // body; staging only clears foam overlap here.
-    motion::clear_foam(config, settings, travel, result)?;
+    motion::clear_foam_bodies(config, settings, travel, document.revision, &mut out.bodies)?;
     Ok(())
 }
 
@@ -309,39 +297,41 @@ impl InternalGasket<'_> {
     fn plan_automatic_layout(
         &mut self,
         caps: &[Vec<Vec2>],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<Vec<planning::PlacedSupport>, String> {
-        let prior_findings = result.diagnostics.len();
-        let already_blocked = result.generation_blocked;
-        let chosen = self.resolve_support_layout(&[], result)?;
-        let affected: std::collections::BTreeSet<_> = result.diagnostics[prior_findings..]
+        let prior_findings = out.diagnostics.len();
+        let already_blocked = out.generation_blocked;
+        let chosen = self.resolve_support_layout(&[], out)?;
+        let affected: std::collections::BTreeSet<_> = out.diagnostics[prior_findings..]
             .iter()
             .filter_map(|finding| finding.id.strip_prefix("gasket-coverage:"))
             .collect();
         if !affected.is_empty()
             && !already_blocked
-            && result
-                .gasket_supports
-                .iter()
-                .all(|support| support.fit_error.is_none())
+            && out
+                .gasket_outputs
+                .as_ref()
+                .is_some_and(|g| g.supports.iter().all(|support| support.fit_error.is_none()))
         {
             // A first-choice automatic closure can occupy the only opposing run.
             // Redistribute the same hardware on affected halves only. A collision
             // with an authored support stays actionable in the live placement editor.
             let primary_closures = self.closures.clone();
             for offset in [0.5, 0.25, 0.75] {
-                let mut trial = crate::mechanical::profiles::empty_assembly(result.revision, &[]);
+                let mut trial = CompiledEnclosure::default();
                 let shift = |id: &str| if affected.contains(id) { offset } else { 0. };
                 if self.resolve_closures(caps, &shift, &mut trial).is_ok()
                     && let Ok(supports) = self.resolve_support_layout(&[], &mut trial)
                     && !trial.generation_blocked
                 {
-                    result.gasket_tracks = trial.gasket_tracks;
-                    result.gasket_supports = trial.gasket_supports;
-                    result.suggested_mounts = trial.suggested_mounts;
-                    result.diagnostics.truncate(prior_findings);
-                    result.diagnostics.extend(trial.diagnostics);
-                    result.generation_blocked = false;
+                    let trial_gasket = trial.gasket_outputs.unwrap_or_default();
+                    let out_gasket = out.gasket_outputs.get_or_insert_with(Default::default);
+                    out_gasket.tracks = trial_gasket.tracks;
+                    out_gasket.supports = trial_gasket.supports;
+                    out.suggested_mounts = trial.suggested_mounts;
+                    out.diagnostics.truncate(prior_findings);
+                    out.diagnostics.extend(trial.diagnostics);
+                    out.generation_blocked = false;
                     return Ok(supports);
                 }
             }

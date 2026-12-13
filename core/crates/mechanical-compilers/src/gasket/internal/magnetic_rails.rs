@@ -1,9 +1,14 @@
 //! Continuous straight-run magnetic closure rails (`Bar` and `DiscArray`).
 use super::super::shared::*;
 use super::constants::{OFFSET_GRID_ALLOWANCE, TAB_MARGIN};
+use super::perimeter_fit::{
+    build_region, check_outline_staleness, fallback_track_candidate, format_fit_error,
+    missing_region_outline_error, nearest_ring_index, remaining_wall_failure,
+};
 use super::placement::{self, Run};
 use super::state::InternalGasket;
 use super::validation::remaining_wall;
+use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{add, overlaps, polygon_within_contours as contained, scale, sub};
 use crate::mechanical::shell_builder::ShellBuilder;
 use crate::model::*;
@@ -51,9 +56,7 @@ impl RailFitFailure {
             Self::RemainingWall {
                 remaining,
                 required,
-            } => format!(
-                "the channel leaves {remaining:.2} mm of wall, below the {required:.2} mm minimum"
-            ),
+            } => remaining_wall_failure("channel", *remaining, *required),
             Self::Keepout => "the rail land overlaps a component keepout".into(),
             Self::ShellOpening => "the rail land overlaps a case opening".into(),
             Self::SiblingOverlap => "the rail land overlaps another magnetic rail".into(),
@@ -90,13 +93,7 @@ impl InternalGasket<'_> {
             .iter()
             .enumerate()
             .map(|(index, ring)| {
-                let id = region_id(self.document, &self.config.board_id, ring, index);
-                let key = outline_key(ring);
-                let region = Region {
-                    id: id.clone(),
-                    key,
-                    tracks: placement::tracks(ring, &id),
-                };
+                let region = build_region(self.document, &self.config.board_id, ring, index);
                 let runs = placement::runs(&region);
                 (region, runs)
             })
@@ -257,7 +254,7 @@ impl InternalGasket<'_> {
         projected_rails: Vec<ResolvedMagneticRail>,
         suppressed_pair_rails: Vec<crate::mechanical::inputs::SuppressedPairMagneticRail>,
         remote_linked_rail_ids: Vec<String>,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let Some(spec) = self.magnetic_rail_spec() else {
             return Ok(());
@@ -266,28 +263,17 @@ impl InternalGasket<'_> {
         let o_ring_channels = self.o_ring_channels()?;
         let mut occupied_lands: Vec<Vec<Vec2>> = Vec::new();
         let mut handled_ids: HashSet<String> = HashSet::new();
+        let magnetic_rails = &mut out
+            .gasket_outputs
+            .get_or_insert_with(Default::default)
+            .magnetic_rails;
         for mut rail in projected_rails {
             let Some((region_index, (region, runs))) = regions
                 .iter()
                 .enumerate()
                 .find(|(_, (region, _))| rail.id.starts_with(&format!("{}:", region.id)))
                 .or_else(|| {
-                    regions
-                        .iter()
-                        .enumerate()
-                        .map(|(index, entry)| {
-                            let dist = self.rings[index]
-                                .points
-                                .iter()
-                                .zip(self.rings[index].points.iter().cycle().skip(1))
-                                .map(|(&a, &b)| {
-                                    crate::geometry2d::point_segment_distance(rail.at, a, b)
-                                })
-                                .fold(f64::INFINITY, f64::min);
-                            (dist, index, entry)
-                        })
-                        .min_by(|(a, ..), (b, ..)| a.total_cmp(b))
-                        .map(|(_, index, entry)| (index, entry))
+                    nearest_ring_index(self.rings, rail.at).map(|index| (index, &regions[index]))
                 })
             else {
                 continue;
@@ -344,9 +330,10 @@ impl InternalGasket<'_> {
                         Some(&rail.id),
                     )
                     .map(|failure| {
-                        format!(
-                            "The reflected magnetic rail does not fit on this half ({}); move it clear of corners, openings, and other rails.",
-                            failure.describe()
+                        format_fit_error(
+                            "The reflected magnetic rail does not fit on this half",
+                            &failure.describe(),
+                            "move it clear of corners, openings, and other rails.",
                         )
                     })
                 };
@@ -363,7 +350,7 @@ impl InternalGasket<'_> {
                 }
             }
             handled_ids.insert(rail.id.clone());
-            result.magnetic_rails.push(rail);
+            magnetic_rails.push(rail);
         }
         for sup in suppressed_pair_rails {
             handled_ids.insert(sup.id.clone());
@@ -417,10 +404,9 @@ impl InternalGasket<'_> {
                 .enumerate()
                 .find(|(_, (region, _))| region.id == anchor.region_id)
             else {
-                let fallback = regions.first().and_then(|(region, _)| {
-                    on_track(region, anchor.anchor.rem_euclid(1.0))
-                        .or_else(|| on_track(region, 0.5))
-                });
+                let fallback = regions
+                    .first()
+                    .and_then(|(region, _)| fallback_track_candidate(region, anchor.anchor));
                 let candidate = fallback.unwrap_or(Candidate {
                     at: Vec2::default(),
                     tangent: Vec2 { x: 1.0, y: 0.0 },
@@ -428,7 +414,7 @@ impl InternalGasket<'_> {
                     anchor: anchor.anchor,
                 });
                 let length = anchor.length.unwrap_or(spec.min_segment_length_mm);
-                result.magnetic_rails.push(ResolvedMagneticRail {
+                magnetic_rails.push(ResolvedMagneticRail {
                     id: anchor.id.clone(),
                     region_id: anchor.region_id.clone(),
                     outline_key: anchor.outline_key.clone(),
@@ -449,7 +435,7 @@ impl InternalGasket<'_> {
                     pair_id: None,
                     mirror_axis: None,
                     unlinked: anchor.unlinked,
-                    fit_error: Some("Outline changed; move or remove this magnetic rail.".into()),
+                    fit_error: Some(missing_region_outline_error("magnetic rail")),
                 });
                 continue;
             };
@@ -489,8 +475,10 @@ impl InternalGasket<'_> {
                 s - half >= spec.min_wall_mm - 1e-6
                     && s + half <= run.span - spec.min_wall_mm + 1e-6
             });
-            let fit_error = if anchor.outline_key != region.key {
-                Some("Outline changed; move this magnetic rail to confirm its position.".into())
+            let fit_error = if let Some(msg) =
+                check_outline_staleness(None, &anchor.outline_key, region, "magnetic rail")
+            {
+                Some(msg)
             } else if !length.is_finite() || length <= 0.0 {
                 Some("Magnetic rail length must be finite and positive.".into())
             } else if length + 1e-9 < spec.min_segment_length_mm {
@@ -518,9 +506,10 @@ impl InternalGasket<'_> {
                     Some(&anchor.id),
                 )
                 .map(|failure| {
-                    format!(
-                        "Magnetic rail does not fit here ({}); shorten it or move it clear of corners, openings, and other rails.",
-                        failure.describe()
+                    format_fit_error(
+                        "Magnetic rail does not fit here",
+                        &failure.describe(),
+                        "shorten it or move it clear of corners, openings, and other rails.",
                     )
                 })
             };
@@ -535,7 +524,7 @@ impl InternalGasket<'_> {
                     ));
                 }
             }
-            result.magnetic_rails.push(ResolvedMagneticRail {
+            magnetic_rails.push(ResolvedMagneticRail {
                 id: anchor.id.clone(),
                 region_id: region.id.clone(),
                 outline_key: region.key.clone(),
@@ -567,15 +556,18 @@ impl InternalGasket<'_> {
     pub(super) fn plan_auto_magnetic_rails(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let Some(spec) = self.magnetic_rail_spec() else {
             return Ok(());
         };
         let regions = self.rail_regions();
         let o_ring_channels = self.o_ring_channels()?;
-        let mut used_ids: HashSet<String> = result
-            .magnetic_rails
+        let magnetic_rails = &mut out
+            .gasket_outputs
+            .get_or_insert_with(Default::default)
+            .magnetic_rails;
+        let mut used_ids: HashSet<String> = magnetic_rails
             .iter()
             .map(|rail| rail.id.clone())
             .chain(self.suppressed_rail_ids.iter().cloned())
@@ -604,8 +596,7 @@ impl InternalGasket<'_> {
                 }
             }
         }
-        let mut occupied_lands: Vec<Vec<Vec2>> = result
-            .magnetic_rails
+        let mut occupied_lands: Vec<Vec<Vec2>> = magnetic_rails
             .iter()
             .filter(|rail| {
                 rail.length.is_finite()
@@ -643,7 +634,7 @@ impl InternalGasket<'_> {
                 static_obstacles.push((tower, land_lo, land_hi, pad));
             }
         }
-        for rail in &result.magnetic_rails {
+        for rail in magnetic_rails.iter() {
             if rail.length.is_finite()
                 && rail.length > 0.0
                 && regions
@@ -779,7 +770,7 @@ impl InternalGasket<'_> {
                     }
                     slot += 1;
                     occupied_lands.push(self.rail_land_poly(&candidate, rail_len, &spec, 0.0));
-                    result.magnetic_rails.push(ResolvedMagneticRail {
+                    magnetic_rails.push(ResolvedMagneticRail {
                         id,
                         region_id: region.id.clone(),
                         outline_key: region.key.clone(),
@@ -879,37 +870,40 @@ impl InternalGasket<'_> {
         (b_out - a_out + 1e-9 >= spec.min_segment_length_mm).then_some((a_out, b_out))
     }
 
-    pub(super) fn validate_magnetic_rail_layout(&self, result: &mut MechanicalAssembly) {
+    pub(super) fn validate_magnetic_rail_layout(&self, out: &mut CompiledEnclosure) {
         if !self.is_magnetic_rails() {
             return;
         }
+        let rails = out
+            .gasket_outputs
+            .as_ref()
+            .map_or(&[][..], |g| g.magnetic_rails.as_slice());
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
-            let normals: Vec<Vec2> = result
-                .magnetic_rails
+            let normals: Vec<Vec2> = rails
                 .iter()
                 .filter(|rail| rail.region_id == id && rail.fit_error.is_none())
                 .map(|rail| rail.normal)
                 .collect();
             if !has_balanced_perimeter_coverage(&normals) {
-                result.diagnostics.push(case_finding(
+                out.diagnostics.push(case_finding(
                     format!("magnetic-rail-coverage:{id}"),
                     Severity::Error,
                     "Magnetic rails must cover opposing or at least three perimeter sides; adjust openings, gasket supports, or rail placements to restore coverage.",
                     vec![],
                 ));
-                result.generation_blocked = true;
+                out.generation_blocked = true;
             }
         }
-        for rail in &result.magnetic_rails {
+        for rail in rails {
             if let Some(message) = &rail.fit_error {
-                result.diagnostics.push(case_finding(
+                out.diagnostics.push(case_finding(
                     format!("magnetic-rail-fit:{}", rail.id),
                     Severity::Error,
                     message.clone(),
                     vec![rail.id.clone()],
                 ));
-                result.generation_blocked = true;
+                out.generation_blocked = true;
             }
         }
     }
@@ -918,7 +912,7 @@ impl InternalGasket<'_> {
         &self,
         bottom_features: &mut Vec<BodyOp>,
         top_features: &mut Vec<BodyOp>,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let Some(spec) = self.magnetic_rail_spec() else {
             return Err("Magnetic rail closure needs rail dimensions.".into());
@@ -954,7 +948,11 @@ impl InternalGasket<'_> {
         }
         let bottom_cnc = *part_method(self.config, "bottom") == PlateMethod::Cnc;
         let top_cnc = *part_method(self.config, "top-case") == PlateMethod::Cnc;
-        for rail in &result.magnetic_rails {
+        let rails = out
+            .gasket_outputs
+            .as_ref()
+            .map_or(&[][..], |g| g.magnetic_rails.as_slice());
+        for rail in rails {
             let c = Candidate {
                 at: rail.at,
                 tangent: rail.tangent,
@@ -1020,8 +1018,7 @@ impl InternalGasket<'_> {
                     } else {
                         "Opposed blind bar-magnet rail pair; bond into opposed channels with alternating polarity."
                     };
-                    result
-                        .generated_materials
+                    out.generated_materials
                         .push(MechanicalMaterialSpecification {
                             adhesive_thickness: 0.0,
                             id: format!("magnet-rail:{}", rail.id),
@@ -1060,7 +1057,7 @@ impl InternalGasket<'_> {
                             Some(FeatureSemantic::MagnetRail),
                         );
                     }
-                    result
+                    out
                         .generated_materials
                         .push(MechanicalMaterialSpecification {
                             adhesive_thickness: 0.0,
@@ -1285,6 +1282,7 @@ mod tests {
                 suppressed_rail_zones: Vec::new(),
                 pcb_tabs: &self.tabs,
                 shell_openings: &self.shell_openings,
+                accepted_contours: &self.base_rings,
                 two_piece: None,
                 env: &self.env,
             }
