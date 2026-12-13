@@ -7,6 +7,12 @@ use crate::geometry2d::{add, scale};
 use crate::mechanical::shell_builder::ShellBuilder;
 use crate::model::*;
 
+pub(super) struct MagnetPocketBands {
+    pub(super) radius: f64,
+    pub(super) lower: (f64, f64),
+    pub(super) upper: (f64, f64),
+}
+
 impl InternalGasket<'_> {
     pub(super) fn build_closure_features(
         &self,
@@ -153,6 +159,33 @@ impl InternalGasket<'_> {
                     });
             }
         }
+    }
+
+    pub(super) fn magnet_pocket_bands(&self) -> Option<MagnetPocketBands> {
+        let (pocket_diameter, pocket_depth, _) = self.magnet_pocket()?;
+        let radius = pocket_diameter / 2.0;
+        let lower = (self.env.parting - pocket_depth, self.env.parting);
+        let upper = (self.env.parting, self.env.parting + pocket_depth);
+        Some(MagnetPocketBands {
+            radius,
+            lower,
+            upper,
+        })
+    }
+
+    pub(super) fn bar_end_caps_rounded(&self) -> (bool, bool) {
+        let rounded = |part_id: &str| match self.closure {
+            CaseClosureSpec::MagneticRails {
+                profile: MagneticRailProfile::Bar { end_cap },
+                ..
+            } => match end_cap {
+                MagneticRailEndCap::Rounded => true,
+                MagneticRailEndCap::Square => false,
+                MagneticRailEndCap::Auto => *part_method(self.config, part_id) == PlateMethod::Cnc,
+            },
+            _ => false,
+        };
+        (rounded("bottom"), rounded("top-case"))
     }
 
     /// Opposed blind magnet pockets in the outboard closure rails: one pocket

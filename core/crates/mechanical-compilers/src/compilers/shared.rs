@@ -59,6 +59,9 @@ pub struct CompiledEnclosure {
     pub plate_contours: Option<Vec<Contour>>,
     pub nominal_plate_contours: Option<Vec<Contour>>,
     pub extra_ports: Vec<AutoPort>,
+    pub live_gasket: Option<LiveGasketContext>,
+    pub live_magnetic_shell: Option<LiveMagneticShell>,
+    pub outer_shell_contours: Vec<Contour>,
     pub generation_blocked: bool,
 }
 
