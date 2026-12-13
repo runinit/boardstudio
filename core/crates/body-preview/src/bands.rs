@@ -6,9 +6,9 @@ use boardstudio_contracts::{BodyOp, ExactRing, Vec2};
 
 use crate::PreviewOptions;
 use crate::face::{
-    TriMesh, V3, normalize, orthonormal_frame, polygon_normal, project_2d, v_add, v3,
+    Edge, TriMesh, V3, normalize, orthonormal_frame, polygon_normal, project_2d, v_add, v3,
 };
-use crate::rings::{self, Profile, Pt, Region, Ring};
+use crate::rings::{self, Profile, Region, Ring};
 use crate::triangulate;
 
 const Z_EPS: f64 = 1e-7;
@@ -48,15 +48,26 @@ fn floor_z(o: V3, n: V3, [x, y]: [f64; 2]) -> f64 {
     o[2] - (n[0] * (x - o[0]) + n[1] * (y - o[1])) / n[2]
 }
 
-fn cone_r(f: &Feature, [r0, r1]: [f64; 2], z: f64) -> f64 {
-    let [z0, z1] = f.span;
-    if z <= z0 {
-        r0
-    } else if z >= z1 {
-        r1
-    } else {
-        r0 + (r1 - r0) * (z - z0) / (z1 - z0)
-    }
+fn cone_r(span: [f64; 2], [r0, r1]: [f64; 2], z: f64) -> f64 {
+    r0 + (r1 - r0) * ((z - span[0]) / (span[1] - span[0])).clamp(0.0, 1.0)
+}
+
+fn ring_ccw(r: &ExactRing, opts: &PreviewOptions) -> Result<Ring, String> {
+    let mut out = rings::tessellate(r, opts)?;
+    rings::orient(&mut out, true);
+    Ok(out)
+}
+
+fn take_ring(pool: &mut Vec<&Ring>, ring: &Ring) -> bool {
+    let k = rings::ring_key(ring);
+    let Some(i) = pool
+        .iter()
+        .position(|r| r.len() == ring.len() && rings::ring_key(r) == k)
+    else {
+        return false;
+    };
+    pool.swap_remove(i);
+    true
 }
 
 /// Sweeps 2.5D ops plus `PerimeterChamfer`/`SubtractSlopedPocket` into a closed `TriMesh`.
@@ -83,7 +94,7 @@ pub(crate) fn sweep(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<TriMesh, S
     for c in &chamfers {
         if !(c.size.is_finite() && c.size > 0.0 && c.size < z_top - z_bot) {
             return Err(format!(
-                "PerimeterChamfer '{}' size {} must be positive and below the body height",
+                "PerimeterChamfer '{}' size {} invalid",
                 c.id, c.size
             ));
         }
@@ -101,17 +112,16 @@ pub(crate) fn sweep(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<TriMesh, S
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|a, b| (*a - *b).abs() <= Z_EPS);
     let snap = |z: f64| {
-        heights
+        *heights
             .iter()
-            .copied()
-            .min_by(|a, b| (a - z).abs().total_cmp(&(b - z).abs()))
-            .unwrap_or(z)
+            .min_by(|a, b| (*a - z).abs().total_cmp(&(*b - z).abs()))
+            .unwrap_or(&z)
     };
     features.iter_mut().for_each(|f| f.span = f.span.map(snap));
     pockets
         .iter_mut()
         .for_each(|p| p.floor_top = snap(p.floor_top));
-    let pinned: Vec<f64> = pinned.into_iter().map(snap).collect();
+    pinned.iter_mut().for_each(|z| *z = snap(*z));
 
     let mut bands = evaluate(&heights, &features, &pinned, opts.cylinder_segments)?;
     for c in &chamfers {
@@ -128,7 +138,7 @@ pub(crate) fn sweep(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<TriMesh, S
             })
         {
             return Err(format!(
-                "SubtractSlopedPocket '{}' collides with existing shell geometry",
+                "SubtractSlopedPocket '{}' collides with shell",
                 p.id
             ));
         }
@@ -136,119 +146,96 @@ pub(crate) fn sweep(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<TriMesh, S
     emit(&bands, &pockets, opts)
 }
 
-fn lower(
-    ops: &[&BodyOp],
-    opts: &PreviewOptions,
-) -> Result<(Vec<Feature>, Vec<Chamfer>, Vec<Pocket>), String> {
+type Lowered = (Vec<Feature>, Vec<Chamfer>, Vec<Pocket>);
+
+fn lower(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<Lowered, String> {
     use BodyOp::*;
-    let (seg, mut features, mut chamfers, mut pockets) = (
-        opts.cylinder_segments,
-        Vec::with_capacity(ops.len()),
-        Vec::new(),
-        Vec::new(),
-    );
-    let ring_ccw = |r: &ExactRing| -> Result<Ring, String> {
-        let mut out = rings::tessellate(r, opts)?;
-        rings::orient(&mut out, true);
-        Ok(out)
-    };
+    let seg = opts.cylinder_segments;
+    let (mut features, mut chamfers, mut pockets) =
+        (Vec::with_capacity(ops.len()), Vec::new(), Vec::new());
     for &op in ops {
         let id = op.id();
-        if matches!(
+        let add = matches!(
             op,
             Extrude { .. } | UnionPrism { .. } | UnionCylinder { .. }
-        ) && (!chamfers.is_empty() || !pockets.is_empty())
-        {
+        );
+        if add && (!chamfers.is_empty() || !pockets.is_empty()) {
             return Err(format!(
                 "additive op {id} follows a PerimeterChamfer/SubtractSlopedPocket"
             ));
         }
-        let (span, add, shapes, cone) = match op {
+        let (span, shapes, cone) = match op {
             Extrude {
                 outer,
                 holes,
-                z_min,
-                z_max,
+                z_min: z0,
+                z_max: z1,
                 ..
             } => {
-                let mut hs = Vec::with_capacity(holes.len());
-                for h in holes {
-                    hs.push(ring_ccw(h)?);
-                }
+                let hs: Vec<_> = holes
+                    .iter()
+                    .map(|h| ring_ccw(h, opts))
+                    .collect::<Result<_, _>>()?;
                 (
-                    [*z_min, *z_max],
-                    true,
-                    rings::boolean(&[vec![ring_ccw(outer)?]], &[&[hs]], false),
+                    [*z0, *z1],
+                    rings::boolean(&[vec![ring_ccw(outer, opts)?]], &[&[hs]], false),
                     None,
                 )
             }
             UnionPrism {
-                ring, z_min, z_max, ..
-            } => ([*z_min, *z_max], true, vec![vec![ring_ccw(ring)?]], None),
+                ring: r,
+                z_min: z0,
+                z_max: z1,
+                ..
+            } => ([*z0, *z1], vec![vec![ring_ccw(r, opts)?]], None),
             SubtractPrism {
-                ring, z_min, z_max, ..
-            } => ([*z_min, *z_max], false, vec![vec![ring_ccw(ring)?]], None),
+                ring: r,
+                z_min: z0,
+                z_max: z1,
+                ..
+            } => ([*z0, *z1], vec![vec![ring_ccw(r, opts)?]], None),
             UnionCylinder {
-                at,
-                radius,
-                z_min,
-                z_max,
+                at: a,
+                radius: r,
+                z_min: z0,
+                z_max: z1,
                 ..
-            } => (
-                [*z_min, *z_max],
-                true,
-                vec![vec![rings::circle(*at, *radius, seg)?]],
-                None,
-            ),
-            SubtractCylinder {
-                at,
-                radius,
-                z_min,
-                z_max,
+            }
+            | SubtractCylinder {
+                at: a,
+                radius: r,
+                z_min: z0,
+                z_max: z1,
                 ..
-            } => (
-                [*z_min, *z_max],
-                false,
-                vec![vec![rings::circle(*at, *radius, seg)?]],
-                None,
-            ),
+            } => ([*z0, *z1], vec![vec![rings::circle(*a, *r, seg)?]], None),
             SubtractCone {
-                at,
-                r_bottom,
-                r_top,
-                z_min,
-                z_max,
+                at: a,
+                r_bottom: r0,
+                r_top: r1,
+                z_min: z0,
+                z_max: z1,
                 ..
-            } => (
-                [*z_min, *z_max],
-                false,
-                Vec::new(),
-                Some((*at, [*r_bottom, *r_top])),
-            ),
+            } => ([*z0, *z1], Vec::new(), Some((*a, [*r0, *r1]))),
             StepRabbet {
-                ring,
-                z_min,
-                z_max,
+                ring: r,
+                z_min: z0,
+                z_max: z1,
                 inset,
                 ..
             } => {
-                let outer = vec![vec![ring_ccw(ring)?]];
+                let outer = vec![vec![ring_ccw(r, opts)?]];
                 let inner = rings::inset(&outer[0][0], inset.abs(), opts)?;
                 if inner.is_empty() {
                     return Err(format!(
                         "StepRabbet '{id}' inset {inset} collapses the ring"
                     ));
                 }
-                (
-                    [*z_min, *z_max],
-                    false,
-                    if *inset > 0.0 {
-                        rings::boolean(&outer, &[&inner], false)
-                    } else {
-                        inner
-                    },
-                    None,
-                )
+                let s = if *inset > 0.0 {
+                    rings::boolean(&outer, &[&inner], false)
+                } else {
+                    inner
+                };
+                ([*z0, *z1], s, None)
             }
             PerimeterChamfer { size, top, .. } => {
                 chamfers.push(Chamfer {
@@ -259,45 +246,42 @@ fn lower(
                 continue;
             }
             SubtractSlopedPocket {
-                ring,
-                z_max,
-                floor_origin,
-                floor_normal,
+                ring: rg,
+                z_max: z1,
+                floor_origin: fo,
+                floor_normal: fnm,
                 ..
             } => {
                 let err = |w: &str| format!("SubtractSlopedPocket '{id}': {w}");
-                let normal = normalize(v3(*floor_normal))
-                    .ok_or_else(|| err("floor normal must be finite and non-zero"))?;
-                if normal[2] >= -1e-9 {
-                    return Err(err("floor normal must point downward"));
-                }
-                let origin = v3(*floor_origin);
-                if !origin.into_iter().chain([*z_max]).all(f64::is_finite) {
+                let n = normalize(v3(*fnm))
+                    .filter(|n| n[2] < -1e-9)
+                    .ok_or_else(|| err("invalid downward floor normal"))?;
+                let o = v3(*fo);
+                if !o.into_iter().chain([*z1]).all(f64::is_finite) {
                     return Err(err("floor origin and z_max must be finite"));
                 }
-                let r = ring_ccw(ring).map_err(|e| err(&e))?;
-                let (mut fmin, mut ftop) = (f64::INFINITY, f64::NEG_INFINITY);
-                for &pt in &r {
-                    let z = floor_z(origin, normal, rings::mm(pt));
-                    (fmin, ftop) = (fmin.min(z), ftop.max(z));
-                }
-                if ftop >= *z_max {
+                let r = ring_ccw(rg, opts).map_err(|e| err(&e))?;
+                let (fmin, ftop) = r
+                    .iter()
+                    .map(|&p| floor_z(o, n, rings::mm(p)))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| {
+                        (a.min(z), b.max(z))
+                    });
+                if ftop >= *z1 {
                     return Err(err("floor reaches or exceeds the pocket top"));
                 }
                 let sh = vec![vec![r.clone()]];
                 pockets.push(Pocket {
                     id: id.into(),
                     ring: r,
-                    origin,
-                    normal,
+                    origin: o,
+                    normal: n,
                     floor_min: fmin,
                     floor_top: ftop,
                 });
-                ([ftop, *z_max], false, sh, None)
+                ([ftop, *z1], sh, None)
             }
-            ClipPlane { .. } | CrossBore { .. } => {
-                return Err(format!("op {id} is a mesh-level cut, not a band op"));
-            }
+            ClipPlane { .. } | CrossBore { .. } => return Err(format!("op {id} is not a band op")),
         };
         features.push(Feature {
             id: id.into(),
@@ -336,7 +320,9 @@ fn eval_slice(
         for &i in &slice[pos..end] {
             let f = &features[usize::from(i)];
             match f.cone {
-                Some((at, radii)) => cones.push(vec![rings::circle(at, cone_r(f, radii, z), seg)?]),
+                Some((at, radii)) => {
+                    cones.push(vec![rings::circle(at, cone_r(f.span, radii, z), seg)?])
+                }
                 None => batch.push(&f.shapes),
             }
         }
@@ -371,7 +357,7 @@ fn evaluate(
         let (pos, cached) = (0..=p_len)
             .rev()
             .find_map(|k| cache.get(&active[..k]).map(|p| (k, p.clone())))
-            .unwrap_or_else(|| (0, Vec::new()));
+            .unwrap_or((0, Vec::new()));
         let prefix = eval_slice(
             cached,
             features,
@@ -417,39 +403,26 @@ fn evaluate(
                 continue;
             };
             let r_at = |z| -> Result<Ring, String> {
-                let mut r = rings::circle(at, cone_r(f, radii, z), seg)?;
+                let mut r = rings::circle(at, cone_r(f.span, radii, z), seg)?;
                 r.reverse();
                 Ok(r)
             };
             let (bot, top) = (r_at(low)?, r_at(high)?);
-            for (pool, ring) in [(&mut low_r, &bot), (&mut high_r, &top)] {
-                let k = rings::ring_key(ring);
-                let idx = pool.iter().position(|r| r.len() == ring.len() && rings::ring_key(r) == k)
-                    .ok_or_else(|| format!("SubtractCone '{}' intersects other features between z {low} and {high}", f.id))?;
-                pool.swap_remove(idx);
+            if !take_ring(&mut low_r, &bot) || !take_ring(&mut high_r, &top) {
+                return Err(format!(
+                    "SubtractCone '{}' intersects other features at z {low}..{high}",
+                    f.id
+                ));
             }
-            walls.push((
-                bot,
-                Some(top),
-                [
-                    (low - f.span[0]).abs() <= Z_EPS,
-                    (high - f.span[1]).abs() <= Z_EPS,
-                ],
-            ));
+            let feat = [
+                (low - f.span[0]).abs() <= Z_EPS,
+                (high - f.span[1]).abs() <= Z_EPS,
+            ];
+            walls.push((bot, Some(top), feat));
         }
-        for r in &low_r {
-            let k = rings::ring_key(r);
-            let idx = high_r
-                .iter()
-                .position(|h| rings::ring_key(h) == k)
-                .ok_or_else(|| {
-                    format!("SubtractCone between z {low} and {high} overlaps a changing profile")
-                })?;
-            high_r.swap_remove(idx);
-        }
-        if !high_r.is_empty() {
+        if low_r.len() != high_r.len() || !low_r.iter().all(|r| take_ring(&mut high_r, r)) {
             return Err(format!(
-                "SubtractCone between z {low} and {high} overlaps a changing profile"
+                "SubtractCone z {low}..{high} overlaps changing profile"
             ));
         }
         walls.extend(low_r.into_iter().map(|r| (r.clone(), None, [false, false])));
@@ -469,18 +442,18 @@ fn miter_inset(ring: &Ring, d: f64) -> Result<Ring, String> {
         return Ok(ring.clone());
     }
     let (n, pts): (_, Vec<_>) = (ring.len(), ring.iter().map(|&p| rings::mm(p)).collect());
-    let left = |a: [f64; 2], b: [f64; 2]| -> Result<[f64; 2], String> {
-        let l = (b[0] - a[0]).hypot(b[1] - a[1]);
-        (l > 0.0)
-            .then(|| [-(b[1] - a[1]) / l, (b[0] - a[0]) / l])
-            .ok_or_else(|| "chamfer outline has a zero-length edge".into())
-    };
+    let ns: Vec<[f64; 2]> = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+            (l > 0.0)
+                .then(|| [-(b[1] - a[1]) / l, (b[0] - a[0]) / l])
+                .ok_or_else(|| "chamfer zero-length edge".into())
+        })
+        .collect::<Result<_, String>>()?;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let (n0, n1) = (
-            left(pts[(i + n - 1) % n], pts[i])?,
-            left(pts[i], pts[(i + 1) % n])?,
-        );
+        let (n0, n1) = (ns[(i + n - 1) % n], ns[i]);
         let (mx, my) = (n0[0] + n1[0], n0[1] + n1[1]);
         let len = mx.hypot(my);
         let cos_h = if len > 0.0 {
@@ -496,12 +469,11 @@ fn miter_inset(ring: &Ring, d: f64) -> Result<Ring, String> {
     }
     for i in 0..n {
         let j = (i + 1) % n;
-        let (a, b, c, e) = (ring[i], ring[j], out[i], out[j]);
-        if i64::from(b.x - a.x) * i64::from(e.x - c.x) + i64::from(b.y - a.y) * i64::from(e.y - c.y)
-            <= 0
-        {
+        let dx = i64::from(ring[j].x - ring[i].x) * i64::from(out[j].x - out[i].x);
+        let dy = i64::from(ring[j].y - ring[i].y) * i64::from(out[j].y - out[i].y);
+        if dx + dy <= 0 {
             return Err(format!(
-                "chamfer size {d} mm exceeds a corner radius or edge of the outline"
+                "chamfer size {d} mm exceeds a corner radius or edge"
             ));
         }
     }
@@ -510,34 +482,39 @@ fn miter_inset(ring: &Ring, d: f64) -> Result<Ring, String> {
 
 fn apply_chamfer(bands: &mut [Band], ch: &Chamfer, z_bot: f64, z_top: f64) -> Result<(), String> {
     let err = |w: &str| format!("PerimeterChamfer '{}': {w}", ch.id);
-    let (zlo, zhi, z_ext) = if ch.top {
-        (z_top - ch.size, z_top, z_top)
+    let (zlo, zhi) = if ch.top {
+        (z_top - ch.size, z_top)
     } else {
-        (z_bot, z_bot + ch.size, z_bot)
+        (z_bot, z_bot + ch.size)
     };
-    let empty = |b: &&Band| !b.lower.is_empty() || !b.upper.is_empty();
-    let ext = if ch.top {
-        bands.iter().rev().find(empty)
+    let mut non_empty = bands
+        .iter()
+        .filter(|b| !b.lower.is_empty() || !b.upper.is_empty());
+    let ext = (if ch.top {
+        non_empty.next_back()
     } else {
-        bands.iter().find(empty)
-    }
+        non_empty.next()
+    })
     .ok_or_else(|| err("body is empty"))?;
-    let (cap_z, cap) = if ch.top {
-        (ext.high, &ext.upper)
+    let (cap_z, cap, z_ext) = if ch.top {
+        (ext.high, &ext.upper, zhi)
     } else {
-        (ext.low, &ext.lower)
+        (ext.low, &ext.lower, zlo)
     };
     if (cap_z - z_ext).abs() > Z_EPS {
         return Err(err("no exterior cap at the body's extreme height"));
     }
-    let mut targets = Vec::new();
-    for o in cap.iter().filter_map(|r| r.first()) {
-        targets.push((
-            rings::ring_key(o),
-            o.clone(),
-            miter_inset(o, ch.size).map_err(|e| err(&e))?,
-        ));
-    }
+    let targets: Vec<_> = cap
+        .iter()
+        .filter_map(|r| r.first())
+        .map(|o| {
+            Ok((
+                rings::ring_key(o),
+                o.clone(),
+                miter_inset(o, ch.size).map_err(|e| err(&e))?,
+            ))
+        })
+        .collect::<Result<_, String>>()?;
     let depth = |z: f64| (if ch.top { z - zlo } else { zhi - z }).clamp(0.0, ch.size);
     let vert = || err("walls under the outline are not vertical through the chamfer");
     for band in bands
@@ -545,10 +522,8 @@ fn apply_chamfer(bands: &mut [Band], ch: &Chamfer, z_bot: f64, z_top: f64) -> Re
         .filter(|b| b.low >= zlo - Z_EPS && b.high <= zhi + Z_EPS)
     {
         for (key, outer, full) in &targets {
-            let (lo_r, hi_r) = (
-                miter_inset(outer, depth(band.low)).map_err(|e| err(&e))?,
-                miter_inset(outer, depth(band.high)).map_err(|e| err(&e))?,
-            );
+            let lo_r = miter_inset(outer, depth(band.low)).map_err(|e| err(&e))?;
+            let hi_r = miter_inset(outer, depth(band.high)).map_err(|e| err(&e))?;
             for (prof, ring) in [(&mut band.lower, &lo_r), (&mut band.upper, &hi_r)] {
                 let reg = prof
                     .iter_mut()
@@ -567,36 +542,32 @@ fn apply_chamfer(bands: &mut [Band], ch: &Chamfer, z_bot: f64, z_top: f64) -> Re
                 .iter_mut()
                 .find(|w| w.1.is_none() && rings::ring_key(&w.0) == *key)
                 .ok_or_else(&vert)?;
-            *w = (
-                lo_r,
-                Some(hi_r),
-                [
-                    (band.low - zlo).abs() <= Z_EPS,
-                    (band.high - zhi).abs() <= Z_EPS,
-                ],
-            );
+            let feat = [
+                (band.low - zlo).abs() <= Z_EPS,
+                (band.high - zhi).abs() <= Z_EPS,
+            ];
+            *w = (lo_r, Some(hi_r), feat);
         }
     }
     Ok(())
 }
 
 fn emit(bands: &[Band], pockets: &[Pocket], options: &PreviewOptions) -> Result<TriMesh, String> {
+    if bands.is_empty() {
+        return Ok(TriMesh::default());
+    }
     let (mut mesh, empty): (TriMesh, Profile) = (TriMesh::default(), Vec::new());
     for i in 0..=bands.len() {
-        let (below, above) = (
-            if i > 0 { &bands[i - 1].upper } else { &empty },
-            if i < bands.len() {
-                &bands[i].lower
-            } else {
-                &empty
-            },
-        );
-        let Some(z) = bands
-            .get(i)
-            .map(|b| b.low)
-            .or_else(|| i.checked_sub(1).and_then(|j| bands.get(j)).map(|b| b.high))
-        else {
-            break;
+        let below = if i > 0 { &bands[i - 1].upper } else { &empty };
+        let above = if i < bands.len() {
+            &bands[i].lower
+        } else {
+            &empty
+        };
+        let z = if i < bands.len() {
+            bands[i].low
+        } else {
+            bands[i - 1].high
         };
         let floors: Vec<Region> = pockets
             .iter()
@@ -629,13 +600,11 @@ fn emit(bands: &[Band], pockets: &[Pocket], options: &PreviewOptions) -> Result<
     };
     for b in bands {
         for (low_r, up_r, feat) in &b.walls {
-            wall_strip(
-                &lift(low_r, b.low),
-                &lift(up_r.as_ref().unwrap_or(low_r), b.high),
-                &smooth_flags(low_r, crease),
-                *feat,
-                &mut mesh,
+            let (bot, top) = (
+                lift(low_r, b.low),
+                lift(up_r.as_ref().unwrap_or(low_r), b.high),
             );
+            wall_strip(&bot, &top, crease, *feat, &mut mesh);
         }
     }
     for p in pockets {
@@ -649,66 +618,38 @@ fn emit(bands: &[Band], pockets: &[Pocket], options: &PreviewOptions) -> Result<
             .collect();
         let (fnm, o) = ([-p.normal[0], -p.normal[1], -p.normal[2]], floor[0]);
         let (u, v) = orthonormal_frame(fnm);
-        triangulate::emit_planar_loops(
-            &[floor.iter().map(|&pt| project_2d(pt, o, u, v)).collect()],
-            o,
-            u,
-            v,
-            fnm,
-            &mut mesh,
-        )?;
+        let loops = [floor.iter().map(|&pt| project_2d(pt, o, u, v)).collect()];
+        triangulate::emit_planar_loops(&loops, o, u, v, fnm, &mut mesh)?;
         mesh.push_loop_edges(&floor, fnm);
         floor.reverse();
-        let top: Vec<V3> = floor
-            .iter()
-            .map(|&[x, y, z]| {
-                [
-                    x,
-                    y,
-                    if p.floor_top - z <= 1e-9 {
-                        z
-                    } else {
-                        p.floor_top
-                    },
-                ]
-            })
-            .collect();
-        let mut hole = p.ring.clone();
-        hole.reverse();
-        wall_strip(
-            &floor,
-            &top,
-            &smooth_flags(&hole, crease),
-            [true, false],
-            &mut mesh,
-        );
+        let cap_z = |z: f64| {
+            if p.floor_top - z <= 1e-9 {
+                z
+            } else {
+                p.floor_top
+            }
+        };
+        let top: Vec<V3> = floor.iter().map(|&[x, y, z]| [x, y, cap_z(z)]).collect();
+        wall_strip(&floor, &top, crease, [true, false], &mut mesh);
     }
     Ok(mesh)
-}
-
-fn smooth_flags(ring: &[Pt], crease: f64) -> Vec<bool> {
-    let n = ring.len();
-    (0..n)
-        .map(|i| {
-            let ([px, py], [cx, cy], [nx, ny]) = (
-                rings::mm(ring[(i + n - 1) % n]),
-                rings::mm(ring[i]),
-                rings::mm(ring[(i + 1) % n]),
-            );
-            let (ax, ay, bx, by) = (cx - px, cy - py, nx - cx, ny - cy);
-            (ax * by - ay * bx).atan2(ax * bx + ay * by).abs() <= crease
-        })
-        .collect()
 }
 
 fn wall_strip(
     bottom: &[V3],
     top: &[V3],
-    smooth: &[bool],
+    crease: f64,
     [feat_low, feat_high]: [bool; 2],
     out: &mut TriMesh,
 ) {
     let n = bottom.len();
+    let smooth: Vec<bool> = (0..n)
+        .map(|i| {
+            let (p, c, q) = (bottom[(i + n - 1) % n], bottom[i], bottom[(i + 1) % n]);
+            let (ax, ay, bx, by) = (c[0] - p[0], c[1] - p[1], q[0] - c[0], q[1] - c[1]);
+            (ax * by - ay * bx).atan2(ax * bx + ay * by).abs() <= crease
+        })
+        .collect();
     let seg_n: Vec<_> = (0..n)
         .map(|i| polygon_normal(&[bottom[i], bottom[(i + 1) % n], top[(i + 1) % n], top[i]]))
         .collect();
@@ -734,7 +675,7 @@ fn wall_strip(
             (top[i], bottom[i], !smooth[i]),
         ] {
             if feat {
-                out.edges.push(crate::face::Edge { a, b, face_n });
+                out.edges.push(Edge { a, b, face_n });
             }
         }
     }

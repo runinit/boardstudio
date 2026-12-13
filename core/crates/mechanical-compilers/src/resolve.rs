@@ -19,6 +19,7 @@ use crate::mechanical::profiles::empty_assembly;
 use crate::mechanical::stack::dimensions_are_valid;
 use crate::mechanical::types::MechanicalResolver;
 use crate::stages;
+use boardstudio_core_mechanical_base::mechanical::gasket::shared::{GasketSpec, sanitized_nonneg};
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -287,58 +288,43 @@ fn resolve_battery_and_datums(
         .map(|(_, volume)| volume.z)
         .fold(-resolver.config.pcb_thickness, f64::min);
     let has_tilt = SlopedUnderside::has_underside_tilt(&resolver.config.exterior_profile);
-    let (wedge_gain_mm, battery_sloped) = match resolver.config.battery.as_ref() {
-        Some(battery)
-            if battery.recess_in_wedge
-                && has_tilt
-                && SlopedUnderside::supports_wedge_recess(resolver.config) =>
-        {
-            let wedge_bounds_contours = if frame_contours.is_empty() {
+    let underside_tilt = has_tilt
+        .then(|| {
+            let tilt_contours = if frame_contours.is_empty() {
                 contours
             } else {
                 frame_contours
             };
-            let (lo, hi) = crate::geometry2d::contour_bounds(wedge_bounds_contours);
-            match SlopedUnderside::from_tilt_angles(
+            let (lo, hi) = crate::geometry2d::contour_bounds(tilt_contours);
+            SlopedUnderside::from_tilt_angles(
                 resolver.config.exterior_profile.typing_angle_deg,
                 resolver.config.exterior_profile.tenting_angle_deg,
                 lo,
                 hi,
                 0.0,
-            ) {
-                Some(sloped) if battery.follow_underside => (
+            )
+        })
+        .flatten();
+    let (wedge_gain_mm, battery_sloped) = match (resolver.config.battery.as_ref(), &underside_tilt)
+    {
+        (Some(battery), Some(sloped))
+            if battery.recess_in_wedge
+                && SlopedUnderside::supports_wedge_recess(resolver.config) =>
+        {
+            if battery.follow_underside {
+                (
                     sloped.sloped_battery_wedge_gain(battery, resolver.config.bottom_thickness),
                     true,
-                ),
-                Some(sloped) => {
-                    let envelope =
-                        part_geometry::battery_keepout(battery, resolver.config.clearance);
-                    (
-                        sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness),
-                        false,
-                    )
-                }
-                None => (0.0, false),
+                )
+            } else {
+                let envelope = part_geometry::battery_keepout(battery, resolver.config.clearance);
+                (
+                    sloped.wedge_gain_for_polygon(&envelope, resolver.config.bottom_thickness),
+                    false,
+                )
             }
         }
         _ => (0.0, false),
-    };
-    let underside_tilt = if has_tilt {
-        let tilt_contours = if frame_contours.is_empty() {
-            contours
-        } else {
-            frame_contours
-        };
-        let (lo, hi) = crate::geometry2d::contour_bounds(tilt_contours);
-        SlopedUnderside::from_tilt_angles(
-            resolver.config.exterior_profile.typing_angle_deg,
-            resolver.config.exterior_profile.tenting_angle_deg,
-            lo,
-            hi,
-            0.0,
-        )
-    } else {
-        None
     };
     let datums = datums::EnclosureDatums::solve(datums::DatumSolveInput {
         config: resolver.config,
@@ -576,14 +562,6 @@ fn finalize_and_publish_plate(
     prepared
 }
 
-fn sanitized_nonneg(value: f64) -> f64 {
-    if value.is_finite() && value >= 0.0 {
-        value
-    } else {
-        0.0
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn populate_live_placement(
     resolver: &mut MechanicalResolver<'_>,
@@ -597,23 +575,20 @@ fn populate_live_placement(
     battery_underside_plane: Option<SlopedPlaneSpec>,
 ) {
     let config = resolver.config;
-    let gasket_spec = crate::mechanical::gasket::shared::GasketSpec::of(&config.architecture);
-    let closure_spec = gasket_spec.map(|spec| spec.closure.clone());
-
+    let gasket_spec = GasketSpec::of(&config.architecture);
     let bottom_contours = resolver
         .result
         .case
         .bodies
         .iter()
-        .find(|entry| entry.body.id == "bottom")
-        .filter(|entry| {
-            entry
-                .contours
-                .iter()
-                .any(|contour| !contour.hole && contour.points.len() >= 3)
+        .find(|entry| {
+            entry.body.id == "bottom"
+                && entry
+                    .contours
+                    .iter()
+                    .any(|c| !c.hole && c.points.len() >= 3)
         })
         .map(|entry| entry.contours.clone());
-
     let (fallback_outer, fallback_gasket, fallback_shell) = match gasket_spec {
         Some(spec) if gasket.is_none() || compiled_outer.is_empty() => {
             let (outer, live_gasket, live_shell) = compilers::gasket::fallback_gasket_live_outputs(
@@ -629,26 +604,23 @@ fn populate_live_placement(
         }
         _ => (None, None, None),
     };
-
     let outer_shell_contours = if !compiled_outer.is_empty() {
         compiled_outer
-    } else if let Some(bottom) = bottom_contours {
-        bottom
-    } else if let Some(fallback) = fallback_outer {
-        fallback
-    } else if !frame_contours.is_empty() {
-        frame_contours.to_vec()
     } else {
-        effective_contours.to_vec()
+        bottom_contours.or(fallback_outer).unwrap_or_else(|| {
+            if !frame_contours.is_empty() {
+                frame_contours
+            } else {
+                effective_contours
+            }
+            .to_vec()
+        })
     };
-    let gasket = gasket.or(fallback_gasket);
-    let magnetic_shell = magnetic_shell.or(fallback_shell);
-
     let stack_bottom = resolver
         .result
         .stack
         .iter()
-        .map(|layer| layer.z)
+        .map(|l| l.z)
         .filter(|z| z.is_finite())
         .reduce(f64::min);
     let (pcb_bottom, plate_bottom, suspension_top, stack_range, battery_z_band) = match datums {
@@ -679,30 +651,34 @@ fn populate_live_placement(
             None,
         ),
     };
-    let tray_driver_radius = if config.architecture.is_tray() {
-        let radius = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
-            + crate::mechanical::dfm::minimum_web(config);
-        (radius.is_finite() && radius > 0.0).then_some(radius)
-    } else {
-        None
-    };
-    let (travel_down, travel_up, travel_tolerance) = gasket_spec.map_or((0.0, 0.0, 0.0), |spec| {
-        let compression = spec.compression;
-        (
-            sanitized_nonneg(compression.downward_travel_mm),
-            sanitized_nonneg(compression.upward_travel_mm),
-            sanitized_nonneg(compression.tolerance_mm),
-        )
-    });
-    let (minimum_wall, settings_tolerance) = gasket_spec.map_or(
-        (
-            GasketTuningSpec::default().minimum_wall_mm,
-            GasketCompressionSpec::poron_default().tolerance_mm,
+    let tray_driver_radius = config
+        .architecture
+        .is_tray()
+        .then(|| {
+            crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+                + crate::mechanical::dfm::minimum_web(config)
+        })
+        .filter(|r| r.is_finite() && *r > 0.0);
+    let (travel_down, travel_up, settings_tolerance, raw_min_wall) = match gasket_spec {
+        Some(s) => (
+            sanitized_nonneg(s.compression.downward_travel_mm),
+            sanitized_nonneg(s.compression.upward_travel_mm),
+            sanitized_nonneg(s.compression.tolerance_mm),
+            s.tuning.minimum_wall_mm,
         ),
-        |spec| (spec.tuning.minimum_wall_mm, spec.compression.tolerance_mm),
-    );
-    let settings_tolerance = sanitized_nonneg(settings_tolerance);
-    let minimum_wall = sanitized_nonneg(minimum_wall) + settings_tolerance;
+        None => (
+            0.0,
+            0.0,
+            sanitized_nonneg(GasketCompressionSpec::poron_default().tolerance_mm),
+            GasketTuningSpec::default().minimum_wall_mm,
+        ),
+    };
+    let minimum_wall = sanitized_nonneg(raw_min_wall) + settings_tolerance;
+    let travel_tolerance = if gasket_spec.is_some() {
+        settings_tolerance
+    } else {
+        0.0
+    };
 
     let battery_underside_plane = battery_underside_plane.or_else(|| {
         if !SlopedUnderside::supports_wedge_recess(config) {
@@ -713,12 +689,13 @@ fn populate_live_placement(
         } else {
             &outer_shell_contours
         };
-        let min_floor = crate::mechanical::dfm::bottom_rules(config)
-            .map_or(1.0, |rules| rules.min_pocket_floor.0)
-            .max(1.0);
-        let floor_offset_mm = config.bottom_thickness.max(min_floor);
-        let plane = if let Some(d) = datums {
-            crate::mechanical::tilt::ResolvedUnderside::resolve(
+        let floor_offset_mm = config.bottom_thickness.max(
+            crate::mechanical::dfm::bottom_rules(config)
+                .map_or(1.0, |rules| rules.min_pocket_floor.0)
+                .max(1.0),
+        );
+        let plane = match datums {
+            Some(d) => crate::mechanical::tilt::ResolvedUnderside::resolve(
                 config,
                 d,
                 wedge_contours,
@@ -728,16 +705,17 @@ fn populate_live_placement(
                 "bottom",
                 &mut Vec::new(),
             )
-            .map(|resolved| resolved.plane)
-        } else {
-            let (lo, hi) = crate::geometry2d::contour_bounds(wedge_contours);
-            SlopedUnderside::from_tilt_angles(
-                config.exterior_profile.typing_angle_deg,
-                config.exterior_profile.tenting_angle_deg,
-                lo,
-                hi,
-                keepouts.stack_range().0,
-            )
+            .map(|r| r.plane),
+            None => {
+                let (lo, hi) = crate::geometry2d::contour_bounds(wedge_contours);
+                SlopedUnderside::from_tilt_angles(
+                    config.exterior_profile.typing_angle_deg,
+                    config.exterior_profile.tenting_angle_deg,
+                    lo,
+                    hi,
+                    keepouts.stack_range().0,
+                )
+            }
         }?;
         Some(SlopedPlaneSpec {
             origin: plane.origin,
@@ -764,9 +742,9 @@ fn populate_live_placement(
             travel_up,
             travel_tolerance,
         },
-        closure_spec,
-        gasket,
-        magnetic_shell,
+        closure_spec: gasket_spec.map(|spec| spec.closure.clone()),
+        gasket: gasket.or(fallback_gasket),
+        magnetic_shell: magnetic_shell.or(fallback_shell),
         battery_underside_plane,
     });
 }

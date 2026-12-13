@@ -8,6 +8,15 @@ use boardstudio_body_preview::{PreviewMesh, PreviewOptions, mesh_body};
 use boardstudio_contracts::{BodyOp, CaseBody, ExactRing, RingSegment, Vec2, Vec3};
 use serde::Deserialize;
 
+const FIXTURES: &[(&str, usize)] = &[
+    ("macro-12", 0),
+    ("studio-60", 0),
+    ("split-42", 0),
+    ("wedged-battery", 1),
+    ("cross-bored", 0),
+    ("gasket-magnetic-rails", 0),
+];
+
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -42,9 +51,11 @@ fn fnv64(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
-fn fnv128(mut h: u128, bytes: &[u8]) -> u128 {
-    for &b in bytes {
-        h = (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+fn fnv128(mut h: u128, parts: &[&[u8]]) -> u128 {
+    for bytes in parts {
+        for &b in *bytes {
+            h = (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        }
     }
     h
 }
@@ -52,23 +63,21 @@ fn fnv128(mut h: u128, bytes: &[u8]) -> u128 {
 fn hash_um(h: u64, v: f64) -> u64 {
     fnv64(h, &((v * 1_000_000.0).round() as i64).to_le_bytes())
 }
-fn hash_v2(h: u64, p: Vec2) -> u64 {
-    hash_um(hash_um(h, p.x), p.y)
-}
-fn hash_v3(h: u64, p: Vec3) -> u64 {
-    hash_um(hash_um(hash_um(h, p.x), p.y), p.z)
+
+fn hash_nums(h: u64, xs: &[f64]) -> u64 {
+    xs.iter().fold(h, |acc, &v| hash_um(acc, v))
 }
 
 fn hash_ring(mut h: u64, ring: &ExactRing) -> u64 {
     h = fnv64(
-        hash_v2(h, ring.start),
+        hash_nums(h, &[ring.start.x, ring.start.y]),
         &(ring.segments.len() as u64).to_le_bytes(),
     );
     for seg in &ring.segments {
         h = match *seg {
-            RingSegment::Line { end } => hash_v2(fnv64(h, b"L"), end),
+            RingSegment::Line { end } => hash_nums(fnv64(h, b"L"), &[end.x, end.y]),
             RingSegment::Arc { end, center, ccw } => fnv64(
-                hash_v2(hash_v2(fnv64(h, b"A"), end), center),
+                hash_nums(fnv64(h, b"A"), &[end.x, end.y, center.x, center.y]),
                 &[u8::from(ccw)],
             ),
         };
@@ -76,150 +85,148 @@ fn hash_ring(mut h: u64, ring: &ExactRing) -> u64 {
     h
 }
 
-fn op_kind(op: &BodyOp) -> &'static str {
+fn op_digest(op: &BodyOp) -> (&'static str, u64, Option<[f64; 2]>) {
     use BodyOp::*;
+    let h = 0xcbf2_9ce4_8422_2325_u64;
     match op {
-        Extrude { .. } => "extrude",
-        UnionPrism { .. } => "union-prism",
-        SubtractPrism { .. } => "subtract-prism",
-        UnionCylinder { .. } => "union-cylinder",
-        SubtractCylinder { .. } => "subtract-cylinder",
-        SubtractCone { .. } => "subtract-cone",
-        StepRabbet { .. } => "step-rabbet",
-        ClipPlane { .. } => "clip-plane",
-        CrossBore { .. } => "cross-bore",
-        PerimeterChamfer { .. } => "perimeter-chamfer",
-        SubtractSlopedPocket { .. } => "subtract-sloped-pocket",
+        Extrude {
+            outer: o,
+            holes: hs,
+            z_min: z0,
+            z_max: z1,
+            ..
+        } => {
+            let h = hs.iter().fold(
+                fnv64(hash_ring(h, o), &(hs.len() as u64).to_le_bytes()),
+                hash_ring,
+            );
+            ("extrude", h, Some([*z0, *z1]))
+        }
+        UnionPrism {
+            ring: r,
+            z_min: z0,
+            z_max: z1,
+            allow_exterior: ex,
+            ..
+        } => (
+            "union-prism",
+            fnv64(hash_ring(h, r), &[u8::from(*ex)]),
+            Some([*z0, *z1]),
+        ),
+        SubtractPrism {
+            ring: r,
+            z_min: z0,
+            z_max: z1,
+            ..
+        } => ("subtract-prism", hash_ring(h, r), Some([*z0, *z1])),
+        UnionCylinder {
+            at: a,
+            radius: r,
+            z_min: z0,
+            z_max: z1,
+            ..
+        }
+        | SubtractCylinder {
+            at: a,
+            radius: r,
+            z_min: z0,
+            z_max: z1,
+            ..
+        } => {
+            let k = if matches!(op, UnionCylinder { .. }) {
+                "union-cylinder"
+            } else {
+                "subtract-cylinder"
+            };
+            (k, hash_nums(h, &[a.x, a.y, *r]), Some([*z0, *z1]))
+        }
+        SubtractCone {
+            at: a,
+            r_bottom: r0,
+            r_top: r1,
+            z_min: z0,
+            z_max: z1,
+            ..
+        } => (
+            "subtract-cone",
+            hash_nums(h, &[a.x, a.y, *r0, *r1]),
+            Some([*z0, *z1]),
+        ),
+        StepRabbet {
+            ring: r,
+            z_min: z0,
+            z_max: z1,
+            inset,
+            ..
+        } => (
+            "step-rabbet",
+            hash_um(hash_ring(h, r), *inset),
+            Some([*z0, *z1]),
+        ),
+        ClipPlane {
+            origin: o,
+            normal: n,
+            ..
+        } => (
+            "clip-plane",
+            hash_nums(h, &[o.x, o.y, o.z, n.x, n.y, n.z]),
+            None,
+        ),
+        CrossBore {
+            origin: o,
+            axis: a,
+            radius: r,
+            depth: d,
+            ..
+        } => (
+            "cross-bore",
+            hash_nums(h, &[o.x, o.y, o.z, a.x, a.y, a.z, *r, *d]),
+            None,
+        ),
+        PerimeterChamfer { size, top, .. } => (
+            "perimeter-chamfer",
+            fnv64(hash_um(h, *size), &[u8::from(*top)]),
+            None,
+        ),
+        SubtractSlopedPocket {
+            ring: r,
+            z_max: z1,
+            floor_origin: o,
+            floor_normal: n,
+            ..
+        } => (
+            "subtract-sloped-pocket",
+            hash_nums(hash_ring(h, r), &[o.x, o.y, o.z, n.x, n.y, n.z]),
+            Some([0.0, *z1]),
+        ),
     }
 }
 
 fn digest_body(body: &CaseBody) -> BodyDigest {
-    use BodyOp::*;
     let role = format!("{:?}", body.role);
     let mut d = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
     d = fnv128(
-        fnv128(fnv128(d, body.id.as_bytes()), &[0xff]),
-        role.as_bytes(),
-    );
-    d = fnv128(fnv128(d, &[0xff]), &(body.ops.len() as u64).to_le_bytes());
-    let sp = |a: f64, b: f64| Some([(a * 1_000.0).round() as i64, (b * 1_000.0).round() as i64]);
-    for op in &body.ops {
-        let mut h = 0xcbf2_9ce4_8422_2325_u64;
-        let z_span = match op {
-            Extrude {
-                outer,
-                holes,
-                z_min,
-                z_max,
-                ..
-            } => {
-                h = fnv64(hash_ring(h, outer), &(holes.len() as u64).to_le_bytes());
-                for hole in holes {
-                    h = hash_ring(h, hole);
-                }
-                sp(*z_min, *z_max)
-            }
-            UnionPrism {
-                ring,
-                z_min,
-                z_max,
-                allow_exterior,
-                ..
-            } => {
-                h = fnv64(hash_ring(h, ring), &[u8::from(*allow_exterior)]);
-                sp(*z_min, *z_max)
-            }
-            SubtractPrism {
-                ring, z_min, z_max, ..
-            } => {
-                h = hash_ring(h, ring);
-                sp(*z_min, *z_max)
-            }
-            UnionCylinder {
-                at,
-                radius,
-                z_min,
-                z_max,
-                ..
-            }
-            | SubtractCylinder {
-                at,
-                radius,
-                z_min,
-                z_max,
-                ..
-            } => {
-                h = hash_um(hash_v2(h, *at), *radius);
-                sp(*z_min, *z_max)
-            }
-            SubtractCone {
-                at,
-                r_bottom,
-                r_top,
-                z_min,
-                z_max,
-                ..
-            } => {
-                h = hash_um(hash_um(hash_v2(h, *at), *r_bottom), *r_top);
-                sp(*z_min, *z_max)
-            }
-            StepRabbet {
-                ring,
-                z_min,
-                z_max,
-                inset,
-                ..
-            } => {
-                h = hash_um(hash_ring(h, ring), *inset);
-                sp(*z_min, *z_max)
-            }
-            ClipPlane { origin, normal, .. } => {
-                h = hash_v3(hash_v3(h, *origin), *normal);
-                None
-            }
-            CrossBore {
-                origin,
-                axis,
-                radius,
-                depth,
-                ..
-            } => {
-                h = hash_um(
-                    hash_um(hash_v3(hash_v3(h, *origin), *axis), *radius),
-                    *depth,
-                );
-                None
-            }
-            PerimeterChamfer { size, top, .. } => {
-                h = fnv64(hash_um(h, *size), &[u8::from(*top)]);
-                None
-            }
-            SubtractSlopedPocket {
-                ring,
-                z_max,
-                floor_origin,
-                floor_normal,
-                ..
-            } => {
-                h = hash_v3(hash_v3(hash_ring(h, ring), *floor_origin), *floor_normal);
-                sp(0.0, *z_max)
-            }
-        };
-        d = fnv128(
-            fnv128(
-                fnv128(fnv128(d, op_kind(op).as_bytes()), &[0xff]),
-                op.id().as_bytes(),
-            ),
+        d,
+        &[
+            body.id.as_bytes(),
             &[0xff],
-        );
+            role.as_bytes(),
+            &[0xff],
+            &(body.ops.len() as u64).to_le_bytes(),
+        ],
+    );
+    let um3 = |v: f64| (v * 1_000.0).round() as i64;
+    for op in &body.ops {
+        let (kind, h, z_span) = op_digest(op);
+        d = fnv128(d, &[kind.as_bytes(), &[0xff], op.id().as_bytes(), &[0xff]]);
         d = match z_span {
-            None => fnv128(d, &[0x00]),
+            None => fnv128(d, &[&[0x00]]),
             Some([lo, hi]) => fnv128(
-                fnv128(fnv128(d, &[0x01]), &lo.to_le_bytes()),
-                &hi.to_le_bytes(),
+                d,
+                &[&[0x01], &um3(lo).to_le_bytes(), &um3(hi).to_le_bytes()],
             ),
         };
-        d = fnv128(d, format!("{h:016x}").as_bytes());
+        d = fnv128(d, &[format!("{h:016x}").as_bytes()]);
     }
     BodyDigest {
         id: body.id.clone(),
@@ -265,21 +272,17 @@ fn collect_ring_points(ring: &ExactRing, out: &mut Vec<Vec2>) {
 }
 
 fn posed_op_extents(body: &CaseBody) -> ([f64; 3], [f64; 3]) {
-    use BodyOp::*;
-    let clips: Vec<(Vec3, Vec3)> = body
+    let clips: Vec<([f64; 3], [f64; 3])> = body
         .ops
         .iter()
         .filter_map(|op| match op {
-            ClipPlane { origin, normal, .. } => {
-                let l = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
-                (l > 1e-12).then_some((
-                    *origin,
-                    Vec3 {
-                        x: normal.x / l,
-                        y: normal.y / l,
-                        z: normal.z / l,
-                    },
-                ))
+            BodyOp::ClipPlane {
+                origin: o,
+                normal: n,
+                ..
+            } => {
+                let l = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+                (l > 1e-12).then_some(([o.x, o.y, o.z], [n.x / l, n.y / l, n.z / l]))
             }
             _ => None,
         })
@@ -288,67 +291,51 @@ fn posed_op_extents(body: &CaseBody) -> ([f64; 3], [f64; 3]) {
     for op in &body.ops {
         let mut pts = Vec::new();
         let (z0, z1) = match op {
-            Extrude {
-                outer,
+            BodyOp::Extrude {
+                outer: r,
+                z_min,
+                z_max,
+                ..
+            }
+            | BodyOp::UnionPrism {
+                ring: r,
                 z_min,
                 z_max,
                 ..
             } => {
-                collect_ring_points(outer, &mut pts);
+                collect_ring_points(r, &mut pts);
                 (*z_min, *z_max)
             }
-            UnionPrism {
-                ring, z_min, z_max, ..
-            } => {
-                collect_ring_points(ring, &mut pts);
-                (*z_min, *z_max)
-            }
-            UnionCylinder {
+            BodyOp::UnionCylinder {
                 at,
                 radius,
                 z_min,
                 z_max,
                 ..
             } => {
-                for k in 0..16 {
+                pts.extend((0..16).map(|k| {
                     let a = std::f64::consts::TAU * (k as f64) / 16.0;
-                    pts.push(Vec2 {
+                    Vec2 {
                         x: at.x + radius * a.cos(),
                         y: at.y + radius * a.sin(),
-                    });
-                }
+                    }
+                }));
                 (*z_min, *z_max)
             }
             _ => continue,
         };
         for p2 in pts {
-            let (mut a, mut b, mut kept) = (
-                Vec3 {
-                    x: p2.x,
-                    y: p2.y,
-                    z: z0,
-                },
-                Vec3 {
-                    x: p2.x,
-                    y: p2.y,
-                    z: z1,
-                },
-                true,
-            );
+            let (mut a, mut b, mut kept) = ([p2.x, p2.y, z0], [p2.x, p2.y, z1], true);
             for &(co, cn) in &clips {
-                let (da, db) = (
-                    (a.x - co.x) * cn.x + (a.y - co.y) * cn.y + (a.z - co.z) * cn.z,
-                    (b.x - co.x) * cn.x + (b.y - co.y) * cn.y + (b.z - co.z) * cn.z,
-                );
+                let sd = |p: [f64; 3]| {
+                    (p[0] - co[0]) * cn[0] + (p[1] - co[1]) * cn[1] + (p[2] - co[2]) * cn[2]
+                };
+                let (da, db) = (sd(a), sd(b));
                 if da > 1e-6 && db > 1e-6 {
                     kept = false;
                     break;
                 }
-                let lerp = |t: f64| Vec3 {
-                    x: a.x + (b.x - a.x) * t,
-                    y: a.y + (b.y - a.y) * t,
-                    z: a.z + (b.z - a.z) * t,
-                };
+                let lerp = |t: f64| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
                 if da > 1e-6 && db <= 1e-6 {
                     a = lerp(da / (da - db));
                 } else if db > 1e-6 && da <= 1e-6 {
@@ -356,7 +343,8 @@ fn posed_op_extents(body: &CaseBody) -> ([f64; 3], [f64; 3]) {
                 }
             }
             if kept {
-                for p in [body.pose.transform_point(a), body.pose.transform_point(b)] {
+                for [x, y, z] in [a, b] {
+                    let p = body.pose.transform_point(Vec3 { x, y, z });
                     for (i, c) in [p.x, p.y, p.z].into_iter().enumerate() {
                         (lo[i], hi[i]) = (lo[i].min(c), hi[i].max(c));
                     }
@@ -368,41 +356,37 @@ fn posed_op_extents(body: &CaseBody) -> ([f64; 3], [f64; 3]) {
 }
 
 fn assert_triangle_mesh_closed_and_positive_volume(body_id: &str, mesh: &PreviewMesh) -> f64 {
+    let valid_len = !mesh.positions.is_empty()
+        && mesh.positions.len().is_multiple_of(9)
+        && mesh.normals.len() == mesh.positions.len();
     assert!(
-        !mesh.positions.is_empty()
-            && mesh.positions.len().is_multiple_of(9)
-            && mesh.normals.len() == mesh.positions.len(),
+        valid_len
+            && mesh
+                .positions
+                .iter()
+                .chain(&mesh.normals)
+                .all(|v| v.is_finite()),
         "body {body_id}"
-    );
-    assert!(
-        mesh.positions
-            .iter()
-            .chain(&mesh.normals)
-            .all(|v| v.is_finite())
     );
     const TOL: f64 = 1e-3;
     let (tol2, cell) = (TOL * TOL, 2.0 * TOL);
-    let mut verts: Vec<[f64; 3]> = Vec::new();
-    let mut grid: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
+    let d2 = |a: [f64; 3], b: [f64; 3]| {
+        (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
+    };
+    let mut verts = Vec::new();
+    let mut grid: BTreeMap<[i64; 3], Vec<usize>> = BTreeMap::new();
     let mut intern = |p: [f64; 3]| -> usize {
         let [kx, ky, kz] = p.map(|c| (c / cell).floor() as i64);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    for &idx in grid.get(&(kx + dx, ky + dy, kz + dz)).into_iter().flatten() {
-                        let q = verts[idx];
-                        if (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)
-                            <= tol2
-                        {
-                            return idx;
-                        }
-                    }
-                }
-            }
+        let hit = (0..27)
+            .filter_map(|n| grid.get(&[kx + n % 3 - 1, ky + n / 3 % 3 - 1, kz + n / 9 - 1]))
+            .flatten()
+            .find(|&&i| d2(p, verts[i]) <= tol2);
+        if let Some(&idx) = hit {
+            return idx;
         }
         let idx = verts.len();
         verts.push(p);
-        grid.entry((kx, ky, kz)).or_default().push(idx);
+        grid.entry([kx, ky, kz]).or_default().push(idx);
         idx
     };
     let (mut tris, mut volume) = (Vec::with_capacity(mesh.positions.len() / 9), 0.0_f64);
@@ -419,55 +403,41 @@ fn assert_triangle_mesh_closed_and_positive_volume(body_id: &str, mesh: &Preview
     volume /= 6.0;
     assert!(volume > 0.0, "body {body_id}: non-positive volume {volume}");
     let mut net: BTreeMap<(usize, usize), i32> = BTreeMap::new();
-    let rec = |net: &mut BTreeMap<(usize, usize), i32>, u: usize, v: usize| {
-        if u < v {
-            *net.entry((u, v)).or_default() += 1;
-        } else if v < u {
-            *net.entry((v, u)).or_default() -= 1;
-        }
-    };
     for [ia, ib, ic] in tris {
         for (u, v) in [(ia, ib), (ib, ic), (ic, ia)] {
             let (a, b) = (verts[u], verts[v]);
             let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-            let mut splits = Vec::new();
-            for (k, &p) in verts.iter().enumerate() {
-                if k == u
-                    || k == v
-                    || p[0] < a[0].min(b[0]) - TOL
-                    || p[0] > a[0].max(b[0]) + TOL
-                    || p[1] < a[1].min(b[1]) - TOL
-                    || p[1] > a[1].max(b[1]) + TOL
-                    || p[2] < a[2].min(b[2]) - TOL
-                    || p[2] > a[2].max(b[2]) + TOL
-                {
-                    continue;
-                }
-                let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-                let t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2;
-                let perp2 = (p[0] - (a[0] + t * ab[0])).powi(2)
-                    + (p[1] - (a[1] + t * ab[1])).powi(2)
-                    + (p[2] - (a[2] + t * ab[2])).powi(2);
-                if t > 0.0
-                    && t < 1.0
-                    && perp2 <= tol2
-                    && ap[0] * ap[0] + ap[1] * ap[1] + ap[2] * ap[2] > tol2
-                    && (p[0] - b[0]).powi(2) + (p[1] - b[1]).powi(2) + (p[2] - b[2]).powi(2) > tol2
-                {
-                    splits.push((t, k));
-                }
-            }
+            let mut splits: Vec<(f64, usize)> = verts
+                .iter()
+                .enumerate()
+                .filter_map(|(k, &p)| {
+                    if k == u
+                        || k == v
+                        || (0..3)
+                            .any(|c| p[c] < a[c].min(b[c]) - TOL || p[c] > a[c].max(b[c]) + TOL)
+                    {
+                        return None;
+                    }
+                    let t = ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1] + (p[2] - a[2]) * ab[2])
+                        / len2;
+                    let proj = [0, 1, 2].map(|c| a[c] + t * ab[c]);
+                    (t > 0.0
+                        && t < 1.0
+                        && d2(p, proj) <= tol2
+                        && d2(p, a) > tol2
+                        && d2(p, b) > tol2)
+                        .then_some((t, k))
+                })
+                .collect();
             splits.sort_by(|x, y| x.0.total_cmp(&y.0));
             let mut prev = u;
-            for (_, mid) in splits {
+            for (_, mid) in splits.into_iter().chain(std::iter::once((1.0, v))) {
                 if prev != mid {
-                    rec(&mut net, prev, mid);
+                    *net.entry((prev.min(mid), prev.max(mid))).or_default() +=
+                        if prev < mid { 1 } else { -1 };
                     prev = mid;
                 }
-            }
-            if prev != v {
-                rec(&mut net, prev, v);
             }
         }
     }
@@ -537,20 +507,11 @@ fn fixture_digests_and_matrix_pin() {
     )
     .expect("parse");
     let mut seen_ops = BTreeSet::new();
-    for name in [
-        "macro-12",
-        "studio-60",
-        "split-42",
-        "wedged-battery",
-        "cross-bored",
-        "gasket-magnetic-rails",
-    ] {
+    for &(name, _) in FIXTURES {
         let bodies = load_bodies(name);
         assert!(!bodies.is_empty());
         for b in &bodies {
-            for op in &b.ops {
-                seen_ops.insert(op_kind(op));
-            }
+            seen_ops.extend(b.ops.iter().map(|op| op_digest(op).0));
         }
         let actual: Vec<_> = bodies.iter().map(digest_body).collect();
         let key = if ["macro-12", "studio-60", "split-42"].contains(&name) {
@@ -568,48 +529,25 @@ fn fixture_digests_and_matrix_pin() {
         );
     }
     for demo in ["macro-12", "studio-60", "split-42"] {
-        for arch in [
-            "default",
-            "tray-recessed",
-            "gasket-poron",
-            "top-mount",
-            "sandwich",
-        ] {
+        for arch in "default tray-recessed gasket-poron top-mount sandwich".split_whitespace() {
             assert!(pinned.entries.contains_key(&format!("{demo}::{arch}")));
         }
-    }
-    for demo in ["macro-12", "studio-60"] {
-        for arch in ["rigid-shell", "two-piece-lip"] {
-            assert!(pinned.entries.contains_key(&format!("{demo}::{arch}")));
+        if demo != "split-42" {
+            for arch in ["rigid-shell", "two-piece-lip"] {
+                assert!(pinned.entries.contains_key(&format!("{demo}::{arch}")));
+            }
         }
     }
-    for req in [
-        "extrude",
-        "union-prism",
-        "subtract-prism",
-        "union-cylinder",
-        "subtract-cylinder",
-        "subtract-cone",
-        "step-rabbet",
-        "clip-plane",
-        "perimeter-chamfer",
-        "subtract-sloped-pocket",
-        "cross-bore",
-    ] {
+    let req_ops = "extrude union-prism subtract-prism union-cylinder subtract-cylinder \
+        subtract-cone step-rabbet clip-plane perimeter-chamfer subtract-sloped-pocket cross-bore";
+    for req in req_ops.split_whitespace() {
         assert!(seen_ops.contains(req), "missing {req}");
     }
 }
 
 #[test]
 fn parity_all_fixtures() {
-    for (name, min_fb) in [
-        ("macro-12", 0),
-        ("studio-60", 0),
-        ("split-42", 0),
-        ("wedged-battery", 1),
-        ("cross-bored", 0),
-        ("gasket-magnetic-rails", 0),
-    ] {
+    for &(name, min_fb) in FIXTURES {
         assert!(verify_fixture_parity(name) >= min_fb, "{name}");
     }
 }

@@ -1466,3 +1466,141 @@ pub fn subtract_intervals(mut base: Vec<(f64, f64)>, blocked: &[(f64, f64)]) -> 
     }
     base
 }
+
+/// Finite non-negative value, clamping NaN/negative inputs to `0.0`.
+pub fn sanitized_nonneg(value: f64) -> f64 {
+    if value.is_finite() && value >= 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+/// Inset non-hole shell rings to form the alignment-step interior solids.
+pub fn offset_step_interior(rings: &[Contour], inset: f64) -> Vec<Contour> {
+    if inset <= 0.0 {
+        return Vec::new();
+    }
+    rings
+        .iter()
+        .filter(|r| !r.hole)
+        .flat_map(|r| {
+            crate::case::offset_polygon(&r.points, -inset, "gasket-alignment-interior")
+                .unwrap_or_default()
+        })
+        .map(|points| Contour {
+            points,
+            hole: false,
+        })
+        .collect()
+}
+
+/// Radius plus lower/upper Z bands for opposed blind magnet pockets.
+pub type MagnetPocketHint = (f64, (f64, f64), (f64, f64));
+
+/// Pocket bands and bar end-cap rounding flags derived from closure specs.
+pub fn closure_magnetic_hints(
+    config: &MechanicalConfiguration,
+    closure: &CaseClosureSpec,
+    seam: f64,
+) -> (Option<MagnetPocketHint>, (bool, bool)) {
+    let pockets = match closure {
+        CaseClosureSpec::Magnets {
+            diameter_mm: d,
+            depth_mm: z,
+            ..
+        } => Some(((d + 0.1) / 2.0, (seam - z, seam), (seam, seam + z))),
+        _ => None,
+    };
+    let rounded = |part_id: &str| match closure {
+        CaseClosureSpec::MagneticRails {
+            profile: MagneticRailProfile::Bar { end_cap },
+            ..
+        } => match end_cap {
+            MagneticRailEndCap::Rounded => true,
+            MagneticRailEndCap::Square => false,
+            MagneticRailEndCap::Auto => *part_method(config, part_id) == PlateMethod::Cnc,
+        },
+        _ => false,
+    };
+    (pockets, (rounded("bottom"), rounded("top-case")))
+}
+
+/// Inputs for building [`LiveGasketContext`] and optional [`LiveMagneticShell`].
+pub struct LiveGasketOutputsInput {
+    pub style: GasketStyle,
+    pub carrier: GasketCarrier,
+    pub is_magnetic: bool,
+    pub front: f64,
+    pub pad_inner: f64,
+    pub tower_width: f64,
+    pub floor: f64,
+    pub contact: f64,
+    pub seam: f64,
+    pub roof: f64,
+    pub carrier_bottom: f64,
+    pub carrier_top: f64,
+    pub compressed: f64,
+    pub step_interior: Vec<Contour>,
+    pub top_cutouts: Vec<Vec<Vec2>>,
+    pub gasket_grooves: Vec<CaseOpening>,
+    pub pockets: Option<MagnetPocketHint>,
+    pub bar_rounded: (bool, bool),
+}
+
+/// Build the shared live gasket and magnetic-shell previews for both the
+/// internal gasket compiler and the fallback live-placement path.
+pub fn build_live_gasket_outputs(
+    i: LiveGasketOutputsInput,
+) -> (LiveGasketContext, Option<LiveMagneticShell>) {
+    let o_ring = i.style == GasketStyle::ORing;
+    let tower = (!o_ring
+        && i.tower_width.is_finite()
+        && i.tower_width > 0.0
+        && i.front.is_finite()
+        && i.floor.is_finite()
+        && i.contact.is_finite()
+        && i.contact > i.floor)
+        .then(|| LiveGasketTower {
+            inner: i.front,
+            width: i.tower_width,
+            extra_length: if i.style == GasketStyle::GasketSock {
+                1.8
+            } else {
+                1.0
+            },
+            z_band: (i.floor, i.contact),
+        });
+    let upper_z_band =
+        (!o_ring && i.compressed.is_finite() && i.compressed > 0.0 && i.carrier_top.is_finite())
+            .then_some((i.carrier_top, i.carrier_top + i.compressed));
+    let tadpole_stem =
+        (i.style == GasketStyle::Tadpole && i.carrier_top > i.carrier_bottom).then(|| {
+            let group = match i.carrier {
+                GasketCarrier::Plate => ExplosionGroup::Plate,
+                GasketCarrier::Pcb => ExplosionGroup::Pcb,
+            };
+            ((i.carrier_bottom, i.carrier_top), group)
+        });
+    let gasket = LiveGasketContext {
+        style: i.style,
+        pad_inner: i.pad_inner,
+        upper_z_band,
+        tadpole_stem,
+        tower,
+    };
+    let shell = i.is_magnetic.then(|| LiveMagneticShell {
+        floor: i.floor,
+        seam: i.seam,
+        roof: i.roof,
+        step_interior: i.step_interior,
+        top_cutouts: i.top_cutouts,
+        gasket_grooves: i.gasket_grooves,
+        magnet_pocket_radius: i.pockets.map(|p| p.0),
+        lower_pocket: i.pockets.map(|p| p.1),
+        upper_pocket: i.pockets.map(|p| p.2),
+        lower_bar_rounded: i.bar_rounded.0,
+        upper_bar_rounded: i.bar_rounded.1,
+    });
+    (gasket, shell)
+}
