@@ -938,6 +938,14 @@ fn use_companion_scene(runtime: &Rc<Runtime>, scope: Option<&Scope>) -> Option<R
     }
     let pending = key.filter(|key| cached.as_ref().is_none_or(|(held, _)| held != key));
     let task = use_hook(|| Rc::new(Cell::new(None::<dioxus::core::Task>)));
+    use_drop({
+        let task = task.clone();
+        move || {
+            if let Some(task) = task.take() {
+                task.cancel();
+            }
+        }
+    });
     let runtime = runtime.clone();
     use_effect(use_reactive((&pending,), move |(pending,)| {
         if let Some(task) = task.take() {
