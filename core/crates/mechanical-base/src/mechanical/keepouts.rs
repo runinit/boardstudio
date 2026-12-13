@@ -53,6 +53,7 @@ impl KeepoutKind {
     }
 }
 
+#[derive(Clone)]
 pub struct Keepout {
     pub owner: String,
     pub kind: KeepoutKind,
@@ -66,6 +67,7 @@ pub struct Keepout {
     pub courtyard_only: bool,
 }
 
+#[derive(Clone)]
 pub struct KeepoutMap {
     entries: Vec<Keepout>,
     controllers: Vec<Vec2>,
@@ -86,7 +88,7 @@ pub struct KeepoutMap {
 /// Buckets live in a hash map over absolute cell coordinates, so inserts
 /// are O(1) with no extent tracking or rebuilds; the map is only ever read
 /// by point lookup, never iterated, keeping query order deterministic.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct KeepoutGrid {
     buckets: std::collections::HashMap<(i64, i64), Vec<u32>, CellBuildHasher>,
     overflow: Vec<u32>,
@@ -95,7 +97,7 @@ struct KeepoutGrid {
 /// FNV-1a `BuildHasher` for grid cells: lookups hash two integers on every
 /// candidate test, where `SipHash` overhead is measurable and its DoS
 /// resistance buys nothing (keys are internal coordinates).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CellBuildHasher;
 
 struct CellHasher(u64);

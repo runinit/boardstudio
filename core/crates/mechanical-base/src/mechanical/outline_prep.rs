@@ -178,10 +178,10 @@ pub fn gasket_board_outline<'a>(
 }
 
 /// Frame-independent keepout state: everything [`build_keepouts`] computes up
-/// to (not including) the frame-dependent automatic port openings. Wave 4C
-/// `BezelProbe` borrows this and calls [`apply_frame_ports`] on expanded
-/// frame contours, so it stays free of any frame input. (`KeepoutMap` is not
-/// `Clone`, so this struct borrows instead of cloning.)
+/// to (not including) the frame-dependent automatic port openings. `BezelProbe`
+/// clones this and calls [`apply_frame_ports`] on expanded frame contours
+/// without re-running part/module/keepout collection.
+#[derive(Clone)]
 pub struct BaseKeepouts {
     pub keepouts: KeepoutMap,
     pub part_geometry: PartGeometry,
@@ -379,28 +379,9 @@ fn resolve_frame_contours_only(
     contours: &[Contour],
     diagnostics: &mut Vec<Finding>,
 ) -> Vec<Contour> {
-    let mut frame_contours = contours.to_vec();
-    if super::stack::frame_dimensions_are_valid(config) {
-        match super::types::expanded_outline(
-            contours,
-            config.wall_thickness + config.clearance,
-            document.revision,
-        ) {
-            Ok(expanded) => {
-                frame_contours = expanded;
-            }
-            Err(message) => {
-                diagnostics.push(Finding {
-                    id: "mechanical:frame-outline".into(),
-                    severity: Severity::Error,
-                    scope: Scope::Case,
-                    message,
-                    target_ids: vec![],
-                });
-            }
-        }
-    }
-    frame_contours
+    let mut blocked = false;
+    super::types::expand_frame_contours(document, config, contours, 0.0, diagnostics, &mut blocked)
+        .0
 }
 
 /// Unified obstacle snapshot (`KeepoutMap` + all case/port openings) shared

@@ -20,7 +20,25 @@ pub fn propose_mounts(config: &MechanicalConfiguration, contours: &[Contour]) ->
 }
 
 pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut MechanicalAssembly) {
-    assembly.nominal_plate_contours = assembly.plate_contours.clone();
+    apply_allowance_to(
+        config,
+        &mut assembly.plate_contours,
+        &mut assembly.nominal_plate_contours,
+        &mut assembly.case.bodies,
+        &mut assembly.diagnostics,
+        &mut assembly.generation_blocked,
+    );
+}
+
+pub fn apply_allowance_to(
+    config: &MechanicalConfiguration,
+    plate_contours: &mut Vec<Contour>,
+    nominal_plate_contours: &mut Vec<Contour>,
+    bodies: &mut [crate::model::CaseIR],
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
+) {
+    *nominal_plate_contours = plate_contours.clone();
     let allowance = config.opening_allowance.unwrap_or(0.0);
     if allowance == 0.0 {
         return;
@@ -33,12 +51,12 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
         target_ids: vec!["plate".into()],
     };
     if !allowance.is_finite() || allowance.abs() > 1.0 {
-        assembly.diagnostics.push(failure("Opening allowance must be finite and within ±1 mm. Confirm fit against the profile's functional engagement dimensions.".into()));
-        assembly.generation_blocked = true;
+        diagnostics.push(failure("Opening allowance must be finite and within ±1 mm. Confirm fit against the profile's functional engagement dimensions.".into()));
+        *generation_blocked = true;
         return;
     }
     let mut adjusted = vec![];
-    for contour in &assembly.nominal_plate_contours {
+    for contour in nominal_plate_contours.iter() {
         if !contour.hole {
             adjusted.push(contour.clone());
             continue;
@@ -46,16 +64,14 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
         match offset_opening(&contour.points, allowance) {
             Some(points) => adjusted.push(Contour { hole: true, points }),
             None => {
-                assembly.diagnostics.push(failure("Opening allowance collapses or splits a functional opening. Reduce the allowance or choose a compatible profile.".into()));
-                assembly.generation_blocked = true;
+                diagnostics.push(failure("Opening allowance collapses or splits a functional opening. Reduce the allowance or choose a compatible profile.".into()));
+                *generation_blocked = true;
                 return;
             }
         }
     }
-    assembly.plate_contours = adjusted.clone();
-    for plate in assembly
-        .case
-        .bodies
+    *plate_contours = adjusted.clone();
+    for plate in bodies
         .iter_mut()
         .filter(|entry| entry.body.role == BodyRole::Plate)
     {
@@ -71,14 +87,14 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
             continue;
         };
         if let Err(error) = result {
-            assembly.diagnostics.push(failure(format!(
+            diagnostics.push(failure(format!(
                 "Opening allowance produced plate contours that cannot lower to exact-shell ops ({error}). Reduce the allowance or choose a compatible profile."
             )));
-            assembly.generation_blocked = true;
+            *generation_blocked = true;
             return;
         }
     }
-    assembly.diagnostics.push(Finding { id: "mechanical:fit-review".into(), severity: Severity::Warning, scope: Scope::Case, message: format!("An explicit {allowance:+.3} mm radial opening allowance changes nominal functional fit. Verify engagement with a sample; foam retains its nominal exclusions."), target_ids: vec!["plate".into()] });
+    diagnostics.push(Finding { id: "mechanical:fit-review".into(), severity: Severity::Warning, scope: Scope::Case, message: format!("An explicit {allowance:+.3} mm radial opening allowance changes nominal functional fit. Verify engagement with a sample; foam retains its nominal exclusions."), target_ids: vec!["plate".into()] });
 }
 
 pub fn check(config: &MechanicalConfiguration, contours: &[Contour]) -> Vec<Finding> {

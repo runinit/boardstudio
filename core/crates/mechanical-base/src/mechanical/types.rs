@@ -27,27 +27,22 @@ impl<'a> MechanicalResolver<'a> {
         contours: &[Contour],
         extra_offset: f64,
     ) -> Vec<Contour> {
-        let mut frame_contours = contours.to_vec();
-        if super::stack::frame_dimensions_are_valid(self.config) {
-            match expanded_outline(
-                contours,
-                self.config.wall_thickness + self.config.clearance + extra_offset,
-                self.document.revision,
-            ) {
-                Ok(expanded) => {
-                    frame_contours = expanded;
-                    if is_monolithic_tray(self.config) {
-                        // Recessed tray: the switch plate drops inside the cavity on the
-                        // PCB outline, leaving `clearance` to the cavity wall. Never alias
-                        // the plate to the outer shell silhouette.
-                        self.result.plate_contours = contours.to_vec();
-                    } else if !self.config.architecture.is_gasket() {
-                        self.result.plate_contours = frame_contours.clone();
-                    }
-                }
-                Err(message) => {
-                    self.issue("frame-outline", Severity::Error, &message, vec![]);
-                }
+        let (frame_contours, succeeded) = expand_frame_contours(
+            self.document,
+            self.config,
+            contours,
+            extra_offset,
+            &mut self.result.diagnostics,
+            &mut self.result.generation_blocked,
+        );
+        if succeeded {
+            if is_monolithic_tray(self.config) {
+                // Recessed tray: the switch plate drops inside the cavity on the
+                // PCB outline, leaving `clearance` to the cavity wall. Never alias
+                // the plate to the outer shell silhouette.
+                self.result.plate_contours = contours.to_vec();
+            } else if !self.config.architecture.is_gasket() {
+                self.result.plate_contours = frame_contours.clone();
             }
         }
         frame_contours
@@ -55,6 +50,39 @@ impl<'a> MechanicalResolver<'a> {
 
     pub fn resolve_frame_contours(&mut self, contours: &[Contour]) -> Vec<Contour> {
         self.resolve_frame_contours_with_offset(contours, 0.0)
+    }
+}
+
+/// Resolver-free frame contour expansion shared by `MechanicalResolver` and
+/// `outline_prep::pcb_tab_obstacles`. Returns `(contours, expanded_ok)`.
+pub fn expand_frame_contours(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    extra_offset: f64,
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
+) -> (Vec<Contour>, bool) {
+    if !super::stack::frame_dimensions_are_valid(config) {
+        return (contours.to_vec(), false);
+    }
+    match expanded_outline(
+        contours,
+        config.wall_thickness + config.clearance + extra_offset,
+        document.revision,
+    ) {
+        Ok(expanded) => (expanded, true),
+        Err(message) => {
+            *generation_blocked = true;
+            diagnostics.push(Finding {
+                id: "mechanical:frame-outline".into(),
+                severity: Severity::Error,
+                scope: Scope::Case,
+                message,
+                target_ids: vec![],
+            });
+            (contours.to_vec(), false)
+        }
     }
 }
 

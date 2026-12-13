@@ -43,6 +43,14 @@ impl CompileContext<'_> {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GasketCompiledOutputs {
+    pub supports: Vec<MechanicalGasketSupport>,
+    pub tracks: Vec<MechanicalGasketTrack>,
+    pub closure_sites: Vec<MechanicalClosureSite>,
+    pub magnetic_rails: Vec<ResolvedMagneticRail>,
+}
+
 #[derive(Default)]
 pub struct CompiledEnclosure {
     pub bodies: Vec<CaseIR>,
@@ -51,10 +59,7 @@ pub struct CompiledEnclosure {
     pub diagnostics: Vec<Finding>,
     pub generated_hardware: Vec<MechanicalHardwareSpecification>,
     pub generated_materials: Vec<MechanicalMaterialSpecification>,
-    pub gasket_supports: Vec<MechanicalGasketSupport>,
-    pub gasket_tracks: Vec<MechanicalGasketTrack>,
-    pub closure_sites: Vec<MechanicalClosureSite>,
-    pub magnetic_rails: Vec<ResolvedMagneticRail>,
+    pub gasket_outputs: Option<GasketCompiledOutputs>,
     pub suggested_mounts: Option<Vec<ClosureMount>>,
     pub plate_contours: Option<Vec<Contour>>,
     pub nominal_plate_contours: Option<Vec<Contour>>,
@@ -71,6 +76,13 @@ pub(crate) trait ArchitectureCompiler {
     #[cfg(test)]
     fn name(&self) -> &'static str;
     fn compile(&self, ctx: &CompileContext<'_>) -> CompiledEnclosure;
+    fn post_prepare_validate(
+        &self,
+        _resolver: &mut crate::mechanical::types::MechanicalResolver<'_>,
+        _component_volumes: &[(String, CaseOpening)],
+        _prepared: &PreparedCaseAssemblyIR,
+    ) {
+    }
 }
 
 pub(super) fn push_issue(
@@ -1290,5 +1302,118 @@ pub fn solid_contour(points: Vec<Vec2>) -> Contour {
     Contour {
         points,
         hole: false,
+    }
+}
+
+/// Build bridged keycap windows for a [`BlockerSpec`], clipped to `cavity` and
+/// punched by any explicit `blocked_regions`. Shared by two-piece and gasket
+/// compilers so both respect the `top-case` `min_web` bridge erosion rule.
+pub(crate) fn blocker_windows(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    blocker: &BlockerSpec,
+    cavity: &[Contour],
+) -> Result<Vec<Contour>, String> {
+    // Keycap windows on a standard pitch leave webs far thinner than the
+    // top case can print (19 mm windows on a 19.05 mm pitch leave 0.05 mm).
+    // Grow each window by half the minimum web, union, then shrink back, so
+    // neighbours closer than that web share one opening instead of a sliver.
+    let bridge = dfm::process_profile(config, "top-case").map_or(0.8, |profile| {
+        dfm::DfmRuleSet::for_profile(profile).min_web.0
+    });
+    let mut windows: Vec<Contour> = Vec::new();
+    let mut bounds: Option<(Vec2, Vec2)> = None;
+    if let Some(board) = document
+        .boards
+        .iter()
+        .find(|board| board.id == config.board_id)
+    {
+        for part in document
+            .parts
+            .iter()
+            .filter(|part| board.part_ids.contains(&part.id))
+        {
+            let Some(definition) = document
+                .definitions
+                .iter()
+                .find(|definition| definition.id == part.definition_id)
+            else {
+                continue;
+            };
+            if !crate::mechanical::profiles::is_switch_position(part, definition) {
+                continue;
+            }
+            let size = part
+                .keycap
+                .or(definition.keycap)
+                .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
+            let gap = 2.0 * blocker.gap_mm + bridge;
+            let points = crate::geometry2d::centered_rect(Vec2 {
+                x: size.x + gap,
+                y: size.y + gap,
+            })
+            .map(|point| crate::geometry::part_to_world(point, &part.pose, part.side.clone()))
+            .to_vec();
+            let (lo, hi) = crate::geometry2d::points_bounds(&points);
+            let disjoint = match bounds {
+                Some((blo, bhi)) => hi.x < blo.x || lo.x > bhi.x || hi.y < blo.y || lo.y > bhi.y,
+                None => true,
+            };
+            if disjoint {
+                windows.push(solid_contour(points));
+            } else {
+                windows = crate::geometry2d::overlay_contours(
+                    &windows,
+                    &[solid_contour(points)],
+                    crate::geometry2d::BooleanOverlayRule::Union,
+                )?;
+            }
+            bounds = Some(match bounds {
+                Some((blo, bhi)) => (
+                    Vec2 {
+                        x: blo.x.min(lo.x),
+                        y: blo.y.min(lo.y),
+                    },
+                    Vec2 {
+                        x: bhi.x.max(hi.x),
+                        y: bhi.y.max(hi.y),
+                    },
+                ),
+                None => (lo, hi),
+            });
+        }
+    }
+    if windows.is_empty() {
+        windows = cavity.to_vec();
+    } else {
+        windows = intersection(&erode_windows(&windows, bridge / 2.0)?, cavity)?;
+    }
+    for region in &blocker.blocked_regions {
+        windows = cut_window(&windows, region.clone())?;
+    }
+    Ok(windows)
+}
+
+/// Shrink window outlines by `amount` and grow any material island inside them.
+pub(super) fn erode_windows(windows: &[Contour], amount: f64) -> Result<Vec<Contour>, String> {
+    let (mut openings, mut islands) = (Vec::new(), Vec::new());
+    for ring in windows {
+        let points = crate::geometry2d::as_ccw(ring.points.clone());
+        let delta = if ring.hole { amount } else { -amount };
+        let target = if ring.hole {
+            &mut islands
+        } else {
+            &mut openings
+        };
+        target.extend(
+            crate::case::offset_polygon(&points, delta, "top-case-blocker")?
+                .into_iter()
+                .map(solid_contour),
+        );
+    }
+    if islands.is_empty() {
+        Ok(openings)
+    } else {
+        difference(&openings, &islands)
     }
 }

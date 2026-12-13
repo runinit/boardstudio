@@ -4,16 +4,15 @@
 use super::super::mounts;
 use super::super::shared::{
     CompileContext, CompiledEnclosure, PlateMount, closure_joint, cnc_body_contours, connected_pad,
-    cut_window, difference, inset_windows, intersection, outer_rings, profile_overlay,
+    difference, inset_windows, intersection, outer_rings, profile_overlay,
     reserve_fastener_material, solid_contour,
 };
-use crate::geometry::{BooleanOverlayRule, part_to_world};
-use crate::geometry2d::{centered_rect, inside_outline, points_bounds};
+use crate::geometry::BooleanOverlayRule;
+use crate::geometry2d::inside_outline;
 use crate::mechanical::clearance::overlaps_pcb;
 use crate::mechanical::dfm;
 use crate::mechanical::keepouts::edge_distance;
 use crate::mechanical::placement;
-use crate::mechanical::profiles::is_switch_position;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 
@@ -108,118 +107,7 @@ pub(super) fn blocker_windows(
     blocker: &BlockerSpec,
     cavity: &[Contour],
 ) -> Result<Vec<Contour>, String> {
-    // Keycap windows on a standard pitch leave webs far thinner than the
-    // top case can print (19 mm windows on a 19.05 mm pitch leave 0.05 mm).
-    // Grow each window by half the minimum web, union, then shrink back, so
-    // neighbours closer than that web share one opening instead of a sliver.
-    let bridge = dfm::process_profile(ctx.config, "top-case").map_or(0.8, |profile| {
-        dfm::DfmRuleSet::for_profile(profile).min_web.0
-    });
-    let mut windows: Vec<Contour> = Vec::new();
-    // Running AABB of the accumulated windows. A new keycap rectangle strictly
-    // outside it unions by concatenation with no overlay call; overlapping
-    // rectangles fall back to the boolean union. Touching rectangles also
-    // take the overlay path so shared edges merge exactly as before.
-    let mut bounds: Option<(Vec2, Vec2)> = None;
-    if let Some(board) = ctx
-        .document
-        .boards
-        .iter()
-        .find(|board| board.id == ctx.config.board_id)
-    {
-        for part in ctx
-            .document
-            .parts
-            .iter()
-            .filter(|part| board.part_ids.contains(&part.id))
-        {
-            let Some(definition) = ctx
-                .document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == part.definition_id)
-            else {
-                continue;
-            };
-            if !is_switch_position(part, definition) {
-                continue;
-            }
-            let size = part
-                .keycap
-                .or(definition.keycap)
-                .unwrap_or(Vec2 { x: 18.0, y: 18.0 });
-            let gap = 2.0 * blocker.gap_mm + bridge;
-            let points = centered_rect(Vec2 {
-                x: size.x + gap,
-                y: size.y + gap,
-            })
-            .map(|point| part_to_world(point, &part.pose, part.side.clone()))
-            .to_vec();
-            let (lo, hi) = points_bounds(&points);
-            let disjoint = match bounds {
-                Some((blo, bhi)) => hi.x < blo.x || lo.x > bhi.x || hi.y < blo.y || lo.y > bhi.y,
-                None => true,
-            };
-            if disjoint {
-                windows.push(solid_contour(points));
-            } else {
-                windows = profile_overlay(
-                    &windows,
-                    &[solid_contour(points)],
-                    BooleanOverlayRule::Union,
-                )?;
-            }
-            bounds = Some(match bounds {
-                Some((blo, bhi)) => (
-                    Vec2 {
-                        x: blo.x.min(lo.x),
-                        y: blo.y.min(lo.y),
-                    },
-                    Vec2 {
-                        x: bhi.x.max(hi.x),
-                        y: bhi.y.max(hi.y),
-                    },
-                ),
-                None => (lo, hi),
-            });
-        }
-    }
-    if windows.is_empty() {
-        windows = cavity.to_vec();
-    } else {
-        windows = intersection(&erode_windows(&windows, bridge / 2.0)?, cavity)?;
-    }
-    for region in &blocker.blocked_regions {
-        windows = cut_window(&windows, region.clone())?;
-    }
-    Ok(windows)
-}
-
-/// Shrink window outlines by `amount` and grow any material island inside them.
-pub(super) fn erode_windows(windows: &[Contour], amount: f64) -> Result<Vec<Contour>, String> {
-    let (mut openings, mut islands) = (Vec::new(), Vec::new());
-    for ring in windows {
-        let mut points = ring.points.clone();
-        if polygon_signed_area(&points) < 0.0 {
-            points.reverse();
-        }
-        let delta = if ring.hole { amount } else { -amount };
-        let target = if ring.hole {
-            &mut islands
-        } else {
-            &mut openings
-        };
-        target.extend(
-            crate::case::offset_polygon(&points, delta, "top-case-blocker")?
-                .into_iter()
-                .map(solid_contour),
-        );
-    }
-    if islands.is_empty() {
-        Ok(openings)
-    } else {
-        difference(&openings, &islands)
-    }
+    super::super::shared::blocker_windows(ctx.document, ctx.config, blocker, cavity)
 }
 
 pub(super) fn tabbed_plate(

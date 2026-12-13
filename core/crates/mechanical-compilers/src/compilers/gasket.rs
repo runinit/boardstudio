@@ -174,10 +174,12 @@ impl ArchitectureCompiler for GasketCompiler {
         out.diagnostics = diagnostics;
         out.generated_hardware = generated_hardware;
         out.generated_materials = generated_materials;
-        out.gasket_supports = gasket_supports;
-        out.gasket_tracks = gasket_tracks;
-        out.closure_sites = closure_sites;
-        out.magnetic_rails = magnetic_rails;
+        out.gasket_outputs = Some(super::shared::GasketCompiledOutputs {
+            supports: gasket_supports,
+            tracks: gasket_tracks,
+            closure_sites,
+            magnetic_rails,
+        });
         out.suggested_mounts = Some(suggested_mounts);
         out.plate_contours = Some(plate_contours);
         // A plateless build has no switch plate to fabricate: clear even the
@@ -189,6 +191,19 @@ impl ArchitectureCompiler for GasketCompiler {
         });
         out.generation_blocked = generation_blocked;
         out
+    }
+
+    fn post_prepare_validate(
+        &self,
+        resolver: &mut crate::mechanical::types::MechanicalResolver<'_>,
+        component_volumes: &[(String, crate::model::CaseOpening)],
+        prepared: &crate::model::PreparedCaseAssemblyIR,
+    ) {
+        crate::gasket::internal::motion::validation::validate_motion(
+            resolver,
+            component_volumes,
+            prepared,
+        );
     }
 }
 

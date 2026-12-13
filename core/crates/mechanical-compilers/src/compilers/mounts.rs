@@ -95,6 +95,8 @@ pub(super) fn receiver_hardware(
             head_profile: ScrewHeadProfile::Flat,
             screw_length: (pass_thickness + seat_depth - 0.5).floor(),
             seat_lead: None,
+            seat_entry_z: None,
+            seat_semantic: None,
             insert_length: None,
             hardware_notes: None,
         },

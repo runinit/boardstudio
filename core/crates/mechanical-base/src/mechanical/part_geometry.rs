@@ -11,6 +11,7 @@ use crate::model::*;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Clone)]
 pub struct PartGeometry {
     pub pcb_reference_contours: Vec<Contour>,
     pub component_volumes: Vec<(String, CaseOpening)>,

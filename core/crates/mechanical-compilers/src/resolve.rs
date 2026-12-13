@@ -450,10 +450,12 @@ fn compile_architecture(
         .result
         .generated_materials
         .extend(compiled.generated_materials);
-    resolver.result.gasket_supports = compiled.gasket_supports;
-    resolver.result.gasket_tracks = compiled.gasket_tracks;
-    resolver.result.closure_sites = compiled.closure_sites;
-    resolver.result.magnetic_rails = compiled.magnetic_rails;
+    if let Some(gasket) = compiled.gasket_outputs {
+        resolver.result.gasket_supports = gasket.supports;
+        resolver.result.gasket_tracks = gasket.tracks;
+        resolver.result.closure_sites = gasket.closure_sites;
+        resolver.result.magnetic_rails = gasket.magnetic_rails;
+    }
     if let Some(suggested_mounts) = compiled.suggested_mounts {
         resolver.result.suggested_mounts = suggested_mounts;
     }
