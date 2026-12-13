@@ -633,6 +633,10 @@ pub(super) fn apply_object_state(
     clip: Option<Vec4>,
     highlight: Option<Srgba>,
 ) {
+    // The handle overlay's red/orange validity cue must survive dimming.
+    let highlight = highlight.or_else(|| {
+        (state.dim_non_selected && item.handle_length.is_some()).then_some(item.base_color)
+    });
     let class = classify_object(&item.id, &item.groups, roles);
     let (final_albedo, viewer_selected) = resolve_effective_albedo(
         &item.id,
@@ -645,6 +649,11 @@ pub(super) fn apply_object_state(
     let selected = viewer_selected
         || (!state.selected_layer.is_empty() && item.id == state.selected_layer)
         || focused_ids.contains(&item.id);
+    let clip = if item.handle_length.is_some() {
+        state.handle_clip(clip)
+    } else {
+        clip
+    };
     apply_batch_render_object_state(item, final_albedo, selected, state, clip);
 }
 

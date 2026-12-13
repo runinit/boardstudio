@@ -17,7 +17,10 @@ use crate::mechanical_settings::{
     MechanicalSettingsState as Settings, MountCollection as Collection,
 };
 use crate::runtime::{CadScene, Runtime};
-use crate::shared_viewer::{HandleGesturePhase, ViewerHandle, ViewerHandleTarget, ViewerIdentity};
+use crate::shared_viewer::{
+    HandleGesturePhase, TransientView, ViewerHandle, ViewerHandleTarget, ViewerIdentity,
+    Viewport3dControlBridge,
+};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     BATTERY_ITEM_ID, PlacementCandidate, PlacementItem, PlacementObstacle,
 };
@@ -137,10 +140,12 @@ pub(super) type CaseDrag = Option<CaseGestureDraft>;
 pub(super) fn retire_drag(
     gesture: &RefCell<CaseDrag>,
     placement: PlacementDraftController,
+    transient: Option<Signal<TransientView>>,
+    bridge: Option<&Viewport3dControlBridge>,
 ) -> Option<CaseGestureDraft> {
     let drag = gesture.borrow_mut().take();
     if drag.as_ref().is_some_and(|drag| drag.instant) {
-        placement.discard_instant();
+        placement.discard_instant(transient, bridge);
     }
     drag
 }
@@ -157,6 +162,8 @@ pub(super) struct CaseGestureContext<'a> {
     pub(super) runtime: &'a Rc<Runtime>,
     pub(super) live_preview: bool,
     pub(super) placement: PlacementDraftController,
+    pub(super) transient: Option<Signal<TransientView>>,
+    pub(super) bridge: Option<&'a Viewport3dControlBridge>,
 }
 
 impl<'a> CaseGestureContext<'a> {
@@ -188,7 +195,7 @@ pub(super) fn handle_case_gesture(
         HandleGesturePhase::Move if identity_current => handle_move(ctx, point),
         HandleGesturePhase::End => handle_end(ctx, identity_current, point),
         HandleGesturePhase::Cancel => {
-            let retired = retire_drag(ctx.gesture, ctx.placement);
+            let retired = retire_drag(ctx.gesture, ctx.placement, ctx.transient, ctx.bridge);
             ctx.preview.set(None);
             let message = match retired {
                 Some(drag) if !drag.instant => {
@@ -204,7 +211,7 @@ pub(super) fn handle_case_gesture(
         // Identity mismatch (superseded scene) mid-drag: retire silently with
         // zero revision, like Cancel.
         HandleGesturePhase::Move if ctx.gesture.borrow().is_some() => {
-            retire_drag(ctx.gesture, ctx.placement);
+            retire_drag(ctx.gesture, ctx.placement, ctx.transient, ctx.bridge);
             ctx.preview.set(None);
             ctx.message.set(None);
         }
@@ -226,7 +233,7 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, handle_id: &str, start_point: O
     let Some(handle) = ctx.handles.iter().find(|handle| handle.id == handle_id) else {
         return;
     };
-    retire_drag(ctx.gesture, ctx.placement);
+    retire_drag(ctx.gesture, ctx.placement, ctx.transient, ctx.bridge);
     let placement = ctx.placement;
     let item_id = handle_item_id(&handle.target);
     let instant = !placement.is_active_for(&ctx.scene.scope);
@@ -235,7 +242,13 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, handle_id: &str, start_point: O
             return;
         }
         if placement
-            .begin_instant(&ctx.scene.snapshot, &ctx.scene.scope, item_id)
+            .begin_instant(
+                &ctx.scene.snapshot,
+                &ctx.scene.scope,
+                item_id,
+                ctx.transient,
+                ctx.bridge,
+            )
             .is_err()
         {
             ctx.message.set(Some(
@@ -246,7 +259,7 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, handle_id: &str, start_point: O
     }
     let Some((drag, prompt)) = start_drag(&ctx, &handle.target, item_id, start_point, instant)
     else {
-        placement.discard_instant();
+        placement.discard_instant(ctx.transient, ctx.bridge);
         return;
     };
     placement.clear_error();
@@ -461,7 +474,7 @@ fn handle_end(mut ctx: CaseGestureContext<'_>, identity_current: bool, point: Op
     };
     let placement = ctx.placement;
     if !identity_current {
-        placement.discard_instant();
+        placement.discard_instant(ctx.transient, ctx.bridge);
         ctx.message.set(None);
         return;
     }
@@ -471,7 +484,7 @@ fn handle_end(mut ctx: CaseGestureContext<'_>, identity_current: bool, point: Op
     }
     if !drag.moved_to(point) {
         if drag.instant {
-            placement.discard_instant();
+            placement.discard_instant(ctx.transient, ctx.bridge);
             ctx.message.set(None);
         } else {
             let selected = match drag.before.first().map(|candidate| &candidate.item) {
@@ -492,7 +505,7 @@ fn handle_end(mut ctx: CaseGestureContext<'_>, identity_current: bool, point: Op
     let message = match moved {
         Err(err) => {
             if drag.instant {
-                placement.discard_instant();
+                placement.discard_instant(ctx.transient, ctx.bridge);
             }
             Some(err)
         }
@@ -501,10 +514,12 @@ fn handle_end(mut ctx: CaseGestureContext<'_>, identity_current: bool, point: Op
             |obstacle| format_drag_obstacle(&obstacle, false),
         )),
         Ok(()) if ctx.editable_settings().is_none() => {
-            placement.discard_instant();
+            placement.discard_instant(ctx.transient, ctx.bridge);
             Some("Position could not be submitted.".to_owned())
         }
-        Ok(()) => placement.commit_instant(ctx.runtime).err(),
+        Ok(()) => placement
+            .commit_instant(ctx.runtime, ctx.transient, ctx.bridge)
+            .err(),
     };
     ctx.message.set(message);
 }

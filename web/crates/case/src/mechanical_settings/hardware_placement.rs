@@ -230,7 +230,7 @@ impl HardwarePlacementView {
     }
 }
 
-fn testid(value: &'static str) -> Vec<Attribute> {
+pub(crate) fn testid(value: &'static str) -> Vec<Attribute> {
     vec![Attribute::new("data-testid", value, None, false)]
 }
 
@@ -285,16 +285,12 @@ pub fn HardwarePlacementPanel(
     #[props(default)] on_remove_rail: EventHandler<String>,
     #[props(default)] on_set_gasket_length: EventHandler<(String, f64)>,
     #[props(default)] on_unlink_gasket: EventHandler<String>,
-    on_suggest: EventHandler<()>,
-    on_apply: EventHandler<()>,
-    on_cancel: EventHandler<()>,
 ) -> Element {
     let selected_id = view
         .selected
         .as_ref()
         .map(|selected| selected.item_id.clone());
     let blocked = view.blockers.iter().filter(|row| row.blocked).count();
-    let can_apply = view.can_apply();
     let diff = view.diff.clone();
     let diff_text = format!(
         "{} added · {} moved · {} kept",
@@ -529,25 +525,6 @@ pub fn HardwarePlacementPanel(
                     "aria-live": "polite",
                     "{diff_text}"
                     if !diff.removed.is_empty() { "{removed_text}" }
-                }
-                div { class: "flex min-w-0 flex-wrap items-center gap-1.5",
-                    Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm,
-                        id: SUGGEST_ID,
-                        attributes: testid("placement-suggest-locations"),
-                        onclick: move |_| on_suggest.call(()),
-                        "Suggest locations"
-                    }
-                    Button { variant: ButtonVariant::Default, size: ButtonSize::Sm,
-                        disabled: !can_apply,
-                        attributes: testid("placement-apply"),
-                        onclick: move |_| on_apply.call(()),
-                        "Apply"
-                    }
-                    Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
-                        attributes: testid("placement-cancel"),
-                        onclick: move |_| on_cancel.call(()),
-                        "Cancel"
-                    }
                 }
             }
         }
@@ -792,9 +769,6 @@ mod tests {
                 on_set_position: |_| {},
                 on_nudge: |_| {},
                 on_toggle_pin: |_| {},
-                on_suggest: |_| {},
-                on_apply: |_| {},
-                on_cancel: |_| {},
             }
         }
     }
@@ -811,18 +785,18 @@ mod tests {
         assert!(rendered(KEYBOARD_HINT));
         assert!(rendered("1 added · 2 moved · 3 kept"));
         assert!(rendered("Draft is out of date"));
-        assert!(rendered("Suggest locations"));
+        assert!(rendered("Review suggestions"));
         assert_eq!(attribute_values(&edits, "data-item-id"), ["m1"]);
         let test_ids = attribute_values(&edits, "data-testid");
+        for id in [SUGGEST_ID, "placement-apply", "placement-cancel"] {
+            assert!(!test_ids.iter().any(|value| value == id), "duplicate {id}");
+        }
         for id in [
             "placement-nudge-left",
             "placement-nudge-right",
             "placement-nudge-up",
             "placement-nudge-down",
             "placement-toggle-pin",
-            "placement-suggest-locations",
-            "placement-apply",
-            "placement-cancel",
         ] {
             assert!(test_ids.iter().any(|value| value == id), "missing {id}");
         }
@@ -904,9 +878,6 @@ mod tests {
                 on_set_position: |_| {},
                 on_nudge: |_| {},
                 on_toggle_pin: |_| {},
-                on_suggest: |_| {},
-                on_apply: |_| {},
-                on_cancel: |_| {},
             }
         }
     }
@@ -996,9 +967,6 @@ mod tests {
                     on_set_position: |_| {},
                     on_nudge: |_| {},
                     on_toggle_pin: |_| {},
-                    on_suggest: |_| {},
-                    on_apply: |_| {},
-                    on_cancel: |_| {},
                 }
             }
         }
@@ -1049,9 +1017,6 @@ mod tests {
                     on_set_position: |_| {},
                     on_nudge: |_| {},
                     on_toggle_pin: |_| {},
-                    on_suggest: |_| {},
-                    on_apply: |_| {},
-                    on_cancel: |_| {},
                 }
             }
         }

@@ -1,7 +1,13 @@
 use super::{actions::use_case_actions, *};
+use crate::case_viewport::PlacementDraftController;
+use crate::mechanical_settings::{PlacementView, SUGGEST_ID, dock_apply, dock_suggest, testid};
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BATTERY_ITEM_ID;
+use boardstudio_web_ui_shared::inspector_primitives::StatusBadge;
+use boardstudio_web_ui_shared::keyboard::stop_space_pan;
 use boardstudio_web_ui_shared::tool_dock::{
     DockButton, DockDivider, DockIcon, DockMenu, DockMenuItem, DockPopover, ToolDock,
 };
+use boardstudio_web_ui_shared::ui::button::ButtonSize;
 
 fn use_transient_setter<T: Copy + PartialEq + 'static>(
     case_transient: Option<Signal<TransientView>>,
@@ -31,7 +37,20 @@ fn CaseDisplayMenu(has_generated_bodies: bool) -> Element {
             (view.assembly, view.mode, view.show_hidden)
         })
     });
-    let on_assembly = use_transient_setter(case_transient, |s| s.assembly, |s, v| s.assembly = v);
+    let placement = try_use_context::<PlacementDraftController>();
+    let on_assembly = use_callback(move |assembly| {
+        if let Some(mut view) = case_transient {
+            if let Some(placement) = placement
+                && placement.with_session(|s| s.layer_slice_enabled) == Some(true)
+            {
+                placement.toggle_layer_slice(None);
+            }
+            view.with_mut(|s| {
+                s.assembly = assembly;
+                s.section_z_mm = None;
+            });
+        }
+    });
     let on_mode = use_transient_setter(case_transient, |s| s.mode, |s, v| s.mode = v);
     let (Some(mut transient), Some((assembly, mode, show_hidden))) =
         (case_transient, display_state())
@@ -151,7 +170,6 @@ fn CaseCameraMenu() -> Element {
 /// the `CaseWorkspaceState` edit-mode subscription out of `CaseWorkspace`.
 #[component]
 fn CaseEditButtons(edit_groups: Vec<usize>) -> Element {
-    let bridge = try_use_context::<Viewport3dControlBridge>();
     let edit_mode =
         try_use_context::<crate::workspace::CaseWorkspaceState>().map(|s| s.edit_mode());
     let Some(mut edit_mode) = edit_mode else {
@@ -167,7 +185,6 @@ fn CaseEditButtons(edit_groups: Vec<usize>) -> Element {
             } {
                 {
                     let active = edit_mode() == Some(group);
-                    let bridge = bridge.clone();
                     rsx! {
                         DockButton {
                             key: "{group}",
@@ -177,16 +194,112 @@ fn CaseEditButtons(edit_groups: Vec<usize>) -> Element {
                             onclick: move |_| {
                                 let next = (edit_mode() != Some(group)).then_some(group);
                                 edit_mode.set(next);
-                                if next.is_some()
-                                    && let Some(bridge) = &bridge
-                                {
-                                    let _ = bridge.view(CameraViewPreset::Top);
-                                }
                             },
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/// Keep draft and view subscriptions below the workspace and dock shell.
+#[component]
+pub(crate) fn CasePlacementToolbarControls() -> Element {
+    let placement = try_use_context::<PlacementDraftController>();
+    let transient = try_use_context::<CaseTransientView>().map(|slot| slot.0);
+    let bridge = try_use_context::<Viewport3dControlBridge>();
+    let edit_mode =
+        try_use_context::<crate::workspace::CaseWorkspaceState>().map(|s| s.edit_mode());
+    let runtime = use_context::<Rc<Runtime>>();
+    let settings = try_use_context::<MechanicalSettingsSlot>();
+    let review = try_use_context::<PlacementView>();
+    let (Some(placement), Some(review)) = (placement, review) else {
+        return rsx! {};
+    };
+    let Some(view) = review() else {
+        return rsx! {};
+    };
+    let scope = settings
+        .and_then(|slot| slot.current().status)
+        .map(|status| status.identity.scope);
+    let slice_enabled = transient.is_some_and(|view| view.read().section_z_mm.is_some());
+    let battery = view
+        .selected
+        .as_ref()
+        .is_some_and(|s| s.item_id == BATTERY_ITEM_ID);
+    let can_apply = view.can_apply();
+    let changes = view.diff.added.len() + view.diff.moved.len() + view.diff.removed.len();
+    let (status, tone) = match (can_apply, changes) {
+        (false, _) => ("Blocked".to_owned(), StatusBadgeTone::Blocked),
+        (_, 0) => ("No changes".to_owned(), StatusBadgeTone::Neutral),
+        (_, 1) => ("1 change".to_owned(), StatusBadgeTone::Ready),
+        _ => (format!("{changes} changes"), StatusBadgeTone::Ready),
+    };
+    let suggest_runtime = runtime.clone();
+    let suggest_scope = scope.clone();
+    let apply_bridge = bridge.clone();
+    rsx! {
+        DockDivider {}
+        DockButton {
+            label: "Slice layer", icon: DockIcon::Layers, pressed: Some(slice_enabled),
+            onclick: move |_| placement.toggle_layer_slice(transient),
+        }
+        if battery {
+            for (label, delta) in [("−15°", -15.0), ("+15°", 15.0)] {
+                Button { key: "{label}", variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
+                    onkeydown: stop_space_pan,
+                    onclick: move |_| { let _ = placement.rotate_battery_by(delta); },
+                    "{label}"
+                }
+            }
+        }
+        if let Some(selected) = view.selected {
+            DockButton {
+                label: if selected.pinned { "Unpin" } else { "Pin" },
+                icon: DockIcon::Anchor,
+                onclick: {
+                    let id = selected.item_id.clone();
+                    move |_| { placement.toggle_pin(&id); }
+                },
+            }
+            if selected.gasket.is_some_and(|g| g.has_pair && !g.unlinked) {
+                DockButton { label: "Unlink", icon: DockIcon::Link,
+                    onclick: {
+                        let id = selected.item_id.clone();
+                        move |_| { let _ = placement.unlink_gasket_support(&id); }
+                    },
+                }
+            }
+            if selected.rail.is_some() {
+                DockButton { label: "Fill run", icon: DockIcon::Distribute,
+                    onclick: {
+                        let id = selected.item_id.clone();
+                        move |_| { let _ = placement.fill_rail_run(&id); }
+                    },
+                }
+                DockButton { label: "Remove", icon: DockIcon::Trash, destructive: true,
+                    onclick: move |_| { let _ = placement.remove_rail(&selected.item_id); },
+                }
+            }
+        }
+        if !battery || view.stale.is_some() {
+            Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm,
+                id: SUGGEST_ID, attributes: testid(SUGGEST_ID), onkeydown: stop_space_pan,
+                onclick: move |_| dock_suggest(placement, &suggest_runtime, suggest_scope.as_ref()),
+                "Suggest"
+            }
+        }
+        StatusBadge { label: status, tone }
+        Button { variant: ButtonVariant::Default, size: ButtonSize::Sm,
+            disabled: !can_apply, attributes: testid("placement-apply"), onkeydown: stop_space_pan,
+            onclick: move |_| dock_apply(placement, &runtime, scope.as_ref(), transient, apply_bridge.as_ref(), edit_mode),
+            "Apply"
+        }
+        Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
+            attributes: testid("placement-cancel"), onkeydown: stop_space_pan,
+            onclick: move |_| placement.cancel(transient, bridge.as_ref(), edit_mode),
+            "Cancel"
         }
     }
 }
@@ -221,6 +334,7 @@ pub(crate) fn use_case_tool_dock(
                 DockDivider {}
                 CaseEditButtons { edit_groups: edits }
             }
+            CasePlacementToolbarControls {}
         }
     })
 }

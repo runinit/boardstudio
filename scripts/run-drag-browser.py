@@ -513,6 +513,10 @@ class Smoke:
         expected = str(enabled).lower()
         checked = wait_for(lambda: self.evaluate(state, selector), "Live preview switch state")
         if checked != expected:
+            if not enabled:
+                # Generation changes the Build flyout's actions and the dock's
+                # edit groups. Let its first result land before targeting the switch.
+                wait_for(self.exact_geometry_ready, "initial Case geometry before disabling Live preview", 120)
             self.click(selector, "Live preview")
             wait_for(lambda: self.evaluate(state, selector) == expected, "Live preview switch updated")
 
@@ -631,19 +635,28 @@ class Smoke:
                             return setState.call(this, state);
                         };
                     }
+                    // Placement entry uploads the proxy set. Start can be a
+                    // tint-only packet before the first motion matrix.
+                    const retained = new WeakMap();
                     const setLivePreview = Renderer.prototype.setLivePreview;
                     Renderer.prototype.setLivePreview = function(packet) {
                         const started = performance.now();
                         const result = setLivePreview.call(this, packet);
                         probe.renderer = this;
+                        if (!packet) retained.delete(this);
+                        if (packet?.proxies) retained.set(this, [...packet.proxies].map(p => p.id));
                         if (!probe.armed) return result;
                         const calloutEl = document.querySelector('[data-case-live-callout]');
                         const guidanceEl = document.querySelector('[aria-label="Case edit guidance"]');
                         probe.frames.push({
                             cleared: !packet,
                             ids: packet ? [...packet.ids] : [],
-                            highlights: packet?.highlights ? [...packet.highlights].map(h => h.id) : [],
-                            proxies: packet?.proxies ? [...packet.proxies].map(p => p.id) : null,
+                            // Only obstruction colors count toward clearance checks.
+                            // Cyan focus and muted peers remain tinted on a clear move.
+                            highlights: (packet?.highlights ?? []).filter(h => h.color[0] > h.color[2]).map(h => h.id),
+                            active: (packet?.highlights ?? []).filter(h => h.color[2] > 0.9 && h.color[0] < 0.2).map(h => h.id),
+                            proxies: retained.get(this) ?? [],
+                            uploaded: !!packet?.proxies,
                             pose: packet?.matrices?.length >= 16
                                 ? [packet.matrices[12], packet.matrices[13]] : null,
                             pointer: probe.lastPointer,
@@ -960,6 +973,23 @@ class Smoke:
         # Stash a renderer instance for pick scans via one canonical upload.
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
 
+        # A direct grab uses the same layer cut without opening the draft toolbar.
+        direct = self.case_handle_point("gasket-handle:")
+        original = self.case_live_state()
+        revision = self.project()["revision"]
+        input_actions(self.browser, "pointer", move(direct["x"], direct["y"]), DOWN)
+        self.require_layer_slice()
+        require(not self.evaluate(f"!!document.querySelector('{PLACEMENT_PANEL}')"),
+                "a direct grab must not start a deferred placement session")
+        input_actions(self.browser, "pointer", UP)
+        wait_for(lambda: (state := self.case_live_state())["cameraPose"]
+                 and all(abs(a - b) <= 1e-3 for a, b in zip(state["cameraPose"], original["cameraPose"], strict=True))
+                 and all(state["state"].get(key) == original["state"].get(key)
+                         for key in ("view", "sectionZMm", "dimNonSelected", "translucentAssembly",
+                                     "forceShowHardware")), "direct grab restores the entry view", 15)
+        require(self.project()["revision"] == revision, "a stationary grab must not commit")
+        print("PASS direct Case grab slices and restores without an edit", flush=True)
+
         # --- Gasket drag: red over a blocker before pointer-up, clear, save.
         self.button("Edit gaskets")
         wait_for(lambda: self.evaluate(
@@ -991,21 +1021,11 @@ class Smoke:
         state = self.case_live_state()
         frames = [frame for frame in state["frames"] if not frame["cleared"]]
         require(len(frames) >= 2, f"expected live frames during gasket drag: {len(frames)}")
-        start_proxies = frames[0]["proxies"] or frames[0]["ids"] or []
+        start_proxies = frames[0]["proxies"]
         require(any(proxy.startswith("live-proxy:gasket:") for proxy in start_proxies),
-                f"Start frame must carry gasket proxies: {frames[0]}")
-        # Move frames may omit `proxies` when the set is pointer-unchanged;
-        # the renderer then retains the uploaded set wholesale. The
-        # effective set (omitted = retained) must stay the full proxy set
-        # for the whole drag, with no re-upload (submissions flat below).
-        effective = []
-        retained = None
-        for frame in frames:
-            if frame["proxies"] is not None:
-                retained = frame["proxies"]
-            effective.append(retained)
-        require(all(proxies == frames[0]["proxies"] for proxies in effective),
-                f"effective proxy set changed during drag: {effective[:3]}...")
+                f"Start frame must have uploaded or retained gasket proxies: {frames[0]}")
+        require(all(frame["proxies"] == start_proxies and not frame["uploaded"] for frame in frames[1:]),
+                f"proxy set changed or re-uploaded during drag: {frames[:3]}")
         require(all(frame["submissions"] == state["submissions"] for frame in frames)
                 and state["scenes"] == 0,
                 f"scene submissions changed during live drag: {state['scenes']} setScene calls")
@@ -1027,7 +1047,8 @@ class Smoke:
         start_pose = frames[0]["pose"]
         clear_moved = [frame for frame in frames[1:]
                        if frame["pose"] != start_pose
-                       and not any(pid in frame["highlights"] for pid in (frame["ids"] or []))]
+                       and any(pid in frame["active"] for pid in frame["ids"])
+                       and not any(pid in frame["highlights"] for pid in frame["ids"])]
         require(clear_moved,
                 f"gasket tour never sampled a clear moved pose before release: {frames}")
         durations = [frame["callMs"] for frame in frames]
@@ -1257,10 +1278,14 @@ class Smoke:
             }};
             return visible(panel) && visible(canvas);
         }})()""")
-        require(both, "magnetic placement did not overlay the translucent 3D canvas")
+        require(both, "magnetic placement did not overlay the 3D canvas")
+        self.require_placement_slice()
+        self.button("Slice layer")
         translucent_state = wait_for(lambda: (
             state if isinstance((state := self.case_live_state().get("state")), dict)
             and state.get("translucentAssembly") is True
+            and state.get("sectionZMm") is None
+            and state.get("dimNonSelected") is True
             and state.get("forceShowHardware") is True else None
         ), "magnetic translucent placement display state", 15)
         require(translucent_state["translucentAssembly"] is True
@@ -1434,10 +1459,7 @@ class Smoke:
         require(isinstance(pose_before, list) and len(pose_before) >= 6,
                 f"missing renderer cameraPose before Escape test: {pose_before}")
         self.placement_open(target="Edit mounts")
-        wait_for(lambda: (
-            state if isinstance((state := self.case_live_state().get("state")), dict)
-            and state.get("translucentAssembly") is True else None
-        ), "magnetic Escape translucent entry state", 15)
+        self.require_placement_slice()
         esc_handle = self.case_handle_point(("mag-rail-handle:",))
         if esc_handle is not None:
             input_actions(self.browser, "pointer", move(esc_handle["x"], esc_handle["y"]), DOWN, UP)
@@ -1455,6 +1477,8 @@ class Smoke:
         require(self.case_canvas_rect() == canvas_before, "Escape moved the magnetic 3D viewport")
         restored_state = wait_for(lambda: (
             state if isinstance((state := self.case_live_state().get("state")), dict)
+            and state.get("sectionZMm") is None
+            and state.get("dimNonSelected") is False
             and state.get("translucentAssembly") is False else None
         ), "Escape restored opaque assembly display state", 15)
         require(restored_state["translucentAssembly"] is False,
@@ -1481,6 +1505,26 @@ class Smoke:
         wait_for(lambda: self.evaluate("!!window.caseLive.renderer"), "Case renderer instance", 30)
         self.case_placement_tour()
         self.case_magnetic_tour()
+
+    def require_layer_slice(self):
+        wait_for(lambda: (
+            isinstance((state := self.case_live_state().get("state")), dict)
+            and state.get("view") == "section" and state.get("sectionPlane") == "XY"
+            and isinstance(state.get("sectionZMm"), (int, float))
+            and state.get("dimNonSelected") is True
+            and state.get("translucentAssembly") is False
+            and state.get("forceShowHardware") is True
+        ), "exact XY placement layer slice", 15)
+
+    def require_placement_slice(self):
+        self.require_layer_slice()
+        require(self.evaluate(f"""(() => {{
+            const dock = document.querySelector('[aria-label="Case tools"]');
+            return !!dock?.querySelector('[aria-label="Slice layer"][aria-pressed="true"]')
+                && ['{PLACEMENT_APPLY}', '{PLACEMENT_CANCEL}', '{PLACEMENT_SUGGEST}'].every(
+                    selector => document.querySelectorAll(selector).length === 1 && dock.querySelector(selector))
+                && !!document.querySelector('{PLACEMENT_PANEL} {PLACEMENT_DIFF}');
+        }})()"""), "placement actions must be unique in Case tools and diff must stay in inspector")
 
     def placement_open(self, target=None):
         """Enter hardware placement mode and wait for its panel.
@@ -1534,7 +1578,7 @@ class Smoke:
     def case_placement_tour(self):
         """Full hardware placement tour (Wave UI-4b, Lane D3b).
 
-        Covers, in order: translucent both-halves view in placement mode,
+        Covers, in order: layer-sliced placement and contextual controls,
         full-size 3D bore/gasket drag with no premature per-drag commit, real
         0.1 mm keyboard nudging (Arrow keys and nudge buttons), obstacle
         highlight with blocker-row selection, pinned regeneration, the
@@ -1545,7 +1589,7 @@ class Smoke:
         tour_before = self.project()
         self.placement_open()
 
-        # --- Translucent both-halves view: the panel overlays the live canvas,
+        # --- The panel overlays the live canvas,
         # never a modal takeover; both stay visible and interactive.
         both = self.evaluate(f"""(() => {{
             const panel = document.querySelector('{PLACEMENT_PANEL}');
@@ -1559,7 +1603,8 @@ class Smoke:
             return visible(panel) && visible(canvas);
         }})()""")
         require(both, "placement panel did not overlay the live 3D canvas")
-        print("PASS Case placement both-halves translucent view", flush=True)
+        self.require_placement_slice()
+        print("PASS Case placement layer slice and toolbar", flush=True)
 
         # --- Full-size 3D drag with no premature per-drag commit.
         self.evaluate("document.querySelector('canvas[data-scene-submissions]')?.focus()")

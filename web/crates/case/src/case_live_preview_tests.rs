@@ -683,6 +683,59 @@ fn battery_eval(at: Vec2, angle_deg: f64, size_x: f64) -> PlacementEvaluation {
 }
 
 #[test]
+fn focus_retints_each_proxy_without_rebuilding_or_overriding_interference() {
+    let mut cache = PlacementLiveCache::default();
+    let mut gasket = tadpole_eval(v(10., 30.), None);
+    let mut hit = gasket.obstacles.pop().unwrap();
+    let mut items = [battery_eval(v(50., 50.), 0., 30.), gasket];
+    assert_eq!(
+        geometry_slice_z_mm(items[0].geometry.as_ref().unwrap()),
+        Some(-1.0)
+    );
+    assert_eq!(
+        geometry_slice_z_mm(items[1].geometry.as_ref().unwrap()),
+        Some(5.1)
+    );
+    let mut frame = |items: &[PlacementEvaluation], id: &str| {
+        build_placement_live_frame(&mut cache, items, None, &BTreeMap::new(), Some(id)).0
+    };
+    let first = frame(&items, "battery");
+    let second = frame(&items, "t1");
+    assert_eq!(first.proxies.len(), 4);
+    for (before, after) in first.proxies.iter().zip(&second.proxies) {
+        assert!(Rc::ptr_eq(&before.mesh.positions, &after.mesh.positions));
+        let battery = before.id == "live-proxy:battery";
+        for (frame, active) in [(&first, battery), (&second, !battery)] {
+            let tint = frame.highlights.iter().find(|h| h.id == before.id).unwrap();
+            assert_eq!(
+                tint.severity,
+                if active {
+                    HighlightSeverity::Active
+                } else {
+                    HighlightSeverity::Dim
+                }
+            );
+        }
+    }
+    for (focus, severity) in [
+        ("battery", HighlightSeverity::Amber),
+        ("t1", HighlightSeverity::Red),
+    ] {
+        hit.near = severity == HighlightSeverity::Amber;
+        items[1].obstacles = vec![hit.clone()];
+        let blocked = frame(&items, focus);
+        for proxy in &blocked.proxies[1..] {
+            assert!(
+                blocked
+                    .highlights
+                    .iter()
+                    .any(|h| h.id == proxy.id && h.severity == severity)
+            );
+        }
+    }
+}
+
+#[test]
 fn battery_moves_and_yaws_by_pose_and_rebuilds_on_resize() {
     let mut cache = PlacementLiveCache::default();
     let refs = BTreeMap::new();

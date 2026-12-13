@@ -8,6 +8,8 @@ mod toolbar;
 pub(crate) use actions::CaseBuildReadinessCard;
 pub(crate) use actions::{CaseActions, CaseActionsSlot, CaseBuildOutputCard, compute_case_actions};
 pub use panel::CasePanel;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use toolbar::CasePlacementToolbarControls;
 pub use toolbar::CaseToolbar;
 pub(crate) use toolbar::use_case_tool_dock;
 

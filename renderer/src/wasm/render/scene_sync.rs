@@ -871,10 +871,7 @@ impl Renderer {
             low = Vec3::new(-1., -1., -1.);
             high = -low;
         }
-        let (equation, center) = if self.scene.state.section_plane == "XY"
-            && let Some(z) = self.scene.state.section_z_mm
-            && z.is_finite()
-        {
+        let (equation, center) = if let Some(z) = self.scene.state.exact_section_z_mm() {
             (
                 [0., 0., 1., z],
                 [(low.x + high.x) / 2., (low.y + high.y) / 2., z],

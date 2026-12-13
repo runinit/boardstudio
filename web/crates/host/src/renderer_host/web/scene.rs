@@ -256,6 +256,8 @@ impl RendererPageHost {
                 let color = match highlight.severity {
                     HighlightSeverity::Red => red,
                     HighlightSeverity::Amber => amber,
+                    HighlightSeverity::Active => [0.14, 0.68, 0.96, 1.0],
+                    HighlightSeverity::Dim => [0.55, 0.59, 0.65, 0.58],
                 };
                 Reflect::set(
                     &entry,

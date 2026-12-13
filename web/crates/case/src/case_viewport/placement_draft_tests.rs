@@ -55,18 +55,19 @@ fn placement_test_doc() -> ProjectDoc {
         .build()
 }
 
-fn mount_controller_dom() -> (VirtualDom, Rc<RefCell<Option<PlacementDraftController>>>) {
+fn mount_controller_dom() -> (VirtualDom, PlacementDraftController, Signal<TransientView>) {
     fn app() -> Element {
-        let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
         let controller = use_placement_draft_controller();
-        *slot.borrow_mut() = Some(controller);
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| controller);
+        use_context_provider(|| transient);
         rsx! {}
     }
-    let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
     let mut dom = VirtualDom::new(app);
-    dom.provide_root_context(slot.clone());
     dom.rebuild_to_vec();
-    (dom, slot)
+    let controller = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    (dom, controller, view)
 }
 
 fn mock_bridge_with_pose(
@@ -118,14 +119,144 @@ fn battery_test_doc() -> ProjectDoc {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn placement_toolbar_switches_groups_without_losing_battery_edits_or_entry_view() {
+    use crate::cad_presentation::{
+        CasePlacementToolbarControls, CaseTransientView,
+        test_support::{attribute_values, contains_rendered_text},
+    };
+    use crate::workspace::{CaseWorkspaceState, use_case_workspace_state};
+    use boardstudio_web_ui_shared::tool_dock::ToolDock;
+    fn app() -> Element {
+        let runtime = use_context::<Rc<Runtime>>();
+        use_case_workspace_state();
+        let transient = use_signal(|| TransientView {
+            show_hidden: true,
+            ..Default::default()
+        });
+        use_context_provider(|| CaseTransientView(transient));
+        let _ = crate::case_viewport::use_placement_mode_sync(
+            &runtime.scope().unwrap(),
+            transient,
+            None,
+        );
+        rsx! { ToolDock { CasePlacementToolbarControls {} } }
+    }
+    let runtime = new_native_runtime();
+    // A suspension screw and a flat battery both end at the PCB underside.
+    // Use a perimeter rail and a gasket to exercise distinct slice heights.
+    let mut doc = magnetic_rails_test_doc();
+    doc.mechanical.as_mut().unwrap().battery = battery_test_doc().mechanical.unwrap().battery;
+    runtime.open_project(doc).unwrap();
+    let mut dom = VirtualDom::new(app);
+    dom.provide_root_context(runtime.clone());
+    dom.rebuild_to_vec();
+    let controller: PlacementDraftController = dom.runtime().consume_context(ScopeId::APP).unwrap();
+    let view = dom
+        .runtime()
+        .consume_context::<CaseTransientView>(ScopeId::APP)
+        .unwrap()
+        .0;
+    let original = view();
+    let mut edit = dom
+        .runtime()
+        .consume_context::<CaseWorkspaceState>(ScopeId::APP)
+        .unwrap()
+        .edit_mode();
+    let flush = |dom: &mut VirtualDom| {
+        let mut ids = vec![];
+        for _ in 0..4 {
+            crate::case_viewport::tests::run_queued_tasks(dom);
+            ids.extend(attribute_values(
+                &dom.render_immediate_to_vec().edits,
+                "data-testid",
+            ));
+        }
+        ids
+    };
+    flush(&mut dom);
+    assert!(!contains_rendered_text(&dom, "Apply"));
+    edit.set(Some(2));
+    let ids = flush(&mut dom);
+    assert_eq!(controller.selected_id().as_deref(), Some("battery"));
+    for label in ["Slice layer", "−15°", "+15°", "No changes"] {
+        assert!(contains_rendered_text(&dom, label), "missing {label}");
+    }
+    assert_eq!(ids, ["placement-apply", "placement-cancel"]);
+    let battery_z = view().section_z_mm.unwrap();
+    assert_eq!(
+        controller.with_session(|s| crate::case_live_preview::session_layer_slice_z_mm(s, None)),
+        Some(Some(battery_z))
+    );
+    controller.rotate_battery_by(15.).unwrap();
+    controller.toggle_layer_slice(Some(view));
+    assert!(view().translucent_assembly && view().section_z_mm.is_none());
+    edit.set(Some(1));
+    let ids = flush(&mut dom);
+    assert!(ids.iter().any(|id| id == "placement-suggest-locations"));
+    assert!(!contains_rendered_text(&dom, "+15°"));
+    let rail_id = controller.selected_id().unwrap();
+    assert!(matches!(
+        controller.candidate(&rail_id).unwrap().item,
+        PlacementItem::MagneticRail { .. }
+    ));
+    assert!(contains_rendered_text(&dom, "Fill run") && contains_rendered_text(&dom, "Remove"));
+    assert!(view().translucent_assembly);
+    controller.toggle_layer_slice(Some(view));
+    assert_ne!(view().section_z_mm.unwrap(), battery_z);
+    controller.select_item(Some("battery".into()));
+    flush(&mut dom);
+    assert_eq!(view().section_z_mm, Some(battery_z));
+    edit.set(Some(0));
+    flush(&mut dom);
+    let gasket_id = controller.selected_id().unwrap();
+    assert!(matches!(
+        controller.candidate(&gasket_id).unwrap().item,
+        PlacementItem::GasketSupport { .. }
+    ));
+    assert_eq!(controller.with_session(|s| s.entry_edit_group), Some(0));
+    edit.set(Some(2));
+    flush(&mut dom);
+    assert_eq!(controller.selected_id().as_deref(), Some("battery"));
+    let battery = controller
+        .with_session(|s| s.draft.battery().unwrap().clone())
+        .unwrap();
+    assert_eq!(battery.angle_deg, 15.);
+    assert!(battery.cable_exit.y > battery.at.y);
+    assert_eq!(view().section_z_mm, Some(battery_z));
+    assert!(controller.handle_keydown("Escape", false, Some(view), None, Some(edit)));
+    flush(&mut dom);
+    assert_eq!(edit(), None);
+    assert_eq!(view(), original);
+    assert!(!controller.is_active());
+    assert_eq!(
+        runtime
+            .model()
+            .accepted
+            .unwrap()
+            .document
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .battery
+            .as_ref()
+            .unwrap()
+            .angle_deg,
+        0.
+    );
+}
+
+#[test]
 fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
     use boardstudio_core_mechanical::mechanical::change::{BatteryChange, MechanicalChange};
 
     let runtime = new_native_runtime();
     runtime.open_project(battery_test_doc()).unwrap();
     let scope = runtime.scope().unwrap();
-    let (_dom, slot) = mount_controller_dom();
-    let controller = slot.borrow().unwrap();
+    let (_dom, controller, view) = mount_controller_dom();
+    let original = view();
+    let pose = [5., 6., 30., 0., 0., 1., 1.];
+    let (bridge, commands, _reg) = mock_bridge_with_pose(pose);
     let accepted = || runtime.model().accepted.unwrap();
     let start_revision = accepted().document.revision;
     let staged = |controller: PlacementDraftController| {
@@ -149,7 +280,7 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
 
     // Cancel discards the draft with zero revisions.
     controller
-        .begin_instant(&accepted(), &scope, "battery")
+        .begin_instant(&accepted(), &scope, "battery", Some(view), Some(&bridge))
         .unwrap();
     assert!(
         !controller.is_active(),
@@ -159,17 +290,24 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
     moved.at.x += 4.0;
     moved.cable_exit.x += 4.0;
     controller.set_battery(moved).unwrap();
-    controller.discard_instant();
+    assert!(view().section_z_mm.is_some() && view().dim_non_selected);
+    assert!(!view().show_companion_half);
+    controller.discard_instant(Some(view), Some(&bridge));
+    assert_eq!(view(), original);
+    assert_eq!(
+        commands.borrow().last(),
+        Some(&Viewport3dCommand::SetPose(pose))
+    );
     assert!(controller.with_instant(|_| ()).is_none());
     assert_eq!(accepted().document.revision, start_revision);
 
     // Releasing where the drag started commits nothing either.
     controller
-        .begin_instant(&accepted(), &scope, "battery")
+        .begin_instant(&accepted(), &scope, "battery", Some(view), Some(&bridge))
         .unwrap();
     controller.set_battery(battery(controller)).unwrap();
     assert!(matches!(
-        controller.commit_instant(&runtime),
+        controller.commit_instant(&runtime, Some(view), Some(&bridge)),
         Ok(PlacementApplyOutcome::Unchanged)
     ));
     assert_eq!(accepted().document.revision, start_revision);
@@ -177,7 +315,7 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
     for (dx, angle_deg) in [(4.0, 0.0), (0.0, 90.0)] {
         let revision = accepted().document.revision;
         controller
-            .begin_instant(&accepted(), &scope, "battery")
+            .begin_instant(&accepted(), &scope, "battery", Some(view), Some(&bridge))
             .unwrap();
         let mut next = battery(controller);
         next.at.x += dx;
@@ -195,10 +333,11 @@ fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
                 if *at == next.at && *angle == next.angle_deg
         ));
         assert!(matches!(
-            controller.commit_instant(&runtime),
+            controller.commit_instant(&runtime, Some(view), Some(&bridge)),
             Ok(PlacementApplyOutcome::Applied)
         ));
         assert!(controller.with_instant(|_| ()).is_none());
+        assert_eq!(view(), original);
         assert_eq!(accepted().document.revision, revision + 1);
         let saved = accepted()
             .document
@@ -260,7 +399,7 @@ fn session_pins_and_nudges_do_not_mutate_project_doc_and_apply_is_single_undo() 
         )
         .expect("enter succeeds");
     assert!(controller.is_active());
-    assert!(transient_sig.read().translucent_assembly);
+    assert!(transient_sig.read().section_z_mm.is_some());
     assert!(transient_sig.read().force_show_hardware);
 
     // Selecting m1 and nudging right (+0.1 mm) + Shift+Up (+1.0 mm).
@@ -347,8 +486,7 @@ fn external_undo_or_construction_change_marks_stale_and_blocks_apply() {
         })
         .unwrap();
 
-    let (_dom, slot) = mount_controller_dom();
-    let controller = slot.borrow().unwrap();
+    let (_dom, controller, _view) = mount_controller_dom();
     let accepted_v2 = runtime.model().accepted.clone().unwrap();
     controller
         .enter_from_snapshot(&accepted_v2, &scope, 1, None)
@@ -415,8 +553,7 @@ fn regenerate_unpinned_refreshes_half_label_and_part_references() {
         ..runtime.scope().unwrap()
     };
 
-    let (_dom, slot) = mount_controller_dom();
-    let controller = slot.borrow().unwrap();
+    let (_dom, controller, _view) = mount_controller_dom();
     let accepted_v1 = runtime.model().accepted.clone().unwrap();
     controller
         .enter_from_snapshot(&accepted_v1, &left_scope, 1, None)
@@ -508,7 +645,7 @@ fn escape_cancels_draft_without_committing_and_restores_transient_snapshot() {
         )
         .unwrap();
     let _ = controller.set_item_position("m1", Vec2 { x: 30.0, y: 30.0 });
-    assert!(transient_sig.read().translucent_assembly);
+    assert!(transient_sig.read().section_z_mm.is_some());
 
     assert!(controller.handle_keydown(
         "Escape",
@@ -1194,8 +1331,7 @@ fn rail_nudge_mirror_and_unsnapped_magnet_errors_surface_clear_messages() {
     use boardstudio_model::model::{GasketCarrier, GasketStyle, Mount, MountKind, PlateMode};
 
     // 1. Rail length, perpendicular nudge, and fill_rail_run failure reasons.
-    let (_dom, slot) = mount_controller_dom();
-    let mut controller = slot.borrow().unwrap();
+    let (_dom, mut controller, _view) = mount_controller_dom();
 
     let runtime = new_native_runtime();
     let mut short_doc = magnetic_rails_test_doc();

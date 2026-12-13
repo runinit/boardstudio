@@ -457,6 +457,30 @@ fn live_preview_proxies_pose_tint_and_clear_without_touching_picks() {
     assert_eq!(pick_at(&renderer, 0., 4.), "pcb", "proxies never pick");
     assert_eq!(pick_at(&renderer, -5., 4.), "left/sw");
 
+    // Absolute layer height is independent of scene bounds and percentage.
+    // Placement dimming must leave both proxy and obstruction tints intact.
+    for z in [-3.25, 7.5] {
+        renderer
+            .set_state(
+                js_obj([
+                    ("view", "section".into()),
+                    ("sectionPlane", "XY".into()),
+                    ("sectionZMm", z.into()),
+                    ("sectionPosition", 20.into()),
+                    ("dimNonSelected", true.into()),
+                ])
+                .into(),
+            )
+            .unwrap();
+        assert_eq!(renderer.scene.section_clip, Some(Vec4::new(0., 0., 1., z)));
+        assert_ne!(albedo_of(&renderer, "right/sw"), base_right);
+        assert_eq!(proxy_albedo(&renderer), red);
+        assert_eq!(albedo_of(&renderer, "left/sw"), amber);
+    }
+    renderer.set_state(js_obj([]).into()).unwrap();
+    assert_eq!(albedo_of(&renderer, "right/sw"), base_right);
+    assert!(renderer.scene.section_clip.is_none());
+
     // Pose-only frame: proxies retain, highlights clear, unnamed scene resets.
     renderer
         .set_live_preview(frame(&[PROXY], 6.).into())
@@ -697,6 +721,26 @@ fn lazy_edges_shadow_skips_and_handle_updates_preserve_rendering_invariants() {
     );
     let center = renderer.project_points(&[0.0, 0.0, 4.0]).to_vec();
     assert_eq!(center[2], 1.0);
+    assert_eq!(
+        renderer.pick(center[0], center[1]).as_deref(),
+        Some("gasket-handle:h1")
+    );
+    renderer
+        .set_state(
+            js_obj([
+                ("view", "section".into()),
+                ("sectionPlane", "XY".into()),
+                ("sectionZMm", (-2.).into()),
+                ("dimNonSelected", true.into()),
+            ])
+            .into(),
+        )
+        .unwrap();
+    assert!(renderer.scene.handles[0].object.material.section.is_none());
+    assert_eq!(
+        renderer.scene.handles[0].object.material.physical.albedo,
+        Srgba::new(230, 31, 26, 255)
+    );
     assert_eq!(
         renderer.pick(center[0], center[1]).as_deref(),
         Some("gasket-handle:h1")

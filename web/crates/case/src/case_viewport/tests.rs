@@ -40,7 +40,7 @@ fn scene_host() -> Element {
 }
 
 /// Poll the runtime's queued tasks once, as the browser's microtask queue would.
-fn run_queued_tasks(dom: &mut VirtualDom) {
+pub(super) fn run_queued_tasks(dom: &mut VirtualDom) {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     let mut work = std::pin::pin!(dom.wait_for_work());
     let _ = std::future::Future::poll(work.as_mut(), &mut cx);
@@ -426,6 +426,8 @@ fn placement_drag_updates_draft_in_place_without_committing_on_pointerup() {
         runtime: &runtime,
         live_preview: true,
         placement: controller,
+        transient: None,
+        bridge: None,
     };
 
     handle_case_gesture(
@@ -640,6 +642,8 @@ fn magnetic_rail_pointer_drag_updates_draft_on_track_and_cancel_restores() {
         runtime: &runtime,
         live_preview: true,
         placement: controller,
+        transient: None,
+        bridge: None,
     };
 
     let delta = [
@@ -843,6 +847,8 @@ fn edit_gaskets_viewport_handle_click_selects_without_moving_and_edits_length() 
         runtime: &runtime,
         live_preview: true,
         placement: controller,
+        transient: None,
+        bridge: None,
     };
 
     // Pure click (Start -> End at an off-center handle point without Move) selects the
@@ -1195,6 +1201,8 @@ fn failed_mount_drag_surfaces_mount_error_not_gasket_copy() {
         runtime: &runtime,
         live_preview: true,
         placement: controller,
+        transient: None,
+        bridge: None,
     };
 
     handle_case_gesture(
@@ -1365,6 +1373,8 @@ fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
         runtime: &runtime,
         live_preview: false,
         placement: controller,
+        transient: None,
+        bridge: None,
     };
     handle_case_gesture(
         make_ctx(),
