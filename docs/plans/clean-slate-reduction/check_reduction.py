@@ -539,6 +539,7 @@ def main() -> int:
             if count > limit:
                 failures.append(f"{path} has {count} {unit} (limit {limit})")
                 print(f"MAX-FILE-LINES FAIL: {path} has {count} {unit} (limit {limit})")
+            print(f"File ceiling: {path} = {count}/{limit} {unit} [{'PASS' if count <= limit else 'FAIL'}]")
         elif not _covered_by_must_delete(path):
             hint = _regex_path_hint(path, "PATH")
             failures.append(f"File '{path}' not found in tracked files at {args.head}{hint}")
@@ -562,10 +563,22 @@ def main() -> int:
         if hits > limit:
             failures.append(f"Pattern '{pattern}' under {prefix} matched {hits} time(s) (limit {limit})")
             print(f"MAX-PATTERN FAIL: '{pattern}' matched {hits} time(s) under {prefix} (limit {limit})")
+        print(f"Pattern gate: {prefix}:{pattern} = {hits}/{limit} ({len(matched_files)} file(s)) [{'PASS' if hits <= limit else 'FAIL'}]")
 
     for sym in args.forbid_symbol:
-        res = subprocess.run(["git", "grep", "-l", sym, args.head, "--", "*.rs"], capture_output=True, text=True)
-        hits = [line for line in res.stdout.splitlines() if line.strip()]
+        res = subprocess.run(["git", "grep", "-l", "-F", "--", sym, args.head, "--", "*.rs"], capture_output=True, text=True)
+        if res.returncode not in (0, 1):
+            raise subprocess.CalledProcessError(res.returncode, res.args, res.stdout, res.stderr)
+        sym_rx = re.compile(rf"\b{re.escape(sym)}\b")
+        hits = []
+        for line in res.stdout.splitlines():
+            p = line.strip().removeprefix(f"{args.head}:")
+            if not p:
+                continue
+            stripped = _strip_rust_comments_and_strings(git("show", f"{args.head}:{p}"))
+            if sym_rx.search(stripped):
+                hits.append(p)
+        print(f"Forbidden symbol: {sym} = {len(hits)} file(s) [{'PASS' if not hits else 'FAIL'}]")
         if hits:
             failures.append(f"Forbidden symbol '{sym}' found in {len(hits)} file(s): {hits[:3]}")
             print(f"FORBID-SYMBOL FAIL: '{sym}' found in {hits[:3]}")
