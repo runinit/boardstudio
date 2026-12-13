@@ -2164,6 +2164,37 @@ mod tests {
                 contours: Vec::new(),
             })
             .collect();
+        // The compiled upper pad band now arrives via LivePlacementContext
+        // (Track 3 Wave 3A) instead of BodyOp scraping.
+        assembly.live_placement = Some(boardstudio_model::model::LivePlacementContext {
+            effective_board_contours: Vec::new(),
+            outer_shell_contours: Vec::new(),
+            keepouts: Vec::new(),
+            datums: boardstudio_model::model::LiveStackDatums {
+                pcb_bottom: 0.0,
+                plate_bottom: 0.0,
+                suspension_top: 0.0,
+                stack_range: (0.0, 0.0),
+                battery_z_band: None,
+                tray_driver_radius: None,
+                clearance: 0.0,
+                minimum_wall: 0.0,
+                settings_tolerance: 0.0,
+                travel_down: 0.0,
+                travel_up: 0.0,
+                travel_tolerance: 0.0,
+            },
+            closure_spec: None,
+            gasket: Some(boardstudio_model::model::LiveGasketContext {
+                style: boardstudio_model::model::GasketStyle::PoronStrip,
+                pad_inner: 0.0,
+                upper_z_band: Some((5.0, 6.0)),
+                tadpole_stem: None,
+                tower: None,
+            }),
+            magnetic_shell: None,
+            battery_underside_plane: None,
+        });
         let scene = make_scene(assembly);
         let document = TestDoc::new("gasket-proxy").board("board", &[]).build();
         let inputs = effective_inputs(
