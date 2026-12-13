@@ -824,9 +824,9 @@
             "kind": "generated-body",
             "bodyId": "contract-plate",
             "revision": 7,
-            "geometryIdentity": "m1/generated-analysis-v2/5214070f03c90de8996f530860e0870919c7a5ac5fd4f149001cb418e09eceee"
+            "geometryIdentity": "m1/generated-analysis-v2/b79ba5acc3ed7c20f9a41233f3c9de9a878365cd527f4c5aa77f4f99893137fb"
           },
-          "derivationIdentity": "m1/generated-analysis-v2/5214070f03c90de8996f530860e0870919c7a5ac5fd4f149001cb418e09eceee/deflection=default/analytic-generated-v1"
+          "derivationIdentity": "m1/generated-analysis-v2/b79ba5acc3ed7c20f9a41233f3c9de9a878365cd527f4c5aa77f4f99893137fb/deflection=default/analytic-generated-v1"
         },
         "cylinderDefault": {
           "workerGeneration": "fixture-worker-generation-1",
@@ -835,9 +835,9 @@
             "kind": "generated-body",
             "bodyId": "contract-r1-drilled-plate",
             "revision": 7,
-            "geometryIdentity": "m1/generated-analysis-v2/961622be8507971576649092f488a651226d823e44338096a7a65e0910b956de"
+            "geometryIdentity": "m1/generated-analysis-v2/2d0eab161722d91b2258d1e3ef30608805759c145deac89d17ca798fb1323f2f"
           },
-          "derivationIdentity": "m1/generated-analysis-v2/961622be8507971576649092f488a651226d823e44338096a7a65e0910b956de/deflection=default/analytic-generated-v1"
+          "derivationIdentity": "m1/generated-analysis-v2/2d0eab161722d91b2258d1e3ef30608805759c145deac89d17ca798fb1323f2f/deflection=default/analytic-generated-v1"
         },
         "cylinderRefined": {
           "workerGeneration": "fixture-worker-generation-1",
@@ -846,9 +846,9 @@
             "kind": "generated-body",
             "bodyId": "contract-r1-drilled-plate",
             "revision": 7,
-            "geometryIdentity": "m1/generated-analysis-v2/961622be8507971576649092f488a651226d823e44338096a7a65e0910b956de"
+            "geometryIdentity": "m1/generated-analysis-v2/2d0eab161722d91b2258d1e3ef30608805759c145deac89d17ca798fb1323f2f"
           },
-          "derivationIdentity": "m1/generated-analysis-v2/961622be8507971576649092f488a651226d823e44338096a7a65e0910b956de/deflection=3f847ae147ae147b/analytic-generated-v1"
+          "derivationIdentity": "m1/generated-analysis-v2/2d0eab161722d91b2258d1e3ef30608805759c145deac89d17ca798fb1323f2f/deflection=3f847ae147ae147b/analytic-generated-v1"
         }
       },
       "directGeneratedRecipe": {
@@ -1639,17 +1639,17 @@
           "baseFixturePointer": "/preparedBody",
           "replace": {
             "/body/id": "contract-r1-drilled-plate",
-            "/regions/0/mounts": [
-              {
-                "id": "contract-drill",
-                "at": {
-                  "x": 10.0,
-                  "y": 5.0
-                },
-                "kind": "hole",
-                "holeDiameter": 2.0
-              }
-            ]
+            "/body/ops/1": {
+              "op": "subtract-cylinder",
+              "id": "hole:contract-drill",
+              "at": {
+                "x": 10.0,
+                "y": 5.0
+              },
+              "radius": 1.0,
+              "zMin": 0.0,
+              "zMax": 2.0
+            }
           },
           "appliesToCaseIds": [
             "default-r1",

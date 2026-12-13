@@ -21,8 +21,10 @@ const check = (name, ok, detail = '') => checks.push({ name, ok: Boolean(ok), de
 const square = (min, max) => [{ x: min, y: min }, { x: max, y: min }, { x: max, y: max }, { x: min, y: max }];
 const near = (actual, expected, tolerance) => actual.length === expected.length
   && expected.every((value, index) => Math.abs(actual[index] - value) <= tolerance);
-const plate = (revision, z) => ({ revision, body: { id: `p${z}`, name: `p${z}`, boardId: 'b1', kind: 'plate', thickness: 2, clearance: 0, z },
-  regions: [{ outer: square(0, 20), holes: [square(5, 15)], cavities: [], gaskets: [], mounts: [] }] });
+const ring = (points) => ({ start: points[0], segments: points.slice(1).concat([points[0]]).map(end => ({ kind: 'line', end })) });
+const plate = (revision, z) => ({ revision, body: { id: `p${z}`, name: `p${z}`, boardId: 'b1', role: 'plate', thickness: 2, z,
+    ops: [{ op: 'extrude', id: 'stock', outer: ring(square(0, 20)), holes: [ring(square(5, 15))], zMin: z, zMax: z + 2 }] },
+  regions: [{ outer: square(0, 20), holes: [square(5, 15)], cavities: [] }] });
 const rejection = (run) => { try { run(); return null; } catch (error) { return String(error); } };
 const rejectionAsync = async (run) => { try { await run(); return null; } catch (error) { return String(error); } };
 const sha256Hex = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
