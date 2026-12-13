@@ -643,8 +643,6 @@ pub fn plate_case_ir(
             thickness,
             material_id: None,
             z,
-            wall_height: None,
-            wall_thickness: None,
             pcb_source: None,
             ..CaseBody::default()
         },

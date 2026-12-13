@@ -274,8 +274,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(closures.len() >= 2, "{:?}", assembly.diagnostics);
-        let stock_top =
-            top.body.z.unwrap() + top.body.thickness + top.body.wall_height.unwrap_or(0.0);
+        let stock_top = top.body.extrude_z_span().unwrap().1;
         for (at, radius, z_min, z_max) in &closures {
             assert_eq!((*z_min, *z_max), (bottom.body.z.unwrap(), seam));
             assert!(!overlaps_pcb(*at, 2.0 * radius, pcb));

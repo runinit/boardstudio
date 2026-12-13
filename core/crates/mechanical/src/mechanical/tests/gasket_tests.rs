@@ -752,8 +752,7 @@ fn gasket_parting_seam_splits_shells_without_moving_seats() {
     // Shells split at the authored seam while pad seats stay solved.
     let bottom = body(&assembly, "bottom");
     let top = body(&assembly, "top-case");
-    let wall_top =
-        bottom.body.z.unwrap() + bottom.body.thickness + bottom.body.wall_height.unwrap();
+    let wall_top = bottom.body.extrude_z_span().unwrap().1;
     assert_close(wall_top, 5.0);
     assert_close(top.body.z.unwrap(), 5.0);
     for pad in assembly
@@ -844,7 +843,23 @@ fn gasket_two_piece_bezel_margin_and_blocker_shape_the_bezel() {
         assembly.diagnostics
     );
     let bottom = body(&assembly, "bottom");
-    assert_close(bottom.body.wall_thickness.unwrap(), 4.0);
+    let (outer_lo, outer_hi) = crate::geometry2d::contour_bounds(&bottom.contours);
+    let cavity_ring = bottom
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::SubtractPrism { id, ring, .. } if id.starts_with("cavity:") => Some(ring),
+            _ => None,
+        })
+        .expect("bottom cavity ring");
+    let (cav_lo, cav_hi) = crate::geometry2d::points_bounds(
+        &boardstudio_core_kernel::geometry::tessellate_exact_ring(cavity_ring, 0.005),
+    );
+    assert_close(cav_lo.x - outer_lo.x, 4.0);
+    assert_close(outer_hi.x - cav_hi.x, 4.0);
+    assert_close(cav_lo.y - outer_lo.y, 4.0);
+    assert_close(outer_hi.y - cav_hi.y, 4.0);
     // The blocked middle switch stays solid while its neighbors open.
     let top = body(&assembly, "top-case");
     assert!(crate::geometry2d::inside_outline(

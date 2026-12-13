@@ -261,15 +261,7 @@ pub(super) fn closures_and_joints(
         .map_err(geometry_error)?,
         None => placement::closures(config, ctx.contours, outer, ctx.keepouts, wall_height),
     };
-    let bezel_margin = match &config.architecture {
-        EnclosureArchitecture::TopMount { two_piece }
-        | EnclosureArchitecture::BottomMount { two_piece }
-        | EnclosureArchitecture::IntegratedPlate { two_piece } => {
-            config.wall_thickness.max(two_piece.bezel_margin)
-        }
-        EnclosureArchitecture::TwoPiece { spec } => config.wall_thickness.max(spec.bezel_margin),
-        _ => config.wall_thickness,
-    };
+    let bezel_margin = crate::mechanical::rules::effective_wall_thickness(config);
     require_land(
         !precise || closure_anchors.is_some() || !closures.is_empty(),
         "closure-land",

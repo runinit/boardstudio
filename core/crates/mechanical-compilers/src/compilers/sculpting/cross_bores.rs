@@ -1,5 +1,6 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
+use crate::mechanical::rules::effective_wall_thickness;
 /// Cross-bore pilot radius (M2.2 clearance) shared by every side-panel fastener.
 const CROSS_BORE_RADIUS: f64 = 1.1;
 
@@ -204,28 +205,9 @@ fn panel_host(bodies: &[CaseIR], panel_id: &str) -> Option<usize> {
             return None;
         }
         let z0 = shell.body.z.unwrap_or(0.0);
-        let wall = shell.body.wall_height.unwrap_or(0.0);
-        let z1 = z0 + shell.body.thickness + wall;
+        let z1 = z0 + shell.body.thickness + shell.body.wall_height_from_ops();
         (mid_z >= z0 - 1e-6 && mid_z <= z1 + 1e-6).then_some(index)
     })
-}
-
-/// Union of the additive stock `Extrude` spans that build a shell.
-fn stock_extrude_span(ops: &[BodyOp]) -> Option<(f64, f64)> {
-    let mut span: Option<(f64, f64)> = None;
-    for op in ops {
-        if let BodyOp::Extrude { z_min, z_max, .. } = op
-            && z_min.is_finite()
-            && z_max.is_finite()
-            && z_max > z_min
-        {
-            span = Some(match span {
-                Some((lo, hi)) => (lo.min(*z_min), hi.max(*z_max)),
-                None => (*z_min, *z_max),
-            });
-        }
-    }
-    span
 }
 
 /// Wall Z band for cross-bores, derived from the stock `Extrude` spans and the
@@ -234,9 +216,9 @@ fn stock_extrude_span(ops: &[BodyOp]) -> Option<(f64, f64)> {
 /// slab at the bottom and walls above it. Flat stock with no wall band falls
 /// back to the whole extrusion.
 fn bore_stock_band(body: &CaseBody) -> Option<(f64, f64)> {
-    let (stock_lo, stock_hi) = stock_extrude_span(&body.ops).or_else(|| {
+    let (stock_lo, stock_hi) = body.extrude_z_span().or_else(|| {
         let base = body.z?;
-        let top = base + body.thickness + body.wall_height.unwrap_or(0.0);
+        let top = base + body.thickness;
         (top > base).then_some((base, top))
     })?;
     let thickness = body.thickness;
@@ -343,10 +325,7 @@ pub(super) fn apply_side_panel_cross_bores(
             continue;
         };
         let z_margin = CROSS_BORE_RADIUS + 0.4;
-        let wall = shell
-            .body
-            .wall_thickness
-            .unwrap_or(ctx.config.wall_thickness);
+        let wall = effective_wall_thickness(ctx.config);
         if band_hi - band_lo < 2.0 * z_margin || !wall.is_finite() || wall < 1.5 {
             push_warning(
                 diagnostics,
@@ -472,7 +451,6 @@ mod tests {
             role: BodyRole::TopCase,
             thickness: 2.0,
             z: Some(2.0),
-            wall_height: Some(6.0),
             ops: vec![
                 extrude("shell-stock:0", 2.0, 10.0),
                 cavity("cavity:0:0", 2.0, 8.0),
@@ -489,7 +467,6 @@ mod tests {
             role: BodyRole::BottomCase,
             thickness: 2.0,
             z: Some(0.0),
-            wall_height: Some(8.0),
             ops: vec![
                 extrude("shell-stock:0", 0.0, 10.0),
                 cavity("cavity:0:0", 2.0, 10.0),

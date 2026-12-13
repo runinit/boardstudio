@@ -65,8 +65,6 @@ impl ShellBuilder {
             thickness,
             material_id: None,
             z: Some(z),
-            wall_height: None,
-            wall_thickness: None,
             pcb_source: None,
         };
         Ok(Self {
@@ -97,7 +95,6 @@ impl ShellBuilder {
             Some(u) => (Some(u.z_deepest), floor_z - u.z_deepest),
             None => (Some(z_bottom), (floor_z - z_bottom).max(0.0)),
         };
-        let wall_height = Some((wall_top - floor_z).max(0.0));
         let mut ops = Vec::new();
         for (i, (outer, holes)) in group_outer_and_holes(&outer_contours, &id)?
             .into_iter()
@@ -149,8 +146,6 @@ impl ShellBuilder {
             thickness: body_thickness,
             material_id: None,
             z: body_z,
-            wall_height,
-            wall_thickness: Some(wall_thickness),
             pcb_source: None,
         };
         Ok(Self {
@@ -170,8 +165,6 @@ impl ShellBuilder {
         role: BodyRole,
         z_base: f64,
         thickness: f64,
-        wall_height: Option<f64>,
-        wall_thickness: Option<f64>,
         contours: Vec<Contour>,
     ) -> Self {
         let body = CaseBody {
@@ -186,8 +179,6 @@ impl ShellBuilder {
             thickness,
             material_id: None,
             z: Some(z_base),
-            wall_height,
-            wall_thickness,
             pcb_source: None,
         };
         Self {
@@ -366,35 +357,76 @@ impl ShellBuilder {
 
     /// Rewrite the holes of a walled body's stock `Extrude` ops from
     /// adjusted contours (e.g. an opening allowance), keeping every
-    /// extrude's outer, Z span and the body's other ops untouched. The
-    /// i-th extrude takes the holes of the i-th grouped outer contour.
+    /// extrude's outer, Z span and the body's other ops untouched. Each
+    /// extrude is matched 1-to-1 geometrically to a grouped outer contour.
     pub fn rewrite_extrude_holes(
         body: &mut CaseIR,
         new_contours: &[Contour],
     ) -> Result<(), String> {
         let grouped = group_outer_and_holes(new_contours, &body.body.id)?;
-        let extrudes = body
+        let extrude_polys: Vec<(usize, Vec<Vec2>)> = body
             .body
             .ops
             .iter()
-            .filter(|op| matches!(op, BodyOp::Extrude { .. }))
-            .count();
-        if extrudes != grouped.len() {
+            .enumerate()
+            .filter_map(|(op_idx, op)| match op {
+                BodyOp::Extrude { outer, .. } => {
+                    Some((op_idx, crate::geometry::tessellate_exact_ring(outer, 0.005)))
+                }
+                _ => None,
+            })
+            .collect();
+        if extrude_polys.len() != grouped.len() {
             return Err(format!(
-                "Case body '{}' has {extrudes} stock extrudes for {} grouped outlines",
+                "Case body '{}' has {} stock extrudes for {} grouped outlines",
                 body.body.id,
+                extrude_polys.len(),
                 grouped.len()
             ));
         }
-        let mut index = 0usize;
-        for op in body.body.ops.iter_mut() {
-            if let BodyOp::Extrude { holes, .. } = op {
-                let (_, new_holes) = &grouped[index];
-                *holes = new_holes
-                    .iter()
-                    .map(|h| ExactRing::from_polygon(h))
-                    .collect();
-                index += 1;
+        let mut matched_group: Vec<Option<usize>> = vec![None; extrude_polys.len()];
+        let mut used_group = vec![false; grouped.len()];
+        // Pass 1: exact outer ring match.
+        for (slot, (_, extrude_poly)) in extrude_polys.iter().enumerate() {
+            if let Some(gi) = (0..grouped.len()).find(|&gi| {
+                !used_group[gi] && crate::geometry2d::same_ring_points(extrude_poly, &grouped[gi].0)
+            }) {
+                used_group[gi] = true;
+                matched_group[slot] = Some(gi);
+            }
+        }
+        // Pass 2: unique overlap match for CNC-relieved outer contours.
+        for (slot, (_, extrude_poly)) in extrude_polys.iter().enumerate() {
+            if matched_group[slot].is_some() {
+                continue;
+            }
+            let candidates: Vec<usize> = (0..grouped.len())
+                .filter(|&gi| {
+                    !used_group[gi] && crate::geometry2d::overlaps(extrude_poly, &grouped[gi].0)
+                })
+                .collect();
+            if candidates.len() != 1 {
+                return Err(format!(
+                    "Case body '{}' stock extrude {} matched {} grouped outlines (expected 1)",
+                    body.body.id,
+                    slot,
+                    candidates.len()
+                ));
+            }
+            let gi = candidates[0];
+            used_group[gi] = true;
+            matched_group[slot] = Some(gi);
+        }
+        for (slot, (op_idx, _)) in extrude_polys.iter().enumerate() {
+            let gi = matched_group[slot].ok_or_else(|| {
+                format!(
+                    "Case body '{}' stock extrude {} failed to match a grouped outline",
+                    body.body.id, slot
+                )
+            })?;
+            if let BodyOp::Extrude { holes, .. } = &mut body.body.ops[*op_idx] {
+                holes.clear();
+                holes.extend(grouped[gi].1.iter().map(|h| ExactRing::from_polygon(h)));
             }
         }
         // Keep the body's existing outer contours (a CNC-relieved outline
@@ -569,6 +601,122 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_extrude_holes_matches_reordered_and_cnc_relieved_shells() {
+        let left_widened = rectangle(-1.0, -1.0, 12.0, 12.0);
+        let left_nominal = rectangle(0.0, 0.0, 10.0, 10.0);
+        let mut left_hole = rectangle(2.0, 2.0, 4.0, 4.0);
+        left_hole.hole = true;
+
+        let right_nominal = rectangle(30.0, 0.0, 40.0, 10.0);
+        let mut right_hole = rectangle(32.0, 2.0, 36.0, 6.0);
+        right_hole.hole = true;
+
+        // Ops carry [right, left] while new_contours arrives in [left, right] order.
+        let mut builder = ShellBuilder::multi_band_shell(
+            1,
+            "plate",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            0.0,
+            2.0,
+            vec![right_nominal.clone(), left_widened.clone()],
+        );
+        builder
+            .extrude_band(
+                "shell-stock",
+                std::slice::from_ref(&right_nominal),
+                0.0,
+                2.0,
+            )
+            .unwrap();
+        builder
+            .extrude_band("shell-stock", std::slice::from_ref(&left_widened), 0.0, 2.0)
+            .unwrap();
+        let mut ir = builder.build();
+
+        ShellBuilder::rewrite_extrude_holes(
+            &mut ir,
+            &[
+                left_nominal,
+                left_hole.clone(),
+                right_nominal.clone(),
+                right_hole.clone(),
+            ],
+        )
+        .unwrap();
+
+        let extrudes: Vec<&BodyOp> = ir
+            .body
+            .ops
+            .iter()
+            .filter(|op| matches!(op, BodyOp::Extrude { .. }))
+            .collect();
+        assert_eq!(extrudes.len(), 2);
+        let BodyOp::Extrude {
+            outer: right_out,
+            holes: right_holes,
+            ..
+        } = extrudes[0]
+        else {
+            unreachable!()
+        };
+        let BodyOp::Extrude {
+            outer: left_out,
+            holes: left_holes,
+            ..
+        } = extrudes[1]
+        else {
+            unreachable!()
+        };
+        assert_eq!(*right_out, ExactRing::from_polygon(&right_nominal.points));
+        assert_eq!(right_holes.len(), 1);
+        assert!(crate::geometry2d::same_ring_points(
+            &crate::geometry::tessellate_exact_ring(&right_holes[0], 0.005),
+            &right_hole.points
+        ));
+        assert_eq!(*left_out, ExactRing::from_polygon(&left_widened.points));
+        assert_eq!(left_holes.len(), 1);
+        assert!(crate::geometry2d::same_ring_points(
+            &crate::geometry::tessellate_exact_ring(&left_holes[0], 0.005),
+            &left_hole.points
+        ));
+    }
+
+    #[test]
+    fn rewrite_extrude_holes_errors_atomically_on_unmatched_outer() {
+        let left = rectangle(0.0, 0.0, 10.0, 10.0);
+        let mut left_hole = rectangle(2.0, 2.0, 4.0, 4.0);
+        left_hole.hole = true;
+        let right = rectangle(30.0, 0.0, 40.0, 10.0);
+        let disjoint = rectangle(100.0, 0.0, 110.0, 10.0);
+        let mut disjoint_hole = rectangle(102.0, 2.0, 106.0, 6.0);
+        disjoint_hole.hole = true;
+
+        let ir = ShellBuilder::flat_plate(
+            1,
+            "plate",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            0.0,
+            2.0,
+            vec![left.clone(), left_hole.clone(), right.clone()],
+        )
+        .unwrap()
+        .build();
+        let original = ir.clone();
+        let mut candidate = ir;
+        let err = ShellBuilder::rewrite_extrude_holes(
+            &mut candidate,
+            &[left, left_hole, disjoint, disjoint_hole],
+        )
+        .unwrap_err();
+        assert!(err.contains("matched 0 grouped outlines"), "{err}");
+        assert_eq!(candidate, original, "body must remain unmutated on error");
+    }
+
+    #[test]
     fn walled_tub_emits_stock_and_cavity() {
         let contours = vec![rectangle(0.0, 0.0, 10.0, 10.0)];
         let builder = ShellBuilder::walled_tub(
@@ -611,8 +759,6 @@ mod tests {
             BodyRole::TopCase,
             0.0,
             2.0,
-            Some(3.0),
-            Some(1.0),
             contours.clone(),
         );
         let ir = builder.build();

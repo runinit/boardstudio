@@ -127,6 +127,23 @@ pub fn body_process_method<'a>(
     body_process_record(config, part_id).map_or(&config.method, |process| &process.method)
 }
 
+/// Effective outer housing wall thickness (mm) taking bezel margins into account.
+pub fn effective_wall_thickness(config: &MechanicalConfiguration) -> f64 {
+    match &config.architecture {
+        EnclosureArchitecture::TwoPiece { spec }
+        | EnclosureArchitecture::TopMount { two_piece: spec }
+        | EnclosureArchitecture::BottomMount { two_piece: spec }
+        | EnclosureArchitecture::IntegratedPlate { two_piece: spec } => {
+            config.wall_thickness.max(spec.bezel_margin)
+        }
+        EnclosureArchitecture::Gasket {
+            two_piece: Some(spec),
+            ..
+        } => config.wall_thickness.max(spec.bezel_margin),
+        _ => config.wall_thickness,
+    }
+}
+
 /// Whether a definition (optionally specialized by a part's generator parameters) is a switch.
 pub fn is_switch_definition(
     definition: &PartDefinition,

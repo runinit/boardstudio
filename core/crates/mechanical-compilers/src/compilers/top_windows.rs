@@ -18,6 +18,7 @@ use crate::mechanical::clearance::resolve_top_interfaces;
 use crate::mechanical::datums::{body_ops_z_span, body_z_span};
 use crate::mechanical::keepouts::edge_distance;
 use crate::mechanical::profiles::transform_part_points;
+use crate::mechanical::rules::effective_wall_thickness;
 use crate::mechanical::types::case_finding;
 use crate::model::*;
 
@@ -500,9 +501,7 @@ fn roof_band(body: &CaseIR) -> Option<(f64, f64)> {
         // (two-piece or integrated plate) or the full shell height (gasket),
         // so anchor the band to the stock top instead of stacking slab below
         // wall like a tray.
-        let wall = body.body.wall_height.unwrap_or(0.0);
-        let top =
-            body_ops_z_span(&body.body.ops).map_or(z + thickness + wall.max(0.0), |(_, hi)| hi);
+        let top = body_ops_z_span(&body.body.ops).map_or(z + thickness, |(_, hi)| hi);
         if !top.is_finite() || top <= z {
             return None;
         }
@@ -510,7 +509,7 @@ fn roof_band(body: &CaseIR) -> Option<(f64, f64)> {
     }
     match body.body.role {
         BodyRole::BottomCase => {
-            let wall = body.body.wall_height.unwrap_or(0.0);
+            let wall = body.body.wall_height_from_ops();
             if !wall.is_finite() || wall <= 0.0 {
                 return None;
             }
@@ -556,7 +555,7 @@ fn rim_overlaps_aperture(
     if aperture.len() < 3 {
         return false;
     }
-    let wall = body.body.wall_thickness.unwrap_or(config.wall_thickness);
+    let wall = effective_wall_thickness(config);
     let reach = if wall.is_finite() { wall.max(0.0) } else { 0.0 };
     body.contours.iter().filter(|ring| !ring.hole).any(|ring| {
         aperture.iter().any(|vertex| {

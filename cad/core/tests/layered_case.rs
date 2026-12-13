@@ -141,7 +141,6 @@ fn tray(outer: &[Vec2], holes: &[Vec<Vec2>], cavities: Vec<ExactRing>) -> Vec<Bo
 fn tray_ir(ops: Vec<BodyOp>) -> PreparedCaseIR {
     let mut input = ops_body_ir("tray", BodyRole::BottomCase, ops);
     input.body.thickness = 2.;
-    input.body.wall_height = Some(4.);
     input
 }
 

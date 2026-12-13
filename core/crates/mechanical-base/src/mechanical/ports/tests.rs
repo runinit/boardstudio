@@ -52,6 +52,13 @@ fn walled_body(
     wall_height: Option<f64>,
     thickness: f64,
 ) -> CaseIR {
+    let contours = vec![rectangle(-10.0, -10.0, 10.0, 10.0)];
+    let z_max = z + thickness + wall_height.unwrap_or(0.0);
+    let ops = if z_max > z {
+        crate::case::grouped_extrude_ops(&contours, id, "shell-stock", z, z_max).unwrap()
+    } else {
+        Vec::new()
+    };
     CaseIR {
         revision: 7,
         body: CaseBody {
@@ -59,12 +66,12 @@ fn walled_body(
             name: id.into(),
             role,
             z: Some(z),
-            wall_height,
             thickness,
+            ops,
             board_id: "board".into(),
             ..CaseBody::default()
         },
-        contours: vec![rectangle(-10.0, -10.0, 10.0, 10.0)],
+        contours,
     }
 }
 
@@ -86,6 +93,7 @@ fn seam_port() -> CaseOpening {
 fn insert_body() -> CaseIR {
     let mut slot = walled_body("usb-insert", BodyRole::PortInsert, 0.0, None, 0.0);
     slot.body.z = None;
+    slot.body.ops.clear();
     slot.contours = Vec::new();
     slot
 }
@@ -453,7 +461,7 @@ fn seam_ports_split_across_two_bodies_with_exact_clips() {
     assert_eq!(top.len(), 1);
     assert_eq!(top[0].1, 3.5);
     assert_eq!(top[0].2, 6.0);
-    assert!(bodies[2].body.ops.is_empty());
+    assert!(cuts(&bodies[2]).is_empty());
 }
 
 #[test]
@@ -531,7 +539,7 @@ fn degenerate_ports_do_not_split() {
         &configuration("board"),
         &mut findings,
     );
-    assert!(bodies.iter().all(|body| body.body.ops.is_empty()));
+    assert!(bodies.iter().all(|body| cuts(body).is_empty()));
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:auto-port-skipped:mcu");
 }
@@ -557,7 +565,7 @@ fn unreachable_ports_warn_and_cut_nothing() {
         &configuration("board"),
         &mut findings,
     );
-    assert!(bodies.iter().all(|body| body.body.ops.is_empty()));
+    assert!(bodies.iter().all(|body| cuts(body).is_empty()));
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].id, "mechanical:auto-port-skipped:mcu");
     assert!(findings[0].message.contains("0.5 mm"));
@@ -706,7 +714,7 @@ fn invalid_inserts_keep_exact_pockets() {
     assert_eq!(findings[0].id, "mechanical:port-insert-invalid:usb-insert");
     assert_eq!(ring_points(cuts(&bodies[0])[0].0), seam_port().points);
     assert!(bodies[2].contours.is_empty());
-    assert!(bodies[2].body.ops.is_empty());
+    assert!(cuts(&bodies[2]).is_empty());
 }
 
 #[test]

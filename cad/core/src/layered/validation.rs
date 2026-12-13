@@ -113,13 +113,7 @@ pub(super) fn check_coordinates(input: &PreparedCaseIR) -> Result<(), String> {
     let context = "coordinates";
     check_pose(context, &body.pose)?;
     let base = body.z.unwrap_or(0.);
-    check_values(
-        context,
-        [base, body.thickness, base + body.thickness]
-            .into_iter()
-            .chain(body.wall_height)
-            .chain(body.wall_thickness),
-    )?;
+    check_values(context, [base, body.thickness, base + body.thickness])?;
     for (index, region) in input.regions.iter().enumerate() {
         let context = format!("{context}, region {index}");
         let rings = [&region.outer].into_iter().chain(&region.holes);

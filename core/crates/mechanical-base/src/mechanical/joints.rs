@@ -823,18 +823,11 @@ impl JointShellSpan {
         // Flat plates ignore nominal wall values; lids (including integrated
         // plate frames) hang bosses from the roof slab while trays rise them
         // from the floor slab.
-        let wall_height = if body.is_flat_plate() {
-            0.0
-        } else {
-            body.wall_height
-                .filter(|h| h.is_finite() && *h > 0.0)
-                .unwrap_or(0.0)
-        };
         Self {
             is_lid: body.is_lid_shell(),
             base: body.z.unwrap_or(0.0),
             thickness: body.thickness,
-            wall_height,
+            wall_height: body.wall_height_from_ops(),
         }
     }
 }
@@ -1211,7 +1204,7 @@ mod tests {
         .build()
     }
 
-    fn ops_lid(id: &str, z_base: f64, thickness: f64, wall_height: f64, stock_top: f64) -> CaseIR {
+    fn ops_lid(id: &str, z_base: f64, thickness: f64, stock_top: f64) -> CaseIR {
         let mut shell = ShellBuilder::multi_band_shell(
             0,
             id,
@@ -1220,8 +1213,6 @@ mod tests {
             BodyRole::TopCase,
             z_base,
             thickness,
-            Some(wall_height),
-            Some(2.0),
             vec![rectangle(0.0, 0.0, 60.0, 40.0)],
         );
         shell
@@ -1389,7 +1380,7 @@ mod tests {
         cfg.method = PlateMethod::Printed;
         let bodies = vec![
             ops_plate("plate", 3.5, 2.5),
-            ops_lid("top-case", 5.0, 3.0, 6.0, 14.0),
+            ops_lid("top-case", 5.0, 3.0, 14.0),
         ];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-1", "top-case", vec!["plate"]);
         joint.needs_pcb_hole = false;
@@ -1787,7 +1778,7 @@ mod tests {
         let mut cfg = config();
         cfg.method = PlateMethod::Printed;
         // Lid walls span [2, 8] (`wall_z_max = 8`), roof slab spans [8, 10].
-        let bodies = vec![ops_lid("top-case", 2.0, 2.0, 6.0, 10.0)];
+        let bodies = vec![ops_lid("top-case", 2.0, 2.0, 10.0)];
         let mut joint = base_joint(JointKind::TopMountScrew, "top-boss", "top-case", vec![]);
         joint.z_from = 5.0;
         joint.z_to = 8.0;
@@ -2077,7 +2068,7 @@ mod tests {
     #[test]
     fn integrated_lid_plate_hangs_closure_boss_from_roof_and_drills_full_stock() {
         let cfg = config();
-        let mut lid_plate = ops_lid("plate", -4.6, 1.5, 8.1, 5.0);
+        let mut lid_plate = ops_lid("plate", -4.6, 1.5, 5.0);
         lid_plate.body.role = BodyRole::Plate;
         let bodies = vec![lid_plate];
         let mut joint = base_joint(JointKind::ClosureScrew, "closure-1", "plate", vec![]);

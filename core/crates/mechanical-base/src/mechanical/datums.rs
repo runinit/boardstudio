@@ -43,7 +43,7 @@ pub fn gasket_seam_z(plate_top: f64, foam: &GasketFoam) -> f64 {
 pub fn plate_stock_range(body: &CaseBody) -> (f64, f64) {
     let base = body.z.unwrap_or(0.0);
     let bottom = if body.is_lid_shell() {
-        base + body.wall_height.unwrap_or(0.0)
+        base + body.wall_height_from_ops()
     } else {
         base
     };
@@ -66,20 +66,14 @@ pub fn effective_gasket_travel(config: &MechanicalConfiguration) -> (f64, f64, f
         })
 }
 
-/// Vertical span a body occupies: `[z, z + thickness + wall_height]` for walled
-/// bodies (matching CAD `layered.rs` and `part_descriptor_for_body`), or
-/// `[z, z + thickness]` for planar plates.
+/// Vertical span a body occupies: `[z_min, z_max]` across its additive
+/// `BodyOp`s, falling back to `[z, z + thickness]` when ops are empty.
 pub fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
     if let Some(span) = body_ops_z_span(&body.body.ops) {
         return Some(span);
     }
     let z = body.body.z?;
-    let wall_height = if body.body.is_flat_plate() {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
-    let top = z + body.body.thickness + wall_height;
+    let top = z + body.body.thickness;
     (top > z).then_some((z, top))
 }
 
@@ -90,12 +84,7 @@ pub fn body_z_span_or_zero(body: &CaseIR) -> (f64, f64) {
         return span;
     }
     let base = body.body.z.unwrap_or(0.0);
-    let wall = if body.body.is_flat_plate() {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
-    (base, base + body.body.thickness + wall)
+    (base, base + body.body.thickness)
 }
 
 /// Derive the stock Z span `(z_min, z_max)` of a body from its additive

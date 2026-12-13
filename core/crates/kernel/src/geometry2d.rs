@@ -867,7 +867,7 @@ pub fn same_ring(a: &Contour, b: &Contour) -> bool {
     a.hole == b.hole && same_ring_points(&a.points, &b.points)
 }
 
-pub(crate) fn same_ring_points(a: &[Vec2], b: &[Vec2]) -> bool {
+pub fn same_ring_points(a: &[Vec2], b: &[Vec2]) -> bool {
     fn without_closing_point(points: &[Vec2]) -> &[Vec2] {
         if points.len() > 1 && points.first() == points.last() {
             &points[..points.len() - 1]

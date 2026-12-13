@@ -62,8 +62,6 @@ fn same_body(a: &CaseBody, b: &CaseBody) -> bool {
         thickness: a_thickness,
         material_id: _,
         z: a_z,
-        wall_height: a_wall_height,
-        wall_thickness: a_wall_thickness,
         pcb_source: a_pcb_source,
     } = a;
     let CaseBody {
@@ -78,8 +76,6 @@ fn same_body(a: &CaseBody, b: &CaseBody) -> bool {
         thickness: b_thickness,
         material_id: _,
         z: b_z,
-        wall_height: b_wall_height,
-        wall_thickness: b_wall_thickness,
         pcb_source: b_pcb_source,
     } = b;
     a_role == b_role
@@ -89,8 +85,6 @@ fn same_body(a: &CaseBody, b: &CaseBody) -> bool {
         && a_allow_multi_shell == b_allow_multi_shell
         && a_thickness == b_thickness
         && a_z == b_z
-        && a_wall_height == b_wall_height
-        && a_wall_thickness == b_wall_thickness
         && a_pcb_source == b_pcb_source
 }
 

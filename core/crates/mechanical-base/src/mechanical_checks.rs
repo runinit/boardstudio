@@ -861,8 +861,6 @@ mod tests {
             BodyRole::Plate,
             -4.6,
             1.5,
-            Some(8.1),
-            Some(8.0),
             vec![outer.clone(), hole.clone()],
         );
         builder

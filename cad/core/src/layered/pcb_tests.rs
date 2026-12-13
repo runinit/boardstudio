@@ -1004,8 +1004,6 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
                 thickness: 1.6,
                 material_id: None,
                 z: None,
-                wall_height: None,
-                wall_thickness: None,
                 pcb_source: Some(CasePcbSource {
                     contours: vec![CasePcbSourceContour {
                         id: "outer".into(),
@@ -1137,8 +1135,6 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
                 thickness: 1.6,
                 material_id: None,
                 z: None,
-                wall_height: None,
-                wall_thickness: None,
                 pcb_source: Some(CasePcbSource {
                     contours: vec![CasePcbSourceContour {
                         id: "outer".into(),

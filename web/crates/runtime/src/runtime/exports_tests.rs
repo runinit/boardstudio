@@ -246,8 +246,6 @@ fn synthetic_body(id: &str, role: BodyRole, outer_points: usize) -> PreparedCase
             thickness: 2.0,
             material_id: None,
             z: None,
-            wall_height: None,
-            wall_thickness: None,
             pcb_source: None,
         },
         regions: vec![PreparedCaseRegion {

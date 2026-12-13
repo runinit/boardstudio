@@ -135,8 +135,6 @@ fn ops_top_seed(harness: &Harness, z_base: f64) -> CaseIR {
         BodyRole::TopCase,
         z_base,
         2.0,
-        Some(6.0),
-        Some(2.0),
         harness.contours.clone(),
     );
     shell
@@ -836,6 +834,9 @@ fn walled_seed(
     wall_height: f64,
     contours: &[Contour],
 ) -> CaseIR {
+    let ops =
+        crate::case::grouped_extrude_ops(contours, id, "shell-stock", z, z + 2.0 + wall_height)
+            .unwrap();
     CaseIR {
         revision,
         body: CaseBody {
@@ -843,9 +844,8 @@ fn walled_seed(
             name: id.into(),
             role,
             z: Some(z),
-            wall_height: Some(wall_height),
-            wall_thickness: Some(2.0),
             thickness: 2.0,
+            ops,
             board_id: "board".into(),
             ..CaseBody::default()
         },

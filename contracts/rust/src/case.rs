@@ -998,10 +998,6 @@ pub struct CaseBody {
     pub material_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub z: Option<f64>,
-    #[serde(rename = "wallHeight", skip_serializing_if = "Option::is_none")]
-    pub wall_height: Option<f64>,
-    #[serde(rename = "wallThickness", skip_serializing_if = "Option::is_none")]
-    pub wall_thickness: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcb_source: Option<CasePcbSource>,
 }
@@ -1009,9 +1005,9 @@ pub struct CaseBody {
 impl CaseBody {
     /// Whether this body is a flat switch plate (no hanging enclosure walls).
     ///
-    /// Rigid integrated plate frames carry `BodyRole::Plate` with positive
-    /// `wall_height` (or walled shell/cavity ops), so they behave as a lid
-    /// shell rather than a flat sheet.
+    /// Rigid integrated plate frames carry `BodyRole::Plate` with walled
+    /// shell or cavity ops, so they behave as a lid shell rather than a flat
+    /// sheet.
     pub fn is_flat_plate(&self) -> bool {
         self.role == BodyRole::Plate && !self.plate_has_walls()
     }
@@ -1026,13 +1022,7 @@ impl CaseBody {
         }
     }
 
-    // Wall detection prefers the typed `wall_height` metadata; the op-ID
-    // and stock-height checks are a fallback for fixtures and imported
-    // bodies that carry walled shell ops without that metadata.
     fn plate_has_walls(&self) -> bool {
-        if self.wall_height.is_some_and(|h| h.is_finite() && h > 0.0) {
-            return true;
-        }
         self.ops.iter().any(|op| match op {
             BodyOp::SubtractPrism { id, .. } => id.starts_with("cavity:"),
             BodyOp::Extrude { z_min, z_max, .. } => {
@@ -1043,6 +1033,39 @@ impl CaseBody {
             }
             _ => false,
         })
+    }
+
+    /// Union of `(z_min, z_max)` across this body's finite stock `BodyOp::Extrude` ops.
+    pub fn extrude_z_span(&self) -> Option<(f64, f64)> {
+        let mut span: Option<(f64, f64)> = None;
+        for op in &self.ops {
+            if let BodyOp::Extrude { z_min, z_max, .. } = op
+                && z_min.is_finite()
+                && z_max.is_finite()
+                && z_max > z_min
+            {
+                span = Some(match span {
+                    Some((lo, hi)) => (lo.min(*z_min), hi.max(*z_max)),
+                    None => (*z_min, *z_max),
+                });
+            }
+        }
+        span
+    }
+
+    /// Wall-band height derived from stock `BodyOp::Extrude` ops above the floor/roof
+    /// slab thickness (returns `0.0` for flat plates or bodies without extrude stock).
+    /// Anchors to `self.z` when finite so tilted shells with pre-extended lower stock
+    /// (`z_deepest - 1.0`) do not inflate wall height by the clip margin.
+    pub fn wall_height_from_ops(&self) -> f64 {
+        if self.is_flat_plate() || !self.thickness.is_finite() || self.thickness < 0.0 {
+            return 0.0;
+        }
+        let Some((lo, hi)) = self.extrude_z_span() else {
+            return 0.0;
+        };
+        let base = self.z.filter(|z| z.is_finite()).unwrap_or(lo);
+        (hi - (base + self.thickness)).max(0.0)
     }
 }
 
@@ -1060,8 +1083,6 @@ impl Default for CaseBody {
             thickness: 0.0,
             material_id: None,
             z: None,
-            wall_height: None,
-            wall_thickness: None,
             pcb_source: None,
         }
     }
@@ -1185,28 +1206,40 @@ mod tests {
         };
         assert!(flat.is_flat_plate());
         assert!(!flat.is_lid_shell());
+        assert_eq!(flat.extrude_z_span(), None);
+        assert_eq!(flat.wall_height_from_ops(), 0.0);
 
-        let integrated_with_wall_height = CaseBody {
+        let triangle = [
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 10.0, y: 0.0 },
+            Vec2 { x: 10.0, y: 10.0 },
+        ];
+        let integrated_from_cavity = CaseBody {
             id: "plate".into(),
             role: BodyRole::Plate,
             thickness: 1.5,
-            wall_height: Some(8.1),
+            ops: vec![BodyOp::SubtractPrism {
+                id: "cavity:0:0".into(),
+                ring: ExactRing::from_polygon(&triangle),
+                z_min: -4.6,
+                z_max: 3.5,
+                semantic: None,
+            }],
             ..CaseBody::default()
         };
-        assert!(!integrated_with_wall_height.is_flat_plate());
-        assert!(integrated_with_wall_height.is_lid_shell());
+        assert!(!integrated_from_cavity.is_flat_plate());
+        assert!(integrated_from_cavity.is_lid_shell());
+        assert_eq!(integrated_from_cavity.extrude_z_span(), None);
+        assert_eq!(integrated_from_cavity.wall_height_from_ops(), 0.0);
 
         let integrated_from_ops = CaseBody {
             id: "plate".into(),
             role: BodyRole::Plate,
             thickness: 1.5,
+            z: Some(-4.6),
             ops: vec![BodyOp::Extrude {
                 id: "shell-stock:0".into(),
-                outer: ExactRing::from_polygon(&[
-                    Vec2 { x: 0.0, y: 0.0 },
-                    Vec2 { x: 10.0, y: 0.0 },
-                    Vec2 { x: 10.0, y: 10.0 },
-                ]),
+                outer: ExactRing::from_polygon(&triangle),
                 holes: vec![],
                 z_min: -4.6,
                 z_max: 5.0,
@@ -1216,6 +1249,26 @@ mod tests {
         };
         assert!(!integrated_from_ops.is_flat_plate());
         assert!(integrated_from_ops.is_lid_shell());
+        assert_eq!(integrated_from_ops.extrude_z_span(), Some((-4.6, 5.0)));
+        assert!((integrated_from_ops.wall_height_from_ops() - 8.1).abs() < 1e-9);
+
+        let tilted_preextended = CaseBody {
+            id: "bottom".into(),
+            role: BodyRole::BottomCase,
+            thickness: 2.0,
+            z: Some(-5.0),
+            ops: vec![BodyOp::Extrude {
+                id: "shell-stock:0".into(),
+                outer: ExactRing::from_polygon(&triangle),
+                holes: vec![],
+                z_min: -6.0,
+                z_max: 3.0,
+                semantic: None,
+            }],
+            ..CaseBody::default()
+        };
+        assert_eq!(tilted_preextended.extrude_z_span(), Some((-6.0, 3.0)));
+        assert!((tilted_preextended.wall_height_from_ops() - 6.0).abs() < 1e-9);
 
         let top_case = CaseBody {
             id: "top-case".into(),
@@ -1231,8 +1284,8 @@ mod tests {
     fn missing_role_defaults_to_plate_and_ignores_legacy_kind() {
         // Pre-cutover documents carried `kind` instead of a typed `role`. The
         // field is simply absent from the new shape, so serde's `#[default]`
-        // must resolve it to `Plate`; `kind` stays an ignored unknown field and
-        // is intentionally not mapped onto `role`.
+        // must resolve it to `Plate`; `kind` and legacy `wallHeight` stay
+        // ignored unknown fields and are intentionally not mapped.
         let legacy = json!({
             "id": "old", "name": "Old", "boardId": "main", "kind": "tray",
             "thickness": 2.0,
@@ -1240,6 +1293,5 @@ mod tests {
         });
         let body: CaseBody = serde_json::from_value(legacy).unwrap();
         assert_eq!(body.role, BodyRole::Plate);
-        assert_eq!(body.wall_height, Some(12.0));
     }
 }

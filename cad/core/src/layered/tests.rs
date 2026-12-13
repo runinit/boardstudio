@@ -225,7 +225,6 @@ fn tray_input() -> PreparedCaseIR {
     let mut input = plate();
     input.body.role = BodyRole::Plate;
     input.body.thickness = 2.;
-    input.body.wall_height = Some(4.);
     input.body.ops = vec![
         extrude("tray", exact_rect(0., 0., 20., 16.), 0., 6.),
         subtract_prism("cavity-0", exact_rect(2., 2., 18., 14.), 2., 6.),

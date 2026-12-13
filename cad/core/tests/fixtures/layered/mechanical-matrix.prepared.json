@@ -63,7 +63,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallThickness": 8.0,
             "z": 3.5
           },
           "regions": [],
@@ -173,8 +172,6 @@
             ],
             "role": "bottom-case",
             "thickness": 3.0,
-            "wallHeight": 9.6,
-            "wallThickness": 8.0,
             "z": -4.6
           },
           "regions": [],
@@ -232,7 +229,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 8.0,
             "z": 0.0
           },
           "regions": [],
@@ -382,8 +378,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallHeight": 8.1,
-            "wallThickness": 8.0,
             "z": -4.6
           },
           "regions": [],
@@ -484,7 +478,6 @@
             ],
             "role": "bottom-case",
             "thickness": 3.0,
-            "wallThickness": 8.0,
             "z": -7.6
           },
           "regions": [],
@@ -542,7 +535,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 8.0,
             "z": 0.0
           },
           "regions": [],
@@ -692,8 +684,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallHeight": 5.1,
-            "wallThickness": 8.0,
             "z": -1.5999999999999996
           },
           "regions": [],
@@ -772,7 +762,6 @@
             ],
             "role": "bottom-case",
             "thickness": 3.0,
-            "wallThickness": 8.0,
             "z": -4.6
           },
           "regions": [],
@@ -830,7 +819,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 8.0,
             "z": 0.0
           },
           "regions": [],
@@ -1838,7 +1826,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallThickness": 2.0,
             "z": 3.5
           },
           "regions": [],
@@ -3429,8 +3416,6 @@
             ],
             "role": "bottom-case",
             "thickness": 2.9999999999999996,
-            "wallHeight": 8.55,
-            "wallThickness": 2.0,
             "z": -4.85
           },
           "regions": [],
@@ -3936,7 +3921,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 2.0,
             "z": 0.0
           },
           "regions": [],
@@ -4475,8 +4459,6 @@
             ],
             "role": "top-case",
             "thickness": 3.6500000000000004,
-            "wallHeight": 3.6500000000000004,
-            "wallThickness": 2.0,
             "z": 6.7
           },
           "regions": [],
