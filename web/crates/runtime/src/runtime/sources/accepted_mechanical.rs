@@ -288,8 +288,13 @@ impl Runtime {
     async fn call_worker_json<J: WorkerJob, Resp: serde::de::DeserializeOwned>(
         lane: &WorkerLane<MechanicalWorker, J>,
         session_epoch: boardstudio_application::SessionEpoch,
-        (encode_span, rtt_span, decode_span): (&'static str, &'static str, &'static str),
-        decode_error: &'static str,
+        // Perf span names, then the decode-failure message prefix.
+        (encode_span, rtt_span, decode_span, decode_error): (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+        ),
         alert_on_reply_error: impl Fn(&str),
         first: Option<Box<dyn FnOnce(js_sys::ArrayBuffer)>>,
         encode: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -353,8 +358,12 @@ impl Runtime {
             Self::call_worker_json(
                 &self.worker_lanes.mechanical,
                 accepted.session_epoch,
-                ("bs:mech_encode", "bs:mech_rtt", "bs:mech_decode"),
-                "Invalid mechanical worker output",
+                (
+                    "bs:mech_encode",
+                    "bs:mech_rtt",
+                    "bs:mech_decode",
+                    "Invalid mechanical worker output",
+                ),
                 |error| {
                     if let Some(prefix) = mechanical_reply_error_alert(
                         foreground,
@@ -671,8 +680,8 @@ impl Runtime {
                 "bs:preview_pcb_encode",
                 "bs:preview_pcb_worker_rtt",
                 "bs:preview_pcb_decode",
+                "Invalid mechanical worker PCB preview output",
             ),
-            "Invalid mechanical worker PCB preview output",
             |_| {},
             None,
             || {
