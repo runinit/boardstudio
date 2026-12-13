@@ -14,14 +14,17 @@ use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 use std::collections::BTreeMap;
 
+use super::mounts;
 use crate::geometry::part_to_world;
-use crate::geometry2d::{add, centered_rect, convex_hull, distance, inside_outline, points_bounds, regular_polygon, scale, sub};
+use crate::geometry2d::{
+    add, centered_rect, convex_hull, distance, inside_outline, points_bounds, regular_polygon,
+    scale, sub,
+};
 use crate::mechanical::clearance::overlaps_pcb;
 use crate::mechanical::keepouts::{KeepoutKind, edge_distance};
+use crate::mechanical::placement;
 use crate::mechanical::profiles::is_switch_position;
 use crate::mechanical::types::expanded_outline;
-use super::mounts;
-use crate::mechanical::placement;
 
 pub struct CompileContext<'a> {
     pub document: &'a ProjectDoc,
@@ -1221,11 +1224,7 @@ pub fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
     contours.iter().filter(|ring| !ring.hole).cloned().collect()
 }
 
-pub fn inset_windows(
-    outer: &[Contour],
-    inset: f64,
-    id: &str,
-) -> Result<Vec<Contour>, String> {
+pub fn inset_windows(outer: &[Contour], inset: f64, id: &str) -> Result<Vec<Contour>, String> {
     let mut windows = Vec::new();
     for ring in outer {
         windows.extend(

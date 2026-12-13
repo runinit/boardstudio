@@ -1,10 +1,10 @@
 //! Closure-style feature builders: screw-land and magnetic-closure features.
 use super::super::shared::*;
-use crate::mechanical::shell_builder::ShellBuilder;
 use super::constants::*;
 use super::envelope::closure_land;
 use super::state::InternalGasket;
 use crate::geometry2d::{add, scale};
+use crate::mechanical::shell_builder::ShellBuilder;
 use crate::model::*;
 
 impl InternalGasket<'_> {

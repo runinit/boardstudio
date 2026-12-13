@@ -29,7 +29,6 @@ fn semantic_for(
     semantics.remove(op_id)
 }
 
-
 impl InternalGasket<'_> {
     /// Floor hard-stop bosses beneath component-free PCB zones. Each stop tops
     /// out exactly at full downward travel so extreme impacts bottom out on

@@ -18,11 +18,10 @@ pub use boardstudio_contracts::{
     validate_affine_row_transform,
 };
 pub use boardstudio_contracts::{
-    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR,
-    CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic,
-    GasketContactZone, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
-    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
+    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR, CasePcbCircularSupport, CasePcbDrill,
+    CasePcbSlot, CasePcbSource, CasePcbSourceContour, CasePcbSourcePrimitive, Contour, ExactRing,
+    ExplosionGroup, FeatureSemantic, GasketContactZone, MountingTabInterface, PartStackSpec,
+    PortInterface, Pose3, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
     RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
 pub use boardstudio_contracts::{
@@ -90,5 +89,3 @@ pub struct Gasket {
     pub width: f64,
     pub depth: f64,
 }
-
-

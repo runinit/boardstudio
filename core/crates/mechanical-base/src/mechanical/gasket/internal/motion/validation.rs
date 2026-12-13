@@ -425,8 +425,7 @@ fn collect_moving_bodies(
 ) -> Result<Vec<MovingBody>, String> {
     let is_moving = |body: &CaseBody| {
         body.role == BodyRole::Plate
-            || (body.role == BodyRole::Foam
-                && body.explosion_group == Some(ExplosionGroup::Plate))
+            || (body.role == BodyRole::Foam && body.explosion_group == Some(ExplosionGroup::Plate))
     };
     let mut moving = Vec::new();
     let mut clipper = crate::geometry::OutlineClipper::default();

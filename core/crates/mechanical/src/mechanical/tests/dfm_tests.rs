@@ -276,9 +276,7 @@ fn pocket_ring(x0: f64, y0: f64, x1: f64, y1: f64, radius: Option<f64>) -> Exact
     let Some(r) = radius else {
         return ExactRing::from_polygon(&rectangle(x0, y0, x1, y1).points);
     };
-    let line = |x, y| RingSegment::Line {
-        end: Vec2 { x, y },
-    };
+    let line = |x, y| RingSegment::Line { end: Vec2 { x, y } };
     let arc = |x, y, cx, cy| RingSegment::Arc {
         end: Vec2 { x, y },
         center: Vec2 { x: cx, y: cy },

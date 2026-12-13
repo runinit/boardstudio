@@ -292,16 +292,10 @@ fn check_case_clearance(
 /// `(id, plan boundary, z, height)` of a case feature's solid.
 fn feature_footprint<'a>(feature: &'a OpFeatureDetail<'a>) -> (&'a str, Vec<Vec2>, f64, f64) {
     match &feature.kind {
-        OpFeatureKind::SupportPrism {
-            points,
-            z,
-            height,
-        } => (feature.id, points.clone(), *z, *height),
-        OpFeatureKind::PrismPocket {
-            ring,
-            z,
-            height,
-        } => (
+        OpFeatureKind::SupportPrism { points, z, height } => {
+            (feature.id, points.clone(), *z, *height)
+        }
+        OpFeatureKind::PrismPocket { ring, z, height } => (
             feature.id,
             boardstudio_core_kernel::geometry::tessellate_exact_ring(ring, 0.05),
             *z,

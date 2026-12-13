@@ -173,9 +173,7 @@ mod tests {
                 .case
                 .bodies
                 .iter()
-                .find(|entry| {
-                    entry.body.role == BodyRole::Plate
-                })
+                .find(|entry| entry.body.role == BodyRole::Plate)
                 .unwrap();
             let (nominal_min, _) = contour_bounds(&assembly.nominal_plate_contours);
             let (clipped_min, _) = contour_bounds(&plate.contours);

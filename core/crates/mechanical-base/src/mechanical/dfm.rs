@@ -2,7 +2,9 @@
 
 use super::profiles::default_material;
 use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
-use crate::case::readers::{BodyDetails, OpFeatureDetail as FeatureDetail, OpFeatureKind, RegionDetails};
+use crate::case::readers::{
+    BodyDetails, OpFeatureDetail as FeatureDetail, OpFeatureKind, RegionDetails,
+};
 use crate::geometry2d::{
     bounds_min_distance, cross, distance, point_ring_distance, point_segment_distance,
     points_bounds, ring_distance,
@@ -387,63 +389,61 @@ impl BodyCheck<'_> {
     fn seats(&mut self, features: &[FeatureDetail<'_>], base: f64, top: f64) {
         for detail in features {
             let sampled_ring;
-            let (id, probe, low, height, width, narrow, square_end, arc_radius) =
-                match &detail.kind {
-                    OpFeatureKind::RoundSeat {
-                        at,
-                        z,
-                        height,
-                        diameter,
-                    } => (detail.id, *at, *z, *height, *diameter, *diameter, false, None),
-                    OpFeatureKind::ConicalSeat {
-                        at,
-                        z,
-                        height,
-                        diameter,
-                        end_diameter,
-                    } => (
-                        detail.id,
-                        *at,
-                        *z,
-                        *height,
-                        diameter.max(*end_diameter),
-                        diameter.min(*end_diameter),
-                        false,
-                        None,
-                    ),
-                    OpFeatureKind::PrismPocket {
-                        ring,
-                        z,
-                        height,
-                    } => {
-                        sampled_ring = crate::geometry::tessellate_exact_ring(ring, 0.005);
-                        if sampled_ring.len() < 3 {
-                            continue;
-                        }
-                        let centroid = Vec2 {
-                            x: sampled_ring.iter().map(|p| p.x).sum::<f64>()
-                                / sampled_ring.len() as f64,
-                            y: sampled_ring.iter().map(|p| p.y).sum::<f64>()
-                                / sampled_ring.len() as f64,
-                        };
-                        let narrow = polygon_narrow_width(&sampled_ring);
-                        let arc_radius = ring
-                            .segments
-                            .iter()
-                            .filter_map(|seg| match seg {
-                                RingSegment::Arc { end, center, .. } => {
-                                    Some((end.x - center.x).hypot(end.y - center.y))
-                                }
-                                RingSegment::Line { .. } => None,
-                            })
-                            .min_by(f64::total_cmp);
-                        let square_end = arc_radius.is_none() || sharp_corner(&sampled_ring);
-                        (
-                            detail.id, centroid, *z, *height, narrow, narrow, square_end, arc_radius,
-                        )
+            let (id, probe, low, height, width, narrow, square_end, arc_radius) = match &detail.kind
+            {
+                OpFeatureKind::RoundSeat {
+                    at,
+                    z,
+                    height,
+                    diameter,
+                } => (
+                    detail.id, *at, *z, *height, *diameter, *diameter, false, None,
+                ),
+                OpFeatureKind::ConicalSeat {
+                    at,
+                    z,
+                    height,
+                    diameter,
+                    end_diameter,
+                } => (
+                    detail.id,
+                    *at,
+                    *z,
+                    *height,
+                    diameter.max(*end_diameter),
+                    diameter.min(*end_diameter),
+                    false,
+                    None,
+                ),
+                OpFeatureKind::PrismPocket { ring, z, height } => {
+                    sampled_ring = crate::geometry::tessellate_exact_ring(ring, 0.005);
+                    if sampled_ring.len() < 3 {
+                        continue;
                     }
-                    OpFeatureKind::SupportPrism { .. } => continue,
-                };
+                    let centroid = Vec2 {
+                        x: sampled_ring.iter().map(|p| p.x).sum::<f64>()
+                            / sampled_ring.len() as f64,
+                        y: sampled_ring.iter().map(|p| p.y).sum::<f64>()
+                            / sampled_ring.len() as f64,
+                    };
+                    let narrow = polygon_narrow_width(&sampled_ring);
+                    let arc_radius = ring
+                        .segments
+                        .iter()
+                        .filter_map(|seg| match seg {
+                            RingSegment::Arc { end, center, .. } => {
+                                Some((end.x - center.x).hypot(end.y - center.y))
+                            }
+                            RingSegment::Line { .. } => None,
+                        })
+                        .min_by(f64::total_cmp);
+                    let square_end = arc_radius.is_none() || sharp_corner(&sampled_ring);
+                    (
+                        detail.id, centroid, *z, *height, narrow, narrow, square_end, arc_radius,
+                    )
+                }
+                OpFeatureKind::SupportPrism { .. } => continue,
+            };
             self.hole(Some(detail.id), narrow);
             let high = low + height;
             let semantic = detail.semantic;
@@ -895,9 +895,8 @@ pub fn check_with_fixes(
         let base = details.stock.low;
         let top = details.stock.high;
         check.check_geometry(&details.regions);
-        let nut_floor = (body.role == BodyRole::BottomCase
-            && config.architecture.is_gasket())
-        .then_some(floor);
+        let nut_floor =
+            (body.role == BodyRole::BottomCase && config.architecture.is_gasket()).then_some(floor);
         check.openings(&details, base, top, nut_floor);
         check.seats(&details.features, base, top);
         check.hardware(&assembly.generated_hardware);

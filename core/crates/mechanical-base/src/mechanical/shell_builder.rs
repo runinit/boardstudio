@@ -695,55 +695,33 @@ impl ShellBuilder {
         body.contours = new_contours;
         Ok(())
     }
-pub fn push_support_prism(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    points: Vec<Vec2>,
-    z: f64,
-    height: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::UnionPrism {
-        semantic,
-        id,
-        ring: ExactRing::from_polygon(&points),
-        z_min: z,
-        z_max: z + height,
-        allow_exterior: false,
-    });
-}
+    pub fn push_support_prism(
+        ops: &mut Vec<BodyOp>,
+        id: String,
+        points: Vec<Vec2>,
+        z: f64,
+        height: f64,
+        semantic: Option<FeatureSemantic>,
+    ) {
+        ops.push(BodyOp::UnionPrism {
+            semantic,
+            id,
+            ring: ExactRing::from_polygon(&points),
+            z_min: z,
+            z_max: z + height,
+            allow_exterior: false,
+        });
+    }
 
-pub fn push_round_seat(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    at: Vec2,
-    z: f64,
-    height: f64,
-    diameter: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::SubtractCylinder {
-        semantic,
-        id,
-        at,
-        radius: diameter / 2.0,
-        z_min: z,
-        z_max: z + height,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn push_conical_seat(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    at: Vec2,
-    z: f64,
-    height: f64,
-    diameter: f64,
-    end_diameter: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    if diameter == end_diameter {
+    pub fn push_round_seat(
+        ops: &mut Vec<BodyOp>,
+        id: String,
+        at: Vec2,
+        z: f64,
+        height: f64,
+        diameter: f64,
+        semantic: Option<FeatureSemantic>,
+    ) {
         ops.push(BodyOp::SubtractCylinder {
             semantic,
             id,
@@ -752,54 +730,74 @@ pub fn push_conical_seat(
             z_min: z,
             z_max: z + height,
         });
-    } else {
-        ops.push(BodyOp::SubtractCone {
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_conical_seat(
+        ops: &mut Vec<BodyOp>,
+        id: String,
+        at: Vec2,
+        z: f64,
+        height: f64,
+        diameter: f64,
+        end_diameter: f64,
+        semantic: Option<FeatureSemantic>,
+    ) {
+        if diameter == end_diameter {
+            ops.push(BodyOp::SubtractCylinder {
+                semantic,
+                id,
+                at,
+                radius: diameter / 2.0,
+                z_min: z,
+                z_max: z + height,
+            });
+        } else {
+            ops.push(BodyOp::SubtractCone {
+                semantic,
+                id,
+                at,
+                r_bottom: diameter / 2.0,
+                r_top: end_diameter / 2.0,
+                z_min: z,
+                z_max: z + height,
+            });
+        }
+    }
+
+    pub fn push_prism_pocket(
+        ops: &mut Vec<BodyOp>,
+        id: String,
+        ring: ExactRing,
+        z: f64,
+        height: f64,
+        semantic: Option<FeatureSemantic>,
+    ) {
+        ops.push(BodyOp::SubtractPrism {
             semantic,
             id,
-            at,
-            r_bottom: diameter / 2.0,
-            r_top: end_diameter / 2.0,
+            ring,
             z_min: z,
             z_max: z + height,
         });
     }
-}
 
-pub fn push_prism_pocket(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    ring: ExactRing,
-    z: f64,
-    height: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::SubtractPrism {
-        semantic,
-        id,
-        ring,
-        z_min: z,
-        z_max: z + height,
-    });
-}
-
-pub fn push_opening(
-    ops: &mut Vec<BodyOp>,
-    id: String,
-    points: Vec<Vec2>,
-    z: f64,
-    height: f64,
-    semantic: Option<FeatureSemantic>,
-) {
-    ops.push(BodyOp::SubtractPrism {
-        semantic,
-        id,
-        ring: ExactRing::from_polygon(&points),
-        z_min: z,
-        z_max: z + height,
-    });
-}
-
-
+    pub fn push_opening(
+        ops: &mut Vec<BodyOp>,
+        id: String,
+        points: Vec<Vec2>,
+        z: f64,
+        height: f64,
+        semantic: Option<FeatureSemantic>,
+    ) {
+        ops.push(BodyOp::SubtractPrism {
+            semantic,
+            id,
+            ring: ExactRing::from_polygon(&points),
+            z_min: z,
+            z_max: z + height,
+        });
+    }
 }
 
 pub fn has_arcs(ring: &ExactRing) -> bool {

@@ -33,11 +33,10 @@ pub use self::collision::{
 };
 
 pub use self::case::{
-    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR,
-    CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic,
-    GasketContactZone, MountingTabInterface, PartStackSpec, PortInterface, Pose3,
-    PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
+    BodyOp, BodyRole, CaseAssemblyIR, CaseBody, CaseIR, CasePcbCircularSupport, CasePcbDrill,
+    CasePcbSlot, CasePcbSource, CasePcbSourceContour, CasePcbSourcePrimitive, Contour, ExactRing,
+    ExplosionGroup, FeatureSemantic, GasketContactZone, MountingTabInterface, PartStackSpec,
+    PortInterface, Pose3, PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec,
     RingSegment, SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -505,8 +505,8 @@ fn roof_band(body: &CaseIR) -> Option<(f64, f64)> {
         // to the stock top instead of stacking slab below wall like a tray.
         BodyRole::TopCase => {
             let wall = body.body.wall_height.unwrap_or(0.0);
-            let top = body_ops_z_span(&body.body.ops)
-                .map_or(z + thickness + wall.max(0.0), |(_, hi)| hi);
+            let top =
+                body_ops_z_span(&body.body.ops).map_or(z + thickness + wall.max(0.0), |(_, hi)| hi);
             if !top.is_finite() || top <= z {
                 return None;
             }

@@ -810,9 +810,8 @@ fn lower_features_to_ops(
             message: format!("Joint feature '{id}' ({what}) has invalid geometry; it was skipped."),
             target_ids: vec![id.clone()],
         };
-        let valid_span = |z_min: f64, z_max: f64| {
-            z_min.is_finite() && z_max.is_finite() && z_max > z_min
-        };
+        let valid_span =
+            |z_min: f64, z_max: f64| z_min.is_finite() && z_max.is_finite() && z_max > z_min;
         match staged {
             BodyOp::SubtractCylinder {
                 at,
@@ -853,10 +852,7 @@ fn lower_features_to_ops(
                     diagnostics.push(invalid("conical-seat"));
                     continue;
                 }
-                if !r_bottom.is_finite()
-                    || !r_top.is_finite()
-                    || *r_bottom <= 0.0
-                    || *r_top <= 0.0
+                if !r_bottom.is_finite() || !r_top.is_finite() || *r_bottom <= 0.0 || *r_top <= 0.0
                 {
                     diagnostics.push(invalid("conical-seat"));
                     continue;

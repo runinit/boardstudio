@@ -5,11 +5,12 @@
 use crate::geometry::automatic::fillet_case_ring;
 use crate::geometry2d::polygon_path;
 use crate::model::{
-    CaseAssemblyIR, CaseBody, CaseIR, Contour, ExactRing, Gasket, PreparedCaseAssemblyIR, PreparedCaseIR,
-    PreparedCaseRegion, Vec2,
+    CaseAssemblyIR, CaseBody, CaseIR, Contour, ExactRing, Gasket, PreparedCaseAssemblyIR,
+    PreparedCaseIR, PreparedCaseRegion, Vec2,
 };
 use boardstudio_contracts::{
-    MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains, support_polygon_has_self_intersection,
+    MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
+    support_polygon_has_self_intersection,
 };
 use i_overlay::core::overlay::IntOverlayOptions;
 use i_overlay::i_float::int::{angle::Angle, number::int::IntNumber, point::IntPoint};
@@ -376,7 +377,6 @@ pub fn validate_gasket(
 pub fn validate_features_and_openings(_body: &CaseBody) -> Result<(), String> {
     Ok(())
 }
-
 
 /// Whether an opening has an in-range simple perimeter with nonzero area.
 pub fn valid_opening_polygon(points: &[Vec2]) -> bool {

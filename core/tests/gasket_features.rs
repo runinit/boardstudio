@@ -38,15 +38,19 @@ fn subtract_cylinder_op(id: &str, at: [f64; 2], diameter: f64, z: f64, height: f
 #[test]
 fn wall_supports_and_blind_seats_survive_preparation() {
     let ops = json!([
-        union_prism_op("support:0", &[[1.0,5.0],[6.0,5.0],[6.0,15.0],[1.0,15.0]], 2.0, 4.0),
-        subtract_cylinder_op("insert:0", [10.0,1.0], 3.2, 4.0, 3.0)
+        union_prism_op(
+            "support:0",
+            &[[1.0, 5.0], [6.0, 5.0], [6.0, 15.0], [1.0, 15.0]],
+            2.0,
+            4.0
+        ),
+        subtract_cylinder_op("insert:0", [10.0, 1.0], 3.2, 4.0, 3.0)
     ]);
     let prepared = prepare(assembly(ops.clone())).unwrap();
     let encoded = serde_json::to_value(prepared).unwrap();
     assert_eq!(encoded["bodies"][0]["body"]["ops"], ops);
     // BodyDetails still reads the support and seat for planar checks.
-    let body: PreparedCaseIR =
-        serde_json::from_value(encoded["bodies"][0].clone()).unwrap();
+    let body: PreparedCaseIR = serde_json::from_value(encoded["bodies"][0].clone()).unwrap();
     let details = BodyDetails::new(&body);
     assert_eq!(details.features.len(), 2);
 }

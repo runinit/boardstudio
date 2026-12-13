@@ -1,11 +1,11 @@
 //! Continuous straight-run magnetic closure rails (`Bar` and `DiscArray`).
 use super::super::shared::*;
-use crate::mechanical::shell_builder::ShellBuilder;
 use super::constants::{OFFSET_GRID_ALLOWANCE, TAB_MARGIN};
 use super::placement::{self, Run};
 use super::state::InternalGasket;
 use super::validation::remaining_wall;
 use crate::geometry2d::{add, overlaps, polygon_within_contours as contained, scale, sub};
+use crate::mechanical::shell_builder::ShellBuilder;
 use crate::model::*;
 use std::collections::HashSet;
 

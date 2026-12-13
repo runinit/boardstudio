@@ -886,8 +886,7 @@ fn the_mechanical_configuration_matrix_prepares_all_valid_split_cases() {
                     // BodyOp bodies carry geometry as ops with empty planar
                     // regions; the slab footprint is inferred via BodyDetails.
                     assert!(!body.body.ops.is_empty(), "{label}: {}", body.body.id);
-                    let details =
-                        boardstudio_core_kernel::case::readers::BodyDetails::new(body);
+                    let details = boardstudio_core_kernel::case::readers::BodyDetails::new(body);
                     assert!(!details.regions.is_empty(), "{label}: {}", body.body.id);
                     if body.body.id == "middle-frame" {
                         let details =

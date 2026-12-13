@@ -356,10 +356,10 @@ pub fn attach_case_supports(
             let entry = &mut bodies[candidates[0]];
             let base = entry.body.z.unwrap_or(0.0);
             let wall = entry
-                    .body
-                    .wall_height
-                    .filter(|height| height.is_finite() && *height > 0.0)
-                    .unwrap_or(0.0);
+                .body
+                .wall_height
+                .filter(|height| height.is_finite() && *height > 0.0)
+                .unwrap_or(0.0);
             let mut stock = (base, base + entry.body.thickness + wall);
             for op in &entry.body.ops {
                 if let BodyOp::Extrude { z_min, z_max, .. } = op
@@ -603,8 +603,7 @@ fn support_contact_area(body: &CaseIR, support: &ModuleSupportGeometry) -> f64 {
     if let Ok(prepared) = crate::case::prepare(&CaseAssemblyIR {
         revision: body.revision,
         bodies: vec![body.clone()],
-    })
-        && let Some(prepared) = prepared.bodies.first()
+    }) && let Some(prepared) = prepared.bodies.first()
     {
         let details = BodyDetails::new(prepared);
         if !details.regions.is_empty() {
@@ -1044,7 +1043,11 @@ mod tests {
                 height: 0.5,
             };
             let solids = std::slice::from_ref(&solid);
-            assert_eq!(!case_overlaps(&details, solids, 0.).is_empty(), blocked, "{x}, {y}, {z}");
+            assert_eq!(
+                !case_overlaps(&details, solids, 0.).is_empty(),
+                blocked,
+                "{x}, {y}, {z}"
+            );
         }
     }
 

@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) fn blind_bore(detail: &OpFeatureDetail<'_>, center: Vec2) -> Option<(bool, RoundSection)> {
+pub(super) fn blind_bore(
+    detail: &OpFeatureDetail<'_>,
+    center: Vec2,
+) -> Option<(bool, RoundSection)> {
     let lead = match detail.semantic? {
         FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole => false,
         FeatureSemantic::HeatSetInsertLead => true,
