@@ -98,6 +98,15 @@ pub(super) struct CachedPrebuiltBoard {
     pub(super) board: Rc<boardstudio_web_host::renderer_host::BoardMeshes>,
 }
 
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub(crate) type ParametricPreviewTestExecutor =
+    dyn Fn(
+        AcceptedSnapshot,
+        Scope,
+        crate::runtime::MechanicalPreviewPatch,
+        u64,
+    ) -> crate::model_delivery::ModelFuture<crate::runtime::ParametricPreviewFrame>;
+
 #[derive(Default)]
 pub(super) struct PreviewState {
     pub(super) last_session_epoch: Cell<Option<boardstudio_application::SessionEpoch>>,
@@ -116,9 +125,24 @@ pub(super) struct PreviewState {
     pub(super) layout_preview: LayoutPreviewState,
     pub(super) layout_model_rows: RefCell<Option<(LayoutSourceIdentity, ModelDeliveryRows)>>,
     pub(super) native_model_jobs: RefCell<BTreeSet<String>>,
+    #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+    pub(super) parametric_preview_seq: Cell<u64>,
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    pub(super) test_mechanical_lane: crate::mechanical_worker::WorkerLane<
+        crate::mechanical_worker::NativeTestMechanicalWorker,
+        crate::mechanical_worker::ParametricPreviewJob,
+    >,
+    #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+    pub(super) parametric_preview_test_executor: RefCell<Option<Rc<ParametricPreviewTestExecutor>>>,
 }
 
 impl PreviewState {
+    #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+    pub(super) fn next_parametric_preview_seq(&self) -> u64 {
+        let next = self.parametric_preview_seq.get().saturating_add(1);
+        self.parametric_preview_seq.set(next);
+        next
+    }
     pub(super) fn cancel_native_jobs(&self, workers: &CadWorkerPool, pred: impl Fn(&str) -> bool) {
         let jobs: Vec<_> = self
             .native_model_jobs
@@ -163,6 +187,9 @@ impl PreviewState {
             closed || (previous_epoch.is_some() && epoch.is_some() && previous_epoch != epoch);
         self.last_session_epoch
             .set(if closed { None } else { epoch });
+        #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+        self.test_mechanical_lane
+            .retire_other_project((!closed).then_some(epoch).flatten());
         let scope_changed = scope_changed || project_changed;
         let mut previews_changed = false;
         if scope_changed || snapshot_changed {

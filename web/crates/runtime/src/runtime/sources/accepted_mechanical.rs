@@ -1,10 +1,11 @@
 use super::*;
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::mechanical_worker::{
-    EarlyPreviewWaiters, MechanicalRequestJob, PreviewPcbJob, PreviewPcbResult, Resolution,
+    EarlyPreviewWaiters, MechanicalLaneJob, MechanicalLaneReply, MechanicalRequestJob,
+    ParametricPreviewJob, PreviewPcbJob, PreviewPcbResult, Resolution,
 };
 #[cfg(target_arch = "wasm32")]
-use crate::mechanical_worker::{MechanicalWorker, WorkerJob, WorkerLane};
+use crate::mechanical_worker::{MechanicalWorker, ParametricPreviewResult, WorkerJob, WorkerLane};
 #[cfg(any(target_arch = "wasm32", test))]
 use crate::types::PreviewPcbCaller;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -18,7 +19,8 @@ use {
         publish_preview_packet, try_preview_bodies_cached, try_resolved_mechanical_cached,
     },
     boardstudio_web_host::accepted_mechanical::{
-        MechanicalResolution, MechanicalWorkerFrame, decode_preview_metadata,
+        MechanicalResolution, MechanicalWorkerFrame, ParametricPreviewReply,
+        decode_preview_metadata,
     },
     boardstudio_web_host::renderer_host::PendingBoardMeshes,
     js_sys::Uint8Array,
@@ -65,23 +67,6 @@ impl Runtime {
             .prewarm_worker(MechanicalWorker::new);
     }
 
-    fn ensure_worker_loop<J: WorkerJob + 'static>(
-        self: &Rc<Self>,
-        lane: fn(&Self) -> &WorkerLane<MechanicalWorker, J>,
-        mut resolve: impl AsyncFnMut(&Self, &J, bool) -> J::Reply + 'static,
-    ) {
-        if lane(self).running.replace(true) {
-            return;
-        }
-        let runtime = self.clone();
-        crate::platform::spawn_detached(async move {
-            let lane = lane(&runtime);
-            lane.drain(async |job, foreground| resolve(&runtime, job, foreground).await)
-                .await;
-            lane.running.set(false);
-        });
-    }
-
     /// Resolve the current accepted Case settings without running the resolver on the page.
     pub async fn request_accepted_mechanical_settings(
         self: &Rc<Self>,
@@ -96,16 +81,16 @@ impl Runtime {
         let (reply, receive) = oneshot::channel();
         self.worker_lanes.mechanical.submit(
             true,
-            MechanicalRequestJob {
+            MechanicalLaneJob::Mechanical(MechanicalRequestJob {
                 accepted: accepted.clone(),
                 scope: scope.clone(),
                 companion: false,
                 reply,
-            },
+            }),
         );
         self.ensure_worker_loop(
             |runtime| &runtime.worker_lanes.mechanical,
-            Self::resolve_mechanical_in_worker,
+            Self::resolve_mechanical_lane_in_worker,
         );
         let assembly = receive
             .await
@@ -132,16 +117,16 @@ impl Runtime {
         let (reply, receive) = oneshot::channel();
         self.worker_lanes.mechanical.submit(
             true,
-            MechanicalRequestJob {
+            MechanicalLaneJob::Mechanical(MechanicalRequestJob {
                 accepted,
                 scope,
                 companion: true,
                 reply,
-            },
+            }),
         );
         self.ensure_worker_loop(
             |runtime| &runtime.worker_lanes.mechanical,
-            Self::resolve_mechanical_in_worker,
+            Self::resolve_mechanical_lane_in_worker,
         );
         let _ = receive.await;
     }
@@ -165,20 +150,50 @@ impl Runtime {
         let (reply, receive) = oneshot::channel();
         if !self.worker_lanes.mechanical.submit(
             false,
-            MechanicalRequestJob {
+            MechanicalLaneJob::Mechanical(MechanicalRequestJob {
                 accepted,
                 scope,
                 companion: false,
                 reply,
-            },
+            }),
         ) {
             return;
         }
         self.ensure_worker_loop(
             |runtime| &runtime.worker_lanes.mechanical,
-            Self::resolve_mechanical_in_worker,
+            Self::resolve_mechanical_lane_in_worker,
         );
         let _ = receive.await;
+    }
+
+    pub(in crate::runtime) fn submit_parametric_preview_job(
+        self: &Rc<Self>,
+        job: ParametricPreviewJob,
+    ) {
+        self.worker_lanes
+            .mechanical
+            .submit(true, MechanicalLaneJob::ParametricPreview(job));
+        self.ensure_worker_loop(
+            |runtime| &runtime.worker_lanes.mechanical,
+            Self::resolve_mechanical_lane_in_worker,
+        );
+    }
+
+    async fn resolve_mechanical_lane_in_worker(
+        &self,
+        job: &MechanicalLaneJob,
+        foreground: bool,
+    ) -> MechanicalLaneReply {
+        match job {
+            MechanicalLaneJob::Mechanical(request) => MechanicalLaneReply::Mechanical(
+                self.resolve_mechanical_in_worker(request, foreground).await,
+            ),
+            MechanicalLaneJob::ParametricPreview(request) => {
+                MechanicalLaneReply::ParametricPreview(
+                    self.resolve_parametric_preview_in_worker(request).await,
+                )
+            }
+        }
     }
 
     pub(in crate::runtime) async fn resolve_pcb_preview_in_worker(
@@ -500,6 +515,93 @@ impl Runtime {
         Ok(assembly)
     }
 
+    async fn resolve_parametric_preview_in_worker(
+        &self,
+        request: &ParametricPreviewJob,
+    ) -> ParametricPreviewResult {
+        let (accepted, scope) = (&request.accepted, &request.scope);
+        self.ensure_parametric_preview_source_current(accepted, scope)?;
+        let target = match &scope.instance_id {
+            Some(instance_id) => {
+                boardstudio_core_mechanical::mechanical::MechanicalTarget::Instance {
+                    instance_id: instance_id.clone(),
+                }
+            }
+            None => boardstudio_core_mechanical::mechanical::MechanicalTarget::Board {
+                board_id: scope.board_id.clone(),
+            },
+        };
+        let frame = {
+            let _span = crate::perf::PerfSpan::new("bs:parametric_encode");
+            serde_json::to_vec(&MechanicalWorkerFrame::PreviewParametric {
+                session_epoch: accepted.session_epoch.0,
+                base_revision: accepted.document.revision,
+                target,
+                patch: request.patch.clone(),
+            })
+            .map_err(|error| error.to_string())?
+        };
+        let preview = Rc::new(RefCell::new(None::<js_sys::ArrayBuffer>));
+        let received = preview.clone();
+        let lane = &self.worker_lanes.mechanical;
+        let (worker, reply) = {
+            let _span = crate::perf::PerfSpan::new("bs:parametric_rtt");
+            let worker = lane.acquire_worker(accepted.session_epoch, MechanicalWorker::new)?;
+            let reply = worker
+                .resolve(
+                    frame,
+                    Some(Box::new(move |buffer| {
+                        *received.borrow_mut() = Some(buffer);
+                    })),
+                )
+                .await;
+            (worker, reply)
+        };
+        let worker_healthy = match &reply {
+            Ok(_) => true,
+            Err(error) => !is_worker_transport_error(error),
+        };
+        lane.finish_worker(&worker, worker_healthy);
+        self.ensure_parametric_preview_source_current(accepted, scope)?;
+        let buffer = reply.map_err(|error| normalize_worker_error(&error))?;
+        let header: ParametricPreviewReply = {
+            let _span = crate::perf::PerfSpan::new("bs:parametric_decode");
+            let bytes = Uint8Array::new(buffer.as_ref()).to_vec();
+            serde_json::from_slice(&bytes).map_err(|error| {
+                lane.finish_worker(&worker, false);
+                format!("Invalid parametric preview worker output: {error}")
+            })?
+        };
+        if header.base_revision != accepted.document.revision {
+            return Err(format!(
+                "parametric preview stale: reply revision {} != expected {}",
+                header.base_revision, accepted.document.revision
+            ));
+        }
+        let packet_buf = preview
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| "Missing parametric preview mesh packet".to_owned())?;
+        let bodies = if packet_buf.byte_length() == 0 {
+            Vec::new()
+        } else {
+            let _span = crate::perf::PerfSpan::new("bs:parametric_decode_preview");
+            let packet = Uint8Array::new(packet_buf.as_ref()).to_vec();
+            boardstudio_web_host::accepted_mechanical::preview_packet::decode(&packet)?
+        };
+        Ok(crate::runtime::ParametricPreviewFrame {
+            scope: scope.clone(),
+            base_revision: header.base_revision,
+            seq: request.seq,
+            bodies,
+            battery: header.battery,
+            battery_pose: header.battery_pose,
+            stack: header.stack,
+            blocked: header.blocked,
+            summary_diagnostic: header.summary_diagnostic,
+        })
+    }
+
     async fn run_pcb_preview_in_worker(
         &self,
         job: &PreviewPcbJob,
@@ -702,6 +804,16 @@ impl Runtime {
         );
         Ok(preview)
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn is_worker_transport_error(error: &str) -> bool {
+    error.starts_with("Mechanical ") || error.starts_with("Invalid mechanical worker")
+}
+
+#[cfg(target_arch = "wasm32")]
+fn normalize_worker_error(error: &str) -> String {
+    error.strip_prefix("Error: ").unwrap_or(error).to_owned()
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -971,14 +1083,21 @@ mod tests {
         let lanes = WorkerLanes::<FakeWorker>::default();
         let (bg_job, mut bg_mech_rx) = mech_job(&accepted, &scope);
         let (fg_job, _fg_mech_rx) = mech_job(&accepted, &scope);
-        assert!(lanes.mechanical.submit(false, bg_job));
-        assert!(lanes.mechanical.submit(true, fg_job));
-        assert!(bg_mech_rx.try_recv().is_err());
         assert!(
-            !lanes
+            lanes
                 .mechanical
-                .submit(false, mech_job(&accepted, &scope).0)
+                .submit(false, MechanicalLaneJob::Mechanical(bg_job))
         );
+        assert!(
+            lanes
+                .mechanical
+                .submit(true, MechanicalLaneJob::Mechanical(fg_job))
+        );
+        assert!(bg_mech_rx.try_recv().is_err());
+        assert!(!lanes.mechanical.submit(
+            false,
+            MechanicalLaneJob::Mechanical(mech_job(&accepted, &scope).0)
+        ));
 
         let (bg_job, mut bg_preview_rx) = preview_job(&accepted, &scope.board_id, None);
         let (fg_job, _fg_preview_rx) =
@@ -1000,12 +1119,23 @@ mod tests {
         let (mechanical, mut mechanical_rx) = mech_job(&accepted, &scope);
         let mechanical_ready = Cell::new(false);
         let preview_ready = Cell::new(false);
-        assert!(lanes.mechanical.submit(true, mechanical));
-        let mut mechanical_task = pin!(lanes.mechanical.drain(async |job, _| {
-            let worker = lanes
+        assert!(
+            lanes
                 .mechanical
-                .acquire_worker(job.accepted.session_epoch, || Ok(FakeWorker::new(1)))?;
-            worker.resolve(&mechanical_ready).await
+                .submit(true, MechanicalLaneJob::Mechanical(mechanical))
+        );
+        let mut mechanical_task = pin!(lanes.mechanical.drain(async |job, _| {
+            let MechanicalLaneJob::Mechanical(job) = job else {
+                unreachable!();
+            };
+            let result = match lanes
+                .mechanical
+                .acquire_worker(job.accepted.session_epoch, || Ok(FakeWorker::new(1)))
+            {
+                Ok(worker) => worker.resolve(&mechanical_ready).await,
+                Err(error) => Err(error),
+            };
+            MechanicalLaneReply::Mechanical(result)
         }));
         assert!(poll_once(mechanical_task.as_mut()).is_pending());
         assert!(lanes.mechanical.has_foreground());
@@ -1048,13 +1178,15 @@ mod tests {
 
         let (active_mechanical, mut active_mechanical_rx) = mech_job(&accepted, &scope);
         let (active_preview, mut active_preview_rx) = preview_job(&accepted, &scope.board_id, None);
-        assert!(lanes.mechanical.submit(true, active_mechanical));
-        assert!(lanes.preview.submit(false, active_preview));
-        let mut mechanical_task = pin!(
+        assert!(
             lanes
                 .mechanical
-                .drain(async |_, _| mechanical.resolve(&ready).await)
+                .submit(true, MechanicalLaneJob::Mechanical(active_mechanical))
         );
+        assert!(lanes.preview.submit(false, active_preview));
+        let mut mechanical_task = pin!(lanes.mechanical.drain(async |_, _| {
+            MechanicalLaneReply::Mechanical(mechanical.resolve(&ready).await)
+        }));
         let mut preview_task = pin!(
             lanes
                 .preview
@@ -1071,7 +1203,11 @@ mod tests {
             },
         );
         let (queued_preview, mut queued_preview_rx) = preview_job(&accepted, &scope.board_id, None);
-        assert!(lanes.mechanical.submit(true, queued_mechanical));
+        assert!(
+            lanes
+                .mechanical
+                .submit(true, MechanicalLaneJob::Mechanical(queued_mechanical))
+        );
         assert!(lanes.preview.submit(false, queued_preview));
 
         lanes.retire_other_project(Some(epoch));
@@ -1430,6 +1566,70 @@ mod tests {
     }
 
     #[test]
+    fn parametric_preview_does_not_supersede_mechanical_and_supersedes_only_parametric() {
+        use boardstudio_core_mechanical::mechanical::preview::MechanicalPreviewPatch;
+
+        let (_, accepted, scope) = opened_session();
+        let lanes = WorkerLanes::<FakeWorker>::default();
+        let (mech, mut mech_rx) = mech_job(&accepted, &scope);
+        let (p1_tx, mut p1_rx) = oneshot::channel();
+        let (p2_tx, mut p2_rx) = oneshot::channel();
+        let p1 = ParametricPreviewJob {
+            accepted: accepted.clone(),
+            scope: scope.clone(),
+            patch: MechanicalPreviewPatch::WallThickness(2.0),
+            seq: 1,
+            reply: p1_tx,
+        };
+        let p2 = ParametricPreviewJob {
+            accepted: accepted.clone(),
+            scope: scope.clone(),
+            patch: MechanicalPreviewPatch::WallThickness(3.0),
+            seq: 2,
+            reply: p2_tx,
+        };
+
+        assert!(
+            lanes
+                .mechanical
+                .submit(true, MechanicalLaneJob::Mechanical(mech))
+        );
+        assert!(
+            lanes
+                .mechanical
+                .submit(true, MechanicalLaneJob::ParametricPreview(p1))
+        );
+        assert!(
+            lanes
+                .mechanical
+                .submit(true, MechanicalLaneJob::ParametricPreview(p2))
+        );
+        assert!(matches!(mech_rx.try_recv(), Ok(None)));
+        assert!(p1_rx.try_recv().is_err());
+
+        crate::test_support::block_on(lanes.mechanical.drain(async |job, _| match job {
+            MechanicalLaneJob::Mechanical(_) => {
+                MechanicalLaneReply::Mechanical(Err("mech done".into()))
+            }
+            MechanicalLaneJob::ParametricPreview(req) => {
+                MechanicalLaneReply::ParametricPreview(Ok(crate::runtime::ParametricPreviewFrame {
+                    scope: req.scope.clone(),
+                    base_revision: req.accepted.document.revision,
+                    seq: req.seq,
+                    bodies: Vec::new(),
+                    battery: None,
+                    battery_pose: None,
+                    stack: Vec::new(),
+                    blocked: false,
+                    summary_diagnostic: None,
+                }))
+            }
+        }));
+        assert_eq!(mech_rx.try_recv().unwrap(), Some(Err("mech done".into())));
+        assert_eq!(p2_rx.try_recv().unwrap().unwrap().unwrap().seq, 2);
+    }
+
+    #[test]
     fn joined_background_mechanical_alerts_only_when_foreground_and_current() {
         let (_, accepted, scope) = opened_session();
         let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
@@ -1451,5 +1651,210 @@ mod tests {
 
         lane.retire_other_project(Some(SessionEpoch(accepted.session_epoch.0 + 1)));
         assert_eq!(reply_alert(true), None);
+    }
+
+    #[test]
+    fn parametric_preview_supersedes_queued_requests_and_preserves_accepted_state_and_caches() {
+        use crate::test_support::{
+            in_process_support::board_document, new_native_runtime,
+            project_name_test_support::open_document,
+        };
+        use boardstudio_core_mechanical::mechanical::preview::MechanicalPreviewPatch;
+        use boardstudio_web_host::cad_jobs::CadBodyMesh;
+
+        crate::platform::clear_detached();
+        let runtime = new_native_runtime();
+        crate::test_support::block_on(open_document(&runtime, board_document()));
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let scope = runtime.scope().unwrap();
+        let (before_token, before_rev, before_doc_ptr, before_durability) =
+            runtime.with_model(|m| {
+                let acc = m.accepted.as_ref().unwrap();
+                (
+                    acc.token,
+                    acc.document.revision,
+                    std::sync::Arc::as_ptr(&acc.document),
+                    m.durability.clone(),
+                )
+            });
+
+        let executed = Rc::new(RefCell::new(Vec::<(MechanicalPreviewPatch, u64)>::new()));
+        let executed_ref = executed.clone();
+        runtime.set_parametric_preview_executor_test(Rc::new(move |acc, sc, patch, seq| {
+            executed_ref.borrow_mut().push((patch, seq));
+            Box::pin(async move {
+                Ok(crate::runtime::ParametricPreviewFrame {
+                    scope: sc,
+                    base_revision: acc.document.revision,
+                    seq,
+                    bodies: vec![CadBodyMesh {
+                        id: "bottom".into(),
+                        name: "Bottom".into(),
+                        positions: vec![0.0; 9].into(),
+                        normals: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0].into(),
+                        edge_starts: None,
+                        edge_ends: None,
+                    }],
+                    battery: None,
+                    battery_pose: None,
+                    stack: Vec::new(),
+                    blocked: false,
+                    summary_diagnostic: None,
+                })
+            })
+        }));
+
+        let mut first = pin!(runtime.request_parametric_preview(
+            accepted.clone(),
+            scope.clone(),
+            MechanicalPreviewPatch::WallThickness(2.5),
+        ));
+        let mut second = pin!(runtime.request_parametric_preview(
+            accepted.clone(),
+            scope.clone(),
+            MechanicalPreviewPatch::WallThickness(3.5),
+        ));
+        assert!(poll_once(first.as_mut()).is_pending());
+        assert!(poll_once(second.as_mut()).is_pending());
+
+        crate::platform::poll_detached();
+        let Poll::Ready(first_res) = poll_once(first.as_mut()) else {
+            panic!("first request should settle");
+        };
+        let Poll::Ready(second_res) = poll_once(second.as_mut()) else {
+            panic!("second request should settle");
+        };
+
+        let first_err = first_res.unwrap_err();
+        assert!(first_err.contains("superseded"), "{first_err}");
+        let frame = second_res.expect("latest request resolves Ok");
+        assert_eq!(frame.seq, 2);
+        assert_eq!(frame.base_revision, before_rev);
+        assert_eq!(frame.bodies.len(), 1);
+        assert_eq!(
+            executed.borrow().as_slice(),
+            &[(MechanicalPreviewPatch::WallThickness(3.5), 2)]
+        );
+
+        // Zero mutation of accepted state, undo history, durability, or warm caches.
+        runtime.with_model(|m| {
+            let acc = m.accepted.as_ref().unwrap();
+            assert_eq!(acc.token, before_token);
+            assert_eq!(acc.document.revision, before_rev);
+            assert_eq!(std::sync::Arc::as_ptr(&acc.document), before_doc_ptr);
+            assert_eq!(m.durability, before_durability);
+        });
+        assert!(runtime.undo().is_err());
+        assert!(runtime.cad_scene().is_none());
+        assert!(crate::captured_case::try_resolved_mechanical_cached(&accepted, &scope).is_none());
+    }
+
+    #[test]
+    fn parametric_preview_coalesces_backlog_in_flight_and_guards_revision_changes() {
+        use crate::test_support::{
+            in_process_support::board_document, new_native_runtime,
+            project_name_test_support::open_document,
+        };
+        use boardstudio_core_mechanical::mechanical::preview::MechanicalPreviewPatch;
+
+        crate::platform::clear_detached();
+        let runtime = new_native_runtime();
+        crate::test_support::block_on(open_document(&runtime, board_document()));
+        let accepted = runtime.accepted_snapshot().unwrap();
+        let scope = runtime.scope().unwrap();
+
+        let gates: Rc<RefCell<Vec<oneshot::Receiver<u64>>>> = Rc::default();
+        let (tx1, rx1) = oneshot::channel();
+        let (tx3, rx3) = oneshot::channel();
+        gates.borrow_mut().push(rx3);
+        gates.borrow_mut().push(rx1);
+
+        let seen = Rc::new(RefCell::new(Vec::<u64>::new()));
+        let seen_ref = seen.clone();
+        let gates_ref = gates.clone();
+        runtime.set_parametric_preview_executor_test(Rc::new(move |_acc, sc, _patch, seq| {
+            seen_ref.borrow_mut().push(seq);
+            let gate = gates_ref.borrow_mut().pop();
+            Box::pin(async move {
+                let rev = match gate {
+                    Some(rx) => rx.await.unwrap(),
+                    None => 1,
+                };
+                Ok(crate::runtime::ParametricPreviewFrame {
+                    scope: sc,
+                    base_revision: rev,
+                    seq,
+                    bodies: Vec::new(),
+                    battery: None,
+                    battery_pose: None,
+                    stack: Vec::new(),
+                    blocked: false,
+                    summary_diagnostic: None,
+                })
+            })
+        }));
+
+        let mut req1 = pin!(runtime.request_parametric_preview(
+            accepted.clone(),
+            scope.clone(),
+            MechanicalPreviewPatch::TypingAngleDeg(3.0),
+        ));
+        assert!(poll_once(req1.as_mut()).is_pending());
+        // Enter req1 on the worker lane (awaits rx1).
+        crate::platform::poll_detached();
+        assert_eq!(seen.borrow().as_slice(), &[1]);
+
+        // Two rapid queued requests while req1 is in-flight: req2 is superseded by req3.
+        let mut req2 = pin!(runtime.request_parametric_preview(
+            accepted.clone(),
+            scope.clone(),
+            MechanicalPreviewPatch::TypingAngleDeg(5.0),
+        ));
+        let mut req3 = pin!(runtime.request_parametric_preview(
+            accepted.clone(),
+            scope.clone(),
+            MechanicalPreviewPatch::TypingAngleDeg(7.0),
+        ));
+        assert!(poll_once(req2.as_mut()).is_pending());
+        assert!(poll_once(req3.as_mut()).is_pending());
+
+        // Complete req1 -> req1 resolves Ok(seq=1), req2 got superseded, req3 enters worker.
+        tx1.send(accepted.document.revision).unwrap();
+        crate::platform::poll_detached();
+        let Poll::Ready(Ok(frame1)) = poll_once(req1.as_mut()) else {
+            panic!("in-flight req1 should complete Ok");
+        };
+        assert_eq!(frame1.seq, 1);
+        let Poll::Ready(Err(err2)) = poll_once(req2.as_mut()) else {
+            panic!("queued req2 should be superseded");
+        };
+        assert!(err2.contains("superseded"), "{err2}");
+        assert_eq!(seen.borrow().as_slice(), &[1, 3]);
+
+        // Mismatched base_revision on reply is rejected by the revision guard.
+        tx3.send(accepted.document.revision + 99).unwrap();
+        crate::platform::poll_detached();
+        let Poll::Ready(Err(err3)) = poll_once(req3.as_mut()) else {
+            panic!("mismatched revision reply must be rejected");
+        };
+        assert!(err3.contains("revision"), "{err3}");
+
+        // Committing a new revision invalidates any request for the prior snapshot.
+        let _revised = runtime
+            .commit_with("Advance revision", |_| {
+                boardstudio_application::Resolution::submit(
+                    vec![],
+                    boardstudio_model::model::EditOperation::RenameProject {
+                        name: "Updated".into(),
+                    },
+                )
+            })
+            .unwrap();
+        let stale = crate::test_support::block_on(runtime.request_parametric_preview(
+            accepted,
+            scope,
+            MechanicalPreviewPatch::TypingAngleDeg(4.0),
+        ));
+        assert!(stale.is_err());
     }
 }

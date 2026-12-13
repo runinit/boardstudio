@@ -2,9 +2,12 @@
 
 use boardstudio_body_preview::{PreviewMesh, PreviewOptions, mesh_body};
 use boardstudio_core_kernel::case::grouped_extrude_ops;
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+use boardstudio_core_mechanical_compilers::mechanical::types::resolve_target;
 use boardstudio_core_mechanical_compilers::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
-    inputs::effective_document_with_contours, resolve_accepted_timed,
+    inputs::effective_document_with_contours, preview::MechanicalPreviewPatch,
+    resolve_accepted_timed,
 };
 use boardstudio_core_mirrored_half::project_document;
 use boardstudio_model::model::*;
@@ -19,12 +22,20 @@ pub enum MechanicalWorkerFrame<'a> {
         request: Cow<'a, PrepareExportRequest>,
         key: String,
     },
+    PreviewParametric {
+        session_epoch: u64,
+        base_revision: u64,
+        target: MechanicalTarget,
+        patch: MechanicalPreviewPatch,
+    },
 }
 
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 mod board_packet;
+mod parametric;
 mod preview_metadata;
 pub mod preview_packet;
+pub use parametric::{ParametricPreviewError, ParametricPreviewReply};
 pub use preview_metadata::decode_preview_metadata;
 
 #[derive(Serialize, Deserialize)]
@@ -133,8 +144,54 @@ impl MechanicalRequest<'_> {
         Ok(resolution)
     }
 
+    #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+    fn resolve_frame_for_cache(
+        &mut self,
+        proposals: &mut ClosureProposalCache,
+    ) -> Result<
+        (
+            MechanicalResolution,
+            Option<CaseOutlineProjection>,
+            Option<String>,
+        ),
+        String,
+    > {
+        let effective_doc_start = crate::perf::now();
+        let (effective, _) = {
+            let _span = crate::perf::PerfSpan::new("bs:worker_effective_document");
+            effective_document_with_contours(&self.document, &self.target, &self.board_contours)?
+        };
+        let effective_document_ms = crate::perf::elapsed_ms(effective_doc_start);
+        let outline = self.outline.take().map(MechanicalOutline::into_projection);
+        let outline_board_id = outline.as_ref().and_then(|_| {
+            effective
+                .mechanical
+                .as_ref()
+                .map(|m| m.board_id.clone())
+                .or_else(|| {
+                    resolve_target(&self.document, &self.target)
+                        .ok()
+                        .map(|(b, _)| b)
+                })
+        });
+        let mut resolution = self.resolve_ref(&effective, outline.as_ref(), proposals);
+        if let Some(timings) = resolution.worker_timings.as_mut() {
+            timings.effective_document_ms = effective_document_ms;
+        }
+        Ok((resolution, outline, outline_board_id))
+    }
+
     pub fn resolve(
         self,
+        effective: &ProjectDoc,
+        accepted_outline: Option<&CaseOutlineProjection>,
+        proposals: &mut ClosureProposalCache,
+    ) -> MechanicalResolution {
+        self.resolve_ref(effective, accepted_outline, proposals)
+    }
+
+    fn resolve_ref(
+        &self,
         effective: &ProjectDoc,
         accepted_outline: Option<&CaseOutlineProjection>,
         proposals: &mut ClosureProposalCache,
@@ -262,7 +319,10 @@ impl MechanicalRequest<'_> {
 /// [`preview_packet`]; empty when the case has no bodies. One body the mesher
 /// rejects fails the whole scene, so the page never shows a case missing a body.
 pub fn preview_bodies_packet(assembly: &MechanicalAssembly) -> Result<Vec<u8>, String> {
-    let bodies = &assembly.case.bodies;
+    preview_case_bodies_packet(&assembly.case.bodies)
+}
+
+pub(crate) fn preview_case_bodies_packet(bodies: &[CaseIR]) -> Result<Vec<u8>, String> {
     if bodies.is_empty() {
         return Ok(Vec::new());
     }
@@ -290,13 +350,30 @@ fn mesh_case_body(ir: &CaseIR) -> Result<PreviewMesh, String> {
 }
 
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+#[derive(Default)]
+struct WorkerCache {
+    proposals: Option<(u64, String, ClosureProposalCache)>,
+    doc: Option<parametric::CachedMechanicalDoc>,
+}
+
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
+impl WorkerCache {
+    const fn empty() -> Self {
+        Self {
+            proposals: None,
+            doc: None,
+        }
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 fn parse_worker_frame(frame: &[u8]) -> Result<MechanicalWorkerFrame<'_>, String> {
     serde_json::from_slice(frame).map_err(|error| error.to_string())
 }
 
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 fn resolve_frame_with_cache(
-    cache: &mut Option<(u64, String, ClosureProposalCache)>,
+    cache: &mut WorkerCache,
     frame: &[u8],
     send_preview: impl FnOnce(Vec<u8>) -> Result<(), String>,
 ) -> Result<(Vec<u8>, bool), String> {
@@ -307,21 +384,28 @@ fn resolve_frame_with_cache(
     };
     let parse_request_ms = crate::perf::elapsed_ms(parse_start);
     match parsed {
-        MechanicalWorkerFrame::Mechanical(request) => {
-            let reset = cache.as_ref().is_some_and(|(epoch, id, _)| {
+        MechanicalWorkerFrame::Mechanical(mut request) => {
+            let reset = cache.proposals.as_ref().is_some_and(|(epoch, id, _)| {
                 *epoch != request.session_epoch || *id != request.document.id
             });
             if reset {
-                *cache = None;
+                cache.proposals = None;
             }
-            let (_, _, proposals) = cache.get_or_insert_with(|| {
+            if cache.doc.as_ref().is_some_and(|doc| {
+                doc.session_epoch != request.session_epoch || doc.document_id != request.document.id
+            }) {
+                cache.doc = None;
+            }
+            let (_, _, proposals) = cache.proposals.get_or_insert_with(|| {
                 (
                     request.session_epoch,
                     request.document.id.clone(),
                     ClosureProposalCache::default(),
                 )
             });
-            let mut resolution = request.resolve_frame(proposals)?;
+            let (mut resolution, outline, outline_board_id) =
+                request.resolve_frame_for_cache(proposals)?;
+            parametric::cache_mechanical_doc(cache, request, outline, outline_board_id);
             if let Some(timings) = resolution.worker_timings.as_mut() {
                 timings.parse_request_ms = parse_request_ms;
             } else {
@@ -361,6 +445,20 @@ fn resolve_frame_with_cache(
             };
             Ok((bytes, false))
         }
+        MechanicalWorkerFrame::PreviewParametric {
+            session_epoch,
+            base_revision,
+            target,
+            patch,
+        } => parametric::resolve_preview_parametric(
+            cache.doc.as_ref(),
+            session_epoch,
+            base_revision,
+            target,
+            patch,
+            send_preview,
+        )
+        .map_err(|error| error.to_string()),
     }
 }
 
@@ -377,7 +475,7 @@ pub fn resolve_test_frame(
     frame: &[u8],
     send_preview: impl FnOnce(Vec<u8>) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
-    resolve_frame_with_cache(&mut None, frame, send_preview).map(|(reply, _)| reply)
+    resolve_frame_with_cache(&mut WorkerCache::empty(), frame, send_preview).map(|(reply, _)| reply)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -387,8 +485,8 @@ mod worker {
     use wasm_bindgen::prelude::*;
 
     thread_local! {
-        static PROPOSALS: RefCell<Option<(u64, String, ClosureProposalCache)>> =
-            const { RefCell::new(None) };
+        static PROPOSALS: RefCell<WorkerCache> =
+            const { RefCell::new(WorkerCache::empty()) };
     }
 
     pub fn resolve_accepted_mechanical_frame(
@@ -418,7 +516,7 @@ mod tests {
     use super::*;
 
     fn resolve_frame_with_cache(
-        cache: &mut Option<(u64, String, ClosureProposalCache)>,
+        cache: &mut WorkerCache,
         frame: &[u8],
     ) -> Result<(Vec<u8>, bool), String> {
         super::resolve_frame_with_cache(cache, frame, |_| Ok(()))
@@ -515,7 +613,9 @@ mod tests {
     #[test]
     fn resolution_carries_the_preparation_of_its_case_over_the_wire() {
         let document = sandwich_document("doc-a");
-        let (bytes, _) = resolve_frame_with_cache(&mut None, &frame_bytes(1, &document)).unwrap();
+        let (bytes, _) =
+            resolve_frame_with_cache(&mut WorkerCache::empty(), &frame_bytes(1, &document))
+                .unwrap();
         let resolution: MechanicalResolution = serde_json::from_slice(&bytes).unwrap();
         let prepared = resolution
             .prepared
@@ -532,12 +632,15 @@ mod tests {
     fn mechanical_frame_sends_a_preview_mesh_for_every_body_before_the_resolution() {
         let document = sandwich_document("doc-a");
         let mut packet = None;
-        let (bytes, _) =
-            super::resolve_frame_with_cache(&mut None, &frame_bytes(1, &document), |preview| {
+        let (bytes, _) = super::resolve_frame_with_cache(
+            &mut WorkerCache::empty(),
+            &frame_bytes(1, &document),
+            |preview| {
                 packet = Some(preview);
                 Ok(())
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let resolution: MechanicalResolution = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(resolution.preview_error, None);
         let meshes =
@@ -560,7 +663,7 @@ mod tests {
 
     #[test]
     fn proposal_cache_reuses_same_project_and_resets_on_epoch_or_document_change() {
-        let mut cache = None;
+        let mut cache = WorkerCache::empty();
         let doc_a = sandwich_document("doc-a");
         let doc_b = sandwich_document("doc-b");
 
@@ -568,6 +671,7 @@ mod tests {
         assert!(!reset);
         assert!(
             cache
+                .proposals
                 .as_ref()
                 .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
         );
@@ -584,6 +688,7 @@ mod tests {
         assert_eq!(first, third);
         assert!(
             cache
+                .proposals
                 .as_ref()
                 .is_some_and(|(e, id, _)| *e == 2 && id == "doc-a")
         );
@@ -593,6 +698,7 @@ mod tests {
         assert!(reset);
         assert!(
             cache
+                .proposals
                 .as_ref()
                 .is_some_and(|(e, id, _)| *e == 2 && id == "doc-b")
         );
@@ -603,13 +709,14 @@ mod tests {
         let document = sandwich_document("doc-a");
         let tagged_mech_bytes = frame_bytes(1, &document);
 
-        let mut cache = None;
+        let mut cache = WorkerCache::empty();
         let (tagged_reply, reset) =
             resolve_frame_with_cache(&mut cache, &tagged_mech_bytes).unwrap();
         assert!(!reset);
         let _: MechanicalResolution = serde_json::from_slice(&tagged_reply).unwrap();
         assert!(
             cache
+                .proposals
                 .as_ref()
                 .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
         );
@@ -640,6 +747,7 @@ mod tests {
         // PreviewPcb preserves the warm proposal cache.
         assert!(
             cache
+                .proposals
                 .as_ref()
                 .is_some_and(|(e, id, _)| *e == 1 && id == "doc-a")
         );

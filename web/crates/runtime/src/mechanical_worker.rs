@@ -1,14 +1,16 @@
 //! Independent worker lanes for accepted mechanical and PCB-preview jobs.
 
-#![cfg(any(target_arch = "wasm32", test))]
+#![cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 
+#[cfg(any(target_arch = "wasm32", test))]
 use crate::types::PreviewPcbCaller;
-use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch, SnapshotToken};
+#[cfg(any(target_arch = "wasm32", test))]
+use boardstudio_application::SnapshotToken;
+use boardstudio_application::{AcceptedSnapshot, Scope, SessionEpoch};
+#[cfg(any(target_arch = "wasm32", test))]
 use boardstudio_model::model::{MechanicalAssembly, PcbPreview, PrepareExportRequest};
 use futures_channel::oneshot;
-#[cfg(target_arch = "wasm32")]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -19,9 +21,13 @@ use {
     web_sys::{Event, MessageEvent, Worker, WorkerOptions, WorkerType},
 };
 
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) type Resolution = Result<Rc<MechanicalAssembly>, String>;
+pub(crate) type ParametricPreviewResult = Result<crate::runtime::ParametricPreviewFrame, String>;
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) type PreviewPcbResult = Result<PcbPreview, String>;
 
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) type EarlyPreview = (
     PcbPreview,
     boardstudio_web_host::renderer_host::PendingBoardMeshes,
@@ -29,15 +35,18 @@ pub(crate) type EarlyPreview = (
 
 /// Case callers waiting for a prebuilt job's first message. A caller that joins
 /// after the message arrived receives it at once.
+#[cfg(any(target_arch = "wasm32", test))]
 #[derive(Clone, Default)]
 pub(crate) struct EarlyPreviewWaiters(Rc<RefCell<EarlyPreviewState>>);
 
+#[cfg(any(target_arch = "wasm32", test))]
 #[derive(Default)]
 struct EarlyPreviewState {
     waiters: Vec<oneshot::Sender<EarlyPreview>>,
     sent: Option<EarlyPreview>,
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 impl EarlyPreviewWaiters {
     pub(crate) fn add(&self, waiter: oneshot::Sender<EarlyPreview>) {
         let mut state = self.0.borrow_mut();
@@ -58,6 +67,7 @@ impl EarlyPreviewWaiters {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) struct MechanicalRequestJob {
     pub(crate) accepted: AcceptedSnapshot,
     pub(crate) scope: Scope,
@@ -67,6 +77,34 @@ pub(crate) struct MechanicalRequestJob {
     pub(crate) reply: oneshot::Sender<Resolution>,
 }
 
+pub(crate) struct ParametricPreviewJob {
+    pub(crate) accepted: AcceptedSnapshot,
+    pub(crate) scope: Scope,
+    pub(crate) patch: crate::runtime::MechanicalPreviewPatch,
+    pub(crate) seq: u64,
+    pub(crate) reply: oneshot::Sender<ParametricPreviewResult>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(PartialEq)]
+pub(crate) enum MechanicalLaneKey {
+    Mechanical(SnapshotToken, Scope),
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone)]
+pub(crate) enum MechanicalLaneReply {
+    Mechanical(Resolution),
+    ParametricPreview(ParametricPreviewResult),
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) enum MechanicalLaneJob {
+    Mechanical(MechanicalRequestJob),
+    ParametricPreview(ParametricPreviewJob),
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) struct PreviewPcbJob {
     pub(crate) accepted: AcceptedSnapshot,
     pub(crate) request: PrepareExportRequest,
@@ -88,16 +126,19 @@ pub(crate) trait WorkerJob {
     type Reply: Clone;
     /// What a matching job shares with the in-flight one besides its final reply.
     type Joint;
+    type Waiter;
 
     fn epoch(&self) -> SessionEpoch;
     fn key(&self) -> Option<Self::Key>;
     fn is_still_current(&self) -> bool;
     fn supersedes(&self, queued: &Self) -> bool;
-    fn into_reply(self) -> oneshot::Sender<Self::Reply>;
     fn joint(&self) -> Self::Joint;
-    /// Hand this job's waiters to the matching in-flight job.
-    fn join(self, joint: &Self::Joint) -> oneshot::Sender<Self::Reply>;
+    /// Hand this job's waiter to the matching in-flight job.
+    fn join(self, joint: &Self::Joint) -> Option<Self::Waiter>;
+    fn notify_waiter(waiter: Self::Waiter, reply: &Self::Reply);
+    fn send_reply(self, reply: Self::Reply);
 
+    #[cfg(any(target_arch = "wasm32", test))]
     fn blocks_background(&self) -> bool {
         self.is_still_current()
     }
@@ -108,10 +149,51 @@ pub(crate) trait WorkerJob {
     }
 }
 
+impl WorkerJob for ParametricPreviewJob {
+    type Key = ();
+    type Reply = ParametricPreviewResult;
+    type Joint = ();
+    type Waiter = ();
+
+    fn epoch(&self) -> SessionEpoch {
+        self.accepted.session_epoch
+    }
+
+    fn key(&self) -> Option<Self::Key> {
+        None
+    }
+
+    fn can_be_joined(&self) -> bool {
+        false
+    }
+
+    fn is_still_current(&self) -> bool {
+        !self.reply.is_canceled()
+    }
+
+    fn supersedes(&self, _queued: &Self) -> bool {
+        true
+    }
+
+    fn joint(&self) -> Self::Joint {}
+
+    fn join(self, _joint: &Self::Joint) -> Option<Self::Waiter> {
+        None
+    }
+
+    fn notify_waiter(_waiter: Self::Waiter, _reply: &Self::Reply) {}
+
+    fn send_reply(self, reply: Self::Reply) {
+        let _ = self.reply.send(reply);
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 impl WorkerJob for MechanicalRequestJob {
     type Key = (SnapshotToken, Scope);
     type Reply = Resolution;
     type Joint = ();
+    type Waiter = oneshot::Sender<Resolution>;
 
     fn epoch(&self) -> SessionEpoch {
         self.accepted.session_epoch
@@ -133,22 +215,106 @@ impl WorkerJob for MechanicalRequestJob {
         true
     }
 
-    fn into_reply(self) -> oneshot::Sender<Self::Reply> {
-        self.reply
+    fn joint(&self) -> Self::Joint {}
+
+    fn join(self, _joint: &Self::Joint) -> Option<Self::Waiter> {
+        Some(self.reply)
+    }
+
+    fn notify_waiter(waiter: Self::Waiter, reply: &Self::Reply) {
+        let _ = waiter.send(reply.clone());
+    }
+
+    fn send_reply(self, reply: Self::Reply) {
+        let _ = self.reply.send(reply);
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl WorkerJob for MechanicalLaneJob {
+    type Key = MechanicalLaneKey;
+    type Reply = MechanicalLaneReply;
+    type Joint = ();
+    type Waiter = oneshot::Sender<Resolution>;
+
+    fn epoch(&self) -> SessionEpoch {
+        match self {
+            Self::Mechanical(job) => job.epoch(),
+            Self::ParametricPreview(job) => job.accepted.session_epoch,
+        }
+    }
+
+    fn key(&self) -> Option<Self::Key> {
+        match self {
+            Self::Mechanical(job) => Some(MechanicalLaneKey::Mechanical(
+                job.accepted.token,
+                job.scope.clone(),
+            )),
+            Self::ParametricPreview(_) => None,
+        }
+    }
+
+    fn can_be_joined(&self) -> bool {
+        matches!(self, Self::Mechanical(_))
+    }
+
+    fn is_still_current(&self) -> bool {
+        match self {
+            Self::Mechanical(job) => job.is_still_current(),
+            Self::ParametricPreview(job) => !job.reply.is_canceled(),
+        }
+    }
+
+    fn supersedes(&self, queued: &Self) -> bool {
+        match (self, queued) {
+            (Self::Mechanical(next), Self::Mechanical(old)) => next.supersedes(old),
+            (Self::ParametricPreview(_), Self::ParametricPreview(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn blocks_background(&self) -> bool {
+        match self {
+            Self::Mechanical(job) => job.blocks_background(),
+            Self::ParametricPreview(job) => !job.reply.is_canceled(),
+        }
     }
 
     fn joint(&self) -> Self::Joint {}
 
-    fn join(self, _joint: &Self::Joint) -> oneshot::Sender<Self::Reply> {
-        self.reply
+    fn join(self, _joint: &Self::Joint) -> Option<Self::Waiter> {
+        match self {
+            Self::Mechanical(job) => Some(job.reply),
+            Self::ParametricPreview(_) => None,
+        }
+    }
+
+    fn notify_waiter(waiter: Self::Waiter, reply: &Self::Reply) {
+        if let MechanicalLaneReply::Mechanical(resolution) = reply {
+            let _ = waiter.send(resolution.clone());
+        }
+    }
+
+    fn send_reply(self, reply: Self::Reply) {
+        match (self, reply) {
+            (Self::Mechanical(job), MechanicalLaneReply::Mechanical(res)) => {
+                let _ = job.reply.send(res);
+            }
+            (Self::ParametricPreview(job), MechanicalLaneReply::ParametricPreview(res)) => {
+                let _ = job.reply.send(res);
+            }
+            _ => {}
+        }
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 impl WorkerJob for PreviewPcbJob {
     /// The cache key and whether the job builds prebuilt meshes.
     type Key = ([u8; 32], bool);
     type Reply = PreviewPcbResult;
     type Joint = EarlyPreviewWaiters;
+    type Waiter = oneshot::Sender<PreviewPcbResult>;
 
     fn epoch(&self) -> SessionEpoch {
         self.accepted.session_epoch
@@ -182,19 +348,23 @@ impl WorkerJob for PreviewPcbJob {
         !queued.is_still_current() || (self.caller.is_some() && self.caller == queued.caller)
     }
 
-    fn into_reply(self) -> oneshot::Sender<Self::Reply> {
-        self.reply
-    }
-
     fn joint(&self) -> Self::Joint {
         self.early.clone()
     }
 
-    fn join(self, joint: &Self::Joint) -> oneshot::Sender<Self::Reply> {
+    fn join(self, joint: &Self::Joint) -> Option<Self::Waiter> {
         for waiter in self.early.0.borrow_mut().waiters.drain(..) {
             joint.add(waiter);
         }
-        self.reply
+        Some(self.reply)
+    }
+
+    fn notify_waiter(waiter: Self::Waiter, reply: &Self::Reply) {
+        let _ = waiter.send(reply.clone());
+    }
+
+    fn send_reply(self, reply: Self::Reply) {
+        let _ = self.reply.send(reply);
     }
 }
 
@@ -204,6 +374,7 @@ struct PendingJobs<J> {
 }
 
 impl<J: WorkerJob> PendingJobs<J> {
+    #[cfg(any(target_arch = "wasm32", test))]
     fn has_foreground(&self) -> bool {
         self.foreground.iter().any(J::blocks_background)
     }
@@ -226,6 +397,15 @@ pub(crate) trait MechanicalWorkerPort {
     fn abort(&self);
 }
 
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+#[derive(Default)]
+pub(crate) struct NativeTestMechanicalWorker;
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+impl MechanicalWorkerPort for NativeTestMechanicalWorker {
+    fn abort(&self) {}
+}
+
 struct WorkerSlot<W> {
     // Idle workers stay warm across project switches. The worker's own
     // PROPOSALS cache resets when (session_epoch, document.id) changes.
@@ -238,14 +418,16 @@ struct InFlight<J: WorkerJob> {
     key: Option<J::Key>,
     foreground: bool,
     joint: J::Joint,
-    joined: Vec<oneshot::Sender<J::Reply>>,
+    joined: Vec<J::Waiter>,
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) struct WorkerLanes<W> {
-    pub(crate) mechanical: WorkerLane<W, MechanicalRequestJob>,
+    pub(crate) mechanical: WorkerLane<W, MechanicalLaneJob>,
     pub(crate) preview: WorkerLane<W, PreviewPcbJob>,
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 impl<W> Default for WorkerLanes<W> {
     fn default() -> Self {
         Self {
@@ -255,6 +437,7 @@ impl<W> Default for WorkerLanes<W> {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 impl<W: MechanicalWorkerPort> WorkerLanes<W> {
     pub(crate) fn retire_other_project(&self, epoch: Option<SessionEpoch>) {
         self.mechanical.retire_other_project(epoch);
@@ -264,7 +447,6 @@ impl<W: MechanicalWorkerPort> WorkerLanes<W> {
 
 /// Queues one kind of job onto a warm worker.
 pub(crate) struct WorkerLane<W, J: WorkerJob> {
-    #[cfg(target_arch = "wasm32")]
     pub(crate) running: Cell<bool>,
     in_flight: RefCell<Option<InFlight<J>>>,
     pending: RefCell<PendingJobs<J>>,
@@ -274,7 +456,6 @@ pub(crate) struct WorkerLane<W, J: WorkerJob> {
 impl<W, J: WorkerJob> Default for WorkerLane<W, J> {
     fn default() -> Self {
         Self {
-            #[cfg(target_arch = "wasm32")]
             running: Cell::new(false),
             in_flight: RefCell::new(None),
             pending: RefCell::new(PendingJobs {
@@ -287,6 +468,7 @@ impl<W, J: WorkerJob> Default for WorkerLane<W, J> {
 }
 
 impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn in_flight_foreground(&self) -> bool {
         self.in_flight
             .borrow()
@@ -294,8 +476,27 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
             .is_some_and(|active| active.foreground)
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn has_foreground(&self) -> bool {
         self.in_flight_foreground() || self.pending.borrow().has_foreground()
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn foreground_pending_or_active(
+        &self,
+        active: &Option<InFlight<J>>,
+        pending: &PendingJobs<J>,
+    ) -> bool {
+        active.as_ref().is_some_and(|active| active.foreground) || pending.has_foreground()
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", test)))]
+    fn foreground_pending_or_active(
+        &self,
+        active: &Option<InFlight<J>>,
+        pending: &PendingJobs<J>,
+    ) -> bool {
+        active.as_ref().is_some_and(|active| active.foreground) || !pending.foreground.is_empty()
     }
 
     pub(crate) fn submit(&self, foreground: bool, job: J) -> bool {
@@ -306,7 +507,9 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
             && active.key.is_some()
             && active.key == job.key()
         {
-            active.joined.push(job.join(&active.joint));
+            if let Some(waiter) = job.join(&active.joint) {
+                active.joined.push(waiter);
+            }
             if foreground {
                 active.foreground = true;
                 pending.background = None;
@@ -319,7 +522,7 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
             pending.foreground.retain(|queued| !job.supersedes(queued));
             pending.foreground.push_back(job);
         } else {
-            if active.as_ref().is_some_and(|active| active.foreground) || pending.has_foreground() {
+            if self.foreground_pending_or_active(&active, &pending) {
                 return false;
             }
             pending.background = Some(job);
@@ -347,10 +550,10 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
             let active = self.in_flight.borrow_mut().take();
             if let Some(active) = active {
                 for waiter in active.joined {
-                    let _ = waiter.send(result.clone());
+                    J::notify_waiter(waiter, &result);
                 }
             }
-            let _ = job.into_reply().send(result);
+            job.send_reply(result);
         }
     }
 
@@ -385,6 +588,7 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
         }
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn acquire_worker(
         &self,
         epoch: SessionEpoch,
@@ -415,6 +619,7 @@ impl<W: MechanicalWorkerPort, J: WorkerJob> WorkerLane<W, J> {
         Ok(worker)
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn finish_worker(&self, worker: &Rc<W>, healthy: bool) {
         let mut slot = self.worker.borrow_mut();
         let Some(existing) = slot.as_mut() else {
