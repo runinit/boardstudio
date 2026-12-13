@@ -4,16 +4,14 @@ mod gesture;
 mod placement_draft;
 mod selection;
 use gesture::{CaseDrag, CaseGestureContext, handle_case_gesture, retire_drag};
-#[allow(unused_imports)]
 pub(crate) use placement_draft::{
-    ConstructionFingerprint, PLACEMENT_COARSE_NUDGE_MM, PLACEMENT_FINE_NUDGE_MM,
-    PlacementApplyOutcome, PlacementBlockerRow, PlacementDiffSummary, PlacementDraftController,
-    PlacementDraftSession, PlacementStaleReason, use_placement_draft_controller,
+    PlacementDraftController, PlacementDraftSession, use_placement_draft_controller,
 };
 pub use selection::{CaseSelection, LayerSelection};
 
-use crate::case_live_preview::{LiveCallout, PlacementLiveCache, build_placement_live_frame};
-use boardstudio_web_host::renderer_host::LivePreviewBuffers;
+use crate::case_live_preview::{
+    LiveCallout, PlacementLiveCache, build_placement_live_frame, placement_proxy_ids,
+};
 
 use crate::case_preview::NativePreviewSnapshot;
 use crate::mechanical_settings::{
@@ -297,8 +295,8 @@ fn build_draft_scene(
 }
 
 /// Canvas-scope Case stage: owns every signal written at 60 Hz during a
-/// handle drag (`live_frame`, `live_callout`, `handle_preview`,
-/// `gesture_field`, `gesture_message`, `edit_mode`) plus the gesture dispatch
+/// handle drag (`handle_preview`, `gesture_message`, `edit_mode`, and the
+/// placement drafts it reads) plus the gesture dispatch
 /// itself, so Move frames re-render only this leaf — never the `CaseViewport`
 /// shell (keycap fit, `runtime.model()` reads and selection summaries stay
 /// put until low-frequency state actually changes).
@@ -579,13 +577,7 @@ fn CaseViewportStage(
         })
     };
     let gesture = use_hook(|| Rc::new(RefCell::new(CaseDrag::default())));
-    // Canvas-scoped live drag frame + worst-hit callout (Wave H): written
-    // only by the gesture handler, read here at the canvas scope and in the
-    // callout overlay child — never at the workspace root.
-    let mut live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
-    let mut live_callout = use_signal(|| None::<LiveCallout>);
     let mut handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-    let mut gesture_field = use_signal(|| None::<String>);
     let mut gesture_message = use_signal(|| None::<String>);
     let placement_live_cache = use_hook(|| Rc::new(RefCell::new(PlacementLiveCache::default())));
     let companion_scene_cache = use_hook(|| {
@@ -593,106 +585,83 @@ fn CaseViewportStage(
             None::<(Scope, SnapshotToken, u64, Rc<CadScene>)>,
         ))
     });
-    let (placement_live_frame, placement_callout, companion_source, selected_ids) = if let Some(
-        session,
-    ) =
-        placement_session.as_ref()
-    {
-        let (buffers, callout) = build_placement_live_frame(
-            &mut placement_live_cache.borrow_mut(),
-            &session.draft.candidates,
-            &session.evaluations,
-            session.mirror_transform,
-            &session.part_references,
-            session.selected_id.as_deref(),
-        );
-        let companion = session.companion_identity.as_ref().map(|identity| {
-            let comp_scope = Scope {
-                session_epoch: session.scope.session_epoch,
-                scope_epoch: session.scope.scope_epoch,
-                document_id: session.scope.document_id.clone(),
-                board_id: identity.board_id.clone(),
-                instance_id: Some(identity.half_id.clone()),
-            };
-            let scene = build_cached_companion_scene(&runtime, &comp_scope, &companion_scene_cache);
-            CompanionHalfSource {
-                identity: identity.clone(),
-                scope: comp_scope,
-                scene,
-                preview: None,
-                model_rows: None,
-                keycaps_preview: None,
-            }
-        });
-        let selected = session
+    let (placement_live_frame, placement_callout, companion_source, selected_ids) =
+        if let Some(session) = placement_session.as_ref() {
+            let (buffers, callout) = build_placement_live_frame(
+                &mut placement_live_cache.borrow_mut(),
+                &session.evaluations,
+                session.mirror_transform,
+                &session.part_references,
+                session.selected_id.as_deref(),
+            );
+            let companion = session.companion_identity.as_ref().map(|identity| {
+                let comp_scope = Scope {
+                    session_epoch: session.scope.session_epoch,
+                    scope_epoch: session.scope.scope_epoch,
+                    document_id: session.scope.document_id.clone(),
+                    board_id: identity.board_id.clone(),
+                    instance_id: Some(identity.half_id.clone()),
+                };
+                let scene =
+                    build_cached_companion_scene(&runtime, &comp_scope, &companion_scene_cache);
+                CompanionHalfSource {
+                    identity: identity.clone(),
+                    scope: comp_scope,
+                    scene,
+                    preview: None,
+                    model_rows: None,
+                    keycaps_preview: None,
+                }
+            });
+            let selected = session
                 .selected_id
                 .as_deref()
-                .and_then(|id| session.draft.get(id))
-                .map(|candidate| match &candidate.item {
-                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::GasketSupport { support } => {
-                        vec![
-                            crate::case_live_preview::gasket_proxy_id(&support.id),
-                            crate::case_live_preview::gasket_stem_proxy_id(&support.id),
-                            crate::case_live_preview::gasket_upper_proxy_id(&support.id),
-                        ]
-                    }
-                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::Mount { mount, collection } => {
-                        if matches!(
-                            session.evaluation_for(&mount.id).and_then(|eval| eval.geometry.as_ref()),
-                            Some(boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementGeometry::MagnetPocket(_))
-                        ) {
-                            vec![
-                                crate::case_live_preview::mag_pocket_lower_proxy_id(&mount.id),
-                                crate::case_live_preview::mag_pocket_upper_proxy_id(&mount.id),
-                            ]
-                        } else {
-                            let kind = match collection {
-                                crate::mechanical_settings::MountCollection::Closure => "closure",
-                                crate::mechanical_settings::MountCollection::Suspension => "suspension",
-                            };
-                            vec![format!("live-proxy:mount:{kind}/{}", mount.id)]
-                        }
-                    }
-                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::MagneticRail { rail } => {
-                        vec![
-                            crate::case_live_preview::mag_rail_lower_proxy_id(&rail.id),
-                            crate::case_live_preview::mag_rail_upper_proxy_id(&rail.id),
-                            crate::case_live_preview::mag_rail_land_proxy_id(&rail.id),
-                        ]
-                    }
-                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::Battery { .. } => Vec::new(),
-                })
+                .and_then(|id| session.evaluation_for(id))
+                .and_then(|eval| Some(placement_proxy_ids(&eval.item_id, eval.geometry.as_ref()?)))
                 .unwrap_or_default();
-        (Some(Rc::new(buffers)), callout, companion, selected)
-    } else {
-        placement_live_cache.borrow_mut().clear();
-        (None, None, None, Vec::new())
-    };
+            (Some(Rc::new(buffers)), callout, companion, selected)
+        } else {
+            // Outside placement mode only a handle drag in flight has proxies.
+            let instant = placement
+                .with_instant(|session| {
+                    (live_preview && session.scope == scope).then(|| {
+                        build_placement_live_frame(
+                            &mut placement_live_cache.borrow_mut(),
+                            &session.evaluations,
+                            session.mirror_transform,
+                            &session.part_references,
+                            None,
+                        )
+                    })
+                })
+                .flatten();
+            match instant {
+                Some((buffers, callout)) => (Some(Rc::new(buffers)), callout, None, Vec::new()),
+                None => {
+                    placement_live_cache.borrow_mut().clear();
+                    (None, None, None, Vec::new())
+                }
+            }
+        };
     let drag_key = exact_scene.as_ref().map(Rc::as_ptr);
     let last_drag_key = use_hook(|| Rc::new(RefCell::new(drag_key)));
-    use_effect(use_reactive((&drag_key, &live_preview), {
+    use_effect(use_reactive(&drag_key, {
         let gesture = gesture.clone();
         let last_drag_key = last_drag_key.clone();
-        move |(next_key, live_preview)| {
+        move |next_key| {
             let mut prev = last_drag_key.borrow_mut();
             if *prev != next_key {
                 *prev = next_key;
-                retire_drag(&gesture);
+                retire_drag(&gesture, placement);
                 handle_preview.set(None);
-                live_frame.set(None);
-                live_callout.set(None);
-                gesture_field.set(None);
                 gesture_message.set(None);
-            } else if !live_preview && gesture.borrow_mut().preview.take().is_some() {
-                live_frame.set(None);
-                live_callout.set(None);
             }
         }
     }));
     use_drop({
         let gesture = gesture.clone();
         move || {
-            retire_drag(&gesture);
+            retire_drag(&gesture, placement);
         }
     });
     // Live render snapshot for the stable signal callbacks below. Refreshed
@@ -846,14 +815,11 @@ fn CaseViewportStage(
                             handles: &live_ref.handles,
                             gesture: &gesture,
                             preview: handle_preview,
-                            live_frame,
-                            callout: live_callout,
-                            feedback_field: gesture_field,
                             message: gesture_message,
                             selection: live_ref.selection,
                             runtime: &live_ref.runtime,
                             live_preview: live_ref.live_preview,
-                            placement: Some(placement),
+                            placement,
                         },
                         phase,
                         &handle_id,
@@ -890,23 +856,6 @@ fn CaseViewportStage(
         {
             return Some(priority);
         }
-        if let Some(field_id) = gesture_field()
-            && let Some(entries) = mechanical_for_scene.map(|s| s.feedback.read())
-            && let Some(feedback) = entries
-                .iter()
-                .rev()
-                .find(|entry| entry.field_id == field_id)
-        {
-            return match feedback.state {
-                mechanical_settings::MechanicalSettingsFeedbackState::Landed => None,
-                mechanical_settings::MechanicalSettingsFeedbackState::Failed => Some(
-                    feedback
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "Position could not be saved.".into()),
-                ),
-            };
-        }
         gesture_message()
     })();
     // Case is 3D-only: the viewport always fills the 3D stage layer while
@@ -915,15 +864,9 @@ fn CaseViewportStage(
     let stage = boardstudio_web_ui_shared::canvas_surface::stage_layer_attrs(
         boardstudio_web_ui_shared::canvas_surface::StageMode::Mode3D,
     );
-    let active_live_preview =
-        placement_live_frame.or_else(|| exact_scene.as_ref().and(live_frame()));
-    let active_callout_value = match placement_callout {
-        Some(callout) => Some(callout),
-        None => live_callout(),
-    };
     let mut displayed_callout = use_signal(|| None::<LiveCallout>);
-    if *displayed_callout.peek() != active_callout_value {
-        displayed_callout.set(active_callout_value);
+    if *displayed_callout.peek() != placement_callout {
+        displayed_callout.set(placement_callout);
     }
     let live_callout_overlay: Option<Element> = Some(rsx! {
         CaseLiveCalloutOverlay { callout: displayed_callout }
@@ -972,7 +915,7 @@ fn CaseViewportStage(
                 model_rows: model_rows.clone(),
                 selected_layer,
                 selected_ids,
-                live_preview: active_live_preview,
+                live_preview: placement_live_frame,
                 display,
                 resolved_theme: theme,
                 on_signal,
@@ -1094,7 +1037,7 @@ pub(crate) fn CaseViewport(
     }
 }
 
-/// Projected worst-hit callout (Wave H §4.3): one terse HTML label anchored
+/// Projected worst-hit callout: one terse HTML label anchored
 /// at the interference marker through the main-stage bridge. Reads the
 /// camera revision here — never at the workspace root — so orbiting during
 /// a drag only re-renders this leaf. Hidden whenever the anchor projects
@@ -1554,9 +1497,6 @@ mod tests {
             Signal<TransientView>,
             Signal<Option<String>>,
             Signal<Option<Vec<ViewerHandle>>>,
-            Signal<Option<Rc<LivePreviewBuffers>>>,
-            Signal<Option<LiveCallout>>,
-            Signal<Option<String>>,
             CaseSelection,
             Viewport3dControlBridge,
             u64,
@@ -1567,9 +1507,6 @@ mod tests {
             let transient = use_signal(TransientView::default);
             let gesture_msg = use_signal(|| None::<String>);
             let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
-            let live_callout = use_signal(|| None::<LiveCallout>);
-            let feedback_field = use_signal(|| None::<String>);
             let selection = CaseSelection {
                 layer: use_signal(|| None),
                 display: use_signal(std::collections::BTreeMap::new),
@@ -1588,9 +1525,6 @@ mod tests {
                 transient,
                 gesture_msg,
                 handle_preview,
-                live_frame,
-                live_callout,
-                feedback_field,
                 selection,
                 bridge,
                 reg,
@@ -1603,18 +1537,8 @@ mod tests {
         dom.provide_root_context(bag_slot.clone());
         dom.rebuild_to_vec();
 
-        let (
-            controller,
-            transient_sig,
-            gesture_msg,
-            handle_preview,
-            live_frame,
-            live_callout,
-            feedback_field,
-            selection,
-            bridge,
-            _reg,
-        ) = bag_slot.borrow().as_ref().unwrap().clone();
+        let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
+            bag_slot.borrow().as_ref().unwrap().clone();
 
         controller
             .enter(
@@ -1657,14 +1581,11 @@ mod tests {
             handles: &handles,
             gesture: &gesture,
             preview: handle_preview,
-            live_frame,
-            callout: live_callout,
-            feedback_field,
             message: gesture_msg,
             selection,
             runtime: &runtime,
             live_preview: true,
-            placement: Some(controller),
+            placement: controller,
         };
 
         handle_case_gesture(
@@ -1774,9 +1695,6 @@ mod tests {
             Signal<TransientView>,
             Signal<Option<String>>,
             Signal<Option<Vec<ViewerHandle>>>,
-            Signal<Option<Rc<LivePreviewBuffers>>>,
-            Signal<Option<LiveCallout>>,
-            Signal<Option<String>>,
             CaseSelection,
             Viewport3dControlBridge,
             u64,
@@ -1787,9 +1705,6 @@ mod tests {
             let transient = use_signal(TransientView::default);
             let gesture_msg = use_signal(|| None::<String>);
             let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
-            let live_callout = use_signal(|| None::<LiveCallout>);
-            let feedback_field = use_signal(|| None::<String>);
             let selection = CaseSelection {
                 layer: use_signal(|| None),
                 display: use_signal(std::collections::BTreeMap::new),
@@ -1808,9 +1723,6 @@ mod tests {
                 transient,
                 gesture_msg,
                 handle_preview,
-                live_frame,
-                live_callout,
-                feedback_field,
                 selection,
                 bridge,
                 reg,
@@ -1823,18 +1735,8 @@ mod tests {
         dom.provide_root_context(bag_slot.clone());
         dom.rebuild_to_vec();
 
-        let (
-            controller,
-            transient_sig,
-            gesture_msg,
-            handle_preview,
-            live_frame,
-            live_callout,
-            feedback_field,
-            selection,
-            bridge,
-            _reg,
-        ) = bag_slot.borrow().as_ref().unwrap().clone();
+        let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
+            bag_slot.borrow().as_ref().unwrap().clone();
 
         controller
             .enter(
@@ -1894,14 +1796,11 @@ mod tests {
             handles: &handles,
             gesture: &gesture,
             preview: handle_preview,
-            live_frame,
-            callout: live_callout,
-            feedback_field,
             message: gesture_msg,
             selection,
             runtime: &runtime,
             live_preview: true,
-            placement: Some(controller),
+            placement: controller,
         };
 
         let delta = [
@@ -2009,9 +1908,6 @@ mod tests {
             Signal<TransientView>,
             Signal<Option<String>>,
             Signal<Option<Vec<ViewerHandle>>>,
-            Signal<Option<Rc<LivePreviewBuffers>>>,
-            Signal<Option<LiveCallout>>,
-            Signal<Option<String>>,
             CaseSelection,
             Viewport3dControlBridge,
             u64,
@@ -2022,9 +1918,6 @@ mod tests {
             let transient = use_signal(TransientView::default);
             let gesture_msg = use_signal(|| None::<String>);
             let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
-            let live_callout = use_signal(|| None::<LiveCallout>);
-            let feedback_field = use_signal(|| None::<String>);
             let selection = CaseSelection {
                 layer: use_signal(|| None),
                 display: use_signal(std::collections::BTreeMap::new),
@@ -2043,9 +1936,6 @@ mod tests {
                 transient,
                 gesture_msg,
                 handle_preview,
-                live_frame,
-                live_callout,
-                feedback_field,
                 selection,
                 bridge,
                 reg,
@@ -2057,18 +1947,8 @@ mod tests {
         let mut dom = VirtualDom::new(app);
         dom.provide_root_context(bag_slot.clone());
         dom.rebuild_to_vec();
-        let (
-            controller,
-            transient_sig,
-            gesture_msg,
-            handle_preview,
-            live_frame,
-            live_callout,
-            feedback_field,
-            selection,
-            bridge,
-            _reg,
-        ) = bag_slot.borrow().as_ref().unwrap().clone();
+        let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
+            bag_slot.borrow().as_ref().unwrap().clone();
 
         controller
             .enter(
@@ -2120,14 +2000,11 @@ mod tests {
             handles: &handles,
             gesture: &gesture,
             preview: handle_preview,
-            live_frame,
-            callout: live_callout,
-            feedback_field,
             message: gesture_msg,
             selection,
             runtime: &runtime,
             live_preview: true,
-            placement: Some(controller),
+            placement: controller,
         };
 
         // Pure click (Start -> End at an off-center handle point without Move) selects the
@@ -2394,9 +2271,6 @@ mod tests {
             Signal<TransientView>,
             Signal<Option<String>>,
             Signal<Option<Vec<ViewerHandle>>>,
-            Signal<Option<Rc<LivePreviewBuffers>>>,
-            Signal<Option<LiveCallout>>,
-            Signal<Option<String>>,
             CaseSelection,
             Viewport3dControlBridge,
             u64,
@@ -2407,9 +2281,6 @@ mod tests {
             let transient = use_signal(TransientView::default);
             let gesture_msg = use_signal(|| None::<String>);
             let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
-            let live_callout = use_signal(|| None::<LiveCallout>);
-            let feedback_field = use_signal(|| None::<String>);
             let selection = CaseSelection {
                 layer: use_signal(|| None),
                 display: use_signal(std::collections::BTreeMap::new),
@@ -2428,9 +2299,6 @@ mod tests {
                 transient,
                 gesture_msg,
                 handle_preview,
-                live_frame,
-                live_callout,
-                feedback_field,
                 selection,
                 bridge,
                 reg,
@@ -2442,18 +2310,8 @@ mod tests {
         let mut dom = VirtualDom::new(app);
         dom.provide_root_context(bag_slot.clone());
         dom.rebuild_to_vec();
-        let (
-            controller,
-            transient_sig,
-            gesture_msg,
-            handle_preview,
-            live_frame,
-            live_callout,
-            feedback_field,
-            selection,
-            bridge,
-            _reg,
-        ) = bag_slot.borrow().as_ref().unwrap().clone();
+        let (controller, transient_sig, gesture_msg, handle_preview, selection, bridge, _reg) =
+            bag_slot.borrow().as_ref().unwrap().clone();
 
         controller
             .enter(
@@ -2495,14 +2353,11 @@ mod tests {
             handles: &handles,
             gesture: &gesture,
             preview: handle_preview,
-            live_frame,
-            callout: live_callout,
-            feedback_field,
             message: gesture_msg,
             selection,
             runtime: &runtime,
             live_preview: true,
-            placement: Some(controller),
+            placement: controller,
         };
 
         handle_case_gesture(
@@ -2537,7 +2392,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn legacy_drag_clears_failed_placement_enter_error() {
+    fn instant_drag_clears_placement_error_cancels_cleanly_and_commits_once() {
         use crate::case_handles::ViewerHandleTarget;
         use crate::mechanical_settings::use_mechanical_settings;
         use crate::shared_viewer::{HandleGesturePhase, Viewport3dQueries};
@@ -2593,9 +2448,6 @@ mod tests {
             MechanicalSettingsState,
             Signal<Option<String>>,
             Signal<Option<Vec<ViewerHandle>>>,
-            Signal<Option<Rc<LivePreviewBuffers>>>,
-            Signal<Option<LiveCallout>>,
-            Signal<Option<String>>,
             CaseSelection,
         );
         fn app() -> Element {
@@ -2608,23 +2460,12 @@ mod tests {
             let controller = use_placement_draft_controller();
             let gesture_msg = use_signal(|| None::<String>);
             let handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
-            let live_frame = use_signal(|| None::<Rc<LivePreviewBuffers>>);
-            let live_callout = use_signal(|| None::<LiveCallout>);
-            let feedback_field = use_signal(|| None::<String>);
             let selection = CaseSelection {
                 layer: use_signal(|| None),
                 display: use_signal(std::collections::BTreeMap::new),
             };
-            *slot.borrow_mut() = Some((
-                controller,
-                settings,
-                gesture_msg,
-                handle_preview,
-                live_frame,
-                live_callout,
-                feedback_field,
-                selection,
-            ));
+            *slot.borrow_mut() =
+                Some((controller, settings, gesture_msg, handle_preview, selection));
             rsx! {}
         }
         let bag_slot: Rc<RefCell<Option<Bag>>> = Rc::new(RefCell::new(None));
@@ -2632,16 +2473,8 @@ mod tests {
         dom.provide_root_context(runtime.clone());
         dom.provide_root_context(bag_slot.clone());
         dom.rebuild_to_vec();
-        let (
-            controller,
-            settings,
-            gesture_msg,
-            handle_preview,
-            live_frame,
-            live_callout,
-            feedback_field,
-            selection,
-        ) = bag_slot.borrow().as_ref().unwrap().clone();
+        let (controller, settings, gesture_msg, handle_preview, selection) =
+            bag_slot.borrow().as_ref().unwrap().clone();
 
         // Failed enter on the empty seed runtime's counterpart: use a fresh empty runtime.
         let empty_runtime = new_native_runtime();
@@ -2692,14 +2525,11 @@ mod tests {
             handles: &handles,
             gesture: &gesture,
             preview: handle_preview,
-            live_frame,
-            callout: live_callout,
-            feedback_field,
             message: gesture_msg,
             selection,
             runtime: &runtime,
             live_preview: false,
-            placement: Some(controller),
+            placement: controller,
         };
         handle_case_gesture(
             make_ctx(),
@@ -2709,9 +2539,55 @@ mod tests {
         );
         assert!(
             controller.error().is_none(),
-            "legacy drag must clear stale placement error, got {:?}",
+            "a new drag must clear stale placement error, got {:?}",
             controller.error()
         );
-        assert!(gesture_msg().is_some(), "legacy drag feedback surfaces");
+        assert!(gesture_msg().is_some(), "drag feedback surfaces");
+        assert!(!controller.is_active(), "no placement session opens");
+
+        let revision = || runtime.model().accepted.unwrap().document.revision;
+        let start_revision = revision();
+        let support = &assembly.gasket_supports[0];
+        let target = [
+            (support.at.x + support.tangent.x * 12.0) as f32,
+            (support.at.y + support.tangent.y * 12.0) as f32,
+            1.0,
+        ];
+
+        // Move reposes the dragged handle from the ephemeral draft; Cancel
+        // drops it with zero revisions.
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::Move,
+            &handle_id,
+            Some(target),
+        );
+        let moved = handle_preview().expect("instant drag reposes handles");
+        assert!(
+            (moved[0].x - handles[0].x).hypot(moved[0].y - handles[0].y) > 1.0,
+            "{:?}",
+            moved[0]
+        );
+        handle_case_gesture(make_ctx(), HandleGesturePhase::Cancel, &handle_id, None);
+        assert!(handle_preview().is_none());
+        assert!(controller.with_instant(|_| ()).is_none());
+        assert_eq!(revision(), start_revision);
+
+        // Release commits the drag as exactly one revision.
+        for phase in [HandleGesturePhase::Start, HandleGesturePhase::Move] {
+            let point = match phase {
+                HandleGesturePhase::Start => [support.at.x as f32, support.at.y as f32, 1.0],
+                _ => target,
+            };
+            handle_case_gesture(make_ctx(), phase, &handle_id, Some(point));
+        }
+        handle_case_gesture(
+            make_ctx(),
+            HandleGesturePhase::End,
+            &handle_id,
+            Some(target),
+        );
+        assert_eq!(revision(), start_revision + 1, "{:?}", gesture_msg());
+        assert!(controller.with_instant(|_| ()).is_none());
     }
 }

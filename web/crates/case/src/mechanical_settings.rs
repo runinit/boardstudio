@@ -15,6 +15,7 @@ pub use crate::mechanical_projection::*;
 pub use crate::mechanical_rules::MechanicalSettingsPatchExt;
 use crate::mechanical_rules::{FieldRange, dimension_range};
 use crate::parts;
+use crate::placement_types::{PlacementDiffSummary, PlacementHalf};
 use crate::shared_viewer::CaseSelection;
 use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
@@ -462,11 +463,7 @@ fn HardwarePlacementDockPanel() -> Element {
         return rsx! {};
     };
     let view = placement.with_session(|session| {
-        let half = if session.half_label.to_ascii_lowercase().contains("right") {
-            sections::hardware_placement::PlacementHalf::Right
-        } else {
-            sections::hardware_placement::PlacementHalf::Left
-        };
+        let half = PlacementHalf::from_label(&session.half_label);
         let blockers = sections::hardware_placement::placement_blocker_rows(
             &session.draft,
             &session.evaluations,
@@ -491,17 +488,8 @@ fn HardwarePlacementDockPanel() -> Element {
                 }
             })
         });
-        let diff = sections::hardware_placement::PlacementDiffSummary::between(
-            &session.base_draft,
-            &session.draft,
-        );
-        let stale = session.stale.as_ref().map(|reason| {
-            if reason.construction_changed {
-                sections::hardware_placement::PlacementStaleReason::ConstructionChanged
-            } else {
-                sections::hardware_placement::PlacementStaleReason::ExternalUndo
-            }
-        });
+        let diff = PlacementDiffSummary::between(&session.base_draft, &session.draft);
+        let stale = session.stale.clone();
         sections::hardware_placement::HardwarePlacementView {
             blockers: Rc::from(blockers),
             selected,

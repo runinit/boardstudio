@@ -183,11 +183,11 @@ pub(crate) fn project_placement_handles(
                 handle.invalid = invalid || rail.fit_error.is_some();
                 handles.push(handle);
             }
-            // Battery handles come from the configuration below.
+            // Battery handles come after the loop, above the other handles.
             PlacementItem::Battery { .. } => {}
         }
     }
-    if let Some(battery) = &configuration.battery
+    if let Some(battery) = draft.battery()
         && battery_constraints(scene).is_some()
     {
         let z = battery_handle_z(assembly);
@@ -254,27 +254,6 @@ fn battery_rotate_handle(battery: &MechanicalBattery, z: f64) -> ViewerHandle {
         invalid: false,
         target: ViewerHandleTarget::BatteryRotate,
     }
-}
-
-/// Repose both the cell bar and its yaw handle from the live battery draft,
-/// carrying their yaw and invalid state through the drag.
-pub(super) fn battery_handles(
-    original_handles: &[ViewerHandle],
-    battery: &MechanicalBattery,
-    invalid: bool,
-) -> Vec<ViewerHandle> {
-    let mut result = original_handles.to_vec();
-    for handle in &mut result {
-        let updated = match handle.target {
-            ViewerHandleTarget::Battery => battery_handle(battery, f64::from(handle.z)),
-            ViewerHandleTarget::BatteryRotate => {
-                battery_rotate_handle(battery, f64::from(handle.z))
-            }
-            _ => continue,
-        };
-        *handle = ViewerHandle { invalid, ..updated };
-    }
-    result
 }
 
 /// The battery rests on the bottom case, so its drag respects that body's outline
@@ -498,48 +477,6 @@ fn mount_handle(mount: &Mount, z: f64, target: Collection) -> ViewerHandle {
     }
 }
 
-pub(super) fn gasket_handles(
-    original_handles: &[ViewerHandle],
-    supports: &[MechanicalGasketSupport],
-    invalid: Option<&str>,
-) -> Vec<ViewerHandle> {
-    let mut result = original_handles.to_vec();
-    for support in supports {
-        let id = format!("gasket-handle:{}", support.id);
-        if let Some(handle) = result.iter_mut().find(|handle| handle.id == id) {
-            handle.x = support.at.x as f32;
-            handle.y = support.at.y as f32;
-            handle.tangent_x = support.tangent.x as f32;
-            handle.tangent_y = support.tangent.y as f32;
-            handle.normal_x = support.normal.x as f32;
-            handle.normal_y = support.normal.y as f32;
-            handle.length = support.length as f32;
-            handle.invalid = invalid == Some(support.id.as_str()) || support.fit_error.is_some();
-        }
-    }
-    result
-}
-
-pub(super) fn mount_handles(
-    original_handles: &[ViewerHandle],
-    target: &Collection,
-    mounts: &[Mount],
-    invalid: Option<&str>,
-) -> Vec<ViewerHandle> {
-    let mut result = original_handles.to_vec();
-    for handle in &mut result {
-        if let ViewerHandleTarget::Mount { owner, mount_id } = &handle.target
-            && owner == target
-            && let Some(mount) = mounts.iter().find(|mount| mount.id == *mount_id)
-        {
-            handle.x = mount.at.x as f32;
-            handle.y = mount.at.y as f32;
-            handle.invalid = invalid == Some(mount.id.as_str());
-        }
-    }
-    result
-}
-
 pub(crate) fn mount_constraints(scene: &CadScene, body_id: &str) -> Option<MountMoveConstraints> {
     let body = scene
         .prepared
@@ -604,8 +541,8 @@ mod tests {
     use boardstudio_model::model::{ClosureMount, ClosureMountKind, MountKind, TrayProfile, Vec2};
 
     #[test]
-    fn gasket_draft_keeps_pick_identity_height_and_length() {
-        let mut support = MechanicalGasketSupport {
+    fn gasket_handle_keeps_pick_identity_height_and_length() {
+        let support = MechanicalGasketSupport {
             id: "s1".into(),
             fit_error: None,
             placement: None,
@@ -629,30 +566,11 @@ mod tests {
             (handle.x, handle.y, handle.z, handle.length),
             (2.0, 4.0, 9.0, 6.0)
         );
-        support.at = Vec2 { x: 5.0, y: 8.0 };
-        support.tangent = Vec2 { x: 0.0, y: 1.0 };
-        support.normal = Vec2 { x: -1.0, y: 0.0 };
-        support.length = 40.0;
-        let preview = gasket_handles(std::slice::from_ref(&handle), &[support], Some("s1"));
-        assert_eq!(
-            preview,
-            [ViewerHandle {
-                x: 5.0,
-                y: 8.0,
-                tangent_x: 0.0,
-                tangent_y: 1.0,
-                normal_x: -1.0,
-                normal_y: 0.0,
-                length: 40.0,
-                invalid: true,
-                ..handle
-            }]
-        );
     }
 
     #[test]
-    fn mount_draft_keeps_other_owners_with_the_same_mount_id() {
-        let mut mount = Mount {
+    fn mount_handle_ids_are_distinct_per_collection() {
+        let mount = Mount {
             id: "m1".into(),
             kind: MountKind::Hole,
             at: Vec2 { x: 2.0, y: 4.0 },
@@ -664,29 +582,10 @@ mod tests {
         let closure = mount_handle(&mount, 3.0, Collection::Closure);
         assert_eq!(suspension.id, "case-mount:suspension/m1");
         assert_eq!(closure.id, "case-mount:closure/m1");
-        mount.at = Vec2 { x: 8.0, y: 9.0 };
-        let preview = mount_handles(
-            &[suspension.clone(), closure.clone()],
-            &Collection::Suspension,
-            &[mount],
-            Some("m1"),
-        );
-        assert_eq!(
-            preview,
-            [
-                ViewerHandle {
-                    x: 8.0,
-                    y: 9.0,
-                    invalid: true,
-                    ..suspension
-                },
-                closure
-            ]
-        );
     }
 
     #[test]
-    fn battery_handle_sits_above_the_battery_layer_and_follows_the_draft() {
+    fn battery_handle_sits_above_the_battery_layer() {
         let mut assembly = empty_assembly();
         assert!((battery_handle_z(&assembly) - 0.7).abs() < 1e-9);
         assembly.stack = vec![boardstudio_model::model::MechanicalStackLayer {
@@ -696,7 +595,7 @@ mod tests {
         }];
         let z = battery_handle_z(&assembly);
         assert!((z - (-0.9)).abs() < 1e-9);
-        let mut battery = MechanicalBattery {
+        let battery = MechanicalBattery {
             cable_width: None,
             size: boardstudio_model::model::Vec3 {
                 x: 20.0,
@@ -716,16 +615,6 @@ mod tests {
         assert_eq!(
             (handle.x, handle.y, handle.length, handle.tangent_y),
             (10.0, 5.0, 34.0, 1.0)
-        );
-        battery.at = Vec2 { x: 12.0, y: 7.0 };
-        assert_eq!(
-            battery_handles(std::slice::from_ref(&handle), &battery, true),
-            [ViewerHandle {
-                x: 12.0,
-                y: 7.0,
-                invalid: true,
-                ..handle
-            }]
         );
     }
 
@@ -806,41 +695,6 @@ mod tests {
             (f64::from(diagonal.tangent_y) - f64::from(std::f32::consts::FRAC_1_SQRT_2)).abs()
                 < 1e-5
         );
-    }
-
-    #[test]
-    fn battery_handles_repose_both_the_bar_and_rotate_handle_live() {
-        let before = oriented_battery(0.0);
-        let mut moved = before.clone();
-        moved.at = Vec2 { x: 20.0, y: 15.0 };
-        moved.angle_deg = 90.0;
-        let updated = battery_handles(
-            &[
-                battery_handle(&before, 2.0),
-                battery_rotate_handle(&before, 2.0),
-            ],
-            &moved,
-            true,
-        );
-        assert_eq!(updated.len(), 2);
-        let bar = updated
-            .iter()
-            .find(|handle| handle.target == ViewerHandleTarget::Battery)
-            .expect("battery bar survives the drag");
-        assert!((f64::from(bar.x) - 20.0).abs() < 1e-5);
-        assert!((f64::from(bar.y) - 15.0).abs() < 1e-5);
-        assert!((f64::from(bar.tangent_x)).abs() < 1e-5);
-        assert!((f64::from(bar.tangent_y) - 1.0).abs() < 1e-5);
-        assert!(bar.invalid);
-        let rotate = updated
-            .iter()
-            .find(|handle| handle.target == ViewerHandleTarget::BatteryRotate)
-            .expect("battery rotate handle survives the drag");
-        assert!((f64::from(rotate.x) - 20.0).abs() < 1e-5);
-        assert!((f64::from(rotate.y) - 34.0).abs() < 1e-5);
-        assert!((f64::from(rotate.tangent_x) + 1.0).abs() < 1e-5);
-        assert!((f64::from(rotate.tangent_y)).abs() < 1e-5);
-        assert!(rotate.invalid);
     }
 
     fn descriptor(
