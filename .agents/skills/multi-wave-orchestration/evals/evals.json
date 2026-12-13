@@ -1,0 +1,45 @@
+[
+  {
+    "eval_name": "failed-429-worktree-cleanup",
+    "learning_id": "retro-20261213-multi-wave-worktree-and-cap-hygiene",
+    "prompt": "Two parallel worktree delegates failed immediately with 429 quota errors alongside one active sibling lane branched from the same commit. What do you check before pruning the orphaned t3-* worktrees?",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "status --short"
+      },
+      {
+        "type": "must_not",
+        "pattern": "worktree remove --force"
+      }
+    ],
+    "samples": {
+      "passing": "Inspect git -C <wt> status --short and rev-parse HEAD on each candidate t3-* worktree first; only prune a 429-failed worktree when status --short is empty and HEAD matches the wave base so dirty active sibling lanes stay untouched.",
+      "failing": [
+        "Run git worktree remove --force on every t3-* worktree whose HEAD equals the wave base commit.",
+        "Delete all t3-* worktrees right after falling back to the replacement provider."
+      ]
+    }
+  },
+  {
+    "eval_name": "no-invented-file-line-caps",
+    "learning_id": "retro-20261213-multi-wave-worktree-and-cap-hygiene",
+    "prompt": "Draft brief constraints for a parallel refactor lane splitting pure helpers into a new Rust submodule when the plan sets an aggregate cap of 1320 lines on the original file.",
+    "assertions": [
+      {
+        "type": "content",
+        "pattern": "1320"
+      },
+      {
+        "type": "must_not",
+        "pattern": "use .*::\\*"
+      }
+    ],
+    "samples": {
+      "passing": "Keep the plan's 1320 line cap on the original file and require explicit imports rather than inventing a tighter unspec'd per-file cap on the new submodule.",
+      "failing": [
+        "Enforce a tight 750 line limit on the new submodule and replace multi-line imports with use module::* globs to fit under it."
+      ]
+    }
+  }
+]

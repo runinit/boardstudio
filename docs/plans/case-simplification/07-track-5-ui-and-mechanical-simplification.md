@@ -177,9 +177,14 @@ python3 docs/plans/clean-slate-reduction/check_reduction.py \
   --forbid-symbol magnet_center_at \
   --forbid-symbol magnet_pocket_disc_at \
   --forbid-symbol retainer_installation \
-  --max-pattern 'core/crates/mechanical-base/src/mechanical/(dfm|joints|part_geometry|battery|tilt)\.rs:Finding \{=0' \
-  --max-pattern 'core/crates/mechanical-base/src/mechanical/joints\.rs:BodyOp::(UnionPrism|SubtractPrism)=0' \
-  --max-pattern 'core/crates/mechanical-compilers/src/gasket/internal/(planning|closures)\.rs:clippy::too_many_arguments=0' \
+  --max-pattern 'core/crates/mechanical-base/src/mechanical/dfm.rs:Finding \{=0' \
+  --max-pattern 'core/crates/mechanical-base/src/mechanical/joints.rs:Finding \{=0' \
+  --max-pattern 'core/crates/mechanical-base/src/mechanical/part_geometry.rs:Finding \{=0' \
+  --max-pattern 'core/crates/mechanical-base/src/mechanical/battery.rs:Finding \{=0' \
+  --max-pattern 'core/crates/mechanical-base/src/mechanical/tilt.rs:Finding \{=0' \
+  --max-pattern 'core/crates/mechanical-base/src/mechanical/joints.rs:BodyOp::(UnionPrism|SubtractPrism)=0' \
+  --max-pattern 'core/crates/mechanical-compilers/src/gasket/internal/planning.rs:clippy::too_many_arguments=0' \
+  --max-pattern 'core/crates/mechanical-compilers/src/gasket/internal/closures.rs:clippy::too_many_arguments=0' \
   --max-file-lines core/crates/mechanical-compilers/src/gasket/internal/planning.rs=1000 \
   --max-file-lines core/crates/mechanical-compilers/src/gasket/internal/closures.rs=1000 \
   --max-file-lines core/crates/mechanical-base/src/mechanical/dfm.rs=1000 \
@@ -205,9 +210,9 @@ python3 docs/plans/clean-slate-reduction/check_reduction.py \
   --forbid-symbol rigid_fields \
   --forbid-symbol default_compression \
   --max-pattern 'web/crates/case/src:MechanicalTarget::(Board|Instance)=1' \
-  --max-pattern 'web/crates/case/src/case_viewport/placement_draft\.rs:rail_length_error\.set\(=0' \
-  --max-pattern 'web/crates/case/src/case_viewport\.rs:load_mounting_hole_definition=0' \
-  --max-pattern 'web/crates/case/src/case_viewport\.rs:on_escape_key\(=1' \
+  --max-pattern 'web/crates/case/src/case_viewport/placement_draft.rs:rail_length_error\.set\(=0' \
+  --max-pattern 'web/crates/case/src/case_viewport.rs:load_mounting_hole_definition=0' \
+  --max-pattern 'web/crates/case/src/case_viewport.rs:on_escape_key\(=1' \
   --max-file-lines web/crates/case/src/case_viewport.rs=1150 \
   --max-file-lines web/crates/case/src/case_viewport/placement_draft.rs=1320 \
   --max-file-lines web/crates/case/src/mechanical_settings/architecture.rs=1180 \

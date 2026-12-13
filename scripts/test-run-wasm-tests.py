@@ -158,6 +158,29 @@ else:
             self.assertEqual(captured["env"]["RAYON_NUM_THREADS"], "1")
             self.assertFalse(runner_tmp.exists())
 
+    def test_missing_renderer_provider_fails_before_building_page_wasm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "results.json"
+            with patch.dict(os.environ, {}, clear=False), \
+                    patch.object(RUNNER, "build_page_test") as build_page:
+                os.environ.pop(RUNNER.RUNNER_ENV, None)
+                code = RUNNER.main(["--root", tmp, "--all", "--result-json", str(report)])
+            build_page.assert_not_called()
+            self.assertEqual(code, 2)
+            payload = json.loads(report.read_text())
+            self.assertFalse(payload["complete"])
+            self.assertIn("build-web.py --providers-only --fast", payload["problems"][0])
+
+    def test_present_renderer_provider_passes_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in RUNNER.RENDERER_PROVIDER_FILES:
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("ok")
+            RUNNER.require_renderer_provider(root)
+
 
 if __name__ == "__main__":
     unittest.main()

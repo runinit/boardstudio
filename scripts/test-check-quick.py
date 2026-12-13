@@ -227,10 +227,56 @@ class QuickPlanTests(unittest.TestCase):
 
     def test_changed_files_come_from_git_and_include_untracked_files(self):
         def fake(args, **kwargs):
-            outputs = {"merge-base": "abc\n", "diff": "a.rs\nb.rs\n", "ls-files": "c.rs\n"}
+            outputs = {"rev-parse": "refactor/x\n", "merge-base": "abc\n", "diff": "a.rs\nb.rs\n", "ls-files": "c.rs\n"}
             return mock.Mock(returncode=0, stdout=outputs[args[1]])
         with mock.patch.object(quick.subprocess, "run", side_effect=fake):
             self.assertEqual(quick.changed_files(ROOT), ["a.rs", "b.rs", "c.rs"])
+
+    def test_changed_files_resolves_dev_on_feature_branch_main_on_dev_and_explicit_base(self):
+        def fake_git(branch, *, missing=()):
+            seen_merge_refs = []
+
+            def run(args, **kwargs):
+                if args[1] == "rev-parse":
+                    return mock.Mock(returncode=0, stdout=f"{branch}\n")
+                if args[1] == "merge-base":
+                    seen_merge_refs.append(args[3])
+                    if args[3] in missing:
+                        return mock.Mock(returncode=1, stdout="")
+                    return mock.Mock(returncode=0, stdout=f"base-{args[3]}\n")
+                if args[1] == "diff":
+                    return mock.Mock(returncode=0, stdout=f"{args[3]}.rs\n")
+                return mock.Mock(returncode=0, stdout="")
+
+            return seen_merge_refs, run
+
+        seen, run = fake_git("refactor/track-5b")
+        with mock.patch.object(quick.subprocess, "run", side_effect=run):
+            self.assertEqual(quick.changed_files(ROOT), ["base-dev.rs"])
+        self.assertEqual(seen, ["dev"])
+
+        seen, run = fake_git("dev")
+        with mock.patch.object(quick.subprocess, "run", side_effect=run):
+            self.assertEqual(quick.changed_files(ROOT), ["base-main.rs"])
+        self.assertEqual(seen, ["main"])
+
+        seen, run = fake_git("refactor/track-5b", missing=("dev", "origin/dev"))
+        with mock.patch.object(quick.subprocess, "run", side_effect=run):
+            self.assertEqual(quick.changed_files(ROOT), ["base-main.rs"])
+        self.assertEqual(seen, ["dev", "origin/dev", "main"])
+
+        seen, run = fake_git("refactor/track-5b")
+        with mock.patch.object(quick.subprocess, "run", side_effect=run):
+            self.assertEqual(quick.changed_files(ROOT, base="custom"), ["base-custom.rs"])
+        self.assertEqual(seen, ["custom"])
+
+    def test_check_cli_rejects_invalid_base_combinations(self):
+        with self.assertRaises(SystemExit) as bad_step:
+            check.main(["lint", "--base", "dev"])
+        self.assertEqual(bad_step.exception.code, 2)
+        with self.assertRaises(SystemExit) as conflict:
+            check.main(["quick", "--base", "dev", "--files", "scripts/check.py"])
+        self.assertEqual(conflict.exception.code, 2)
 
     def test_quick_drops_redundant_typecheck_while_keeping_explicit_step(self):
         plan = check.quick_plan(quick.select(["web/crates/layout/src/lib.rs"], PACKAGES), PACKAGES)
