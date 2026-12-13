@@ -1391,8 +1391,16 @@ fn sloped_battery_keepout_and_live_drag_respect_uphill_overhang() {
 fn snapshot_battery_plane_offsets_origin_by_floor_offset_over_cos() {
     let theta = 20f64.to_radians();
     let (sin, cos) = theta.sin_cos();
-    let origin = Vec3 { x: 10.0, y: 5.0, z: 1.0 };
-    let normal = Vec3 { x: -sin, y: -0.0, z: -cos };
+    let origin = Vec3 {
+        x: 10.0,
+        y: 5.0,
+        z: 1.0,
+    };
+    let normal = Vec3 {
+        x: -sin,
+        y: -0.0,
+        z: -cos,
+    };
     let floor_offset = 2.5;
     let contours = vec![rectangle(0.0, 0.0, 100.0, 60.0)];
     let mut document = switch_document(vec![], vec![]);
@@ -1432,7 +1440,10 @@ fn snapshot_battery_plane_offsets_origin_by_floor_offset_over_cos() {
     assert_close(plane.origin.z, origin.z + floor_offset / cos);
     for point in [v(0.0, 0.0), v(50.0, 30.0), v(100.0, 60.0)] {
         let base = crate::mechanical::SlopedUnderside::from_plane(origin, normal).expect("plane");
-        assert_close(plane.height_at(point), base.height_at(point) + floor_offset / cos);
+        assert_close(
+            plane.height_at(point),
+            base.height_at(point) + floor_offset / cos,
+        );
     }
 }
 
@@ -1476,7 +1487,12 @@ fn hand_built_live_placement_snapshot_without_compiler() {
             pad_inner: 1.25,
             upper_z_band: Some((4.0, 5.5)),
             tadpole_stem: None,
-            tower: Some(LiveGasketTower { inner: 0.5, width: 2.0, extra_length: 1.0, z_band: (1.0, 3.0) }),
+            tower: Some(LiveGasketTower {
+                inner: 0.5,
+                width: 2.0,
+                extra_length: 1.0,
+                z_band: (1.0, 3.0),
+            }),
         }),
         magnetic_shell: Some(LiveMagneticShell {
             floor: -4.0,

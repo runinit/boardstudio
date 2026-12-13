@@ -20,19 +20,53 @@ pub(super) fn build_live_snapshot_impl(
     let outer = live
         .map(|c| c.outer_shell_contours.clone())
         .unwrap_or_else(|| base_rings.clone());
-    let keepout_of = |owner: String, kind: KeepoutKind, points: Vec<Vec2>, bounds: (Vec2, Vec2), circle: Option<(Vec2, f64)>, z_range: (f64, f64), courtyard_only: bool| SnapshotKeepout { owner, kind, points, bounds, circle, z_range, courtyard_only };
+    let keepout_of = |owner: String,
+                      kind: KeepoutKind,
+                      points: Vec<Vec2>,
+                      bounds: (Vec2, Vec2),
+                      circle: Option<(Vec2, f64)>,
+                      z_range: (f64, f64),
+                      courtyard_only: bool| SnapshotKeepout {
+        owner,
+        kind,
+        points,
+        bounds,
+        circle,
+        z_range,
+        courtyard_only,
+    };
     let keepouts = live
         .map(|c| {
             c.keepouts
                 .iter()
-                .map(|e| keepout_of(e.owner.clone(), map_kind(e.kind), e.points.clone(), e.bounds, e.circle, e.z_range, e.courtyard_only))
+                .map(|e| {
+                    keepout_of(
+                        e.owner.clone(),
+                        map_kind(e.kind),
+                        e.points.clone(),
+                        e.bounds,
+                        e.circle,
+                        e.z_range,
+                        e.courtyard_only,
+                    )
+                })
                 .collect()
         })
         .unwrap_or_else(|| {
             crate::mechanical::keepouts::KeepoutMap::from_configuration(config)
                 .entries()
                 .iter()
-                .map(|e| keepout_of(e.owner.clone(), e.kind, e.points.clone(), e.bounds, e.circle, e.z_range, e.courtyard_only))
+                .map(|e| {
+                    keepout_of(
+                        e.owner.clone(),
+                        e.kind,
+                        e.points.clone(),
+                        e.bounds,
+                        e.circle,
+                        e.z_range,
+                        e.courtyard_only,
+                    )
+                })
                 .collect()
         });
     let mut holes: Vec<Vec<Vec2>> = Vec::new();
@@ -42,13 +76,21 @@ pub(super) fn build_live_snapshot_impl(
         }
     }
     let mut supports = assembly.gasket_supports.clone();
-    for s in &inputs.gasket_supports { if !supports.iter().any(|k| k.id == s.id) { supports.push(s.clone()); } }
+    for s in &inputs.gasket_supports {
+        if !supports.iter().any(|k| k.id == s.id) {
+            supports.push(s.clone());
+        }
+    }
     let mut magnetic_rails = assembly.magnetic_rails.clone();
-    for r in &inputs.magnetic_rails { if !magnetic_rails.iter().any(|k| k.id == r.id) { magnetic_rails.push(r.clone()); } }
+    for r in &inputs.magnetic_rails {
+        if !magnetic_rails.iter().any(|k| k.id == r.id) {
+            magnetic_rails.push(r.clone());
+        }
+    }
     let gasket_ctx = live.and_then(|c| c.gasket.as_ref());
-    let closure_spec = live
-        .and_then(|c| c.closure_spec.clone())
-        .or_else(|| crate::mechanical::gasket::GasketSpec::of(&config.architecture).map(|s| s.closure.clone()));
+    let closure_spec = live.and_then(|c| c.closure_spec.clone()).or_else(|| {
+        crate::mechanical::gasket::GasketSpec::of(&config.architecture).map(|s| s.closure.clone())
+    });
     let mut mounts: Vec<(Mount, MountCollection)> = config
         .mounts
         .iter()
@@ -59,7 +101,10 @@ pub(super) fn build_live_snapshot_impl(
     let mut closure_mounts: Vec<ClosureMount> = effective_closures.clone().unwrap_or_default();
     if effective_closures.is_none() || gasket_ctx.is_some() {
         for closure in &assembly.suggested_mounts {
-            if let Some(existing) = closure_mounts.iter_mut().find(|e| e.mount.id == closure.mount.id) {
+            if let Some(existing) = closure_mounts
+                .iter_mut()
+                .find(|e| e.mount.id == closure.mount.id)
+            {
                 existing.clone_from(closure);
             } else {
                 closure_mounts.push(closure.clone());
@@ -75,36 +120,100 @@ pub(super) fn build_live_snapshot_impl(
             mounts.push((closure.mount, MountCollection::Closure));
         }
     }
-    let (pcb_bottom, plate_bottom, suspension_top, stack_range, minimum_wall, settings_tolerance, travel_down, travel_up, travel_tolerance, tray_driver_radius, clearance) = match live.map(|c| c.datums) {
-        Some(d) => (d.pcb_bottom, d.plate_bottom, d.suspension_top, d.stack_range, sanitized(d.minimum_wall), sanitized(d.settings_tolerance), sanitized(d.travel_down), sanitized(d.travel_up), sanitized(d.travel_tolerance), d.tray_driver_radius, sanitized(d.clearance)),
+    let (
+        pcb_bottom,
+        plate_bottom,
+        suspension_top,
+        stack_range,
+        minimum_wall,
+        settings_tolerance,
+        travel_down,
+        travel_up,
+        travel_tolerance,
+        tray_driver_radius,
+        clearance,
+    ) = match live.map(|c| c.datums) {
+        Some(d) => (
+            d.pcb_bottom,
+            d.plate_bottom,
+            d.suspension_top,
+            d.stack_range,
+            sanitized(d.minimum_wall),
+            sanitized(d.settings_tolerance),
+            sanitized(d.travel_down),
+            sanitized(d.travel_up),
+            sanitized(d.travel_tolerance),
+            d.tray_driver_radius,
+            sanitized(d.clearance),
+        ),
         None => {
             let map = crate::mechanical::keepouts::KeepoutMap::from_configuration(config);
-            let (mw, tol) = crate::mechanical::gasket::GasketSpec::of(&config.architecture).map_or((GasketTuningSpec::default().minimum_wall_mm, GasketCompressionSpec::poron_default().tolerance_mm), |s| (s.tuning.minimum_wall_mm, s.compression.tolerance_mm));
-            let (td, tu, tt) = crate::mechanical::gasket::GasketSpec::of(&config.architecture).map_or((0.0, 0.0, 0.0), |s| (sanitized(s.compression.downward_travel_mm), sanitized(s.compression.upward_travel_mm), sanitized(s.compression.tolerance_mm)));
-            let tray = if config.architecture.is_tray() { let r = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0 + crate::mechanical::dfm::minimum_web(config); (r.is_finite() && r > 0.0).then_some(r) } else { None };
-            (map.pcb_bottom(), map.plate_bottom(), map.suspension_top(), map.stack_range(), sanitized(mw) + sanitized(tol), sanitized(tol), td, tu, tt, tray, sanitized(config.clearance))
+            let (mw, tol) = crate::mechanical::gasket::GasketSpec::of(&config.architecture).map_or(
+                (
+                    GasketTuningSpec::default().minimum_wall_mm,
+                    GasketCompressionSpec::poron_default().tolerance_mm,
+                ),
+                |s| (s.tuning.minimum_wall_mm, s.compression.tolerance_mm),
+            );
+            let (td, tu, tt) = crate::mechanical::gasket::GasketSpec::of(&config.architecture)
+                .map_or((0.0, 0.0, 0.0), |s| {
+                    (
+                        sanitized(s.compression.downward_travel_mm),
+                        sanitized(s.compression.upward_travel_mm),
+                        sanitized(s.compression.tolerance_mm),
+                    )
+                });
+            let tray = if config.architecture.is_tray() {
+                let r = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+                    + crate::mechanical::dfm::minimum_web(config);
+                (r.is_finite() && r > 0.0).then_some(r)
+            } else {
+                None
+            };
+            (
+                map.pcb_bottom(),
+                map.plate_bottom(),
+                map.suspension_top(),
+                map.stack_range(),
+                sanitized(mw) + sanitized(tol),
+                sanitized(tol),
+                td,
+                tu,
+                tt,
+                tray,
+                sanitized(config.clearance),
+            )
         }
     };
-    let magnetic_shell = live.and_then(|c| c.magnetic_shell.as_ref()).map(|shell| MagneticShell {
-        floor: shell.floor,
-        seam: shell.seam,
-        roof: shell.roof,
-        step_interior: shell.step_interior.clone(),
-        top_cutouts: shell.top_cutouts.clone(),
-        gasket_tower: gasket_ctx.and_then(|g| g.tower).map(|t| GasketTower { inner: t.inner, width: t.width, extra_length: t.extra_length, z_band: t.z_band }),
-        gasket_grooves: shell.gasket_grooves.clone(),
-        magnet_pocket_radius: shell.magnet_pocket_radius,
-        lower_pocket: shell.lower_pocket,
-        upper_pocket: shell.upper_pocket,
-        lower_bar_rounded: shell.lower_bar_rounded,
-        upper_bar_rounded: shell.upper_bar_rounded,
-    });
-    let battery_sloped_plane = live.and_then(|c| c.battery_underside_plane).and_then(|spec| {
-        SlopedUnderside::from_plane(spec.origin, spec.normal).map(|mut plane| {
-            plane.origin.z += spec.floor_offset_mm / plane.cos;
-            plane
-        })
-    });
+    let magnetic_shell = live
+        .and_then(|c| c.magnetic_shell.as_ref())
+        .map(|shell| MagneticShell {
+            floor: shell.floor,
+            seam: shell.seam,
+            roof: shell.roof,
+            step_interior: shell.step_interior.clone(),
+            top_cutouts: shell.top_cutouts.clone(),
+            gasket_tower: gasket_ctx.and_then(|g| g.tower).map(|t| GasketTower {
+                inner: t.inner,
+                width: t.width,
+                extra_length: t.extra_length,
+                z_band: t.z_band,
+            }),
+            gasket_grooves: shell.gasket_grooves.clone(),
+            magnet_pocket_radius: shell.magnet_pocket_radius,
+            lower_pocket: shell.lower_pocket,
+            upper_pocket: shell.upper_pocket,
+            lower_bar_rounded: shell.lower_bar_rounded,
+            upper_bar_rounded: shell.upper_bar_rounded,
+        });
+    let battery_sloped_plane = live
+        .and_then(|c| c.battery_underside_plane)
+        .and_then(|spec| {
+            SlopedUnderside::from_plane(spec.origin, spec.normal).map(|mut plane| {
+                plane.origin.z += spec.floor_offset_mm / plane.cos;
+                plane
+            })
+        });
     LiveClearanceSnapshot {
         keepouts,
         base_rings,
@@ -139,5 +248,19 @@ pub(super) fn build_live_snapshot_impl(
 }
 
 fn map_kind(kind: LiveKeepoutKind) -> KeepoutKind {
-    match kind { LiveKeepoutKind::SwitchHousing => KeepoutKind::SwitchHousing, LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket, LiveKeepoutKind::Stabilizer => KeepoutKind::Stabilizer, LiveKeepoutKind::Component => KeepoutKind::ComponentBody, LiveKeepoutKind::Module => KeepoutKind::ModuleVolume, LiveKeepoutKind::BatteryAndCable => KeepoutKind::BatteryAndCable, LiveKeepoutKind::PortCorridor | LiveKeepoutKind::CaseOpening => KeepoutKind::PortAccessCorridor, LiveKeepoutKind::KeycapEnvelope => KeepoutKind::KeycapEnvelope, LiveKeepoutKind::Mount | LiveKeepoutKind::GasketSupport | LiveKeepoutKind::MagneticRail => KeepoutKind::ExistingHardware }
+    match kind {
+        LiveKeepoutKind::SwitchHousing => KeepoutKind::SwitchHousing,
+        LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket,
+        LiveKeepoutKind::Stabilizer => KeepoutKind::Stabilizer,
+        LiveKeepoutKind::Component => KeepoutKind::ComponentBody,
+        LiveKeepoutKind::Module => KeepoutKind::ModuleVolume,
+        LiveKeepoutKind::BatteryAndCable => KeepoutKind::BatteryAndCable,
+        LiveKeepoutKind::PortCorridor | LiveKeepoutKind::CaseOpening => {
+            KeepoutKind::PortAccessCorridor
+        }
+        LiveKeepoutKind::KeycapEnvelope => KeepoutKind::KeycapEnvelope,
+        LiveKeepoutKind::Mount | LiveKeepoutKind::GasketSupport | LiveKeepoutKind::MagneticRail => {
+            KeepoutKind::ExistingHardware
+        }
+    }
 }
