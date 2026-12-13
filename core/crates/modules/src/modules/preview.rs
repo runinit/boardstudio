@@ -68,7 +68,7 @@ pub fn prepare_preview(
                     .map_or("Module", |def| def.name.as_str()),
                 if is_board { "PCB" } else { "Assembly volume" }
             );
-            let mut body_ir = crate::mechanical::profiles::plate_case_ir(
+            let mut body_ir = crate::case::plate_case_ir(
                 doc.revision,
                 format!("module-body/{}/{index}", module.id),
                 name,
@@ -82,9 +82,13 @@ pub fn prepare_preview(
             }
             if body_ir.body.pcb_source.is_none() {
                 // Non-PCB bodies emit their stock as `plate:{i}` extrudes.
-                crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
-                    &mut body_ir,
-                    contours.clone(),
+                let z = body_ir.body.z.unwrap_or(0.0);
+                body_ir.body.ops = crate::case::grouped_extrude_ops(
+                    &contours,
+                    &body_ir.body.id,
+                    "plate",
+                    z,
+                    z + body_ir.body.thickness,
                 )?;
             }
             bodies.push(body_ir);
@@ -98,7 +102,7 @@ pub fn prepare_preview(
             for support in &module.mount_supports {
                 let outer_r = support.outer_diameter / 2.0;
                 let hole_r = support.hole_diameter / 2.0;
-                let mut standoff = crate::mechanical::profiles::plate_case_ir(
+                let mut standoff = crate::case::plate_case_ir(
                     doc.revision,
                     format!("module-standoff/{}/{}", module.id, support.mount_id),
                     format!("{} · PCB standoff", module.id),

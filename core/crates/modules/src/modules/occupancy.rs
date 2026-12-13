@@ -521,7 +521,7 @@ pub fn attach_board_supports(
                 hole: true,
             });
             rebuild_pcb_reference_ops(pcb_reference);
-            let mut standoff = crate::mechanical::profiles::plate_case_ir(
+            let mut standoff = crate::case::plate_case_ir(
                 doc.revision,
                 format!("module-standoff/{}/{}", module.id, support.mount_id),
                 format!("{} · PCB standoff", module.id),
@@ -572,7 +572,7 @@ fn module_board_material(revision: u64, board_id: &str, module: &ResolvedModule)
         })
         .collect::<Vec<_>>();
     contours.extend(module.board_holes.clone());
-    Some(crate::mechanical::profiles::plate_case_ir(
+    Some(crate::case::plate_case_ir(
         revision,
         format!("module-board/{}", module.id),
         "Module PCB material",
@@ -955,7 +955,39 @@ pub(super) fn collisions(doc: &ProjectDoc, board_id: &str, result: &mut ModuleRe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::rect_points;
+
+    fn rect_points(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec2> {
+        vec![
+            Vec2 { x: x0, y: y0 },
+            Vec2 { x: x1, y: y0 },
+            Vec2 { x: x1, y: y1 },
+            Vec2 { x: x0, y: y1 },
+        ]
+    }
+
+    fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
+        Contour {
+            hole: false,
+            points: rect_points(x0, y0, x1, y1),
+        }
+    }
+
+    fn switch_document(parts: Vec<Part>, definitions: Vec<PartDefinition>) -> ProjectDoc {
+        let mut doc = ProjectDoc::empty("family", "family");
+        doc.boards.push(Board {
+            id: "board".into(),
+            name: "board".into(),
+            outline_ids: vec![],
+            part_ids: parts.iter().map(|part| part.id.clone()).collect(),
+            net_ids: vec![],
+            thickness: 1.6,
+            traces: vec![],
+            vias: vec![],
+        });
+        doc.parts = parts;
+        doc.definitions = definitions;
+        doc
+    }
 
     #[test]
     fn lowered_tray_preserves_module_clearance_at_the_cavity_floor_and_mount() {
@@ -1036,8 +1068,7 @@ mod tests {
 
     #[test]
     fn attach_case_supports_emits_boss_and_drill_ops() {
-        use crate::mechanical::profiles::plate_case_ir;
-        use crate::test_support::{rectangle, switch_document};
+        use crate::case::plate_case_ir;
 
         let at = Vec2 { x: 10., y: 10. };
         let mut body = plate_case_ir(
@@ -1136,8 +1167,6 @@ mod tests {
 
     #[test]
     fn occupied_grows_the_envelope_by_clearance_without_a_dummy_body() {
-        use crate::test_support::rect_points;
-
         let volume = CaseOpening {
             points: rect_points(0., 0., 10., 10.),
             z: 0.0,
