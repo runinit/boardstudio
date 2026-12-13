@@ -197,20 +197,6 @@ impl MechanicalSettingsState {
     pub(crate) fn resolution_settled(&self) -> bool {
         self.resolution_settled
     }
-
-    pub(crate) fn submit_patch(&self, patch: MechanicalSettingsPatch) -> bool {
-        let Some(status) = self.status.as_ref() else {
-            return false;
-        };
-        status.editable
-            && submit_settings_request(
-                &status.identity,
-                status.request_sequence,
-                status.on_request,
-                patch.field_id(),
-                MechanicalSettingsEdit::Change(patch),
-            )
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -275,6 +261,12 @@ pub fn use_mechanical_settings(
     let request_sequence = case_state.request_sequence();
     let mut feedback = case_state.feedback();
     let hole = use_mounting_hole();
+    let placement = try_use_context::<crate::case_viewport::PlacementDraftController>();
+    use_effect(move || {
+        if let (Some(placement), Some(definition)) = (placement, (hole.definition)()) {
+            placement.set_mounting_hole(Some(definition));
+        }
+    });
 
     let current = accepted_current(&runtime);
     let feedback_scope = current.as_ref().map(|(_, scope)| scope.clone());
