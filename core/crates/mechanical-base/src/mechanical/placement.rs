@@ -135,6 +135,10 @@ fn battery_candidate_positions(
     if let Some(user_near) = near {
         scored.push((0.0, user_near));
     }
+    sort_and_dedup_positions(scored)
+}
+
+fn sort_and_dedup_positions(mut scored: Vec<(f64, Vec2)>) -> Vec<Vec2> {
     scored.sort_by(|(sa, a), (sb, b)| {
         sa.total_cmp(sb)
             .then(a.x.total_cmp(&b.x))
@@ -176,19 +180,7 @@ fn local_refinement_positions(
             }
         }
     }
-    scored.sort_by(|(sa, a), (sb, b)| {
-        sa.total_cmp(sb)
-            .then(a.x.total_cmp(&b.x))
-            .then(a.y.total_cmp(&b.y))
-    });
-    let mut seen = HashSet::with_capacity(scored.len());
-    let mut positions = Vec::with_capacity(scored.len());
-    for (_, pt) in scored {
-        if seen.insert(quantized(pt)) {
-            positions.push(pt);
-        }
-    }
-    positions
+    sort_and_dedup_positions(scored)
 }
 
 fn contour_edge_clearance(contours: &[Contour], pt: Vec2) -> f64 {

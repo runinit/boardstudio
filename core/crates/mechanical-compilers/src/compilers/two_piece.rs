@@ -731,7 +731,10 @@ pub fn relieve_alignment_lips(bodies: &mut [CaseIR]) {
         return;
     };
     for (index, (ring, z_min, z_max)) in relief.into_iter().enumerate() {
-        let id = unique_op_id(&bottom.body.ops, &format!("lip-clearance:{index}"));
+        let id = crate::mechanical::shell_builder::unique_op_id_in_ops(
+            &bottom.body.ops,
+            &format!("lip-clearance:{index}"),
+        );
         bottom.body.ops.push(BodyOp::SubtractPrism {
             id,
             ring,
@@ -746,17 +749,6 @@ fn bottom_case_mut(bodies: &mut [CaseIR]) -> Option<&mut CaseIR> {
     bodies
         .iter_mut()
         .find(|body| body.body.role == BodyRole::BottomCase)
-}
-
-fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
-    let taken = |id: &str| ops.iter().any(|op| op.id() == id);
-    if !taken(base) {
-        return base.to_string();
-    }
-    (2..)
-        .map(|counter| format!("{base}:{counter}"))
-        .find(|candidate| !taken(candidate))
-        .unwrap_or_else(|| base.to_string())
 }
 
 #[cfg(test)]

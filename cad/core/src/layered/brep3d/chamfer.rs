@@ -78,58 +78,39 @@ fn select_target_caps(
         .transpose()?;
 
     let target_z = if top { shell_max_z } else { shell_min_z };
-    let touches_target_z = |face: &Face| -> bool {
-        face.rings[0].iter().all(|&eu| {
-            let p = topology.vertices[eu.vertices(topology)[0]];
-            (p.z - target_z).abs() <= B_REP_EPS
-        })
+    let (dir, dot_tol) = match target_dir {
+        Some(dir) => (dir, 1e-4),
+        None => (Vector3::new(0.0, 0.0, if top { 1.0 } else { -1.0 }), 1e-6),
     };
-
     let mut caps = Vec::new();
-    match target_dir {
-        Some(dir) => {
-            for (idx, face) in faces.iter().enumerate() {
-                if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
-                    continue;
-                }
-                let (_, _, _, n) = face_outward_normal(face)?;
-                if n.dot(dir) <= 1.0 - 1e-4 {
-                    continue;
-                }
-                let face_extreme_z = face.rings[0]
-                    .iter()
-                    .map(|&eu| topology.vertices[eu.vertices(topology)[0]].z)
-                    .fold(
-                        if top {
-                            f64::NEG_INFINITY
-                        } else {
-                            f64::INFINITY
-                        },
-                        if top { f64::max } else { f64::min },
-                    );
-                if (face_extreme_z - target_z).abs() <= B_REP_EPS {
-                    caps.push(idx);
-                }
-            }
+    for (idx, face) in faces.iter().enumerate() {
+        if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
+            continue;
         }
-        None => {
-            for (idx, face) in faces.iter().enumerate() {
-                if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
-                    continue;
-                }
-                let (_, _, _, n) = face_outward_normal(face)?;
-                let horizontal = if top {
-                    n.z > 1.0 - 1e-6
-                } else {
-                    n.z < -1.0 + 1e-6
-                };
-                if !horizontal {
-                    continue;
-                }
-                if touches_target_z(face) {
-                    caps.push(idx);
-                }
-            }
+        let (_, _, _, n) = face_outward_normal(face)?;
+        if n.dot(dir) <= 1.0 - dot_tol {
+            continue;
+        }
+        let touches = if target_dir.is_some() {
+            let face_extreme_z = face.rings[0]
+                .iter()
+                .map(|&eu| topology.vertices[eu.vertices(topology)[0]].z)
+                .fold(
+                    if top {
+                        f64::NEG_INFINITY
+                    } else {
+                        f64::INFINITY
+                    },
+                    if top { f64::max } else { f64::min },
+                );
+            (face_extreme_z - target_z).abs() <= B_REP_EPS
+        } else {
+            face.rings[0].iter().all(|&eu| {
+                (topology.vertices[eu.vertices(topology)[0]].z - target_z).abs() <= B_REP_EPS
+            })
+        };
+        if touches {
+            caps.push(idx);
         }
     }
     Ok(caps)
@@ -436,65 +417,16 @@ fn chamfer_cap_face(
         let out_xy = Vector3::new(dy, -dx, 0.0);
         let out_hint = out_xy + Vector3::new(0.0, 0.0, if top { 1.0 } else { -1.0 });
 
-        let wire = if s_idx == e_idx {
-            if top {
-                vec![
-                    edge_b,
-                    EdgeUse {
-                        index: miter_end,
-                        forward: true,
-                    },
-                    EdgeUse {
-                        index: miter_start,
-                        forward: false,
-                    },
-                ]
-            } else {
-                vec![
-                    edge_b.inverse(),
-                    EdgeUse {
-                        index: miter_start,
-                        forward: true,
-                    },
-                    EdgeUse {
-                        index: miter_end,
-                        forward: false,
-                    },
-                ]
-            }
-        } else if top {
-            vec![
-                edge_b,
-                EdgeUse {
-                    index: miter_end,
-                    forward: true,
-                },
-                EdgeUse {
-                    index: top_edges[s_idx],
-                    forward: false,
-                },
-                EdgeUse {
-                    index: miter_start,
-                    forward: false,
-                },
-            ]
+        let eu = |index, forward| EdgeUse { index, forward };
+        let mut wire = if top {
+            vec![edge_b, eu(miter_end, true)]
         } else {
-            vec![
-                edge_b.inverse(),
-                EdgeUse {
-                    index: miter_start,
-                    forward: true,
-                },
-                EdgeUse {
-                    index: top_edges[s_idx],
-                    forward: true,
-                },
-                EdgeUse {
-                    index: miter_end,
-                    forward: false,
-                },
-            ]
+            vec![edge_b.inverse(), eu(miter_start, true)]
         };
+        if s_idx != e_idx {
+            wire.push(eu(top_edges[s_idx], !top));
+        }
+        wire.push(eu(if top { miter_start } else { miter_end }, false));
         new_bevels.push(planar_face(vec![wire], topology, out_hint)?);
     }
 
@@ -853,37 +785,26 @@ fn chamfer_cap_with_arcs(
             index: top_edges[i],
             forward: true,
         };
+        let miter_use = |index, forward| EdgeUse { index, forward };
+        let quad = if top {
+            vec![
+                edge_b,
+                miter_use(miter_end, true),
+                top_eu.inverse(),
+                miter_use(miter_start, false),
+            ]
+        } else {
+            vec![
+                edge_b.inverse(),
+                miter_use(miter_start, true),
+                top_eu,
+                miter_use(miter_end, false),
+            ]
+        };
         match seg {
             OffsetSegment::Line { in_n, .. } => {
                 let out_hint = Vector3::new(-in_n[0], -in_n[1], if top { 1.0 } else { -1.0 });
-                let wire = if top {
-                    vec![
-                        edge_b,
-                        EdgeUse {
-                            index: miter_end,
-                            forward: true,
-                        },
-                        top_eu.inverse(),
-                        EdgeUse {
-                            index: miter_start,
-                            forward: false,
-                        },
-                    ]
-                } else {
-                    vec![
-                        edge_b.inverse(),
-                        EdgeUse {
-                            index: miter_start,
-                            forward: true,
-                        },
-                        top_eu,
-                        EdgeUse {
-                            index: miter_end,
-                            forward: false,
-                        },
-                    ]
-                };
-                new_bevels.push(planar_face(vec![wire], topology, out_hint)?);
+                new_bevels.push(planar_face(vec![quad], topology, out_hint)?);
             }
             OffsetSegment::Circle {
                 center,
@@ -893,24 +814,7 @@ fn chamfer_cap_with_arcs(
             } => {
                 let r_wall = if ccw { r_inset + size } else { r_inset - size };
                 let (lower, upper, [z0, r0], [z1, r1], wire) = if top {
-                    (
-                        edge_b,
-                        top_eu,
-                        [z_wall, r_wall],
-                        [z_cap, r_inset],
-                        vec![
-                            edge_b,
-                            EdgeUse {
-                                index: miter_end,
-                                forward: true,
-                            },
-                            top_eu.inverse(),
-                            EdgeUse {
-                                index: miter_start,
-                                forward: false,
-                            },
-                        ],
-                    )
+                    (edge_b, top_eu, [z_wall, r_wall], [z_cap, r_inset], quad)
                 } else {
                     (
                         top_eu,
@@ -919,15 +823,9 @@ fn chamfer_cap_with_arcs(
                         [z_wall, r_wall],
                         vec![
                             top_eu,
-                            EdgeUse {
-                                index: miter_end,
-                                forward: false,
-                            },
+                            miter_use(miter_end, false),
                             edge_b.inverse(),
-                            EdgeUse {
-                                index: miter_start,
-                                forward: true,
-                            },
+                            miter_use(miter_start, true),
                         ],
                     )
                 };

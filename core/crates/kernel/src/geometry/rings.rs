@@ -161,11 +161,15 @@ pub fn tessellate_exact_ring(ring: &ExactRing, chord_error_mm: f64) -> Vec<Vec2>
             RingSegment::Arc { end, center, ccw } => {
                 let start = (from.y - center.y).atan2(from.x - center.x);
                 let finish = (end.y - center.y).atan2(end.x - center.x);
-                let angle = if ccw {
+                let mut sweep = if ccw {
                     (finish - start).rem_euclid(TAU)
                 } else {
-                    -(start - finish).rem_euclid(TAU)
+                    (start - finish).rem_euclid(TAU)
                 };
+                if sweep < 1e-9 && distance(from, end) < 1e-6 {
+                    sweep = TAU;
+                }
+                let angle = if ccw { sweep } else { -sweep };
                 let radius = distance(from, center);
                 let step = 2.0
                     * (1.0 - chord_error_mm / radius.max(chord_error_mm))

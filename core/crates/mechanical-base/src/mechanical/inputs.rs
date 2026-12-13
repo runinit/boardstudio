@@ -326,42 +326,19 @@ fn resolve_instance_configuration(
     instance: &PhysicalBoardInstance,
     board_thickness: f64,
 ) -> Result<MechanicalConfiguration, String> {
-    match instance.construction_ownership {
-        MechanicalConstructionOwnership::Local => local_configuration(instance, board_thickness),
-        MechanicalConstructionOwnership::Pair => match owning_pair(hardware, &instance.id) {
-            Some(pair) => pair_configuration(instance, pair, board_thickness),
-            None => local_configuration(instance, board_thickness),
-        },
+    let pair = match instance.construction_ownership {
+        MechanicalConstructionOwnership::Local => None,
+        MechanicalConstructionOwnership::Pair => owning_pair(hardware, &instance.id),
+    };
+    let mut configuration = instance.mechanical.clone().ok_or_else(|| {
+        format!(
+            "physical instance {:?} has no local mechanical configuration",
+            instance.id
+        )
+    })?;
+    if let Some(pair) = pair {
+        pair.construction.apply_to(&mut configuration);
     }
-}
-
-fn local_configuration(
-    instance: &PhysicalBoardInstance,
-    board_thickness: f64,
-) -> Result<MechanicalConfiguration, String> {
-    let mut configuration = instance.mechanical.clone().ok_or_else(|| {
-        format!(
-            "physical instance {:?} has no local mechanical configuration",
-            instance.id
-        )
-    })?;
-    configuration.board_id = instance.board_id.clone();
-    configuration.pcb_thickness = board_thickness;
-    Ok(configuration)
-}
-
-fn pair_configuration(
-    instance: &PhysicalBoardInstance,
-    pair: &MechanicalMirrorPair,
-    board_thickness: f64,
-) -> Result<MechanicalConfiguration, String> {
-    let mut configuration = instance.mechanical.clone().ok_or_else(|| {
-        format!(
-            "physical instance {:?} has no local mechanical configuration",
-            instance.id
-        )
-    })?;
-    pair.construction.apply_to(&mut configuration);
     configuration.board_id = instance.board_id.clone();
     configuration.pcb_thickness = board_thickness;
     Ok(configuration)

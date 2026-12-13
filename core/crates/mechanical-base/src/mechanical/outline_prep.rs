@@ -4,9 +4,7 @@ use super::keepouts::{self, KeepoutMap};
 use super::part_geometry::PartGeometry;
 use super::placement;
 use super::ports;
-use super::profiles::empty_assembly;
 use super::stack::resolve_profiles;
-use super::types::MechanicalResolver;
 use crate::model::*;
 
 use std::borrow::Cow;
@@ -34,15 +32,8 @@ pub fn preview_automatic_battery(
         return None;
     }
     let stage = resolve_profiles(document, config);
-    let (config, incompatible_switches) = stage.as_ref().map_or((config, Vec::new()), |stage| {
-        (&stage.config, stage.incompatible_switches.clone())
-    });
-    let mut resolver = MechanicalResolver {
-        document,
-        config,
-        result: empty_assembly(document.revision, contours),
-    };
-    let board = resolver.validate_base_inputs(contours, incompatible_switches)?;
+    let config = stage.as_ref().map_or(config, |stage| &stage.config);
+    let board = super::resolver::valid_base_board(document, config, contours)?;
     // Search the outline resolution validates against: the tabbed PCB outline,
     // bounded by its base board outline.
     let outline = gasket_board_outline(document, config, board, None)
@@ -55,8 +46,7 @@ pub fn preview_automatic_battery(
             (!base.is_empty()).then_some(base),
         )
     });
-    let frame = resolver.resolve_frame_contours(contours);
-    let geometry = resolver.prepare_placement(board, contours, &frame);
+    let geometry = build_keepouts_direct(document, config, board, contours);
     match fit {
         Some(fit) => placement::battery_fit(config, contours, base, &geometry.keepouts, fit),
         None => placement::battery(config, contours, base, &geometry.keepouts),
@@ -201,28 +191,15 @@ pub fn build_base_keepouts(
     board: &Board,
     contours: &[Contour],
 ) -> BaseKeepouts {
-    let mut keepouts = keepouts::KeepoutMap::from_configuration(resolver.config);
-    let mut geometry =
-        super::part_geometry::collect_part_geometry(resolver, board, contours, &mut keepouts);
-    let module_resolution =
-        crate::modules::resolve_modules(resolver.document, &resolver.config.board_id);
-    let part_volume_count = geometry.component_volumes.len();
-    let module_floor = resolver.collect_module_and_hardware(
+    build_base_keepouts_direct(
+        resolver.document,
+        resolver.config,
         board,
-        &module_resolution,
-        &mut geometry.component_volumes,
-        &mut geometry.profile_openings,
-        &mut keepouts,
-    );
-    add_base_volumes(resolver.config, &mut keepouts, &geometry, part_volume_count);
-    let floor_z = base_floor_z(resolver.config, &geometry, module_floor);
-    BaseKeepouts {
-        keepouts,
-        part_geometry: geometry,
-        part_volume_count,
-        modules: module_resolution,
-        floor_z,
-    }
+        contours,
+        Some(&mut resolver.result.plate_contours),
+        &mut resolver.result.diagnostics,
+        &mut resolver.result.generation_blocked,
+    )
 }
 
 /// Resolver-free core of [`build_base_keepouts`] for paths that must not
@@ -232,6 +209,7 @@ fn build_base_keepouts_direct(
     config: &MechanicalConfiguration,
     board: &Board,
     contours: &[Contour],
+    plate_contours: Option<&mut Vec<Contour>>,
     diagnostics: &mut Vec<Finding>,
     generation_blocked: &mut bool,
 ) -> BaseKeepouts {
@@ -242,7 +220,7 @@ fn build_base_keepouts_direct(
         board,
         contours,
         &mut keepouts,
-        None,
+        plate_contours,
         diagnostics,
         generation_blocked,
     );
@@ -368,22 +346,6 @@ pub fn build_keepouts(
     )
 }
 
-/// Resolver-free frame-contour resolution using the exact same
-/// `frame_dimensions_are_valid` + `wall_thickness + clearance` rule as
-/// [`super::types::MechanicalResolver::resolve_frame_contours`]. Unlike the
-/// resolver method this never touches `plate_contours`, which no
-/// resolver-free path reads back.
-fn resolve_frame_contours_only(
-    document: &ProjectDoc,
-    config: &MechanicalConfiguration,
-    contours: &[Contour],
-    diagnostics: &mut Vec<Finding>,
-) -> Vec<Contour> {
-    let mut blocked = false;
-    super::types::expand_frame_contours(document, config, contours, 0.0, diagnostics, &mut blocked)
-        .0
-}
-
 /// Unified obstacle snapshot (`KeepoutMap` + all case/port openings) shared
 /// between synthesized PCB gasket tabs and Slice 2 auto-placement.
 pub struct PcbTabObstacles {
@@ -411,6 +373,35 @@ pub fn tab_solid_clears_obstacles(
         .any(|opening| crate::geometry2d::overlaps(solid, &opening.points))
 }
 
+fn build_keepouts_direct(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    board: &Board,
+    contours: &[Contour],
+) -> PlacementGeometry {
+    let mut diagnostics = Vec::new();
+    let mut generation_blocked = false;
+    let frame = super::types::expand_frame_contours(
+        document,
+        config,
+        contours,
+        0.0,
+        &mut diagnostics,
+        &mut generation_blocked,
+    )
+    .0;
+    let base = build_base_keepouts_direct(
+        document,
+        config,
+        board,
+        contours,
+        None,
+        &mut diagnostics,
+        &mut generation_blocked,
+    );
+    apply_frame_ports(document, config, base, &frame, &mut diagnostics)
+}
+
 /// Builds the compiler-identical obstacle snapshot (`KeepoutMap` + authored,
 /// profile, module, and automatic port openings) for PCB gasket-tab placement.
 pub fn pcb_tab_obstacles(
@@ -432,20 +423,7 @@ pub fn pcb_tab_obstacles(
             openings,
         };
     };
-    // Resolver-free: the obstacle snapshot needs no assembly, only the
-    // keepout map and the authored/profile/automatic openings.
-    let mut diagnostics = Vec::new();
-    let mut generation_blocked = false;
-    let frame = resolve_frame_contours_only(document, config, contours, &mut diagnostics);
-    let base = build_base_keepouts_direct(
-        document,
-        config,
-        board,
-        contours,
-        &mut diagnostics,
-        &mut generation_blocked,
-    );
-    let geometry = apply_frame_ports(document, config, base, &frame, &mut diagnostics);
+    let geometry = build_keepouts_direct(document, config, board, contours);
     openings.extend(geometry.part_geometry.profile_openings);
     openings.extend(geometry.auto_openings.into_iter().map(|port| port.opening));
     PcbTabObstacles {
@@ -457,6 +435,7 @@ pub fn pcb_tab_obstacles(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mechanical::{MechanicalResolver, empty_assembly};
     use crate::test_support::{
         configuration, definition, part_at, rect_points, rectangle, switch_document,
     };

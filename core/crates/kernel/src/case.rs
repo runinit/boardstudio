@@ -205,6 +205,39 @@ pub fn fillet_profile_with_arcs(
     Some((sampled, exact?))
 }
 
+/// Returns `true` when `ring` contains at least one analytic circular arc segment.
+pub fn has_arcs(ring: &ExactRing) -> bool {
+    ring.segments
+        .iter()
+        .any(|seg| matches!(seg, boardstudio_contracts::RingSegment::Arc { .. }))
+}
+
+/// Fillet `cuts` inside `exterior` by `radius`, returning arc-bearing [`ExactRing`]s
+/// where filleting succeeds and polygonal rings otherwise.
+pub fn filleted_exact_rings(
+    exterior: &[Vec2],
+    cuts: &[Vec<Vec2>],
+    radius: Option<f64>,
+) -> Vec<ExactRing> {
+    match radius.and_then(|r| fillet_profile_with_arcs(exterior, cuts, r)) {
+        Some(((_, sampled), (_, exact))) => sampled
+            .iter()
+            .enumerate()
+            .map(|(index, points)| {
+                exact
+                    .get(index)
+                    .filter(|ring| has_arcs(ring))
+                    .cloned()
+                    .unwrap_or_else(|| ExactRing::from_polygon(points))
+            })
+            .collect(),
+        None => cuts
+            .iter()
+            .map(|pts| ExactRing::from_polygon(pts))
+            .collect(),
+    }
+}
+
 fn fillet_profile_impl(
     exterior: &[Vec2],
     cuts: &[Vec<Vec2>],

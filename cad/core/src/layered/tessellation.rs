@@ -345,53 +345,14 @@ impl EdgeSamples {
         let edge = topology.edges[index];
         let [first, last] = edge.vertices.map(|index| topology.vertices[index]);
         let mut points = vec![first];
-        match edge.curve {
-            EdgeCurve::Line => {}
-            EdgeCurve::Circle {
-                center,
-                normal,
-                ref_x,
-                radius,
-                sweep,
-            } => {
-                if steps > MAX_ARC_STEPS {
-                    return Err(format!(
-                        "Layered arc from {first:?} to {last:?} exceeds the sampling budget"
-                    ));
-                }
-                let ref_y = normal.cross(ref_x);
-                let delta = first - center;
-                let start = delta.dot(ref_y).atan2(delta.dot(ref_x));
-                for step in 1..steps {
-                    let angle = start + sweep * (step as f64 / steps as f64);
-                    let (sin, cos) = angle.sin_cos();
-                    points.push(center + (radius * cos) * ref_x + (radius * sin) * ref_y);
-                }
+        if let Some(frame) = super::brep3d::geom::ConicFrame::from_curve(edge.curve, first) {
+            if steps > MAX_ARC_STEPS {
+                return Err(format!(
+                    "Layered arc from {first:?} to {last:?} exceeds the sampling budget"
+                ));
             }
-            EdgeCurve::Ellipse {
-                center,
-                normal,
-                major_axis,
-                major_radius,
-                minor_radius,
-                start_angle,
-                sweep,
-            } => {
-                if steps > MAX_ARC_STEPS {
-                    return Err(format!(
-                        "Layered ellipse arc from {first:?} to {last:?} exceeds the sampling budget"
-                    ));
-                }
-                let minor_axis = normal.cross(major_axis);
-                for step in 1..steps {
-                    let angle = start_angle + sweep * (step as f64 / steps as f64);
-                    let (sin, cos) = angle.sin_cos();
-                    points.push(
-                        center
-                            + (major_radius * cos) * major_axis
-                            + (minor_radius * sin) * minor_axis,
-                    );
-                }
+            for step in 1..steps {
+                points.push(frame.eval(step as f64 / steps as f64));
             }
         }
         points.push(last);

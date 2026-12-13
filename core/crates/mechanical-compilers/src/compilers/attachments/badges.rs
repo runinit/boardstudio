@@ -80,35 +80,9 @@ fn compile_flat_badge(
     .into_iter()
     .map(|p| add(center, p))
     .collect();
-    let body = match ShellBuilder::flat_plate(
-        ctx.document.revision,
-        body_id.to_owned(),
-        spec.name.clone(),
-        ctx.config.board_id.clone(),
-        BodyRole::Badge,
-        z,
-        spec.thickness,
-        vec![Contour {
-            points: points.clone(),
-            hole: false,
-        }],
-    ) {
-        Ok(shell) => shell.build(),
-        Err(error) => {
-            push_issue(
-                out,
-                "badge-geometry",
-                Severity::Warning,
-                &format!(
-                    "Badge {} has invalid geometry ({error}); it was skipped.",
-                    spec.id
-                ),
-                vec![body_id.to_owned()],
-            );
-            return;
-        }
-    };
-    out.bodies.push(body);
+    if !push_badge_body(ctx, out, spec, body_id, z, points.clone(), None) {
+        return;
+    }
     if let Some(host) = host {
         // `FeatureSemantic` has no badge-pocket variant (contracts are owned by
         // another lane), so the recess reuses the generic milled-relief tag.
@@ -169,24 +143,44 @@ fn compile_wall_badge(
     }
     // CAD builds posed bodies in local space (`z` is the local base) and then
     // applies the pose, so the rect stays centered on the local origin.
-    let body = match ShellBuilder::flat_plate(
+    let points = centered_rect(Vec2 {
+        x: spec.width,
+        y: spec.height,
+    })
+    .to_vec();
+    push_badge_body(ctx, out, spec, body_id, 0.0, points, Some(pose));
+}
+
+fn push_badge_body(
+    ctx: &CompileContext<'_>,
+    out: &mut CompiledEnclosure,
+    spec: &BadgeSpec,
+    body_id: &str,
+    z: f64,
+    points: Vec<Vec2>,
+    pose: Option<Pose3>,
+) -> bool {
+    match ShellBuilder::flat_plate(
         ctx.document.revision,
         body_id.to_owned(),
         spec.name.clone(),
         ctx.config.board_id.clone(),
         BodyRole::Badge,
-        0.0,
+        z,
         spec.thickness,
         vec![Contour {
-            points: centered_rect(Vec2 {
-                x: spec.width,
-                y: spec.height,
-            })
-            .to_vec(),
+            points,
             hole: false,
         }],
     ) {
-        Ok(shell) => shell.with_pose(pose).build(),
+        Ok(shell) => {
+            let shell = match pose {
+                Some(pose) => shell.with_pose(pose),
+                None => shell,
+            };
+            out.bodies.push(shell.build());
+            true
+        }
         Err(error) => {
             push_issue(
                 out,
@@ -198,8 +192,7 @@ fn compile_wall_badge(
                 ),
                 vec![body_id.to_owned()],
             );
-            return;
+            false
         }
-    };
-    out.bodies.push(body);
+    }
 }

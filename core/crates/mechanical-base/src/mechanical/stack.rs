@@ -5,7 +5,7 @@ use super::profiles::{
     inferred_switch_family, is_legacy_mx_stabilizer, is_switch_position, normalized_processes,
     supports_both_choc_versions, switch_mounting_datum,
 };
-use super::types::{MechanicalResolver, builtin_profile};
+use super::types::builtin_profile;
 use crate::model::*;
 
 pub struct ResolutionInputs {
@@ -203,7 +203,8 @@ pub fn resolve_foam_contours(
 }
 
 pub fn union_plate_cutouts(
-    resolver: &mut MechanicalResolver<'_>,
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
     contours: Vec<Contour>,
 ) -> Vec<Contour> {
     use crate::geometry2d::{overlaps, points_bounds, ring_distance};
@@ -226,7 +227,9 @@ pub fn union_plate_cutouts(
                     && ring_distance(&outer.points, &hole.points) > CONTACT
             })
         {
-            resolver.issue(
+            super::part_geometry::push_finding(
+                diagnostics,
+                generation_blocked,
                 &format!("outside:{index}"),
                 Severity::Error,
                 "A cutout crosses or lies outside the plate boundary.",
@@ -258,7 +261,9 @@ pub fn union_plate_cutouts(
     match subtract_foam_exclusions(&contours, &[]) {
         Ok(contours) => contours,
         Err(message) => {
-            resolver.issue(
+            super::part_geometry::push_finding(
+                diagnostics,
+                generation_blocked,
                 "plate-cutouts",
                 Severity::Error,
                 &message,

@@ -51,17 +51,7 @@ impl<'a> MechanicalResolver<'a> {
             );
             return None;
         }
-        if config
-            .mounts
-            .iter()
-            .chain(config.active_closure_mounts().map(|closure| &closure.mount))
-            .any(|m| {
-                !m.at.x.is_finite()
-                    || !m.at.y.is_finite()
-                    || !m.hole_diameter.is_finite()
-                    || m.hole_diameter <= 0.0
-            })
-        {
+        if !mounts_geometry_valid(config) {
             self.issue(
                 "mount-geometry",
                 Severity::Error,
@@ -179,27 +169,6 @@ impl<'a> MechanicalResolver<'a> {
         }
     }
 
-    pub fn collect_module_and_hardware(
-        &mut self,
-        board: &Board,
-        module_resolution: &crate::model::ModuleResolution,
-        component_volumes: &mut Vec<(String, CaseOpening)>,
-        profile_openings: &mut Vec<CaseOpening>,
-        keepouts: &mut KeepoutMap,
-    ) -> f64 {
-        let (document, config) = (self.document, self.config);
-        collect_module_and_hardware_inner(
-            document,
-            config,
-            board,
-            module_resolution,
-            component_volumes,
-            profile_openings,
-            keepouts,
-            &mut self.result.diagnostics,
-            &mut self.result.generation_blocked,
-        )
-    }
     pub fn prepare_placement(
         &mut self,
         board: &Board,
@@ -590,11 +559,42 @@ impl<'a> MechanicalResolver<'a> {
     }
 }
 
-/// Resolver-free core of
-/// [`MechanicalResolver::collect_module_and_hardware`]: folds module and
-/// hardware occupancy into `component_volumes`/`profile_openings`/`keepouts`
-/// and returns the module floor, recording diagnostics through
-/// `diagnostics`/`generation_blocked`.
+fn mounts_geometry_valid(config: &MechanicalConfiguration) -> bool {
+    config
+        .mounts
+        .iter()
+        .chain(config.active_closure_mounts().map(|closure| &closure.mount))
+        .all(|m| {
+            m.at.x.is_finite()
+                && m.at.y.is_finite()
+                && m.hole_diameter.is_finite()
+                && m.hole_diameter > 0.0
+        })
+}
+
+/// Resolver-free check matching the early-return guards of
+/// [`MechanicalResolver::validate_base_inputs`] for read-time previews.
+pub(crate) fn valid_base_board<'a>(
+    document: &'a ProjectDoc,
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+) -> Option<&'a Board> {
+    let ok = document
+        .mechanical
+        .as_ref()
+        .is_none_or(dimensions_are_valid)
+        && dimensions_are_valid(config)
+        && contours
+            .iter()
+            .all(|c| crate::case::valid_opening_polygon(&c.points))
+        && mounts_geometry_valid(config);
+    ok.then(|| document.boards.iter().find(|b| b.id == config.board_id))
+        .flatten()
+}
+
+/// Folds module and hardware occupancy into
+/// `component_volumes`/`profile_openings`/`keepouts` and returns the module
+/// floor, recording diagnostics through `diagnostics`/`generation_blocked`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_module_and_hardware_inner(
     document: &ProjectDoc,

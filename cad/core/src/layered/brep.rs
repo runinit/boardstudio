@@ -258,36 +258,7 @@ pub(crate) fn shell_signed_volume(topology: &Topology, faces: &[Face]) -> Result
                 let height = (origin - p0).dot(n_sup) * orientation;
                 let mut area2 = 0.0_f64;
                 for ring in &face.rings {
-                    let start = ring.first().ok_or("empty exact cap wire")?;
-                    let reference = topology.vertices[start.vertices(topology)[0]];
-                    for edge in ring {
-                        let [a, b] = edge.vertices(topology).map(|i| topology.vertices[i]);
-                        let segment = match topology.edges[edge.index].curve {
-                            EdgeCurve::Line => 0.,
-                            EdgeCurve::Circle {
-                                normal,
-                                radius,
-                                sweep,
-                                ..
-                            } => {
-                                let s = if edge.forward { sweep } else { -sweep };
-                                let sign = if normal.dot(n_sup) >= 0. { 1. } else { -1. };
-                                sign * curved_segment_area2(radius * radius, s)
-                            }
-                            EdgeCurve::Ellipse {
-                                normal,
-                                major_radius,
-                                minor_radius,
-                                sweep,
-                                ..
-                            } => {
-                                let s = if edge.forward { sweep } else { -sweep };
-                                let sign = if normal.dot(n_sup) >= 0. { 1. } else { -1. };
-                                sign * curved_segment_area2(major_radius * minor_radius, s)
-                            }
-                        };
-                        area2 += (a - reference).cross(b - reference).dot(n_sup) + segment;
-                    }
+                    area2 += super::brep3d::geom::ring_signed_area2_plane(ring, topology, n_sup)?;
                 }
                 volume3 += height * area2 * 0.5;
             }

@@ -1,6 +1,7 @@
 //! Edge-level clip operations: signed-distance extrema, single-edge clipping,
 //! and analytic edge tangents.
 use super::super::B_REP_EPS;
+use super::super::geom::ConicFrame;
 use super::types::{ClipBuilder, ClipPlane, ClippedEdge};
 
 use crate::layered::brep::{Edge, EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
@@ -20,38 +21,19 @@ fn edge_sd_extrema(
     let sd_b = (b - origin).dot(unit_n);
     let mut min_sd = sd_a.min(sd_b);
     let mut max_sd = sd_a.max(sd_b);
-    match edge.curve {
-        EdgeCurve::Line => {}
-        EdgeCurve::Circle {
-            center,
-            normal,
-            ref_x,
-            radius,
-            sweep,
-        } => {
-            let ref_y = normal.cross(ref_x);
-            let d = a - center;
-            let start = d.dot(ref_y).atan2(d.dot(ref_x));
-            let c0 = (center - origin).dot(unit_n);
-            let c1 = radius * ref_x.dot(unit_n);
-            let c2 = radius * ref_y.dot(unit_n);
-            update_trig_extrema(c0, c1, c2, start, sweep, &mut min_sd, &mut max_sd);
-        }
-        EdgeCurve::Ellipse {
-            center,
-            normal,
-            major_axis,
-            major_radius,
-            minor_radius,
-            start_angle,
-            sweep,
-        } => {
-            let minor_axis = normal.cross(major_axis);
-            let c0 = (center - origin).dot(unit_n);
-            let c1 = major_radius * major_axis.dot(unit_n);
-            let c2 = minor_radius * minor_axis.dot(unit_n);
-            update_trig_extrema(c0, c1, c2, start_angle, sweep, &mut min_sd, &mut max_sd);
-        }
+    if let Some(frame) = ConicFrame::from_curve(edge.curve, a) {
+        let c0 = (frame.center - origin).dot(unit_n);
+        let c1 = frame.r_u * frame.axis_u.dot(unit_n);
+        let c2 = frame.r_v * frame.axis_v.dot(unit_n);
+        update_trig_extrema(
+            c0,
+            c1,
+            c2,
+            frame.start,
+            frame.sweep,
+            &mut min_sd,
+            &mut max_sd,
+        );
     }
     (min_sd, max_sd)
 }
@@ -155,82 +137,26 @@ pub(super) fn clip_single_edge(
                 }
             }
         }
-        EdgeCurve::Circle {
-            center,
-            normal,
-            ref_x,
-            radius,
-            sweep,
-        } => {
-            let ref_y = normal.cross(ref_x);
-            let d = p0 - center;
-            let start = d.dot(ref_y).atan2(d.dot(ref_x));
-            let c0 = (center - origin).dot(unit_n);
-            let c1 = radius * ref_x.dot(unit_n);
-            let c2 = radius * ref_y.dot(unit_n);
+        curve => {
+            let Some(frame) = ConicFrame::from_curve(curve, p0) else {
+                return ClippedEdge::Discarded;
+            };
+            let c0 = (frame.center - origin).dot(unit_n);
+            let c1 = frame.r_u * frame.axis_u.dot(unit_n);
+            let c2 = frame.r_v * frame.axis_v.dot(unit_n);
             clip_conic_edge(
                 ConicClip {
                     verts: [v0_orig, v1_orig],
                     sd: [sd0, sd1],
-                    start,
-                    sweep,
+                    start: frame.start,
+                    sweep: frame.sweep,
                     coeffs: [c0, c1, c2],
                 },
                 builder,
                 map_vertex,
                 ClipPlane { origin, unit_n },
-                |u| {
-                    let angle = start + u * sweep;
-                    let (sin, cos) = angle.sin_cos();
-                    center + (radius * cos) * ref_x + (radius * sin) * ref_y
-                },
-                |ua, ub| EdgeCurve::Circle {
-                    center,
-                    normal,
-                    ref_x,
-                    radius,
-                    sweep: (ub - ua) * sweep,
-                },
-            )
-        }
-        EdgeCurve::Ellipse {
-            center,
-            normal,
-            major_axis,
-            major_radius,
-            minor_radius,
-            start_angle,
-            sweep,
-        } => {
-            let minor_axis = normal.cross(major_axis);
-            let c0 = (center - origin).dot(unit_n);
-            let c1 = major_radius * major_axis.dot(unit_n);
-            let c2 = minor_radius * minor_axis.dot(unit_n);
-            clip_conic_edge(
-                ConicClip {
-                    verts: [v0_orig, v1_orig],
-                    sd: [sd0, sd1],
-                    start: start_angle,
-                    sweep,
-                    coeffs: [c0, c1, c2],
-                },
-                builder,
-                map_vertex,
-                ClipPlane { origin, unit_n },
-                |u| {
-                    let angle = start_angle + u * sweep;
-                    let (sin, cos) = angle.sin_cos();
-                    center + (major_radius * cos) * major_axis + (minor_radius * sin) * minor_axis
-                },
-                |ua, ub| EdgeCurve::Ellipse {
-                    center,
-                    normal,
-                    major_axis,
-                    major_radius,
-                    minor_radius,
-                    start_angle: start_angle + ua * sweep,
-                    sweep: (ub - ua) * sweep,
-                },
+                |u| frame.eval(u),
+                |ua, ub| ConicFrame::sub_curve(curve, ua, ub),
             )
         }
     }
@@ -370,40 +296,10 @@ pub(super) fn edge_tangent_at(edge_use: EdgeUse, topology: &Topology, u: f64) ->
     // Map the directed parameter onto the stored `vertices[0] -> vertices[1]`
     // parameterization before differentiating.
     let stored_u = if edge_use.forward { u } else { 1.0 - u };
-    let dir = match edge.curve {
-        EdgeCurve::Line => {
-            let [a, b] = edge.vertices.map(|i| topology.vertices[i]);
-            b - a
-        }
-        EdgeCurve::Circle {
-            center,
-            normal,
-            ref_x,
-            radius,
-            sweep,
-        } => {
-            let ref_y = normal.cross(ref_x);
-            let [a, _] = edge.vertices.map(|i| topology.vertices[i]);
-            let d = a - center;
-            let start = d.dot(ref_y).atan2(d.dot(ref_x));
-            let angle = start + stored_u * sweep;
-            let (sin, cos) = angle.sin_cos();
-            radius * sweep * (cos * ref_y - sin * ref_x)
-        }
-        EdgeCurve::Ellipse {
-            normal,
-            major_axis,
-            major_radius,
-            minor_radius,
-            start_angle,
-            sweep,
-            ..
-        } => {
-            let minor_axis = normal.cross(major_axis);
-            let angle = start_angle + stored_u * sweep;
-            let (sin, cos) = angle.sin_cos();
-            sweep * (minor_radius * cos * minor_axis - major_radius * sin * major_axis)
-        }
+    let [a, b] = edge.vertices.map(|i| topology.vertices[i]);
+    let dir = match ConicFrame::from_curve(edge.curve, a) {
+        Some(frame) => frame.tangent(stored_u),
+        None => b - a,
     };
     let v = if edge_use.forward { dir } else { -dir };
     let len = v.magnitude();

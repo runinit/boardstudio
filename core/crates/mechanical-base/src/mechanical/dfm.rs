@@ -5,13 +5,12 @@ use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
 use crate::case::readers::{
     BodyDetails, OpFeatureDetail as FeatureDetail, OpFeatureKind, RegionDetails,
 };
-use crate::geometry::{
-    ensure_ccw, ensure_cw, miter_offset_path, overlay_non_zero, tessellate_exact_ring,
-};
+use crate::geometry::{miter_offset_path, overlay_non_zero, tessellate_exact_ring};
 use crate::geometry2d::{
     BooleanOverlayRule, FloatPath, aabbs_overlap, as_ccw, bounds_min_distance, cross, distance,
-    non_zero_difference, point_ring_distance, point_segment_distance, points_bounds, polygon_path,
-    polygon_within_contours, regular_polygon, ring_distance, shapes_ref_to_contours,
+    iter_bounds, non_zero_difference, non_zero_union_contours, point_ring_distance,
+    point_segment_distance, points_bounds, polygon_path, polygon_within_contours, regular_polygon,
+    ring_distance, shapes_ref_to_contours,
 };
 use crate::model::*;
 use boardstudio_contracts::{polygon_contains, polygon_signed_area};
@@ -953,158 +952,63 @@ pub fn check_with_fixes(
     (findings, quick_fixes)
 }
 
-#[derive(Clone)]
-enum BlindOpShape {
-    Contours(Vec<Contour>),
-    Cone {
-        at: Vec2,
-        r_bottom: f64,
-        r_top: f64,
-        z_min: f64,
-        z_max: f64,
-    },
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlindKind {
+    Magnet,
+    Receiver,
+    ReceiverLead,
 }
 
-struct BlindLayeredOp<'a> {
+impl BlindKind {
+    fn from_op(op: &BodyOp) -> Option<Self> {
+        let semantic = match op {
+            BodyOp::SubtractPrism { semantic, .. }
+            | BodyOp::SubtractCylinder { semantic, .. }
+            | BodyOp::SubtractCone { semantic, .. } => (*semantic)?,
+            _ => return None,
+        };
+        match semantic {
+            FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket => Some(Self::Magnet),
+            FeatureSemantic::HeatSetInsertLead => Some(Self::ReceiverLead),
+            FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole => {
+                Some(if matches!(op, BodyOp::SubtractCone { .. }) {
+                    Self::ReceiverLead
+                } else {
+                    Self::Receiver
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn min_roof(self) -> f64 {
+        match self {
+            Self::Magnet => MIN_MAGNET_BLIND_WALL_MM,
+            Self::Receiver | Self::ReceiverLead => super::joints::MIN_BLIND_ROOF_MM,
+        }
+    }
+}
+
+struct BlindOp<'a> {
     id: &'a str,
     z_min: f64,
     z_max: f64,
     min: Vec2,
     max: Vec2,
     add: bool,
-    shape: BlindOpShape,
-    blind: Option<(f64, bool)>,
-    is_receiver: bool,
+    contours: Vec<Contour>,
+    cone: Option<(Vec2, f64, f64)>,
+    kind: Option<BlindKind>,
 }
 
-fn blind_op_min_roof(op: &BodyOp) -> Option<(f64, bool)> {
-    let (semantic, is_cone) = match op {
-        BodyOp::SubtractPrism { semantic, .. } | BodyOp::SubtractCylinder { semantic, .. } => {
-            ((*semantic)?, false)
-        }
-        BodyOp::SubtractCone { semantic, .. } => ((*semantic)?, true),
-        _ => return None,
+fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
+    let solid = |points| {
+        vec![Contour {
+            points,
+            hole: false,
+        }]
     };
-    match semantic {
-        FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket => {
-            Some((MIN_MAGNET_BLIND_WALL_MM, false))
-        }
-        FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole => {
-            Some((super::joints::MIN_BLIND_ROOF_MM, is_cone))
-        }
-        FeatureSemantic::HeatSetInsertLead => Some((super::joints::MIN_BLIND_ROOF_MM, true)),
-        _ => None,
-    }
-}
-
-fn sample_exact_ring(ring: &ExactRing) -> Vec<Vec2> {
-    if let [RingSegment::Arc { center, ccw, .. }] = ring.segments.as_slice() {
-        return tessellate_exact_ring(
-            &ExactRing {
-                start: ring.start,
-                segments: vec![
-                    RingSegment::Arc {
-                        end: Vec2 {
-                            x: 2.0 * center.x - ring.start.x,
-                            y: 2.0 * center.y - ring.start.y,
-                        },
-                        center: *center,
-                        ccw: *ccw,
-                    },
-                    RingSegment::Arc {
-                        end: ring.start,
-                        center: *center,
-                        ccw: *ccw,
-                    },
-                ],
-            },
-            0.005,
-        );
-    }
-    tessellate_exact_ring(ring, 0.005)
-}
-
-fn circle_polygon(at: Vec2, radius: f64) -> Vec<Vec2> {
-    regular_polygon(at, radius, radius, 48, true)
-}
-
-fn as_cw(mut points: Vec<Vec2>) -> Vec<Vec2> {
-    if polygon_signed_area(&points) > 0.0 {
-        points.reverse();
-    }
-    points
-}
-
-fn orient_contours_near(contours: &[Contour], p_min: Vec2, p_max: Vec2) -> Vec<FloatPath> {
-    contours
-        .iter()
-        .filter(|c| {
-            !c.hole || {
-                let (h_min, h_max) = points_bounds(&c.points);
-                aabbs_overlap(h_min, h_max, p_min, p_max, 1e-3)
-            }
-        })
-        .map(|c| {
-            let path = polygon_path(&c.points);
-            if c.hole {
-                ensure_cw(&path)
-            } else {
-                ensure_ccw(&path)
-            }
-        })
-        .collect()
-}
-
-fn filter_contours_near(contours: &[Contour], p_min: Vec2, p_max: Vec2) -> Vec<Contour> {
-    contours
-        .iter()
-        .filter(|c| {
-            !c.hole || {
-                let (h_min, h_max) = points_bounds(&c.points);
-                aabbs_overlap(h_min, h_max, p_min, p_max, 1e-3)
-            }
-        })
-        .cloned()
-        .collect()
-}
-
-fn contours_bounds(contours: &[Contour]) -> (Vec2, Vec2) {
-    crate::geometry2d::iter_bounds(
-        contours
-            .iter()
-            .filter(|c| !c.hole)
-            .flat_map(|c| c.points.iter().copied()),
-    )
-}
-
-fn lower_blind_layered_op(op: &BodyOp) -> Option<BlindLayeredOp<'_>> {
-    let blind = blind_op_min_roof(op);
-    let is_receiver = matches!(
-        op,
-        BodyOp::SubtractCylinder {
-            semantic: Some(
-                FeatureSemantic::HeatSetInsert
-                    | FeatureSemantic::HeatSetInsertLead
-                    | FeatureSemantic::TappedHole
-            ),
-            ..
-        } | BodyOp::SubtractCone {
-            semantic: Some(
-                FeatureSemantic::HeatSetInsert
-                    | FeatureSemantic::HeatSetInsertLead
-                    | FeatureSemantic::TappedHole
-            ),
-            ..
-        } | BodyOp::SubtractPrism {
-            semantic: Some(
-                FeatureSemantic::HeatSetInsert
-                    | FeatureSemantic::HeatSetInsertLead
-                    | FeatureSemantic::TappedHole
-            ),
-            ..
-        }
-    );
-    match op {
+    let (id, z_min, z_max, add, contours, cone) = match op {
         BodyOp::Extrude {
             id,
             outer,
@@ -1113,36 +1017,24 @@ fn lower_blind_layered_op(op: &BodyOp) -> Option<BlindLayeredOp<'_>> {
             z_max,
             ..
         } => {
-            let outer_pts = as_ccw(sample_exact_ring(outer));
+            let outer_pts = as_ccw(tessellate_exact_ring(outer, 0.005));
             if outer_pts.len() < 3 {
                 return None;
             }
-            let (min, max) = points_bounds(&outer_pts);
-            let mut contours = Vec::with_capacity(1 + holes.len());
-            contours.push(Contour {
-                points: outer_pts,
-                hole: false,
-            });
+            let mut contours = solid(outer_pts);
             for hole in holes {
-                let pts = as_cw(sample_exact_ring(hole));
+                let mut pts = tessellate_exact_ring(hole, 0.005);
                 if pts.len() >= 3 {
+                    if polygon_signed_area(&pts) > 0.0 {
+                        pts.reverse();
+                    }
                     contours.push(Contour {
                         points: pts,
                         hole: true,
                     });
                 }
             }
-            Some(BlindLayeredOp {
-                id,
-                z_min: *z_min,
-                z_max: *z_max,
-                min,
-                max,
-                add: true,
-                shape: BlindOpShape::Contours(contours),
-                blind,
-                is_receiver,
-            })
+            (id.as_str(), *z_min, *z_max, true, contours, None)
         }
         BodyOp::UnionPrism {
             id,
@@ -1158,25 +1050,18 @@ fn lower_blind_layered_op(op: &BodyOp) -> Option<BlindLayeredOp<'_>> {
             z_max,
             ..
         } => {
-            let pts = as_ccw(sample_exact_ring(ring));
+            let pts = as_ccw(tessellate_exact_ring(ring, 0.005));
             if pts.len() < 3 {
                 return None;
             }
-            let (min, max) = points_bounds(&pts);
-            Some(BlindLayeredOp {
-                id,
-                z_min: *z_min,
-                z_max: *z_max,
-                min,
-                max,
-                add: matches!(op, BodyOp::UnionPrism { .. }),
-                shape: BlindOpShape::Contours(vec![Contour {
-                    points: pts,
-                    hole: false,
-                }]),
-                blind,
-                is_receiver,
-            })
+            (
+                id.as_str(),
+                *z_min,
+                *z_max,
+                matches!(op, BodyOp::UnionPrism { .. }),
+                solid(pts),
+                None,
+            )
         }
         BodyOp::UnionCylinder {
             id,
@@ -1197,29 +1082,15 @@ fn lower_blind_layered_op(op: &BodyOp) -> Option<BlindLayeredOp<'_>> {
             if !radius.is_finite() || *radius <= 0.0 {
                 return None;
             }
-            let pts = circle_polygon(*at, *radius);
-            let min = Vec2 {
-                x: at.x - radius,
-                y: at.y - radius,
-            };
-            let max = Vec2 {
-                x: at.x + radius,
-                y: at.y + radius,
-            };
-            Some(BlindLayeredOp {
-                id,
-                z_min: *z_min,
-                z_max: *z_max,
-                min,
-                max,
-                add: matches!(op, BodyOp::UnionCylinder { .. }),
-                shape: BlindOpShape::Contours(vec![Contour {
-                    points: pts,
-                    hole: false,
-                }]),
-                blind,
-                is_receiver,
-            })
+            let pts = regular_polygon(*at, *radius, *radius, 48, true);
+            (
+                id.as_str(),
+                *z_min,
+                *z_max,
+                matches!(op, BodyOp::UnionCylinder { .. }),
+                solid(pts),
+                None,
+            )
         }
         BodyOp::SubtractCone {
             id,
@@ -1234,29 +1105,15 @@ fn lower_blind_layered_op(op: &BodyOp) -> Option<BlindLayeredOp<'_>> {
             if !r_max.is_finite() || r_max <= 0.0 {
                 return None;
             }
-            Some(BlindLayeredOp {
-                id,
-                z_min: *z_min,
-                z_max: *z_max,
-                min: Vec2 {
-                    x: at.x - r_max,
-                    y: at.y - r_max,
-                },
-                max: Vec2 {
-                    x: at.x + r_max,
-                    y: at.y + r_max,
-                },
-                add: false,
-                shape: BlindOpShape::Cone {
-                    at: *at,
-                    r_bottom: *r_bottom,
-                    r_top: *r_top,
-                    z_min: *z_min,
-                    z_max: *z_max,
-                },
-                blind,
-                is_receiver,
-            })
+            let pts = regular_polygon(*at, r_max, r_max, 48, true);
+            (
+                id.as_str(),
+                *z_min,
+                *z_max,
+                false,
+                solid(pts),
+                Some((*at, *r_bottom, *r_top)),
+            )
         }
         BodyOp::StepRabbet {
             id,
@@ -1266,66 +1123,64 @@ fn lower_blind_layered_op(op: &BodyOp) -> Option<BlindLayeredOp<'_>> {
             inset,
             ..
         } => {
-            let outer_pts = as_ccw(sample_exact_ring(ring));
+            let outer_pts = as_ccw(tessellate_exact_ring(ring, 0.005));
             if outer_pts.len() < 3 {
                 return None;
             }
             let outer_path = polygon_path(&outer_pts);
-            let inner_shapes = miter_offset_path(&outer_path, -inset.abs()).unwrap_or_default();
-            let cutter = if *inset > 0.0 {
-                if inner_shapes.is_empty() {
-                    vec![Contour {
-                        points: outer_pts,
-                        hole: false,
-                    }]
-                } else {
-                    let inner_paths: Vec<FloatPath> = inner_shapes.into_iter().flatten().collect();
-                    shapes_ref_to_contours(&overlay_non_zero(
-                        &vec![outer_path],
-                        &inner_paths,
-                        BooleanOverlayRule::Difference,
-                    ))
-                }
+            let inner = miter_offset_path(&outer_path, -inset.abs()).unwrap_or_default();
+            let cutter = if *inset <= 0.0 {
+                shapes_ref_to_contours(&inner)
+            } else if inner.is_empty() {
+                solid(outer_pts)
             } else {
-                shapes_ref_to_contours(&inner_shapes)
+                let inner_paths: Vec<FloatPath> = inner.into_iter().flatten().collect();
+                shapes_ref_to_contours(&overlay_non_zero(
+                    &vec![outer_path],
+                    &inner_paths,
+                    BooleanOverlayRule::Difference,
+                ))
             };
             if cutter.is_empty() {
                 return None;
             }
-            let (min, max) = contours_bounds(&cutter);
-            Some(BlindLayeredOp {
-                id,
-                z_min: *z_min,
-                z_max: *z_max,
-                min,
-                max,
-                add: false,
-                shape: BlindOpShape::Contours(cutter),
-                blind,
-                is_receiver,
-            })
+            (id.as_str(), *z_min, *z_max, false, cutter, None)
         }
-        BodyOp::ClipPlane { .. }
-        | BodyOp::CrossBore { .. }
-        | BodyOp::PerimeterChamfer { .. }
-        | BodyOp::SubtractSlopedPocket { .. } => None,
-    }
+        _ => return None,
+    };
+    let (min, max) = iter_bounds(
+        contours
+            .iter()
+            .filter(|c| !c.hole)
+            .flat_map(|c| c.points.iter().copied()),
+    );
+    Some(BlindOp {
+        id,
+        z_min,
+        z_max,
+        min,
+        max,
+        add,
+        contours,
+        cone,
+        kind: BlindKind::from_op(op),
+    })
 }
 
 fn bands_cover_footprint(
-    ops: &[BlindLayeredOp<'_>],
-    pocket: &[Vec2],
-    p_min: Vec2,
-    p_max: Vec2,
+    ops: &[BlindOp<'_>],
+    target: &BlindOp<'_>,
     req_lo: f64,
     req_hi: f64,
-    include_op: impl Fn(&BlindLayeredOp<'_>) -> bool,
+    include_op: impl Fn(&BlindOp<'_>) -> bool,
 ) -> bool {
+    let pocket = &target.contours[0].points;
+    let (p_min, p_max) = (target.min, target.max);
     let required = req_hi - req_lo;
     if !required.is_finite() || required <= 0.0 {
         return false;
     }
-    let relevant: Vec<&BlindLayeredOp<'_>> = ops
+    let relevant: Vec<&BlindOp<'_>> = ops
         .iter()
         .filter(|op| {
             include_op(op)
@@ -1337,23 +1192,27 @@ fn bands_cover_footprint(
     if !relevant.iter().any(|op| op.add) {
         return false;
     }
-    let mut zs = Vec::with_capacity(2 + relevant.len() * 2);
-    zs.push(req_lo);
-    zs.push(req_hi);
+    let mut zs = vec![req_lo, req_hi];
     for op in &relevant {
         zs.push(op.z_min.clamp(req_lo, req_hi));
         zs.push(op.z_max.clamp(req_lo, req_hi));
     }
     zs.sort_by(f64::total_cmp);
-    let mut breakpoints = Vec::with_capacity(zs.len());
-    for z in zs {
-        if breakpoints.last().is_none_or(|&prev| z - prev > 1e-9) {
-            breakpoints.push(z);
-        }
-    }
+    zs.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+    let near = |contours: &[Contour]| -> Vec<Contour> {
+        contours
+            .iter()
+            .filter(|c| {
+                !c.hole || {
+                    let (lo, hi) = points_bounds(&c.points);
+                    aabbs_overlap(lo, hi, p_min, p_max, 1e-3)
+                }
+            })
+            .cloned()
+            .collect()
+    };
     let mut covered = 0.0;
-    for window in breakpoints.windows(2) {
-        let [b_lo, b_hi] = [window[0], window[1]];
+    for &[b_lo, b_hi] in zs.array_windows::<2>() {
         let span = b_hi - b_lo;
         if span <= 1e-9 {
             continue;
@@ -1365,55 +1224,34 @@ fn bands_cover_footprint(
                 continue;
             }
             if op.add {
-                if let BlindOpShape::Contours(contours) = &op.shape {
-                    if solid.is_empty() {
-                        solid = filter_contours_near(contours, p_min, p_max);
-                    } else {
-                        let subj = orient_contours_near(&solid, p_min, p_max);
-                        let clip = orient_contours_near(contours, p_min, p_max);
-                        solid = shapes_ref_to_contours(&overlay_non_zero(
-                            &subj,
-                            &clip,
-                            BooleanOverlayRule::Union,
-                        ));
-                    }
-                }
+                let added = near(&op.contours);
+                solid = if solid.is_empty() {
+                    added
+                } else {
+                    non_zero_union_contours(&solid, &added)
+                };
             } else if !solid.is_empty() {
-                match &op.shape {
-                    BlindOpShape::Contours(contours) => {
-                        solid = non_zero_difference(&solid, contours);
-                    }
-                    BlindOpShape::Cone {
-                        at,
-                        r_bottom,
-                        r_top,
-                        z_min,
-                        z_max,
-                    } => {
-                        let dz = z_max - z_min;
-                        if dz > 1e-9 {
-                            let r_at = |z: f64| {
-                                let t = ((z - z_min) / dz).clamp(0.0, 1.0);
-                                r_bottom + t * (r_top - r_bottom)
+                if let Some((at, r_bottom, r_top)) = op.cone {
+                    let dz = op.z_max - op.z_min;
+                    if dz > 1e-9 {
+                        let r_at = |z: f64| {
+                            r_bottom + ((z - op.z_min) / dz).clamp(0.0, 1.0) * (r_top - r_bottom)
+                        };
+                        let r = r_at(b_lo.max(op.z_min)).max(r_at(b_hi.min(op.z_max)));
+                        if r > 1e-9 {
+                            let disc = Contour {
+                                points: regular_polygon(at, r, r, 48, true),
+                                hole: false,
                             };
-                            let r = r_at(b_lo.max(*z_min)).max(r_at(b_hi.min(*z_max)));
-                            if r > 1e-9 {
-                                let cone_poly = circle_polygon(*at, r);
-                                solid = non_zero_difference(
-                                    &solid,
-                                    &[Contour {
-                                        points: cone_poly,
-                                        hole: false,
-                                    }],
-                                );
-                            }
+                            solid = non_zero_difference(&solid, &[disc]);
                         }
                     }
+                } else {
+                    solid = non_zero_difference(&solid, &op.contours);
                 }
             }
         }
-        let ok = !solid.is_empty() && polygon_within_contours(pocket, &solid);
-        if ok {
+        if !solid.is_empty() && polygon_within_contours(pocket, &solid) {
             covered += span;
         } else if span > 1e-6 {
             return false;
@@ -1423,61 +1261,36 @@ fn bands_cover_footprint(
 }
 
 fn check_blind_ops_and_seats(body: &CaseBody, findings: &mut Vec<Finding>) {
-    if !body.ops.iter().any(|op| blind_op_min_roof(op).is_some()) {
+    if !body.ops.iter().any(|op| BlindKind::from_op(op).is_some()) {
         return;
     }
-    let mut layered = Vec::new();
-    for op in &body.ops {
-        if matches!(
-            op,
-            BodyOp::ClipPlane { .. }
-                | BodyOp::CrossBore { .. }
-                | BodyOp::PerimeterChamfer { .. }
-                | BodyOp::SubtractSlopedPocket { .. }
-        ) {
-            break;
-        }
-        if let Some(entry) = lower_blind_layered_op(op) {
-            layered.push(entry);
-        }
-    }
+    let layered: Vec<BlindOp<'_>> = body
+        .ops
+        .iter()
+        .take_while(|op| {
+            !matches!(
+                op,
+                BodyOp::ClipPlane { .. }
+                    | BodyOp::CrossBore { .. }
+                    | BodyOp::PerimeterChamfer { .. }
+                    | BodyOp::SubtractSlopedPocket { .. }
+            )
+        })
+        .filter_map(lower_blind_op)
+        .collect();
     for op in &layered {
-        let Some((min_roof, is_lead)) = op.blind else {
-            continue;
-        };
-        let pocket_poly;
-        let pocket: &[Vec2] = match &op.shape {
-            BlindOpShape::Contours(contours) => &contours[0].points,
-            BlindOpShape::Cone {
-                at,
-                r_bottom,
-                r_top,
-                ..
-            } => {
-                pocket_poly = circle_polygon(*at, r_bottom.max(*r_top));
-                &pocket_poly
-            }
-        };
+        let Some(kind) = op.kind else { continue };
+        let min_roof = kind.min_roof();
         let (lo, hi) = (op.z_min, op.z_max);
-        let include_backing = |other: &BlindLayeredOp<'_>| !is_lead || !other.is_receiver;
-        let has_floor = bands_cover_footprint(
-            &layered,
-            pocket,
-            op.min,
-            op.max,
-            lo - min_roof,
-            lo,
-            include_backing,
-        );
-        let has_roof = bands_cover_footprint(
-            &layered,
-            pocket,
-            op.min,
-            op.max,
-            hi,
-            hi + min_roof,
-            include_backing,
-        );
+        let include_backing = |other: &BlindOp<'_>| {
+            kind != BlindKind::ReceiverLead
+                || !matches!(
+                    other.kind,
+                    Some(BlindKind::Receiver | BlindKind::ReceiverLead)
+                )
+        };
+        let has_floor = bands_cover_footprint(&layered, op, lo - min_roof, lo, include_backing);
+        let has_roof = bands_cover_footprint(&layered, op, hi, hi + min_roof, include_backing);
         let backing_ok = match body.role {
             BodyRole::BottomCase => has_floor,
             BodyRole::TopCase => has_roof,
@@ -1496,9 +1309,7 @@ fn check_blind_ops_and_seats(body: &CaseBody, findings: &mut Vec<Finding>) {
                 ),
             );
         }
-        if !bands_cover_footprint(&layered, pocket, op.min, op.max, lo, hi, |other| {
-            other.blind.is_none()
-        }) {
+        if !bands_cover_footprint(&layered, op, lo, hi, |o| o.kind.is_none()) {
             emit_case_finding(
                 findings,
                 &body.id,

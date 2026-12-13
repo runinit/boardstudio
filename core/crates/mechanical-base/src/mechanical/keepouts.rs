@@ -513,10 +513,6 @@ impl KeepoutMap {
         );
     }
 
-    pub fn add_battery(&mut self, battery: &MechanicalBattery, clearance: f64) {
-        self.add_battery_sloped(battery, None, clearance);
-    }
-
     /// Registers a battery keepout using its sloped 8-corner XY shadow when `sloped` is active.
     pub fn add_battery_sloped(
         &mut self,

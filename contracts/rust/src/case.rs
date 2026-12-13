@@ -425,6 +425,22 @@ impl BodyOp {
         }
     }
 
+    pub fn id_mut(&mut self) -> &mut String {
+        match self {
+            BodyOp::Extrude { id, .. }
+            | BodyOp::UnionPrism { id, .. }
+            | BodyOp::SubtractPrism { id, .. }
+            | BodyOp::UnionCylinder { id, .. }
+            | BodyOp::SubtractCylinder { id, .. }
+            | BodyOp::SubtractCone { id, .. }
+            | BodyOp::StepRabbet { id, .. }
+            | BodyOp::ClipPlane { id, .. }
+            | BodyOp::CrossBore { id, .. }
+            | BodyOp::PerimeterChamfer { id, .. }
+            | BodyOp::SubtractSlopedPocket { id, .. } => id,
+        }
+    }
+
     /// Validate per-operation invariants (id, finite/in-range coordinates, Z spans,
     /// ring closure, positive radii, distinct cone radii, non-zero inset/normals).
     pub fn validate(&self) -> Result<(), String> {

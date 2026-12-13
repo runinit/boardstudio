@@ -94,14 +94,7 @@ pub fn simple_ring(contour: &Contour) -> Contour {
         points,
     }
 }
-pub fn part_method<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> &'a PlateMethod {
-    config
-        .part_processes
-        .iter()
-        .flatten()
-        .find(|p| p.part_id == part_id)
-        .map_or(&config.method, |p| &p.method)
-}
+pub use crate::mechanical::rules::body_process_method as part_method;
 pub fn region_id(document: &ProjectDoc, board_id: &str, ring: &Contour, index: usize) -> String {
     let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     document
@@ -283,19 +276,6 @@ pub fn tab_solid(site: &TabSite) -> Vec<Vec2> {
         corner(TAB_WIDTH_MM / 2., TAB_PROTRUSION_MM),
         corner(-TAB_WIDTH_MM / 2., TAB_PROTRUSION_MM),
     ]
-}
-
-/// Canonical per-ring tab sites: two tabs on each of two opposing long edges
-/// (one centered tab when an edge is too short for a pair), nudged along the
-/// edge while `fits` rejects the tab solid and spaced apart from accepted
-/// sites. Returns `(ring index, site)` pairs; a solid that never fits still
-/// resolves un-nudged so compilation and auto-placement never block on
-/// crowded edges.
-pub fn canonical_tab_sites(
-    rings: &[Contour],
-    fits: &impl Fn(&[Vec2]) -> bool,
-) -> Vec<(usize, TabSite)> {
-    canonical_tab_sites_inner(rings, |_| false, |_| Vec::new(), fits)
 }
 
 /// Mapping `(source_ring, dest_ring, pair.mapping)` for every

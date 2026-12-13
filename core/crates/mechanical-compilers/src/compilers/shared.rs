@@ -727,32 +727,10 @@ pub(super) fn filleted_cavity_rings(
     id: &str,
 ) -> Result<Vec<ExactRing>, String> {
     let raw = crate::case::offset_polygon(outer, -wall_thickness, id)?;
-    let filleted =
-        radius.and_then(|radius| crate::case::fillet_profile_with_arcs(outer, &raw, radius));
-    Ok(match filleted {
-        Some(((_, sampled), (_, exact))) => sampled
-            .iter()
-            .enumerate()
-            .map(|(j, points)| {
-                exact
-                    .get(j)
-                    .filter(|ring| has_arcs(ring))
-                    .cloned()
-                    .unwrap_or_else(|| ExactRing::from_polygon(points))
-            })
-            .collect(),
-        None => raw
-            .iter()
-            .map(|points| ExactRing::from_polygon(points))
-            .collect(),
-    })
+    Ok(crate::case::filleted_exact_rings(outer, &raw, radius))
 }
 
-pub(super) fn has_arcs(ring: &ExactRing) -> bool {
-    ring.segments
-        .iter()
-        .any(|segment| matches!(segment, RingSegment::Arc { .. }))
-}
+pub(super) use crate::case::has_arcs;
 
 /// Cut manual/profile openings into `body` as `opening:{index}` prisms,
 /// clipped to `band` when given.

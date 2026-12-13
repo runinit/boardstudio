@@ -1086,6 +1086,21 @@ pub fn non_zero_union(contours: &[Contour], extras: &[Vec<Vec2>]) -> Vec<Contour
     shapes_ref_to_contours(&shapes)
 }
 
+/// Union two contour sets under `FillRule::NonZero`, preserving CCW-outer / CW-hole orientation.
+pub fn non_zero_union_contours(subject: &[Contour], clip: &[Contour]) -> Vec<Contour> {
+    if subject.is_empty() {
+        return clip.to_vec();
+    }
+    if clip.is_empty() {
+        return subject.to_vec();
+    }
+    let subject_paths = orient_contour_paths(subject);
+    let clip_paths = orient_contour_paths(clip);
+    let shapes =
+        crate::geometry::overlay_non_zero(&subject_paths, &clip_paths, BooleanOverlayRule::Union);
+    shapes_ref_to_contours(&shapes)
+}
+
 /// Subtract `clip` contours from `subject` contours under `FillRule::NonZero`.
 ///
 /// Preserves CCW-outer / CW-hole orientation on both subject and clip rings.

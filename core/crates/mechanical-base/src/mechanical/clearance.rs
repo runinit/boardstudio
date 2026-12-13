@@ -484,19 +484,6 @@ pub fn project_owned_closure_clearance(
     project_with_contours(document, &[], Some(mounting_hole))
 }
 
-/// Rebuilds the projection, optionally without a catalogue template.
-///
-/// Removing or re-deriving generated holes needs no template when no hole must be
-/// created or updated; only a non-empty hole set requires the normalized entry.
-/// The public [`project_owned_closure_clearance`] keeps its template argument so
-/// existing adapters are unchanged.
-pub fn project_owned_closure_clearance_with_optional_template(
-    document: ProjectDoc,
-    mounting_hole: Option<&PartDefinition>,
-) -> Result<ProjectDoc, String> {
-    project_with_contours(document, &[], mounting_hole)
-}
-
 pub fn project_with_contours(
     mut document: ProjectDoc,
     board_contours: &[BoardContours],

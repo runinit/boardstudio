@@ -579,14 +579,8 @@ impl InternalGasket<'_> {
                     step_height_mm,
                     radial_clearance_mm,
                     ..
-                } => Some(LipStepSpec {
-                    seam_z: self.env.parting,
-                    width: 1.0,
-                    height: *step_height_mm,
-                    radial_clearance: *radial_clearance_mm,
-                    vertical_clearance: 0.15,
-                }),
-                CaseClosureSpec::MagneticRails {
+                }
+                | CaseClosureSpec::MagneticRails {
                     step_height_mm,
                     radial_clearance_mm,
                     ..
@@ -883,26 +877,10 @@ impl InternalGasket<'_> {
             if owned.is_empty() {
                 continue;
             }
-            let filleted =
-                radius.and_then(|r| crate::case::fillet_profile_with_arcs(&ring.points, &owned, r));
-            let (sampled, exact) = match filleted {
-                Some(((_, sampled), (_, exact))) => (sampled, exact),
-                None => (owned, Vec::new()),
-            };
-            for (j, points) in sampled.into_iter().enumerate() {
-                let ring = if let Some(er) = exact.get(j) {
-                    if er
-                        .segments
-                        .iter()
-                        .any(|s| matches!(s, RingSegment::Arc { .. }))
-                    {
-                        er.clone()
-                    } else {
-                        ExactRing::from_polygon(&points)
-                    }
-                } else {
-                    ExactRing::from_polygon(&points)
-                };
+            for (j, ring) in crate::case::filleted_exact_rings(&ring.points, &owned, radius)
+                .into_iter()
+                .enumerate()
+            {
                 top.subtract_prism(&format!("key-window:{j}"), ring, z_min, z_max, None);
             }
         }

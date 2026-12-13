@@ -333,32 +333,6 @@ pub fn resolved_pair_gasket_features(
     Ok(resolved)
 }
 
-/// Pair-linked gasket supports resolved on their author's contours and reflected here.
-pub fn resolved_pair_gasket_supports(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    target: &MechanicalTarget,
-    configuration: &MechanicalConfiguration,
-) -> Result<Vec<MechanicalGasketSupport>, String> {
-    Ok(
-        resolved_pair_gasket_features(document, board_contours, target, configuration)?
-            .gasket_supports,
-    )
-}
-
-/// Pair-linked magnetic rails resolved on their author's contours and reflected here.
-pub fn resolved_pair_magnetic_rails(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    target: &MechanicalTarget,
-    configuration: &MechanicalConfiguration,
-) -> Result<Vec<ResolvedMagneticRail>, String> {
-    Ok(
-        resolved_pair_gasket_features(document, board_contours, target, configuration)?
-            .magnetic_rails,
-    )
-}
-
 /// Resolve the author half's full mechanical assembly once in its accepted coordinate frame.
 pub fn author_resolved_assembly(
     document: &ProjectDoc,

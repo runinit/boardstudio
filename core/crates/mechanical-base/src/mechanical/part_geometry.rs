@@ -792,19 +792,16 @@ pub fn collect_part_geometry(
     keepouts: &mut super::keepouts::KeepoutMap,
 ) -> PartGeometry {
     let (document, config) = (resolver.document, resolver.config);
-    let mut plate_contours = std::mem::take(&mut resolver.result.plate_contours);
-    let geometry = collect_part_geometry_inner(
+    collect_part_geometry_inner(
         document,
         config,
         board,
         contours,
         keepouts,
-        Some(&mut plate_contours),
+        Some(&mut resolver.result.plate_contours),
         &mut resolver.result.diagnostics,
         &mut resolver.result.generation_blocked,
-    );
-    resolver.result.plate_contours = super::stack::union_plate_cutouts(resolver, plate_contours);
-    geometry
+    )
 }
 
 /// Resolver-free core of [`collect_part_geometry`]: collects part geometry
@@ -856,7 +853,11 @@ pub(crate) fn collect_part_geometry_inner(
         );
     }
     if let Some(plate) = plate_contours {
-        *plate = std::mem::take(&mut acc.plate_contours);
+        *plate = super::stack::union_plate_cutouts(
+            diagnostics,
+            generation_blocked,
+            std::mem::take(&mut acc.plate_contours),
+        );
     }
     PartGeometry {
         pcb_reference_contours: acc.pcb_reference_contours,

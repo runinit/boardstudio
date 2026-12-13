@@ -1,5 +1,5 @@
 //! Unified parametric `ShellBuilder` emitting arc-preserving `BodyOp`s.
-use crate::case::{fillet_profile_with_arcs, group_outer_and_holes, offset_polygon};
+use crate::case::{filleted_exact_rings, group_outer_and_holes, offset_polygon};
 use crate::mechanical::tilt::ResolvedUnderside;
 use crate::model::*;
 
@@ -20,10 +20,6 @@ pub struct ShellBuilder {
 }
 
 pub fn unique_op_id_in_ops(ops: &[BodyOp], base: &str) -> String {
-    unique_op_id(ops, base)
-}
-
-fn unique_op_id(ops: &[BodyOp], base: &str) -> String {
     if !ops.iter().any(|op| op.id() == base) {
         return base.to_string();
     }
@@ -58,7 +54,7 @@ impl ShellBuilder {
             Self::grouped_extrude_ops(&contours, &id, z, z + thickness, "plate")?
         };
         let body = CaseBody {
-            id: id.clone(),
+            id,
             name: name.into(),
             board_id: board_id.into(),
             role,
@@ -117,28 +113,10 @@ impl ShellBuilder {
             });
             if wall_top > floor_z {
                 let raw_inner = offset_polygon(&outer, -wall_thickness, &id)?;
-                let (inner, exact) = if let Some(radius) = cavity_corner_radius {
-                    if let Some(((_, sampled), (_, exact_rings))) =
-                        fillet_profile_with_arcs(&outer, &raw_inner, radius)
-                    {
-                        (sampled, exact_rings)
-                    } else {
-                        (raw_inner.clone(), Vec::new())
-                    }
-                } else {
-                    (raw_inner.clone(), Vec::new())
-                };
-                // exact rings correspond per cavity; store exact when available
-                for (j, points) in inner.iter().enumerate() {
-                    let ring = if let Some(er) = exact.get(j) {
-                        if has_arcs(er) {
-                            er.clone()
-                        } else {
-                            ExactRing::from_polygon(points)
-                        }
-                    } else {
-                        ExactRing::from_polygon(points)
-                    };
+                for (j, ring) in filleted_exact_rings(&outer, &raw_inner, cavity_corner_radius)
+                    .into_iter()
+                    .enumerate()
+                {
                     ops.push(BodyOp::SubtractPrism {
                         id: format!("cavity:{i}:{j}"),
                         ring,
@@ -160,7 +138,7 @@ impl ShellBuilder {
             }
         }
         let body = CaseBody {
-            id: id.clone(),
+            id,
             name: name.into(),
             board_id: board_id.into(),
             role: BodyRole::BottomCase,
@@ -196,9 +174,8 @@ impl ShellBuilder {
         wall_thickness: Option<f64>,
         contours: Vec<Contour>,
     ) -> Self {
-        let id = id.into();
         let body = CaseBody {
-            id: id.clone(),
+            id: id.into(),
             name: name.into(),
             board_id: board_id.into(),
             role,
@@ -238,7 +215,7 @@ impl ShellBuilder {
             else {
                 continue;
             };
-            let base = unique_op_id(&self.ops, &id);
+            let base = unique_op_id_in_ops(&self.ops, &id);
             self.ops.push(BodyOp::Extrude {
                 id: base,
                 outer,
@@ -253,169 +230,8 @@ impl ShellBuilder {
 
     /// Append a pre-built `BodyOp` verbatim (used for feature-op emission
     /// already lowered elsewhere so their IDs survive).
-    pub fn push_op(&mut self, op: BodyOp) {
-        let base = unique_op_id(&self.ops, op.id());
-        let op = match op {
-            BodyOp::Extrude {
-                outer,
-                holes,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => BodyOp::Extrude {
-                id: base,
-                outer,
-                holes,
-                z_min,
-                z_max,
-                semantic,
-            },
-            BodyOp::UnionPrism {
-                ring,
-                z_min,
-                z_max,
-                allow_exterior,
-                semantic,
-                ..
-            } => BodyOp::UnionPrism {
-                id: base,
-                ring,
-                z_min,
-                z_max,
-                allow_exterior,
-                semantic,
-            },
-            BodyOp::SubtractPrism {
-                ring,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => BodyOp::SubtractPrism {
-                id: base,
-                ring,
-                z_min,
-                z_max,
-                semantic,
-            },
-            BodyOp::UnionCylinder {
-                at,
-                radius,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => BodyOp::UnionCylinder {
-                id: base,
-                at,
-                radius,
-                z_min,
-                z_max,
-                semantic,
-            },
-            BodyOp::SubtractCylinder {
-                at,
-                radius,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => BodyOp::SubtractCylinder {
-                id: base,
-                at,
-                radius,
-                z_min,
-                z_max,
-                semantic,
-            },
-            BodyOp::SubtractCone {
-                at,
-                r_bottom,
-                r_top,
-                z_min,
-                z_max,
-                semantic,
-                ..
-            } => BodyOp::SubtractCone {
-                id: base,
-                at,
-                r_bottom,
-                r_top,
-                z_min,
-                z_max,
-                semantic,
-            },
-            BodyOp::StepRabbet {
-                ring,
-                z_min,
-                z_max,
-                inset,
-                semantic,
-                ..
-            } => BodyOp::StepRabbet {
-                id: base,
-                ring,
-                z_min,
-                z_max,
-                inset,
-                semantic,
-            },
-            BodyOp::ClipPlane {
-                origin,
-                normal,
-                semantic,
-                ..
-            } => BodyOp::ClipPlane {
-                id: base,
-                origin,
-                normal,
-                semantic,
-            },
-            BodyOp::CrossBore {
-                origin,
-                axis,
-                radius,
-                depth,
-                semantic,
-                ..
-            } => BodyOp::CrossBore {
-                id: base,
-                origin,
-                axis,
-                radius,
-                depth,
-                semantic,
-            },
-            BodyOp::PerimeterChamfer {
-                size,
-                top,
-                target_normal,
-                semantic,
-                ..
-            } => BodyOp::PerimeterChamfer {
-                id: base,
-                size,
-                top,
-                target_normal,
-                semantic,
-            },
-            BodyOp::SubtractSlopedPocket {
-                ring,
-                z_max,
-                floor_origin,
-                floor_normal,
-                semantic,
-                ..
-            } => BodyOp::SubtractSlopedPocket {
-                id: base,
-                ring,
-                z_max,
-                floor_origin,
-                floor_normal,
-                semantic,
-            },
-        };
+    pub fn push_op(&mut self, mut op: BodyOp) {
+        *op.id_mut() = unique_op_id_in_ops(&self.ops, op.id());
         self.ops.push(op);
     }
 
@@ -430,7 +246,7 @@ impl ShellBuilder {
         z_min: f64,
         z_max: f64,
     ) {
-        let base = unique_op_id(&self.ops, &id.into());
+        let base = unique_op_id_in_ops(&self.ops, &id.into());
         self.ops.push(BodyOp::Extrude {
             id: base,
             outer,
@@ -446,7 +262,7 @@ impl ShellBuilder {
         // the mating rabbet, which must clear the tongue tip.
         let depth = lip.height;
         for (i, contour) in outer.iter().enumerate() {
-            let base = unique_op_id(&self.ops, &format!("alignment-tongue:{i}"));
+            let base = unique_op_id_in_ops(&self.ops, &format!("alignment-tongue:{i}"));
             self.ops.push(BodyOp::StepRabbet {
                 id: base,
                 ring: ExactRing::from_polygon(&contour.points),
@@ -469,7 +285,7 @@ impl ShellBuilder {
         let depth = lip.height + lip.vertical_clearance;
         let inset = -(lip.width + lip.radial_clearance);
         for (i, contour) in outer.iter().enumerate() {
-            let base = unique_op_id(&self.ops, &format!("alignment-rabbet:{i}"));
+            let base = unique_op_id_in_ops(&self.ops, &format!("alignment-rabbet:{i}"));
             self.ops.push(BodyOp::StepRabbet {
                 id: base,
                 ring: ExactRing::from_polygon(&contour.points),
@@ -482,27 +298,6 @@ impl ShellBuilder {
         Ok(self)
     }
 
-    pub fn union_prism(
-        &mut self,
-        id_hint: &str,
-        ring: ExactRing,
-        z_min: f64,
-        z_max: f64,
-        allow_exterior: bool,
-        semantic: Option<FeatureSemantic>,
-    ) -> &mut Self {
-        let base = unique_op_id(&self.ops, id_hint);
-        self.ops.push(BodyOp::UnionPrism {
-            id: base,
-            ring,
-            z_min,
-            z_max,
-            allow_exterior,
-            semantic,
-        });
-        self
-    }
-
     pub fn subtract_prism(
         &mut self,
         id_hint: &str,
@@ -511,31 +306,10 @@ impl ShellBuilder {
         z_max: f64,
         semantic: Option<FeatureSemantic>,
     ) -> &mut Self {
-        let base = unique_op_id(&self.ops, id_hint);
+        let base = unique_op_id_in_ops(&self.ops, id_hint);
         self.ops.push(BodyOp::SubtractPrism {
             id: base,
             ring,
-            z_min,
-            z_max,
-            semantic,
-        });
-        self
-    }
-
-    pub fn union_cylinder(
-        &mut self,
-        id_hint: &str,
-        at: Vec2,
-        radius: f64,
-        z_min: f64,
-        z_max: f64,
-        semantic: Option<FeatureSemantic>,
-    ) -> &mut Self {
-        let base = unique_op_id(&self.ops, id_hint);
-        self.ops.push(BodyOp::UnionCylinder {
-            id: base,
-            at,
-            radius,
             z_min,
             z_max,
             semantic,
@@ -552,35 +326,11 @@ impl ShellBuilder {
         z_max: f64,
         semantic: Option<FeatureSemantic>,
     ) -> &mut Self {
-        let base = unique_op_id(&self.ops, id_hint);
+        let base = unique_op_id_in_ops(&self.ops, id_hint);
         self.ops.push(BodyOp::SubtractCylinder {
             id: base,
             at,
             radius,
-            z_min,
-            z_max,
-            semantic,
-        });
-        self
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn subtract_cone(
-        &mut self,
-        id_hint: &str,
-        at: Vec2,
-        r_bottom: f64,
-        r_top: f64,
-        z_min: f64,
-        z_max: f64,
-        semantic: Option<FeatureSemantic>,
-    ) -> &mut Self {
-        let base = unique_op_id(&self.ops, id_hint);
-        self.ops.push(BodyOp::SubtractCone {
-            id: base,
-            at,
-            r_bottom,
-            r_top,
             z_min,
             z_max,
             semantic,
@@ -593,14 +343,8 @@ impl ShellBuilder {
         self
     }
 
-    pub fn with_explosion_group(mut self, group: Option<ExplosionGroup>) -> Self {
-        self.body.explosion_group = group;
-        self
-    }
-
     pub fn build(mut self) -> CaseIR {
-        self.body.ops = self.ops.clone();
-        // contours metadata
+        self.body.ops = self.ops;
         CaseIR {
             revision: self.revision,
             body: self.body,
@@ -726,39 +470,6 @@ impl ShellBuilder {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn push_conical_seat(
-        ops: &mut Vec<BodyOp>,
-        id: String,
-        at: Vec2,
-        z: f64,
-        height: f64,
-        diameter: f64,
-        end_diameter: f64,
-        semantic: Option<FeatureSemantic>,
-    ) {
-        if diameter == end_diameter {
-            ops.push(BodyOp::SubtractCylinder {
-                semantic,
-                id,
-                at,
-                radius: diameter / 2.0,
-                z_min: z,
-                z_max: z + height,
-            });
-        } else {
-            ops.push(BodyOp::SubtractCone {
-                semantic,
-                id,
-                at,
-                r_bottom: diameter / 2.0,
-                r_top: end_diameter / 2.0,
-                z_min: z,
-                z_max: z + height,
-            });
-        }
-    }
-
     pub fn push_prism_pocket(
         ops: &mut Vec<BodyOp>,
         id: String,
@@ -794,11 +505,7 @@ impl ShellBuilder {
     }
 }
 
-pub fn has_arcs(ring: &ExactRing) -> bool {
-    ring.segments
-        .iter()
-        .any(|s| matches!(s, RingSegment::Arc { .. }))
-}
+pub use crate::case::has_arcs;
 
 #[cfg(test)]
 mod tests {

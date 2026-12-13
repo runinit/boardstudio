@@ -393,9 +393,14 @@ pub fn compile_joints(
         let is_boss = receiver_accepts_boss && joint.boss_diameter.is_some() && span > 0.0;
 
         let is_hardware_closure = joint.kind == JointKind::ClosureScrew && joint.hardware.is_some();
+        // Exposed underside weights bolt upward through the thin floor web between the
+        // weight pocket and interior cavity; that receiver bore is a through-hole, not
+        // a blind insert seat.
+        let is_exposed_weight_through =
+            joint.kind == JointKind::WeightFastener && joint.axis.z > 0.0;
 
         if !is_hardware_closure {
-            if has_receiver {
+            if has_receiver && !is_exposed_weight_through {
                 let receiver_mount = if is_boss {
                     Mount {
                         id: joint.id.clone(),
@@ -455,7 +460,20 @@ pub fn compile_joints(
                 );
             }
 
-            if has_receiver
+            if is_exposed_weight_through && has_receiver && receiver_accepts_boss && span > 0.0 {
+                per_body
+                    .entry(joint.receiver_body_id.clone())
+                    .or_default()
+                    .features
+                    .push(BodyOp::SubtractCylinder {
+                        id: format!("seat:{}", joint.id),
+                        at: joint.at,
+                        radius: joint.hole_diameter / 2.0,
+                        z_min: joint.z_from.min(joint.z_to),
+                        z_max: joint.z_from.max(joint.z_to),
+                        semantic: None,
+                    });
+            } else if has_receiver
                 && (receiver_accepts_boss || is_hardware_closure)
                 && (span > 0.0 || hw.seat_entry_z.is_some())
                 && let Some(semantic) = semantic
@@ -861,19 +879,7 @@ fn joint_stock_span(body: Option<&CaseIR>, span: JointShellSpan) -> (f64, f64) {
     }
 }
 
-fn unique_joint_op_id(ops: &[BodyOp], base: &str) -> String {
-    if !ops.iter().any(|op| op.id() == base) {
-        return base.to_string();
-    }
-    let mut counter = 2;
-    loop {
-        let candidate = format!("{base}:{counter}");
-        if !ops.iter().any(|op| op.id() == candidate) {
-            return candidate;
-        }
-        counter += 1;
-    }
-}
+use super::shell_builder::unique_op_id_in_ops as unique_joint_op_id;
 
 /// Lower one body's mounts and staged seat/support ops to final [`BodyOp`]s.
 ///
@@ -1153,21 +1159,8 @@ pub fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
             continue;
         };
         for op in ops {
-            let id = unique_joint_op_id(&body.body.ops, op.id());
             let mut op = op.clone();
-            match &mut op {
-                BodyOp::Extrude { id: slot, .. }
-                | BodyOp::UnionPrism { id: slot, .. }
-                | BodyOp::SubtractPrism { id: slot, .. }
-                | BodyOp::UnionCylinder { id: slot, .. }
-                | BodyOp::SubtractCylinder { id: slot, .. }
-                | BodyOp::SubtractCone { id: slot, .. }
-                | BodyOp::StepRabbet { id: slot, .. }
-                | BodyOp::ClipPlane { id: slot, .. }
-                | BodyOp::CrossBore { id: slot, .. }
-                | BodyOp::PerimeterChamfer { id: slot, .. }
-                | BodyOp::SubtractSlopedPocket { id: slot, .. } => *slot = id,
-            }
+            *op.id_mut() = unique_joint_op_id(&body.body.ops, op.id());
             body.body.ops.push(op);
         }
     }

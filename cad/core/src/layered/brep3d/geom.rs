@@ -49,39 +49,92 @@ pub(in crate::layered) fn project_2d(
     [d.dot(u_hat), d.dot(v_hat)]
 }
 
+/// Unified `(center, axis_u, axis_v, r_u, r_v, start, sweep)` frame for `Circle` and `Ellipse` edges.
+pub(in crate::layered) struct ConicFrame {
+    pub center: Point3,
+    pub axis_u: Vector3,
+    pub axis_v: Vector3,
+    pub r_u: f64,
+    pub r_v: f64,
+    pub start: f64,
+    pub sweep: f64,
+}
+
+impl ConicFrame {
+    pub(in crate::layered) fn from_curve(curve: EdgeCurve, start_point: Point3) -> Option<Self> {
+        match curve {
+            EdgeCurve::Line => None,
+            EdgeCurve::Circle {
+                center,
+                normal,
+                ref_x,
+                radius,
+                sweep,
+            } => {
+                let axis_v = normal.cross(ref_x);
+                let d = start_point - center;
+                let start = d.dot(axis_v).atan2(d.dot(ref_x));
+                Some(Self {
+                    center,
+                    axis_u: ref_x,
+                    axis_v,
+                    r_u: radius,
+                    r_v: radius,
+                    start,
+                    sweep,
+                })
+            }
+            EdgeCurve::Ellipse {
+                center,
+                normal,
+                major_axis,
+                major_radius,
+                minor_radius,
+                start_angle,
+                sweep,
+            } => Some(Self {
+                center,
+                axis_u: major_axis,
+                axis_v: normal.cross(major_axis),
+                r_u: major_radius,
+                r_v: minor_radius,
+                start: start_angle,
+                sweep,
+            }),
+        }
+    }
+
+    pub(in crate::layered) fn eval(&self, u: f64) -> Point3 {
+        let (sin, cos) = (self.start + u * self.sweep).sin_cos();
+        self.center + (self.r_u * cos) * self.axis_u + (self.r_v * sin) * self.axis_v
+    }
+
+    pub(in crate::layered) fn tangent(&self, u: f64) -> Vector3 {
+        let (sin, cos) = (self.start + u * self.sweep).sin_cos();
+        self.sweep * (self.r_v * cos * self.axis_v - self.r_u * sin * self.axis_u)
+    }
+
+    pub(in crate::layered) fn sub_curve(mut curve: EdgeCurve, ua: f64, ub: f64) -> EdgeCurve {
+        match &mut curve {
+            EdgeCurve::Circle { sweep, .. } => *sweep *= ub - ua,
+            EdgeCurve::Ellipse {
+                start_angle, sweep, ..
+            } => {
+                *start_angle += ua * *sweep;
+                *sweep *= ub - ua;
+            }
+            EdgeCurve::Line => {}
+        }
+        curve
+    }
+}
+
 /// Evaluates an `Edge` at parameter `u in [0.0, 1.0]` in its stored direction (`vertices[0] -> vertices[1]`).
 pub(in crate::layered) fn eval_edge_point(edge: &Edge, topology: &Topology, u: f64) -> Point3 {
     let [a, b] = edge.vertices.map(|idx| topology.vertices[idx]);
-    match edge.curve {
-        EdgeCurve::Line => a + (b - a) * u,
-        EdgeCurve::Circle {
-            center,
-            normal,
-            ref_x,
-            radius,
-            sweep,
-        } => {
-            let ref_y = normal.cross(ref_x);
-            let d = a - center;
-            let start = d.dot(ref_y).atan2(d.dot(ref_x));
-            let angle = start + u * sweep;
-            let (sin, cos) = angle.sin_cos();
-            center + (radius * cos) * ref_x + (radius * sin) * ref_y
-        }
-        EdgeCurve::Ellipse {
-            center,
-            normal,
-            major_axis,
-            major_radius,
-            minor_radius,
-            start_angle,
-            sweep,
-        } => {
-            let minor_axis = normal.cross(major_axis);
-            let angle = start_angle + u * sweep;
-            let (sin, cos) = angle.sin_cos();
-            center + (major_radius * cos) * major_axis + (minor_radius * sin) * minor_axis
-        }
+    match ConicFrame::from_curve(edge.curve, a) {
+        Some(frame) => frame.eval(u),
+        None => a + (b - a) * u,
     }
 }
 
@@ -106,29 +159,26 @@ pub(in crate::layered) fn ring_signed_area2_plane(
     for &edge_use in ring {
         let [a, b] = edge_use.vertices(topology).map(|i| topology.vertices[i]);
         let seg = match topology.edges[edge_use.index].curve {
-            EdgeCurve::Line => 0.,
+            EdgeCurve::Line => None,
             EdgeCurve::Circle {
                 normal,
                 radius,
                 sweep,
                 ..
-            } => {
-                let s = if edge_use.forward { sweep } else { -sweep };
-                let sign = if normal.dot(n_hat) >= 0. { 1. } else { -1. };
-                sign * curved_segment_area2(radius * radius, s)
-            }
+            } => Some((normal, radius * radius, sweep)),
             EdgeCurve::Ellipse {
                 normal,
                 major_radius,
                 minor_radius,
                 sweep,
                 ..
-            } => {
-                let s = if edge_use.forward { sweep } else { -sweep };
-                let sign = if normal.dot(n_hat) >= 0. { 1. } else { -1. };
-                sign * curved_segment_area2(major_radius * minor_radius, s)
-            }
-        };
+            } => Some((normal, major_radius * minor_radius, sweep)),
+        }
+        .map_or(0., |(normal, r_prod, sweep)| {
+            let s = if edge_use.forward { sweep } else { -sweep };
+            let sign = if normal.dot(n_hat) >= 0. { 1. } else { -1. };
+            sign * curved_segment_area2(r_prod, s)
+        });
         area2 += (a - r0).cross(b - r0).dot(n_hat) + seg;
     }
     Ok(area2)

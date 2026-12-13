@@ -280,7 +280,7 @@ fn inventory_production_body_ops() {
                         width: 30.0,
                         depth: 15.0,
                         thickness: 1.5,
-                        offset: Vec2 { x: 0.0, y: 0.0 },
+                        offset: Vec2 { x: -20.0, y: 0.0 },
                     }],
                     badges: vec![
                         BadgeSpec {
@@ -290,7 +290,7 @@ fn inventory_production_body_ops() {
                             width: 10.0,
                             height: 4.0,
                             thickness: 0.8,
-                            offset: Vec2 { x: 10.0, y: 5.0 },
+                            offset: Vec2 { x: 0.0, y: 10.0 },
                         },
                         BadgeSpec {
                             id: "b2".into(),
@@ -308,7 +308,7 @@ fn inventory_production_body_ops() {
                         width: 28.0,
                         depth: 18.0,
                         thickness: 1.6,
-                        offset: Vec2 { x: 0.0, y: 0.0 },
+                        offset: Vec2 { x: 20.0, y: 0.0 },
                     }),
                     port_inserts: vec![],
                     side_panels: vec![SidePanelSpec {
