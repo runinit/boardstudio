@@ -509,6 +509,16 @@ def main() -> int:
 
     tracked = git("ls-tree", "-r", "--name-only", args.head).splitlines()
     tracked_set = set(tracked)
+    must_delete_prefixes = [prefix.rstrip("/") for prefix in args.must_delete]
+
+    def _covered_by_must_delete(path: str) -> bool:
+        return any(path == p or path.startswith(p + "/") for p in must_delete_prefixes)
+
+    def _regex_path_hint(path: str, label: str) -> str:
+        if any(ch in path for ch in r"\()*?|[]"):
+            return f" ({label} is a literal path prefix, not a regex)"
+        return ""
+
     for prefix in args.must_delete:
         norm = prefix.rstrip("/")
         remaining = [p for p in tracked if p == norm or p.startswith(norm + "/")]
@@ -529,16 +539,26 @@ def main() -> int:
             if count > limit:
                 failures.append(f"{path} has {count} {unit} (limit {limit})")
                 print(f"MAX-FILE-LINES FAIL: {path} has {count} {unit} (limit {limit})")
+        elif not _covered_by_must_delete(path):
+            hint = _regex_path_hint(path, "PATH")
+            failures.append(f"File '{path}' not found in tracked files at {args.head}{hint}")
+            print(f"MAX-FILE-LINES FAIL: target not found at {args.head}: {path}{hint}")
 
     for spec in args.max_pattern:
         left, limit_s = spec.rsplit("=", 1)
         prefix, pattern = left.split(":", 1)
         limit, rx, norm = int(limit_s), re.compile(pattern), prefix.rstrip("/")
+        matched_files = [p for p in tracked if p.endswith(".rs") and (p == norm or p.startswith(norm + "/"))]
+        if not matched_files:
+            if not _covered_by_must_delete(norm):
+                hint = _regex_path_hint(prefix, "PATH_PREFIX")
+                failures.append(f"Pattern prefix '{prefix}' matched 0 tracked .rs files at {args.head}{hint}")
+                print(f"MAX-PATTERN FAIL: prefix matched 0 tracked .rs files at {args.head}: {prefix}{hint}")
+            continue
         hits = 0
-        for p in tracked:
-            if p.endswith(".rs") and (p == norm or p.startswith(norm + "/")):
-                stripped = _strip_rust_comments_and_strings(git("show", f"{args.head}:{p}")).splitlines()
-                hits += sum(len(rx.findall(line)) for ln, line in enumerate(stripped, 1) if _category(args.head, p, ln) == "prod_rust")
+        for p in matched_files:
+            stripped = _strip_rust_comments_and_strings(git("show", f"{args.head}:{p}")).splitlines()
+            hits += sum(len(rx.findall(line)) for ln, line in enumerate(stripped, 1) if _category(args.head, p, ln) == "prod_rust")
         if hits > limit:
             failures.append(f"Pattern '{pattern}' under {prefix} matched {hits} time(s) (limit {limit})")
             print(f"MAX-PATTERN FAIL: '{pattern}' matched {hits} time(s) under {prefix} (limit {limit})")
