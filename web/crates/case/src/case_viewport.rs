@@ -2,6 +2,7 @@
 
 mod gesture;
 mod placement_draft;
+mod placement_session;
 mod selection;
 use gesture::{CaseDrag, CaseGestureContext, handle_case_gesture, retire_drag};
 pub(crate) use placement_draft::{

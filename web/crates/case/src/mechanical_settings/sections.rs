@@ -108,9 +108,7 @@ pub(super) fn CaseBuildSummary(
     config: Rc<MechanicalConfiguration>,
     case_height: Option<f64>,
 ) -> Element {
-    let process = PROCESS_CARDS
-        .iter()
-        .find_map(|(method, label, ..)| (*method == config.method).then_some(*label))
+    let process = super::visual_cards::visual_choice_label(&PROCESS_CARDS, &config.method)
         .unwrap_or("Default process");
     let detail = match &config.architecture {
         EnclosureArchitecture::Gasket { carrier, style, .. } => {
@@ -147,26 +145,26 @@ pub(super) fn ResetToDefaultsAction(editable: bool, send: Sender) -> Element {
     }
 }
 
-const PROCESS_CARDS: [(PlateMethod, &str, &str, CaseSectionDiagram); 4] = [
-    (
+const PROCESS_CARDS: [VisualChoice<PlateMethod>; 4] = [
+    VisualChoice::new(
         PlateMethod::Printed,
         "3D printed",
         "FDM / SLA / MJF polymer",
         CaseSectionDiagram::ProcessPrinted,
     ),
-    (
+    VisualChoice::new(
         PlateMethod::Cnc,
         "CNC machined",
         "Milled metal or plastic",
         CaseSectionDiagram::ProcessCnc,
     ),
-    (
+    VisualChoice::new(
         PlateMethod::CutSheet,
         "Cut sheet",
         "Laser or waterjet sheet",
         CaseSectionDiagram::CutSheet,
     ),
-    (
+    VisualChoice::new(
         PlateMethod::PcbFr4,
         "PCB FR-4",
         "Stacked FR-4 boards",
@@ -182,14 +180,9 @@ pub(super) fn ProcessManufacturingSection(
     editable: bool,
     send: Sender,
 ) -> Element {
-    let summary = PROCESS_CARDS
-        .iter()
-        .find(|(method, ..)| *method == config.method)
-        .map(|(_, label, ..)| (*label).to_owned());
-    let options = PROCESS_CARDS
-        .into_iter()
-        .map(|(method, label, detail, diagram)| VisualChoice::new(method, label, detail, diagram))
-        .collect();
+    let summary =
+        super::visual_cards::visual_choice_label(&PROCESS_CARDS, &config.method).map(str::to_owned);
+    let options = PROCESS_CARDS.to_vec();
     rsx! {
         PanelAccordion { title: "Process & manufacturing".to_owned(), summary, default_open: false, lazy: true,
             Fields { editable,
@@ -603,7 +596,7 @@ fn GasketSupportsBody(
             p { class: "od-hint", "Reset releases manually positioned supports. Closure positions stay fixed." }
             for (index, support) in gasket_supports.iter().enumerate() {
                 Button { key: "{support.id}", variant: ButtonVariant::Ghost, class: "justify-start",
-                    onclick: { let layer = format!("gasket:{}:lower", support.id); move |_| on_select_layer.call(layer.clone()) }, "Gasket {index + 1}" }
+                    onclick: { let layer = gasket_lower_layer(&support.id); move |_| on_select_layer.call(layer.clone()) }, "Gasket {index + 1}" }
             }
         }
     }

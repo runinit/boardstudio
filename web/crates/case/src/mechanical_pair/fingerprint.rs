@@ -124,9 +124,7 @@ fn link_fingerprint(
         effective_inputs(
             document,
             board_contours,
-            &MechanicalTarget::Instance {
-                instance_id: instance_id.to_owned(),
-            },
+            &crate::mechanical_target_for_instance(instance_id),
         )
         .map(|inputs| inputs.configuration)
     };

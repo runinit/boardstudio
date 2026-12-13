@@ -1,6 +1,6 @@
 use super::*;
 use crate::parametric_preview::CaseParametricPreviewController;
-use boardstudio_model::model::Vec2;
+use boardstudio_model::model::{EnclosureArchitecture, Vec2};
 use boardstudio_web_runtime::MechanicalPreviewPatch;
 use boardstudio_web_ui_shared::inspector_fields::ParametricSliderField;
 
@@ -14,6 +14,21 @@ pub(crate) fn gasket_anchor(support: &MechanicalGasketSupport) -> MechanicalGask
         width: Some(support.width),
         placement: Some(GasketPlacement::User),
         unlinked: support.unlinked,
+    }
+}
+
+pub(crate) fn gasket_lower_layer(id: &str) -> String {
+    format!("gasket:{id}:lower")
+}
+
+pub(crate) fn next_indexed_id<T>(prefix: &str, items: &[T], id_of: impl Fn(&T) -> &str) -> String {
+    let mut index = items.len() + 1;
+    loop {
+        let id = format!("{prefix}-{index}");
+        if items.iter().all(|item| id_of(item) != id) {
+            return id;
+        }
+        index += 1;
     }
 }
 
@@ -43,6 +58,32 @@ impl Sender {
     pub(crate) fn send(self, patch: MechanicalSettingsPatch) {
         let field = patch.field_id();
         self.submit(field, MechanicalSettingsEdit::Change(patch));
+    }
+
+    pub(crate) fn commit_with<T: Clone + 'static, V: 'static>(
+        self,
+        base: &T,
+        mut apply: impl FnMut(&mut T, V) + 'static,
+        wrap: fn(T) -> MechanicalSettingsPatch,
+    ) -> impl FnMut(V) + 'static {
+        let base = base.clone();
+        move |value| {
+            let mut next = base.clone();
+            apply(&mut next, value);
+            self.send(wrap(next));
+        }
+    }
+
+    pub(crate) fn arch_commit<V: 'static>(
+        self,
+        architecture: &EnclosureArchitecture,
+        apply: impl FnMut(&mut EnclosureArchitecture, V) + 'static,
+    ) -> impl FnMut(V) + 'static {
+        self.commit_with(
+            architecture,
+            apply,
+            MechanicalSettingsPatch::SetArchitecture,
+        )
     }
 
     fn submit(self, field_id: String, edit: MechanicalSettingsEdit) {
@@ -81,15 +122,27 @@ pub(crate) fn with_axis(mut point: Vec2, axis: Axis, value: f64) -> Vec2 {
     point
 }
 
+/// A numeric field with explicit unit and decimal precision.
+pub(crate) fn number_precision(
+    label: &str,
+    unit: Option<&'static str>,
+    (min, max, step): FieldRange,
+    precision: usize,
+    value: f64,
+    on_commit: impl FnMut(f64) + 'static,
+) -> Element {
+    rsx! { NumericField { key: "{label}", label: label.to_owned(), unit: unit.map(str::to_owned), value, min, max, step, precision, on_commit } }
+}
+
 /// A numeric field bounded by one of the `mechanical_rules` ranges.
 pub(crate) fn number(
     label: &str,
     unit: &'static str,
-    (min, max, step): FieldRange,
+    range: FieldRange,
     value: f64,
     on_commit: impl FnMut(f64) + 'static,
 ) -> Element {
-    rsx! { NumericField { key: "{label}", label: label.to_owned(), unit, value, min, max, step, on_commit } }
+    number_precision(label, Some(unit), range, 3, value, on_commit)
 }
 
 /// A top-level configuration dimension using the range Core accepts for `field`.

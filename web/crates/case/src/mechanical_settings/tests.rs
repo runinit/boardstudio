@@ -128,7 +128,7 @@ fn architecture_kind_switching_preserves_nested_specs() {
     let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
         panic!("sandwich default carries layers");
     };
-    assert_eq!(next_layer_id(layers), "layer-5");
+    assert_eq!(next_indexed_id("layer", layers, |l| &l.id), "layer-5");
     let moved = moved_layer(
         &[
             default_stack_layer("layer-1".into()),
@@ -331,13 +331,14 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
     use super::architecture::default_tray;
     use super::gasket::*;
     use boardstudio_model::model::{
-        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketStyle, PlateMode,
+        CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
+        PlateMode,
     };
     let start = EnclosureArchitecture::Gasket {
         style: GasketStyle::PoronStrip,
         carrier: GasketCarrier::Plate,
         plate_mode: PlateMode::Plated,
-        compression: default_compression(),
+        compression: GasketCompressionSpec::poron_default(),
         closure: CaseClosureSpec::default_screws(),
         tuning: Default::default(),
         pad: Default::default(),
@@ -364,7 +365,7 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
             PlateMode::Plated
         )
     );
-    assert_eq!(compression, &default_compression());
+    assert_eq!(compression, &GasketCompressionSpec::poron_default());
     assert_eq!(closure, &CaseClosureSpec::default_screws());
     let back = with_carrier(&pcb, GasketCarrier::Plate);
     assert_eq!(back, start);
@@ -393,7 +394,7 @@ fn gasket_axis_edits_keep_the_untouched_axes_stable() {
         default_tray()
     );
     // Compression edits preserve the other axes too.
-    let mut thickened = default_compression();
+    let mut thickened = GasketCompressionSpec::poron_default();
     thickened.free_thickness_mm = 3.0;
     let edited = with_compression(&start, thickened.clone());
     assert!(matches!(
@@ -3440,4 +3441,27 @@ fn hardware_placement_dock_panel_reports_scope_mismatch_errors_on_suggest_and_ap
     placement.clear_error();
     dock_apply(placement, &runtime, None, None, None, None);
     assert!(placement.error().is_some());
+}
+
+#[test]
+fn default_sandwich_clears_pcb_and_has_upper_bezel() {
+    use super::architecture::{ArchitectureKind, default_architecture};
+    use boardstudio_model::model::{EnclosureArchitecture, StackLayerKind};
+
+    let EnclosureArchitecture::Sandwich { layers } =
+        default_architecture(ArchitectureKind::Sandwich)
+    else {
+        panic!("expected sandwich preset");
+    };
+    assert_eq!(layers.len(), 4);
+    assert_eq!(layers[0].kind, StackLayerKind::ClosedPlate);
+    assert_eq!(layers[1].kind, StackLayerKind::OpenMidFrame);
+    assert_eq!(layers[2].kind, StackLayerKind::SwitchPlate);
+    assert_eq!(layers[3].kind, StackLayerKind::OpenMidFrame);
+    let floor = 3.5 - layers[1].thickness;
+    assert!((floor - -4.6).abs() < 1e-9);
+    assert!(floor < -1.6);
+    assert_eq!(layers[0].thickness, 3.0);
+    assert_eq!(layers[2].thickness, 1.5);
+    assert_eq!(layers[3].thickness, 3.0);
 }

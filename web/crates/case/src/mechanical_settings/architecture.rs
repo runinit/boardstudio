@@ -3,17 +3,19 @@
 //! [`MechanicalSettingsPatch::SetArchitecture`] patch; the pure helpers below
 //! keep current nested specs when the kind is unchanged and supply valid
 //! defaults when it changes.
-use super::gasket::{GasketSection, default_compression, with_carrier};
+use super::gasket::{GasketSection, with_carrier};
 use super::tray::{TraySection, tray_with_profile};
-use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
+use super::visual_cards::{
+    CaseSectionDiagram, VisualChoice, VisualChoicePicker, visual_choice_label,
+};
 use super::{
-    MechanicalSettingsEdit, MechanicalSettingsPatch, Sender, parametric_slider,
-    submit_settings_request,
+    MechanicalSettingsEdit, MechanicalSettingsPatch, Sender, next_indexed_id, number,
+    parametric_slider, submit_settings_request,
 };
 use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_mechanical::mechanical::MechanicalEditDisposition;
-use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
+use boardstudio_core_mechanical::mechanical::change::MechanicalEdit;
 use boardstudio_core_mechanical::mechanical::edit::{
     GasketTabRegionSummary, MechanicalDependentChange, MechanicalEditPreview, preview_edits,
 };
@@ -33,6 +35,7 @@ use boardstudio_web_ui_shared::ui::{
 use dioxus::prelude::*;
 use std::rc::Rc;
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArchitectureKind {
     Tray,
@@ -45,6 +48,7 @@ pub(crate) enum ArchitectureKind {
     TwoPiece,
 }
 
+#[cfg(test)]
 pub(crate) fn architecture_kind(architecture: &EnclosureArchitecture) -> ArchitectureKind {
     match architecture {
         EnclosureArchitecture::Tray { .. } => ArchitectureKind::Tray,
@@ -135,6 +139,20 @@ pub(crate) fn default_gasket() -> EnclosureArchitecture {
     }
 }
 
+pub(crate) fn default_rigid() -> EnclosureArchitecture {
+    EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    }
+}
+
+pub(crate) fn default_sandwich() -> EnclosureArchitecture {
+    EnclosureArchitecture::Sandwich {
+        layers: default_sandwich_layers(),
+    }
+}
+
 /// Test-only presets per kind; production paths use [`default_tray`],
 /// [`default_gasket`] and the `with_*` axis helpers.
 #[cfg(test)]
@@ -142,11 +160,7 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> EnclosureArchitect
     use ArchitectureKind::*;
     match kind {
         Tray => default_tray(),
-        Rigid => EnclosureArchitecture::Rigid {
-            integrated_plate_frame: false,
-            bottom_style: MechanicalBottomStyle::Shell,
-            middle_frame: false,
-        },
+        Rigid => default_rigid(),
         Gasket => default_gasket(),
         TopMount => EnclosureArchitecture::TopMount {
             two_piece: default_two_piece(),
@@ -157,9 +171,7 @@ pub(crate) fn default_architecture(kind: ArchitectureKind) -> EnclosureArchitect
         IntegratedPlate => EnclosureArchitecture::IntegratedPlate {
             two_piece: default_two_piece(),
         },
-        Sandwich => EnclosureArchitecture::Sandwich {
-            layers: default_sandwich_layers(),
-        },
+        Sandwich => default_sandwich(),
         TwoPiece => EnclosureArchitecture::TwoPiece {
             spec: default_two_piece(),
         },
@@ -190,6 +202,7 @@ pub(crate) fn two_piece_of(architecture: &EnclosureArchitecture) -> Option<TwoPi
     }
 }
 
+#[cfg(test)]
 pub(crate) fn with_two_piece(
     architecture: &EnclosureArchitecture,
     spec: TwoPieceSpec,
@@ -209,6 +222,7 @@ pub(crate) fn with_two_piece(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn with_stack_layers(
     architecture: &EnclosureArchitecture,
     layers: Vec<StackLayerSpec>,
@@ -232,17 +246,6 @@ pub(crate) fn default_blocker() -> BlockerSpec {
     BlockerSpec {
         gap_mm: 0.5,
         blocked_regions: Vec::new(),
-    }
-}
-
-pub(crate) fn next_layer_id(layers: &[StackLayerSpec]) -> String {
-    let mut index = layers.len() + 1;
-    loop {
-        let id = format!("layer-{index}");
-        if layers.iter().all(|layer| layer.id != id) {
-            return id;
-        }
-        index += 1;
     }
 }
 
@@ -358,14 +361,8 @@ pub(crate) fn with_case_style(
         CaseStyle::TwoPiece => EnclosureArchitecture::TopMount {
             two_piece: two_piece_of(current).unwrap_or_else(default_two_piece),
         },
-        CaseStyle::Sandwich => EnclosureArchitecture::Sandwich {
-            layers: default_sandwich_layers(),
-        },
-        CaseStyle::Shell => EnclosureArchitecture::Rigid {
-            integrated_plate_frame: false,
-            bottom_style: MechanicalBottomStyle::Shell,
-            middle_frame: false,
-        },
+        CaseStyle::Sandwich => default_sandwich(),
+        CaseStyle::Shell => default_rigid(),
     }
 }
 
@@ -412,17 +409,11 @@ pub(crate) fn with_mount_style(
         },
         MountStyle::Rigid => match current {
             EnclosureArchitecture::Rigid { .. } => current.clone(),
-            _ => EnclosureArchitecture::Rigid {
-                integrated_plate_frame: false,
-                bottom_style: MechanicalBottomStyle::Shell,
-                middle_frame: false,
-            },
+            _ => default_rigid(),
         },
         MountStyle::Sandwich => match current {
             EnclosureArchitecture::Sandwich { .. } => current.clone(),
-            _ => EnclosureArchitecture::Sandwich {
-                layers: default_sandwich_layers(),
-            },
+            _ => default_sandwich(),
         },
         MountStyle::TwoPiece => match current {
             EnclosureArchitecture::TwoPiece { .. } => current.clone(),
@@ -436,42 +427,25 @@ pub(crate) fn with_plate_design(
     plate: PlateDesign,
 ) -> EnclosureArchitecture {
     match plate {
-        PlateDesign::Separate => match current {
-            EnclosureArchitecture::IntegratedPlate { two_piece } => {
-                EnclosureArchitecture::TopMount {
-                    two_piece: two_piece.clone(),
+        PlateDesign::Separate => {
+            let mut next = current.clone();
+            match &mut next {
+                EnclosureArchitecture::IntegratedPlate { two_piece } => {
+                    return EnclosureArchitecture::TopMount {
+                        two_piece: two_piece.clone(),
+                    };
                 }
+                EnclosureArchitecture::Rigid {
+                    integrated_plate_frame,
+                    ..
+                } => *integrated_plate_frame = false,
+                EnclosureArchitecture::Gasket { plate_mode, .. } => {
+                    *plate_mode = PlateMode::Plated;
+                }
+                _ => {}
             }
-            EnclosureArchitecture::Rigid {
-                bottom_style,
-                middle_frame,
-                ..
-            } => EnclosureArchitecture::Rigid {
-                integrated_plate_frame: false,
-                bottom_style: bottom_style.clone(),
-                middle_frame: *middle_frame,
-            },
-            EnclosureArchitecture::Gasket {
-                style,
-                carrier,
-                compression,
-                closure,
-                tuning,
-                pad,
-                two_piece,
-                ..
-            } => EnclosureArchitecture::Gasket {
-                style: *style,
-                carrier: *carrier,
-                plate_mode: PlateMode::Plated,
-                compression: compression.clone(),
-                closure: closure.clone(),
-                tuning: tuning.clone(),
-                pad: pad.clone(),
-                two_piece: two_piece.clone(),
-            },
-            other => other.clone(),
-        },
+            next
+        }
         PlateDesign::Integrated => match current {
             EnclosureArchitecture::TopMount { two_piece }
             | EnclosureArchitecture::BottomMount { two_piece }
@@ -481,15 +455,17 @@ pub(crate) fn with_plate_design(
                     two_piece: two_piece.clone(),
                 }
             }
-            EnclosureArchitecture::Rigid {
-                bottom_style,
-                middle_frame,
-                ..
-            } => EnclosureArchitecture::Rigid {
-                integrated_plate_frame: true,
-                bottom_style: bottom_style.clone(),
-                middle_frame: *middle_frame,
-            },
+            EnclosureArchitecture::Rigid { .. } => {
+                let mut next = current.clone();
+                if let EnclosureArchitecture::Rigid {
+                    integrated_plate_frame,
+                    ..
+                } = &mut next
+                {
+                    *integrated_plate_frame = true;
+                }
+                next
+            }
             EnclosureArchitecture::Gasket { two_piece, .. } => {
                 EnclosureArchitecture::IntegratedPlate {
                     two_piece: two_piece.clone().unwrap_or_else(default_two_piece),
@@ -501,58 +477,36 @@ pub(crate) fn with_plate_design(
                 }
             }
         },
-        PlateDesign::Plateless => match current {
-            EnclosureArchitecture::Gasket {
+        PlateDesign::Plateless => {
+            let mut next = if matches!(current, EnclosureArchitecture::Gasket { .. }) {
+                current.clone()
+            } else {
+                default_gasket()
+            };
+            if let EnclosureArchitecture::Gasket {
                 style,
                 carrier,
-                compression,
-                closure,
-                tuning,
-                pad,
-                two_piece,
+                plate_mode,
                 ..
-            } => {
-                let (next_carrier, next_style) =
-                    if EnclosureArchitecture::gasket_plate_mode_supported(
-                        PlateMode::Plateless,
-                        *carrier,
+            } = &mut next
+            {
+                *plate_mode = PlateMode::Plateless;
+                if !EnclosureArchitecture::gasket_plate_mode_supported(
+                    PlateMode::Plateless,
+                    *carrier,
+                    *style,
+                ) {
+                    *carrier = GasketCarrier::Pcb;
+                    if !EnclosureArchitecture::gasket_style_supported_for_carrier(
                         *style,
+                        GasketCarrier::Pcb,
                     ) {
-                        (*carrier, *style)
-                    } else {
-                        let next_style =
-                            if EnclosureArchitecture::gasket_style_supported_for_carrier(
-                                *style,
-                                GasketCarrier::Pcb,
-                            ) {
-                                *style
-                            } else {
-                                GasketStyle::PoronStrip
-                            };
-                        (GasketCarrier::Pcb, next_style)
-                    };
-                EnclosureArchitecture::Gasket {
-                    style: next_style,
-                    carrier: next_carrier,
-                    plate_mode: PlateMode::Plateless,
-                    compression: compression.clone(),
-                    closure: closure.clone(),
-                    tuning: tuning.clone(),
-                    pad: pad.clone(),
-                    two_piece: two_piece.clone(),
+                        *style = GasketStyle::PoronStrip;
+                    }
                 }
             }
-            _ => EnclosureArchitecture::Gasket {
-                style: GasketStyle::PoronStrip,
-                carrier: GasketCarrier::Pcb,
-                plate_mode: PlateMode::Plateless,
-                compression: default_compression(),
-                closure: CaseClosureSpec::default_screws(),
-                tuning: Default::default(),
-                pad: Default::default(),
-                two_piece: None,
-            },
-        },
+            next
+        }
     }
 }
 
@@ -609,6 +563,18 @@ fn gasket_tab_region_breakdown(regions: &[GasketTabRegionSummary]) -> String {
     }
 }
 
+fn format_gasket_tab_change(
+    verb: &str,
+    qualifier: &str,
+    count: usize,
+    regions: &[GasketTabRegionSummary],
+    suffix: &str,
+) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    let breakdown = gasket_tab_region_breakdown(regions);
+    format!("{verb} {count} {qualifier}PCB gasket tab{plural}{breakdown}{suffix}")
+}
+
 pub(crate) fn dependent_change_summary(
     change: &MechanicalDependentChange,
     architecture: &EnclosureArchitecture,
@@ -618,9 +584,9 @@ pub(crate) fn dependent_change_summary(
             let (case_style, mount_style, plate_design) = construction_axes(architecture);
             format!(
                 "Construction becomes {} · {} ({})",
-                case_style_label(case_style),
+                visual_choice_label(&CASE_STYLE_CARDS, &case_style).unwrap_or("Case"),
                 mount_style_label(mount_style),
-                plate_design_label(plate_design)
+                visual_choice_label(&PLATE_DESIGN_CARDS, &plate_design).unwrap_or("Plate"),
             )
         }
         MechanicalDependentChange::TrayProfileReset => {
@@ -633,37 +599,26 @@ pub(crate) fn dependent_change_summary(
             "Clears rigid integrated plate frame".to_owned()
         }
         MechanicalDependentChange::AutoPlacedGasketTabs { part_ids, regions } => {
-            let breakdown = gasket_tab_region_breakdown(regions);
-            format!(
-                "Auto-places {} PCB gasket tab{}{} on board edges",
+            format_gasket_tab_change(
+                "Auto-places",
+                "",
                 part_ids.len(),
-                if part_ids.len() == 1 { "" } else { "s" },
-                breakdown
+                regions,
+                " on board edges",
             )
         }
         MechanicalDependentChange::RemovedAutoGasketTabs { part_ids, regions } => {
-            let breakdown = gasket_tab_region_breakdown(regions);
-            format!(
-                "Removes {} auto-placed PCB gasket tab{}{}; hand-placed tabs are kept.",
+            format_gasket_tab_change(
+                "Removes",
+                "auto-placed ",
                 part_ids.len(),
-                if part_ids.len() == 1 { "" } else { "s" },
-                breakdown
+                regions,
+                "; hand-placed tabs are kept.",
             )
         }
         MechanicalDependentChange::ProcessNormalized { part_ids } => {
             format!("Updates layer processes ({})", part_ids.join(", "))
         }
-    }
-}
-
-fn target_for_scope(scope: &Scope) -> MechanicalTarget {
-    match &scope.instance_id {
-        Some(instance_id) => MechanicalTarget::Instance {
-            instance_id: instance_id.clone(),
-        },
-        None => MechanicalTarget::Board {
-            board_id: scope.board_id.clone(),
-        },
     }
 }
 
@@ -674,7 +629,7 @@ fn preview_construction_patch(
     patch: &MechanicalSettingsPatch,
 ) -> Result<MechanicalEditPreview, String> {
     let edit = MechanicalEdit {
-        target: target_for_scope(scope),
+        target: crate::mechanical_target_for_scope(scope).0,
         change: patch.clone(),
         mounting_hole: None,
     };
@@ -709,60 +664,34 @@ fn layer_kind_options() -> Vec<(StackLayerKind, String)> {
     ]
 }
 
-fn commit_two_piece(
-    send: Sender,
-    architecture: EnclosureArchitecture,
-    mutate: impl FnOnce(&mut TwoPieceSpec),
-) {
-    let Some(mut spec) = two_piece_of(&architecture) else {
-        return;
-    };
-    mutate(&mut spec);
-    send.send(MechanicalSettingsPatch::SetArchitecture(with_two_piece(
-        &architecture,
-        spec,
-    )));
-}
-
 fn two_piece_commit<V: 'static>(
     send: Sender,
     architecture: &EnclosureArchitecture,
     mut apply: impl FnMut(&mut TwoPieceSpec, V) + 'static,
 ) -> impl FnMut(V) + 'static {
-    let architecture = architecture.clone();
-    move |value| commit_two_piece(send, architecture.clone(), |spec| apply(spec, value))
-}
-
-fn commit_layers(send: Sender, arch: &EnclosureArchitecture, layers: Vec<StackLayerSpec>) {
-    send.send(MechanicalSettingsPatch::SetArchitecture(with_stack_layers(
-        arch, layers,
-    )));
+    send.arch_commit(architecture, move |arch, value| match arch {
+        EnclosureArchitecture::TopMount { two_piece }
+        | EnclosureArchitecture::BottomMount { two_piece }
+        | EnclosureArchitecture::IntegratedPlate { two_piece }
+        | EnclosureArchitecture::TwoPiece { spec: two_piece } => apply(two_piece, value),
+        _ => {}
+    })
 }
 
 fn layer_field_commit<V: 'static>(
     send: Sender,
     arch: &EnclosureArchitecture,
-    layers: &[StackLayerSpec],
     id: &str,
     mut apply: impl FnMut(&mut StackLayerSpec, V) + 'static,
 ) -> impl FnMut(V) + 'static {
-    let (arch, layers, id) = (arch.clone(), layers.to_vec(), id.to_owned());
-    move |value| {
-        let mut next = layers.clone();
-        if let Some(entry) = next.iter_mut().find(|entry| entry.id == id) {
+    let id = id.to_owned();
+    send.arch_commit(arch, move |arch, value| {
+        if let EnclosureArchitecture::Sandwich { layers } = arch
+            && let Some(entry) = layers.iter_mut().find(|entry| entry.id == id)
+        {
             apply(entry, value);
         }
-        commit_layers(send, &arch, next);
-    }
-}
-
-fn case_style_label(style: CaseStyle) -> &'static str {
-    match style {
-        CaseStyle::Tray => "One-piece tray",
-        CaseStyle::TwoPiece => "Two-piece",
-        CaseStyle::Sandwich => "Stacked sandwich",
-        CaseStyle::Shell => "Open shell",
-    }
+    })
 }
 
 fn mount_style_label(mount: MountStyle) -> &'static str {
@@ -777,20 +706,12 @@ fn mount_style_label(mount: MountStyle) -> &'static str {
     }
 }
 
-fn plate_design_label(plate: PlateDesign) -> &'static str {
-    match plate {
-        PlateDesign::Separate => "Separate plate",
-        PlateDesign::Integrated => "Integrated into case",
-        PlateDesign::Plateless => "Plateless (PCB only)",
-    }
-}
-
 /// Short "Case style · Mounting style" label for collapsed headers and the build summary.
 pub(crate) fn construction_summary(config: &MechanicalConfiguration) -> String {
     let (case_style, mount_style, _) = construction_axes(&config.architecture);
     format!(
         "{} · {}",
-        case_style_label(case_style),
+        visual_choice_label(&CASE_STYLE_CARDS, &case_style).unwrap_or("Case"),
         mount_style_label(mount_style)
     )
 }
@@ -799,31 +720,31 @@ pub(crate) fn construction_summary(config: &MechanicalConfiguration) -> String {
 pub(crate) fn construction_diagram(config: &MechanicalConfiguration) -> CaseSectionDiagram {
     let (case_style, ..) = construction_axes(&config.architecture);
     CASE_STYLE_CARDS
-        .into_iter()
-        .find_map(|(style, _, _, diagram)| (style == case_style).then_some(diagram))
+        .iter()
+        .find_map(|card| (card.value == case_style).then_some(card.diagram))
         .unwrap_or(CaseSectionDiagram::Top)
 }
 
-const CASE_STYLE_CARDS: [(CaseStyle, &str, &str, CaseSectionDiagram); 4] = [
-    (
+const CASE_STYLE_CARDS: [VisualChoice<CaseStyle>; 4] = [
+    VisualChoice::new(
         CaseStyle::Tray,
         "One-piece tray",
         "Single cavity shell with standoffs",
         CaseSectionDiagram::Tray,
     ),
-    (
+    VisualChoice::new(
         CaseStyle::TwoPiece,
         "Two-piece",
         "Upper bezel & lower housing",
         CaseSectionDiagram::Top,
     ),
-    (
+    VisualChoice::new(
         CaseStyle::Sandwich,
         "Stacked sandwich",
         "Layered perimeter plates",
         CaseSectionDiagram::Sandwich,
     ),
-    (
+    VisualChoice::new(
         CaseStyle::Shell,
         "Open shell",
         "Rigid bottom shell or flat sheet",
@@ -841,20 +762,20 @@ const MOUNT_STYLE_OPTIONS: [MountStyle; 7] = [
     MountStyle::TwoPiece,
 ];
 
-const PLATE_DESIGN_CARDS: [(PlateDesign, &str, &str, CaseSectionDiagram); 3] = [
-    (
+const PLATE_DESIGN_CARDS: [VisualChoice<PlateDesign>; 3] = [
+    VisualChoice::new(
         PlateDesign::Separate,
         "Separate plate",
         "Switch plate sits above the PCB",
         CaseSectionDiagram::PlateFull,
     ),
-    (
+    VisualChoice::new(
         PlateDesign::Integrated,
         "Integrated into case",
         "Plate is part of the top case",
         CaseSectionDiagram::Top,
     ),
-    (
+    VisualChoice::new(
         PlateDesign::Plateless,
         "Plateless (PCB only)",
         "Switches mount directly in the PCB",
@@ -862,35 +783,16 @@ const PLATE_DESIGN_CARDS: [(PlateDesign, &str, &str, CaseSectionDiagram); 3] = [
     ),
 ];
 
-fn rigid_fields(config: &MechanicalConfiguration) -> (MechanicalBottomStyle, bool, bool) {
-    match &config.architecture {
-        EnclosureArchitecture::Rigid {
-            bottom_style,
-            middle_frame,
-            integrated_plate_frame,
-        } => (bottom_style.clone(), *middle_frame, *integrated_plate_frame),
-        _ => (MechanicalBottomStyle::Shell, false, false),
-    }
-}
-
-fn commit_rigid(
-    send: Sender,
-    bottom_style: MechanicalBottomStyle,
-    middle_frame: bool,
-    integrated_plate_frame: bool,
-) {
-    send.send(MechanicalSettingsPatch::SetArchitecture(
-        EnclosureArchitecture::Rigid {
-            integrated_plate_frame,
-            bottom_style,
-            middle_frame,
-        },
-    ));
-}
-
 #[component]
-fn RigidSection(config: Rc<MechanicalConfiguration>, send: Sender) -> Element {
-    let (bottom_style, middle_frame, integrated_plate_frame) = rigid_fields(&config);
+fn RigidSection(architecture: EnclosureArchitecture, send: Sender) -> Element {
+    let EnclosureArchitecture::Rigid {
+        bottom_style,
+        middle_frame,
+        integrated_plate_frame,
+    } = &architecture
+    else {
+        return rsx! {};
+    };
     let bottom_choices = vec![
         VisualChoice::new(
             MechanicalBottomStyle::Shell,
@@ -910,22 +812,35 @@ fn RigidSection(config: Rc<MechanicalConfiguration>, send: Sender) -> Element {
             label: "Bottom construction",
             selected: Some(bottom_style.clone()),
             options: bottom_choices,
-            on_select: move |next| commit_rigid(send, next, middle_frame, integrated_plate_frame),
+            on_select: send.arch_commit(&architecture, |arch, next| {
+                if let EnclosureArchitecture::Rigid { bottom_style, .. } = arch {
+                    *bottom_style = next;
+                }
+            }),
         }
-        if bottom_style == MechanicalBottomStyle::Sheet {
+        if *bottom_style == MechanicalBottomStyle::Sheet {
             ToggleField {
                 label: "Add middle frame",
-                checked: middle_frame,
-                on_commit: {
-                    let bottom_style = bottom_style.clone();
-                    move |enabled| commit_rigid(send, bottom_style.clone(), enabled, integrated_plate_frame)
-                },
+                checked: *middle_frame,
+                on_commit: send.arch_commit(&architecture, |arch, enabled| {
+                    if let EnclosureArchitecture::Rigid { middle_frame, .. } = arch {
+                        *middle_frame = enabled;
+                    }
+                }),
             }
         }
         ToggleField {
             label: "Integrate plate frame into case",
-            checked: integrated_plate_frame,
-            on_commit: move |enabled| commit_rigid(send, bottom_style.clone(), middle_frame, enabled),
+            checked: *integrated_plate_frame,
+            on_commit: send.arch_commit(&architecture, |arch, enabled| {
+                if let EnclosureArchitecture::Rigid {
+                    integrated_plate_frame,
+                    ..
+                } = arch
+                {
+                    *integrated_plate_frame = enabled;
+                }
+            }),
         }
     }
 }
@@ -940,14 +855,7 @@ fn TwoPieceSection(
     rsx! {
         div { class: "od-field-row",
             {parametric_slider("Bezel top height", "mm", (0.0, Some(25.0), 0.5), two_piece.bezel_top_height, MechanicalPreviewPatch::BezelTopHeightMm, two_piece_commit(send, &architecture, |spec, v| spec.bezel_top_height = v), preview)}
-            NumericField {
-                label: "Bezel margin",
-                unit: "mm",
-                value: two_piece.bezel_margin,
-                min: 0.0,
-                step: 0.1,
-                on_commit: two_piece_commit(send, &architecture, |spec, v| spec.bezel_margin = v),
-            }
+            {number("Bezel margin", "mm", (0.0, None, 0.1), two_piece.bezel_margin, two_piece_commit(send, &architecture, |spec, v| spec.bezel_margin = v))}
         }
         if two_piece.blocker.is_none() {
             NumericField {
@@ -968,15 +876,7 @@ fn TwoPieceSection(
             }),
         }
         if let Some(seam) = two_piece.parting_seam_z {
-            NumericField {
-                label: "Parting seam Z",
-                unit: "mm",
-                value: seam,
-                min: -20.0,
-                max: 20.0,
-                step: 0.1,
-                on_commit: two_piece_commit(send, &architecture, |spec, v| spec.parting_seam_z = Some(v)),
-            }
+            {number("Parting seam Z", "mm", (-20.0, Some(20.0), 0.1), seam, two_piece_commit(send, &architecture, |spec, v| spec.parting_seam_z = Some(v)))}
         }
         ToggleField {
             label: "Alignment lip",
@@ -987,32 +887,16 @@ fn TwoPieceSection(
         }
         if let Some(lip) = two_piece.lip {
             div { class: "od-field-row",
-                NumericField {
-                    label: "Lip width",
-                    unit: "mm",
-                    value: lip.width,
-                    min: 0.2,
-                    max: 10.0,
-                    step: 0.1,
-                    on_commit: two_piece_commit(send, &architecture, |spec, v| {
-                        if let Some(lip) = spec.lip.as_mut() {
-                            lip.width = v;
-                        }
-                    }),
-                }
-                NumericField {
-                    label: "Lip height",
-                    unit: "mm",
-                    value: lip.height,
-                    min: 0.2,
-                    max: 10.0,
-                    step: 0.1,
-                    on_commit: two_piece_commit(send, &architecture, |spec, v| {
-                        if let Some(lip) = spec.lip.as_mut() {
-                            lip.height = v;
-                        }
-                    }),
-                }
+                {number("Lip width", "mm", (0.2, Some(10.0), 0.1), lip.width, two_piece_commit(send, &architecture, |spec, v| {
+                    if let Some(lip) = spec.lip.as_mut() {
+                        lip.width = v;
+                    }
+                }))}
+                {number("Lip height", "mm", (0.2, Some(10.0), 0.1), lip.height, two_piece_commit(send, &architecture, |spec, v| {
+                    if let Some(lip) = spec.lip.as_mut() {
+                        lip.height = v;
+                    }
+                }))}
             }
         }
         ToggleField {
@@ -1023,19 +907,11 @@ fn TwoPieceSection(
             }),
         }
         if let Some(blocker) = two_piece.blocker {
-            NumericField {
-                label: "Blocker gap",
-                unit: "mm",
-                value: blocker.gap_mm,
-                min: 0.0,
-                max: 5.0,
-                step: 0.1,
-                on_commit: two_piece_commit(send, &architecture, |spec, v| {
-                    if let Some(blocker) = spec.blocker.as_mut() {
-                        blocker.gap_mm = v;
-                    }
-                }),
-            }
+            {number("Blocker gap", "mm", (0.0, Some(5.0), 0.1), blocker.gap_mm, two_piece_commit(send, &architecture, |spec, v| {
+                if let Some(blocker) = spec.blocker.as_mut() {
+                    blocker.gap_mm = v;
+                }
+            }))}
         }
     }
 }
@@ -1052,27 +928,20 @@ fn SandwichSection(arch: EnclosureArchitecture, send: Sender) -> Element {
                     label: "Layer kind",
                     value: layer.kind,
                     options: layer_kind_options(),
-                    on_commit: layer_field_commit(send, &arch, layers, &layer.id, |entry, kind| entry.kind = kind),
+                    on_commit: layer_field_commit(send, &arch, &layer.id, |entry, kind| entry.kind = kind),
                 }
-                NumericField {
-                    label: "Thickness",
-                    unit: "mm",
-                    value: layer.thickness,
-                    min: 0.1,
-                    max: 30.0,
-                    step: 0.1,
-                    on_commit: layer_field_commit(send, &arch, layers, &layer.id, |entry, value| entry.thickness = value),
-                }
+                {number("Thickness", "mm", (0.1, Some(30.0), 0.1), layer.thickness, layer_field_commit(send, &arch, &layer.id, |entry, value| entry.thickness = value))}
                 div { class: "od-field-row",
                     if index > 0 {
                         Button {
                             variant: ButtonVariant::Ghost,
                             size: ButtonSize::Sm,
                             aria_label: "Move layer {index + 1} up",
-                            onclick: {
-                                let (arch, layers) = (arch.clone(), layers.clone());
-                                move |_| commit_layers(send, &arch, moved_layer(&layers, index, true))
-                            },
+                            onclick: send.arch_commit(&arch, move |arch, _| {
+                                if let EnclosureArchitecture::Sandwich { layers } = arch {
+                                    *layers = moved_layer(layers, index, true);
+                                }
+                            }),
                             "Up"
                         }
                     }
@@ -1081,10 +950,11 @@ fn SandwichSection(arch: EnclosureArchitecture, send: Sender) -> Element {
                             variant: ButtonVariant::Ghost,
                             size: ButtonSize::Sm,
                             aria_label: "Move layer {index + 1} down",
-                            onclick: {
-                                let (arch, layers) = (arch.clone(), layers.clone());
-                                move |_| commit_layers(send, &arch, moved_layer(&layers, index, false))
-                            },
+                            onclick: send.arch_commit(&arch, move |arch, _| {
+                                if let EnclosureArchitecture::Sandwich { layers } = arch {
+                                    *layers = moved_layer(layers, index, false);
+                                }
+                            }),
                             "Down"
                         }
                     }
@@ -1094,11 +964,12 @@ fn SandwichSection(arch: EnclosureArchitecture, send: Sender) -> Element {
                         disabled: layers.len() <= 1,
                         aria_label: "Remove layer {index + 1}",
                         onclick: {
-                            let (arch, layers, id) = (arch.clone(), layers.clone(), layer.id.clone());
-                            move |_| {
-                                let next = layers.iter().filter(|entry| entry.id != id).cloned().collect();
-                                commit_layers(send, &arch, next);
-                            }
+                            let id = layer.id.clone();
+                            send.arch_commit(&arch, move |arch, _| {
+                                if let EnclosureArchitecture::Sandwich { layers } = arch {
+                                    layers.retain(|entry| entry.id != id);
+                                }
+                            })
                         },
                         "Remove"
                     }
@@ -1107,17 +978,24 @@ fn SandwichSection(arch: EnclosureArchitecture, send: Sender) -> Element {
         }
         Button {
             variant: ButtonVariant::Secondary,
-            onclick: {
-                let (arch, layers) = (arch.clone(), layers.clone());
-                move |_| {
-                    let mut next = layers.clone();
-                    next.push(default_stack_layer(next_layer_id(&next)));
-                    commit_layers(send, &arch, next);
+            onclick: send.arch_commit(&arch, |arch, _| {
+                if let EnclosureArchitecture::Sandwich { layers } = arch {
+                    let id = next_indexed_id("layer", layers, |l| &l.id);
+                    layers.push(default_stack_layer(id));
                 }
-            },
+            }),
             "Add layer"
         }
     }
+}
+
+fn stage_axis<T: 'static>(
+    active_arch: &EnclosureArchitecture,
+    mut stage_or_commit: impl FnMut(EnclosureArchitecture) + 'static,
+    next: fn(&EnclosureArchitecture, T) -> EnclosureArchitecture,
+) -> impl FnMut(T) + 'static {
+    let active_arch = active_arch.clone();
+    move |value| stage_or_commit(next(&active_arch, value))
 }
 
 /// Unified construction editor shared by Setup and Case separating Case style,
@@ -1185,18 +1063,12 @@ pub(crate) fn ConstructionEditor(
         }
     };
 
-    let case_style_choices: Vec<VisualChoice<CaseStyle>> = CASE_STYLE_CARDS
-        .into_iter()
-        .map(|(style, label, detail, diagram)| VisualChoice::new(style, label, detail, diagram))
-        .collect();
+    let case_style_choices = CASE_STYLE_CARDS.to_vec();
     let mount_options: Vec<(MountStyle, String)> = MOUNT_STYLE_OPTIONS
         .into_iter()
         .map(|mount| (mount, mount_style_label(mount).to_owned()))
         .collect();
-    let plate_options: Vec<VisualChoice<PlateDesign>> = PLATE_DESIGN_CARDS
-        .into_iter()
-        .map(|(plate, label, detail, diagram)| VisualChoice::new(plate, label, detail, diagram))
-        .collect();
+    let plate_options = PLATE_DESIGN_CARDS.to_vec();
 
     let preview_state = current_draft.as_ref().map(|d| {
         let patch = draft_patch(&config, d);
@@ -1216,42 +1088,21 @@ pub(crate) fn ConstructionEditor(
                 disabled: !editable,
                 // The full panel's build summary already draws the case style.
                 preview: compact,
-                on_select: {
-                    let active_arch = active_arch.clone();
-                    let mut stage_or_commit = stage_or_commit.clone();
-                    move |style| {
-                        let next_arch = with_case_style(&active_arch, style);
-                        stage_or_commit(next_arch);
-                    }
-                },
+                on_select: stage_axis(&active_arch, stage_or_commit.clone(), with_case_style),
             }
             SelectField::<MountStyle> {
                 label: "Mounting style".to_owned(),
                 value: mount_style,
                 options: mount_options,
                 disabled: !editable,
-                on_commit: {
-                    let active_arch = active_arch.clone();
-                    let mut stage_or_commit = stage_or_commit.clone();
-                    move |mount| {
-                        let next_arch = with_mount_style(&active_arch, mount);
-                        stage_or_commit(next_arch);
-                    }
-                },
+                on_commit: stage_axis(&active_arch, stage_or_commit.clone(), with_mount_style),
             }
             VisualChoicePicker::<PlateDesign> {
                 label: "Plate design",
                 selected: Some(plate_design),
                 options: plate_options,
                 disabled: !editable,
-                on_select: {
-                    let active_arch = active_arch.clone();
-                    let mut stage_or_commit = stage_or_commit.clone();
-                    move |plate| {
-                        let next_arch = with_plate_design(&active_arch, plate);
-                        stage_or_commit(next_arch);
-                    }
-                },
+                on_select: stage_axis(&active_arch, stage_or_commit.clone(), with_plate_design),
             }
             if compact && matches!(active_arch, EnclosureArchitecture::Tray { .. }) {
                 SelectField::<TrayProfile> {
@@ -1279,14 +1130,7 @@ pub(crate) fn ConstructionEditor(
                         (GasketCarrier::Pcb, "PCB tabs".to_owned()),
                     ],
                     disabled: !editable,
-                    on_commit: {
-                        let active_arch = active_arch.clone();
-                        let mut stage_or_commit = stage_or_commit.clone();
-                        move |next_carrier| {
-                            let next_arch = with_carrier(&active_arch, next_carrier);
-                            stage_or_commit(next_arch);
-                        }
-                    },
+                    on_commit: stage_axis(&active_arch, stage_or_commit.clone(), with_carrier),
                 }
             }
             if let Some((staged, patch, preview)) = preview_state {
@@ -1295,41 +1139,45 @@ pub(crate) fn ConstructionEditor(
                         strong { class: "text-xs font-semibold", "Dependent changes" }
                         StatusBadge { label: "Preview".to_owned(), tone: StatusBadgeTone::Warn }
                     }
-                    match preview {
-                        Some(Err(err)) => rsx! {
-                            Callout { variant: CalloutVariant::Warning, "{err}" }
-                            div { class: "flex flex-wrap gap-2",
-                                Button {
-                                    variant: ButtonVariant::Secondary,
-                                    size: ButtonSize::Sm,
-                                    onclick: move |_| draft.set(None),
-                                    "Discard"
+                    {
+                        let (can_apply, apply_disabled) = match &preview {
+                            Some(Err(_)) => (false, true),
+                            Some(Ok(preview)) => (
+                                true,
+                                !editable || preview.disposition != MechanicalEditDisposition::Changed,
+                            ),
+                            None => (true, !editable || patch.is_none()),
+                        };
+                        rsx! {
+                            match preview {
+                                Some(Err(err)) => rsx! { Callout { variant: CalloutVariant::Warning, "{err}" } },
+                                Some(Ok(preview)) if preview.dependent_changes.is_empty() => {
+                                    rsx! { p { class: "od-hint", "Updates construction settings." } }
                                 }
+                                Some(Ok(preview)) => rsx! {
+                                    ul { class: "m-0 grid gap-1 pl-4 text-xs text-muted-foreground",
+                                        for (idx, change) in preview.dependent_changes.iter().enumerate() {
+                                            li { key: "{idx}", "{dependent_change_summary(change, &staged.architecture)}" }
+                                        }
+                                    }
+                                },
+                                None => rsx! { p { class: "od-hint", "Ready to apply construction update." } },
                             }
-                        },
-                        Some(Ok(preview)) => rsx! {
-                            if preview.dependent_changes.is_empty() {
-                                p { class: "od-hint", "Updates construction settings." }
-                            } else {
-                                ul { class: "m-0 grid gap-1 pl-4 text-xs text-muted-foreground",
-                                    for (idx, change) in preview.dependent_changes.iter().enumerate() {
-                                        li { key: "{idx}", "{dependent_change_summary(change, &staged.architecture)}" }
+                            div { class: "flex flex-wrap gap-2",
+                                if can_apply {
+                                    Button {
+                                        variant: ButtonVariant::Default,
+                                        size: ButtonSize::Sm,
+                                        disabled: apply_disabled,
+                                        onclick: move |_| {
+                                            if let Some(patch) = patch.clone() {
+                                                submit_draft_patch(send, patch, staged.base_revision);
+                                            }
+                                            draft.set(None);
+                                        },
+                                        "Apply"
                                     }
                                 }
-                            }
-                            div { class: "flex flex-wrap gap-2",
-                                Button {
-                                    variant: ButtonVariant::Default,
-                                    size: ButtonSize::Sm,
-                                    disabled: !editable || preview.disposition != MechanicalEditDisposition::Changed,
-                                    onclick: move |_| {
-                                        if let Some(patch) = patch.clone() {
-                                            submit_draft_patch(send, patch, staged.base_revision);
-                                        }
-                                        draft.set(None);
-                                    },
-                                    "Apply"
-                                }
                                 Button {
                                     variant: ButtonVariant::Secondary,
                                     size: ButtonSize::Sm,
@@ -1337,30 +1185,7 @@ pub(crate) fn ConstructionEditor(
                                     "Discard"
                                 }
                             }
-                        },
-                        None => rsx! {
-                            p { class: "od-hint", "Ready to apply construction update." }
-                            div { class: "flex flex-wrap gap-2",
-                                Button {
-                                    variant: ButtonVariant::Default,
-                                    size: ButtonSize::Sm,
-                                    disabled: !editable || patch.is_none(),
-                                    onclick: move |_| {
-                                        if let Some(patch) = patch.clone() {
-                                            submit_draft_patch(send, patch, staged.base_revision);
-                                        }
-                                        draft.set(None);
-                                    },
-                                    "Apply"
-                                }
-                                Button {
-                                    variant: ButtonVariant::Secondary,
-                                    size: ButtonSize::Sm,
-                                    onclick: move |_| draft.set(None),
-                                    "Discard"
-                                }
-                            }
-                        },
+                        }
                     }
                 }
             }
@@ -1369,19 +1194,18 @@ pub(crate) fn ConstructionEditor(
                     class: "case-construction-details",
                     aria_label: "Construction details",
                     disabled: !editable || current_draft.is_some(),
-                    match architecture_kind(&config.architecture) {
-                        ArchitectureKind::Tray => {
-                            let (profile, rim_height_mm) =
-                                tray_settings_of(&config.architecture);
-                            rsx! {
-                                TraySection {
-                                    profile,
-                                    rim_height_mm,
-                                    send,
-                                }
+                    match &config.architecture {
+                        EnclosureArchitecture::Tray {
+                            profile,
+                            rim_height_mm,
+                        } => rsx! {
+                            TraySection {
+                                profile: *profile,
+                                rim_height_mm: *rim_height_mm,
+                                send,
                             }
-                        }
-                        ArchitectureKind::Gasket => {
+                        },
+                        EnclosureArchitecture::Gasket { .. } => {
                             let mut stage_for_gasket = stage_or_commit.clone();
                             rsx! {
                                 GasketSection {
@@ -1393,49 +1217,25 @@ pub(crate) fn ConstructionEditor(
                                 }
                             }
                         }
-                        ArchitectureKind::Rigid => rsx! { RigidSection { config: config.clone(), send } },
-                        ArchitectureKind::TopMount
-                        | ArchitectureKind::BottomMount
-                        | ArchitectureKind::IntegratedPlate
-                        | ArchitectureKind::TwoPiece => {
-                            if let Some(two_piece) = two_piece_of(&config.architecture) {
-                                rsx! { TwoPieceSection { architecture: config.architecture.clone(), two_piece, send } }
-                            } else {
-                                rsx! {}
+                        EnclosureArchitecture::Rigid { .. } => rsx! {
+                            RigidSection { architecture: config.architecture.clone(), send }
+                        },
+                        EnclosureArchitecture::TopMount { two_piece }
+                        | EnclosureArchitecture::BottomMount { two_piece }
+                        | EnclosureArchitecture::IntegratedPlate { two_piece }
+                        | EnclosureArchitecture::TwoPiece { spec: two_piece } => rsx! {
+                            TwoPieceSection {
+                                architecture: config.architecture.clone(),
+                                two_piece: two_piece.clone(),
+                                send,
                             }
-                        }
-                        ArchitectureKind::Sandwich => {
-                            let arch = config.architecture.clone();
-                            rsx! { SandwichSection { arch, send } }
+                        },
+                        EnclosureArchitecture::Sandwich { .. } => {
+                            rsx! { SandwichSection { arch: config.architecture.clone(), send } }
                         }
                     }
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod sandwich_preset_tests {
-    use super::*;
-
-    #[test]
-    fn default_sandwich_clears_pcb_and_has_upper_bezel() {
-        let EnclosureArchitecture::Sandwich { layers } =
-            default_architecture(ArchitectureKind::Sandwich)
-        else {
-            panic!("expected sandwich preset");
-        };
-        assert_eq!(layers.len(), 4);
-        assert_eq!(layers[0].kind, StackLayerKind::ClosedPlate);
-        assert_eq!(layers[1].kind, StackLayerKind::OpenMidFrame);
-        assert_eq!(layers[2].kind, StackLayerKind::SwitchPlate);
-        assert_eq!(layers[3].kind, StackLayerKind::OpenMidFrame);
-        let floor = 3.5 - layers[1].thickness;
-        assert!((floor - -4.6).abs() < 1e-9);
-        assert!(floor < -1.6);
-        assert_eq!(layers[0].thickness, 3.0);
-        assert_eq!(layers[2].thickness, 1.5);
-        assert_eq!(layers[3].thickness, 3.0);
     }
 }

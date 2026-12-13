@@ -4,7 +4,7 @@
 //! `EnclosureArchitecture::Tray { profile, rim_height_mm }`; the pure helpers
 //! below supply the option labels and the profile-aware rim default.
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
-use super::{MechanicalSettingsPatch, Sender, parametric_slider};
+use super::{Sender, parametric_slider};
 use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_model::model::{EnclosureArchitecture, TrayProfile};
 use boardstudio_web_runtime::MechanicalPreviewPatch;
@@ -40,6 +40,10 @@ pub(crate) fn TraySection(
     send: Sender,
 ) -> Element {
     let preview = try_use_context::<CaseParametricPreviewController>();
+    let arch = EnclosureArchitecture::Tray {
+        profile,
+        rim_height_mm,
+    };
     let options = vec![
         VisualChoice::new(
             TrayProfile::Recessed,
@@ -59,31 +63,33 @@ pub(crate) fn TraySection(
             label: "Tray profile",
             selected: Some(profile),
             options,
-            on_select: move |next| {
-                send.send(MechanicalSettingsPatch::SetArchitecture(tray_with_profile(next)));
-            },
+            on_select: send.arch_commit(&arch, |arch, next| {
+                *arch = tray_with_profile(next);
+            }),
         }
         ToggleField {
             label: "Custom rim height",
             checked: rim_height_mm.is_some(),
-            on_commit: move |enabled: bool| {
-                send.send(MechanicalSettingsPatch::SetArchitecture(
-                    EnclosureArchitecture::Tray {
-                        profile,
-                        rim_height_mm: enabled.then(|| default_rim_height(profile)),
-                    },
-                ));
-            },
+            on_commit: send.arch_commit(&arch, move |arch, enabled: bool| {
+                if let EnclosureArchitecture::Tray { rim_height_mm, .. } = arch {
+                    *rim_height_mm = enabled.then(|| default_rim_height(profile));
+                }
+            }),
         }
         if let Some(rim) = rim_height_mm {
-            {parametric_slider("Rim height", "mm", (0.5, Some(25.0), 0.5), rim, |value| MechanicalPreviewPatch::TrayRimHeightMm(Some(value)), move |value| {
-                    send.send(MechanicalSettingsPatch::SetArchitecture(
-                        EnclosureArchitecture::Tray {
-                            profile,
-                            rim_height_mm: Some(value),
-                        },
-                    ));
-                }, preview)}
+            {parametric_slider(
+                "Rim height",
+                "mm",
+                (0.5, Some(25.0), 0.5),
+                rim,
+                |value| MechanicalPreviewPatch::TrayRimHeightMm(Some(value)),
+                send.arch_commit(&arch, |arch, value| {
+                    if let EnclosureArchitecture::Tray { rim_height_mm, .. } = arch {
+                        *rim_height_mm = Some(value);
+                    }
+                }),
+                preview,
+            )}
         }
     }
 }

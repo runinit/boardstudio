@@ -60,3 +60,45 @@ pub mod shared_viewer {
     pub(crate) use crate::case_viewport::{CaseViewport, CaseViewportSource};
 }
 pub(crate) use boardstudio_web_ui_shared::viewport_3d::camera as viewport_camera;
+
+/// Canonical `MechanicalTarget` and owner ID for a board or physical instance.
+pub(crate) fn mechanical_target_for_parts(
+    board_id: &str,
+    instance_id: Option<&str>,
+) -> (
+    boardstudio_core_mechanical::mechanical::change::MechanicalTarget,
+    String,
+) {
+    use boardstudio_core_mechanical::mechanical::change::MechanicalTarget::{Board, Instance};
+    match instance_id {
+        Some(instance_id) => (
+            Instance {
+                instance_id: instance_id.to_owned(),
+            },
+            instance_id.to_owned(),
+        ),
+        None => (
+            Board {
+                board_id: board_id.to_owned(),
+            },
+            board_id.to_owned(),
+        ),
+    }
+}
+
+/// Canonical `MechanicalTarget` and owner ID for an active workspace [`Scope`].
+pub(crate) fn mechanical_target_for_scope(
+    scope: &boardstudio_application::Scope,
+) -> (
+    boardstudio_core_mechanical::mechanical::change::MechanicalTarget,
+    String,
+) {
+    mechanical_target_for_parts(&scope.board_id, scope.instance_id.as_deref())
+}
+
+/// Canonical `MechanicalTarget` for a physical board instance.
+pub(crate) fn mechanical_target_for_instance(
+    instance_id: &str,
+) -> boardstudio_core_mechanical::mechanical::change::MechanicalTarget {
+    mechanical_target_for_parts("", Some(instance_id)).0
+}

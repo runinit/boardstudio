@@ -732,7 +732,7 @@ fn append_mechanical_rows(
             });
             if gaskets_open {
                 for (idx, g) in assembly.gasket_supports.iter().enumerate() {
-                    let gid = format!("gasket:{}:lower", g.id);
+                    let gid = crate::mechanical_settings::gasket_lower_layer(&g.id);
                     rows.push(Row {
                         id: format!("case-generated:{gid}"),
                         label: format!("Gasket {} · {}", idx + 1, gasket_side(g)),
