@@ -1,7 +1,7 @@
 use crate::layered::brep::{
-    Edge, EdgeCurve, EdgeUse, Point3, Ring, Topology, Vector3, curved_segment_area2,
+    Edge, EdgeCurve, EdgeUse, Face, Point3, Ring, Support, Topology, Vector3, curved_segment_area2,
 };
-use cgmath::InnerSpace;
+use cgmath::{EuclideanSpace, InnerSpace};
 
 pub(in crate::layered) const B_REP_EPS: f64 = 1e-9;
 
@@ -229,4 +229,233 @@ pub(in crate::layered) fn group_planar_loops(
     }
 
     Ok(outers.into_iter().map(|(_, _, rings)| rings).collect())
+}
+
+pub(in crate::layered) fn z_on_plane(origin: Point3, unit_n: Vector3, x: f64, y: f64) -> f64 {
+    if unit_n.y == 0.0 && unit_n.x == 0.0 {
+        origin.z
+    } else {
+        (origin.to_vec().dot(unit_n) - x * unit_n.x - y * unit_n.y) / unit_n.z
+    }
+}
+
+pub(in crate::layered) fn segment_dist_2d(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0. {
+        return (q[0] - a[0]).hypot(q[1] - a[1]);
+    }
+    let t = (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
+    let px = a[0] + t * dx;
+    let py = a[1] + t * dy;
+    (q[0] - px).hypot(q[1] - py)
+}
+
+pub(in crate::layered) fn polyline_distance(p: [f64; 2], polyline: &[[f64; 2]]) -> f64 {
+    if polyline.len() < 2 {
+        return f64::INFINITY;
+    }
+    let mut best = f64::INFINITY;
+    for i in 0..polyline.len() {
+        best = best.min(segment_dist_2d(
+            p,
+            polyline[i],
+            polyline[(i + 1) % polyline.len()],
+        ));
+    }
+    best
+}
+
+pub(in crate::layered) fn segments_cross(
+    a0: [f64; 2],
+    a1: [f64; 2],
+    b0: [f64; 2],
+    b1: [f64; 2],
+) -> bool {
+    let orient = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let d0 = orient(b0, b1, a0);
+    let d1 = orient(b0, b1, a1);
+    let d2 = orient(a0, a1, b0);
+    let d3 = orient(a0, a1, b1);
+    ((d0 > 0.0) != (d1 > 0.0)) && ((d2 > 0.0) != (d3 > 0.0))
+}
+
+pub(in crate::layered) fn bounds(polyline: &[[f64; 2]]) -> [f64; 4] {
+    let mut bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for p in polyline {
+        bounds[0] = bounds[0].min(p[0]);
+        bounds[1] = bounds[1].min(p[1]);
+        bounds[2] = bounds[2].max(p[0]);
+        bounds[3] = bounds[3].max(p[1]);
+    }
+    bounds
+}
+
+pub(in crate::layered) fn bounds_gap(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let dx = (a[0] - b[2]).max(b[0] - a[2]).max(0.0);
+    let dy = (a[1] - b[3]).max(b[1] - a[3]).max(0.0);
+    dx.hypot(dy)
+}
+
+pub(in crate::layered) fn bounds_disjoint(a: [f64; 4], b: [f64; 4]) -> bool {
+    bounds_gap(a, b) > B_REP_EPS
+}
+
+pub(in crate::layered) fn polylines_distance(a: &[[f64; 2]], b: &[[f64; 2]]) -> f64 {
+    if a.len() < 2 || b.len() < 2 {
+        return f64::INFINITY;
+    }
+    // Box separation is a true lower bound: no pair of segments can be closer.
+    let gap = bounds_gap(bounds(a), bounds(b));
+    if gap > B_REP_EPS {
+        return gap;
+    }
+    let mut best = f64::INFINITY;
+    for i in 0..a.len() {
+        let a0 = a[i];
+        let a1 = a[(i + 1) % a.len()];
+        for j in 0..b.len() {
+            let b0 = b[j];
+            let b1 = b[(j + 1) % b.len()];
+            if segments_cross(a0, a1, b0, b1) {
+                return 0.0;
+            }
+            best = best
+                .min(segment_dist_2d(a0, b0, b1))
+                .min(segment_dist_2d(a1, b0, b1))
+                .min(segment_dist_2d(b0, a0, a1))
+                .min(segment_dist_2d(b1, a0, a1));
+        }
+    }
+    best
+}
+
+pub(in crate::layered) fn parity_inside(p: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        if point_in_poly_2d(p, ring) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+pub(in crate::layered) fn segment_contact_point(
+    a0: [f64; 2],
+    a1: [f64; 2],
+    b0: [f64; 2],
+    b1: [f64; 2],
+) -> Option<[f64; 2]> {
+    if segments_cross(a0, a1, b0, b1) {
+        let r = [a1[0] - a0[0], a1[1] - a0[1]];
+        let s = [b1[0] - b0[0], b1[1] - b0[1]];
+        let denom = r[0] * s[1] - r[1] * s[0];
+        if denom.abs() > 1e-18 {
+            let t = (((b0[0] - a0[0]) * s[1] - (b0[1] - a0[1]) * s[0]) / denom).clamp(0.0, 1.0);
+            return Some([a0[0] + t * r[0], a0[1] + t * r[1]]);
+        }
+        return Some([0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])]);
+    }
+    for (p, s0, s1) in [(a0, b0, b1), (a1, b0, b1), (b0, a0, a1), (b1, a0, a1)] {
+        if segment_dist_2d(p, s0, s1) <= B_REP_EPS {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub(in crate::layered) fn polyline_crossing_overlaps_floor(
+    ring: &[[f64; 2]],
+    polygon: &[[f64; 2]],
+    overlaps_above_local_floor: &dyn Fn(f64, f64) -> bool,
+) -> bool {
+    if ring.len() < 2 || polygon.len() < 2 {
+        return false;
+    }
+    if bounds_gap(bounds(ring), bounds(polygon)) > B_REP_EPS {
+        return false;
+    }
+    for i in 0..ring.len() {
+        let a0 = ring[i];
+        let a1 = ring[(i + 1) % ring.len()];
+        for j in 0..polygon.len() {
+            let b0 = polygon[j];
+            let b1 = polygon[(j + 1) % polygon.len()];
+            if let Some(contact) = segment_contact_point(a0, a1, b0, b1)
+                && overlaps_above_local_floor(contact[0], contact[1])
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(in crate::layered) fn face_z_range(face: &Face, topology: &Topology) -> (f64, f64) {
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    for ring in &face.rings {
+        for &edge_use in ring {
+            let edge = &topology.edges[edge_use.index];
+            for vertex in edge.vertices {
+                let z = topology.vertices[vertex].z;
+                low = low.min(z);
+                high = high.max(z);
+            }
+            match edge.curve {
+                EdgeCurve::Line => {}
+                EdgeCurve::Circle {
+                    center,
+                    normal,
+                    ref_x,
+                    radius,
+                    ..
+                } => {
+                    // Full-carrier amplitude is conservative for partial arcs.
+                    let ref_y = normal.cross(ref_x);
+                    let amplitude = radius * ref_x.z.hypot(ref_y.z);
+                    low = low.min(center.z - amplitude);
+                    high = high.max(center.z + amplitude);
+                }
+                EdgeCurve::Ellipse {
+                    center,
+                    normal,
+                    major_axis,
+                    major_radius,
+                    minor_radius,
+                    ..
+                } => {
+                    let minor_axis = normal.cross(major_axis);
+                    let amplitude =
+                        (major_radius * major_axis.z).hypot(minor_radius * minor_axis.z);
+                    low = low.min(center.z - amplitude);
+                    high = high.max(center.z + amplitude);
+                }
+            }
+        }
+    }
+    if let Support::Round {
+        origin,
+        axis,
+        lower: [t0, r0],
+        upper: [t1, r1],
+        ..
+    } = face.support
+    {
+        let radial = (1.0 - axis.z * axis.z).max(0.0).sqrt();
+        let radius = r0.max(r1);
+        let z0 = origin.z + t0 * axis.z;
+        let z1 = origin.z + t1 * axis.z;
+        low = low.min(z0.min(z1) - radius * radial);
+        high = high.max(z0.max(z1) + radius * radial);
+    }
+    (low, high)
 }

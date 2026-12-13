@@ -7,6 +7,7 @@ pub mod bench_timing;
 mod export;
 pub use export::{StepBody, export_step, export_step_bodies, export_stl, export_stl_with_report};
 
+pub mod fx_hash;
 pub mod mesh;
 mod model;
 mod profile;

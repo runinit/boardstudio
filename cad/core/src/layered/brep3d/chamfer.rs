@@ -1,11 +1,13 @@
 //! Exact 3D perimeter beveling (`BodyOp::PerimeterChamfer`) on validated layer shells.
 
-use super::geom::{B_REP_EPS, plane_basis, point_in_poly_2d, project_2d, sample_ring_2d};
+use super::geom::{
+    B_REP_EPS, plane_basis, point_in_poly_2d, project_2d, sample_ring_2d, z_on_plane,
+};
 use crate::layered::brep::{
     Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Ring, Strip, Support, Topology, Vector3,
 };
 use crate::layered::chamfer_geom::inset_ccw_polygon;
-use cgmath::{EuclideanSpace, InnerSpace};
+use cgmath::InnerSpace;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn chamfer_region(
@@ -160,14 +162,6 @@ fn verify_vertical_side_face(face: &Face, id: &str) -> Result<(), String> {
             }
             Ok(())
         }
-    }
-}
-
-fn z_on_plane(origin: Point3, unit_n: Vector3, x: f64, y: f64) -> f64 {
-    if unit_n.y == 0.0 && unit_n.x == 0.0 {
-        origin.z
-    } else {
-        (origin.to_vec().dot(unit_n) - x * unit_n.x - y * unit_n.y) / unit_n.z
     }
 }
 
