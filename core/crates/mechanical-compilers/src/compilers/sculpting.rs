@@ -58,7 +58,5 @@ fn push_warning(diagnostics: &mut Vec<Finding>, code: &str, message: String, tar
 }
 
 fn shell_index(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
-    bodies
-        .iter()
-        .position(|shell| shell.body.effective_role() == role)
+    bodies.iter().position(|shell| shell.body.role == role)
 }

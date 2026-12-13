@@ -104,7 +104,7 @@ pub(super) fn finalize_assembly(
 fn part_descriptor_for_body(case_ir: &CaseIR, config: &MechanicalConfiguration) -> PartDescriptor {
     use boardstudio_model::mechanical::change::MechanicalDimension as D;
     let body = &case_ir.body;
-    let role = body.effective_role();
+    let role = body.role;
     let label = if !body.name.is_empty() && body.name != body.id {
         body.name.clone()
     } else if role == BodyRole::Foam {

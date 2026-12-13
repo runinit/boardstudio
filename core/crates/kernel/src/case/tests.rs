@@ -143,18 +143,34 @@ fn disjoint_outers_are_reported_as_regions() {
     );
     let prepared = prepare(&assembly(body)).unwrap();
     assert_eq!(prepared.bodies[0].regions.len(), 2);
-    assert!(
-        prepared.bodies[0]
-            .regions
-            .iter()
-            .all(|region| region.cavities.is_empty())
-    );
+}
+
+/// Test-only annular rim derivation: the production path lowers gasket cuts to
+/// `BodyOp`s, so this keeps the legacy inset/width geometry check independent.
+fn gasket_ring_profiles(
+    exterior: &[Vec2],
+    gasket: &Gasket,
+    id: &str,
+) -> Result<Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)>, String> {
+    let outer = offset_single(exterior, -gasket.inset, id)?;
+    let inner = offset_single(exterior, -(gasket.inset + gasket.width), id)?;
+    Ok(outer
+        .into_iter()
+        .map(|groove| {
+            let holes = inner
+                .iter()
+                .filter(|inner| inner.iter().all(|&point| polygon_contains(&groove, point)))
+                .cloned()
+                .collect();
+            (groove, holes)
+        })
+        .collect())
 }
 
 #[test]
 fn gasket_ring_bounds_match_inset_and_width() {
     let exterior = rectangle(0.0, 0.0, 40.0, 30.0, false);
-    let profiles = gasket_profiles(
+    let profiles = gasket_ring_profiles(
         &exterior.points,
         &Gasket {
             inset: 0.2,
@@ -199,6 +215,107 @@ fn outer_offset_expands_exteriors_and_validates_amounts() {
             .contains("clearance must be non-negative")
     );
     assert!(offset_outer_contours(&[], 1.0, "body").is_err());
+}
+
+#[test]
+fn offset_contours_at_zero_clearance_preserves_winding_and_rejects_bad_topologies() {
+    // Zero clearance cleans and groups exactly like `prepare`: reversed input
+    // winding is fixed while geometry and fractional coordinates survive.
+    let mut reversed = rectangle(0.0, 0.0, 30.0, 20.0, false);
+    reversed.points.reverse();
+    let out = offset_contours(std::slice::from_ref(&reversed), 0.0, "case-a").unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(!out[0].hole);
+    assert_eq!(out[0].points.len(), 4);
+    assert!((area(&out[0].points) - 600.0).abs() < 0.01);
+
+    let fractional = Contour {
+        points: vec![
+            Vec2 {
+                x: 0.0004,
+                y: 0.0007,
+            },
+            Vec2 {
+                x: 10.0004,
+                y: 0.0007,
+            },
+            Vec2 {
+                x: 10.0004,
+                y: 10.0007,
+            },
+            Vec2 {
+                x: 0.0004,
+                y: 10.0007,
+            },
+        ],
+        hole: false,
+    };
+    let out = offset_contours(&[fractional], 0.0, "case-a").unwrap();
+    assert!(out[0].points.iter().any(|point| point.x == 0.0004));
+
+    // Crossed exteriors and orphan holes are rejected by the shared profile
+    // validation instead of silently becoming solid material.
+    let crossed = Contour {
+        points: [[0., 0.], [8., 8.], [0., 8.], [6., 0.]]
+            .map(|[x, y]| Vec2 { x, y })
+            .to_vec(),
+        hole: false,
+    };
+    assert!(
+        offset_contours(&[crossed], 0.0, "case-a")
+            .unwrap_err()
+            .contains("case-a")
+    );
+    let orphan = rectangle(18.0, 4.0, 3.0, 6.0, true);
+    assert!(
+        offset_contours(
+            &[rectangle(0.0, 0.0, 20.0, 20.0, false), orphan],
+            0.0,
+            "case-a"
+        )
+        .unwrap_err()
+        .contains("hole outside its exterior")
+    );
+}
+
+#[test]
+fn offset_contours_bounds_miters_on_concave_and_sharp_contours() {
+    let contour = Contour {
+        points: vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 20.0, y: 0.0 },
+            Vec2 { x: 20.0, y: 20.0 },
+            Vec2 { x: 10.1, y: 1.0 },
+            Vec2 { x: 0.0, y: 20.0 },
+        ],
+        hole: false,
+    };
+    let out = offset_contours(&[contour], 1.0, "case-a").unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(area(&out[0].points) > 210.0);
+    assert!(
+        out[0]
+            .points
+            .iter()
+            .all(|point| point.x.abs() < 30.0 && point.y.abs() < 30.0)
+    );
+}
+
+#[test]
+fn offset_contours_bevels_near_straight_vertices() {
+    let contour = Contour {
+        points: vec![
+            Vec2 { x: 0.0, y: 0.0 },
+            Vec2 { x: 10.0, y: 0.0 },
+            Vec2 { x: 20.0, y: 0.001 },
+            Vec2 { x: 20.0, y: 10.0 },
+            Vec2 { x: 0.0, y: 10.0 },
+        ],
+        hole: false,
+    };
+    let out = offset_contours(&[contour], 0.2, "case-a").unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(out[0].points.iter().all(|point| point.x.abs() < 21.0));
 }
 
 #[test]

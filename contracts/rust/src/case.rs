@@ -959,23 +959,19 @@ pub struct CaseBody {
 }
 
 impl CaseBody {
-    pub fn effective_role(&self) -> BodyRole {
-        self.role
-    }
-
     /// Whether this body is a flat switch plate (no hanging enclosure walls).
     ///
     /// Rigid integrated plate frames carry `BodyRole::Plate` with positive
     /// `wall_height` (or walled shell/cavity ops), so they behave as a lid
     /// shell rather than a flat sheet.
     pub fn is_flat_plate(&self) -> bool {
-        self.effective_role() == BodyRole::Plate && !self.plate_has_walls()
+        self.role == BodyRole::Plate && !self.plate_has_walls()
     }
 
     /// Whether this body is a lid-like shell whose walls hang below a top
     /// roof slab (`BodyRole::TopCase`, or `BodyRole::Plate` with walls).
     pub fn is_lid_shell(&self) -> bool {
-        match self.effective_role() {
+        match self.role {
             BodyRole::TopCase => true,
             BodyRole::Plate => self.plate_has_walls(),
             _ => false,
@@ -1101,7 +1097,6 @@ pub struct PreparedCaseIR {
 pub struct PreparedCaseRegion {
     pub outer: Vec<Vec2>,
     pub holes: Vec<Vec<Vec2>>,
-    pub cavities: Vec<Vec<Vec2>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1179,5 +1174,21 @@ mod tests {
         };
         assert!(!top_case.is_flat_plate());
         assert!(top_case.is_lid_shell());
+    }
+
+    #[test]
+    fn missing_role_defaults_to_plate_and_ignores_legacy_kind() {
+        // Pre-cutover documents carried `kind` instead of a typed `role`. The
+        // field is simply absent from the new shape, so serde's `#[default]`
+        // must resolve it to `Plate`; `kind` stays an ignored unknown field and
+        // is intentionally not mapped onto `role`.
+        let legacy = json!({
+            "id": "old", "name": "Old", "boardId": "main", "kind": "tray",
+            "thickness": 2.0,
+            "wallHeight": 12.0, "z": 0.0
+        });
+        let body: CaseBody = serde_json::from_value(legacy).unwrap();
+        assert_eq!(body.role, BodyRole::Plate);
+        assert_eq!(body.wall_height, Some(12.0));
     }
 }

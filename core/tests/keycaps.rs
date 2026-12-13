@@ -84,7 +84,7 @@ fn case_walls_are_checked_over_full_travel_and_ignore_stale_cases() {
             Vec2 { x: -r, y: r },
         ]
     };
-    let cases=PreparedCaseAssemblyIR{revision:document.revision,bodies:vec![PreparedCaseIR{revision:document.revision,body:serde_json::from_value(json!({"id":"wall","name":"Wall","boardId":"board","kind":"tray","outlineIds":[],"thickness":2,"clearance":0,"wallHeight":12,"z":0})).unwrap(),regions:vec![PreparedCaseRegion{outer:square(25.0),holes:vec![],cavities:vec![square(8.0)]}]}]};
+    let cases=PreparedCaseAssemblyIR{revision:document.revision,bodies:vec![PreparedCaseIR{revision:document.revision,body:serde_json::from_value(json!({"id":"wall","name":"Wall","boardId":"board","kind":"tray","outlineIds":[],"thickness":2,"clearance":0,"wallHeight":12,"z":0})).unwrap(),regions:vec![PreparedCaseRegion{outer:square(25.0),holes:vec![]}]}]};
     assert!(
         resolve(document.clone(), Some(cases.clone()))
             .findings

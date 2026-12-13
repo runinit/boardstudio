@@ -342,7 +342,7 @@ fn inventory_production_body_ops() {
             let entry = format!(
                 "{scenario} :: {} (role={:?}, has_pcb_source={}, ops={})",
                 body.id,
-                body.effective_role(),
+                body.role,
                 body.pcb_source.is_some(),
                 body.ops.len(),
             );

@@ -1027,7 +1027,6 @@ mod tests {
             regions: vec![PreparedCaseRegion {
                 outer,
                 holes: vec![],
-                cavities: vec![],
             }],
         };
         let details = BodyDetails::new(&prepared);

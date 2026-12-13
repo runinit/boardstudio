@@ -424,7 +424,7 @@ pub(super) fn preview_ops(input: &PreparedCaseIR, ops: &[BodyOp]) -> Option<Vec<
     let mut profiles = PrefixCache::new();
     let layers = bands(&heights, &features, &mut profiles)?;
     validate_blind_ops_preview(
-        input.body.effective_role(),
+        input.body.role,
         ops,
         &features,
         &heights,

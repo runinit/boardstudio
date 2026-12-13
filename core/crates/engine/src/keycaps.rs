@@ -543,7 +543,6 @@ mod tests {
             regions: vec![PreparedCaseRegion {
                 outer: outer.to_vec(),
                 holes: vec![],
-                cavities: vec![cavity.to_vec()],
             }],
         };
         let stock = |id: &str, low, high, holes| BodyOp::Extrude {
@@ -561,8 +560,7 @@ mod tests {
             z_max: 8.,
             semantic: None,
         };
-        let mut lowered = base.clone();
-        lowered.regions[0].cavities.clear();
+        let lowered = base.clone();
         for ops in [
             vec![stock("bottom-stock:0", 0., 8., vec![]), pocket],
             vec![

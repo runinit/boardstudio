@@ -421,7 +421,7 @@ pub fn body_by_role(assembly: &MechanicalAssembly, role: BodyRole) -> &CaseIR {
         .case
         .bodies
         .iter()
-        .find(|entry| entry.body.effective_role() == role)
+        .find(|entry| entry.body.role == role)
         .unwrap_or_else(|| panic!("expected body with role {role:?}"))
 }
 

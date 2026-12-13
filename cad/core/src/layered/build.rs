@@ -567,7 +567,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let (features, heights) = lower_layered_ops(layered_ops)?;
     let bands = sweep_bands(&heights, &features)?;
     validate_blind_ops_stock(
-        input.body.effective_role(),
+        input.body.role,
         layered_ops,
         &features,
         &heights,

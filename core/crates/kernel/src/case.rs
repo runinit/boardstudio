@@ -5,8 +5,8 @@
 use crate::geometry::automatic::fillet_case_ring;
 use crate::geometry2d::polygon_path;
 use crate::model::{
-    CaseAssemblyIR, CaseBody, CaseIR, Contour, ExactRing, Gasket, PreparedCaseAssemblyIR,
-    PreparedCaseIR, PreparedCaseRegion, Vec2,
+    CaseAssemblyIR, CaseBody, CaseIR, Contour, ExactRing, PreparedCaseAssemblyIR, PreparedCaseIR,
+    PreparedCaseRegion, Vec2,
 };
 use boardstudio_contracts::{
     MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
@@ -62,7 +62,6 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
     validate_body(ir)?;
     // pcb_source bodies: regions filled from contours (outer/holes only).
     if let Some(source) = &ir.body.pcb_source {
-        let _ = source;
         if ir.body.thickness <= 0.0 || !ir.body.thickness.is_finite() {
             return Err(format!(
                 "Case body '{}' thickness must be positive",
@@ -72,21 +71,18 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
         if ir.body.z.is_some_and(|z| !z.is_finite()) {
             return Err(format!("Case body '{}' z must be finite", ir.body.id));
         }
-        // validate drills
-        if let Some(source) = &ir.body.pcb_source {
-            for drill in &source.drills {
-                if !drill.at.x.is_finite() || !drill.at.y.is_finite() {
-                    return Err(format!(
-                        "Case body '{}' drill '{}' has invalid coordinate",
-                        ir.body.id, drill.id
-                    ));
-                }
-                if !drill.diameter.is_finite() || drill.diameter <= 0.0 {
-                    return Err(format!(
-                        "Case body '{}' drill '{}' diameter must be positive",
-                        ir.body.id, drill.id
-                    ));
-                }
+        for drill in &source.drills {
+            if !drill.at.x.is_finite() || !drill.at.y.is_finite() {
+                return Err(format!(
+                    "Case body '{}' drill '{}' has invalid coordinate",
+                    ir.body.id, drill.id
+                ));
+            }
+            if !drill.diameter.is_finite() || drill.diameter <= 0.0 {
+                return Err(format!(
+                    "Case body '{}' drill '{}' diameter must be positive",
+                    ir.body.id, drill.id
+                ));
             }
         }
         let regions = if ir.contours.is_empty() {
@@ -94,11 +90,7 @@ fn prepare_body(ir: &CaseIR) -> Result<PreparedCaseIR, String> {
         } else {
             group_outer_and_holes(&ir.contours, &ir.body.id)?
                 .into_iter()
-                .map(|(outer, holes)| PreparedCaseRegion {
-                    outer,
-                    holes,
-                    cavities: Vec::new(),
-                })
+                .map(|(outer, holes)| PreparedCaseRegion { outer, holes })
                 .collect()
         };
         return Ok(PreparedCaseIR {
@@ -197,36 +189,8 @@ fn clean_unoffset_contours(
 type ProfileRegion = (Vec<Vec2>, Vec<Vec<Vec2>>);
 type ExactProfileRegion = (ExactRing, Vec<ExactRing>);
 
-/// Derive the annular rim cuts shared by legacy preparation and BodyOp lowering.
-pub fn gasket_profiles(
-    exterior: &[Vec2],
-    gasket: &Gasket,
-    id: &str,
-) -> Result<Vec<ProfileRegion>, String> {
-    let outer = offset_single(exterior, -gasket.inset, id)?;
-    let inner = offset_single(exterior, -(gasket.inset + gasket.width), id)?;
-    Ok(outer
-        .into_iter()
-        .map(|groove| {
-            let holes = inner
-                .iter()
-                .filter(|inner| inner.iter().all(|&point| polygon_contains(&groove, point)))
-                .cloned()
-                .collect();
-            (groove, holes)
-        })
-        .collect())
-}
-
-pub fn fillet_profile(
-    exterior: &[Vec2],
-    cuts: &[Vec<Vec2>],
-    owner: &[Vec2],
-    radius: f64,
-    round_exterior: bool,
-) -> Option<ProfileRegion> {
-    fillet_profile_impl(exterior, cuts, owner, radius, round_exterior, false)
-        .map(|(sampled, _)| sampled)
+pub fn fillet_profile(exterior: &[Vec2], cuts: &[Vec<Vec2>], radius: f64) -> Option<ProfileRegion> {
+    fillet_profile_impl(exterior, cuts, radius, false).map(|(sampled, _)| sampled)
 }
 
 /// Fillet a profile for BodyOp lowering while keeping the original samples for
@@ -235,38 +199,27 @@ pub fn fillet_profile(
 pub fn fillet_profile_with_arcs(
     exterior: &[Vec2],
     cuts: &[Vec<Vec2>],
-    owner: &[Vec2],
     radius: f64,
-    round_exterior: bool,
 ) -> Option<(ProfileRegion, ExactProfileRegion)> {
-    let (sampled, exact) =
-        fillet_profile_impl(exterior, cuts, owner, radius, round_exterior, true)?;
+    let (sampled, exact) = fillet_profile_impl(exterior, cuts, radius, true)?;
     Some((sampled, exact?))
 }
 
 fn fillet_profile_impl(
     exterior: &[Vec2],
     cuts: &[Vec<Vec2>],
-    owner: &[Vec2],
     radius: f64,
-    round_exterior: bool,
     keep_arcs: bool,
 ) -> Option<(ProfileRegion, Option<ExactProfileRegion>)> {
     let input_exterior = exterior;
     let exterior = polygon_path(exterior);
     let cuts: Vec<_> = cuts.iter().map(|cut| polygon_path(cut)).collect();
-    let owner = round_exterior.then(|| polygon_path(owner));
     // The edge clamp handles neighboring corners. Close, nonadjacent edges
     // can still cross, so reduce the radius until the entire profile fits.
     for attempt in 0..8 {
         let radius = radius * 0.5_f64.powi(attempt);
-        let mut exact_outer = ExactRing::default();
         let mut exact_holes = Vec::new();
-        let outer = if round_exterior {
-            fillet_case_ring(&exterior, radius, keep_arcs.then_some(&mut exact_outer))
-        } else {
-            exterior.clone()
-        };
+        let outer = exterior.clone();
         let holes: Vec<_> = cuts
             .iter()
             .map(|cut| {
@@ -278,9 +231,7 @@ fn fillet_profile_impl(
                 sampled
             })
             .collect();
-        if normalize_case_profile_region(&outer, &holes).is_ok()
-            && owner.as_ref().is_none_or(|_| true)
-        {
+        if normalize_case_profile_region(&outer, &holes).is_ok() {
             let points = |path: Vec<[f64; 2]>| {
                 path.into_iter()
                     .map(|[x, y]| Vec2 { x, y })
@@ -291,11 +242,7 @@ fn fillet_profile_impl(
                 holes.into_iter().map(points).collect::<Vec<_>>(),
             );
             let exact = keep_arcs.then(|| {
-                if !round_exterior {
-                    exact_outer = ExactRing::from_polygon(input_exterior);
-                } else if exact_outer.validate().is_err() {
-                    exact_outer = ExactRing::from_polygon(&sampled.0);
-                }
+                let exact_outer = ExactRing::from_polygon(input_exterior);
                 for (exact, polygon) in exact_holes.iter_mut().zip(&sampled.1) {
                     if exact.validate().is_err() {
                         *exact = ExactRing::from_polygon(polygon);
@@ -348,33 +295,6 @@ fn validate_body(ir: &CaseIR) -> Result<(), String> {
     if body.z.is_some_and(|z| !z.is_finite()) {
         return Err(format!("Case body '{id}' z must be finite"));
     }
-    Ok(())
-}
-
-pub fn validate_gasket(
-    id: &str,
-    gasket: &Gasket,
-    wall_thickness: f64,
-    wall_height: f64,
-) -> Result<(), String> {
-    if !gasket.inset.is_finite()
-        || !gasket.width.is_finite()
-        || !gasket.depth.is_finite()
-        || gasket.inset < 0.0
-        || gasket.width <= 0.0
-        || gasket.depth <= 0.0
-        || gasket.inset + gasket.width >= wall_thickness
-        || gasket.depth >= wall_height
-    {
-        return Err(format!(
-            "Case body '{id}' gasket groove must fit within the wall rim"
-        ));
-    }
-    Ok(())
-}
-
-/// Validates authored body details independently of the source contours.
-pub fn validate_features_and_openings(_body: &CaseBody) -> Result<(), String> {
     Ok(())
 }
 

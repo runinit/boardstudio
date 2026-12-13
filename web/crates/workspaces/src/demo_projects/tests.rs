@@ -572,7 +572,7 @@ fn split42_wireless_complete_fixture_resolves_mcu_display_switches_and_battery()
         .case
         .bodies
         .iter()
-        .find(|entry| entry.body.effective_role() == BodyRole::TopCase)
+        .find(|entry| entry.body.role == BodyRole::TopCase)
         .expect("top-case");
     let outers_containing = top_case
         .contours
@@ -790,17 +790,11 @@ fn split42_switches_cleanly_across_all_five_curated_presets() {
             "{label}: blocked: {:?}",
             assembly.diagnostics
         );
-        let prepared = boardstudio_core_kernel::case::prepare(&assembly.case)
+        // `prepare` validates every resolved BodyOp body. Legacy region
+        // cavities no longer exist on `PreparedCaseRegion`; cuts are read from
+        // ops, so there is no separate projection left to assert.
+        boardstudio_core_kernel::case::prepare(&assembly.case)
             .unwrap_or_else(|err| panic!("{label}: case::prepare failed: {err}"));
-        for body in &prepared.bodies {
-            if !body.body.ops.is_empty() {
-                assert!(
-                    body.regions.iter().all(|r| r.cavities.is_empty()),
-                    "{label}: BodyOp body '{}' must not carry legacy region cavities",
-                    body.body.id
-                );
-            }
-        }
     }
 }
 

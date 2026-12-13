@@ -598,7 +598,7 @@ pub(super) fn flat_shell(
         None,
         contours.clone(),
     );
-    builder.extrude_band("shell-stock", &contours, z, z + thickness, None)?;
+    builder.extrude_band("shell-stock", &contours, z, z + thickness)?;
     let body = builder.build();
     Ok(body)
 }
@@ -631,7 +631,7 @@ pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result
         Some(wall_thickness),
         contours.clone(),
     );
-    builder.extrude_band("shell-stock", &contours, z, wall_top + thickness, None)?;
+    builder.extrude_band("shell-stock", &contours, z, wall_top + thickness)?;
     if wall_top > z {
         for (i, (outer, _)) in crate::case::group_outer_and_holes(&contours, id)?
             .into_iter()
@@ -712,9 +712,8 @@ pub(super) fn filleted_cavity_rings(
     id: &str,
 ) -> Result<Vec<ExactRing>, String> {
     let raw = crate::case::offset_polygon(outer, -wall_thickness, id)?;
-    let filleted = radius.and_then(|radius| {
-        crate::case::fillet_profile_with_arcs(outer, &raw, outer, radius, false)
-    });
+    let filleted =
+        radius.and_then(|radius| crate::case::fillet_profile_with_arcs(outer, &raw, radius));
     Ok(match filleted {
         Some(((_, sampled), (_, exact))) => sampled
             .iter()
@@ -806,7 +805,7 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
         let final_holes = if let Some(radius) = cavity_corner_radius
             && !region_holes.is_empty()
         {
-            crate::case::fillet_profile(&outer.points, &region_holes, &outer.points, radius, false)
+            crate::case::fillet_profile(&outer.points, &region_holes, radius)
                 .map_or(region_holes, |(_, rounded)| rounded)
         } else {
             region_holes

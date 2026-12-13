@@ -1024,7 +1024,6 @@ fn rotated_rounded_pcb_outlines_with_edge_drills_preserve_tangent_junctions() {
             regions: vec![PreparedCaseRegion {
                 outer,
                 holes: vec![],
-                cavities: vec![],
             }],
         };
         let model = crate::layered::build_layered_case(&input)
@@ -1158,7 +1157,6 @@ fn rounded_kicad_precision_pcb_outlines_with_edge_drills_build_cleanly() {
             regions: vec![PreparedCaseRegion {
                 outer,
                 holes: vec![],
-                cavities: vec![],
             }],
         };
         let model = crate::layered::build_layered_case(&input)

@@ -432,7 +432,7 @@ impl<'a> MechanicalResolver<'a> {
             .case
             .bodies
             .iter_mut()
-            .filter(|entry| entry.body.effective_role() == BodyRole::Plate)
+            .filter(|entry| entry.body.role == BodyRole::Plate)
         {
             let (plate_bottom, plate_top) = datums::plate_stock_range(&body_ir.body);
             let plate_paths = crate::geometry2d::paths(&body_ir.contours);
@@ -506,7 +506,7 @@ impl<'a> MechanicalResolver<'a> {
             .case
             .bodies
             .iter()
-            .find(|entry| entry.body.effective_role() == BodyRole::Plate)?;
+            .find(|entry| entry.body.role == BodyRole::Plate)?;
         let mut resolved = plate.contours.clone();
         let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
         let spans_plate =
@@ -561,7 +561,7 @@ impl<'a> MechanicalResolver<'a> {
                     .case
                     .bodies
                     .iter()
-                    .any(|entry| entry.body.effective_role() == BodyRole::TopCase)
+                    .any(|entry| entry.body.role == BodyRole::TopCase)
             {
                 (
                     self.config.plate_to_pcb,

@@ -140,7 +140,7 @@ fn ops_top_seed(harness: &Harness, z_base: f64) -> CaseIR {
         harness.contours.clone(),
     );
     shell
-        .extrude_band("shell-stock", &harness.contours, z_base, z_base + 8.0, None)
+        .extrude_band("shell-stock", &harness.contours, z_base, z_base + 8.0)
         .expect("seed top stock");
     shell.build()
 }
@@ -171,7 +171,7 @@ fn empty_attachments_emit_nothing() {
     let (assembly, _) = resolve_with(|_| {});
     assert!(
         assembly.case.bodies.iter().all(|body| !matches!(
-            body.body.effective_role(),
+            body.body.role,
             BodyRole::Weight | BodyRole::Badge | BodyRole::PortInsert | BodyRole::SidePanel
         )),
         "no attachment bodies without attachments"
@@ -807,7 +807,7 @@ fn port_insert_without_a_seam_warns_and_omits_the_shell() {
             .case
             .bodies
             .iter()
-            .all(|body| body.body.effective_role() != BodyRole::PortInsert),
+            .all(|body| body.body.role != BodyRole::PortInsert),
         "no unsettled shell without a seam"
     );
     assert_prepares(&assembly);

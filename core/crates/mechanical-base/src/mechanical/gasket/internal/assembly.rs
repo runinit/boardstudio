@@ -739,7 +739,6 @@ impl InternalGasket<'_> {
             &top_contours,
             env.parting,
             env.parting + env.top_height,
-            None,
         )?;
         let radius = dfm::cavity_corner_radius(self.config, "top-case", env.top_height);
         self.subtract_key_window(&mut top, &outer_contours, radius, env)?;
@@ -804,9 +803,8 @@ impl InternalGasket<'_> {
             if owned.is_empty() {
                 continue;
             }
-            let filleted = radius.and_then(|r| {
-                crate::case::fillet_profile_with_arcs(&ring.points, &owned, &ring.points, r, false)
-            });
+            let filleted =
+                radius.and_then(|r| crate::case::fillet_profile_with_arcs(&ring.points, &owned, r));
             let (sampled, exact) = match filleted {
                 Some(((_, sampled), (_, exact))) => (sampled, exact),
                 None => (owned, Vec::new()),
@@ -871,7 +869,6 @@ impl InternalGasket<'_> {
             &top_contours,
             env.parting,
             env.parting + env.top_height,
-            None,
         )?;
         let radius = dfm::cavity_corner_radius(self.config, "top-case", env.top_height);
         self.subtract_key_window(&mut top, &outer_contours, radius, env)?;

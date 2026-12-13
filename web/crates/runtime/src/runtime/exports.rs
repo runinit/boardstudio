@@ -633,7 +633,7 @@ const COST_PER_OPERATION_MS: f64 = 0.006;
 
 fn body_role_affinity(body: &PreparedCaseIR, capacity: usize) -> usize {
     // Keep the same role on the same worker even when other roles disappear on edit.
-    let affinity = match body.body.effective_role() {
+    let affinity = match body.body.role {
         BodyRole::BottomCase => 0,
         BodyRole::TopCase | BodyRole::MidLayer => 1,
         BodyRole::GasketElement => {

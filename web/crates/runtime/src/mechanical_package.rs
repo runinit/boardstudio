@@ -122,7 +122,7 @@ pub(crate) fn case_body_role(assembly: &MechanicalAssembly, body: &CaseIR) -> Bo
         .iter()
         .find(|descriptor| descriptor.id == body.body.id)
         .map(|descriptor| descriptor.role)
-        .unwrap_or_else(|| body.body.effective_role())
+        .unwrap_or_else(|| body.body.role)
 }
 
 #[derive(serde::Serialize)]

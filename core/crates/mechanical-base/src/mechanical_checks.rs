@@ -847,7 +847,7 @@ mod tests {
             vec![outer.clone(), hole.clone()],
         );
         builder
-            .extrude_band("shell-stock", &[outer, hole], -4.6, 5.0, None)
+            .extrude_band("shell-stock", &[outer, hole], -4.6, 5.0)
             .expect("shell stock extrudes");
         builder.subtract_prism(
             "cavity:0:0",

@@ -202,7 +202,7 @@ fn body_accepts_boss(body: Option<&CaseIR>, config: &MechanicalConfiguration) ->
     let Some(body) = body else {
         return false;
     };
-    let role = body.body.effective_role();
+    let role = body.body.role;
     if role == BodyRole::BottomCase && super::rules::uses_sheet_bottom(config) {
         return false;
     }
@@ -1056,7 +1056,6 @@ mod tests {
                 &[rectangle(0.0, 0.0, 60.0, 40.0)],
                 z_base,
                 stock_top,
-                None,
             )
             .unwrap();
         shell.build()

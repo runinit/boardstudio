@@ -210,24 +210,49 @@ fn panel_host(bodies: &[CaseIR], panel_id: &str) -> Option<usize> {
     })
 }
 
+/// Union of the additive stock `Extrude` spans that build a shell.
+fn stock_extrude_span(ops: &[BodyOp]) -> Option<(f64, f64)> {
+    let mut span: Option<(f64, f64)> = None;
+    for op in ops {
+        if let BodyOp::Extrude { z_min, z_max, .. } = op
+            && z_min.is_finite()
+            && z_max.is_finite()
+            && z_max > z_min
+        {
+            span = Some(match span {
+                Some((lo, hi)) => (lo.min(*z_min), hi.max(*z_max)),
+                None => (*z_min, *z_max),
+            });
+        }
+    }
+    span
+}
+
+/// Wall Z band for cross-bores, derived from the stock `Extrude` spans and the
+/// body role. A top case carries its roof slab in the top `thickness` of the
+/// stock, so its walls sit below it; trays and bottom cases carry their floor
+/// slab at the bottom and walls above it. Flat stock with no wall band falls
+/// back to the whole extrusion.
 fn bore_stock_band(body: &CaseBody) -> Option<(f64, f64)> {
-    let base = body.z.unwrap_or(0.0);
+    let (stock_lo, stock_hi) = stock_extrude_span(&body.ops).or_else(|| {
+        let base = body.z?;
+        let top = base + body.thickness + body.wall_height.unwrap_or(0.0);
+        (top > base).then_some((base, top))
+    })?;
     let thickness = body.thickness;
-    let wall = if body.is_flat_plate() {
-        0.0
+    if !thickness.is_finite() || thickness <= 0.0 {
+        return None;
+    }
+    let (wall_lo, wall_hi) = if body.is_lid_shell() {
+        (stock_lo, stock_hi - thickness)
     } else {
-        body.wall_height.unwrap_or(0.0)
+        (body.z.unwrap_or(stock_lo) + thickness, stock_hi)
     };
-    let (wall_z_min, wall_z_max) = if body.is_lid_shell() {
-        (base, base + wall)
+    if wall_hi > wall_lo {
+        Some((wall_lo, wall_hi))
     } else {
-        (base + thickness, base + thickness + wall)
-    };
-    Some(if wall_z_max > wall_z_min {
-        (wall_z_min, wall_z_max)
-    } else {
-        (base, base + thickness)
-    })
+        Some((stock_lo, stock_hi))
+    }
 }
 
 struct BoreSpan {
@@ -412,5 +437,77 @@ pub(super) fn apply_side_panel_cross_bores(
                 semantic: Some(FeatureSemantic::CrossBore),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bore_stock_band;
+    use crate::model::{BodyOp, BodyRole, CaseBody, ExactRing};
+
+    fn extrude(id: &str, z_min: f64, z_max: f64) -> BodyOp {
+        BodyOp::Extrude {
+            id: id.into(),
+            outer: ExactRing::default(),
+            holes: vec![],
+            z_min,
+            z_max,
+            semantic: None,
+        }
+    }
+
+    fn cavity(id: &str, z_min: f64, z_max: f64) -> BodyOp {
+        BodyOp::SubtractPrism {
+            id: id.into(),
+            ring: ExactRing::default(),
+            z_min,
+            z_max,
+            semantic: None,
+        }
+    }
+
+    #[test]
+    fn lid_wall_band_sits_below_the_roof_slab() {
+        let body = CaseBody {
+            role: BodyRole::TopCase,
+            thickness: 2.0,
+            z: Some(2.0),
+            wall_height: Some(6.0),
+            ops: vec![
+                extrude("shell-stock:0", 2.0, 10.0),
+                cavity("cavity:0:0", 2.0, 8.0),
+            ],
+            ..CaseBody::default()
+        };
+        // Roof slab is the top 2 mm; bores must stay in the walls below it.
+        assert_eq!(bore_stock_band(&body), Some((2.0, 8.0)));
+    }
+
+    #[test]
+    fn bottom_wall_band_sits_above_the_floor_slab() {
+        let body = CaseBody {
+            role: BodyRole::BottomCase,
+            thickness: 2.0,
+            z: Some(0.0),
+            wall_height: Some(8.0),
+            ops: vec![
+                extrude("shell-stock:0", 0.0, 10.0),
+                cavity("cavity:0:0", 2.0, 10.0),
+            ],
+            ..CaseBody::default()
+        };
+        assert_eq!(bore_stock_band(&body), Some((2.0, 10.0)));
+    }
+
+    #[test]
+    fn flat_stock_without_walls_uses_the_whole_extrusion() {
+        let body = CaseBody {
+            role: BodyRole::Plate,
+            thickness: 2.0,
+            z: Some(0.0),
+            ops: vec![extrude("plate:0", 0.0, 2.0)],
+            ..CaseBody::default()
+        };
+        assert_eq!(bore_stock_band(&body), Some((0.0, 2.0)));
     }
 }

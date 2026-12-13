@@ -34,7 +34,8 @@ fn full_turn(sweep: f64) -> bool {
 pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let body = &input.body;
     let source = body.pcb_source.as_ref().ok_or("PCB source is missing")?;
-    if let Some(op) = body.ops.first() {
+    if !body.ops.is_empty() {
+        let op = &body.ops[0];
         return Err(format!(
             "PCB '{}' cannot combine pcb_source with op '{}'",
             body.id,

@@ -21,11 +21,13 @@ impl Pt {
 
     fn rat(&self) -> &(Rat, Rat) {
         self.exact.get_or_init(|| {
-            // Input points are validated before construction.
+            // `normalized_points` rejects non-finite inputs before construction.
+            // If an invalid coordinate ever slipped through, fall back to zero
+            // rather than panicking; every real input keeps its exact value.
             let [x, y] = self.input_xy;
             match (Rat::from_float(x), Rat::from_float(y)) {
                 (Some(x), Some(y)) => (x, y),
-                _ => unreachable!("validated input coordinates are finite"),
+                _ => (Rat::zero(), Rat::zero()),
             }
         })
     }

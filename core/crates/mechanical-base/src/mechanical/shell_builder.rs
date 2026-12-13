@@ -130,7 +130,7 @@ impl ShellBuilder {
                 let raw_inner = offset_polygon(&outer, -wall_thickness, &id)?;
                 let (inner, exact) = if let Some(radius) = cavity_corner_radius {
                     if let Some(((_, sampled), (_, exact_rings))) =
-                        fillet_profile_with_arcs(&outer, &raw_inner, &outer, radius, false)
+                        fillet_profile_with_arcs(&outer, &raw_inner, radius)
                     {
                         (sampled, exact_rings)
                     } else {
@@ -238,7 +238,6 @@ impl ShellBuilder {
         contours: &[Contour],
         z_min: f64,
         z_max: f64,
-        hole_fillet_radius: Option<f64>,
     ) -> Result<&mut Self, String> {
         if z_max <= z_min {
             return Ok(self);
@@ -250,7 +249,6 @@ impl ShellBuilder {
             let outer_ring = ExactRing::from_polygon(&outer);
             let hole_rings: Vec<ExactRing> =
                 holes.iter().map(|h| ExactRing::from_polygon(h)).collect();
-            let _ = hole_fillet_radius;
             let base = unique_op_id(&self.ops, &format!("{id_prefix}:{i}"));
             self.ops.push(BodyOp::Extrude {
                 id: base,
@@ -267,8 +265,7 @@ impl ShellBuilder {
     /// Append a pre-built `BodyOp` verbatim (used for feature-op emission
     /// already lowered elsewhere so their IDs survive).
     pub fn push_op(&mut self, op: BodyOp) {
-        let id = op.id().to_string();
-        let base = unique_op_id(&self.ops, &id);
+        let base = unique_op_id(&self.ops, op.id());
         let op = match op {
             BodyOp::Extrude {
                 outer,
@@ -360,88 +357,73 @@ impl ShellBuilder {
                 z_max,
                 semantic,
             },
-            other => {
-                // `push_op` is only for stock and feature ops; unreachable for
-                // anything else, so keep the distinct non-stock ops verbatim.
-                let id = base;
-                match other {
-                    BodyOp::StepRabbet {
-                        ring,
-                        z_min,
-                        z_max,
-                        inset,
-                        semantic,
-                        ..
-                    } => BodyOp::StepRabbet {
-                        id,
-                        ring,
-                        z_min,
-                        z_max,
-                        inset,
-                        semantic,
-                    },
-                    BodyOp::ClipPlane {
-                        origin,
-                        normal,
-                        semantic,
-                        ..
-                    } => BodyOp::ClipPlane {
-                        id,
-                        origin,
-                        normal,
-                        semantic,
-                    },
-                    BodyOp::CrossBore {
-                        origin,
-                        axis,
-                        radius,
-                        depth,
-                        semantic,
-                        ..
-                    } => BodyOp::CrossBore {
-                        id,
-                        origin,
-                        axis,
-                        radius,
-                        depth,
-                        semantic,
-                    },
-                    BodyOp::PerimeterChamfer {
-                        size,
-                        top,
-                        semantic,
-                        ..
-                    } => BodyOp::PerimeterChamfer {
-                        id,
-                        size,
-                        top,
-                        semantic,
-                    },
-                    BodyOp::SubtractSlopedPocket {
-                        ring,
-                        z_max,
-                        floor_origin,
-                        floor_normal,
-                        semantic,
-                        ..
-                    } => BodyOp::SubtractSlopedPocket {
-                        id,
-                        ring,
-                        z_max,
-                        floor_origin,
-                        floor_normal,
-                        semantic,
-                    },
-                    BodyOp::Extrude { .. }
-                    | BodyOp::UnionPrism { .. }
-                    | BodyOp::SubtractPrism { .. }
-                    | BodyOp::UnionCylinder { .. }
-                    | BodyOp::SubtractCylinder { .. }
-                    | BodyOp::SubtractCone { .. } => {
-                        unreachable!("non-stock arm only handles sculpting ops")
-                    }
-                }
-            }
+            BodyOp::StepRabbet {
+                ring,
+                z_min,
+                z_max,
+                inset,
+                semantic,
+                ..
+            } => BodyOp::StepRabbet {
+                id: base,
+                ring,
+                z_min,
+                z_max,
+                inset,
+                semantic,
+            },
+            BodyOp::ClipPlane {
+                origin,
+                normal,
+                semantic,
+                ..
+            } => BodyOp::ClipPlane {
+                id: base,
+                origin,
+                normal,
+                semantic,
+            },
+            BodyOp::CrossBore {
+                origin,
+                axis,
+                radius,
+                depth,
+                semantic,
+                ..
+            } => BodyOp::CrossBore {
+                id: base,
+                origin,
+                axis,
+                radius,
+                depth,
+                semantic,
+            },
+            BodyOp::PerimeterChamfer {
+                size,
+                top,
+                semantic,
+                ..
+            } => BodyOp::PerimeterChamfer {
+                id: base,
+                size,
+                top,
+                semantic,
+            },
+            BodyOp::SubtractSlopedPocket {
+                ring,
+                z_max,
+                floor_origin,
+                floor_normal,
+                semantic,
+                ..
+            } => BodyOp::SubtractSlopedPocket {
+                id: base,
+                ring,
+                z_max,
+                floor_origin,
+                floor_normal,
+                semantic,
+            },
         };
         self.ops.push(op);
     }
@@ -471,14 +453,10 @@ impl ShellBuilder {
     pub fn subtract_filleted_cavities(
         &mut self,
         id_prefix: &str,
-        outer: &[Contour],
         cavities: &[Contour],
         z_min: f64,
         z_max: f64,
-        corner_radius: Option<f64>,
     ) -> &mut Self {
-        // collect cavity point sets
-        let _ = (outer, corner_radius);
         for (i, c) in cavities.iter().enumerate() {
             let base = unique_op_id(&self.ops, &format!("{id_prefix}:{i}"));
             self.ops.push(BodyOp::SubtractPrism {
@@ -900,7 +878,7 @@ mod tests {
         )
         .unwrap();
         let cav = vec![rectangle(2.0, 2.0, 4.0, 4.0)];
-        builder.subtract_filleted_cavities("cav", &contours, &cav, 0.0, 2.0, Some(0.5));
+        builder.subtract_filleted_cavities("cav", &cav, 0.0, 2.0);
         let ir = builder.build();
         assert!(
             ir.body

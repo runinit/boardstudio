@@ -78,18 +78,10 @@ pub fn prepare_preview(
                 contours.clone(),
             );
             if is_board {
-                if !module.round_drills.is_empty() {
-                    // mounts removed; drills carried via pcb_source.drills in placement
-                }
                 body_ir.body.pcb_source = module.pcb_source.clone();
-            } else {
-                // Assembly volumes are plain solids: carry them as `Extrude`
-                // ops. PCB bodies stay legacy contour+mount bodies for the
-                // exact-PCB path.
-                push_preview_extrude(&mut body_ir);
             }
             if body_ir.body.pcb_source.is_none() {
-                // Non-PCB bodies emit their extrusion as a BodyOp::Extrude.
+                // Non-PCB bodies emit their stock as `plate:{i}` extrudes.
                 crate::mechanical::shell_builder::ShellBuilder::rebuild_flat_extrudes(
                     &mut body_ir,
                     contours.clone(),
@@ -139,20 +131,18 @@ pub fn prepare_preview(
     if source_unavailable {
         result.preview = None;
     } else if !bodies.is_empty() {
-        let mut prepared = crate::case::prepare(&CaseAssemblyIR {
+        let prepared = crate::case::prepare(&CaseAssemblyIR {
             revision: doc.revision,
             bodies,
         })?;
-        // The current CAD reader needs polygon voids; exact PCB reads body source/mounts.
-        // source_backed_preview_retains_legacy_voids_without_duplicate_mount_cuts pins both views.
-        let _ = &mut prepared;
         result.preview = Some(prepared)
     }
     Ok(())
 }
 
-/// Carry a non-PCB preview solid (assembly volume or standoff) as an `Extrude`
-/// op over its settled contours so exact readers see stock ops.
+/// Carry a non-PCB preview solid (PCB standoff) as an `Extrude` op over its
+/// settled contours so exact readers see stock ops. Assembly volumes go
+/// through `rebuild_flat_extrudes` instead.
 fn push_preview_extrude(body_ir: &mut CaseIR) {
     let mut outer: Option<ExactRing> = None;
     let mut holes = Vec::new();

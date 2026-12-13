@@ -486,22 +486,9 @@ fn banded_lid_shell_keeps_walls_below_roof() {
         contours,
     );
     shell
-        .extrude_band(
-            "shell-stock",
-            &[rectangle(0.0, 0.0, 60.0, 40.0)],
-            2.0,
-            10.0,
-            None,
-        )
+        .extrude_band("shell-stock", &[rectangle(0.0, 0.0, 60.0, 40.0)], 2.0, 10.0)
         .expect("lid stock band");
-    shell.subtract_filleted_cavities(
-        "cavity",
-        &[rectangle(0.0, 0.0, 60.0, 40.0)],
-        &[rectangle(2.0, 2.0, 58.0, 38.0)],
-        2.0,
-        8.0,
-        None,
-    );
+    shell.subtract_filleted_cavities("cavity", &[rectangle(2.0, 2.0, 58.0, 38.0)], 2.0, 8.0);
     let top = shell.build();
     assert_eq!(top.body.role, BodyRole::TopCase);
     let stock = top
@@ -928,15 +915,15 @@ fn assert_typing_wedge(
             continue;
         }
         assert!(
-            prep.regions.iter().all(|region| region.cavities.is_empty()),
-            "{label} @{angle_deg}: {} prepared cavities must stay empty for BodyOp bodies",
+            prep.regions.is_empty(),
+            "{label} @{angle_deg}: {} BodyOp bodies carry no legacy prepared regions",
             shell.body.id
         );
     }
     let bottom = case
         .bodies
         .iter()
-        .find(|shell| shell.body.effective_role() == BodyRole::BottomCase)
+        .find(|shell| shell.body.role == BodyRole::BottomCase)
         .unwrap_or_else(|| panic!("{label} @{angle_deg}: no bottom shell"));
     let (origin, normal, semantic) = clip_plane(bottom, "typing-wedge");
     assert_eq!(*semantic, Some(FeatureSemantic::TypingWedge));
