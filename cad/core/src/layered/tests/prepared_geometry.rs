@@ -125,7 +125,7 @@ fn prepared_concave_gasket_pair_keeps_nested_material_and_notch() {
     // L-shaped area3900; cavity72*52-30*30=2844; groove3624-3356=268.
     for input in assembly.bodies {
         let z = input.body.z.unwrap();
-        let groove_z = if input.body.role == BodyRole::BottomCase {
+        let groove_z = if input.body.id == "gasket-tray" {
             7.75
         } else {
             12.25

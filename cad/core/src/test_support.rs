@@ -355,3 +355,17 @@ pub fn perimeter_chamfer(id: &str, size: f64, top: bool) -> BodyOp {
         semantic: None,
     }
 }
+
+pub fn perimeter_chamfer_with_normal(id: &str, size: f64, top: bool, normal: [f64; 3]) -> BodyOp {
+    BodyOp::PerimeterChamfer {
+        id: id.into(),
+        size,
+        top,
+        target_normal: Some(Vec3 {
+            x: normal[0],
+            y: normal[1],
+            z: normal[2],
+        }),
+        semantic: None,
+    }
+}

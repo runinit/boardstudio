@@ -15,6 +15,7 @@ pub(super) fn chamfer_region(
     id: &str,
     size: f64,
     top: bool,
+    target_normal: Option<Vector3>,
 ) -> Result<Region, String> {
     if !size.is_finite() || size <= B_REP_EPS {
         return Err(format!(
@@ -25,7 +26,7 @@ pub(super) fn chamfer_region(
     let mut topology = region.topology;
     let mut all_faces = Vec::new();
     for shell in region.shells {
-        let chamfered = chamfer_shell(&mut topology, shell, id, size, top)?;
+        let chamfered = chamfer_shell(&mut topology, shell, id, size, top, target_normal)?;
         all_faces.extend(chamfered);
     }
     Region::new(topology, all_faces)
@@ -44,6 +45,7 @@ fn select_target_caps(
     topology: &Topology,
     faces: &[Face],
     top: bool,
+    target_normal: Option<Vector3>,
 ) -> Result<Vec<usize>, String> {
     let mut shell_min_z = f64::INFINITY;
     let mut shell_max_z = f64::NEG_INFINITY;
@@ -57,61 +59,77 @@ fn select_target_caps(
         }
     }
 
-    if top {
-        let mut caps = Vec::new();
-        for (idx, face) in faces.iter().enumerate() {
-            if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
-                continue;
+    let target_dir = target_normal
+        .map(|raw| {
+            let len = raw.magnitude();
+            if !len.is_finite() || len <= 1e-9 {
+                return Err("PerimeterChamfer target_normal must be finite and non-zero".into());
             }
-            let (_, _, _, n) = face_outward_normal(face)?;
-            if n.z <= 1.0 - 1e-6 {
-                continue;
+            let dir = raw / len;
+            let hemisphere_ok = if top { dir.z > 0.5 } else { dir.z < -0.5 };
+            if !hemisphere_ok {
+                return Err(format!(
+                    "PerimeterChamfer target_normal z must match the {} cap hemisphere",
+                    if top { "top" } else { "bottom" }
+                ));
             }
-            if face.rings[0].iter().all(|&eu| {
-                let p = topology.vertices[eu.vertices(topology)[0]];
-                (p.z - shell_max_z).abs() <= B_REP_EPS
-            }) {
-                caps.push(idx);
-            }
-        }
-        return Ok(caps);
-    }
+            Ok(dir)
+        })
+        .transpose()?;
 
-    // Prefer a sloped typing-wedge underside cap when present.
-    let mut wedged = Vec::new();
-    for (idx, face) in faces.iter().enumerate() {
-        if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
-            continue;
-        }
-        let (_, _, _, n) = face_outward_normal(face)?;
-        if n.z < -0.5 && n.x.hypot(n.y) > 1e-4 {
-            let min_face_z = face.rings[0]
-                .iter()
-                .map(|&eu| topology.vertices[eu.vertices(topology)[0]].z)
-                .fold(f64::INFINITY, f64::min);
-            if (min_face_z - shell_min_z).abs() <= B_REP_EPS {
-                wedged.push(idx);
-            }
-        }
-    }
-    if !wedged.is_empty() {
-        return Ok(wedged);
-    }
+    let target_z = if top { shell_max_z } else { shell_min_z };
+    let touches_target_z = |face: &Face| -> bool {
+        face.rings[0].iter().all(|&eu| {
+            let p = topology.vertices[eu.vertices(topology)[0]];
+            (p.z - target_z).abs() <= B_REP_EPS
+        })
+    };
 
     let mut caps = Vec::new();
-    for (idx, face) in faces.iter().enumerate() {
-        if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
-            continue;
+    match target_dir {
+        Some(dir) => {
+            for (idx, face) in faces.iter().enumerate() {
+                if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
+                    continue;
+                }
+                let (_, _, _, n) = face_outward_normal(face)?;
+                if n.dot(dir) <= 1.0 - 1e-4 {
+                    continue;
+                }
+                let face_extreme_z = face.rings[0]
+                    .iter()
+                    .map(|&eu| topology.vertices[eu.vertices(topology)[0]].z)
+                    .fold(
+                        if top {
+                            f64::NEG_INFINITY
+                        } else {
+                            f64::INFINITY
+                        },
+                        if top { f64::max } else { f64::min },
+                    );
+                if (face_extreme_z - target_z).abs() <= B_REP_EPS {
+                    caps.push(idx);
+                }
+            }
         }
-        let (_, _, _, n) = face_outward_normal(face)?;
-        if n.z >= -1.0 + 1e-6 {
-            continue;
-        }
-        if face.rings[0].iter().all(|&eu| {
-            let p = topology.vertices[eu.vertices(topology)[0]];
-            (p.z - shell_min_z).abs() <= B_REP_EPS
-        }) {
-            caps.push(idx);
+        None => {
+            for (idx, face) in faces.iter().enumerate() {
+                if !matches!(face.support, Support::Plane { .. }) || face.rings.is_empty() {
+                    continue;
+                }
+                let (_, _, _, n) = face_outward_normal(face)?;
+                let horizontal = if top {
+                    n.z > 1.0 - 1e-6
+                } else {
+                    n.z < -1.0 + 1e-6
+                };
+                if !horizontal {
+                    continue;
+                }
+                if touches_target_z(face) {
+                    caps.push(idx);
+                }
+            }
         }
     }
     Ok(caps)
@@ -123,8 +141,9 @@ fn chamfer_shell(
     id: &str,
     size: f64,
     top: bool,
+    target_normal: Option<Vector3>,
 ) -> Result<Vec<Face>, String> {
-    let cap_indices = select_target_caps(topology, &faces, top)?;
+    let cap_indices = select_target_caps(topology, &faces, top, target_normal)?;
     if cap_indices.is_empty() {
         return Err(format!(
             "PerimeterChamfer '{id}': no exterior {} cap face found",

@@ -3,8 +3,9 @@ use super::*;
 use crate::export_tests::{StepRecords, assert_step_round_trip, id, list, num, step_text};
 use crate::test_support::{
     assert_rejected, assert_rejected_all, clip_plane, cross_bore, exact_rect, exact_ring,
-    exact_rounded_rect, extrude, extrude_holed, ops_case, plate, rectangle, step_rabbet,
-    subtract_cone, subtract_cylinder, subtract_prism, union_cylinder, union_prism,
+    exact_rounded_rect, extrude, extrude_holed, ops_case, perimeter_chamfer,
+    perimeter_chamfer_with_normal, plate, rectangle, step_rabbet, subtract_cone, subtract_cylinder,
+    subtract_prism, union_cylinder, union_prism,
 };
 use crate::{mesh::MeshBuffers, profile::ExactModel};
 use boardstudio_contracts::*;
@@ -222,7 +223,7 @@ pub(super) fn direct_analysis(model: &ExactModel, target: Option<f64>) -> Vec<Ve
 /// 20x16 tray: 2 mm floor, 4 mm wall, one 16x12 cavity, and the plate's through-hole.
 fn tray_input() -> PreparedCaseIR {
     let mut input = plate();
-    input.body.role = BodyRole::BottomCase;
+    input.body.role = BodyRole::Plate;
     input.body.thickness = 2.;
     input.body.wall_height = Some(4.);
     input.body.ops = vec![
@@ -444,7 +445,13 @@ fn direct_band_walls_follow_independent_boss_hole_and_cone_sections() {
     cone.body
         .ops
         .push(subtract_cone("countersink", 10., 8., 2., 1., 2., 4.));
-    let is_cone = |input: &PreparedCaseIR| input.body.role == BodyRole::Plate;
+    let is_cone = |input: &PreparedCaseIR| {
+        input
+            .body
+            .ops
+            .iter()
+            .any(|op| matches!(op, BodyOp::SubtractCone { .. }))
+    };
     for (input, exact_volume, test_points) in [
         (
             boss,
@@ -2036,20 +2043,10 @@ pub(super) fn stadium_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: b
 }
 
 #[test]
-fn magnet_prism_pockets_subtract_square_and_stadium_channels_and_validate_blind_roof() {
+fn magnet_prism_pockets_subtract_square_and_stadium_channels() {
+    let bottom = |ops| ops_case(ops, false);
     let magnet =
-        |id: &str, ring: ExactRing, z_min: f64, z_max: f64, semantic| BodyOp::SubtractPrism {
-            id: id.into(),
-            ring,
-            z_min,
-            z_max,
-            semantic: Some(semantic),
-        };
-    let bottom = |ops| {
-        let mut input = ops_case(ops, false);
-        input.body.role = BodyRole::BottomCase;
-        input
-    };
+        |id: &str, ring: ExactRing, z_min: f64, z_max: f64| subtract_prism(id, ring, z_min, z_max);
     for (rounded, expected_area, expected_cylinders) in [
         (false, 20.0 * 3.2, 0usize),
         (true, 3.2 * 16.8 + 1.6 * 1.6 * std::f64::consts::PI, 2usize),
@@ -2069,7 +2066,6 @@ fn magnet_prism_pockets_subtract_square_and_stadium_channels_and_validate_blind_
                 stadium_ring(20., 6., 20., 3.2, rounded),
                 3.9,
                 6.0,
-                FeatureSemantic::MagnetRail,
             ),
         ]);
 
@@ -2092,62 +2088,7 @@ fn magnet_prism_pockets_subtract_square_and_stadium_channels_and_validate_blind_
         assert_eq!(model.test_solids().len(), 1);
     }
 
-    // Blind MagnetRail and MagnetPocket enforce >= 1.0 mm roof/floor and containment,
-    // while invalid pocket coordinates fail validation cleanly.
-    let bad_floor = bottom(vec![
-        extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
-        subtract_prism("cavity-0", exact_rect(2., 2., 18., 14.), 2., 6.),
-        magnet(
-            "magnet-rail-lower:thin",
-            stadium_ring(20., 6., 20., 3.2, true),
-            0.5,
-            6.0,
-            FeatureSemantic::MagnetRail,
-        ),
-    ]);
-    assert_rejected_all(
-        build_layered_case(&bad_floor),
-        &["Blind seat 'magnet-rail-lower:thin'", "solid roof"],
-        "bottom magnet rail must preserve 1.0 mm floor",
-    );
-
-    let mut bad_top_roof = ops_case(
-        vec![
-            extrude("plate", exact_rect(0., 0., 20., 16.), 2., 6.),
-            BodyOp::SubtractCylinder {
-                id: "magnet-pocket-upper:0".into(),
-                at: Vec2 { x: 10., y: 8. },
-                radius: 1.55,
-                z_min: 2.0,
-                z_max: 5.2,
-                semantic: Some(FeatureSemantic::MagnetPocket),
-            },
-        ],
-        false,
-    );
-    bad_top_roof.body.role = BodyRole::TopCase;
-    assert_rejected_all(
-        build_layered_case(&bad_top_roof),
-        &["Blind seat 'magnet-pocket-upper:0'", "solid roof"],
-        "top magnet pocket must preserve 1.0 mm roof",
-    );
-
-    let out_of_stock = bottom(vec![
-        extrude("stock", exact_rect(0., 0., 40., 24.), 0., 6.),
-        magnet(
-            "magnet-rail-lower:oob",
-            stadium_ring(20., 6., 20., 3.2, false),
-            4.0,
-            7.0, // 4..7 exceeds 0..6
-            FeatureSemantic::MagnetRail,
-        ),
-    ]);
-    assert_rejected_all(
-        build_layered_case(&out_of_stock),
-        &["Blind pocket 'magnet-rail-lower:oob'", "outside body stock"],
-        "magnet rail extending above stock must fail containment",
-    );
-
+    // Invalid pocket coordinates fail validation cleanly.
     let mut bad_coord = plate();
     bad_coord.body.ops.push(BodyOp::SubtractPrism {
         id: "nan-pocket".into(),
@@ -2171,44 +2112,91 @@ fn magnet_prism_pockets_subtract_square_and_stadium_channels_and_validate_blind_
     });
     assert!(build_layered_case(&bad_coord).is_err());
 
-    // Disjoint multi-region BodyOp containment + reflected rounded stadium manifold build.
-    let mut disjoint_short_oob = ops_case(
+    // Disjoint multi-region pocket and reflected rounded stadium build as
+    // pure geometry now that blind-roof domain rules live upstream in DFM.
+    let disjoint_pocket = ops_case(
         vec![
             extrude("tall", exact_rect(0., 0., 40., 40.), 0., 10.),
             extrude("short", exact_rect(60., 0., 100., 40.), 0., 4.),
-            BodyOp::SubtractPrism {
-                id: "magnet-rail-lower:disjoint-oob".into(),
-                ring: stadium_ring(80., 20., 20., 3.2, false),
-                z_min: 2.0,
-                z_max: 5.0,
-                semantic: Some(FeatureSemantic::MagnetRail),
-            },
+            subtract_prism(
+                "magnet-rail-lower:disjoint",
+                stadium_ring(80., 20., 20., 3.2, false),
+                2.0,
+                5.0,
+            ),
         ],
         true,
     );
-    disjoint_short_oob.body.role = BodyRole::BottomCase;
+    let model = build_layered_case(&disjoint_pocket).unwrap();
+    assert_eq!(model.test_solids().len(), 2);
+    let total_volume: f64 = model
+        .shells()
+        .map(|(topology, faces)| brep::shell_signed_volume(topology, faces).unwrap())
+        .sum();
+    let expected_volume = 40.0 * 40.0 * 10.0 + 40.0 * 40.0 * 4.0 - 20.0 * 3.2 * 2.0;
     assert!(
-        build_layered_case(&disjoint_short_oob)
-            .err()
-            .unwrap()
-            .contains("outside body stock")
+        (total_volume - expected_volume).abs() < 1e-6,
+        "disjoint pocket volume {total_volume} != {expected_volume}"
     );
 
-    let mut reflected_stadium_body = ops_case(
+    let reflected_stadium_body = ops_case(
         vec![
             extrude("stock", exact_rect(-50., 0., -10., 24.), 0., 6.),
-            BodyOp::SubtractPrism {
-                id: "magnet-rail-lower:reflected".into(),
-                ring: stadium_ring(-30., 6., 20., 3.2, true),
-                z_min: 3.9,
-                z_max: 6.0,
-                semantic: Some(FeatureSemantic::MagnetRail),
-            },
+            subtract_prism(
+                "magnet-rail-lower:reflected",
+                stadium_ring(-30., 6., 20., 3.2, true),
+                3.9,
+                6.0,
+            ),
         ],
         false,
     );
-    reflected_stadium_body.body.role = BodyRole::BottomCase;
     let model = build_layered_case(&reflected_stadium_body).unwrap();
     let expected_area = 3.2 * 16.8 + 1.6 * 1.6 * std::f64::consts::PI;
     check_ops_model_volume(&model, 40.0 * 24.0 * 6.0 - 2.1 * expected_area);
+}
+
+#[test]
+fn bottom_chamfer_target_normal_selects_tilted_cap() {
+    let angle = 10.0_f64.to_radians();
+    let (sin, cos) = (angle.sin(), angle.cos());
+    let base_ops = || {
+        vec![
+            extrude("stock", exact_rect(0.0, 0.0, 40.0, 30.0), 0.0, 12.0),
+            clip_plane("tenting-tilt", [0.0, 0.0, 2.0], [sin, 0.0, -cos]),
+        ]
+    };
+
+    // Without an explicit target normal, only horizontal -Z caps match, so
+    // the tilted underside is never chamfered.
+    let no_normal = ops_case(
+        {
+            let mut ops = base_ops();
+            ops.push(perimeter_chamfer("chamfer:bottom", 0.5, false));
+            ops
+        },
+        false,
+    );
+    assert_rejected(
+        build_layered_case(&no_normal),
+        "no exterior bottom cap face found",
+        "bottom chamfer without target_normal must not match the tilted cap",
+    );
+
+    // An explicit normal matching the tilt selects the sloped underside cap.
+    let with_normal = ops_case(
+        {
+            let mut ops = base_ops();
+            ops.push(perimeter_chamfer_with_normal(
+                "chamfer:bottom",
+                0.5,
+                false,
+                [sin, 0.0, -cos],
+            ));
+            ops
+        },
+        false,
+    );
+    let model = build_layered_case(&with_normal).expect("tilted bottom chamfer builds");
+    assert_eq!(model.test_solids().len(), 1);
 }
