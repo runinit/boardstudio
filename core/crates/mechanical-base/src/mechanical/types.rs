@@ -58,6 +58,21 @@ impl<'a> MechanicalResolver<'a> {
     }
 }
 
+pub fn case_finding(
+    id: impl Into<String>,
+    severity: Severity,
+    message: impl Into<String>,
+    target_ids: Vec<String>,
+) -> Finding {
+    Finding {
+        id: id.into(),
+        severity,
+        scope: Scope::Case,
+        message: message.into(),
+        target_ids,
+    }
+}
+
 /// FNV-1a hash over outline points plus the offset, so cache lookups reject
 /// mismatches on one `u64` compare before paying for slice equality.
 fn expanded_outline_cache_hash(contours: &[Contour], amount_bits: u64) -> u64 {

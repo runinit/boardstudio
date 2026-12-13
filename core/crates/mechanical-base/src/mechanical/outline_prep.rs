@@ -75,7 +75,7 @@ pub fn gasket_board_outline<'a>(
     accepted: Option<(&'a CaseOutlineProjection, &'a [Contour])>,
 ) -> Result<Option<GasketBoardOutline<'a>>, String> {
     let tabbed = document.definitions.iter().any(|definition| {
-        super::gasket::is_gasket_tab_definition(definition)
+        super::profiles::is_gasket_tab_definition(definition)
             && document.parts.iter().any(|part| {
                 part.definition_id == definition.id
                     && board.part_ids.contains(&part.id)

@@ -278,19 +278,9 @@ pub const TABS_PER_EDGE: usize = 2;
 /// Synthesized PCB tab contact pad inside the shared canonical tab solid.
 pub const SYNTH_TAB_PAD_LENGTH_MM: f64 = 12.0;
 pub const SYNTH_TAB_PAD_WIDTH_MM: f64 = 3.0;
-/// Footprint generator source carrying [`MountingTabInterface`] metadata (mirrors
-/// the kernel's private `GASKET_TAB_SOURCE`, which this crate cannot import).
-pub const GASKET_TAB_SOURCE: &str = "boardstudio/gasket_tab";
+pub use crate::mechanical::profiles::{GASKET_TAB_SOURCE, is_gasket_tab_definition};
 /// Part property marking gasket tabs placed automatically by architecture switching.
 pub const AUTO_PLACED_GASKET_TAB_PROP: &str = "boardstudio.autoPlacedGasketTab";
-
-pub fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {
-    !definition.mounting_tabs.is_empty()
-        || definition
-            .generator
-            .as_ref()
-            .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
-}
 
 pub fn is_auto_placed_gasket_tab(part: &Part) -> bool {
     part.properties
@@ -738,77 +728,7 @@ pub fn is_pcb_tab_support_id(id: &str) -> bool {
     canonical.starts_with("gasket-tab/") || canonical != part_id || !part_id.is_empty()
 }
 
-/// Resolved gasket pad stack the internal generator plans with: shared pad sizing,
-/// compression-derived thickness and preload, and this board's support anchors.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GasketFoam {
-    pub auto_size: bool,
-    pub adhesive_thickness: Option<f64>,
-    pub minimum_foam_thickness: Option<f64>,
-    pub preset_id: Option<GasketFoamPreset>,
-    pub material: Option<String>,
-    pub length: f64,
-    pub width: f64,
-    pub thickness: f64,
-    pub compression: f64,
-    pub supports: Vec<MechanicalGasketAnchor>,
-}
-
-impl GasketFoam {
-    pub fn resolve(spec: GasketSpec<'_>, supports: &[MechanicalGasketAnchor]) -> Self {
-        let compression = spec.compression;
-        Self {
-            auto_size: spec.pad.auto_size,
-            adhesive_thickness: spec.pad.adhesive_thickness_mm,
-            minimum_foam_thickness: Some(
-                compression.free_thickness_mm * (1. - compression.max_compression_ratio),
-            ),
-            preset_id: spec.pad.preset_id.clone(),
-            material: spec.pad.material.clone(),
-            length: spec.pad.length_mm,
-            width: spec.pad.width_mm,
-            thickness: compression.free_thickness_mm,
-            compression: compression.preload_ratio,
-            supports: supports.to_vec(),
-        }
-    }
-
-    /// Compressed pad thickness including optional adhesive.
-    pub fn compressed_thickness(&self) -> f64 {
-        self.thickness * (1.0 - self.compression) + self.adhesive_thickness.unwrap_or(0.0)
-    }
-}
-
-/// Resolved gasket tuning, travel tolerance, and closure hardware.
-///
-/// Screwless closures (magnets, rails, snaps) keep the curated screw hardware for the
-/// shared bottom-shell and receiver sizing rules.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GasketSettings {
-    pub minimum_wall: f64,
-    pub support_clearance: Option<f64>,
-    pub tolerance: f64,
-    pub support_count: usize,
-    pub auto_count: bool,
-    pub hardware: InternalClosureHardware,
-}
-
-impl GasketSettings {
-    pub fn resolve(spec: GasketSpec<'_>) -> Self {
-        Self {
-            minimum_wall: spec.tuning.minimum_wall_mm,
-            support_clearance: spec.tuning.support_clearance_mm,
-            tolerance: spec.compression.tolerance_mm,
-            support_count: spec.tuning.support_count,
-            auto_count: spec.tuning.auto_count,
-            hardware: spec
-                .closure
-                .screw_hardware()
-                .cloned()
-                .unwrap_or_else(InternalClosureHardware::default_m2),
-        }
-    }
-}
+pub use crate::mechanical::rules::{GasketFoam, GasketSettings, GasketSpec};
 
 pub fn ring_edges(ring: &Contour) -> (Vec<f64>, f64) {
     let lengths: Vec<f64> = ring
@@ -821,20 +741,7 @@ pub fn ring_edges(ring: &Contour) -> (Vec<f64>, f64) {
     (lengths, perimeter)
 }
 
-pub fn case_finding(
-    id: impl Into<String>,
-    severity: Severity,
-    message: impl Into<String>,
-    target_ids: Vec<String>,
-) -> Finding {
-    Finding {
-        id: id.into(),
-        severity,
-        scope: Scope::Case,
-        message: message.into(),
-        target_ids,
-    }
-}
+pub use crate::mechanical::types::case_finding;
 
 pub fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
     contours
@@ -1040,47 +947,6 @@ pub fn find_mirror_pair_indices(
         return None;
     }
     Some((source_index, target_index))
-}
-
-/// Borrowed view of an `EnclosureArchitecture::Gasket`.
-#[derive(Clone, Copy)]
-pub struct GasketSpec<'a> {
-    pub style: GasketStyle,
-    pub carrier: GasketCarrier,
-    pub plate_mode: PlateMode,
-    pub compression: &'a GasketCompressionSpec,
-    pub closure: &'a CaseClosureSpec,
-    pub tuning: &'a GasketTuningSpec,
-    pub pad: &'a GasketPadSpec,
-    pub two_piece: Option<&'a TwoPieceSpec>,
-}
-
-impl<'a> GasketSpec<'a> {
-    /// The gasket view of `architecture`; `None` for rigid architectures.
-    pub fn of(architecture: &'a EnclosureArchitecture) -> Option<Self> {
-        match architecture {
-            EnclosureArchitecture::Gasket {
-                style,
-                carrier,
-                plate_mode,
-                compression,
-                closure,
-                tuning,
-                pad,
-                two_piece,
-            } => Some(Self {
-                style: *style,
-                carrier: *carrier,
-                plate_mode: *plate_mode,
-                compression,
-                closure,
-                tuning,
-                pad,
-                two_piece: two_piece.as_ref(),
-            }),
-            _ => None,
-        }
-    }
 }
 
 fn canonical_pair_context(

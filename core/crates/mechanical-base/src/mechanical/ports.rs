@@ -276,7 +276,7 @@ pub struct AutoPort {
 }
 
 fn skipped(part_id: &str, reason: &str) -> Finding {
-    super::gasket::case_finding(
+    super::types::case_finding(
         format!("mechanical:auto-port-skipped:{part_id}"),
         Severity::Warning,
         format!("Automatic port opening was skipped: {reason}"),
@@ -741,7 +741,7 @@ fn emit_port_insert(
         .map(|&(index, _, _)| bodies[index].body.id.clone())
         .collect();
     if !valid_insert(insert) {
-        diagnostics.push(super::gasket::case_finding(
+        diagnostics.push(super::types::case_finding(
             format!("mechanical:port-insert-invalid:{}", insert.id),
             Severity::Warning,
             format!(
@@ -753,7 +753,7 @@ fn emit_port_insert(
         return;
     }
     if insert.height > port.height {
-        diagnostics.push(super::gasket::case_finding(
+        diagnostics.push(super::types::case_finding(
             format!("mechanical:port-insert-misfit:{}", insert.id),
             Severity::Warning,
             format!(
@@ -768,7 +768,7 @@ fn emit_port_insert(
         body.body.role == BodyRole::PortInsert
             && (body.body.id == insert.id || body.body.id == prefixed)
     }) else {
-        diagnostics.push(super::gasket::case_finding(
+        diagnostics.push(super::types::case_finding(
             format!("mechanical:port-insert-missing:{}", insert.id),
             Severity::Warning,
             format!(

@@ -1,13 +1,14 @@
 //! Deterministic placement in the material left after reserving fixed interfaces.
 
-use super::gasket::shared::ring_edges;
 use super::keepouts::{Keepout, KeepoutKind, KeepoutMap, edge_distance};
 use super::part_geometry::{
     battery_edge_exits, battery_keepout, effective_battery_envelope, effective_battery_keepout,
     mount_hits_battery_access,
 };
 use super::tilt::SlopedUnderside;
-use crate::geometry2d::{contour_bounds, distance, points_bounds, polygon_within_contours};
+use crate::geometry2d::{
+    contour_bounds, distance, points_bounds, polygon_within_contours, ring_edge_lengths,
+};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use std::collections::{HashMap, HashSet};
@@ -654,7 +655,7 @@ pub fn target_count(contours: &[Contour]) -> usize {
     let perimeter: f64 = contours
         .iter()
         .filter(|ring| !ring.hole)
-        .map(|ring| ring_edges(ring).1)
+        .map(|ring| ring_edge_lengths(ring).1)
         .sum();
     if perimeter < 100. {
         2

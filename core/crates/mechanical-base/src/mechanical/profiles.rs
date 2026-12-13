@@ -237,6 +237,18 @@ pub fn transform_part_points(part: &Part, points: &[Vec2]) -> Vec<Vec2> {
 
 pub use crate::case::plate_case_ir;
 
+/// Footprint generator source carrying [`MountingTabInterface`] metadata (mirrors
+/// the kernel's private `GASKET_TAB_SOURCE`, which this crate cannot import).
+pub const GASKET_TAB_SOURCE: &str = "boardstudio/gasket_tab";
+
+pub fn is_gasket_tab_definition(definition: &PartDefinition) -> bool {
+    !definition.mounting_tabs.is_empty()
+        || definition
+            .generator
+            .as_ref()
+            .is_some_and(|generator| generator.source == GASKET_TAB_SOURCE)
+}
+
 pub fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
     MechanicalAssembly {
         finding_markers: vec![],

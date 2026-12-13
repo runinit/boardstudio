@@ -82,13 +82,7 @@ impl BlindReceiver {
 
 /// Exterior Z stock band of a receiver body.
 fn receiver_stock(body: &CaseIR) -> (f64, f64) {
-    let base = body.body.z.unwrap_or(0.0);
-    let wall = if body.body.is_flat_plate() {
-        0.0
-    } else {
-        body.body.wall_height.unwrap_or(0.0)
-    };
-    (base, base + body.body.thickness + wall)
+    super::datums::body_z_span_or_zero(body)
 }
 
 /// Top-entry screws (downward axis, tray standoffs, daughterboard standoffs)
@@ -112,6 +106,12 @@ pub struct JointHardwareSpec {
     pub head_height: f64,
     pub head_profile: ScrewHeadProfile,
     pub screw_length: f64,
+    /// Optional `(lead_diameter, lead_depth)` conical entry lead-in on the receiver seat.
+    pub seat_lead: Option<(f64, f64)>,
+    /// Optional heat-set insert length for emitting an accompanying insert BOM item.
+    pub insert_length: Option<f64>,
+    /// Optional notes propagated onto generated hardware BOM entries.
+    pub hardware_notes: Option<String>,
 }
 
 impl JointHardwareSpec {
@@ -136,8 +136,60 @@ impl JointHardwareSpec {
             head_height: 1.5,
             head_profile: ScrewHeadProfile::Flat,
             screw_length: (span + 2.0).ceil().max(4.0),
+            seat_lead: None,
+            insert_length: None,
+            hardware_notes: None,
         }
     }
+}
+
+/// Canonical receiver insert/tap selection and fastener hardware sizing for a
+/// given `body_id` and hole diameter.
+pub fn receiver_hardware(
+    config: &MechanicalConfiguration,
+    body_id: &str,
+    hole_diameter: f64,
+    pass_thickness: f64,
+    seat_depth: f64,
+) -> (FeatureSemantic, JointHardwareSpec) {
+    const INSERT_SEAT_DEPTH: f64 = 3.5;
+    const HEAD_HEIGHT: f64 = 1.5;
+    const HEAD_DIAMETER_FACTOR: f64 = 1.8;
+
+    let insert = &super::rules::CLOSURE_INSERT_PRESETS[if hole_diameter <= 2.4 {
+        0
+    } else if hole_diameter <= 2.8 {
+        2
+    } else {
+        5
+    }];
+    let thread = format!("M{} × {}", insert.thread_diameter, insert.pitch);
+    let heat_set = seat_depth >= INSERT_SEAT_DEPTH
+        && *super::rules::body_process_method(config, body_id) == PlateMethod::Printed
+        && super::dfm::process_profile(config, body_id)
+            != Some(ManufacturingProcessProfile::Jlc3dpSla);
+    let (semantic, pilot_diameter) = if heat_set {
+        (FeatureSemantic::HeatSetInsert, insert.insert_diameter)
+    } else {
+        (FeatureSemantic::TappedHole, insert.thread_diameter * 0.85)
+    };
+    (
+        semantic,
+        JointHardwareSpec {
+            designation: format!("{thread} socket head screw"),
+            thread,
+            thread_diameter: insert.thread_diameter,
+            pilot_diameter,
+            seat_depth,
+            head_diameter: hole_diameter * HEAD_DIAMETER_FACTOR,
+            head_height: HEAD_HEIGHT,
+            head_profile: ScrewHeadProfile::Flat,
+            screw_length: (pass_thickness + seat_depth - 0.5).floor(),
+            seat_lead: None,
+            insert_length: None,
+            hardware_notes: None,
+        },
+    )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -444,17 +496,33 @@ pub fn compile_joints(
                     .push(feature);
             }
             if joint.hardware.is_some() && has_receiver {
+                let notes = hw.hardware_notes.clone();
                 compiled.hardware.push(MechanicalHardwareSpecification {
                     id: format!("joint:{}", joint.id),
                     part_id: joint.receiver_body_id.clone(),
                     feature_id: joint.id.clone(),
                     designation: hw.designation,
-                    thread: hw.thread,
+                    thread: hw.thread.clone(),
                     length: hw.screw_length,
                     quantity: 1,
-                    notes: None,
+                    notes: notes.clone(),
                     tolerance: None,
                 });
+                if semantic == Some(FeatureSemantic::HeatSetInsert)
+                    && let Some(insert_length) = hw.insert_length
+                {
+                    compiled.hardware.push(MechanicalHardwareSpecification {
+                        id: format!("insert:{}", joint.id),
+                        part_id: joint.receiver_body_id.clone(),
+                        feature_id: joint.id.clone(),
+                        designation: "Heat-set insert".into(),
+                        thread: hw.thread,
+                        length: insert_length,
+                        quantity: 1,
+                        notes,
+                        tolerance: None,
+                    });
+                }
             }
         }
 
@@ -565,18 +633,50 @@ fn emit_receiver_seat(
     };
     if let Some((seat_z, seat_height)) = solved_seat {
         let seat_id = format!("seat:{}", joint.id);
-        per_body
-            .entry(joint.receiver_body_id.clone())
-            .or_default()
-            .features
-            .push(BodyOp::SubtractCylinder {
-                id: seat_id,
+        let entry = per_body.entry(joint.receiver_body_id.clone()).or_default();
+        entry.features.push(BodyOp::SubtractCylinder {
+            id: seat_id,
+            at: joint.at,
+            radius: hw.pilot_diameter / 2.0,
+            z_min: seat_z,
+            z_max: seat_z + seat_height,
+            semantic: Some(semantic),
+        });
+        if let Some((lead_diameter, lead_depth)) = hw.seat_lead
+            && lead_depth > 0.0
+            && seat_height > 0.0
+        {
+            let depth = lead_depth.min(seat_height);
+            let lead_semantic = if semantic == FeatureSemantic::HeatSetInsert {
+                FeatureSemantic::HeatSetInsertLead
+            } else {
+                semantic
+            };
+            let (z_min, z_max, r_bottom, r_top) = if enters_from_top {
+                (
+                    seat_z + seat_height - depth,
+                    seat_z + seat_height,
+                    hw.pilot_diameter / 2.0,
+                    lead_diameter / 2.0,
+                )
+            } else {
+                (
+                    seat_z,
+                    seat_z + depth,
+                    lead_diameter / 2.0,
+                    hw.pilot_diameter / 2.0,
+                )
+            };
+            entry.features.push(BodyOp::SubtractCone {
+                id: format!("seat-lead:{}", joint.id),
                 at: joint.at,
-                radius: hw.pilot_diameter / 2.0,
-                z_min: seat_z,
-                z_max: seat_z + seat_height,
-                semantic: Some(semantic),
+                r_bottom,
+                r_top,
+                z_min,
+                z_max,
+                semantic: Some(lead_semantic),
             });
+        }
     }
 }
 
@@ -1287,6 +1387,9 @@ mod tests {
             head_height: 1.2,
             head_profile: ScrewHeadProfile::Countersunk,
             screw_length: 6.0,
+            seat_lead: None,
+            insert_length: None,
+            hardware_notes: None,
         });
         let compiled = compile_joints(&[joint], &bodies, &cfg);
         let cone = find_op(&compiled.ops_by_body["plate"], "countersink:bm-1");
@@ -1336,6 +1439,9 @@ mod tests {
             head_height: 1.2,
             head_profile: ScrewHeadProfile::Countersunk,
             screw_length: 6.0,
+            seat_lead: None,
+            insert_length: None,
+            hardware_notes: None,
         });
         let compiled = compile_joints(&[joint], &bodies, &cfg);
         let cone = find_op(&compiled.ops_by_body["plate"], "countersink:up-1");
@@ -1760,6 +1866,9 @@ mod tests {
             head_height: 1.2,
             head_profile: ScrewHeadProfile::Countersunk,
             screw_length: 6.0,
+            seat_lead: None,
+            insert_length: None,
+            hardware_notes: None,
         });
         let compiled = compile_joints(&[joint], &bodies, &cfg);
         let ops = &compiled.ops_by_body["bottom"];

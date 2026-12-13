@@ -15,9 +15,9 @@
 
 use crate::mechanical::clearance::resolve_top_interfaces;
 use crate::mechanical::datums::{body_ops_z_span, body_z_span};
-use crate::mechanical::gasket::shared::case_finding;
 use crate::mechanical::keepouts::edge_distance;
 use crate::mechanical::profiles::transform_part_points;
+use crate::mechanical::types::case_finding;
 use crate::model::*;
 
 /// Minimum plate clearance ring around a top-interface body (mm).

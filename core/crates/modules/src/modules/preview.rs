@@ -146,7 +146,7 @@ pub fn prepare_preview(
 
 /// Carry a non-PCB preview solid (PCB standoff) as an `Extrude` op over its
 /// settled contours so exact readers see stock ops. Assembly volumes go
-/// through `rebuild_flat_extrudes` instead.
+/// through `grouped_extrude_ops` instead.
 fn push_preview_extrude(body_ir: &mut CaseIR) {
     let mut outer: Option<ExactRing> = None;
     let mut holes = Vec::new();

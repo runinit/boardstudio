@@ -2,7 +2,7 @@
 //!
 //! All PCB, switch, plate, and enclosure Z coordinates are anchored to `pcb_top = 0.0`.
 //! Positive Z is above the PCB top surface; negative Z is below it.
-use super::gasket::shared::{GasketFoam, GasketSettings, GasketSpec};
+use super::rules::{GasketFoam, GasketSettings, GasketSpec};
 use crate::model::*;
 
 #[derive(Clone, Debug, PartialEq)]
