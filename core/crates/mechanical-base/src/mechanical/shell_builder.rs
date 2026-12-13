@@ -390,12 +390,14 @@ impl ShellBuilder {
             BodyOp::PerimeterChamfer {
                 size,
                 top,
+                target_normal,
                 semantic,
                 ..
             } => BodyOp::PerimeterChamfer {
                 id: base,
                 size,
                 top,
+                target_normal,
                 semantic,
             },
             BodyOp::SubtractSlopedPocket {

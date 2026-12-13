@@ -1146,17 +1146,20 @@ pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut Co
 }
 
 pub(super) fn apply_opening_allowance(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) {
-    let mut staging =
-        crate::mechanical::profiles::empty_assembly(ctx.document.revision, ctx.plate_contours);
-    staging.case.bodies = std::mem::take(&mut out.bodies);
-    // `apply_allowance` itself re-lowers the plate stock (flat extrusions
+    let mut plate_contours = ctx.plate_contours.to_vec();
+    let mut nominal_plate_contours = Vec::new();
+    // `apply_allowance_to` itself re-lowers the plate stock (flat extrusions
     // rebuilt, lid-like stock holes rewritten), so no second pass is needed.
-    crate::mechanical_checks::apply_allowance(ctx.config, &mut staging);
-    out.bodies = staging.case.bodies;
-    out.plate_contours = Some(staging.plate_contours);
-    out.nominal_plate_contours = Some(staging.nominal_plate_contours);
-    out.diagnostics.extend(staging.diagnostics);
-    out.generation_blocked |= staging.generation_blocked;
+    crate::mechanical_checks::apply_allowance_to(
+        ctx.config,
+        &mut plate_contours,
+        &mut nominal_plate_contours,
+        &mut out.bodies,
+        &mut out.diagnostics,
+        &mut out.generation_blocked,
+    );
+    out.plate_contours = Some(plate_contours);
+    out.nominal_plate_contours = Some(nominal_plate_contours);
 }
 
 use crate::geometry::BooleanOverlayRule;

@@ -385,6 +385,11 @@ pub enum BodyOp {
         id: String,
         size: f64,
         top: bool,
+        /// Optional outward unit normal for selecting a tilted/oblique cap face
+        /// (e.g., a sloped underside clipped by `ClipPlane`). When `None`, selects
+        /// horizontal `±Z` cap faces (`+Z` if `top`, `-Z` if `!top`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_normal: Option<Vec3>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         semantic: Option<FeatureSemantic>,
     },
@@ -593,7 +598,13 @@ impl BodyOp {
                     ));
                 }
             }
-            BodyOp::PerimeterChamfer { id, size, .. } => {
+            BodyOp::PerimeterChamfer {
+                id,
+                size,
+                top,
+                target_normal,
+                ..
+            } => {
                 if id.is_empty() {
                     return Err("op id must not be empty".into());
                 }
@@ -601,6 +612,27 @@ impl BodyOp {
                     return Err(format!(
                         "op '{id}' perimeter chamfer size must be finite and positive"
                     ));
+                }
+                if let Some(n) = target_normal {
+                    if !n.x.is_finite() || !n.y.is_finite() || !n.z.is_finite() {
+                        return Err(format!(
+                            "op '{id}' perimeter chamfer target_normal must be finite"
+                        ));
+                    }
+                    let len = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+                    if !len.is_finite() || len <= 1e-9 {
+                        return Err(format!(
+                            "op '{id}' perimeter chamfer target_normal must be non-zero"
+                        ));
+                    }
+                    let nz = n.z / len;
+                    let valid_hemisphere = if *top { nz > 0.5 } else { nz < -0.5 };
+                    if !valid_hemisphere {
+                        return Err(format!(
+                            "op '{id}' perimeter chamfer target_normal z must match the {} cap hemisphere",
+                            if *top { "top (+Z)" } else { "bottom (-Z)" }
+                        ));
+                    }
                 }
             }
             BodyOp::SubtractSlopedPocket {

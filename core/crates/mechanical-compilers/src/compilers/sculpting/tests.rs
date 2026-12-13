@@ -207,6 +207,7 @@ fn top_and_bottom_chamfers_emit_continuous_perimeter_bevels() {
                 size,
                 top,
                 semantic,
+                ..
             } if id == op_id => Some((*size, *top, *semantic)),
             _ => None,
         });
@@ -296,6 +297,7 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
             size,
             top,
             semantic,
+            ..
         } if id == "chamfer:top" => Some((*size, *top, *semantic)),
         _ => None,
     });
@@ -656,6 +658,7 @@ fn wedged_bottom_chamfers_follow_sloped_underside_plane() {
             size,
             top,
             semantic,
+            ..
         } if id == "chamfer:bottom" => Some((*size, *top, *semantic)),
         _ => None,
     });

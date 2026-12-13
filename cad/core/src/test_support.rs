@@ -351,6 +351,7 @@ pub fn perimeter_chamfer(id: &str, size: f64, top: bool) -> BodyOp {
         id: id.into(),
         size,
         top,
+        target_normal: None,
         semantic: None,
     }
 }

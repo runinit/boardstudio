@@ -845,6 +845,7 @@ mod tests {
                 id: "ch".into(),
                 size: 0.5,
                 top: true,
+                target_normal: None,
                 semantic: None,
             },
         ];
@@ -916,6 +917,7 @@ mod tests {
                     id: "e".into(),
                     size: 1.0,
                     top,
+                    target_normal: None,
                     semantic: None,
                 },
             ]);
@@ -938,6 +940,7 @@ mod tests {
                             id: "e".into(),
                             size: 2.0,
                             top: true,
+                            target_normal: None,
                             semantic: None
                         },
                     ],

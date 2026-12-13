@@ -124,8 +124,9 @@ impl ArchitectureCompiler for GasketCompiler {
             });
         }
 
-        // Preserve PCB mount requirements for any saved non-magnetic gasket
-        // closure mounts not already emitted onto `out.joints` by `styles.rs`.
+        // Preserve PCB drill requirements for saved non-magnetic closure mounts
+        // that `styles.rs` did not emit onto `out.joints` (e.g., fit-failed or
+        // blocked-build mounts whose PCB hole must still be tracked).
         let is_magnetic_closure = matches!(
             self.closure,
             CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }

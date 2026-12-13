@@ -108,6 +108,7 @@ fn chamfer_shell_perimeter(
         id,
         size,
         top,
+        target_normal: None,
         semantic: Some(FeatureSemantic::ExteriorChamfer),
     });
 }
