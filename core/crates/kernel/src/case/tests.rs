@@ -32,8 +32,6 @@ fn input(role: BodyRole, contours: Vec<Contour>) -> CaseIR {
             thickness: 2.0,
             material_id: None,
             z: None,
-            wall_height: Some(10.0),
-            wall_thickness: Some(2.0),
             pcb_source: Some(crate::model::CasePcbSource {
                 contours: vec![],
                 slots: vec![],

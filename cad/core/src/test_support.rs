@@ -60,7 +60,6 @@ pub fn build_profile(input: ProfileInput) -> Result<ExactModel, String> {
     case.body.role = role;
     case.body.thickness = input.thickness;
     case.body.z = Some(input.base_z);
-    case.body.wall_height = (wall > 0.).then_some(wall);
     build_case(&case)
 }
 

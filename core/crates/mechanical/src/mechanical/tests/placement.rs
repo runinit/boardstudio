@@ -984,7 +984,7 @@ fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
     }
     let config = doc.mechanical.as_ref().unwrap();
     let (tray, plate) = assert_plate_captive_inside_tray(&assembly, config);
-    let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
+    let rim_top = tray.body.extrude_z_span().unwrap().1;
     assert!(
         rim_top >= 7.5,
         "recessed rim must frame the keycaps, got {rim_top}"
@@ -1028,7 +1028,7 @@ fn recessed_tray_gives_each_half_its_own_captive_standoffs_and_raised_rim() {
     let assembly = crate::mechanical::resolve(&tall, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let tray = body(&assembly, "bottom");
-    let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
+    let rim_top = tray.body.extrude_z_span().unwrap().1;
     assert!((rim_top - 9.0).abs() < 1e-6);
 }
 
@@ -1038,7 +1038,7 @@ fn low_profile_tray_keeps_the_plate_captive_below_a_lower_rim() {
     let assembly = crate::mechanical::resolve(&doc, &contours);
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let (tray, _) = assert_plate_captive_inside_tray(&assembly, doc.mechanical.as_ref().unwrap());
-    let rim_top = tray.body.z.unwrap() + tray.body.thickness + tray.body.wall_height.unwrap();
+    let rim_top = tray.body.extrude_z_span().unwrap().1;
     assert!(
         (4.5..=5.0).contains(&rim_top),
         "low-profile rim must sit at +4.5..+5.0, got {rim_top}"

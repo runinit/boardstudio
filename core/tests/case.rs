@@ -31,8 +31,6 @@ fn case_ir(assembly_revision: u64, body_revision: u64) -> CaseAssemblyIR {
                 thickness: 2.0,
                 material_id: None,
                 z: None,
-                wall_height: None,
-                wall_thickness: None,
                 pcb_source: Some(CasePcbSource {
                     contours: vec![],
                     slots: vec![],

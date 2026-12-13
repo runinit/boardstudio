@@ -1433,9 +1433,7 @@ pub(crate) fn fallback_gasket_live_outputs(
         } else {
             0.0
         };
-    let wall = spec.two_piece.map_or(config.wall_thickness, |tp| {
-        config.wall_thickness.max(tp.bezel_margin)
-    });
+    let wall = crate::mechanical::rules::effective_wall_thickness(config);
     let (step_rc, fallback_offset, pocket_depth, min_wall, is_magnetic) = match spec.closure {
         CaseClosureSpec::Magnets {
             diameter_mm: d,

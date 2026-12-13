@@ -12,12 +12,15 @@ presentation calls typed methods and reads accepted state.
 | Location | Responsibility |
 | --- | --- |
 | `core/` (`boardstudio_core`) | Facade for split core crates, shared integration fixtures, and JSON wire boundary tooling behind `wire-json` |
-| `core/crates/model/` | Canonical format-9 `ProjectDoc`, document-format admission, operations and wire types |
+| `core/crates/model/` | Canonical format-10 `ProjectDoc`, document-format admission, operations and wire types |
 | `core/crates/kernel/` | Geometry, matrix and outline resolution |
 | `core/crates/kicad-source/` | KiCad source handling |
-| `core/crates/mechanical-base/` | Shared mechanical inputs, placement and geometry routines |
-| `core/crates/mechanical-compilers/` | Compilers for mechanical features and mounting geometry |
-| `core/crates/mechanical/` | Mechanical resolution and assembly orchestration |
+| `core/crates/mechanical-base/` (`boardstudio-core-mechanical-base`) | Shared mechanical inputs, keepouts, placement, `EnclosureDatums`, unified `ShellBuilder`, joints, ports, DFM, and shared checks |
+| `core/crates/mechanical-compilers/` (`boardstudio-core-mechanical-compilers`) | Architecture compilers (`compilers/`, `gasket/`), stage orchestration (`stages.rs`, `resolve.rs`, `construction.rs`), and parametric live preview (`preview.rs`, `MechanicalPreviewPatch`) |
+| `core/crates/mechanical/` (`boardstudio-core-mechanical`) | Mechanical edits (`edit/`), live interference (`live_interference/`), and mechanical integration test suite |
+| `core/crates/modules/` (`boardstudio-core-modules`) | Mounted module resolution, occupancy, case/board supports, circuits, and preview preparation |
+| `core/crates/electronics/` (`boardstudio-core-electronics`) | Electrical net/pin discovery, allocation, peripheral resolution, and keymap compilation |
+| `core/crates/body-preview/` (`boardstudio-body-preview`) | Tier 1 fast preview meshing from `BodyOp`s for live drag/slider updates in `mechanical-worker` |
 | `core/crates/mirrored-half/` | Pure derived projector (`project_document`) plus `MirroredPair` mechanical validation and transitions |
 | `core/crates/artifact/` | Artifact generation and export preparation |
 | `core/crates/engine/` | In-process `CoreEngine` (`dispatch.rs`), typed edits, electrical handoff review and portable archives |
@@ -28,8 +31,8 @@ presentation calls typed methods and reads accepted state.
 | `web/crates/host/` (`boardstudio-web-host`) | Browser storage, IndexedDB persistence, CAD worker clients and renderer host |
 | `web/crates/ui-primitives/` (`boardstudio-web-ui-primitives`) | Shared Dioxus UI primitives and event adapters over the DOM facade |
 | `web/crates/worker-host/` (`boardstudio-web-worker-host`) | Shared worker implementations and contracts for CAD jobs, accepted mechanical requests and offline manifest policy |
-| `web/crates/cad-worker/` (`boardstudio-cad-worker`) | Packaged CAD worker WASM entry point |
-| `web/crates/mechanical-worker/` (`boardstudio-mechanical-worker`) | Packaged accepted-mechanical worker WASM entry point |
+| `web/crates/cad-worker/` (`boardstudio-cad-worker`) | Packaged CAD worker WASM entry point; Tier 2 exact B-rep construction and STEP/STL export (`cad/core/` + `cad/wasm/`) |
+| `web/crates/mechanical-worker/` (`boardstudio-mechanical-worker`) | Packaged accepted-mechanical worker WASM entry point; Tier 1 fast `boardstudio-body-preview` meshing via `LivePlacementContext` / `MechanicalPreviewPatch` for live drag/slider updates (Tier 1 in `mechanical-worker` vs Tier 2 exact B-rep in `cad-worker`) |
 | `web/crates/offline-worker/` (`boardstudio-offline-worker`) | Packaged offline service worker WASM entry point |
 | `web/crates/layout-core/` | Unified `CanvasInteraction` pointer/keyboard state machine and canvas projection |
 | `web/crates/ui-model/` | UI vocabulary shared by presentation code: tree contexts, selection, workspace and view state |

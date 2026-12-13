@@ -629,8 +629,6 @@ fn staged_shells(
         ("bottom", "Bottom case", BodyRole::BottomCase),
         bottom_z,
         bottom_thickness,
-        Some(p.wall_height),
-        p.wall,
         outer.to_vec(),
         bottom_ops,
     );
@@ -639,8 +637,6 @@ fn staged_shells(
         ("top-case", "Top case", BodyRole::TopCase),
         seam,
         p.top_thickness,
-        p.skirt_height,
-        p.wall,
         top_profile.to_vec(),
         top_ops,
     );

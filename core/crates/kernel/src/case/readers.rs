@@ -40,22 +40,14 @@ pub struct BodyDetails<'a> {
     pub gasket_groove_depth: Option<f64>,
 }
 
-/// BodyOp bodies span exactly the extrusions that build them; `pcb_source`
-/// bodies span their plate thickness and wall height.
+/// BodyOp bodies span the union of their stock `Extrude` ops; `pcb_source`
+/// bodies without extrude ops span `[z, z + thickness]`.
 fn body_stock(body: &CaseBody) -> ZSpan {
-    body.ops
-        .iter()
-        .filter_map(|op| match op {
-            BodyOp::Extrude { z_min, z_max, .. } => Some(ZSpan::new(*z_min, *z_max)),
-            _ => None,
-        })
-        .reduce(|a, b| ZSpan::new(a.low.min(b.low), a.high.max(b.high)))
+    body.extrude_z_span()
+        .map(|(low, high)| ZSpan::new(low, high))
         .unwrap_or_else(|| {
             let base = body.z.unwrap_or(0.0);
-            ZSpan::new(
-                base,
-                base + body.thickness + body.wall_height.unwrap_or(0.0),
-            )
+            ZSpan::new(base, base + body.thickness)
         })
 }
 

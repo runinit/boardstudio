@@ -262,8 +262,6 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
         BodyRole::Plate,
         3.5,
         1.5,
-        Some(6.0),
-        Some(2.0),
         contours.clone(),
     );
     plate_builder
@@ -543,8 +541,6 @@ fn banded_lid_shell_keeps_walls_below_roof() {
         BodyRole::TopCase,
         2.0,
         2.0,
-        Some(6.0),
-        Some(2.0),
         contours,
     );
     shell
@@ -946,8 +942,8 @@ fn wedge_bottom_seed(harness: &WedgeHarness, flat_bottom: &CaseIR) -> CaseIR {
     )
     .expect("wedge resolves");
     assert!(scratch.is_empty(), "{scratch:?}");
-    let wall_top = harness.datums.floor_z + flat_bottom.body.wall_height.unwrap_or(0.0);
-    let mut seed = ShellBuilder::walled_tub(
+    let wall_top = harness.datums.floor_z + flat_bottom.body.wall_height_from_ops();
+    ShellBuilder::walled_tub(
         harness.document.revision,
         "bottom",
         "bottom",
@@ -961,12 +957,7 @@ fn wedge_bottom_seed(harness: &WedgeHarness, flat_bottom: &CaseIR) -> CaseIR {
         harness.contours.clone(),
     )
     .expect("seed bottom shell")
-    .build();
-    if flat_bottom.body.wall_height.is_none() {
-        seed.body.wall_height = None;
-        seed.body.wall_thickness = None;
-    }
-    seed
+    .build()
 }
 
 /// The clip normal matches the typing angle, `z_front` stays on the flat base

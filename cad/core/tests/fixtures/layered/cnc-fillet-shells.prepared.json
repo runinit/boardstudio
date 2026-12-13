@@ -196,9 +196,7 @@
       "name": "Bottom case",
       "boardId": "board",
       "thickness": 2.0,
-      "z": -6.1,
-      "wallHeight": 7.1,
-      "wallThickness": 4.0
+      "z": -6.1
     },
     "regions": []
   },
@@ -552,9 +550,7 @@
       "name": "Top case",
       "boardId": "board",
       "thickness": 3.0,
-      "z": 3.0,
-      "wallHeight": 2.0,
-      "wallThickness": 4.0
+      "z": 3.0
     },
     "regions": []
   }

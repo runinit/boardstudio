@@ -843,14 +843,13 @@ pub fn check_with_fixes(
             rules,
             findings: &mut findings,
         };
-        let wall_height = if body.is_flat_plate() {
-            0.
-        } else {
-            body.wall_height.unwrap_or(0.)
-        };
-        if wall_height > 0.0
-            && let (Some(wall), Some(min_wall)) = (body.wall_thickness, check.rules.min_wall)
-        {
+        let wall_height = body.wall_height_from_ops();
+        let has_walls = wall_height > 0.0
+            || body.ops.iter().any(|op| {
+                matches!(op, BodyOp::SubtractPrism { id, .. } if id.starts_with("key-window:"))
+            });
+        if has_walls && let Some(min_wall) = check.rules.min_wall {
+            let wall = super::rules::effective_wall_thickness(config);
             let before = check.findings.len();
             check.minimum(
                 "wall",
@@ -913,7 +912,8 @@ pub fn check_with_fixes(
             check.pocket_tool(cavity.span.high - cavity.span.low, cavity.corner_radius);
         }
         if let Some(depth) = details.gasket_groove_depth {
-            check.pocket_floor("gasket-groove", body.thickness + wall_height - depth);
+            let stock_height = details.stock.high - body.z.unwrap_or(details.stock.low);
+            check.pocket_floor("gasket-groove", stock_height - depth);
         }
         let base = details.stock.low;
         let top = details.stock.high;

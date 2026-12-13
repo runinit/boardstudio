@@ -98,7 +98,7 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
         ),
         (JlcPcbFr4, None, (0.8, 1.6), (1.0, 1.2), (0.5, 0.5), None),
     ] {
-        let (config, mut body) = fixture(profile);
+        let (mut config, mut body) = fixture(profile);
         for (index, step) in [-0.01, 0.0, 1.0].into_iter().enumerate() {
             let value = |(error, warning)| if index == 2 { warning } else { error + step };
             let expected = |(error, warning)| match index {
@@ -107,9 +107,8 @@ fn body_checks_enforce_each_profiles_error_and_warning_boundaries() {
                 _ => None,
             };
             let wall_value = wall.map_or(0.8, value);
+            config.wall_thickness = wall_value;
             body.body.role = BodyRole::BottomCase;
-            body.body.wall_height = Some(4.0);
-            body.body.wall_thickness = Some(wall_value);
             let floor_value = value(floor);
             body.body.thickness = floor_value;
             let diameter = value(hole);
@@ -305,7 +304,6 @@ fn cnc_pocket_depth_and_radius_are_checked_independently() {
     {
         let (config, mut body) = fixture(profile);
         body.body.role = BodyRole::BottomCase;
-        body.body.wall_thickness = Some(2.0);
         for (radius, depth, radius_severity, depth_severity) in [
             (None, 3.0, Some(Severity::Error), None),
             (Some(min_radius - 0.1), 3.0, Some(Severity::Error), None),
@@ -322,7 +320,6 @@ fn cnc_pocket_depth_and_radius_are_checked_independently() {
                 Some(Severity::Error),
             ),
         ] {
-            body.body.wall_height = Some(depth);
             let stock_top = 3.0 + depth;
             body.body.ops = vec![
                 BodyOp::Extrude {

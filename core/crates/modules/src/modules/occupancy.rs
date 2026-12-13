@@ -326,7 +326,7 @@ pub fn attach_case_supports(
                 }
                 let base = body.body.z.unwrap_or(0.0);
                 let boss_z = if body.body.is_lid_shell() {
-                    base + body.body.wall_height.unwrap_or(0.0) - support.height
+                    base + body.body.wall_height_from_ops() - support.height
                 } else {
                     base + body.body.thickness
                 };
@@ -359,21 +359,10 @@ pub fn attach_case_supports(
             }
             let entry = &mut bodies[candidates[0]];
             let base = entry.body.z.unwrap_or(0.0);
-            let wall = entry
-                .body
-                .wall_height
-                .filter(|height| height.is_finite() && *height > 0.0)
-                .unwrap_or(0.0);
-            let mut stock = (base, base + entry.body.thickness + wall);
-            for op in &entry.body.ops {
-                if let BodyOp::Extrude { z_min, z_max, .. } = op
-                    && z_min.is_finite()
-                    && z_max.is_finite()
-                    && z_max > z_min
-                {
-                    stock = (stock.0.min(*z_min), stock.1.max(*z_max));
-                }
-            }
+            let stock = match entry.body.extrude_z_span() {
+                Some((lo, hi)) => (base.min(lo), (base + entry.body.thickness).max(hi)),
+                None => (base, base + entry.body.thickness),
+            };
             let body = &mut entry.body;
             // The annular support is a real boss: union the annulus and drill
             // the bore through the body's stock, extended over the boss span.
@@ -999,8 +988,6 @@ mod tests {
             body: CaseBody {
                 role: BodyRole::BottomCase,
                 thickness: 2.,
-                wall_height: Some(6.),
-                wall_thickness: Some(2.),
                 ops: vec![
                     BodyOp::Extrude {
                         id: "stock".into(),
@@ -1086,8 +1073,14 @@ mod tests {
             slots: vec![],
             drills: vec![],
         });
-        body.body.wall_height = Some(6.0);
-        body.body.wall_thickness = Some(2.0);
+        body.body.ops.push(BodyOp::Extrude {
+            id: "shell-stock:0".into(),
+            outer: ExactRing::from_polygon(&rectangle(0., 0., 30., 30.).points),
+            holes: vec![],
+            z_min: -6.0,
+            z_max: 2.0,
+            semantic: None,
+        });
         let mut bodies = vec![body];
         let module = ResolvedModule {
             id: "mod".into(),
@@ -1162,6 +1155,107 @@ mod tests {
                 }) if (*z_min, *z_max, *radius) == (-6.0, 2.0, 1.1)
             ),
             "bore through the stock: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn attach_case_supports_hangs_boss_from_lid_shell_roof() {
+        use crate::case::plate_case_ir;
+
+        let at = Vec2 { x: 10., y: 10. };
+        let mut body = plate_case_ir(
+            0,
+            "plate",
+            "plate",
+            "board",
+            Some(-4.0),
+            2.0,
+            vec![rectangle(0., 0., 30., 30.)],
+        );
+        // Integrated plate lid: wall height = 6.0, roof slab = [2.0, 4.0].
+        // Boss hangs from roof underside z = -4.0 + 6.0 - 3.0 = -1.0.
+        body.body.ops.push(BodyOp::Extrude {
+            id: "shell-stock:0".into(),
+            outer: ExactRing::from_polygon(&rectangle(0., 0., 30., 30.).points),
+            holes: vec![],
+            z_min: -4.0,
+            z_max: 4.0,
+            semantic: None,
+        });
+        let mut bodies = vec![body];
+        let module = ResolvedModule {
+            id: "mod".into(),
+            definition_id: "def".into(),
+            at,
+            rotation: 0.0,
+            midplane_z: 0.0,
+            flipped: false,
+            board: vec![],
+            board_holes: vec![],
+            pcb_source: None,
+            round_drills: vec![],
+            volumes: vec![],
+            openings: vec![],
+            mounts: vec![MechanicalPcbHole {
+                source_id: "m1".into(),
+                at,
+                diameter: 2.2,
+            }],
+            mount_supports: vec![ModuleSupportGeometry {
+                mount_id: "m1".into(),
+                at,
+                outer_diameter: 6.0,
+                hole_diameter: 2.2,
+                z: -1.0,
+                height: 3.0,
+            }],
+            footprints: vec![],
+            models: vec![],
+            gates: vec![],
+        };
+        let mut doc = switch_document(vec![], vec![]);
+        doc.modules.push(MountedModule {
+            id: "mod".into(),
+            definition_id: "def".into(),
+            host_board_id: "board".into(),
+            host_instance_id: None,
+            host_face: Side::Front,
+            facing_face: Side::Front,
+            at,
+            rotation: 0.0,
+            gap: 0.0,
+            attachment: ModuleAttachment::Case,
+            detached: false,
+            connection: None,
+            service_clearance: 0.0,
+            mount_supports: vec![],
+        });
+        let (findings, _) = attach_case_supports(&doc, "board", &[module], &mut bodies);
+        assert!(findings.is_empty(), "{findings:?}");
+        let ops = &bodies[0].body.ops;
+        assert!(
+            matches!(
+                ops.iter().find(|op| op.id() == "boss:module:mod:m1"),
+                Some(BodyOp::UnionCylinder {
+                    z_min,
+                    z_max,
+                    radius,
+                    ..
+                }) if (*z_min, *z_max, *radius) == (-1.0, 2.0, 3.0)
+            ),
+            "lid boss must hang from roof underside: {ops:?}"
+        );
+        assert!(
+            matches!(
+                ops.iter().find(|op| op.id() == "hole:module:mod:m1"),
+                Some(BodyOp::SubtractCylinder {
+                    z_min,
+                    z_max,
+                    radius,
+                    ..
+                }) if (*z_min, *z_max, *radius) == (-4.0, 4.0, 1.1)
+            ),
+            "lid bore must span stock: {ops:?}"
         );
     }
 

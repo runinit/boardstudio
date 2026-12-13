@@ -234,7 +234,7 @@ fn strict_cnc_top_case_accepts_the_two_piece_lower_skirt_cavity() {
     let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
     let top = body(&assembly, "top-case");
     assert_eq!(top.body.role, BodyRole::TopCase);
-    assert!(top.body.wall_height.unwrap() > 0.0);
+    assert!(top.body.wall_height_from_ops() > 0.0);
     assert!(top.body.thickness > 0.0);
     assert!(
         !assembly.diagnostics.iter().any(|finding| {
@@ -362,16 +362,26 @@ fn two_piece_bezel_and_blocker_windows_keep_unoccupied_slots_solid() {
     let bottom = body(&assembly, "bottom");
     let top = body(&assembly, "top-case");
     assert_eq!(top.body.role, BodyRole::TopCase);
-    assert_eq!(top.body.wall_height, Some(1.5));
-    assert_eq!(bottom.body.wall_thickness, Some(4.0));
-    assert_eq!(
-        bottom.body.z.unwrap() + bottom.body.thickness + bottom.body.wall_height.unwrap(),
-        top.body.z.unwrap()
+    assert_eq!(top.body.wall_height_from_ops(), 1.5);
+    let (outer_lo, outer_hi) = crate::geometry2d::contour_bounds(&bottom.contours);
+    let cavity_ring = bottom
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::SubtractPrism { id, ring, .. } if id.starts_with("cavity:") => Some(ring),
+            _ => None,
+        })
+        .expect("bottom cavity ring");
+    let (cav_lo, cav_hi) = crate::geometry2d::points_bounds(
+        &crate::geometry::tessellate_exact_ring(cavity_ring, 0.005),
     );
-    assert_eq!(
-        top.body.z.unwrap() + top.body.thickness + top.body.wall_height.unwrap_or(0.0),
-        8.0
-    );
+    assert!((cav_lo.x - outer_lo.x - 4.0).abs() < 1e-6);
+    assert!((outer_hi.x - cav_hi.x - 4.0).abs() < 1e-6);
+    assert!((cav_lo.y - outer_lo.y - 4.0).abs() < 1e-6);
+    assert!((outer_hi.y - cav_hi.y - 4.0).abs() < 1e-6);
+    assert_eq!(bottom.body.extrude_z_span().unwrap().1, top.body.z.unwrap());
+    assert_eq!(top.body.extrude_z_span().unwrap().1, 8.0);
     assert_eq!(
         crate::geometry2d::contour_bounds(&bottom.contours),
         crate::geometry2d::contour_bounds(&top.contours)

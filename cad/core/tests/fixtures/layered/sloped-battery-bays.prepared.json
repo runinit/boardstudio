@@ -54,7 +54,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallThickness": 2.0,
             "z": 3.5
           },
           "regions": [],
@@ -234,8 +233,6 @@
             ],
             "role": "bottom-case",
             "thickness": 16.095987714103288,
-            "wallHeight": 10.0,
-            "wallThickness": 2.0,
             "z": -18.095987714103288
           },
           "regions": [],
@@ -293,7 +290,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 2.0,
             "z": 0.0
           },
           "regions": [],
@@ -403,7 +399,6 @@
             ],
             "role": "foam",
             "thickness": 0.4,
-            "wallThickness": 2.0,
             "z": -2.0
           },
           "regions": [],
@@ -468,7 +463,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallThickness": 2.0,
             "z": 3.5
           },
           "regions": [],
@@ -648,8 +642,6 @@
             ],
             "role": "bottom-case",
             "thickness": 26.133021392013635,
-            "wallHeight": 10.0,
-            "wallThickness": 2.0,
             "z": -28.133021392013635
           },
           "regions": [],
@@ -707,7 +699,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 2.0,
             "z": 0.0
           },
           "regions": [],
@@ -817,7 +808,6 @@
             ],
             "role": "foam",
             "thickness": 0.4,
-            "wallThickness": 2.0,
             "z": -2.0
           },
           "regions": [],
@@ -882,7 +872,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallThickness": 2.0,
             "z": 3.5
           },
           "regions": [],
@@ -1083,8 +1072,6 @@
             ],
             "role": "bottom-case",
             "thickness": 39.22900910611691,
-            "wallHeight": 10.0,
-            "wallThickness": 2.0,
             "z": -41.22900910611691
           },
           "regions": [],
@@ -1142,7 +1129,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 2.0,
             "z": 0.0
           },
           "regions": [],
@@ -1273,7 +1259,6 @@
             ],
             "role": "foam",
             "thickness": 0.4,
-            "wallThickness": 2.0,
             "z": -2.0
           },
           "regions": [],
@@ -1338,7 +1323,6 @@
             ],
             "role": "plate",
             "thickness": 1.5,
-            "wallThickness": 2.0,
             "z": 3.5
           },
           "regions": [],
@@ -1676,8 +1660,6 @@
             ],
             "role": "bottom-case",
             "thickness": 39.55817349987412,
-            "wallHeight": 12.1,
-            "wallThickness": 2.0,
             "z": -43.658173499874124
           },
           "regions": [],
@@ -1735,7 +1717,6 @@
             ],
             "role": "foam",
             "thickness": 0.5,
-            "wallThickness": 2.0,
             "z": 0.0
           },
           "regions": [],
@@ -1859,7 +1840,6 @@
             ],
             "role": "foam",
             "thickness": 0.4,
-            "wallThickness": 2.0,
             "z": -2.0
           },
           "regions": [],

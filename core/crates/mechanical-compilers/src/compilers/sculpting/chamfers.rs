@@ -1,5 +1,6 @@
 use super::*;
 use crate::geometry2d::contour_bounds;
+use crate::mechanical::rules::effective_wall_thickness;
 
 pub(super) fn apply_exterior_chamfers(
     ctx: &CompileContext<'_>,
@@ -63,11 +64,8 @@ fn clamp_chamfer(
     edge: &str,
     diagnostics: &mut Vec<Finding>,
 ) -> Option<f64> {
-    let wall = shell
-        .body
-        .wall_thickness
-        .unwrap_or(ctx.config.wall_thickness);
-    let height = shell.body.thickness + shell.body.wall_height.unwrap_or(0.0);
+    let wall = effective_wall_thickness(ctx.config);
+    let height = shell.body.thickness + shell.body.wall_height_from_ops();
     let limit = (wall * 0.6).min(height * 0.45);
     if !limit.is_finite() || limit <= 0.0 {
         return None;
@@ -160,11 +158,8 @@ pub(super) fn apply_cherry_lip(
     if hi.x <= lo.x || hi.y <= lo.y {
         return;
     }
-    let wall = shell
-        .body
-        .wall_thickness
-        .unwrap_or(ctx.config.wall_thickness);
-    let shell_height = shell.body.thickness + shell.body.wall_height.unwrap_or(0.0);
+    let wall = effective_wall_thickness(ctx.config);
+    let shell_height = shell.body.thickness + shell.body.wall_height_from_ops();
     let max_depth = (wall * 0.85).min((hi.y - lo.y) * 0.25);
     let max_height = shell_height * 0.45;
     if !max_depth.is_finite() || max_depth <= 0.0 || !max_height.is_finite() || max_height <= 0.0 {
@@ -191,8 +186,7 @@ pub(super) fn apply_cherry_lip(
     } else {
         (height_limit / tan_angle).min(depth_limit)
     };
-    let top_z =
-        shell.body.z.unwrap_or(0.0) + shell.body.thickness + shell.body.wall_height.unwrap_or(0.0);
+    let top_z = shell.body.z.unwrap_or(0.0) + shell_height;
     let origin = Vec3 {
         x: (lo.x + hi.x) / 2.0,
         y: lo.y + eff_depth,

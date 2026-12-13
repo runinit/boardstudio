@@ -415,14 +415,7 @@ fn build_base_bodies(ctx: &CompileContext<'_>, flags: BaseFlags, out: &mut Compi
                 contours,
             )
         };
-        push_built(
-            out,
-            "plate",
-            plate.map(|mut plate| {
-                plate.body.wall_thickness = Some(config.wall_thickness);
-                plate
-            }),
-        );
+        push_built(out, "plate", plate);
     }
 
     if datums.bottom_thickness > 0.0 {
@@ -490,7 +483,6 @@ fn build_base_bodies(ctx: &CompileContext<'_>, flags: BaseFlags, out: &mut Compi
             &mut out.diagnostics,
         )
         .map(|mut bottom| {
-            bottom.body.wall_height = wall_height;
             if !integrated {
                 push_opening_ops(&mut bottom, &manual, None);
             }
@@ -519,7 +511,6 @@ fn build_base_bodies(ctx: &CompileContext<'_>, flags: BaseFlags, out: &mut Compi
         let contours = cnc_body_contours(config, revision, contours.to_vec(), None, out);
         let foam =
             flat_body(ctx, id, id, BodyRole::Foam, z, thickness, contours).map(|mut foam| {
-                foam.body.wall_thickness = Some(config.wall_thickness);
                 foam.body.explosion_group = Some(match id {
                     "plate-foam" => crate::model::ExplosionGroup::Plate,
                     _ => crate::model::ExplosionGroup::BottomShell,
@@ -609,8 +600,6 @@ pub(super) fn flat_shell(
         role,
         z,
         thickness,
-        None,
-        None,
         contours.clone(),
     );
     builder.extrude_band("shell-stock", &contours, z, z + thickness)?;
@@ -642,8 +631,6 @@ pub(super) fn lid_shell(ctx: &CompileContext<'_>, spec: ShellSpec<'_>) -> Result
         role,
         z,
         thickness,
-        Some(wall_height),
-        Some(wall_thickness),
         contours.clone(),
     );
     builder.extrude_band("shell-stock", &contours, z, wall_top + thickness)?;
@@ -816,7 +803,6 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
         rings,
     )
     .map(|mut frame| {
-        frame.body.wall_thickness = Some(config.wall_thickness);
         push_opening_ops(&mut frame, &manual, None);
         frame
     });

@@ -47,8 +47,6 @@ pub(super) fn shell_body(
     (id, name, role): (&str, &str, BodyRole),
     z: f64,
     thickness: f64,
-    wall_height: Option<f64>,
-    wall_thickness: f64,
     contours: Vec<Contour>,
     ops: Vec<BodyOp>,
 ) -> CaseIR {
@@ -60,8 +58,6 @@ pub(super) fn shell_body(
         role,
         z,
         thickness,
-        wall_height,
-        Some(wall_thickness),
         contours,
     )
     .build();
@@ -80,7 +76,7 @@ pub(super) fn simple_shells(
     diagnostics: &mut Vec<Finding>,
 ) -> Result<(CaseIR, CaseIR), String> {
     let d = ctx.datums;
-    let mut bottom = bottom_shell(
+    let bottom = bottom_shell(
         ctx,
         ShellSpec {
             id: "bottom",
@@ -95,8 +91,7 @@ pub(super) fn simple_shells(
         },
         diagnostics,
     )?;
-    bottom.body.wall_height = Some(p.wall_height);
-    let mut top = match p.skirt_height {
+    let top = match p.skirt_height {
         Some(skirt) => lid_shell(
             ctx,
             ShellSpec {
@@ -121,7 +116,6 @@ pub(super) fn simple_shells(
             top_profile,
         )?,
     };
-    top.body.wall_thickness = Some(p.wall);
     Ok((bottom, top))
 }
 

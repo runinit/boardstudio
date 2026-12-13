@@ -295,8 +295,6 @@ fn module_import_retains_source_outline_support_and_every_round_drill() {
                 thickness: board["thickness"].as_f64().unwrap(),
                 material_id: None,
                 z: Some(0.0),
-                wall_height: None,
-                wall_thickness: None,
                 pcb_source: Some(profile.clone()),
                 ..boardstudio_core::model::CaseBody::default()
             },
@@ -399,8 +397,6 @@ fn module_import_preserves_absolute_pad_angle_and_offset_on_both_board_sides() {
                 thickness: board["thickness"].as_f64().unwrap(),
                 material_id: None,
                 z: Some(0.0),
-                wall_height: None,
-                wall_thickness: None,
                 pcb_source: Some(profile.clone()),
                 ..boardstudio_core::model::CaseBody::default()
             },

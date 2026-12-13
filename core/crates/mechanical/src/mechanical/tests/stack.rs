@@ -216,8 +216,8 @@ fn integrated_frame_uses_lid_and_separate_bottom() {
         .unwrap()
         .body;
     assert_eq!(plate.role, BodyRole::Plate);
-    assert!(plate.wall_height.is_some_and(|wall| wall > 0.0));
-    assert!((plate.z.unwrap() + plate.wall_height.unwrap() - 3.5).abs() < 1e-9);
+    assert!(plate.wall_height_from_ops() > 0.0);
+    assert!((plate.z.unwrap() + plate.wall_height_from_ops() - 3.5).abs() < 1e-9);
     let bottom = &resolved
         .case
         .bodies
@@ -275,7 +275,7 @@ fn integrated_plate_keeps_walls_roof_boss_and_through_hole_with_and_without_allo
         assert!(!plate.is_flat_plate());
         let wall_base = plate.z.expect("plate z");
         assert!(
-            (wall_base + plate.wall_height.unwrap() - 3.5).abs() < 1e-6,
+            (wall_base + plate.wall_height_from_ops() - 3.5).abs() < 1e-6,
             "walls must reach plate_bottom (3.5)"
         );
         assert!(
@@ -430,12 +430,7 @@ fn gasket_support_reaches_plate_without_rigid_contact() {
         .find(|b| b.body.id == "top-case")
         .unwrap();
     assert_eq!(top_case.body.role, BodyRole::TopCase);
-    assert!(
-        (bottom.z.unwrap() + bottom.thickness + bottom.wall_height.unwrap()
-            - top_case.body.z.unwrap())
-        .abs()
-            < 1e-9
-    );
+    assert!((bottom.extrude_z_span().unwrap().1 - top_case.body.z.unwrap()).abs() < 1e-9);
     assert!(
         BodyDetails::new(&prepare_body(bottom_case))
             .openings
@@ -725,7 +720,7 @@ fn pure_middle_frame_produces_exact_outer_and_inner_ring_contours_for_printed_an
         .find(|b| b.body.id == "middle-frame")
         .unwrap();
     assert_eq!(mid.body.role, BodyRole::MidLayer);
-    assert_eq!(mid.body.wall_height, None);
+    assert_eq!(mid.body.wall_height_from_ops(), 0.0);
     let outers: Vec<_> = mid.contours.iter().filter(|c| !c.hole).collect();
     let holes: Vec<_> = mid.contours.iter().filter(|c| c.hole).collect();
     assert_eq!(outers.len(), 1);

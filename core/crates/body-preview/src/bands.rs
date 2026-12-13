@@ -701,8 +701,6 @@ pub(crate) mod test_support {
             thickness: 1.0,
             material_id: None,
             z: None,
-            wall_height: None,
-            wall_thickness: None,
             pcb_source: None,
         }
     }

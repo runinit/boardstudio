@@ -692,8 +692,6 @@
       ],
       "role": "bottom-case",
       "thickness": 2.5,
-      "wallHeight": 9.95,
-      "wallThickness": 4.0,
       "z": -4.25
     },
     "regions": [],
@@ -1591,8 +1589,6 @@
           ],
           "role": "bottom-case",
           "thickness": 2.5,
-          "wallHeight": 9.95,
-          "wallThickness": 4.0,
           "z": -4.25
         },
         "regions": [],
@@ -1971,8 +1967,6 @@
           ],
           "role": "top-case",
           "thickness": 6.5,
-          "wallHeight": 6.5,
-          "wallThickness": 4.0,
           "z": 8.2
         },
         "regions": [],
@@ -2854,8 +2848,6 @@
           ],
           "role": "bottom-case",
           "thickness": 2.5,
-          "wallHeight": 9.95,
-          "wallThickness": 4.0,
           "z": -4.25
         },
         "regions": [],
@@ -3884,8 +3876,6 @@
           ],
           "role": "bottom-case",
           "thickness": 2.5,
-          "wallHeight": 9.95,
-          "wallThickness": 4.0,
           "z": -4.25
         },
         "regions": [],

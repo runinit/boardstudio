@@ -165,12 +165,7 @@ impl ArchitectureCompiler for SandwichCompiler {
                         contours,
                     },
                     &mut out.diagnostics,
-                )
-                .map(|mut base| {
-                    base.body.wall_height = None;
-                    base.body.wall_thickness = None;
-                    base
-                }),
+                ),
                 _ => flat_shell(ctx, &id, &spec.name, role, z, spec.thickness, contours),
             }
             .map(|mut layer| {

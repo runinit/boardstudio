@@ -42,11 +42,6 @@ pub(super) fn build(input: &PreparedCaseIR) -> Result<ExactModel, String> {
             op.id()
         ));
     }
-    if body.wall_height.is_some_and(|value| value != 0.)
-        || body.wall_thickness.is_some_and(|value| value != 0.)
-    {
-        return Err(format!("PCB '{}' has unsupported body modifiers", body.id));
-    }
     if source.contours.is_empty() {
         return Err(format!(
             "PCB '{}' source composition is not supported yet",

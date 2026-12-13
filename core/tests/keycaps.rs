@@ -84,7 +84,35 @@ fn case_walls_are_checked_over_full_travel_and_ignore_stale_cases() {
             Vec2 { x: -r, y: r },
         ]
     };
-    let cases=PreparedCaseAssemblyIR{revision:document.revision,bodies:vec![PreparedCaseIR{revision:document.revision,body:serde_json::from_value(json!({"id":"wall","name":"Wall","boardId":"board","kind":"tray","outlineIds":[],"thickness":2,"clearance":0,"wallHeight":12,"z":0})).unwrap(),regions:vec![PreparedCaseRegion{outer:square(25.0),holes:vec![]}]}]};
+    let outer = square(25.0);
+    let mut wall_body: CaseBody = serde_json::from_value(json!({
+        "id": "wall",
+        "name": "Wall",
+        "boardId": "board",
+        "role": "bottom-case",
+        "thickness": 2.0,
+        "z": 0.0
+    }))
+    .unwrap();
+    wall_body.ops.push(BodyOp::Extrude {
+        id: "shell-stock:0".into(),
+        outer: ExactRing::from_polygon(&outer),
+        holes: vec![],
+        z_min: 0.0,
+        z_max: 14.0,
+        semantic: None,
+    });
+    let cases = PreparedCaseAssemblyIR {
+        revision: document.revision,
+        bodies: vec![PreparedCaseIR {
+            revision: document.revision,
+            body: wall_body,
+            regions: vec![PreparedCaseRegion {
+                outer,
+                holes: vec![],
+            }],
+        }],
+    };
     assert!(
         resolve(document.clone(), Some(cases.clone()))
             .findings

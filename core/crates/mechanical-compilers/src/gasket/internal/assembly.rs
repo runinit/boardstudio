@@ -758,8 +758,6 @@ impl InternalGasket<'_> {
             BodyRole::TopCase,
             env.parting,
             env.top_height,
-            Some(env.top_height),
-            Some(env.wall),
             top_contours.clone(),
         );
         // Extrude the top band, then cut the key window with filleted corners.

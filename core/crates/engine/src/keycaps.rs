@@ -536,8 +536,6 @@ mod tests {
             body: CaseBody {
                 role: BodyRole::BottomCase,
                 thickness: 2.,
-                wall_height: Some(6.),
-                wall_thickness: Some(3.),
                 ..CaseBody::default()
             },
             regions: vec![PreparedCaseRegion {

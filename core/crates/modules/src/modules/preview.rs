@@ -120,7 +120,7 @@ pub fn prepare_preview(
                         },
                     ],
                 );
-                push_preview_extrude(&mut standoff);
+                push_preview_extrude(&mut standoff)?;
                 bodies.push(standoff);
             }
         }
@@ -144,32 +144,18 @@ pub fn prepare_preview(
     Ok(())
 }
 
-/// Carry a non-PCB preview solid (PCB standoff) as an `Extrude` op over its
-/// settled contours so exact readers see stock ops. Assembly volumes go
-/// through `grouped_extrude_ops` instead.
-fn push_preview_extrude(body_ir: &mut CaseIR) {
-    let mut outer: Option<ExactRing> = None;
-    let mut holes = Vec::new();
-    for contour in &body_ir.contours {
-        if contour.hole {
-            holes.push(ExactRing::from_polygon(&contour.points));
-        } else if outer.is_none() {
-            outer = Some(ExactRing::from_polygon(&contour.points));
-        }
-    }
-    let Some(outer) = outer else {
-        return;
-    };
+/// Carry a non-PCB preview solid (PCB standoff) as `Extrude` ops over its
+/// settled contours so exact readers see stock ops.
+fn push_preview_extrude(body_ir: &mut CaseIR) -> Result<(), String> {
     let z = body_ir.body.z.unwrap_or(0.0);
-    let id = format!("preview-extrude:{}", body_ir.body.ops.len());
-    body_ir.body.ops.push(BodyOp::Extrude {
-        id,
-        outer,
-        holes,
-        z_min: z,
-        z_max: z + body_ir.body.thickness,
-        semantic: None,
-    });
+    body_ir.body.ops.extend(crate::case::grouped_extrude_ops(
+        &body_ir.contours,
+        &body_ir.body.id,
+        "preview-extrude",
+        z,
+        z + body_ir.body.thickness,
+    )?);
+    Ok(())
 }
 
 fn model_matrix(

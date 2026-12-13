@@ -541,8 +541,14 @@ fn plain_bodies() -> Vec<CaseIR> {
                 board_id: "board".into(),
                 thickness: 2.0,
                 z: Some(-4.0),
-                wall_height: Some(9.0),
-                wall_thickness: Some(2.0),
+                ops: crate::case::grouped_extrude_ops(
+                    &contours(),
+                    "bottom",
+                    "shell-stock",
+                    -4.0,
+                    7.0,
+                )
+                .unwrap(),
                 ..CaseBody::default()
             },
             contours: contours(),
