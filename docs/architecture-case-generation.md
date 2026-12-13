@@ -3,66 +3,84 @@
 This document traces the end-to-end mechanical case generation pipeline from a
 saved `ProjectDoc` and board outline through vertical datum solving, battery
 placement, keepout collection, validation, enclosure compilation, DFM screening,
-and 3D viewport projection.
+and 3D viewport projection. Construction is `EnclosureArchitecture`-only with
+format v10 ([ADR-0043](adr/0043-enclosure-architecture-only-and-format-v10.md))
+and a single `BodyOp`-only Case IR ([ADR-0044](adr/0044-single-bodyop-case-ir.md)):
+the unified `ShellBuilder` (`core/crates/mechanical-base/src/mechanical/shell_builder.rs`)
+emits arc-preserving `BodyOp`s; `CaseBody` carries no redundant
+`wall_height`/`wall_thickness` metadata (stock/wall spans derive directly from
+`BodyOp::Extrude`); `PreparedCaseIR::regions` is populated only for authored
+`pcb_source` bodies while all compiled shells pass geometry via `BodyOp`s and
+read features via `BodyDetails::new`. Live interaction uses a 2-tier meshing
+pipeline: `LivePlacementContext`
+(`core/crates/model/src/model/mechanical.rs`), `MechanicalPreviewPatch`
+(`core/crates/mechanical-compilers/src/preview.rs`), Tier 1 fast
+`boardstudio-body-preview` (`mesh_body` in `core/crates/body-preview/`, invoked
+by `preview_case_bodies_packet` in `web/crates/worker-host/src/accepted_mechanical.rs`)
+in `mechanical-worker` for instant interactive slider/drag preview, and Tier 2
+exact B-rep construction and STEP/STL export in `cad-worker` (`cad/core/` +
+`cad/wasm/`).
 
 ## End-to-End Flowchart
 
 ```mermaid
 flowchart TD
     subgraph S0["Stage 0 · Inputs, Profiles & Outlines"]
-        DOC["ProjectDoc + Accepted BoardContours (inputs.rs: effective_document_with_contours)"]
+        DOC["ProjectDoc + Accepted BoardContours (mechanical-base inputs.rs: effective_document_with_contours)"]
+        ARCH["EnclosureArchitecture-only construction authority; format v10 (ADR-0043)"]
         MIRROR{"Flipped physical half instance?"}
         MIR_APPLY["Mirror parts and contours; retain SameBoardLayout pairs on non-flipped docs"]
-        FALLBACK["Fallback PartEnvelope contours when no authored outline exists (mechanical.rs)"]
-        PROFILES["select_effective_config: resolve switch families and part profiles (stages.rs)"]
-        GBO["gasket_board_outline: separate tabbed PCB from base_board_contours (outline_prep.rs)"]
-        FRAME["resolve_frame_contours: expand outline by wall_thickness + clearance"]
-        VALIDATE["validate_base_inputs: dimensions, polygons, mounts, foam, gasket travel, stabilizers"]
+        FALLBACK["Fallback PartEnvelope contours when no authored outline exists (mechanical-base)"]
+        PROFILES["select_effective_config: resolve switch families and part profiles (mechanical-compilers stages.rs)"]
+        GBO["gasket_board_outline: separate tabbed PCB from base_board_contours (mechanical-base outline_prep.rs)"]
+        FRAME["resolve_frame_contours: expand outline by wall thickness + clearance (mechanical-base)"]
+        VALIDATE["validate_base_inputs: dimensions, polygons, mounts, foam, gasket travel, stabilizers (mechanical-base resolver.rs)"]
 
-        DOC --> MIRROR
+        DOC --> ARCH --> MIRROR
         MIRROR -- Yes --> MIR_APPLY --> FALLBACK
         MIRROR -- No --> FALLBACK
         FALLBACK --> PROFILES --> GBO --> FRAME --> VALIDATE
     end
 
     subgraph S1["Stage 1 · Keepouts, Battery, Datums & Mount Seeding"]
-        KEEPOUTS["build_keepouts (keepouts.rs): KeepoutMap + collect_part_geometry (part_geometry.rs)"]
-        PARTS["Per-part keepouts: SwitchCutout, SwitchHousing, HotswapSocket (-2.0 mm), SwitchPin (-2.5 mm), component volumes (clearance.rs), modules & auto ports"]
-        BEZEL["run_bezel_probe (stages.rs): speculative bezel expansion for automatic closures"]
-        AUTOBAT["apply_automatic_battery (stages.rs): wireless placement::battery (Pass 1 flush, Pass 2 below switches; candidate_battery_angles & compound tilt/sloped-bay scoring)"]
-        BATVAL["resolve_battery_space (part_geometry.rs): size, yaw-rotated envelope/keepout containment, mount overlap, bottom-foam cutout; publish assembly.battery"]
-        BATCEIL["KeepoutMap::battery_ceiling_z (keepouts.rs): pcb_bottom if clear of switches, else lowest overlapping socket/pin - clearance"]
-        DATUMS["EnclosureDatums::solve_with_occupied_and_battery_mode (datums.rs): pcb_top = 0.0, battery_z, wedge_gain_mm recess, battery_sloped, floor_z, bottom_z, seam & travel; refresh BatteryAndCable Z"]
-        SEED["seed_closure_and_suspension_mounts (stages.rs): closures_with_cache, tray_suspension_mounts & unsaved_pcb_holes"]
+        KEEPOUTS["build_keepouts (mechanical-base outline_prep.rs): KeepoutMap (keepouts.rs) + collect_part_geometry (part_geometry.rs)"]
+        PARTS["Per-part keepouts: SwitchCutout, SwitchHousing, HotswapSocket (-2.0 mm), SwitchPin (-2.5 mm), component volumes (mechanical-base clearance.rs), modules (core/crates/modules occupancy.rs) & auto ports"]
+        BEZEL["run_bezel_probe (mechanical-compilers stages.rs): speculative bezel expansion for automatic closures"]
+        AUTOBAT["apply_automatic_battery (mechanical-compilers stages.rs): wireless placement::battery (Pass 1 flush, Pass 2 below switches; candidate_battery_angles & compound tilt/sloped-bay scoring)"]
+        BATVAL["resolve_battery_space (mechanical-base part_geometry.rs): size, yaw-rotated envelope/keepout containment, mount overlap, bottom-foam cutout; publish assembly.battery"]
+        BATCEIL["KeepoutMap::battery_ceiling_z (mechanical-base keepouts.rs): pcb_bottom if clear of switches, else lowest overlapping socket/pin - clearance"]
+        DATUMS["EnclosureDatums::solve (mechanical-base datums.rs) taking DatumSolveInput: pcb_top = 0.0, battery_z, wedge_gain_mm recess, battery_sloped, floor_z, bottom_z, seam & travel; refresh BatteryAndCable Z"]
+        SEED["seed_closure_and_suspension_mounts (mechanical-compilers stages.rs): closures_with_cache, tray_suspension_mounts & unsaved_pcb_holes"]
         COMPCHK["check_component_clearances_and_pcb_with_gasket: component vs floor_z & gasket-aware battery Z band; suspension bosses & foam contours"]
 
         VALIDATE --> KEEPOUTS --> PARTS --> BEZEL --> AUTOBAT --> BATVAL --> BATCEIL --> DATUMS --> SEED --> COMPCHK
     end
 
     subgraph S2["Stage 2 · Architecture Compilation & Attachments"]
-        CTX["CompileContext: datums, contours, keepouts, openings, prior_blocked"]
-        SELECT{"select_compiler (compilers.rs)"}
-        TRAY["TrayCompiler (compilers/tray.rs): monolithic tub or sheet + spacers"]
-        RIGID["RigidCompiler (compilers/rigid.rs): integrated or rigid frame + bosses"]
-        GASKET["GasketCompiler (compilers/gasket.rs): envelope, screws, tabs/pockets, hard-stops, pads/O-ring, lip ops"]
-        TWOPIECE["TwoPiece / TopMount / BottomMount / IntegratedPlate (two_piece.rs, mounts.rs)"]
-        SANDWICH["SandwichCompiler (compilers/sandwich.rs): stacked layers + occupied-band check"]
-        ATTACH["compile_attachments (compilers/attachments.rs): weights, badges, side panels, port inserts"]
+        CTX["CompileContext: datums, contours, keepouts, openings, prior_blocked (mechanical-compilers resolve.rs)"]
+        SELECT{"select_compiler (mechanical-compilers compilers.rs)"}
+        TRAY["TrayCompiler (mechanical-compilers compilers/tray.rs): monolithic tub or sheet + spacers"]
+        RIGID["RigidCompiler (mechanical-compilers compilers/rigid.rs): integrated or rigid frame + bosses"]
+        GASKET["GasketCompiler (mechanical-compilers compilers/gasket.rs + gasket/): envelope, screws, tabs/pockets, hard-stops, pads/O-ring, lip ops"]
+        TWOPIECE["TwoPiece / TopMount / BottomMount / IntegratedPlate (mechanical-compilers two_piece.rs, mounts.rs)"]
+        SANDWICH["SandwichCompiler (mechanical-compilers compilers/sandwich.rs): stacked layers + occupied-band check"]
+        ATTACH["compile_attachments (mechanical-compilers compilers/attachments.rs): weights, badges, side panels, port inserts"]
+        SHELL["Unified ShellBuilder (mechanical-base shell_builder.rs): arc-preserving BodyOp emission"]
 
         COMPCHK --> CTX --> SELECT
-        SELECT --> TRAY --> ATTACH
-        SELECT --> RIGID --> ATTACH
-        SELECT --> GASKET --> ATTACH
-        SELECT --> TWOPIECE --> ATTACH
-        SELECT --> SANDWICH --> ATTACH
+        SELECT --> TRAY --> SHELL --> ATTACH
+        SELECT --> RIGID --> SHELL
+        SELECT --> GASKET --> SHELL
+        SELECT --> TWOPIECE --> SHELL
+        SELECT --> SANDWICH --> SHELL
     end
 
     subgraph S3["Stage 3 · Joints, Ports, Modules & Sculpting"]
-        JOINTS["compile_joints & apply_compiled_joints (joints.rs): bores, seats, bosses & PCB drills"]
+        JOINTS["compile_joints & apply_compiled_joints (mechanical-base joints.rs): bores, seats, bosses & PCB drills"]
         BLOCKED{"generation_blocked?"}
-        PORTS["ports::fit_openings, apply_extra_ports (ports.rs) & top_windows::apply"]
-        MODCASE["attach_module_case_geometry: module supports & access cuts"]
-        SCULPT["compile_sculpting (compilers/sculpting.rs): typing/tenting wedge, horizontal or SubtractSlopedPocket BatteryPocket, battery_pose, chamfers, cross-bores"]
+        PORTS["ports::fit_openings, apply_extra_ports (mechanical-base ports.rs) & top_windows::apply (mechanical-compilers)"]
+        MODCASE["attach_case_supports (boardstudio-core-modules occupancy.rs): module supports & access cuts"]
+        SCULPT["compile_sculpting (mechanical-compilers sculpting.rs): typing/tenting wedge, horizontal or SubtractSlopedPocket BatteryPocket, battery_pose, chamfers, cross-bores"]
 
         ATTACH --> JOINTS --> BLOCKED
         BLOCKED -- No --> PORTS --> MODCASE
@@ -71,21 +89,24 @@ flowchart TD
     end
 
     subgraph S45["Stage 4 & 5 · Preparation, DFM, Descriptors & 3D Projection"]
-        PREP["case::prepare (construction.rs: finalize_assembly): PreparedCaseIR regions only for pcb_source; BodyOp bodies carry their geometry in ops"]
-        DFM["validate_gasket_motion + dfm::check_with_fixes (dfm.rs) + modules::case_findings + mechanical_checks"]
+        PREP["case::prepare (mechanical-compilers construction.rs: finalize_assembly): BodyOp-only Case IR (ADR-0044); PreparedCaseIR regions only for pcb_source; CaseBody carries no wall_height/wall_thickness — stock/wall spans derive from BodyOp::Extrude"]
+        PREVIEW["MechanicalPreviewPatch (mechanical-compilers preview.rs) + LivePlacementContext (model mechanical.rs)"]
+        DFM["post_prepare_validate (compilers/gasket.rs) + dfm::check_with_fixes (mechanical-base dfm.rs) + modules::case_findings (boardstudio-core-modules) + mechanical_checks"]
         DESC["part_descriptors + reconcile_pcb_requirements + finalize_plate"]
         SCENE["project_case (ui-shared/viewport_3d/host/scene/case_projection.rs): bodies, mechanicalStack & battery (angleDeg, optional pose) + BodyPatch::plan"]
+        TIER1["Tier 1 fast meshing (body-preview mesh_body) via worker-host preview_case_bodies_packet in mechanical-worker"]
+        TIER2["Tier 2 exact B-rep in cad-worker (cad/core + cad/wasm): construction & STEP/STL export"]
         RENDER["WebGL Renderer (renderer/src/wasm/scene.rs): Case bodies + posed/yaw-rotated 4-part battery model (pouch, seal, cable, JST plug)"]
 
-        SCULPT --> PREP --> DFM --> DESC --> SCENE --> RENDER
+        SCULPT --> PREP --> PREVIEW --> DFM --> DESC --> SCENE --> TIER1 --> TIER2 --> RENDER
     end
 ```
 
 ## Stage Details & Key Invariants
 
-### 1. Effective Inputs & Mirrored Halves (`inputs.rs`, `outline_prep.rs`)
+### 1. Effective Inputs & Mirrored Halves (`mechanical-base inputs.rs`, `outline_prep.rs`)
 - Every Case read and edit goes through `effective_inputs_inner` /
-  `effective_document_with_contours` (`core/crates/mechanical/src/mechanical/inputs.rs`).
+  `effective_document_with_contours` (`core/crates/mechanical-base/src/mechanical/inputs.rs`).
 - Flipped physical split halves reflect part poses (`x = -x`, `rotation = -rotation`,
   side swap) and contours before resolution.
 - Non-flipped documents preserve `SameBoardLayout` mirror pairs across both
@@ -96,29 +117,33 @@ flowchart TD
   `normalize_battery_angle_deg`), carrying `recess_in_wedge` and `follow_underside`
   unchanged, while negating `ExteriorProfileSpec::tenting_angle_deg` (`+0.0` at zero).
 - On tabbed PCBs (`BoardStudio:GasketTab` or flex slots), `gasket_board_outline`
-  (`core/crates/mechanical/src/mechanical/outline_prep.rs`) returns both the full
+  (`core/crates/mechanical-base/src/mechanical/outline_prep.rs`) returns both the full
   tabbed `board_contours` and the pre-tab `base_board_contours`.
 
-### 2. Keepouts & Under-PCB Component Occupancy (`keepouts.rs`, `part_geometry.rs`, `clearance.rs`)
+### 2. Keepouts & Under-PCB Component Occupancy (`mechanical-base keepouts.rs`, `part_geometry.rs`, `clearance.rs` / `part_stack.rs`, `modules occupancy.rs` / `electronics`)
 - `KeepoutMap` stores Z-ranged 2D polygons and circles in board space (`pcb_top = 0.0`):
   - `SwitchCutout` / `SwitchHousing` in the plate/PCB span.
   - `HotswapSocket` (`pcb_bottom - 2.0 .. pcb_bottom`) and `SwitchPin`
     (`pcb_bottom - 2.5 .. pcb_bottom`) for shallow underside switch protrusions.
   - `ComponentBody` / `ModuleVolume` for explicit or synthesized part volumes
     (`clearance.rs` / `part_stack.rs`, e.g., backside MCU at `4.8 mm`).
+    Mounted modules use `boardstudio-core-modules`
+    (`core/crates/modules/src/modules/occupancy.rs`, `placement.rs`, `preview.rs`,
+    `host_connector.rs`), and electrical nets/pins/peripherals use
+    `boardstudio-core-electronics` (`core/crates/electronics/`).
   - `Stabilizer`, `ExistingHardware` (mounts/bosses/supports), `PortAccessCorridor`,
     `KeycapEnvelope`, and `BatteryAndCable`.
 
-### 3. Battery Placement, Yaw Rotation & Compound Tilt / Sloped-Bay Accounting (`placement.rs`, `tilt.rs`, `datums.rs`, `sculpting/wedge.rs`)
+### 3. Battery Placement, Yaw Rotation & Compound Tilt / Sloped-Bay Accounting (`mechanical-base placement.rs`, `tilt.rs`, `datums.rs`, `mechanical-compilers sculpting/wedge.rs`)
 - **Yaw, tenting & sloped-bay configuration (`model/enclosure.rs`, `model/mechanical.rs`, `part_geometry.rs`)**:
   - `ExteriorProfileSpec` adds `tenting_angle_deg` (valid range `[-20°, 20°]`, `0.0`
-    omitted in v9 JSON): positive values raise the right (`+X`) edge off the desk
+    omitted in v10 JSON): positive values raise the right (`+X`) edge off the desk
     (underside drops toward `+X`); negative values raise the left (`-X`) edge
     (underside drops toward `-X`). `mirrored-half` negates `tenting_angle_deg` so
     mirrored split halves tent symmetrically inward.
-  - `MechanicalBattery` stores optional `angle_deg` (`0.0` omitted in v9 JSON),
-    `recess_in_wedge` (`true` omitted in v9 JSON), and `follow_underside` (`false`
-    omitted in v9 JSON), with yaw normalized into `(-180°, 180°]` by
+  - `MechanicalBattery` stores optional `angle_deg` (`0.0` omitted in v10 JSON),
+    `recess_in_wedge` (`true` omitted in v10 JSON), and `follow_underside` (`false`
+    omitted in v10 JSON), with yaw normalized into `(-180°, 180°]` by
     `normalize_battery_angle_deg`. Non-finite yaws are rejected with
     `mechanical:battery-angle`. `MechanicalChange::SetBatteryFollowUnderside`
     toggles sloped pocket mode without altering the XY footprint.
@@ -147,7 +172,7 @@ flowchart TD
   3. On tabbed PCBs (`base.is_some()`), placement reserves an extra
      `ROOT_OVERLAP` margin (`clearance + 0.65 mm`) inside `base_board_contours`
      so the battery keepout never collides with gasket tab pockets.
-- **Compound tilt & sloped-bay datum solving (`tilt.rs`, `datums.rs`, `resolve.rs`, `gasket/internal/envelope.rs`)**:
+- **Compound tilt & sloped-bay datum solving (`mechanical-base tilt.rs`, `datums.rs`, `mechanical-compilers resolve.rs`, `mechanical-compilers gasket/internal/envelope.rs`)**:
   - `pcb_top = 0.0`, `pcb_bottom = -pcb_thickness`.
   - `SlopedUnderside` (`tilt.rs`) models any downward-facing plane `(origin, normal, tan, cos)`
     via `from_tilt_angles(typing, tenting, lo, hi, z_origin)` (delegating pure
@@ -157,7 +182,7 @@ flowchart TD
   - When `recess_in_wedge` is true and `SlopedUnderside::supports_wedge_recess`
     holds, `resolve_battery_and_datums` computes `wedge_gain_mm` (`sloped_battery_wedge_gain`
     when `follow_underside` is enabled, or horizontal `wedge_gain_for_polygon`) and
-    calls `EnclosureDatums::solve_with_occupied_and_battery_mode`: `battery_z` drops
+    calls `EnclosureDatums::solve` taking `DatumSolveInput`: `battery_z` drops
     below `pcb_bottom` (reserving `battery_gasket_clearance = travel + tolerance` once
     on gasket enclosures), `floor_z` drops only by the excess beyond `wedge_gain_mm`
     (`battery_recessed = true` when `battery_z < floor_z`), and `battery_sloped` records
@@ -168,7 +193,7 @@ flowchart TD
     recessed beneath `nominal_floor` so gasket travel is not subtracted twice.
   - Disabling the battery (`SetBatteryEnabled(false)`) clears both `battery` and
     `battery_height = 0.0`, restoring the shallower floor.
-- **Validation & Sculpting Horizontal or Sloped Battery Pocket (`part_geometry.rs`, `resolver.rs`, `sculpting/wedge.rs`, `cad/core/.../sloped_pocket.rs`)**:
+- **Validation & Sculpting Horizontal or Sloped Battery Pocket (`mechanical-base part_geometry.rs`, `resolver.rs`, `mechanical-compilers sculpting/wedge.rs`, `cad/core/src/layered/brep3d/sloped_pocket.rs`)**:
   - `resolve_battery_space` checks positive finite dimensions, outline
     containment (`battery-containment`), cable exit (`battery-exit-containment`),
     convex cell+cable access envelope (`battery-cable-containment`), and mount
@@ -205,13 +230,13 @@ flowchart TD
       `mechanical:battery-tilt-clearance` Error and skip the pocket). Overlapping
       recessed weights emit `mechanical:battery-weight-overlap` (`Warning`).
 
-### 4. Enclosure Compilation, DFM Guard, Case UI & 3D Projection (`compilers/*`, `construction.rs`, `dfm.rs`, `case/*`, `scene.rs`)
+### 4. Enclosure Compilation, DFM Guard, Case UI & 3D Projection (`mechanical-compilers compilers/*`, `construction.rs`, `mechanical-base dfm.rs`, `case/*`, `scene.rs`)
 - `select_compiler` dispatches to the active `ArchitectureCompiler`.
 - `build_base_enclosure` suppresses raw `auto_openings` when `ctx.prior_blocked`
   is already true (since Stage 2 gasket shell expansion and Stage 3
   `ports::fit_openings` are skipped on blocked assemblies), preventing spurious
   cascade `dfm:web:bottom` errors on placeholder walls.
-- Stage 4 (`construction::finalize_assembly`) runs `case::prepare`, which fills
+- Stage 4 (`mechanical-compilers construction::finalize_assembly`) runs `case::prepare`, which fills
   `PreparedCaseIR::regions` only for authored `pcb_source` bodies; every other body
   keeps `regions: Vec::new()` and its regions, cavities, openings and drills are
   read straight from `BodyOp`s (`BodyDetails::new`; including `BatteryPocket`
