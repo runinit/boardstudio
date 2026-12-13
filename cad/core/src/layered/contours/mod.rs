@@ -6,9 +6,11 @@ use cavalier_contours::{core::math::Vector2, polyline::*};
 pub(super) use parse::exact_ring_to_ring;
 #[cfg(test)]
 pub(super) use parse::polygon;
+#[cfg(test)]
+pub(in crate::layered) use ring::line_ring;
 pub(in crate::layered) use ring::{
     AABB_DISJOINT_EPS, POSITION_EPS, aabb_disjoint, along, ccw, collapse_micro_segments, cross,
-    dot, line_ring, sub,
+    dot, sub,
 };
 pub(super) use ring::{CircleSource, Ring, Source, validate};
 fn same_vertices(a: &Polyline<f64>, b: &Polyline<f64>) -> bool {
@@ -279,59 +281,6 @@ fn retain_lineage(
 pub(super) type Region = region::Region<Ring>;
 pub(super) type Profile = region::Profile<Ring>;
 
-/// Builds a `Profile` from an outer ring and holes already proven simple,
-/// finite, non-overlapping, and strictly contained by `normalize_case_profile_region`.
-pub(super) fn from_normalized_region(
-    outer: &[[f64; 2]],
-    holes: &[Vec<[f64; 2]>],
-) -> Result<Profile, String> {
-    let outer_ring = line_ring(outer.iter().copied())?;
-    let mut hole_rings = Vec::with_capacity(holes.len());
-    for hole in holes {
-        hole_rings.push(line_ring(hole.iter().copied())?);
-    }
-    // Exact rational predicates proved strict containment and disjointness, but Cavalier
-    // evaluates in `f64` with a `POSITION_EPS` vertex budget. Re-prove every pair whose
-    // AABBs are closer than the disjointness epsilon so sub-epsilon near-touching rings
-    // fail closed here instead of slipping into topology/CDT.
-    let outer_box = outer_ring
-        .cached_bounds()
-        .ok_or("normalized case outer has no bounds")?;
-    let outer_segments: Vec<_> = outer_ring
-        .iter_segments()
-        .map(|(a, b)| [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)])
-        .collect();
-    let hole_boxes: Vec<[f64; 4]> = hole_rings
-        .iter()
-        .map(|ring| ring.cached_bounds())
-        .collect::<Option<_>>()
-        .ok_or("normalized case hole has no bounds")?;
-    for (hole, hole_box) in hole_rings.iter().zip(&hole_boxes) {
-        if aabb_disjoint(outer_box, *hole_box) {
-            return Err("normalized case hole is not strictly inside its outer".into());
-        }
-        if outer_segments
-            .iter()
-            .any(|&segment| !aabb_disjoint(segment, *hole_box))
-        {
-            let (_, _, info) = pair(&outer_ring, hole, BooleanOp::And)?;
-            if !matches!(info, BooleanResultInfo::Pline2InsidePline1) {
-                return Err("normalized case hole is not strictly inside its outer".into());
-            }
-        }
-    }
-    for (i, a) in hole_rings.iter().enumerate() {
-        for (b, b_box) in hole_rings[i + 1..].iter().zip(&hole_boxes[i + 1..]) {
-            if !aabb_disjoint(hole_boxes[i], *b_box) {
-                let (_, _, info) = pair(a, b, BooleanOp::And)?;
-                if !matches!(info, BooleanResultInfo::Disjoint) {
-                    return Err("normalized case holes intersect or touch".into());
-                }
-            }
-        }
-    }
-    Ok(vec![Region::from_parts(outer_ring, hole_rings)])
-}
 fn same_circle(a: &CircleSource, b: &CircleSource) -> bool {
     a.center == b.center && a.radius == b.radius
 }
@@ -1021,26 +970,5 @@ mod tests {
         let h2 = rect(10., 10., 12., 12.);
         let ok = from_rings(vec![(outer, true), (h1, false), (h2, false)]).unwrap();
         assert_eq!(ok[0].holes().len(), 2);
-    }
-
-    #[test]
-    fn from_normalized_region_rejects_sub_eps_near_touching() {
-        let outer = vec![[0., 0.], [20., 0.], [20., 20.], [0., 20.]];
-        let h1 = vec![[2., 2.], [4., 2.], [4., 4.], [2., 4.]];
-        // Well-separated control.
-        let far = vec![[10., 10.], [12., 10.], [12., 12.], [10., 12.]];
-        assert!(from_normalized_region(&outer, &[h1.clone(), far]).is_ok());
-        // 1e-9 gap resolves as disjoint (above the 1e-10 vertex budget).
-        let near = vec![[4. + 1e-9, 2.], [6., 2.], [6., 4.], [4. + 1e-9, 4.]];
-        assert!(from_normalized_region(&outer, &[h1.clone(), near]).is_ok());
-        // 5e-11 gap is below the vertex budget: fail closed.
-        let grazing = vec![[4. + 5e-11, 2.], [6., 2.], [6., 4.], [4. + 5e-11, 4.]];
-        assert!(from_normalized_region(&outer, &[h1.clone(), grazing]).is_err());
-        // Shared edge fails closed.
-        let touching = vec![[4., 2.], [6., 2.], [6., 4.], [4., 4.]];
-        assert!(from_normalized_region(&outer, &[h1.clone(), touching]).is_err());
-        // Hole grazing the outer boundary fails closed.
-        let edge_graze = vec![[2., 2.], [4., 2.], [4., 20. - 5e-11], [2., 20. - 5e-11]];
-        assert!(from_normalized_region(&outer, &[edge_graze]).is_err());
     }
 }

@@ -3,12 +3,10 @@ use super::brep3d;
 use super::contours::{self, Profile, Ring, difference, from_rings, union};
 use super::feature::{Feature, circle};
 use super::pcb;
-use super::tessellation;
 use super::topology;
 use super::validation::check_coordinates;
-use crate::{mesh::MeshBuffers, model::ExactModel};
-use boardstudio_contracts::{BodyOp, BodyRole, FeatureSemantic, PreparedCaseIR, RingSegment};
-use cavalier_contours::polyline::PlineSource;
+use crate::model::ExactModel;
+use boardstudio_contracts::{BodyOp, BodyRole, FeatureSemantic, PreparedCaseIR};
 use std::rc::Rc;
 
 /// Minimum solid wall/floor/roof for blind magnet rails and pockets (mm).
@@ -123,93 +121,6 @@ pub(super) fn case_context<T>(
     build: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     build().map_err(|error| format!("Case body '{}': {error}", input.body.id))
-}
-
-/// A body made of one linear `Extrude` (plates, foams, spacers, gasket pads,
-/// sandwich layers) is a flat sheet and skips the band sweep.
-pub(super) fn is_pure_flat_sheet(input: &PreparedCaseIR) -> bool {
-    input.body.pcb_source.is_none()
-        && matches!(
-            input.body.ops.as_slice(),
-            [BodyOp::Extrude { outer, holes, .. }]
-                if std::iter::once(outer)
-                    .chain(holes)
-                    .flat_map(|ring| &ring.segments)
-                    .all(|segment| matches!(segment, RingSegment::Line { .. }))
-        )
-}
-
-pub(super) fn preview_flat_sheet_mesh(
-    input: &PreparedCaseIR,
-) -> Result<Option<MeshBuffers>, String> {
-    if !is_pure_flat_sheet(input) {
-        return Ok(None);
-    }
-    let body = &input.body;
-    let preview = || {
-        check_coordinates(input)?;
-        let pose = (!body.pose.is_identity()).then_some(body.pose);
-        let mut mesh = MeshBuffers::default();
-        let mut append = |outer: Vec<[f64; 2]>, holes: Vec<Vec<[f64; 2]>>, low, high| {
-            let (outer, holes) =
-                boardstudio_contracts::normalize_case_profile_region(&outer, &holes)
-                    .map_err(|error| format!("case profile {error}"))?;
-            // Retain the exact path's f64 contour checks and vertex cleanup.
-            let profile = contours::from_normalized_region(&outer, &holes)?;
-            for region in &profile {
-                let points = |ring: &Ring| {
-                    ring.iter_vertexes()
-                        .map(|point| spade::Point2::new(point.x, point.y))
-                        .collect::<Vec<_>>()
-                };
-                let rings = std::iter::once(points(region.outer()))
-                    .chain(region.holes().iter().map(|hole| {
-                        let mut points = points(hole);
-                        points.reverse();
-                        points
-                    }))
-                    .collect();
-                match tessellation::append_sheet(&mut mesh, rings, low, high, pose) {
-                    Ok(()) => {}
-                    Err(tessellation::CapError::Constraint(_)) => return Ok(false),
-                    Err(tessellation::CapError::Invalid(error)) => return Err(error),
-                }
-            }
-            Ok(true)
-        };
-        let [
-            BodyOp::Extrude {
-                id,
-                outer,
-                holes,
-                z_min,
-                z_max,
-                ..
-            },
-        ] = body.ops.as_slice()
-        else {
-            return Ok(None);
-        };
-        // Match exact Extrude's closure tolerance before normalizing its linear rings.
-        let vertices = |ring, id: &str, hole| -> Result<Vec<_>, String> {
-            Ok(contours::exact_ring_to_ring(ring, id, hole)?
-                .iter_vertexes()
-                .map(|p| [p.x, p.y])
-                .collect())
-        };
-        let outer = vertices(outer, id, false)?;
-        let holes = holes
-            .iter()
-            .enumerate()
-            .map(|(index, ring)| vertices(ring, &format!("{id}:hole{index}"), true))
-            .collect::<Result<Vec<_>, _>>()?;
-        // Leave ambiguous cap geometry and its diagnostics to the exact builder.
-        if !matches!(append(outer, holes, *z_min, *z_max), Ok(true)) {
-            return Ok(None);
-        }
-        Ok(Some(mesh))
-    };
-    preview().map_err(|error: String| format!("Case body '{}': {error}", body.id))
 }
 
 fn apply_feature(
@@ -566,13 +477,7 @@ fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
     let (features, heights) = lower_layered_ops(layered_ops)?;
     let bands = sweep_bands(&heights, &features)?;
-    validate_blind_ops_stock(
-        input.body.role,
-        layered_ops,
-        &features,
-        &heights,
-        &bands,
-    )?;
+    validate_blind_ops_stock(input.body.role, layered_ops, &features, &heights, &bands)?;
 
     let mut built = topology::assemble(&bands, &features)?;
     check_shell_count(built.shells.len(), input.body.allow_multi_shell)?;

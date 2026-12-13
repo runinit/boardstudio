@@ -75,19 +75,17 @@ pub fn preview_body_json(
     input_json: &str,
     key: String,
     progress: js_sys::Function,
-    allow_fast_preview: Option<bool>,
 ) -> Result<JsValue, JsValue> {
     let pre_start = cache::now_ms();
     let ir: PreparedCaseIR = deserialize_json(input_json)?;
     let parse_ms = (cache::now_ms() - pre_start).max(0.0);
-    let (mesh, exact, mut timing) =
-        preview_body_data_timed(&ir, &key, allow_fast_preview.unwrap_or(false), |phase| {
-            progress
-                .call1(&JsValue::NULL, &JsValue::from_str(phase))
-                .map(|_| ())
-                .map_err(|_| "Progress callback failed".to_string())
-        })
-        .map_err(js_error)?;
+    let (mesh, exact, mut timing) = preview_body_data_timed(&ir, &key, |phase| {
+        progress
+            .call1(&JsValue::NULL, &JsValue::from_str(phase))
+            .map(|_| ())
+            .map_err(|_| "Progress callback failed".to_string())
+    })
+    .map_err(js_error)?;
     timing.pre_ms += parse_ms;
     let result = mesh_to_js(&mesh)?;
     Reflect::set(
@@ -128,24 +126,19 @@ pub fn warm_exact_body_json(input_json: &str, key: String) -> Result<JsValue, Js
 fn preview_body_data(
     ir: &PreparedCaseIR,
     key: &str,
-    allow_fast_preview: bool,
     progress: impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<(std::rc::Rc<MeshData>, bool), String> {
-    preview_body_data_timed(ir, key, allow_fast_preview, progress)
-        .map(|(mesh, exact, _)| (mesh, exact))
+    preview_body_data_timed(ir, key, progress).map(|(mesh, exact, _)| (mesh, exact))
 }
 
 fn preview_body_data_timed(
     ir: &PreparedCaseIR,
     key: &str,
-    allow_fast_preview: bool,
     mut progress: impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<(std::rc::Rc<MeshData>, bool, cache::BodyTiming), String> {
-    let (entry, timing) = if allow_fast_preview {
-        cache::preview_mesh_only_timed(ir, key, &mut progress)?
-    } else {
-        cache::body_timed(ir, key, true, &mut progress)?
-    };
+    // The cad-worker is exact-only: every preview mesh is tessellated from the
+    // exact B-rep model, so the returned mesh always has an exact model.
+    let (entry, timing) = cache::body_timed(ir, key, true, &mut progress)?;
     entry
         .mesh
         .as_ref()

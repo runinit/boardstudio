@@ -270,29 +270,12 @@ pub(super) fn body_timed(
     want_mesh: bool,
     progress: &mut impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<(Rc<CachedBody>, BodyTiming), String> {
-    load_timed(ir, Some(scope), want_mesh, false, progress)
-}
-
-#[cfg(test)]
-pub(super) fn preview_mesh_only(
-    ir: &PreparedCaseIR,
-    scope: &str,
-    progress: &mut impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<Rc<CachedBody>, String> {
-    preview_mesh_only_timed(ir, scope, progress).map(|(entry, _)| entry)
-}
-
-pub(super) fn preview_mesh_only_timed(
-    ir: &PreparedCaseIR,
-    scope: &str,
-    progress: &mut impl FnMut(&'static str) -> Result<(), String>,
-) -> Result<(Rc<CachedBody>, BodyTiming), String> {
-    load_timed(ir, Some(scope), true, true, progress)
+    load_timed(ir, Some(scope), want_mesh, progress)
 }
 
 pub(super) fn analysis_body(ir: &PreparedCaseIR) -> Result<Rc<CachedBody>, String> {
     // Analysis can consume identical exact geometry warmed under any preview scope.
-    load_timed(ir, None, false, false, &mut |_| Ok(())).map(|(entry, _)| entry)
+    load_timed(ir, None, false, &mut |_| Ok(())).map(|(entry, _)| entry)
 }
 
 #[cfg(test)]
@@ -375,7 +358,6 @@ fn load_timed(
     ir: &PreparedCaseIR,
     scope: Option<&str>,
     want_mesh: bool,
-    allow_fast_preview: bool,
     progress: &mut impl FnMut(&'static str) -> Result<(), String>,
 ) -> Result<(Rc<CachedBody>, BodyTiming), String> {
     let mut timing = BodyTiming {
@@ -386,26 +368,16 @@ fn load_timed(
     check_revision(ir)?;
     let cached = lookup(ir, scope);
     timing.pre_ms = (now_ms() - pre_start).max(0.0);
-    if let Some(entry) = cached.as_ref().filter(|entry| {
-        (allow_fast_preview || entry.model.is_some()) && (!want_mesh || entry.mesh.is_some())
-    }) {
+    if let Some(entry) = cached
+        .as_ref()
+        .filter(|entry| entry.model.is_some() && (!want_mesh || entry.mesh.is_some()))
+    {
         timing.cache_hit = true;
-        timing.fast_preview = entry.model.is_none();
         return Ok((Rc::clone(entry), timing));
     }
     let scope = scope
         .or_else(|| cached.as_ref().map(|entry| entry.scope.as_str()))
         .unwrap_or_default();
-    if allow_fast_preview && cached.is_none() {
-        let fast_start = now_ms();
-        let fast_mesh = boardstudio_cad::preview_layered_mesh(ir)?;
-        timing.fast_ms = (now_ms() - fast_start).max(0.0);
-        if let Some(mesh) = fast_mesh {
-            timing.fast_preview = true;
-            progress("tessellating")?;
-            return Ok((store(geometry_key(ir), scope, None, Some(mesh)), timing));
-        }
-    }
     // Only cache misses clone the caller input into a stripped geometry key.
     let (entry, exact_timing) = load_exact_timed(
         ir,

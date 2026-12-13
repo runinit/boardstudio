@@ -242,6 +242,9 @@ pub(in crate::layered) fn validate(r: &Ring) -> Result<(), String> {
     Ok(())
 }
 
+/// Test-only straight-segment ring builder (the exact path builds rings through
+/// `parse::exact_ring_to_ring`, which preserves arc lineage).
+#[cfg(test)]
 pub(in crate::layered) fn line_ring(
     points: impl IntoIterator<Item = [f64; 2]>,
 ) -> Result<Ring, String> {
