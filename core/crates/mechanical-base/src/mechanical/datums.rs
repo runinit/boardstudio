@@ -83,6 +83,21 @@ pub fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
     (top > z).then_some((z, top))
 }
 
+/// Vertical span a body occupies, defaulting missing `z` to `0.0` (matching
+/// receiver-stock and cross-section callers that treat unset `z` as origin).
+pub fn body_z_span_or_zero(body: &CaseIR) -> (f64, f64) {
+    if let Some(span) = body_z_span(body) {
+        return span;
+    }
+    let base = body.body.z.unwrap_or(0.0);
+    let wall = if body.body.is_flat_plate() {
+        0.0
+    } else {
+        body.body.wall_height.unwrap_or(0.0)
+    };
+    (base, base + body.body.thickness + wall)
+}
+
 /// Derive the stock Z span `(z_min, z_max)` of a body from its additive
 /// `BodyOp`s (`Extrude`, `UnionPrism`, `UnionCylinder`, `StepRabbet`).
 /// Subtractive ops never extend stock, so a body carrying only cuts falls

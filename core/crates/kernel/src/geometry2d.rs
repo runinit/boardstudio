@@ -1042,6 +1042,139 @@ pub fn polygon_distance(a: &[Vec2], b: &[Vec2]) -> f64 {
     }
 }
 
+/// Return all non-hole contours cloned in their original order.
+pub fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
+    contours.iter().filter(|ring| !ring.hole).cloned().collect()
+}
+
+/// Normalize a 2D ring to counter-clockwise winding.
+pub fn as_ccw(mut points: Vec<Vec2>) -> Vec<Vec2> {
+    if polygon_signed_area(&points) < 0.0 {
+        points.reverse();
+    }
+    points
+}
+
+fn orient_contour_paths(contours: &[Contour]) -> Vec<FloatPath> {
+    contours
+        .iter()
+        .map(|contour| {
+            let path = polygon_path(&contour.points);
+            if contour.hole {
+                crate::geometry::ensure_cw(&path)
+            } else {
+                crate::geometry::ensure_ccw(&path)
+            }
+        })
+        .collect()
+}
+
+/// Union `extras` (each a simple ring) into `contours` under `FillRule::NonZero`.
+///
+/// Preserves the CCW-outer / CW-hole orientation invariant so overlapping extras
+/// never invert into holes (as they would under `FillRule::EvenOdd`).
+pub fn non_zero_union(contours: &[Contour], extras: &[Vec<Vec2>]) -> Vec<Contour> {
+    if extras.is_empty() {
+        return contours.to_vec();
+    }
+    let subject = orient_contour_paths(contours);
+    let clips: Vec<Vec<FloatPath>> = extras
+        .iter()
+        .map(|extra| vec![crate::geometry::ensure_ccw(&polygon_path(extra))])
+        .collect();
+    let shapes = crate::geometry::overlay_non_zero(&subject, &clips, BooleanOverlayRule::Union);
+    shapes_ref_to_contours(&shapes)
+}
+
+/// Subtract `clip` contours from `subject` contours under `FillRule::NonZero`.
+///
+/// Preserves CCW-outer / CW-hole orientation on both subject and clip rings.
+pub fn non_zero_difference(subject: &[Contour], clip: &[Contour]) -> Vec<Contour> {
+    if clip.is_empty() {
+        return subject.to_vec();
+    }
+    let subject_paths = orient_contour_paths(subject);
+    let clip_paths = orient_contour_paths(clip);
+    let shapes = crate::geometry::overlay_non_zero(
+        &subject_paths,
+        &clip_paths,
+        BooleanOverlayRule::Difference,
+    );
+    shapes_ref_to_contours(&shapes)
+}
+
+/// Fixed-scale boolean overlay between two contour sets.
+pub fn overlay_contours(
+    subject: &[Contour],
+    clip: &[Contour],
+    rule: BooleanOverlayRule,
+) -> Result<Vec<Contour>, String> {
+    let shapes = crate::geometry::overlay_fixed_scale(&paths(subject), &paths(clip), rule)?;
+    Ok(shapes_ref_to_contours(&shapes))
+}
+
+/// Clip a 2D `(s, n)` polygon against the half-plane `n >= bound` (or `n <= bound`).
+pub fn clip_half_plane(pts: Vec<(f64, f64)>, bound: f64, keep_ge: bool) -> Vec<(f64, f64)> {
+    let inside = |y: f64| if keep_ge { y >= bound } else { y <= bound };
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        let a_in = inside(a.1);
+        let b_in = inside(b.1);
+        let interp = || {
+            let denom = b.1 - a.1;
+            let frac = if denom.abs() > 1e-12 {
+                (bound - a.1) / denom
+            } else {
+                0.0
+            };
+            (a.0 + frac * (b.0 - a.0), bound)
+        };
+        match (a_in, b_in) {
+            (true, true) => out.push(b),
+            (true, false) => out.push(interp()),
+            (false, true) => {
+                out.push(interp());
+                out.push(b);
+            }
+            (false, false) => {}
+        }
+    }
+    out
+}
+
+/// Classify a 2D normal into one of the four compass quadrants (`0=+X, 1=-X, 2=+Y, 3=-Y`).
+pub fn compass_side(normal: Vec2) -> usize {
+    if normal.x.abs() > normal.y.abs() {
+        if normal.x > 0.0 { 0 } else { 1 }
+    } else if normal.y > 0.0 {
+        2
+    } else {
+        3
+    }
+}
+
+/// Per-edge lengths and total perimeter of a closed contour ring.
+pub fn ring_edge_lengths(ring: &Contour) -> (Vec<f64>, f64) {
+    let lengths: Vec<f64> = ring
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, a)| distance(*a, ring.points[(i + 1) % ring.points.len()]))
+        .collect();
+    let perimeter = lengths.iter().sum::<f64>();
+    (lengths, perimeter)
+}
+
+/// Iterate directed `(from, to)` edge segments of a closed polygon ring.
+pub fn ring_edge_segments(points: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+    points
+        .iter()
+        .copied()
+        .zip(points.iter().copied().cycle().skip(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

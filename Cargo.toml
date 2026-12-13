@@ -138,6 +138,8 @@ boardstudio-renderer = { opt-level = 2 }
 boardstudio-board-mesh = { opt-level = 2 }
 boardstudio-contracts = { opt-level = 2 }
 boardstudio-core-kernel = { opt-level = 2 }
+boardstudio-core-modules = { opt-level = 2 }
+boardstudio-core-electronics = { opt-level = 2 }
 boardstudio-core-mechanical-base = { opt-level = 2 }
 boardstudio-core-mechanical-compilers = { opt-level = 2 }
 boardstudio-core-mechanical = { opt-level = 2 }

@@ -590,6 +590,34 @@ pub fn group_outer_and_holes(contours: &[Contour], id: &str) -> Result<Vec<Profi
     Ok(regions)
 }
 
+/// Construct a planar plate `CaseIR` with no `BodyOp`s or `pcb_source` yet.
+pub fn plate_case_ir(
+    revision: u64,
+    id: impl Into<String>,
+    name: impl Into<String>,
+    board_id: impl Into<String>,
+    z: Option<f64>,
+    thickness: f64,
+    contours: Vec<Contour>,
+) -> CaseIR {
+    CaseIR {
+        revision,
+        contours,
+        body: CaseBody {
+            id: id.into(),
+            name: name.into(),
+            board_id: board_id.into(),
+            thickness,
+            material_id: None,
+            z,
+            wall_height: None,
+            wall_thickness: None,
+            pcb_source: None,
+            ..CaseBody::default()
+        },
+    }
+}
+
 /// Grouped `Extrude` ops for a flat stock layer: one op per outer contour,
 /// carrying that outer's holes, over `[z_min, z_max]`. `id` names the body
 /// in grouping errors; op IDs are `{id_prefix}:{index}`.

@@ -270,6 +270,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardstudio-core-electronics"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-core-kernel",
+ "boardstudio-core-modules",
+ "boardstudio-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "boardstudio-core-engine"
 version = "0.1.0"
 dependencies = [
@@ -353,6 +364,17 @@ dependencies = [
 name = "boardstudio-core-mirrored-half"
 version = "0.1.0"
 dependencies = [
+ "boardstudio-model",
+ "serde_json",
+]
+
+[[package]]
+name = "boardstudio-core-modules"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-contracts",
+ "boardstudio-core-kernel",
+ "boardstudio-core-kicad-source",
  "boardstudio-model",
  "serde_json",
 ]

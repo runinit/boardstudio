@@ -1,0 +1,17 @@
+[package]
+name = "boardstudio-core-modules"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "BoardStudio Core mounted daughterboard modules: placement, occupancy, circuit ownership, and preview."
+
+[dependencies]
+boardstudio-model = { path = "../model" }
+boardstudio-core-kernel = { path = "../kernel" }
+boardstudio-core-kicad-source = { path = "../kicad-source" }
+boardstudio-contracts = { path = "../../../contracts/rust" }
+serde_json = "1"
+
+[lints]
+workspace = true

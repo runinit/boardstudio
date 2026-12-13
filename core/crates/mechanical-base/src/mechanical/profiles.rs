@@ -235,32 +235,7 @@ pub fn transform_part_points(part: &Part, points: &[Vec2]) -> Vec<Vec2> {
         .collect()
 }
 
-pub fn plate_case_ir(
-    revision: u64,
-    id: impl Into<String>,
-    name: impl Into<String>,
-    board_id: impl Into<String>,
-    z: Option<f64>,
-    thickness: f64,
-    contours: Vec<Contour>,
-) -> CaseIR {
-    CaseIR {
-        revision,
-        contours,
-        body: CaseBody {
-            id: id.into(),
-            name: name.into(),
-            board_id: board_id.into(),
-            thickness,
-            material_id: None,
-            z,
-            wall_height: None,
-            wall_thickness: None,
-            pcb_source: None,
-            ..CaseBody::default()
-        },
-    }
-}
+pub use crate::case::plate_case_ir;
 
 pub fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly {
     MechanicalAssembly {
