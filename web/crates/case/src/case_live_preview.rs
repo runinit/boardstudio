@@ -694,7 +694,7 @@ fn placement_blocker_scene_ids(
         PlacementObstacleKind::Pcb => vec!["pcb".to_owned()],
         PlacementObstacleKind::SiblingGasket => {
             vec![
-                format!("gasket:{raw}:lower"),
+                crate::mechanical_settings::gasket_lower_layer(raw),
                 format!("gasket:{raw}:upper"),
                 format!("gasket:{raw}:tadpole"),
                 format!("gasket:{raw}:tadpole-stem"),

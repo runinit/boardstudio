@@ -3,11 +3,11 @@
 //! whole-struct [`MechanicalSettingsPatch::SetExteriorProfile`] patch; the
 //! pure helpers below supply valid defaults so enabling an optional feature
 //! never fails Core validation on commit.
-use super::{Fields, MechanicalSettingsPatch, Sender, parametric_slider};
+use super::{Fields, MechanicalSettingsPatch, Sender, number, parametric_slider};
 use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_model::model::{CherryLipSpec, ExteriorProfileSpec};
 use boardstudio_web_runtime::MechanicalPreviewPatch;
-use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
+use boardstudio_web_ui_shared::inspector_fields::ToggleField;
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, PanelAccordion};
 use dioxus::prelude::*;
 
@@ -93,20 +93,30 @@ pub(crate) fn active_feature_count(profile: &ExteriorProfileSpec) -> usize {
         + usize::from(profile.cherry_lip.is_some())
 }
 
-fn commit_profile(send: Sender, next: ExteriorProfileSpec) {
-    send.send(MechanicalSettingsPatch::SetExteriorProfile(next));
-}
-
 fn profile_commit<V: 'static>(
     send: Sender,
     profile: &ExteriorProfileSpec,
-    mut apply: impl FnMut(&mut ExteriorProfileSpec, V) + 'static,
+    apply: impl FnMut(&mut ExteriorProfileSpec, V) + 'static,
 ) -> impl FnMut(V) + 'static {
-    let profile = profile.clone();
-    move |value| {
-        let mut next = profile.clone();
-        apply(&mut next, value);
-        commit_profile(send, next);
+    send.commit_with(profile, apply, MechanicalSettingsPatch::SetExteriorProfile)
+}
+
+fn angle_preset_row(
+    aria_label: &'static str,
+    current_deg: f64,
+    presets: &[(&'static str, f64)],
+    mut on_select: impl FnMut(f64) + 'static,
+) -> Element {
+    rsx! {
+        ChoiceRow::<i32> {
+            aria_label: aria_label.to_owned(),
+            value: (current_deg * 10.0).round() as i32,
+            options: presets
+                .iter()
+                .map(|(label, angle)| ((*angle * 10.0).round() as i32, (*label).to_owned()))
+                .collect(),
+            on_select: move |tenths| on_select(f64::from(tenths) / 10.0),
+        }
     }
 }
 
@@ -126,49 +136,40 @@ pub(crate) fn ExteriorProfileSection(
             badge: (count > 0).then(|| format!("{count} active")),
             default_open: false,
             Fields { editable,
-                {parametric_slider("Typing angle", "°", (0.0, Some(TYPING_ANGLE_MAX_DEG), 0.5), profile.typing_angle_deg, MechanicalPreviewPatch::TypingAngleDeg, {
-                        let profile = profile.clone();
-                        move |value| commit_profile(send, with_typing_angle(&profile, value))
-                    }, preview)}
-                ChoiceRow::<i32> {
-                    aria_label: "Quick typing angles".to_owned(),
-                    value: (profile.typing_angle_deg * 10.0).round() as i32,
-                    options: TYPING_ANGLE_PRESETS
-                        .iter()
-                        .map(|(label, angle)| ((*angle * 10.0).round() as i32, (*label).to_owned()))
-                        .collect(),
-                    on_select: {
-                        let profile = profile.clone();
-                        move |tenths| {
-                            commit_profile(send, with_typing_angle(&profile, f64::from(tenths) / 10.0));
-                        }
-                    },
-                }
-                {parametric_slider("Tenting angle", "°", (-TENTING_ANGLE_MAX_DEG, Some(TENTING_ANGLE_MAX_DEG), 0.5), profile.tenting_angle_deg, MechanicalPreviewPatch::TentingAngleDeg, {
-                        let profile = profile.clone();
-                        move |value| commit_profile(send, with_tenting_angle(&profile, value))
-                    }, preview)}
-                ChoiceRow::<i32> {
-                    aria_label: "Quick tenting angles".to_owned(),
-                    value: (profile.tenting_angle_deg * 10.0).round() as i32,
-                    options: TENTING_ANGLE_PRESETS
-                        .iter()
-                        .map(|(label, angle)| ((*angle * 10.0).round() as i32, (*label).to_owned()))
-                        .collect(),
-                    on_select: {
-                        let profile = profile.clone();
-                        move |tenths| {
-                            commit_profile(send, with_tenting_angle(&profile, f64::from(tenths) / 10.0));
-                        }
-                    },
-                }
+                {parametric_slider(
+                    "Typing angle",
+                    "°",
+                    (0.0, Some(TYPING_ANGLE_MAX_DEG), 0.5),
+                    profile.typing_angle_deg,
+                    MechanicalPreviewPatch::TypingAngleDeg,
+                    profile_commit(send, &profile, |next, value| *next = with_typing_angle(next, value)),
+                    preview,
+                )}
+                {angle_preset_row(
+                    "Quick typing angles",
+                    profile.typing_angle_deg,
+                    &TYPING_ANGLE_PRESETS,
+                    profile_commit(send, &profile, |next, angle| *next = with_typing_angle(next, angle)),
+                )}
+                {parametric_slider(
+                    "Tenting angle",
+                    "°",
+                    (-TENTING_ANGLE_MAX_DEG, Some(TENTING_ANGLE_MAX_DEG), 0.5),
+                    profile.tenting_angle_deg,
+                    MechanicalPreviewPatch::TentingAngleDeg,
+                    profile_commit(send, &profile, |next, value| *next = with_tenting_angle(next, value)),
+                    preview,
+                )}
+                {angle_preset_row(
+                    "Quick tenting angles",
+                    profile.tenting_angle_deg,
+                    &TENTING_ANGLE_PRESETS,
+                    profile_commit(send, &profile, |next, angle| *next = with_tenting_angle(next, angle)),
+                )}
                 ToggleField {
                     label: "Limit front chin height",
                     checked: profile.front_chin_height_mm.is_some(),
-                    on_commit: {
-                        let profile = profile.clone();
-                        move |enabled| commit_profile(send, with_front_chin(&profile, enabled))
-                    },
+                    on_commit: profile_commit(send, &profile, |next, enabled| *next = with_front_chin(next, enabled)),
                 }
                 if let Some(chin) = profile.front_chin_height_mm {
                     {parametric_slider("Front chin height", "mm", (1.0, Some(40.0), 0.5), chin, |value| MechanicalPreviewPatch::FrontChinHeightMm(Some(value)), profile_commit(send, &profile, |next, value| next.front_chin_height_mm = Some(value)), preview)}
@@ -180,52 +181,25 @@ pub(crate) fn ExteriorProfileSection(
                 ToggleField {
                     label: "Cherry lip",
                     checked: profile.cherry_lip.is_some(),
-                    on_commit: {
-                        let profile = profile.clone();
-                        move |enabled| commit_profile(send, with_cherry_lip(&profile, enabled))
-                    },
+                    on_commit: profile_commit(send, &profile, |next, enabled| *next = with_cherry_lip(next, enabled)),
                 }
                 if let Some(lip) = profile.cherry_lip.clone() {
-                    NumericField {
-                        label: "Lip height",
-                        unit: "mm",
-                        value: lip.height_mm,
-                        min: 0.5,
-                        max: 10.0,
-                        step: 0.1,
-                        on_commit: profile_commit(send, &profile, |next, value| {
-                            if let Some(entry) = next.cherry_lip.as_mut() {
-                                entry.height_mm = value;
-                            }
-                        }),
-                    }
+                    {number("Lip height", "mm", (0.5, Some(10.0), 0.1), lip.height_mm, profile_commit(send, &profile, |next, value| {
+                        if let Some(entry) = next.cherry_lip.as_mut() {
+                            entry.height_mm = value;
+                        }
+                    }))}
                     div { class: "od-field-row",
-                        NumericField {
-                            label: "Lip depth",
-                            unit: "mm",
-                            value: lip.depth_mm,
-                            min: 0.5,
-                            max: 10.0,
-                            step: 0.1,
-                            on_commit: profile_commit(send, &profile, |next, value| {
-                                if let Some(entry) = next.cherry_lip.as_mut() {
-                                    entry.depth_mm = value;
-                                }
-                            }),
-                        }
-                        NumericField {
-                            label: "Lip angle",
-                            unit: "°",
-                            value: lip.angle_deg,
-                            min: 5.0,
-                            max: 80.0,
-                            step: 1.0,
-                            on_commit: profile_commit(send, &profile, |next, value| {
-                                if let Some(entry) = next.cherry_lip.as_mut() {
-                                    entry.angle_deg = value;
-                                }
-                            }),
-                        }
+                        {number("Lip depth", "mm", (0.5, Some(10.0), 0.1), lip.depth_mm, profile_commit(send, &profile, |next, value| {
+                            if let Some(entry) = next.cherry_lip.as_mut() {
+                                entry.depth_mm = value;
+                            }
+                        }))}
+                        {number("Lip angle", "°", (5.0, Some(80.0), 1.0), lip.angle_deg, profile_commit(send, &profile, |next, value| {
+                            if let Some(entry) = next.cherry_lip.as_mut() {
+                                entry.angle_deg = value;
+                            }
+                        }))}
                     }
                 }
             }

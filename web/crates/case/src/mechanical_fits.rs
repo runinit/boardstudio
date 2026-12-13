@@ -37,24 +37,20 @@ fn mount_label(choice: &MountChoice) -> String {
     )
 }
 
-type HardwareEdit = Box<dyn FnOnce(&mut InternalClosureHardware)>;
-
-/// Closure hardware lives inside the architecture, so every hardware edit commits the whole
-/// architecture with its screw hardware changed. `None` for a screwless closure.
-pub(crate) fn hardware_patch(
+fn hardware_commit<V: 'static>(
+    send: Sender,
     architecture: &EnclosureArchitecture,
-    edit: impl FnOnce(&mut InternalClosureHardware),
-) -> Option<MechanicalSettingsPatch> {
-    let mut next = architecture.clone();
-    let EnclosureArchitecture::Gasket {
-        closure: CaseClosureSpec::Screws { hardware, .. },
-        ..
-    } = &mut next
-    else {
-        return None;
-    };
-    edit(hardware);
-    Some(MechanicalSettingsPatch::SetArchitecture(next))
+    mut edit: impl FnMut(&mut InternalClosureHardware, V) + 'static,
+) -> impl FnMut(V) + 'static {
+    send.arch_commit(architecture, move |arch, value| {
+        if let EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Screws { hardware, .. },
+            ..
+        } = arch
+        {
+            edit(hardware, value);
+        }
+    })
 }
 
 #[component]
@@ -86,48 +82,64 @@ pub(crate) fn ClosureHardwareSection(
             .map(|length| (length.to_string(), format!("{length} mm"))),
     );
     let known = hardware.screw_lengths.clone();
-    let architecture = Rc::new(architecture);
-    let apply = move |edit: HardwareEdit| {
-        if let Some(patch) = hardware_patch(&architecture, edit) {
-            send.send(patch);
-        }
-    };
     rsx! {
         SubSection { title: format!("Closure hardware · {}", hardware.thread),
             Fields { editable,
                 p { class: "text-muted-foreground text-sm", "Custom screw and insert dimensions. Review these against your hardware; the starting M2 dimensions are not a supplier specification." }
                 SelectField::<String> { label: "Insert size", value: preset.to_owned(), options: presets,
-                    on_commit: { let apply = apply.clone(); move |id: String| if id != "custom" { apply(Box::new(move |h| if let Ok(next) = h.with_insert_preset(&id) { *h = next; })) } } }
+                    on_commit: {
+                        let mut commit = hardware_commit(send, &architecture, |h, id: String| {
+                            if let Ok(next) = h.with_insert_preset(&id) {
+                                *h = next;
+                            }
+                        });
+                        move |id: String| {
+                            if id != "custom" {
+                                commit(id);
+                            }
+                        }
+                    } }
                 SelectField::<ScrewDrive> { label: "Screw drive", value: hardware.drive.clone(),
                     options: vec![(ScrewDrive::Hex, "Hex socket".into()), (ScrewDrive::Torx, "Torx".into())],
-                    on_commit: { let apply = apply.clone(); move |v| apply(Box::new(move |h| h.drive = v)) } }
+                    on_commit: hardware_commit(send, &architecture, |h, v| h.drive = v) }
                 SelectField::<InsertInstallation> { label: "Insert installation", value: hardware.installation.clone(),
                     options: vec![(InsertInstallation::HeatSet, "Heat-set · printed top".into()), (InsertInstallation::Tapped, "Tapped · machined top".into())],
-                    on_commit: { let apply = apply.clone(); move |v| apply(Box::new(move |h| h.installation = v)) } }
+                    on_commit: hardware_commit(send, &architecture, |h, v| h.installation = v) }
                 SelectField::<String> { label: "Screw length", value: fixed, options: length_options,
-                    on_commit: { let apply = apply.clone(); move |next: String| {
-                        let fixed = next.parse::<f64>().ok();
-                        if fixed.is_none() || fixed.is_some_and(|length| known.contains(&length)) { apply(Box::new(move |h| h.fixed_length = fixed)) }
-                    } } }
+                    on_commit: {
+                        let mut commit = hardware_commit(send, &architecture, |h, fixed: Option<f64>| {
+                            h.fixed_length = fixed;
+                        });
+                        move |next: String| {
+                            let fixed = next.parse::<f64>().ok();
+                            if fixed.is_none() || fixed.is_some_and(|length| known.contains(&length)) {
+                                commit(fixed);
+                            }
+                        }
+                    } }
                 TextCommitField { label: "Available screw lengths (mm)", value: hardware.screw_lengths.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
-                    on_commit: { let apply = apply.clone(); move |text: String| match parse_screw_lengths(&text) {
-                        Ok(lengths) => { lengths_error.set(None); apply(Box::new(move |h| {
+                    on_commit: {
+                        let mut commit = hardware_commit(send, &architecture, |h, lengths: Vec<f64>| {
                             h.fixed_length = h.fixed_length.filter(|fixed| lengths.contains(fixed));
                             h.screw_lengths = lengths;
-                        })) }
-                        Err(message) => lengths_error.set(Some(message)),
-                    } } }
+                        });
+                        move |text: String| match parse_screw_lengths(&text) {
+                            Ok(lengths) => { lengths_error.set(None); commit(lengths); }
+                            Err(message) => lengths_error.set(Some(message)),
+                        }
+                    } }
                 if let Some(message) = lengths_error() { Alert { variant: AlertVariant::Destructive, "{message}" } }
                 PanelAccordion { title: "Advanced closure dimensions · mm".to_owned(), default_open: false, lazy: true,
-                    TextCommitField { label: "Thread designation", value: hardware.thread.clone(), on_commit: { let apply = apply.clone(); move |v: String| apply(Box::new(move |h| h.thread = v.trim().to_owned())) } }
+                    TextCommitField { label: "Thread designation", value: hardware.thread.clone(),
+                        on_commit: hardware_commit(send, &architecture, |h, v: String| h.thread = v.trim().to_owned()) }
                     SelectField::<ScrewHeadProfile> { label: "Screw head profile", value: hardware.head_profile.clone(),
                         options: vec![(ScrewHeadProfile::Flat, "Flat bearing surface".into()), (ScrewHeadProfile::Countersunk, "Countersunk".into())],
-                        on_commit: { let apply = apply.clone(); move |v| apply(Box::new(move |h| h.head_profile = v)) } }
+                        on_commit: hardware_commit(send, &architecture, |h, v| h.head_profile = v) }
                     SelectField::<ScrewLengthDatum> { label: "Screw length measured from", value: hardware.length_datum.clone(),
                         options: vec![(ScrewLengthDatum::UnderHead, "Under the head".into()), (ScrewLengthDatum::Overall, "Top of head · overall".into()), (ScrewLengthDatum::Unresolved, "Unknown".into())],
-                        on_commit: { let apply = apply.clone(); move |v| apply(Box::new(move |h| h.length_datum = v)) } }
+                        on_commit: hardware_commit(send, &architecture, |h, v| h.length_datum = v) }
                     for (label, range, slot) in CLOSURE_DIMENSION_FIELDS {
-                        {number(label, "mm", range, *slot(&mut hardware.clone()), { let apply = apply.clone(); move |value| apply(Box::new(move |h| *slot(h) = value)) })}
+                        {number(label, "mm", range, *slot(&mut hardware.clone()), hardware_commit(send, &architecture, move |h, value| *slot(h) = value))}
                     }
                     p { class: "text-muted-foreground text-sm", "Thread changes do not resize the insert. Countersunk lengths include the head." }
                 }

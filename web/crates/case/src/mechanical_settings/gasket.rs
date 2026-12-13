@@ -2,22 +2,17 @@
 //! compression/travel stack. Every control commits a whole-struct
 //! [`MechanicalSettingsPatch::SetArchitecture`] patch; the pure helpers below
 //! keep the untouched axes stable when one axis changes.
-use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
-use super::{Button, ButtonVariant, MechanicalSettingsPatch, Sender};
+use super::visual_cards::{
+    CaseSectionDiagram, VisualChoice, VisualChoicePicker, visual_choice_label,
+};
+use super::{Button, ButtonVariant, MechanicalSettingsPatch, Sender, number, number_precision};
 use boardstudio_model::model::{
     CaseClosureSpec, EnclosureArchitecture, GasketCarrier, GasketCompressionSpec, GasketStyle,
     MIN_CLOSURE_STEP_HEIGHT_MM, MIN_GASKET_DOWNWARD_TRAVEL_MM, MagneticRailEndCap,
     MagneticRailProfile, PlateMode, ResolvedMagneticRail, min_magnetic_rail_disc_pitch_mm,
 };
-use boardstudio_web_ui_shared::inspector_fields::NumericField;
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, KeyValueRow, SubSection};
 use dioxus::prelude::*;
-
-/// Curated Poron default: 2.0 mm free at 15% preload (1.70 mm assembled) with
-/// ±0.25/0.20 mm travel. Matches `GasketCompressionSpec::poron_default`.
-pub(crate) fn default_compression() -> GasketCompressionSpec {
-    GasketCompressionSpec::poron_default()
-}
 
 /// Cherish-75 magnetic closure default: Ø3×2 mm magnets with a 3.0 mm
 /// interlocking step.
@@ -189,18 +184,11 @@ fn closure_commit<V: 'static>(
     architecture: &EnclosureArchitecture,
     mut mutate: impl FnMut(&mut CaseClosureSpec, V) + 'static,
 ) -> impl FnMut(V) + 'static {
-    let architecture = architecture.clone();
-    move |value| {
-        let EnclosureArchitecture::Gasket { closure, .. } = &architecture else {
-            return;
-        };
-        let mut next = closure.clone();
-        mutate(&mut next, value);
-        send.send(MechanicalSettingsPatch::SetArchitecture(with_closure(
-            &architecture,
-            next,
-        )));
-    }
+    send.arch_commit(architecture, move |arch, value| {
+        if let EnclosureArchitecture::Gasket { closure, .. } = arch {
+            mutate(closure, value);
+        }
+    })
 }
 
 #[cfg(test)]
@@ -239,39 +227,36 @@ pub(crate) fn gasket_summary(carrier: GasketCarrier, style: GasketStyle) -> Stri
         GasketCarrier::Pcb => "PCB tabs",
         GasketCarrier::Plate => "Plate tabs",
     };
-    let style = GASKET_STYLES
-        .iter()
-        .find_map(|(candidate, label, ..)| (*candidate == style).then_some(*label))
-        .unwrap_or("Gasket");
+    let style = visual_choice_label(&GASKET_STYLES, &style).unwrap_or("Gasket");
     format!("{carrier} · {style}")
 }
 
-const GASKET_STYLES: [(GasketStyle, &str, &str, CaseSectionDiagram); 5] = [
-    (
+const GASKET_STYLES: [VisualChoice<GasketStyle>; 5] = [
+    VisualChoice::new(
         GasketStyle::PoronStrip,
         "Poron strip",
         "Foam strip on top & bottom",
         CaseSectionDiagram::GasketPoron,
     ),
-    (
+    VisualChoice::new(
         GasketStyle::GasketSock,
         "Gasket sock",
         "Silicone sleeve over tabs",
         CaseSectionDiagram::GasketSock,
     ),
-    (
+    VisualChoice::new(
         GasketStyle::Tadpole,
         "Tadpole",
         "Silicone pin through plate",
         CaseSectionDiagram::Tadpole,
     ),
-    (
+    VisualChoice::new(
         GasketStyle::ORing,
         "O-ring",
         "Perimeter silicone ring",
         CaseSectionDiagram::ORing,
     ),
-    (
+    VisualChoice::new(
         GasketStyle::LeafSpring,
         "Leaf spring",
         "Flex-cut spring arms",
@@ -281,11 +266,11 @@ const GASKET_STYLES: [(GasketStyle, &str, &str, CaseSectionDiagram); 5] = [
 
 fn gasket_style_choices(carrier: GasketCarrier) -> Vec<VisualChoice<GasketStyle>> {
     GASKET_STYLES
-        .into_iter()
-        .filter(|(style, ..)| {
-            EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier)
+        .iter()
+        .filter(|choice| {
+            EnclosureArchitecture::gasket_style_supported_for_carrier(choice.value, carrier)
         })
-        .map(|(style, label, detail, diagram)| VisualChoice::new(style, label, detail, diagram))
+        .cloned()
         .collect()
 }
 
@@ -293,82 +278,43 @@ pub(crate) fn with_gasket_style(
     architecture: &EnclosureArchitecture,
     style: GasketStyle,
 ) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::Gasket {
-            two_piece,
-            carrier,
-            plate_mode,
-            compression,
-            closure,
-            tuning,
-            pad,
-            ..
-        } => {
-            let plate_mode =
-                if EnclosureArchitecture::gasket_plate_mode_supported(*plate_mode, *carrier, style)
-                {
-                    *plate_mode
-                } else {
-                    PlateMode::Plated
-                };
-            EnclosureArchitecture::Gasket {
-                style,
-                two_piece: two_piece.clone(),
-                carrier: *carrier,
-                plate_mode,
-                compression: compression.clone(),
-                closure: closure.clone(),
-                tuning: tuning.clone(),
-                pad: pad.clone(),
-            }
+    let mut next = architecture.clone();
+    if let EnclosureArchitecture::Gasket {
+        style: current_style,
+        carrier,
+        plate_mode,
+        ..
+    } = &mut next
+    {
+        *current_style = style;
+        if !EnclosureArchitecture::gasket_plate_mode_supported(*plate_mode, *carrier, style) {
+            *plate_mode = PlateMode::Plated;
         }
-        other => other.clone(),
     }
+    next
 }
 
 pub(crate) fn with_carrier(
     architecture: &EnclosureArchitecture,
     carrier: GasketCarrier,
 ) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::Gasket {
-            style,
-            two_piece,
-            plate_mode,
-            compression,
-            closure,
-            tuning,
-            pad,
-            ..
-        } => {
-            let style =
-                if EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier) {
-                    *style
-                } else {
-                    GasketStyle::PoronStrip
-                };
-            let plate_mode = if EnclosureArchitecture::gasket_plate_mode_supported(
-                *plate_mode,
-                carrier,
-                style,
-            ) {
-                *plate_mode
-            } else {
-                PlateMode::Plated
-            };
-            EnclosureArchitecture::Gasket {
-                style,
-                carrier,
-                two_piece: two_piece.clone(),
-                plate_mode,
-                compression: compression.clone(),
-                closure: closure.clone(),
-                tuning: tuning.clone(),
-                pad: pad.clone(),
-            }
+    let mut next = architecture.clone();
+    if let EnclosureArchitecture::Gasket {
+        style,
+        carrier: current_carrier,
+        plate_mode,
+        ..
+    } = &mut next
+    {
+        *current_carrier = carrier;
+        if !EnclosureArchitecture::gasket_style_supported_for_carrier(*style, carrier) {
+            *style = GasketStyle::PoronStrip;
         }
-        other => other.clone(),
+        if !EnclosureArchitecture::gasket_plate_mode_supported(*plate_mode, carrier, *style) {
+            *plate_mode = PlateMode::Plated;
+        }
     }
+    next
 }
 
 #[cfg(test)]
@@ -376,100 +322,31 @@ pub(crate) fn with_plate_mode(
     architecture: &EnclosureArchitecture,
     plate_mode: PlateMode,
 ) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::Gasket {
-            style,
-            two_piece,
-            carrier,
-            compression,
-            closure,
-            tuning,
-            pad,
-            ..
-        } => EnclosureArchitecture::Gasket {
-            style: *style,
-            plate_mode,
-            two_piece: two_piece.clone(),
-            carrier: *carrier,
-            compression: compression.clone(),
-            closure: closure.clone(),
-            tuning: tuning.clone(),
-            pad: pad.clone(),
-        },
-        other => other.clone(),
+    let mut next = architecture.clone();
+    if let EnclosureArchitecture::Gasket {
+        plate_mode: current,
+        ..
+    } = &mut next
+    {
+        *current = plate_mode;
     }
+    next
 }
 
-pub(crate) fn with_closure(
-    architecture: &EnclosureArchitecture,
-    closure: CaseClosureSpec,
-) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::Gasket {
-            style,
-            two_piece,
-            carrier,
-            plate_mode,
-            compression,
-            tuning,
-            pad,
-            ..
-        } => EnclosureArchitecture::Gasket {
-            style: *style,
-            closure,
-            two_piece: two_piece.clone(),
-            carrier: *carrier,
-            plate_mode: *plate_mode,
-            compression: compression.clone(),
-            tuning: tuning.clone(),
-            pad: pad.clone(),
-        },
-        other => other.clone(),
-    }
-}
-
+#[cfg(test)]
 pub(crate) fn with_compression(
     architecture: &EnclosureArchitecture,
     compression: GasketCompressionSpec,
 ) -> EnclosureArchitecture {
-    match architecture {
-        EnclosureArchitecture::Gasket {
-            style,
-            two_piece,
-            carrier,
-            plate_mode,
-            closure,
-            tuning,
-            pad,
-            ..
-        } => EnclosureArchitecture::Gasket {
-            style: *style,
-            compression,
-            two_piece: two_piece.clone(),
-            carrier: *carrier,
-            plate_mode: *plate_mode,
-            closure: closure.clone(),
-            tuning: tuning.clone(),
-            pad: pad.clone(),
-        },
-        other => other.clone(),
+    let mut next = architecture.clone();
+    if let EnclosureArchitecture::Gasket {
+        compression: current,
+        ..
+    } = &mut next
+    {
+        *current = compression;
     }
-}
-
-fn commit_compression(
-    send: Sender,
-    architecture: EnclosureArchitecture,
-    mutate: impl FnOnce(&mut GasketCompressionSpec),
-) {
-    let EnclosureArchitecture::Gasket { compression, .. } = &architecture else {
-        return;
-    };
-    let mut next = compression.clone();
-    mutate(&mut next);
-    send.send(MechanicalSettingsPatch::SetArchitecture(with_compression(
-        &architecture,
-        next,
-    )));
+    next
 }
 
 fn compression_commit(
@@ -477,8 +354,11 @@ fn compression_commit(
     architecture: &EnclosureArchitecture,
     mut mutate: impl FnMut(&mut GasketCompressionSpec, f64) + 'static,
 ) -> impl FnMut(f64) + 'static {
-    let architecture = architecture.clone();
-    move |value| commit_compression(send, architecture.clone(), |spec| mutate(spec, value))
+    send.arch_commit(architecture, move |arch, value| {
+        if let EnclosureArchitecture::Gasket { compression, .. } = arch {
+            mutate(compression, value);
+        }
+    })
 }
 
 /// Orthogonal gasket editors: carrier, style, closure, and the
@@ -513,15 +393,11 @@ pub(crate) fn GasketSection(
         _ => None,
     };
     let compression_spec = compression.clone();
-    let reset_compression = {
-        let architecture = architecture.clone();
-        move |_| {
-            send.send(MechanicalSettingsPatch::SetArchitecture(with_compression(
-                &architecture,
-                default_compression(),
-            )));
+    let reset_compression = send.arch_commit(&architecture, |arch, _| {
+        if let EnclosureArchitecture::Gasket { compression, .. } = arch {
+            *compression = GasketCompressionSpec::poron_default();
         }
-    };
+    });
     let carrier_choices = vec![
         VisualChoice::new(
             GasketCarrier::Pcb,
@@ -593,16 +469,9 @@ pub(crate) fn GasketSection(
             label: "Case closure",
             selected: Some(active_closure),
             options: closure_choices,
-            on_select: {
-                let architecture = architecture.clone();
-                let closure = closure.clone();
-                move |next| {
-                    send.send(MechanicalSettingsPatch::SetArchitecture(with_closure(
-                        &architecture,
-                        closure_for_kind(&closure, next),
-                    )));
-                }
-            },
+            on_select: closure_commit(send, &architecture, |closure, next| {
+                *closure = closure_for_kind(closure, next);
+            }),
         }
         if let Some(spec) = magnet_spec {
             MagnetClosureFields { architecture: architecture.clone(), spec, send }
@@ -616,42 +485,10 @@ pub(crate) fn GasketSection(
             "Reset compression to default"
         }
         div { class: "od-field-row",
-            NumericField {
-                label: "Free thickness",
-                unit: "mm",
-                value: compression_spec.free_thickness_mm,
-                min: 0.5,
-                max: 6.0,
-                step: 0.1,
-                on_commit: compression_commit(send, &architecture, |spec, v| spec.free_thickness_mm = v),
-            }
-            NumericField {
-                label: "Preload",
-                unit: "%",
-                value: compression_spec.preload_ratio * 100.0,
-                min: 0.0,
-                max: 45.0,
-                step: 1.0,
-                on_commit: compression_commit(send, &architecture, |spec, v| spec.preload_ratio = v / 100.0),
-            }
-            NumericField {
-                label: "Downward travel",
-                unit: "mm",
-                value: compression_spec.downward_travel_mm,
-                min: MIN_GASKET_DOWNWARD_TRAVEL_MM,
-                max: 2.0,
-                step: 0.05,
-                on_commit: compression_commit(send, &architecture, |spec, v| spec.downward_travel_mm = v),
-            }
-            NumericField {
-                label: "Upward travel",
-                unit: "mm",
-                value: compression_spec.upward_travel_mm,
-                min: 0.0,
-                max: 2.0,
-                step: 0.05,
-                on_commit: compression_commit(send, &architecture, |spec, v| spec.upward_travel_mm = v),
-            }
+            {number("Free thickness", "mm", (0.5, Some(6.0), 0.1), compression_spec.free_thickness_mm, compression_commit(send, &architecture, |spec, v| spec.free_thickness_mm = v))}
+            {number("Preload", "%", (0.0, Some(45.0), 1.0), compression_spec.preload_ratio * 100.0, compression_commit(send, &architecture, |spec, v| spec.preload_ratio = v / 100.0))}
+            {number("Downward travel", "mm", (MIN_GASKET_DOWNWARD_TRAVEL_MM, Some(2.0), 0.05), compression_spec.downward_travel_mm, compression_commit(send, &architecture, |spec, v| spec.downward_travel_mm = v))}
+            {number("Upward travel", "mm", (0.0, Some(2.0), 0.05), compression_spec.upward_travel_mm, compression_commit(send, &architecture, |spec, v| spec.upward_travel_mm = v))}
         }
     }
 }
@@ -676,55 +513,12 @@ fn MagnetClosureFields(
     rsx! {
         SubSection { title: "Magnet pockets".to_owned(),
             div { class: "od-field-row",
-                NumericField {
-                    label: "Diameter",
-                    unit: "mm",
-                    value: diameter_mm,
-                    min: 1.0,
-                    max: 20.0,
-                    step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { diameter_mm, .. } = c { *diameter_mm = v }),
-                }
-                NumericField {
-                    label: "Depth",
-                    unit: "mm",
-                    value: depth_mm,
-                    min: 0.5,
-                    max: 10.0,
-                    step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { depth_mm, .. } = c { *depth_mm = v }),
-                }
-                NumericField {
-                    label: "Step height",
-                    unit: "mm",
-                    value: step_height_mm,
-                    min: MIN_CLOSURE_STEP_HEIGHT_MM,
-                    max: 10.0,
-                    step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { step_height_mm, .. } = c { *step_height_mm = v }),
-                }
-                NumericField {
-                    label: "Radial clearance",
-                    unit: "mm",
-                    value: radial_clearance_mm,
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.05,
-                    precision: 2,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { radial_clearance_mm, .. } = c { *radial_clearance_mm = v }),
-                }
-                NumericField {
-                    label: "Min / half",
-                    value: f64::from(min_per_half),
-                    min: 1.0,
-                    max: 32.0,
-                    step: 1.0,
-                    precision: 0,
-                    on_commit: closure_commit(send, &architecture, |c, v: f64| if let CaseClosureSpec::Magnets { min_per_half, .. } = c {
-                        // The field is bounded to 1..=32, so the rounded value fits.
-                        *min_per_half = v.round().clamp(1.0, 32.0) as u32;
-                    }),
-                }
+                {number("Diameter", "mm", (1.0, Some(20.0), 0.1), diameter_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { diameter_mm, .. } = c { *diameter_mm = v }))}
+                {number("Depth", "mm", (0.5, Some(10.0), 0.1), depth_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { depth_mm, .. } = c { *depth_mm = v }))}
+                {number("Step height", "mm", (MIN_CLOSURE_STEP_HEIGHT_MM, Some(10.0), 0.1), step_height_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { step_height_mm, .. } = c { *step_height_mm = v }))}
+                {number_precision("Radial clearance", Some("mm"), (0.0, Some(1.0), 0.05), 2, radial_clearance_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::Magnets { radial_clearance_mm, .. } = c { *radial_clearance_mm = v }))}
+                // The field is bounded to 1..=32, so the rounded value fits.
+                {number_precision("Min / half", None, (1.0, Some(32.0), 1.0), 0, f64::from(min_per_half), closure_commit(send, &architecture, |c, v: f64| if let CaseClosureSpec::Magnets { min_per_half, .. } = c { *min_per_half = v.round().clamp(1.0, 32.0) as u32; }))}
             }
         }
     }
@@ -747,7 +541,7 @@ fn MagneticRailFields(
         step_height_mm,
         radial_clearance_mm,
         profile,
-    } = spec.clone()
+    } = spec
     else {
         return rsx! {};
     };
@@ -767,16 +561,9 @@ fn MagneticRailFields(
                     (RailProfileKind::Bar, "Bar strip".to_owned()),
                     (RailProfileKind::DiscArray, "Circular disc array".to_owned()),
                 ],
-                on_select: {
-                    let architecture = architecture.clone();
-                    let spec = spec.clone();
-                    move |kind| {
-                        send.send(MechanicalSettingsPatch::SetArchitecture(with_closure(
-                            &architecture,
-                            with_rail_profile(&spec, kind),
-                        )));
-                    }
-                },
+                on_select: closure_commit(send, &architecture, |closure, kind| {
+                    *closure = with_rail_profile(closure, kind);
+                }),
             }
             match profile {
                 MagneticRailProfile::Bar { end_cap } => rsx! {
@@ -794,103 +581,37 @@ fn MagneticRailFields(
                     }
                 },
                 MagneticRailProfile::DiscArray { spacing_mm } => rsx! {
-                    NumericField {
-                        label: "Disc spacing",
-                        unit: "mm",
-                        value: spacing_mm,
-                        min: min_disc_pitch,
-                        max: 50.0_f64.max(min_disc_pitch),
-                        step: 0.1,
-                        on_commit: closure_commit(send, &architecture, |c, v| {
-                            if let CaseClosureSpec::MagneticRails { profile, .. } = c {
-                                *profile = MagneticRailProfile::DiscArray { spacing_mm: v };
-                                clamp_disc_spacing(c);
-                            }
-                        }),
-                    }
+                    {number("Disc spacing", "mm", (min_disc_pitch, Some(50.0_f64.max(min_disc_pitch)), 0.1), spacing_mm, closure_commit(send, &architecture, |c, v| {
+                        if let CaseClosureSpec::MagneticRails { profile, .. } = c {
+                            *profile = MagneticRailProfile::DiscArray { spacing_mm: v };
+                            clamp_disc_spacing(c);
+                        }
+                    }))}
                 },
             }
             div { class: "od-field-row",
-                NumericField {
-                    label: width_label.to_owned(),
-                    unit: "mm",
-                    value: strip_width_mm,
-                    min: 1.0,
-                    max: 20.0,
-                    step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| {
-                        if let CaseClosureSpec::MagneticRails { strip_width_mm, .. } = c {
-                            *strip_width_mm = v;
-                            clamp_disc_spacing(c);
-                        }
-                    }),
-                }
-                NumericField {
-                    label: "Recess depth",
-                    unit: "mm",
-                    value: strip_depth_mm,
-                    min: 0.5,
-                    max: 10.0,
-                    step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { strip_depth_mm, .. } = c { *strip_depth_mm = v }),
-                }
-                NumericField {
-                    label: "Fit clearance",
-                    unit: "mm",
-                    value: recess_clearance_mm,
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.05,
-                    precision: 2,
-                    on_commit: closure_commit(send, &architecture, |c, v| {
-                        if let CaseClosureSpec::MagneticRails { recess_clearance_mm, .. } = c {
-                            *recess_clearance_mm = v;
-                            clamp_disc_spacing(c);
-                        }
-                    }),
-                }
-                NumericField {
-                    label: "Step height",
-                    unit: "mm",
-                    value: step_height_mm,
-                    min: MIN_CLOSURE_STEP_HEIGHT_MM,
-                    max: 10.0,
-                    step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { step_height_mm, .. } = c { *step_height_mm = v }),
-                }
-                NumericField {
-                    label: "Radial clearance",
-                    unit: "mm",
-                    value: radial_clearance_mm,
-                    min: 0.0,
-                    max: 1.0,
-                    step: 0.05,
-                    precision: 2,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { radial_clearance_mm, .. } = c { *radial_clearance_mm = v }),
-                }
-                NumericField {
-                    label: "Min wall",
-                    unit: "mm",
-                    value: min_wall_mm,
-                    min: 0.4,
-                    max: 5.0,
-                    step: 0.1,
-                    on_commit: closure_commit(send, &architecture, |c, v| {
-                        if let CaseClosureSpec::MagneticRails { min_wall_mm, .. } = c {
-                            *min_wall_mm = v;
-                            clamp_disc_spacing(c);
-                        }
-                    }),
-                }
-                NumericField {
-                    label: "Min segment length",
-                    unit: "mm",
-                    value: min_segment_length_mm,
-                    min: 5.0,
-                    max: 200.0,
-                    step: 1.0,
-                    on_commit: closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { min_segment_length_mm, .. } = c { *min_segment_length_mm = v }),
-                }
+                {number(width_label, "mm", (1.0, Some(20.0), 0.1), strip_width_mm, closure_commit(send, &architecture, |c, v| {
+                    if let CaseClosureSpec::MagneticRails { strip_width_mm, .. } = c {
+                        *strip_width_mm = v;
+                        clamp_disc_spacing(c);
+                    }
+                }))}
+                {number("Recess depth", "mm", (0.5, Some(10.0), 0.1), strip_depth_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { strip_depth_mm, .. } = c { *strip_depth_mm = v }))}
+                {number_precision("Fit clearance", Some("mm"), (0.0, Some(1.0), 0.05), 2, recess_clearance_mm, closure_commit(send, &architecture, |c, v| {
+                    if let CaseClosureSpec::MagneticRails { recess_clearance_mm, .. } = c {
+                        *recess_clearance_mm = v;
+                        clamp_disc_spacing(c);
+                    }
+                }))}
+                {number("Step height", "mm", (MIN_CLOSURE_STEP_HEIGHT_MM, Some(10.0), 0.1), step_height_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { step_height_mm, .. } = c { *step_height_mm = v }))}
+                {number_precision("Radial clearance", Some("mm"), (0.0, Some(1.0), 0.05), 2, radial_clearance_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { radial_clearance_mm, .. } = c { *radial_clearance_mm = v }))}
+                {number("Min wall", "mm", (0.4, Some(5.0), 0.1), min_wall_mm, closure_commit(send, &architecture, |c, v| {
+                    if let CaseClosureSpec::MagneticRails { min_wall_mm, .. } = c {
+                        *min_wall_mm = v;
+                        clamp_disc_spacing(c);
+                    }
+                }))}
+                {number("Min segment length", "mm", (5.0, Some(200.0), 1.0), min_segment_length_mm, closure_commit(send, &architecture, |c, v| if let CaseClosureSpec::MagneticRails { min_segment_length_mm, .. } = c { *min_segment_length_mm = v }))}
             }
             if let Some(summary) = summary {
                 KeyValueRow { label: "Resolved rails".to_owned(), value: summary }

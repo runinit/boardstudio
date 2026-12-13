@@ -599,7 +599,7 @@ pub fn on_show_mechanical_finding_handler(
                 scope.clone(),
                 token,
                 revision,
-                format!("gasket:{}:lower", support.id),
+                crate::mechanical_settings::gasket_lower_layer(&support.id),
             );
             workspace.set(Workspace::Case);
         } else if let Some(selector) = selector {

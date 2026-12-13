@@ -252,8 +252,10 @@ fn handle_start(mut ctx: CaseGestureContext<'_>, handle_id: &str, start_point: O
     placement.clear_error();
     placement.select_item(Some(item_id.to_owned()));
     if matches!(handle.target, ViewerHandleTarget::Gasket { .. }) {
-        ctx.selection
-            .select_layer(ctx.scene.scope.clone(), format!("gasket:{item_id}:lower"));
+        ctx.selection.select_layer(
+            ctx.scene.scope.clone(),
+            crate::mechanical_settings::gasket_lower_layer(item_id),
+        );
     }
     *ctx.gesture.borrow_mut() = Some(drag);
     ctx.preview.set(None);

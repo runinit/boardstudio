@@ -206,15 +206,15 @@ fn SectionDrawing(diagram: CaseSectionDiagram) -> Element {
 
 /// One typed option rendered by [`VisualChoicePicker`].
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct VisualChoice<T: Clone + PartialEq + 'static> {
+pub(crate) struct VisualChoice<T> {
     pub value: T,
     pub label: &'static str,
     pub detail: &'static str,
     pub diagram: CaseSectionDiagram,
 }
 
-impl<T: Clone + PartialEq + 'static> VisualChoice<T> {
-    pub(crate) fn new(
+impl<T> VisualChoice<T> {
+    pub(crate) const fn new(
         value: T,
         label: &'static str,
         detail: &'static str,
@@ -227,6 +227,15 @@ impl<T: Clone + PartialEq + 'static> VisualChoice<T> {
             diagram,
         }
     }
+}
+
+pub(crate) fn visual_choice_label<T: PartialEq>(
+    choices: &[VisualChoice<T>],
+    value: &T,
+) -> Option<&'static str> {
+    choices
+        .iter()
+        .find_map(|choice| (choice.value == *value).then_some(choice.label))
 }
 
 /// Compact cross-section preview: the diagram beside its name and one-line detail.

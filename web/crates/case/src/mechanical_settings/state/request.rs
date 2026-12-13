@@ -134,20 +134,7 @@ pub(in crate::mechanical_settings) fn plan_patch(
         if !identity.matches_snapshot(accepted) {
             return Err("The keyboard changed; review the settings and try again.".into());
         }
-        let (target, owner) = match &identity.scope.instance_id {
-            Some(id) => (
-                MechanicalTarget::Instance {
-                    instance_id: id.clone(),
-                },
-                id.clone(),
-            ),
-            None => (
-                MechanicalTarget::Board {
-                    board_id: identity.scope.board_id.clone(),
-                },
-                identity.scope.board_id.clone(),
-            ),
-        };
+        let (target, owner) = crate::mechanical_target_for_scope(&identity.scope);
         let edits: Vec<MechanicalEdit> = patches
             .iter()
             .map(|change| MechanicalEdit {
@@ -207,20 +194,7 @@ pub(in crate::mechanical_settings) fn plan_patch(
     } else if !identity.matches_snapshot(accepted) {
         return Err("The keyboard changed; review the settings and try again.".into());
     }
-    let (target, owner) = match &identity.scope.instance_id {
-        Some(id) => (
-            MechanicalTarget::Instance {
-                instance_id: id.clone(),
-            },
-            id.clone(),
-        ),
-        None => (
-            MechanicalTarget::Board {
-                board_id: identity.scope.board_id.clone(),
-            },
-            identity.scope.board_id.clone(),
-        ),
-    };
+    let (target, owner) = crate::mechanical_target_for_scope(&identity.scope);
     // The mounting-hole template travels only with edits Core projects into
     // generated PCB holes. Ordinary settings edits carry `None` so they can
     // never adopt holes as a side effect; adoption runs through closure

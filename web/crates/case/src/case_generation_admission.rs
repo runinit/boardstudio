@@ -4,7 +4,9 @@
 //! by [`boardstudio_web_runtime::captured_case::prepare_captured_case`].
 
 use boardstudio_application::{AcceptedSnapshot, Scope};
-use boardstudio_core_mechanical::mechanical::{MechanicalTarget, effective_inputs};
+#[cfg(test)]
+use boardstudio_core_mechanical::mechanical::MechanicalTarget;
+use boardstudio_core_mechanical::mechanical::effective_inputs;
 use boardstudio_model::model::ProjectDoc;
 use boardstudio_model::model::SceneDelta;
 #[cfg(not(target_arch = "wasm32"))]
@@ -52,14 +54,7 @@ pub fn is_ready(
     ) {
         return false;
     }
-    let target = match instance_id {
-        Some(instance_id) => MechanicalTarget::Instance {
-            instance_id: instance_id.to_owned(),
-        },
-        None => MechanicalTarget::Board {
-            board_id: board_id.to_owned(),
-        },
-    };
+    let (target, _) = crate::mechanical_target_for_parts(board_id, instance_id);
     effective_inputs(document, &scene.board_contours, &target)
         .is_ok_and(|inputs| inputs.case_findings_are_clear())
 }

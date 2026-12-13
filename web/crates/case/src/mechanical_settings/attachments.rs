@@ -3,7 +3,7 @@
 //! [`MechanicalSettingsPatch::SetAttachments`] patch; the pure add/remove
 //! helpers below supply valid defaults so a fresh entry never fails Core
 //! validation on commit.
-use super::{Fields, MechanicalSettingsPatch, Sender};
+use super::{Fields, MechanicalSettingsPatch, Sender, next_indexed_id};
 use boardstudio_model::model::{
     AttachmentSide, BadgeSpec, DaughterboardPreset, DaughterboardSpec, ModularAttachments,
     PortInsertSpec, SidePanelSpec, WeightBaySpec,
@@ -14,17 +14,6 @@ use boardstudio_web_ui_shared::inspector_fields::{
 use boardstudio_web_ui_shared::inspector_primitives::{ItemCard, PanelAccordion};
 use boardstudio_web_ui_shared::ui::button::{Button, ButtonSize, ButtonVariant};
 use dioxus::prelude::*;
-
-fn next_id(prefix: &str, existing: &[String]) -> String {
-    let mut index = existing.len() + 1;
-    loop {
-        let id = format!("{prefix}-{index}");
-        if !existing.contains(&id) {
-            return id;
-        }
-        index += 1;
-    }
-}
 
 pub(crate) fn default_weight(id: String) -> WeightBaySpec {
     WeightBaySpec {
@@ -83,8 +72,8 @@ pub(crate) fn default_side_panel(id: String) -> SidePanelSpec {
 
 pub(crate) fn add_weight(attachments: &ModularAttachments) -> ModularAttachments {
     let mut next = attachments.clone();
-    let ids: Vec<String> = next.weights.iter().map(|entry| entry.id.clone()).collect();
-    next.weights.push(default_weight(next_id("weight", &ids)));
+    let id = next_indexed_id("weight", &next.weights, |entry| &entry.id);
+    next.weights.push(default_weight(id));
     next
 }
 
@@ -96,8 +85,8 @@ pub(crate) fn remove_weight(attachments: &ModularAttachments, id: &str) -> Modul
 
 pub(crate) fn add_badge(attachments: &ModularAttachments) -> ModularAttachments {
     let mut next = attachments.clone();
-    let ids: Vec<String> = next.badges.iter().map(|entry| entry.id.clone()).collect();
-    next.badges.push(default_badge(next_id("badge", &ids)));
+    let id = next_indexed_id("badge", &next.badges, |entry| &entry.id);
+    next.badges.push(default_badge(id));
     next
 }
 
@@ -130,13 +119,8 @@ pub(crate) fn add_port_insert(
     port_id: String,
 ) -> ModularAttachments {
     let mut next = attachments.clone();
-    let ids: Vec<String> = next
-        .port_inserts
-        .iter()
-        .map(|entry| entry.id.clone())
-        .collect();
-    next.port_inserts
-        .push(default_port_insert(next_id("insert", &ids), port_id));
+    let id = next_indexed_id("insert", &next.port_inserts, |entry| &entry.id);
+    next.port_inserts.push(default_port_insert(id, port_id));
     next
 }
 
@@ -148,13 +132,8 @@ pub(crate) fn remove_port_insert(attachments: &ModularAttachments, id: &str) -> 
 
 pub(crate) fn add_side_panel(attachments: &ModularAttachments) -> ModularAttachments {
     let mut next = attachments.clone();
-    let ids: Vec<String> = next
-        .side_panels
-        .iter()
-        .map(|entry| entry.id.clone())
-        .collect();
-    next.side_panels
-        .push(default_side_panel(next_id("panel", &ids)));
+    let id = next_indexed_id("panel", &next.side_panels, |entry| &entry.id);
+    next.side_panels.push(default_side_panel(id));
     next
 }
 
@@ -193,24 +172,21 @@ fn preset_options() -> Vec<(Option<DaughterboardPreset>, String)> {
     ]
 }
 
-fn commit_attachments(send: Sender, next: ModularAttachments) {
-    send.send(MechanicalSettingsPatch::SetAttachments(next));
-}
-
 fn commit_target<T, V: 'static>(
     send: Sender,
     attachments: &ModularAttachments,
     mut select: impl FnMut(&mut ModularAttachments) -> Option<&mut T> + 'static,
     mut apply: impl FnMut(&mut T, V) + 'static,
 ) -> impl FnMut(V) + 'static {
-    let attachments = attachments.clone();
-    move |value| {
-        let mut next = attachments.clone();
-        if let Some(entry) = select(&mut next) {
-            apply(entry, value);
-        }
-        commit_attachments(send, next);
-    }
+    send.commit_with(
+        attachments,
+        move |next, value| {
+            if let Some(entry) = select(next) {
+                apply(entry, value);
+            }
+        },
+        MechanicalSettingsPatch::SetAttachments,
+    )
 }
 
 fn field_commit<T, V: 'static>(
@@ -329,7 +305,7 @@ pub(crate) fn AttachmentsSection(
                             aria_label: "Remove weight {index + 1}",
                             onclick: {
                                 let (attachments, id) = (attachments.clone(), weight.id.clone());
-                                move |_| commit_attachments(send, remove_weight(&attachments, &id))
+                                move |_| send.send(MechanicalSettingsPatch::SetAttachments(remove_weight(&attachments, &id)))
                             },
                             "Remove"
                         }
@@ -339,7 +315,7 @@ pub(crate) fn AttachmentsSection(
                     variant: ButtonVariant::Secondary,
                     onclick: {
                         let attachments = attachments.clone();
-                        move |_| commit_attachments(send, add_weight(&attachments))
+                        move |_| send.send(MechanicalSettingsPatch::SetAttachments(add_weight(&attachments)))
                     },
                     "Add weight"
                 }
@@ -396,7 +372,7 @@ pub(crate) fn AttachmentsSection(
                             aria_label: "Remove badge {index + 1}",
                             onclick: {
                                 let (attachments, id) = (attachments.clone(), badge.id.clone());
-                                move |_| commit_attachments(send, remove_badge(&attachments, &id))
+                                move |_| send.send(MechanicalSettingsPatch::SetAttachments(remove_badge(&attachments, &id)))
                             },
                             "Remove"
                         }
@@ -406,7 +382,7 @@ pub(crate) fn AttachmentsSection(
                     variant: ButtonVariant::Secondary,
                     onclick: {
                         let attachments = attachments.clone();
-                        move |_| commit_attachments(send, add_badge(&attachments))
+                        move |_| send.send(MechanicalSettingsPatch::SetAttachments(add_badge(&attachments)))
                     },
                     "Add badge"
                 }
@@ -418,7 +394,7 @@ pub(crate) fn AttachmentsSection(
                     options: preset_options(),
                     on_commit: {
                         let attachments = attachments.clone();
-                        move |preset| commit_attachments(send, set_daughterboard_preset(&attachments, preset))
+                        move |preset| send.send(MechanicalSettingsPatch::SetAttachments(set_daughterboard_preset(&attachments, preset)))
                     },
                 }
                 if let Some(spec) = attachments.daughterboard.clone() {
@@ -499,7 +475,7 @@ pub(crate) fn AttachmentsSection(
                             aria_label: "Remove insert {index + 1}",
                             onclick: {
                                 let (attachments, id) = (attachments.clone(), insert.id.clone());
-                                move |_| commit_attachments(send, remove_port_insert(&attachments, &id))
+                                move |_| send.send(MechanicalSettingsPatch::SetAttachments(remove_port_insert(&attachments, &id)))
                             },
                             "Remove"
                         }
@@ -512,7 +488,7 @@ pub(crate) fn AttachmentsSection(
                         let (attachments, port_options) = (attachments.clone(), port_options.clone());
                         move |_| {
                             if let Some((port_id, _)) = port_options.first() {
-                                commit_attachments(send, add_port_insert(&attachments, port_id.clone()));
+                                send.send(MechanicalSettingsPatch::SetAttachments(add_port_insert(&attachments, port_id.clone())));
                             }
                         }
                     },
@@ -557,7 +533,7 @@ pub(crate) fn AttachmentsSection(
                             aria_label: "Remove panel {index + 1}",
                             onclick: {
                                 let (attachments, id) = (attachments.clone(), panel.id.clone());
-                                move |_| commit_attachments(send, remove_side_panel(&attachments, &id))
+                                move |_| send.send(MechanicalSettingsPatch::SetAttachments(remove_side_panel(&attachments, &id)))
                             },
                             "Remove"
                         }
@@ -567,7 +543,7 @@ pub(crate) fn AttachmentsSection(
                     variant: ButtonVariant::Secondary,
                     onclick: {
                         let attachments = attachments.clone();
-                        move |_| commit_attachments(send, add_side_panel(&attachments))
+                        move |_| send.send(MechanicalSettingsPatch::SetAttachments(add_side_panel(&attachments)))
                     },
                     "Add side panel"
                 }

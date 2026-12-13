@@ -11,7 +11,6 @@ mod fingerprint;
 pub use fingerprint::reviewed_fingerprint;
 
 use boardstudio_application::CoreEngine;
-use boardstudio_core_mechanical::mechanical::MechanicalTarget;
 use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange, MechanicalEdit, MechanicalFeatureCorrespondence, PairChange,
 };
@@ -361,9 +360,7 @@ pub fn link_preview(
     let mut core = CoreEngine::new();
     core.open(document.clone())?;
     let edit = MechanicalEdit {
-        target: MechanicalTarget::Instance {
-            instance_id: members[0].clone(),
-        },
+        target: crate::mechanical_target_for_instance(&members[0]),
         change: change.clone(),
         mounting_hole: mounting_hole.map(|template| Box::new(template.clone())),
     };
@@ -385,9 +382,7 @@ pub fn link_preview(
         let inputs = effective_inputs(
             &projected,
             board_contours,
-            &MechanicalTarget::Instance {
-                instance_id: instance_id.clone(),
-            },
+            &crate::mechanical_target_for_instance(instance_id),
         )?;
         let configuration = inputs.configuration;
         let mut features = Vec::new();
@@ -632,9 +627,7 @@ fn uncached_member_inputs(
     effective_inputs(
         document,
         board_contours,
-        &MechanicalTarget::Instance {
-            instance_id: id.into(),
-        },
+        &crate::mechanical_target_for_instance(id),
     )
     .ok()
     .map(Rc::new)

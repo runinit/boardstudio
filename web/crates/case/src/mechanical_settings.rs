@@ -21,9 +21,9 @@ use boardstudio_application::{
     AcceptedSnapshot, Durability, EditResolver, Lifecycle, Resolution, Scope, SnapshotToken,
 };
 use boardstudio_core_kernel::case::readers::body_mount_drills;
-use boardstudio_core_mechanical::mechanical::change::{
-    BatteryChange, MechanicalEdit, MechanicalTarget,
-};
+#[cfg(test)]
+use boardstudio_core_mechanical::mechanical::change::MechanicalTarget;
+use boardstudio_core_mechanical::mechanical::change::{BatteryChange, MechanicalEdit};
 pub use boardstudio_core_mechanical::mechanical::change::{
     MechanicalChange as MechanicalSettingsPatch, MechanicalDimension, MountCollection,
 };
@@ -81,8 +81,8 @@ pub(crate) use state::{MechanicalSceneData, MechanicalSettingsSlot};
 
 pub(crate) use controls::{
     AXIS_X, AXIS_Y, Fields, SavePcbMountingHoles, Sender, attachment_port_options, dimension,
-    finding_list, gasket_anchor, gasket_support_id, is_gasket_layer, method_options, number,
-    parametric_slider, with_axis,
+    finding_list, gasket_anchor, gasket_lower_layer, gasket_support_id, is_gasket_layer,
+    method_options, next_indexed_id, number, number_precision, parametric_slider, with_axis,
 };
 use controls::{
     SettingsBanner, bottom_foam_toggle_patch, mount_label, plate_foam_toggle_patch,
@@ -530,7 +530,7 @@ fn HardwarePlacementDockPanel() -> Element {
                         )
                     })
                 {
-                    selection.select_layer(scope.clone(), format!("gasket:{id}:lower"));
+                    selection.select_layer(scope.clone(), gasket_lower_layer(&id));
                 }
             },
             on_set_position: move |(id, point): (String, boardstudio_model::model::Vec2)| {
