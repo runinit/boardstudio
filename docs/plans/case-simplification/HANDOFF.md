@@ -5,7 +5,7 @@
 | **Campaign** | BoardStudio Case Generation Simplification & Unified Live Preview (4 Interlocking Tracks) |
 | **Base Commit** | `c52789b3c` |
 | **Branch** | `dev` |
-| **Status** | Ready for Handoff (all 4 track plans verified against `c52789b3c`) |
+| **Status** | **Done** — All 4 Tracks Completed & Verified on `dev` |
 | **Plans** | 4 track documents (`2,765` lines total across 17 sequential waves) |
 
 ---
@@ -91,8 +91,8 @@ Every track plan embeds these non-negotiable rules from `AGENTS.md` and `CODING_
 | --- | --- | --- |
 | **Track 2** | **Done** | `3c0a0eb29` (`formatVersion: 10`, ADR-0043, `-516` prod LOC, 2,902 tests + `case-live` green) |
 | **Track 1** | **Done** | `a2ed567b3` (single `BodyOp` IR, ADR-0044, `-987` prod LOC, 14% relocation, Opus verdict **Yes**) |
-| **Track 3** | **Closing** | Wave `3E` closeout in progress on `dev` (`boardstudio-body-preview` 8.9 ms Split 42, `-613` prod LOC, all 8 legacy preview files deleted) |
-| **Track 4** | **Next** | Launches immediately after Track 3 closes; Wave `4D` simplified because Track 3 already deleted `cad/core/src/layered/preview*` |
+| **Track 3** | **Done** | `1e3125e00` (`boardstudio-body-preview` Tier 1 mesher + unified `PlacementDraft` live preview, `-613` prod LOC, all 8 legacy preview files deleted) |
+| **Track 4** | **Done** | `1d5b06023` (`boardstudio-core-{modules,electronics}` split, `gasket/**` moved to `mechanical-compilers`, `ResolveAuthorAssembly` deleted, `cad/core` domain eviction + `PerimeterChamfer::target_normal`, `-1` prod LOC, Opus 5.5 review fixes + 2,949 native / 429 CAD / `case-live` / `case-placement` green) |
 
 1. Confirm clean checkout on `dev` and verify `df -h .` has `> 50 GiB` free.
 2. Open the target track file (`01`–`04`) and check its **Metadata Header** + **Cross-Track Seams** against which tracks have already merged onto `dev`.

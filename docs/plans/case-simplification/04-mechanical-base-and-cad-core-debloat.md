@@ -3,9 +3,9 @@
 | Field | Value |
 | --- | --- |
 | **Campaign** | BoardStudio Case Simplification (Track 4 of 4) |
-| **Base Commit** | `c52789b3cbf7ad53727cb11137d257711bb0a58a` (`c52789b3c`) |
+| **Base Commit** | `1e3125e00` (after Tracks 1–3; originally authored against `c52789b3c`) |
 | **Branch** | `dev` |
-| **Status** | Ready for Handoff |
+| **Status** | **Done** (code HEAD `1d5b06023`; all waves 4A–4D, Opus 5.5 review fixes, `check_reduction.py`, and `check.py --with-case-live` green) |
 | **Owned Crates** | `core/crates/modules` (new), `core/crates/electronics` (new), `core/crates/kernel`, `core/crates/mechanical-base`, `core/crates/mechanical-compilers`, `core/crates/mechanical`, `core/crates/artifact`, `core/crates/engine`, `contracts/rust`, `cad/core`, `cad/wasm`, plus import rewires in `core`, `web/crates/{pcb,workspaces,runtime}` |
 | **Prerequisites & Cross-Track Seams** | **Recommended after Track 1 (`01-bodyop-ir-cutover.md`) and Track 2 (`02-enclosure-architecture-model-cutover.md`), and coordinated with Track 3 (`03-unified-live-preview.md`).** Wave `4A` (evicting `modules`/`electronics` + `cad/core` `brep3d` & `FxHasher` dedup) has **zero semantic dependency** on Tracks 1–3 and can run independently. Wave `4B`/`4C` interact cleanly with Track 2 (`EnclosureArchitecture` dispatch in `resolve.rs`, `stages.rs`, `compilers.rs`) and Track 3 (`live_interference` imports from `gasket::*` and `outline_prep::build_keepouts`). Wave `4D` interacts with Track 1 on `cad/core/src/layered/build.rs` (if Track 1 has already deleted the legacy `CaseFeature` path, `validate_blind_pocket_containment` is already gone and only `validate_blind_ops_stock` / `validate_blind_ops_preview` remain; if Wave `4D` runs before Track 1, preserve legacy `blind_seats` drill clipping while moving roof-thickness enforcement to `dfm.rs`). |
 
@@ -498,7 +498,36 @@ python3 docs/plans/clean-slate-reduction/check_reduction.py \
 
 ---
 
-## 7. Handoff Checklist & Ready-to-Use Coordinator Kickoff Prompt
+## 7. Closeout Summary & Verified Outcomes (`1e3125e00..1d5b06023`)
+
+| Wave | Merged Commits | Key Delivered Outcomes | Read-Only Review |
+| --- | --- | --- | --- |
+| **4A** | `43cd2e20c`..`1242dab78` | Extracted `boardstudio-core-modules` (8 files, 3,725 prod LOC) and `boardstudio-core-electronics` (9 files, 1,717 prod LOC, completely off `boardstudio-mechanical-worker`'s wasm32 compile graph); moved `plate_case_ir` to `kernel::case`; added canonical 2D helpers to `kernel::geometry2d`; added `body_z_span_or_zero`; consolidated `cad/core/src/layered/brep3d/geom.rs` and `cad/core/src/fx_hash.rs` (deleting duplicate `FxHasher` in `cad/wasm`). | Crux Alpha: **Approve** |
+| **4B** | `82f557b88`..`c0f4f04d4` | Evicted all 17 `gasket/**` files & pair-linked `inputs` to `mechanical-compilers`; deleted `ResolveAuthorAssembly` and all `*_with` shims; fixed `is_pcb_tab_support_id` dead tautology; converted `validate_gasket_motion` to free function `validate_motion`; split `build_base_keepouts` + `apply_frame_ports` and eliminated throwaway `MechanicalResolver` from `pcb_tab_obstacles`; extended `joints.rs` with `receiver_hardware`, `seat_lead`, `insert_length`, `hardware_notes`. | Crux Alpha: **Approve** |
+| **4C** | `07821bb00`..`ae2cb2014` | Refactored `gasket::generate` directly onto `&mut CompiledEnclosure` (`compilers/gasket.rs` 154 prod LOC, zero `empty_assembly`); unified `gasket/internal/styles.rs` (151 prod LOC) onto `JointSpec` (`JointKind::ClosureScrew`); added `ArchitectureCompiler::post_prepare_validate`; moved `blocker_windows`/`erode_windows` to `compilers/shared.rs`; cleaned `BezelProbe` onto `BaseKeepouts` (deleting unreachable `is_monolithic_tray`); extracted `gasket/internal/perimeter_fit.rs`; completed `receiver_hardware` / `body_z_span_or_zero` / 2D helper sweep; updated `adoption-reachability.json` & `mechanical-matrix.prepared.json` (bit-identical geometry). | Crux Alpha: **Approve** |
+| **4D + Closeout** | `37310ede5`..`1d5b06023` | Added explicit `target_normal: Option<Vec3>` to `BodyOp::PerimeterChamfer` (contract, compiler, CAD); added authoritative blind-pocket/receiver DFM in `dfm.rs` (including custom gasket `hardware.roof` and trailing `ClipPlane` checks); deleted all blind-magnet rules & typing-wedge chamfer heuristics from `cad/core/src/layered/**`; eliminated throwaway `MechanicalResolver` from `preview_automatic_battery`; consolidated `ConicFrame` + `ring_signed_area2_plane` in `cad/core/src/layered/brep.rs`, `BodyOp::id_mut()` in `ShellBuilder::push_op`, and `filleted_exact_rings`/`has_arcs` in `kernel::case`; fixed exposed-weight through-bore across both walled and sheet bottoms. | Opus 5.5 (`high`): H1/M1/M2 & L1/L2/L4/L5/L7 all fixed + 3 regression tests (`1d5b06023`) |
+
+### Verified Post-Track-4 Crate Sizes (`1d5b06023`)
+
+| Crate | Files | Raw LOC | Prod Code LOC | Test Code LOC |
+| --- | ---: | ---: | ---: | ---: |
+| `boardstudio-core-modules` | 8 | 4,105 | 3,725 | 229 |
+| `boardstudio-core-electronics` | 9 | 2,124 | 1,717 | 320 |
+| `boardstudio-core-mechanical-base` | 32 | 21,317 | 13,339 *(−50.6% vs `c52789b3c`)* | 5,792 |
+| `boardstudio-core-mechanical-compilers` | 49 | 25,901 | 16,618 | 7,158 |
+| `boardstudio-core-mechanical` | 49 | 32,842 | 9,667 | 20,707 |
+| `cad/core/src/layered` | 28 | 14,834 | 9,115 *(−27.9% vs `c52789b3c`)* | 4,668 |
+| `cad/wasm/src` | 22 | 8,200 | 3,616 | 3,939 |
+
+### Final Verification Matrix (`1d5b06023`)
+- **Reduction Gate (`1e3125e00..1d5b06023`):** `REDUCTION GATE PASSED` — Production Rust `-1` (`<= 0`), 6% same-dir relocation ratio, all 8 `--must-delete`, all 5 `--forbid-symbol`, all 11 `--max-pattern`, both `--max-file-lines`, `LAYER-DIRECTION`, and `--check-formatted` green.
+- **Formatting & Manifests:** `cargo fmt --all --check`, surgical `rustfmt --check` on all modified `cad/**/*.rs`, `cargo metadata --locked --offline` (zero warnings), `cargo tree -p boardstudio-mechanical-worker --target wasm32-unknown-unknown` (`boardstudio-core-electronics` absent).
+- **WASM & CAD:** `python3 scripts/build-web.py --providers-only`, `cargo check -p boardstudio-web-worker-host --target wasm32-unknown-unknown --features cad --locked`, `python3 cad/scripts/test-cad-browser.py`, and 429 `cad/` native tests all passed.
+- **Full Release Gate (`python3 scripts/check.py --with-case-live`):** `exit_code: 0` (210.8s; 2,949 native tests across 40 binaries, `deny`, `repo`, `tooling`, `lint`, `build`, 51 WASM browser tests, `case-live`, and `case-placement` all green; log in `.evidence/track4-final.log`).
+
+---
+
+## 8. Historical Handoff Checklist & Kickoff Prompt (Completed)
 
 ### Pre-Execution Checklist
 - [ ] Confirm base branch `dev` is clean and rebased onto completed Track 1 / Track 2 commits (or confirm Wave `4A` is starting independently on `c52789b3c`).
