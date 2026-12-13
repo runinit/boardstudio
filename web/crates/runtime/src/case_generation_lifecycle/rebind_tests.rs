@@ -89,7 +89,7 @@ fn edited(runtime: &Rc<Runtime>, board_thickness: Option<f64>) -> AcceptedSnapsh
 fn cad_scene_rebinds_only_exact_output_with_matching_physical_inputs() {
     for (fidelity, thickness, rebind) in [
         (CaseSceneFidelity::Exact, None, true),
-        (CaseSceneFidelity::Draft, None, false),
+        (CaseSceneFidelity::FastPreview, None, false),
         (CaseSceneFidelity::Exact, Some(2.0), false),
     ] {
         let (runtime, _, original) = runtime_with_scene(fidelity);

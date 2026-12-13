@@ -253,7 +253,7 @@ pub(crate) fn use_case_scenes(
             return scenes
                 .displayed
                 .as_ref()
-                .filter(|scene| scene.is_draft())
+                .filter(|scene| scene.is_fast_preview())
                 .cloned();
         }
         build_draft_scene(runtime, owner, &assembly.0)
@@ -1377,7 +1377,7 @@ mod tests {
             .borrow()
             .clone()
             .expect("live preview builds a draft");
-        assert!(draft.is_draft());
+        assert!(draft.is_fast_preview());
         assert!(
             scenes.exact.borrow().is_none(),
             "handles and collisions have no source"
@@ -1416,7 +1416,7 @@ mod tests {
         // to the draft for the new snapshot instead of keeping stale geometry.
         scenes.allow_draft_over_stale.set(true);
         let fallback_draft = rerender();
-        assert!(fallback_draft.is_draft());
+        assert!(fallback_draft.is_fast_preview());
         assert!(scenes.exact.borrow().is_none());
         scenes.allow_draft_over_stale.set(false);
 
@@ -1437,7 +1437,7 @@ mod tests {
             .navigate("board".into(), Some("left".into()))
             .unwrap();
         let instance_scene = rerender();
-        assert!(instance_scene.is_draft());
+        assert!(instance_scene.is_fast_preview());
         assert_eq!(instance_scene.scope.instance_id.as_deref(), Some("left"));
         assert!(scenes.exact.borrow().is_none());
 
@@ -2105,7 +2105,7 @@ mod tests {
             }),
             physical_fingerprint: None,
             mechanical: Some(Rc::new((*seed_asm).clone())),
-            fidelity: CaseSceneFidelity::Draft,
+            fidelity: CaseSceneFidelity::FastPreview,
             contours: Rc::from([]),
         });
 

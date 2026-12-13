@@ -45,7 +45,7 @@ pub(crate) fn build_draft_case_scene(
         }),
         physical_fingerprint: None,
         mechanical: Some(assembly),
-        fidelity: CaseSceneFidelity::Draft,
+        fidelity: CaseSceneFidelity::FastPreview,
         contours: contours.to_vec().into(),
     }))
 }
@@ -526,7 +526,7 @@ mod tests {
             let draft =
                 build_draft_case_scene(&snapshot, &scope, Rc::new(assembly.clone()), &contours)
                     .unwrap();
-            assert!(draft.is_draft());
+            assert!(draft.is_fast_preview());
             assert_eq!(draft.scope, scope);
             assert_eq!(draft.token, snapshot.token);
             assert_eq!(draft.result.revision, snapshot.document.revision);
@@ -670,7 +670,7 @@ mod tests {
                 preset: None,
             });
             let (scene, assembly, _) = tented_draft_scene(typing, tenting, battery);
-            assert!(scene.is_draft());
+            assert!(scene.is_fast_preview());
             assert_eq!(scene.result.bodies.len(), assembly.case.bodies.len());
             for (mesh, ir) in scene.result.bodies.iter().zip(&assembly.case.bodies) {
                 assert_eq!(mesh.id, ir.body.id);

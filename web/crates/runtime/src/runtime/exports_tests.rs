@@ -156,7 +156,7 @@ fn case_body_meshes_survive_scope_switches_and_clear_on_project_boundaries() {
         .unwrap();
     block_on(runtime.generate_current(job_id, &scope, &snapshot, &Cell::new(false))).unwrap();
     let scene = runtime.cad_scene().unwrap();
-    assert!(scene.is_fast_preview());
+    assert!(scene.has_cad_fast_preview_bodies());
     assert!(!requested.take().is_empty());
 
     runtime.navigate("other".into(), None).unwrap();

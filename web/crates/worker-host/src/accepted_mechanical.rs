@@ -22,6 +22,7 @@ pub enum MechanicalWorkerFrame<'a> {
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
 mod board_packet;
 mod preview_metadata;
+pub mod preview_packet;
 pub use preview_metadata::decode_preview_metadata;
 
 #[derive(Serialize, Deserialize)]

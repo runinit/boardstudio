@@ -50,14 +50,16 @@ thread_local! {
 
 /// Which pipeline produced a [`CadScene`].
 ///
-/// `Draft` is the locally triangulated placeholder built before accepted exact
-/// CAD arrives; `Exact` is completed worker output (which may still carry
-/// fast 2.5D preview bodies alongside exact ones — see
-/// [`CadScene::is_fast_preview`]). Every completed-output gate (rebind, warm
-/// display, collision, handles, export) keys on [`CaseSceneFidelity::Exact`].
+/// `FastPreview` is the Tier 1 placeholder shown before accepted exact CAD
+/// arrives; `Exact` is completed worker output (which may still carry cad-worker
+/// fast preview bodies alongside exact ones — see
+/// [`CadScene::has_cad_fast_preview_bodies`]). Every completed-output gate
+/// (rebind, warm display, collision, handles, export) keys on
+/// [`CaseSceneFidelity::Exact`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaseSceneFidelity {
-    Draft,
+    /// Tier 1 `BodyOp` preview mesh (render-only, never export input).
+    FastPreview,
     Exact,
 }
 
@@ -77,7 +79,7 @@ pub struct CadScene {
 }
 
 impl CadScene {
-    pub fn is_fast_preview(&self) -> bool {
+    pub fn has_cad_fast_preview_bodies(&self) -> bool {
         !self.result.preview_body_ids.is_empty()
     }
 
@@ -87,9 +89,9 @@ impl CadScene {
         self.fidelity == CaseSceneFidelity::Exact
     }
 
-    /// Locally triangulated placeholder shown before exact CAD arrives.
-    pub fn is_draft(&self) -> bool {
-        self.fidelity == CaseSceneFidelity::Draft
+    /// Tier 1 placeholder shown before exact CAD arrives.
+    pub fn is_fast_preview(&self) -> bool {
+        self.fidelity == CaseSceneFidelity::FastPreview
     }
 }
 
@@ -663,7 +665,7 @@ mod tests {
             &original,
         ));
         assert!(!same_owner_completed_scene_for_display(
-            CaseSceneFidelity::Draft,
+            CaseSceneFidelity::FastPreview,
             &original,
             &original,
         ));

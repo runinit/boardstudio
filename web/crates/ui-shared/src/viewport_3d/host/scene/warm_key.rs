@@ -453,7 +453,11 @@ pub(in crate::viewport_3d::host) fn warm_scene_key(
             }
         }
         ViewportSource::Case(case) => {
-            if case.scene.as_ref().is_some_and(|scene| scene.is_draft()) {
+            if case
+                .scene
+                .as_ref()
+                .is_some_and(|scene| scene.is_fast_preview())
+            {
                 return None;
             }
             let (fidelity, prepared, mechanical, token, bodies, preview, models) =
@@ -464,7 +468,11 @@ pub(in crate::viewport_3d::host) fn warm_scene_key(
                     model_rows,
                 )?;
             let companion_key = if let Some(comp) = companion {
-                if comp.scene.as_ref().is_some_and(|scene| scene.is_draft()) {
+                if comp
+                    .scene
+                    .as_ref()
+                    .is_some_and(|scene| scene.is_fast_preview())
+                {
                     return None;
                 }
                 let (c_fid, c_prep, c_mech, c_tok, c_bodies, c_prev, c_models) =

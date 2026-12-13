@@ -53,7 +53,7 @@ fn draft_case() -> (Rc<Runtime>, ViewerIdentity, Rc<CadScene>) {
         }),
         physical_fingerprint: None,
         mechanical: Some(Rc::new(assembly)),
-        fidelity: CaseSceneFidelity::Draft,
+        fidelity: CaseSceneFidelity::FastPreview,
     });
     (runtime, identity, draft)
 }
