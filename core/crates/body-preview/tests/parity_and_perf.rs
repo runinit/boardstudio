@@ -583,8 +583,6 @@ fn wedged_bottom_chamfer_parity_plain_and_with_interior_hole() {
             thickness: 12.0,
             material_id: None,
             z: None,
-            wall_height: None,
-            wall_thickness: None,
             explosion_group: None,
             pose: Pose3::IDENTITY,
             allow_multi_shell: false,
