@@ -42,9 +42,19 @@ pub(super) fn apply_op(region: Region, op: &BodyOp) -> Result<Region, String> {
             *radius,
             *depth,
         ),
-        BodyOp::PerimeterChamfer { id, size, top, .. } => {
-            chamfer::chamfer_region(region, id, *size, *top)
-        }
+        BodyOp::PerimeterChamfer {
+            id,
+            size,
+            top,
+            target_normal,
+            ..
+        } => chamfer::chamfer_region(
+            region,
+            id,
+            *size,
+            *top,
+            target_normal.map(|n| Vector3::new(n.x, n.y, n.z)),
+        ),
         BodyOp::SubtractSlopedPocket {
             id,
             ring,

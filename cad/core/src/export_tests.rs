@@ -2,8 +2,9 @@ use crate::export::export_step;
 use crate::test_support::{ProfileInput, ProfileKind, ProfileRegion, build_profile};
 use crate::test_support::{
     bounds_of, clip_plane, cross_bore, exact_rect, exact_ring, exact_rounded_rect, extrude,
-    extrude_holed, ops_case, perimeter_chamfer, rectangle as rect_poly, step_rabbet, subtract_cone,
-    subtract_cylinder, subtract_prism, union_cylinder,
+    extrude_holed, ops_case, perimeter_chamfer, perimeter_chamfer_with_normal,
+    rectangle as rect_poly, step_rabbet, subtract_cone, subtract_cylinder, subtract_prism,
+    union_cylinder,
 };
 use boardstudio_contracts::{
     ExportMeshOptions, FeatureSemantic, MAX_COORDINATE_MM, Pose3, StlVerificationReport, Vec2, Vec3,
@@ -1403,7 +1404,16 @@ fn perimeter_chamfer_bevels_rounded_concave_split_shells_and_conical_arcs_in_ste
                 ],
             ),
             perimeter_chamfer("chamfer:top", 1.2, true),
-            perimeter_chamfer("chamfer:bottom", 1.0, false),
+            perimeter_chamfer_with_normal(
+                "chamfer:bottom",
+                1.0,
+                false,
+                [
+                    0.0,
+                    -(5.0_f64.to_radians().sin()),
+                    -(5.0_f64.to_radians().cos()),
+                ],
+            ),
             clip_plane("cherry-lip", [45.0, 1.8, 14.0], [0.0, -h, h]),
         ],
         true,
@@ -1781,7 +1791,12 @@ fn pure_tenting_bottom_perimeter_chamfer_builds_exact() {
                 [0.0, 0.0, 2.0],
                 [tenting.sin(), 0.0, -tenting.cos()],
             ),
-            perimeter_chamfer("chamfer:bottom", 0.5, false),
+            perimeter_chamfer_with_normal(
+                "chamfer:bottom",
+                0.5,
+                false,
+                [tenting.sin(), 0.0, -tenting.cos()],
+            ),
         ],
         false,
     );
