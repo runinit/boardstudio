@@ -371,26 +371,14 @@ impl<'a> MechanicalResolver<'a> {
         );
         // The PCB reference is a flat plate over its z/thickness so kernel
         // preparation accepts it, mirroring the nominal PCB reference.
-        reference.body.ops =
-            crate::case::group_outer_and_holes(&reference.contours, "pcb-reference")
-                .map(|groups| {
-                    groups
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (outer, holes))| BodyOp::Extrude {
-                            id: format!("plate:{index}"),
-                            outer: ExactRing::from_polygon(&outer),
-                            holes: holes
-                                .iter()
-                                .map(|hole| ExactRing::from_polygon(hole))
-                                .collect(),
-                            z_min: pcb_bottom,
-                            z_max: pcb_bottom + config.pcb_thickness,
-                            semantic: None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+        reference.body.ops = crate::case::grouped_extrude_ops(
+            &reference.contours,
+            "pcb-reference",
+            "plate",
+            pcb_bottom,
+            pcb_bottom + config.pcb_thickness,
+        )
+        .unwrap_or_default();
         if reference.body.ops.len() > 1 {
             reference.body.allow_multi_shell = true;
         }

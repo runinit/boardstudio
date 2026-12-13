@@ -5,8 +5,8 @@
 use crate::geometry::automatic::fillet_case_ring;
 use crate::geometry2d::polygon_path;
 use crate::model::{
-    CaseAssemblyIR, CaseBody, CaseIR, Contour, ExactRing, PreparedCaseAssemblyIR, PreparedCaseIR,
-    PreparedCaseRegion, Vec2,
+    BodyOp, CaseAssemblyIR, CaseBody, CaseIR, Contour, ExactRing, PreparedCaseAssemblyIR,
+    PreparedCaseIR, PreparedCaseRegion, Vec2,
 };
 use boardstudio_contracts::{
     MAX_COORDINATE_MM, normalize_case_profile_region, polygon_contains,
@@ -588,6 +588,33 @@ pub fn group_outer_and_holes(contours: &[Contour], id: &str) -> Result<Vec<Profi
         regions[index].1.push(hole);
     }
     Ok(regions)
+}
+
+/// Grouped `Extrude` ops for a flat stock layer: one op per outer contour,
+/// carrying that outer's holes, over `[z_min, z_max]`. `id` names the body
+/// in grouping errors; op IDs are `{id_prefix}:{index}`.
+pub fn grouped_extrude_ops(
+    contours: &[Contour],
+    id: &str,
+    id_prefix: &str,
+    z_min: f64,
+    z_max: f64,
+) -> Result<Vec<BodyOp>, String> {
+    Ok(group_outer_and_holes(contours, id)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, (outer, holes))| BodyOp::Extrude {
+            id: format!("{id_prefix}:{i}"),
+            outer: ExactRing::from_polygon(&outer),
+            holes: holes
+                .iter()
+                .map(|hole| ExactRing::from_polygon(hole))
+                .collect(),
+            z_min,
+            z_max,
+            semantic: None,
+        })
+        .collect())
 }
 
 fn scaled_distance(distance: f64, id: &str, label: &str) -> Result<i64, String> {

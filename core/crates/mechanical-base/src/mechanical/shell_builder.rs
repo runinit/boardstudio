@@ -55,7 +55,7 @@ impl ShellBuilder {
         let ops = if contours.is_empty() {
             Vec::new()
         } else {
-            Self::grouped_extrude_ops(&contours, z, z + thickness, "plate")?
+            Self::grouped_extrude_ops(&contours, &id, z, z + thickness, "plate")?
         };
         let body = CaseBody {
             id: id.clone(),
@@ -231,18 +231,18 @@ impl ShellBuilder {
         if z_max <= z_min {
             return Ok(self);
         }
-        for (i, (outer, holes)) in group_outer_and_holes(contours, id_prefix)?
-            .into_iter()
-            .enumerate()
-        {
-            let outer_ring = ExactRing::from_polygon(&outer);
-            let hole_rings: Vec<ExactRing> =
-                holes.iter().map(|h| ExactRing::from_polygon(h)).collect();
-            let base = unique_op_id(&self.ops, &format!("{id_prefix}:{i}"));
+        for op in crate::case::grouped_extrude_ops(contours, id_prefix, id_prefix, z_min, z_max)? {
+            let BodyOp::Extrude {
+                id, outer, holes, ..
+            } = op
+            else {
+                continue;
+            };
+            let base = unique_op_id(&self.ops, &id);
             self.ops.push(BodyOp::Extrude {
                 id: base,
-                outer: outer_ring,
-                holes: hole_rings,
+                outer,
+                holes,
                 z_min,
                 z_max,
                 semantic: None,
@@ -606,26 +606,16 @@ impl ShellBuilder {
         }
     }
 
-    /// Grouped `Extrude` ops for a flat stock layer: one op per outer
-    /// contour, carrying that outer's holes, over `[z_min, z_max]`.
+    /// Grouped `Extrude` ops for a flat stock layer: see
+    /// [`crate::case::grouped_extrude_ops`].
     pub fn grouped_extrude_ops(
         contours: &[Contour],
+        body_id: &str,
         z_min: f64,
         z_max: f64,
         id_prefix: &str,
     ) -> Result<Vec<BodyOp>, String> {
-        Ok(group_outer_and_holes(contours, id_prefix)?
-            .into_iter()
-            .enumerate()
-            .map(|(i, (outer, holes))| BodyOp::Extrude {
-                id: format!("{id_prefix}:{i}"),
-                outer: ExactRing::from_polygon(&outer),
-                holes: holes.iter().map(|h| ExactRing::from_polygon(h)).collect(),
-                z_min,
-                z_max,
-                semantic: None,
-            })
-            .collect())
+        crate::case::grouped_extrude_ops(contours, body_id, id_prefix, z_min, z_max)
     }
 
     /// Rewrite the holes of a walled body's stock `Extrude` ops from
@@ -637,12 +627,23 @@ impl ShellBuilder {
         new_contours: &[Contour],
     ) -> Result<(), String> {
         let grouped = group_outer_and_holes(new_contours, &body.body.id)?;
+        let extrudes = body
+            .body
+            .ops
+            .iter()
+            .filter(|op| matches!(op, BodyOp::Extrude { .. }))
+            .count();
+        if extrudes != grouped.len() {
+            return Err(format!(
+                "Case body '{}' has {extrudes} stock extrudes for {} grouped outlines",
+                body.body.id,
+                grouped.len()
+            ));
+        }
         let mut index = 0usize;
         for op in body.body.ops.iter_mut() {
             if let BodyOp::Extrude { holes, .. } = op {
-                let Some((_, new_holes)) = grouped.get(index) else {
-                    break;
-                };
+                let (_, new_holes) = &grouped[index];
                 *holes = new_holes
                     .iter()
                     .map(|h| ExactRing::from_polygon(h))
@@ -650,7 +651,17 @@ impl ShellBuilder {
                 index += 1;
             }
         }
-        body.contours = new_contours.to_vec();
+        // Keep the body's existing outer contours (a CNC-relieved outline
+        // must survive an allowance rewrite); only hole contours follow the
+        // adjusted set.
+        let mut contours: Vec<Contour> = body
+            .contours
+            .iter()
+            .filter(|contour| !contour.hole)
+            .cloned()
+            .collect();
+        contours.extend(new_contours.iter().filter(|contour| contour.hole).cloned());
+        body.contours = contours;
         Ok(())
     }
 
@@ -669,7 +680,8 @@ impl ShellBuilder {
         // rebuild extrudes from new_contours using body z/thickness
         let z = body.body.z.unwrap_or(0.0);
         let thickness = body.body.thickness;
-        let mut new_ops = Self::grouped_extrude_ops(&new_contours, z, z + thickness, "plate")?;
+        let mut new_ops =
+            Self::grouped_extrude_ops(&new_contours, &body.body.id, z, z + thickness, "plate")?;
         new_ops.extend(preserved);
         body.body.ops = new_ops;
         body.contours = new_contours;
@@ -813,6 +825,39 @@ mod tests {
                 .iter()
                 .all(|op| matches!(op, BodyOp::Extrude { .. }))
         );
+    }
+
+    #[test]
+    fn rewrite_extrude_holes_keeps_existing_outer_contours() {
+        // A CNC-relieved (widened) outer must survive an allowance rewrite:
+        // only the stock holes and hole contours follow the adjusted set.
+        let widened = rectangle(-1.0, -1.0, 12.0, 12.0);
+        let nominal = rectangle(0.0, 0.0, 10.0, 10.0);
+        let mut hole = rectangle(2.0, 2.0, 4.0, 4.0);
+        hole.hole = true;
+        let mut builder = ShellBuilder::flat_plate(
+            1,
+            "plate",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            0.0,
+            2.0,
+            vec![widened.clone(), hole.clone()],
+        )
+        .unwrap();
+        let _ = &mut builder;
+        let mut ir = builder.build();
+        let mut grown_hole = rectangle(1.5, 1.5, 5.0, 5.0);
+        grown_hole.hole = true;
+        ShellBuilder::rewrite_extrude_holes(&mut ir, &[nominal, grown_hole.clone()]).unwrap();
+        assert_eq!(ir.contours[0], widened, "outer contour must be preserved");
+        assert_eq!(ir.contours[1], grown_hole, "hole contour must be adjusted");
+        let BodyOp::Extrude { outer, holes, .. } = &ir.body.ops[0] else {
+            panic!("expected stock extrude");
+        };
+        assert_eq!(*outer, ExactRing::from_polygon(&widened.points));
+        assert_ne!(holes[0], ExactRing::from_polygon(&hole.points));
     }
 
     #[test]

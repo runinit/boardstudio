@@ -4,7 +4,7 @@ use super::cache::{
 };
 use super::inputs::{captured_case_inputs_cached, check_scope_current, mechanical_target};
 use boardstudio_application::{AcceptedSnapshot, CoreEngine, Scope};
-use boardstudio_core_kernel::case::group_outer_and_holes;
+use boardstudio_core_kernel::case::grouped_extrude_ops;
 use boardstudio_core_mechanical::mechanical::ClosureProposalCache;
 use boardstudio_model::model::*;
 use boardstudio_web_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
@@ -336,21 +336,8 @@ fn nominal_pcb_reference(
     contours: Vec<Contour>,
 ) -> Result<CaseIR, String> {
     let thickness = configuration.pcb_thickness;
-    let ops: Vec<BodyOp> = group_outer_and_holes(&contours, "pcb-reference")?
-        .into_iter()
-        .enumerate()
-        .map(|(index, (outer, holes))| BodyOp::Extrude {
-            id: format!("plate:{index}"),
-            outer: ExactRing::from_polygon(&outer),
-            holes: holes
-                .iter()
-                .map(|hole| ExactRing::from_polygon(hole))
-                .collect(),
-            z_min: -thickness,
-            z_max: 0.0,
-            semantic: None,
-        })
-        .collect();
+    let ops: Vec<BodyOp> =
+        grouped_extrude_ops(&contours, "pcb-reference", "plate", -thickness, 0.0)?;
     Ok(CaseIR {
         revision,
         contours,

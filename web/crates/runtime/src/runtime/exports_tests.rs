@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::{
     TestDoc, block_on, default_mech_config, in_process_support::opened_session,
 };
-use boardstudio_model::model::{BodyOp, ExactRing, Mount, MountKind, Vec2, Vec3};
+use boardstudio_model::model::{BodyOp, ExactRing, Vec2, Vec3};
 use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadReply};
 
 fn case_document(id: &str) -> ProjectDoc {
@@ -236,7 +236,16 @@ fn synthetic_body(id: &str, role: BodyRole, outer_points: usize) -> PreparedCase
             role,
             explosion_group: None,
             pose: Default::default(),
-            ops: Vec::new(),
+            // Work is estimated from lowered ops, so the synthetic body
+            // carries one stock extrude with `outer_points` segments.
+            ops: vec![BodyOp::Extrude {
+                id: "stock".into(),
+                outer: ExactRing::from_polygon(&vec![Vec2::default(); outer_points]),
+                holes: Vec::new(),
+                z_min: 0.0,
+                z_max: 2.0,
+                semantic: None,
+            }],
             allow_multi_shell: false,
             id: id.into(),
             name: id.into(),

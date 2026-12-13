@@ -308,6 +308,34 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
 }
 
 #[test]
+fn tray_routes_top_chamfer_onto_bottom_not_flat_plate() {
+    // A tray build has a flat switch plate and no top case: the top chamfer
+    // belongs on the bottom shell rim, never on the flat plate.
+    let doc = tray_doc(
+        ExteriorProfileSpec {
+            top_chamfer_mm: 1.0,
+            ..ExteriorProfileSpec::default()
+        },
+        vec![],
+    );
+    let assembly = resolve(&doc, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let has_top_chamfer = |id: &str| {
+        body(&assembly, id).body.ops.iter().any(|op| {
+            matches!(op, BodyOp::PerimeterChamfer { id: op_id, top: true, .. } if op_id == "chamfer:top")
+        })
+    };
+    assert!(
+        has_top_chamfer("bottom"),
+        "bottom rim must take the top chamfer"
+    );
+    assert!(
+        !has_top_chamfer("plate"),
+        "flat plate must not take the top chamfer"
+    );
+}
+
+#[test]
 fn sloped_bottoms_apply_continuous_perimeter_chamfer_after_wedge() {
     let doc = tray_doc(
         ExteriorProfileSpec {

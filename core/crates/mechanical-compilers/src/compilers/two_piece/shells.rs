@@ -37,21 +37,7 @@ pub(super) fn band_extrusions(
     if z_max <= z_min {
         return Ok(Vec::new());
     }
-    Ok(crate::case::group_outer_and_holes(contours, id)?
-        .into_iter()
-        .enumerate()
-        .map(|(i, (outer, holes))| BodyOp::Extrude {
-            id: format!("{id}:{i}"),
-            outer: ExactRing::from_polygon(&outer),
-            holes: holes
-                .iter()
-                .map(|hole| ExactRing::from_polygon(hole))
-                .collect(),
-            z_min,
-            z_max,
-            semantic: None,
-        })
-        .collect())
+    crate::case::grouped_extrude_ops(contours, id, id, z_min, z_max)
 }
 
 /// A housing body built by [`ShellBuilder`] around bespoke staged `ops`.

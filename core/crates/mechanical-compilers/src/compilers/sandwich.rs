@@ -6,7 +6,6 @@ use super::shared::{
 use super::shared::{frame_profile, inset_windows, outer_rings, reserve_fastener_material};
 use crate::mechanical::{dfm, joints::JointKind, placement};
 use crate::model::*;
-use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
 
 pub(super) struct SandwichCompiler {
     pub(super) layers: Vec<StackLayerSpec>,
@@ -224,28 +223,9 @@ impl ArchitectureCompiler for SandwichCompiler {
             joint.boss_diameter = None;
             out.joints.push(joint);
         }
+        // `apply_allowance` already re-lowers every Plate-role body, so
+        // there is no second re-extrude pass here.
         apply_opening_allowance(ctx, &mut out);
-        if let Some(adjusted) = out.plate_contours.clone() {
-            let mut failures = Vec::new();
-            for body in out
-                .bodies
-                .iter_mut()
-                .filter(|body| body.body.role == BodyRole::Plate && body.contours != adjusted)
-            {
-                if let Err(message) = ShellBuilder::rebuild_flat_extrudes(body, adjusted.clone()) {
-                    failures.push((body.body.id.clone(), message));
-                }
-            }
-            for (id, message) in failures {
-                push_issue(
-                    &mut out,
-                    &format!("shell-lowering:{id}"),
-                    Severity::Error,
-                    &message,
-                    vec![id.clone()],
-                );
-            }
-        }
         out
     }
 }
