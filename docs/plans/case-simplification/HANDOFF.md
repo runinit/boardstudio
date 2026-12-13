@@ -94,6 +94,13 @@ Every track plan embeds these non-negotiable rules from `AGENTS.md` and `CODING_
 | **Track 3** | **Done** | `1e3125e00` (`boardstudio-body-preview` Tier 1 mesher + unified `PlacementDraft` live preview, `-613` prod LOC, all 8 legacy preview files deleted) |
 | **Track 4** | **Done** | `1d5b06023` (`boardstudio-core-{modules,electronics}` split, `gasket/**` moved to `mechanical-compilers`, `ResolveAuthorAssembly` deleted, `cad/core` domain eviction + `PerimeterChamfer::target_normal`, `-1` prod LOC, Opus 5.5 review fixes + 2,949 native / 429 CAD / `case-live` / `case-placement` green) |
 
+### Post-Campaign Polish Slices
+
+| Slice | Document | Status | Scope |
+| --- | --- | --- | --- |
+| **Polish Slice 1** | [`05-sloped-chamfer-live-preview.md`](05-sloped-chamfer-live-preview.md) | **Handed off** | Sloped-chamfer (`ClipPlane` + `PerimeterChamfer { target_normal }`) support in `boardstudio-body-preview` + zero-fallback Tier 1 `parity_and_perf` & `parametric` tests |
+| **Polish Slice 2** | [`06-docs-sync-and-casebody-cleanup.md`](06-docs-sync-and-casebody-cleanup.md) | **Handed off** | Architecture docs sync (`docs/architecture.md`, `docs/architecture-case-generation.md`), `CaseBody::{wall_height, wall_thickness}` removal, and Track 1 minor lows (`push_preview_extrude`, `rewrite_extrude_holes`) |
+
 1. Confirm clean checkout on `dev` and verify `df -h .` has `> 50 GiB` free.
 2. Open the target track file (`01`–`04`) and check its **Metadata Header** + **Cross-Track Seams** against which tracks have already merged onto `dev`.
 3. Copy the **Ready-to-Use Coordinator Kickoff Prompt** from Section 8 of that track file into a fresh coordinator session (defaulting to **Gemini 4 Neon High** or **Muse Wonder 1.0 High** to conserve Claude quota).
