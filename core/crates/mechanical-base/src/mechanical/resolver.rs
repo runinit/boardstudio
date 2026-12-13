@@ -511,7 +511,7 @@ impl<'a> MechanicalResolver<'a> {
         let (plate_bottom, plate_top) = datums::plate_stock_range(&plate.body);
         let spans_plate =
             |z_min: f64, z_max: f64| z_min <= plate_bottom + 1e-6 && z_max >= plate_top - 1e-6;
-        let mut clips: Vec<Vec<crate::geometry2d::FloatPath>> = plate
+        let clips: Vec<Vec<crate::geometry2d::FloatPath>> = plate
             .body
             .ops
             .iter()

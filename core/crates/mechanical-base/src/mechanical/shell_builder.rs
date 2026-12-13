@@ -2,7 +2,6 @@
 use crate::case::{fillet_profile_with_arcs, group_outer_and_holes, offset_polygon};
 use crate::mechanical::tilt::ResolvedUnderside;
 use crate::model::*;
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug)]
 pub struct LipStepSpec {

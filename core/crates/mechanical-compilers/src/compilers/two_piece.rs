@@ -1,29 +1,26 @@
 //! Two-piece enclosure geometry shared by the plate mounting architectures.
 
+mod profile;
+mod shells;
+
 use super::mounts;
 use super::shared::*;
 use super::shared::{
-    ArchitectureCompiler, CompileContext, CompiledEnclosure, PlateMount, ShellSpec,
-    apply_opening_allowance, bottom_shell, bottom_underside, closure_joint, cnc_body_contours,
-    difference, enclosure_openings, flat_body, flat_shell, has_arcs, intersection, lid_shell,
+    ArchitectureCompiler, CompileContext, CompiledEnclosure, PlateMount, apply_opening_allowance,
+    bottom_underside, difference, enclosure_openings, flat_body, has_arcs, intersection,
     profile_overlay, push_issue, push_opening_ops, suspension_joint,
 };
-use crate::geometry::{BooleanOverlayRule, part_to_world};
-use crate::geometry2d::{
-    add, centered_rect, convex_hull, distance, inside_outline, points_bounds, regular_polygon,
-    same_ring, scale, sub,
-};
+use crate::geometry::BooleanOverlayRule;
+use crate::geometry2d::{regular_polygon, same_ring};
 use crate::mechanical::{
-    clearance::overlaps_pcb,
-    dfm, joints,
-    keepouts::{KeepoutKind, edge_distance},
-    placement,
-    profiles::is_switch_position,
-    stack,
-    types::expanded_outline,
+    clearance::overlaps_pcb, dfm, joints, keepouts::KeepoutKind, stack, types::expanded_outline,
 };
 use crate::model::*;
-use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
+use profile::{
+    blocker_windows, closures_and_joints, cutout_windows, geometry_error, overhang_inset,
+    profile_contains, require_land, resolve_plate_mounts, rim_and_cavity, tabbed_plate,
+};
+use shells::{ShellParams, add_blind_closure_seats, band_extrusions, shell_body, simple_shells};
 
 pub(super) struct TwoPieceCompiler {
     pub(super) spec: TwoPieceSpec,
@@ -425,6 +422,9 @@ fn build_shells(
     }
     Ok(out)
 }
+/// Precision/lip two-piece shells: a bottom tub whose cavity carries the
+/// closure lands, and a top bezel built from skirt/bezel (or integrated
+/// plate) bands. Cavity fillets are emitted as exact arcs on both halves.
 #[allow(clippy::too_many_arguments)]
 fn staged_shells(
     ctx: &CompileContext<'_>,

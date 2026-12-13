@@ -1,4 +1,5 @@
 use super::*;
+use crate::geometry2d::inside_outline;
 use crate::mechanical::{datums::EnclosureDatums, keepouts::KeepoutMap, resolve};
 pub(in crate::compilers) use crate::test_support::body;
 use crate::test_support::{

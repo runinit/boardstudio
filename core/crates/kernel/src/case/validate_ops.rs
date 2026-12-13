@@ -9,7 +9,7 @@ pub(super) fn validate_pose(pose: &Pose3, id: &str) -> Result<(), String> {
 
 pub(super) fn validate_body_ops(body: &CaseBody) -> Result<(), String> {
     let body_id = &body.id;
-    if body.pcb_source.is_some() && body.ops.first().is_some() {
+    if body.pcb_source.is_some() && !body.ops.is_empty() {
         return Err(format!(
             "Case body '{body_id}' cannot combine BodyOp ops with pcb_source"
         ));

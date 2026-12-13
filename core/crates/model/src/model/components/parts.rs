@@ -202,7 +202,7 @@ impl Part {
             None => {
                 if let Some(props) = &mut self.properties {
                     props.remove("socket");
-                    if props.len() == 0 {
+                    if props.is_empty() {
                         self.properties = None;
                     }
                 }
@@ -231,7 +231,7 @@ impl Part {
             None => {
                 if let Some(props) = &mut self.properties {
                     props.remove("stackedOn");
-                    if props.len() == 0 {
+                    if props.is_empty() {
                         self.properties = None;
                     }
                 }

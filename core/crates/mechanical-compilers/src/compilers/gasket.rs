@@ -45,7 +45,7 @@ impl ArchitectureCompiler for GasketCompiler {
             .iter()
             .find(|b| b.body.role == BodyRole::BottomCase)
             .map(|b| {
-                let mut openings: Vec<crate::model::CaseOpening> = b
+                let openings: Vec<crate::model::CaseOpening> = b
                     .body
                     .ops
                     .iter()
