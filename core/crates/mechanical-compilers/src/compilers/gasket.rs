@@ -165,42 +165,10 @@ impl ArchitectureCompiler for GasketCompiler {
             live_placement,
             ..
         } = staging;
-        let spec = crate::mechanical::gasket::shared::GasketSpec {
-            style: self.style,
-            carrier: self.carrier,
-            plate_mode: self.plate_mode,
-            compression: &self.compression,
-            closure: &self.closure,
-            tuning: &self.tuning,
-            pad: &self.pad,
-            two_piece: self.two_piece.as_ref(),
-        };
-        let bottom_contours = case
-            .bodies
-            .iter()
-            .find(|entry| entry.body.id == "bottom")
-            .map(|entry| entry.contours.as_slice());
-        let (fallback_outer, fallback_gasket, fallback_shell) = fallback_gasket_live_outputs(
-            ctx.document,
-            ctx.config,
-            ctx.contours,
-            ctx.frame_contours,
-            &stack,
-            bottom_contours,
-            spec,
-        );
         if let Some(lp) = live_placement {
-            out.outer_shell_contours = if lp.outer_shell_contours.is_empty() {
-                fallback_outer
-            } else {
-                lp.outer_shell_contours
-            };
-            out.live_gasket = lp.gasket.or(Some(fallback_gasket));
-            out.live_magnetic_shell = lp.magnetic_shell.or(fallback_shell);
-        } else {
-            out.outer_shell_contours = fallback_outer;
-            out.live_gasket = Some(fallback_gasket);
-            out.live_magnetic_shell = fallback_shell;
+            out.outer_shell_contours = lp.outer_shell_contours;
+            out.live_gasket = lp.gasket;
+            out.live_magnetic_shell = lp.magnetic_shell;
         }
         out.bodies = case.bodies;
         out.stack = stack;
@@ -245,21 +213,16 @@ pub(crate) fn fallback_gasket_live_outputs(
     let settings = GasketSettings::resolve(spec);
     let clearance = config.clearance.max(spec.compression.tolerance_mm).max(0.0);
     let compressed = spec.compression.free_thickness_mm * (1.0 - spec.compression.preload_ratio);
-    let travel = spec.compression.downward_travel_mm;
     let front = (spec.tuning.support_clearance_mm.unwrap_or(config.clearance)
         + spec.compression.tolerance_mm)
         .max(spec.compression.lateral_clearance_mm);
-    let pad_inner = sanitized_nonneg(front) + 0.5;
-    let o_ring_cs = if spec.style == GasketStyle::ORing {
-        spec.compression.free_thickness_mm.clamp(1.5, 4.0)
-    } else {
-        0.0
-    };
-    let rail_inner = if spec.style == GasketStyle::ORing {
-        front + o_ring_cs + clearance
-    } else {
-        front
-    };
+    let o_ring = spec.style == GasketStyle::ORing;
+    let rail_inner = front
+        + if o_ring {
+            spec.compression.free_thickness_mm.clamp(1.5, 4.0) + clearance
+        } else {
+            0.0
+        };
     let wall = spec.two_piece.map_or(config.wall_thickness, |tp| {
         config.wall_thickness.max(tp.bezel_margin)
     });
@@ -278,105 +241,92 @@ pub(crate) fn fallback_gasket_live_outputs(
             } => Some((1.0, *radial_clearance_mm)),
             _ => None,
         });
-    let groove_inner_offset = step_dims.map_or(0.0, |(w, rc)| (wall + rc).max(w + rc + 0.4));
+    let groove_inner = step_dims.map_or(0.0, |(w, rc)| (wall + rc).max(w + rc + 0.4));
     let fallback_offset = match spec.closure {
-        CaseClosureSpec::Magnets { diameter_mm, .. } => Some(
-            rail_inner + 1.0 + clearance + (diameter_mm + 0.1) + 1.0 + groove_inner_offset + 0.002,
-        ),
+        CaseClosureSpec::Magnets { diameter_mm, .. } => {
+            Some(rail_inner + 2.1 + clearance + diameter_mm + groove_inner + 0.002)
+        }
         CaseClosureSpec::MagneticRails {
             strip_width_mm,
             recess_clearance_mm,
             min_wall_mm,
             ..
-        } => {
-            let channel_width = strip_width_mm + 2.0 * recess_clearance_mm;
-            Some(
-                rail_inner
-                    + min_wall_mm
-                    + channel_width
-                    + min_wall_mm
-                    + groove_inner_offset
-                    + 0.002,
-            )
-        }
+        } => Some(
+            rail_inner
+                + 2.0 * (min_wall_mm + recess_clearance_mm)
+                + strip_width_mm
+                + groove_inner
+                + 0.002,
+        ),
         _ => None,
     }
-    .filter(|offset| offset.is_finite());
+    .filter(|o| o.is_finite());
     let outer_shell_contours = fallback_offset
-        .filter(|offset| *offset > config.wall_thickness + config.clearance)
-        .and_then(|offset| expanded_outline(contours, offset, document.revision).ok())
-        .filter(|rings| !rings.is_empty())
+        .filter(|&o| o > config.wall_thickness + config.clearance)
+        .and_then(|o| expanded_outline(contours, o, document.revision).ok())
+        .filter(|r| !r.is_empty())
         .or_else(|| {
             bottom_contours
-                .filter(|rings| {
-                    rings
-                        .iter()
-                        .any(|ring| !ring.hole && ring.points.len() >= 3)
-                })
-                .map(|rings| rings.to_vec())
+                .filter(|r| r.iter().any(|c| !c.hole && c.points.len() >= 3))
+                .map(<[Contour]>::to_vec)
         })
         .unwrap_or_else(|| frame_contours.to_vec());
 
-    let effective_carrier =
-        if spec.plate_mode == PlateMode::Plateless && spec.style == GasketStyle::ORing {
-            GasketCarrier::Pcb
-        } else {
-            spec.carrier
-        };
-    let (carrier_bottom, carrier_top) = match effective_carrier {
+    let carrier = if spec.plate_mode == PlateMode::Plateless && o_ring {
+        GasketCarrier::Pcb
+    } else {
+        spec.carrier
+    };
+    let (carrier_bottom, carrier_top) = match carrier {
         GasketCarrier::Plate => (
             config.plate_to_pcb,
             config.plate_to_pcb + config.plate_thickness,
         ),
         GasketCarrier::Pcb => (-config.pcb_thickness, 0.0),
     };
-    let contact = carrier_bottom - compressed;
-    let seam = carrier_top + compressed;
+    let (contact, seam) = (carrier_bottom - compressed, carrier_top + compressed);
     let parting = spec
         .two_piece
         .and_then(|tp| tp.parting_seam_z)
         .unwrap_or(seam);
     let occupied_bottom = stack
         .iter()
-        .filter(|layer| matches!(layer.id.as_str(), "pcb" | "bottom-foam" | "battery"))
-        .map(|layer| layer.z)
+        .filter(|l| matches!(l.id.as_str(), "pcb" | "bottom-foam" | "battery"))
+        .map(|l| l.z)
         .fold(-config.pcb_thickness, f64::min);
     let floor = crate::mechanical::datums::gasket_floor_and_bottom(
         config,
         &settings,
         -config.pcb_thickness,
         occupied_bottom,
-        travel,
+        spec.compression.downward_travel_mm,
     )
     .0;
-    let tower = (spec.style != GasketStyle::ORing)
-        .then(|| {
-            let outer_offset = fallback_offset.unwrap_or(config.wall_thickness + config.clearance);
-            let width = outer_offset - spec.compression.tolerance_mm - front;
-            let extra_length = if spec.style == GasketStyle::GasketSock {
-                2.0 * (0.5 + 0.4)
+    let width = fallback_offset.unwrap_or(config.wall_thickness + config.clearance)
+        - spec.compression.tolerance_mm
+        - front;
+    let tower =
+        (!o_ring && width.is_finite() && width > 0.0 && contact > floor).then(|| LiveGasketTower {
+            inner: front,
+            width,
+            extra_length: if spec.style == GasketStyle::GasketSock {
+                1.8
             } else {
                 1.0
-            };
-            (width.is_finite() && width > 0.0 && contact > floor).then_some(LiveGasketTower {
-                inner: front,
-                width,
-                extra_length,
-                z_band: (floor, contact),
-            })
-        })
-        .flatten();
+            },
+            z_band: (floor, contact),
+        });
     let live_gasket = LiveGasketContext {
         style: spec.style,
-        pad_inner,
-        upper_z_band: (spec.style != GasketStyle::ORing
+        pad_inner: sanitized_nonneg(front) + 0.5,
+        upper_z_band: (!o_ring
             && compressed.is_finite()
             && compressed > 0.0
             && carrier_top.is_finite())
         .then_some((carrier_top, carrier_top + compressed)),
         tadpole_stem: (spec.style == GasketStyle::Tadpole && carrier_top > carrier_bottom).then(
             || {
-                let group = match effective_carrier {
+                let group = match carrier {
                     GasketCarrier::Plate => ExplosionGroup::Plate,
                     GasketCarrier::Pcb => ExplosionGroup::Pcb,
                 };
@@ -385,39 +335,50 @@ pub(crate) fn fallback_gasket_live_outputs(
         ),
         tower,
     };
-
-    let magnetic_shell = matches!(
-        spec.closure,
-        CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }
-    )
-    .then(|| {
-        let (pocket_depth, min_wall) = match spec.closure {
-            CaseClosureSpec::Magnets { depth_mm, .. } => (*depth_mm, 1.0),
-            CaseClosureSpec::MagneticRails {
-                strip_depth_mm,
-                min_wall_mm,
-                ..
-            } => (*strip_depth_mm, *min_wall_mm),
-            _ => (0.0, 1.0),
-        };
-        let bezel_top = spec.two_piece.map(|tp| tp.bezel_top_height).unwrap_or(
+    let magnetic_shell = match spec.closure {
+        CaseClosureSpec::Magnets {
+            depth_mm,
+            diameter_mm,
+            ..
+        } => {
+            let r = (diameter_mm + 0.1) / 2.0;
+            Some((
+                *depth_mm,
+                1.0,
+                Some((
+                    r,
+                    (parting - depth_mm, parting),
+                    (parting, parting + depth_mm),
+                )),
+            ))
+        }
+        CaseClosureSpec::MagneticRails {
+            strip_depth_mm,
+            min_wall_mm,
+            ..
+        } => Some((*strip_depth_mm, *min_wall_mm, None)),
+        _ => None,
+    }
+    .map(|(pocket_depth, min_wall, pocket)| {
+        let bezel_top = spec.two_piece.map_or(
             if spec.plate_mode == PlateMode::Plateless {
                 8.0
             } else {
                 8.5
             },
+            |tp| tp.bezel_top_height,
         );
         let roof = bezel_top
             .max(parting + pocket_depth + min_wall)
             .max(parting + settings.hardware.roof);
-        let step_interior = if groove_inner_offset > 0.0 {
+        let step_interior = if groove_inner > 0.0 {
             outer_shell_contours
                 .iter()
-                .filter(|ring| !ring.hole)
-                .flat_map(|ring| {
+                .filter(|r| !r.hole)
+                .flat_map(|r| {
                     crate::case::offset_polygon(
-                        &ring.points,
-                        -groove_inner_offset,
+                        &r.points,
+                        -groove_inner,
                         "gasket-alignment-interior",
                     )
                     .unwrap_or_default()
@@ -429,21 +390,6 @@ pub(crate) fn fallback_gasket_live_outputs(
                 .collect()
         } else {
             Vec::new()
-        };
-        let magnet_pocket = match spec.closure {
-            CaseClosureSpec::Magnets {
-                diameter_mm,
-                depth_mm,
-                ..
-            } => {
-                let radius = (diameter_mm + 0.1) / 2.0;
-                Some((
-                    radius,
-                    (parting - depth_mm, parting),
-                    (parting, parting + depth_mm),
-                ))
-            }
-            _ => None,
         };
         let rounded = |part_id: &str| match spec.closure {
             CaseClosureSpec::MagneticRails {
@@ -463,13 +409,12 @@ pub(crate) fn fallback_gasket_live_outputs(
             step_interior,
             top_cutouts: Vec::new(),
             gasket_grooves: Vec::new(),
-            magnet_pocket_radius: magnet_pocket.map(|(radius, _, _)| radius),
-            lower_pocket: magnet_pocket.map(|(_, lower, _)| lower),
-            upper_pocket: magnet_pocket.map(|(_, _, upper)| upper),
+            magnet_pocket_radius: pocket.map(|(r, _, _)| r),
+            lower_pocket: pocket.map(|(_, lo, _)| lo),
+            upper_pocket: pocket.map(|(_, _, hi)| hi),
             lower_bar_rounded: rounded("bottom"),
             upper_bar_rounded: rounded("top-case"),
         }
     });
-
     (outer_shell_contours, live_gasket, magnetic_shell)
 }

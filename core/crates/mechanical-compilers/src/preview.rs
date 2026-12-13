@@ -70,7 +70,10 @@ pub fn resolve_preview_bodies_with_outline(
     let ev = opts.xy_outline_simplify_mm;
     m::require_finite_nonnegative(ev, "XY outline simplification")?;
     let (mut eff, bc) = inputs::effective_document_with_contours(doc, target, contours)?;
-    let cfg = eff.mechanical.as_mut().ok_or("No mechanical configuration.")?;
+    let mut cfg = eff
+        .mechanical
+        .take()
+        .ok_or("No mechanical configuration.")?;
     let pos = |dst: &mut f64, v, l| m::require_finite_positive(v, l).map(|_| *dst = v);
     match *patch {
         WallThickness(v) => pos(&mut cfg.wall_thickness, v, "Wall thickness")?,
@@ -79,25 +82,38 @@ pub fn resolve_preview_bodies_with_outline(
         PlateThickness(v) => {
             let prev = cfg.plate_thickness;
             pos(&mut cfg.plate_thickness, v, "Plate thickness")?;
-            if let Some(fam) = sw_family(doc, cfg) {
+            if let Some(fam) = sw_family(doc, &cfg) {
                 let d = prof::switch_mounting_datum(fam);
                 cfg.plate_to_pcb = d - v;
                 for p in &mut cfg.profiles {
-                    if p.switch_family == Some(fam) { p.plate_to_pcb = d - v; }
+                    if p.switch_family == Some(fam) {
+                        p.plate_to_pcb = d - v;
+                    }
                 }
-                if cfg.plate_foam_thickness > 0.0 && (cfg.plate_foam_thickness - prof::default_plate_foam_thickness(d - prev)).abs() < 0.001 {
+                if cfg.plate_foam_thickness > 0.0
+                    && (cfg.plate_foam_thickness - prof::default_plate_foam_thickness(d - prev))
+                        .abs()
+                        < 0.001
+                {
                     cfg.plate_foam_thickness = prof::default_plate_foam_thickness(d - v);
                 }
             }
         }
         TypingAngleDeg(a) => cfg.exterior_profile.typing_angle_deg = a,
-        TentingAngleDeg(a) => cfg.exterior_profile.tenting_angle_deg = if a == 0.0 { 0.0 } else { a },
+        TentingAngleDeg(a) => {
+            cfg.exterior_profile.tenting_angle_deg = if a == 0.0 { 0.0 } else { a }
+        }
         FrontChinHeightMm(h) => cfg.exterior_profile.front_chin_height_mm = h,
         TopChamferMm(c) => cfg.exterior_profile.top_chamfer_mm = c,
         BottomChamferMm(c) => cfg.exterior_profile.bottom_chamfer_mm = c,
         BezelTopHeightMm(h) => match &mut cfg.architecture {
-            EA::TopMount { two_piece: t } | EA::BottomMount { two_piece: t } | EA::IntegratedPlate { two_piece: t }
-            | EA::TwoPiece { spec: t } | EA::Gasket { two_piece: Some(t), .. } => t.bezel_top_height = h,
+            EA::TopMount { two_piece: t }
+            | EA::BottomMount { two_piece: t }
+            | EA::IntegratedPlate { two_piece: t }
+            | EA::TwoPiece { spec: t }
+            | EA::Gasket {
+                two_piece: Some(t), ..
+            } => t.bezel_top_height = h,
             _ => return Err("Bezel top height requires a two-piece architecture.".into()),
         },
         TrayRimHeightMm(r) => match &mut cfg.architecture {
@@ -105,23 +121,37 @@ pub fn resolve_preview_bodies_with_outline(
             _ => return Err("Tray rim height requires a Tray architecture.".into()),
         },
         BatteryAngleDeg(a) => {
-            if !a.is_finite() || !(-360.0..=360.0).contains(&a) { return Err("Battery angle must be in [-360, 360].".into()); }
-            if cfg.battery.is_none() && inputs::wants_wireless_battery(&eff) && stack::dimensions_are_valid(cfg) {
-                cfg.battery = outline_prep::preview_automatic_battery(&eff, cfg, &bc, None);
+            if !a.is_finite() || !(-360.0..=360.0).contains(&a) {
+                return Err("Battery angle must be in [-360, 360].".into());
             }
-            let bat = cfg.battery.as_mut().ok_or("Battery angle requires an active battery.")?;
+            if cfg.battery.is_none()
+                && inputs::wants_wireless_battery(&eff)
+                && stack::dimensions_are_valid(&cfg)
+            {
+                cfg.battery = outline_prep::preview_automatic_battery(&eff, &cfg, &bc, None);
+            }
+            let bat = cfg
+                .battery
+                .as_mut()
+                .ok_or("Battery angle requires an active battery.")?;
             let next = m::normalize_battery_angle_deg(a);
-            (bat.cable_exit, bat.angle_deg) = (part_geometry::rotated_battery_exit(bat, next), next);
+            (bat.cable_exit, bat.angle_deg) =
+                (part_geometry::rotated_battery_exit(bat, next), next);
         }
     }
     match patch {
-        TypingAngleDeg(_) | TentingAngleDeg(_) | FrontChinHeightMm(_) | TopChamferMm(_) | BottomChamferMm(_) => cfg.exterior_profile.validate()?,
+        TypingAngleDeg(_) | TentingAngleDeg(_) | FrontChinHeightMm(_) | TopChamferMm(_)
+        | BottomChamferMm(_) => cfg.exterior_profile.validate()?,
         BezelTopHeightMm(_) | TrayRimHeightMm(_) => cfg.architecture.validate()?,
         _ => {}
     }
+    eff.mechanical = Some(cfg);
     let xy = matches!(patch, WallThickness(_) | Clearance(_));
     let asm = crate::resolve::resolve_preview(&eff, &bc, outline, (xy && ev > 0.0).then_some(ev));
-    let err = asm.diagnostics.iter().find(|d| d.severity == m::Severity::Error);
+    let err = asm
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == m::Severity::Error);
     let blocked = asm.generation_blocked || err.is_some();
     Ok(PreviewCompileOutput {
         bodies: asm.case.bodies,
@@ -129,21 +159,38 @@ pub fn resolve_preview_bodies_with_outline(
         battery_pose: asm.battery_pose,
         stack: asm.stack,
         blocked,
-        summary_diagnostic: err.or_else(|| asm.diagnostics.first().filter(|_| blocked)).map(|d| d.message.clone()),
+        summary_diagnostic: err
+            .or_else(|| asm.diagnostics.first().filter(|_| blocked))
+            .map(|d| d.message.clone()),
     })
 }
 
-fn sw_family(doc: &m::ProjectDoc, cfg: &m::MechanicalConfiguration) -> Option<m::MechanicalSwitchFamily> {
+fn sw_family(
+    doc: &m::ProjectDoc,
+    cfg: &m::MechanicalConfiguration,
+) -> Option<m::MechanicalSwitchFamily> {
     let mut pf = cfg.profiles.iter().filter_map(|p| p.switch_family);
-    if let Some(f) = pf.next() && pf.all(|x| x == f) { return Some(f); }
+    if let Some(f) = pf.next()
+        && pf.all(|x| x == f)
+    {
+        return Some(f);
+    }
     let ids = &doc.boards.iter().find(|b| b.id == cfg.board_id)?.part_ids;
     let mut first = None;
     for p in doc.parts.iter().filter(|p| ids.contains(&p.id)) {
         let d = doc.definitions.iter().find(|x| x.id == p.definition_id)?;
-        if !prof::is_switch_position(p, d) { continue; }
-        let fam = d.mechanical_profile.as_ref().and_then(|x| x.switch_family).or_else(|| prof::inferred_switch_family(p, d))?;
+        if !prof::is_switch_position(p, d) {
+            continue;
+        }
+        let fam = d
+            .mechanical_profile
+            .as_ref()
+            .and_then(|x| x.switch_family)
+            .or_else(|| prof::inferred_switch_family(p, d))?;
         let cur = prof::switch_mounting_datum(fam);
-        if first.is_some_and(|(_, x)| x != cur) { return None; }
+        if first.is_some_and(|(_, x)| x != cur) {
+            return None;
+        }
         first.get_or_insert((fam, cur));
     }
     first.map(|(f, _)| f)
@@ -157,8 +204,12 @@ pub(crate) fn simplify_contours_if_dense(cs: &[m::Contour], eps: f64) -> Cow<'_,
     let (mut out, mut changed) = (cs.to_vec(), false);
     for c in out.iter_mut().filter(|c| c.points.len() > 256) {
         let r = &c.points;
-        let sp = (1..r.len()).max_by(|&i, &j| distance(r[0], r[i]).total_cmp(&distance(r[0], r[j]))).unwrap_or(0);
-        if distance(r[0], r[sp]) <= 0.0 { continue; }
+        let sp = (1..r.len())
+            .max_by(|&i, &j| distance(r[0], r[i]).total_cmp(&distance(r[0], r[j])))
+            .unwrap_or(0);
+        if distance(r[0], r[sp]) <= 0.0 {
+            continue;
+        }
         let mut chain = r[sp..].to_vec();
         chain.extend_from_slice(&r[..=sp]);
         let (mut keep, mut stack) = (vec![false; chain.len()], vec![(0, chain.len() - 1)]);
@@ -167,16 +218,27 @@ pub(crate) fn simplify_contours_if_dense(cs: &[m::Contour], eps: f64) -> Cow<'_,
             let (mut bi, mut bd) = (0, eps);
             for i in lo + 1..hi {
                 let d = point_segment_distance(chain[i], chain[lo], chain[hi]);
-                if d > bd { (bi, bd) = (i, d); }
+                if d > bd {
+                    (bi, bd) = (i, d);
+                }
             }
-            if bi > 0 { keep[bi] = true; stack.extend([(lo, bi), (bi, hi)]); }
+            if bi > 0 {
+                keep[bi] = true;
+                stack.extend([(lo, bi), (bi, hi)]);
+            }
         }
-        let pts: Vec<_> = (0..chain.len()).filter_map(|i| keep[i].then_some(chain[i])).collect();
+        let pts: Vec<_> = (0..chain.len())
+            .filter_map(|i| keep[i].then_some(chain[i]))
+            .collect();
         if pts.len() >= 3 && pts.len() < r.len() && crate::case::valid_opening_polygon(&pts) {
             (c.points, changed) = (pts, true);
         }
     }
-    if changed { Cow::Owned(out) } else { Cow::Borrowed(cs) }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(cs)
+    }
 }
 
 #[cfg(test)]

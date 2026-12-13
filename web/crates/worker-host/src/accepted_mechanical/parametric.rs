@@ -252,60 +252,51 @@ mod tests {
 
     fn decode_bspv(bytes: &[u8]) -> Result<Vec<(String, PreviewMesh)>, String> {
         let mut at = 0usize;
-        let take = |at: &mut usize, len: usize| -> Result<&[u8], String> {
+        let take = |at: &mut usize, n: usize| -> Result<&[u8], String> {
             let end = at
-                .checked_add(len)
+                .checked_add(n)
                 .filter(|e| *e <= bytes.len())
                 .ok_or("eof")?;
-            let slice = &bytes[*at..end];
+            let s = &bytes[*at..end];
             *at = end;
-            Ok(slice)
+            Ok(s)
         };
-        let take_u32 = |at: &mut usize| -> Result<u32, String> {
+        let u32_le = |at: &mut usize| -> Result<u32, String> {
             Ok(u32::from_le_bytes(
                 take(at, 4)?.try_into().map_err(|_| "u32")?,
             ))
         };
-        let take_str = |at: &mut usize| -> Result<String, String> {
-            let len = take_u32(at)? as usize;
-            let text = std::str::from_utf8(take(at, len)?)
+        let str_le = |at: &mut usize| -> Result<String, String> {
+            let n = u32_le(at)? as usize;
+            let s = std::str::from_utf8(take(at, n)?)
                 .map_err(|_| "utf8")?
                 .to_owned();
-            let pad = len.next_multiple_of(4) - len;
-            take(at, pad)?;
-            Ok(text)
+            take(at, n.next_multiple_of(4) - n)?;
+            Ok(s)
         };
-        let take_floats = |at: &mut usize| -> Result<Vec<f32>, String> {
-            let count = take_u32(at)? as usize;
-            let raw = take(at, count * 4)?;
-            Ok(raw
+        let f32s = |at: &mut usize| -> Result<Vec<f32>, String> {
+            let n = u32_le(at)? as usize;
+            Ok(take(at, n * 4)?
                 .as_chunks::<4>()
                 .0
                 .iter()
                 .map(|c| f32::from_le_bytes(*c))
                 .collect())
         };
-        if take(&mut at, 4)? != b"BSPV" {
-            return Err("bad magic".into());
+        if take(&mut at, 4)? != b"BSPV" || u32_le(&mut at)? != 1 {
+            return Err("bad header".into());
         }
-        assert_eq!(take_u32(&mut at)?, 1);
-        let count = take_u32(&mut at)? as usize;
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            let id = take_str(&mut at)?;
-            let name = take_str(&mut at)?;
-            let positions = take_floats(&mut at)?;
-            let normals = take_floats(&mut at)?;
-            let edge_starts = take_floats(&mut at)?;
-            let edge_ends = take_floats(&mut at)?;
+        let mut out = Vec::new();
+        for _ in 0..u32_le(&mut at)? {
+            let (id, name) = (str_le(&mut at)?, str_le(&mut at)?);
             out.push((
                 name,
                 PreviewMesh {
                     id,
-                    positions,
-                    normals,
-                    edge_starts,
-                    edge_ends,
+                    positions: f32s(&mut at)?,
+                    normals: f32s(&mut at)?,
+                    edge_starts: f32s(&mut at)?,
+                    edge_ends: f32s(&mut at)?,
                 },
             ));
         }
@@ -315,59 +306,39 @@ mod tests {
 
     #[test]
     fn cold_epoch_mismatch_and_revision_mismatch_return_typed_cold_error() {
-        let target = board_target();
-        let mut sent = false;
-        let err = resolve_preview_parametric(
-            None,
-            1,
-            1,
-            target.clone(),
-            MechanicalPreviewPatch::WallThickness(2.5),
-            |_| {
-                sent = true;
-                Ok(())
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(err, ParametricPreviewError::Cold(_)));
-        assert!(err.to_string().starts_with("cold:"));
-        assert!(!sent);
-
         let mut cache = WorkerCache::empty();
         let doc = tray_document("doc-a", 7);
+        let mut sent = false;
+        let check_cold =
+            |cached: Option<&CachedMechanicalDoc>, epoch, rev, needle: &str, sent: &mut bool| {
+                let err = resolve_preview_parametric(
+                    cached,
+                    epoch,
+                    rev,
+                    board_target(),
+                    MechanicalPreviewPatch::WallThickness(2.5),
+                    |_| {
+                        *sent = true;
+                        Ok(())
+                    },
+                )
+                .unwrap_err();
+                assert!(
+                    matches!(err, ParametricPreviewError::Cold(_))
+                        && err.to_string().contains(needle)
+                );
+                assert!(!*sent);
+            };
+        check_cold(None, 1, 1, "cold:", &mut sent);
         resolve_frame_with_cache(&mut cache, &mechanical_frame(10, &doc), |_| Ok(())).unwrap();
-
-        let epoch_err = resolve_preview_parametric(
+        check_cold(
             cache.doc.as_ref(),
             11,
             7,
-            target.clone(),
-            MechanicalPreviewPatch::WallThickness(2.5),
-            |_| {
-                sent = true;
-                Ok(())
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(epoch_err, ParametricPreviewError::Cold(_)));
-        assert!(epoch_err.to_string().contains("session epoch mismatch"));
-        assert!(!sent);
-
-        let rev_err = resolve_preview_parametric(
-            cache.doc.as_ref(),
-            10,
-            8,
-            target,
-            MechanicalPreviewPatch::WallThickness(2.5),
-            |_| {
-                sent = true;
-                Ok(())
-            },
-        )
-        .unwrap_err();
-        assert!(matches!(rev_err, ParametricPreviewError::Cold(_)));
-        assert!(rev_err.to_string().contains("revision mismatch"));
-        assert!(!sent);
+            "session epoch mismatch",
+            &mut sent,
+        );
+        check_cold(cache.doc.as_ref(), 10, 8, "revision mismatch", &mut sent);
     }
 
     #[test]

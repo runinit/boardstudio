@@ -568,6 +568,12 @@ fn solid_pad_center(solid: &GasketSolidGeometry) -> Vec2 {
     }
 }
 
+fn transform_points_2d(matrix: &[f64; 16], pts: &[Vec2]) -> Vec<Vec2> {
+    pts.iter()
+        .map(|pt| transform_point_2d(matrix, *pt))
+        .collect()
+}
+
 fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> PlacementGeometry {
     match geometry {
         PlacementGeometry::ScrewBore(bore) => PlacementGeometry::ScrewBore(ScrewBoreGeometry {
@@ -583,11 +589,7 @@ fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> Pl
                 at: transform_point_2d(matrix, solid.at),
                 tangent: transform_vector_2d(matrix, solid.tangent),
                 normal: transform_vector_2d(matrix, solid.normal),
-                footprint: solid
-                    .footprint
-                    .iter()
-                    .map(|pt| transform_point_2d(matrix, *pt))
-                    .collect(),
+                footprint: transform_points_2d(matrix, &solid.footprint),
                 ..solid.clone()
             })
         }
@@ -603,26 +605,13 @@ fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> Pl
                 channel_center: transform_point_2d(matrix, rail.channel_center),
                 tangent: transform_vector_2d(matrix, rail.tangent),
                 normal: transform_vector_2d(matrix, rail.normal),
-                channel_footprint: rail
-                    .channel_footprint
-                    .iter()
-                    .map(|pt| transform_point_2d(matrix, *pt))
-                    .collect(),
-                upper_channel_footprint: rail.upper_channel_footprint.as_ref().map(|pts| {
-                    pts.iter()
-                        .map(|pt| transform_point_2d(matrix, *pt))
-                        .collect()
-                }),
-                land_footprint: rail
-                    .land_footprint
-                    .iter()
-                    .map(|pt| transform_point_2d(matrix, *pt))
-                    .collect(),
-                disc_centers: rail
-                    .disc_centers
-                    .iter()
-                    .map(|pt| transform_point_2d(matrix, *pt))
-                    .collect(),
+                channel_footprint: transform_points_2d(matrix, &rail.channel_footprint),
+                upper_channel_footprint: rail
+                    .upper_channel_footprint
+                    .as_deref()
+                    .map(|pts| transform_points_2d(matrix, pts)),
+                land_footprint: transform_points_2d(matrix, &rail.land_footprint),
+                disc_centers: transform_points_2d(matrix, &rail.disc_centers),
                 ..rail.clone()
             })
         }
