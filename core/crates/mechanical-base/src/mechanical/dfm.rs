@@ -5,12 +5,10 @@ use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
 use crate::case::readers::{
     BodyDetails, OpFeatureDetail as FeatureDetail, OpFeatureKind, RegionDetails,
 };
-use crate::geometry::{miter_offset_path, overlay_non_zero, tessellate_exact_ring};
+use crate::geometry::tessellate_exact_ring;
 use crate::geometry2d::{
-    BooleanOverlayRule, FloatPath, aabbs_overlap, as_ccw, bounds_min_distance, cross, distance,
-    iter_bounds, non_zero_difference, non_zero_union_contours, point_ring_distance,
-    point_segment_distance, points_bounds, polygon_path, polygon_within_contours, regular_polygon,
-    ring_distance, shapes_ref_to_contours,
+    bounds_min_distance, cross, distance, point_ring_distance, point_segment_distance,
+    points_bounds, ring_distance,
 };
 use crate::model::*;
 use boardstudio_contracts::{polygon_contains, polygon_signed_area};
@@ -18,14 +16,15 @@ use boardstudio_contracts::{polygon_contains, polygon_signed_area};
 pub const LEGACY_VERSION: &str = LEGACY_DFM_VERSION;
 pub const JLC_VERSION: &str = JLC_DFM_VERSION;
 const EPSILON: f64 = 1e-7;
-/// Minimum solid wall/floor/roof for blind magnet rails and pockets (mm).
-const MIN_MAGNET_BLIND_WALL_MM: f64 = 1.0;
 
+mod blind_sweep;
 mod rules;
+use blind_sweep::check_blind_ops_and_seats;
 pub use rules::DfmRuleSet;
 use rules::Minimum;
 
 struct Process<'a> {
+    method: &'a PlateMethod,
     profile: ManufacturingProcessProfile,
     material: &'a str,
     strict: bool,
@@ -42,6 +41,7 @@ fn process<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> Option<Pro
     let strict =
         record.is_some_and(|p| p.profile.is_some() || p.constraints_version == JLC_VERSION);
     Some(Process {
+        method,
         profile,
         material,
         strict,
@@ -90,24 +90,13 @@ struct BodyCheck<'a> {
     findings: &'a mut Vec<Finding>,
 }
 
-fn bounds_can_narrow_web(a: (Vec2, Vec2), b: (Vec2, Vec2), web: f64) -> bool {
-    let ((a_min, a_max), (b_min, b_max)) = (a, b);
-    // Either axis alone can rule out most pairs on a dense plate. Keep the
-    // existing Euclidean bound and exact distance for nearby diagonal pairs.
-    !(a_min.x - b_max.x > web
-        || b_min.x - a_max.x > web
-        || a_min.y - b_max.y > web
-        || b_min.y - a_max.y > web
-        || bounds_min_distance(a, b) >= web)
-}
-
-fn emit_case_finding(
+pub(super) fn push_dfm_finding(
     findings: &mut Vec<Finding>,
     part_id: &str,
     code: &str,
     feature: Option<&str>,
     severity: Severity,
-    message: String,
+    message: impl Into<String>,
 ) {
     let mut target_ids = vec![part_id.to_owned()];
     let mut id = format!("mechanical:dfm:{code}:{part_id}");
@@ -115,18 +104,39 @@ fn emit_case_finding(
         target_ids.push(feature.into());
         id = format!("{id}:{feature}");
     }
-    findings.push(Finding {
-        id,
-        severity,
-        scope: Scope::Case,
-        message,
-        target_ids,
-    });
+    findings.push(super::types::case_finding(
+        id, severity, message, target_ids,
+    ));
+}
+
+fn narrow_ring_web<'a>(
+    mut web: f64,
+    poly: &[Vec2],
+    poly_bounds: Option<(Vec2, Vec2)>,
+    rings: impl IntoIterator<Item = (&'a [Vec2], Option<(Vec2, Vec2)>)>,
+    skip_nested_or_touching: bool,
+) -> f64 {
+    for (other, other_bounds) in rings {
+        if let (Some(a), Some(b)) = (poly_bounds, other_bounds)
+            && bounds_min_distance(a, b) >= web
+        {
+            continue;
+        }
+        let gap = ring_distance(poly, other);
+        if !skip_nested_or_touching
+            || (gap > EPSILON
+                && !poly.first().is_some_and(|p| polygon_contains(other, *p))
+                && !other.first().is_some_and(|p| polygon_contains(poly, *p)))
+        {
+            web = web.min(gap);
+        }
+    }
+    web
 }
 
 impl BodyCheck<'_> {
     fn emit(&mut self, code: &str, feature: Option<&str>, severity: Severity, message: String) {
-        emit_case_finding(
+        push_dfm_finding(
             self.findings,
             &self.body.id,
             code,
@@ -173,6 +183,62 @@ impl BodyCheck<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn minimum_with_fix(
+        &mut self,
+        quick_fixes: &mut Vec<DfmQuickFix>,
+        code: &str,
+        actual: f64,
+        minimum: Minimum,
+        label: &str,
+        fix: &str,
+        field: Option<crate::mechanical::change::MechanicalDimension>,
+        fix_noun: &str,
+    ) {
+        let before = self.findings.len();
+        self.minimum(code, None, actual, minimum, label, fix);
+        if self.findings.len() > before
+            && let Some(field) = field
+        {
+            quick_fixes.push(DfmQuickFix {
+                finding_id: format!("mechanical:dfm:{code}:{}", self.body.id),
+                part_id: self.body.id.clone(),
+                field,
+                value: minimum.1,
+                label: format!("Set {fix_noun} to {:.2} mm", minimum.1),
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_depth_to_radius(
+        &mut self,
+        code: &str,
+        feature: Option<&str>,
+        depth: f64,
+        radius: f64,
+        limit: f64,
+        label: &str,
+        fix: &str,
+    ) {
+        if radius > EPSILON && depth / radius > limit + EPSILON {
+            let severity = if self.process.strict {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            self.emit(
+                code,
+                feature,
+                severity,
+                format!(
+                    "{label} is {:.1} times its corner radius. {fix} to meet the {limit}:1 limit.",
+                    depth / radius
+                ),
+            );
+        }
+    }
+
     fn pocket_tool(&mut self, depth: f64, radius: Option<f64>) {
         let Some(tool) = self.rules.pocket_tool else {
             return;
@@ -208,11 +274,15 @@ impl BodyCheck<'_> {
                 ),
             );
         }
-        if depth / radius > tool.depth_to_radius + EPSILON {
-            let limit = tool.depth_to_radius;
-            self.emit("cavity-depth", None, if self.process.strict { Severity::Error } else { Severity::Warning },
-                format!("CNC cavity depth is {:.1} times its corner radius. Reduce depth or increase the radius to meet the {limit}:1 limit.", depth / radius));
-        }
+        self.check_depth_to_radius(
+            "cavity-depth",
+            None,
+            depth,
+            radius,
+            tool.depth_to_radius,
+            "CNC cavity depth",
+            "Reduce depth or increase the radius",
+        );
     }
 
     fn hardware(&mut self, hardware: &[MechanicalHardwareSpecification]) {
@@ -244,22 +314,29 @@ impl BodyCheck<'_> {
                 let feature = format!("contour:{region_index}:{i}");
                 self.contour_hole(&feature, hole);
                 let mut web = ring_distance(hole, &region.outer);
-                for (j, other) in region.holes.iter().enumerate().skip(i + 1) {
-                    if !bounds_can_narrow_web(hole_bounds[i], hole_bounds[j], web) {
-                        continue;
-                    }
-                    web = web.min(ring_distance(hole, other));
-                }
-                for (k, cavity) in region.cavities.iter().enumerate() {
-                    if !bounds_can_narrow_web(hole_bounds[i], cavity_bounds[k], web) {
-                        continue;
-                    }
-                    let gap = ring_distance(hole, &cavity.points);
-                    // Through cuts entirely inside the pocket are in the floor.
-                    if gap > EPSILON && !polygon_contains(&cavity.points, hole[0]) {
-                        web = web.min(gap);
-                    }
-                }
+                web = narrow_ring_web(
+                    web,
+                    hole,
+                    Some(hole_bounds[i]),
+                    region
+                        .holes
+                        .iter()
+                        .enumerate()
+                        .skip(i + 1)
+                        .map(|(j, other)| (other.as_slice(), Some(hole_bounds[j]))),
+                    false,
+                );
+                web = narrow_ring_web(
+                    web,
+                    hole,
+                    Some(hole_bounds[i]),
+                    region
+                        .cavities
+                        .iter()
+                        .enumerate()
+                        .map(|(k, cavity)| (cavity.points.as_ref(), Some(cavity_bounds[k]))),
+                    true,
+                );
                 self.web(Some(&feature), web);
             }
             for (i, mount) in region.mounts.iter().enumerate() {
@@ -278,15 +355,17 @@ impl BodyCheck<'_> {
                     );
                 }
                 let radius = bore.diameter / 2.;
-                let mut web = point_ring_distance(mount.at, &region.outer) - radius;
-                for hole in region.holes.iter() {
-                    web = web.min(point_ring_distance(mount.at, hole) - radius);
-                }
-                for cavity in &region.cavities {
-                    if !polygon_contains(&cavity.points, mount.at) {
-                        web = web.min(point_ring_distance(mount.at, &cavity.points) - radius);
-                    }
-                }
+                let mut web = std::iter::once(&*region.outer)
+                    .chain(region.holes.iter().map(Vec::as_slice))
+                    .chain(
+                        region
+                            .cavities
+                            .iter()
+                            .filter(|cavity| !polygon_contains(&cavity.points, mount.at))
+                            .map(|cavity| cavity.points.as_ref()),
+                    )
+                    .map(|ring| point_ring_distance(mount.at, ring) - radius)
+                    .fold(f64::INFINITY, f64::min);
                 for other in region.mounts.iter().skip(i + 1) {
                     if let Some(other_bore) = other.bore {
                         web = web
@@ -388,7 +467,7 @@ impl BodyCheck<'_> {
         if let Some((ring, floor_origin, floor_normal)) = pocket {
             let pocket_plane =
                 crate::mechanical::tilt::SlopedUnderside::from_plane(floor_origin, floor_normal)?;
-            let sampled = crate::geometry::tessellate_exact_ring(ring, 0.05);
+            let sampled = tessellate_exact_ring(ring, 0.05);
             let pts = if sampled.is_empty() {
                 &opening.points[..]
             } else {
@@ -397,12 +476,7 @@ impl BodyCheck<'_> {
             return pts
                 .iter()
                 .copied()
-                .map(|p| {
-                    let z = pocket_plane.height_at(p);
-                    -((p.x - sloped.origin.x) * sloped.normal.x
-                        + (p.y - sloped.origin.y) * sloped.normal.y
-                        + (z - sloped.origin.z) * sloped.normal.z)
-                })
+                .map(|p| sloped.perpendicular_distance_at(p, pocket_plane.height_at(p)))
                 .reduce(f64::min);
         }
         Some(sloped.perpendicular_thickness(&opening.points, opening.z))
@@ -438,7 +512,7 @@ impl BodyCheck<'_> {
                     None,
                 ),
                 OpFeatureKind::PrismPocket { ring, z, height } => {
-                    sampled_ring = crate::geometry::tessellate_exact_ring(ring, 0.005);
+                    sampled_ring = tessellate_exact_ring(ring, 0.005);
                     if sampled_ring.len() < 3 {
                         continue;
                     }
@@ -506,23 +580,15 @@ impl BodyCheck<'_> {
                         "Widen the pocket or use a smaller endmill",
                     );
                 }
-                let r = arc_radius.unwrap_or(narrow / 2.0);
-                if r > EPSILON && height / r > tool.depth_to_radius + EPSILON {
-                    let limit = tool.depth_to_radius;
-                    self.emit(
-                        "magnet-pocket-depth",
-                        Some(id),
-                        if self.process.strict {
-                            Severity::Error
-                        } else {
-                            Severity::Warning
-                        },
-                        format!(
-                            "CNC magnet pocket depth is {:.1} times its corner radius. Reduce depth or widen the pocket to meet the {limit}:1 limit.",
-                            height / r
-                        ),
-                    );
-                }
+                self.check_depth_to_radius(
+                    "magnet-pocket-depth",
+                    Some(id),
+                    height,
+                    arc_radius.unwrap_or(narrow / 2.0),
+                    tool.depth_to_radius,
+                    "CNC magnet pocket depth",
+                    "Reduce depth or widen the pocket",
+                );
             }
             // The lead is part of the same bore; report hardware compatibility once.
             if semantic == Some(FeatureSemantic::HeatSetInsert)
@@ -565,16 +631,17 @@ impl BodyCheck<'_> {
                     }
                 }
             }
+            let stock_rem = remaining_stock(seat_base, seat_top, low, high);
             if matches!(
                 semantic,
                 Some(FeatureSemantic::Counterbore | FeatureSemantic::Countersink)
             ) {
                 // The head seat opens from the underside into a coaxial through bore.
                 self.pocket_floor(id, self.body.thickness - height);
-            } else if let Some(remaining) = remaining_stock(seat_base, seat_top, low, high) {
+            } else if let Some(remaining) = stock_rem {
                 self.pocket_floor(id, remaining);
             }
-            if remaining_stock(seat_base, seat_top, low, high).is_some() {
+            if stock_rem.is_some() {
                 self.powder_clearance(id, narrow);
             }
         }
@@ -599,16 +666,17 @@ impl BodyCheck<'_> {
             if high <= base + EPSILON || opening.z >= top - EPSILON {
                 continue;
             }
-            let Some(region) = details.regions.iter().find(|region| {
-                ring_distance(&opening.points, &region.outer) <= EPSILON
+            let Some((region, edge)) = details.regions.iter().find_map(|region| {
+                let edge = ring_distance(&opening.points, &region.outer);
+                (edge <= EPSILON
                     || opening
                         .points
                         .iter()
-                        .any(|point| polygon_contains(&region.outer, *point))
+                        .any(|point| polygon_contains(&region.outer, *point)))
+                .then_some((region, edge))
             }) else {
                 continue;
             };
-            let edge = ring_distance(&opening.points, &region.outer);
             let side_access = edge <= EPSILON;
             let closed_top = high + EPSILON < top;
             let width = if side_access {
@@ -674,33 +742,31 @@ impl BodyCheck<'_> {
             {
                 cavity_depth = cavity_depth.max(top - opening.z);
             }
-            for hole in region.holes.iter() {
-                // Intentional joins (port to cavity, or counterbore to drill) have no web.
-                let gap = ring_distance(&opening.points, hole);
-                if gap > EPSILON
-                    && !polygon_contains(&opening.points, hole[0])
-                    && !polygon_contains(hole, opening.points[0])
-                {
-                    web = web.min(gap);
-                }
-            }
-            for mount in &region.mounts {
-                let Some(bore) = mount.bore else { continue };
-                let gap = point_ring_distance(mount.at, &opening.points) - bore.diameter / 2.;
-                if gap > EPSILON && !polygon_contains(&opening.points, mount.at) {
-                    web = web.min(gap);
-                }
-            }
-            for other in openings.iter().skip(i + 1) {
-                let other = &other.opening;
-                if high <= other.z + EPSILON || other.z + other.height <= opening.z + EPSILON {
-                    continue;
-                }
-                let gap = crate::geometry2d::polygon_distance(&opening.points, &other.points);
-                if gap > EPSILON {
-                    web = web.min(gap);
-                }
-            }
+            // Intentional joins (port to cavity, or counterbore to drill) have no web.
+            web = narrow_ring_web(
+                web,
+                &opening.points,
+                None,
+                region.holes.iter().map(|hole| (hole.as_slice(), None)),
+                true,
+            );
+            web = region
+                .mounts
+                .iter()
+                .filter_map(|mount| {
+                    let bore = mount.bore?;
+                    let gap = point_ring_distance(mount.at, &opening.points) - bore.diameter / 2.;
+                    (gap > EPSILON && !polygon_contains(&opening.points, mount.at)).then_some(gap)
+                })
+                .chain(openings.iter().skip(i + 1).filter_map(|other| {
+                    let other = &other.opening;
+                    if high <= other.z + EPSILON || other.z + other.height <= opening.z + EPSILON {
+                        return None;
+                    }
+                    let gap = crate::geometry2d::polygon_distance(&opening.points, &other.points);
+                    (gap > EPSILON).then_some(gap)
+                }))
+                .fold(web, f64::min);
             self.web(Some(&id), web);
         }
         if cavity_depth > 0.0 {
@@ -849,48 +915,28 @@ pub fn check_with_fixes(
                 matches!(op, BodyOp::SubtractPrism { id, .. } if id.starts_with("key-window:"))
             });
         if has_walls && let Some(min_wall) = check.rules.min_wall {
-            let wall = super::rules::effective_wall_thickness(config);
-            let before = check.findings.len();
-            check.minimum(
+            check.minimum_with_fix(
+                &mut quick_fixes,
                 "wall",
-                None,
-                wall,
+                super::rules::effective_wall_thickness(config),
                 min_wall,
                 "wall thickness",
                 "Thicken the wall",
+                Some(crate::mechanical::change::MechanicalDimension::WallThickness),
+                "wall thickness",
             );
-            if check.findings.len() > before {
-                quick_fixes.push(DfmQuickFix {
-                    finding_id: format!("mechanical:dfm:wall:{}", body.id),
-                    part_id: body.id.clone(),
-                    field: crate::mechanical::change::MechanicalDimension::WallThickness,
-                    value: min_wall.1,
-                    label: format!("Set wall thickness to {:.2} mm", min_wall.1),
-                });
-            }
         }
         let floor = body.thickness;
-        let before = check.findings.len();
-        check.minimum(
+        check.minimum_with_fix(
+            &mut quick_fixes,
             "floor",
-            None,
             floor,
             check.rules.min_floor,
             "stock or floor thickness",
             "Increase the finished thickness",
+            floor_dimension_for_part(body.role, body.explosion_group),
+            "thickness",
         );
-        if check.findings.len() > before
-            && let Some(field) = floor_dimension_for_part(body.role, body.explosion_group)
-        {
-            let target = check.rules.min_floor.1;
-            quick_fixes.push(DfmQuickFix {
-                finding_id: format!("mechanical:dfm:floor:{}", body.id),
-                part_id: body.id.clone(),
-                field,
-                value: target,
-                label: format!("Set thickness to {:.2} mm", target),
-            });
-        }
         let details = BodyDetails::new(part);
         // Boolean splinters (micron-scale slivers sibling to the real pocket
         // at the same depth) must not shadow the milled pocket: break depth
@@ -924,8 +970,7 @@ pub fn check_with_fixes(
         check.seats(&details.features, base, top);
         check.hardware(&assembly.generated_hardware);
         check.hardware(config.hardware.as_deref().unwrap_or_default());
-        let method =
-            body_process_record(config, &body.id).map_or(&config.method, |record| &record.method);
+        let method = check.process.method;
         if *method == PlateMethod::Cnc && rules::requires_multi_setup(body) {
             check.emit(
                 "multi-setup",
@@ -950,418 +995,6 @@ pub fn check_with_fixes(
         }
     }
     (findings, quick_fixes)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BlindKind {
-    Magnet,
-    Receiver,
-    ReceiverLead,
-}
-
-impl BlindKind {
-    fn from_op(op: &BodyOp) -> Option<Self> {
-        let semantic = match op {
-            BodyOp::SubtractPrism { semantic, .. }
-            | BodyOp::SubtractCylinder { semantic, .. }
-            | BodyOp::SubtractCone { semantic, .. } => (*semantic)?,
-            _ => return None,
-        };
-        match semantic {
-            FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket => Some(Self::Magnet),
-            FeatureSemantic::HeatSetInsertLead => Some(Self::ReceiverLead),
-            FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole => {
-                Some(if matches!(op, BodyOp::SubtractCone { .. }) {
-                    Self::ReceiverLead
-                } else {
-                    Self::Receiver
-                })
-            }
-            _ => None,
-        }
-    }
-
-    fn min_roof(self, op_id: &str, closure_roof: Option<f64>) -> f64 {
-        match self {
-            Self::Magnet => MIN_MAGNET_BLIND_WALL_MM,
-            Self::Receiver | Self::ReceiverLead => {
-                let is_closure_seat = op_id.starts_with("insert:")
-                    || op_id.starts_with("tap:")
-                    || op_id.starts_with("insert-lead:")
-                    || op_id.starts_with("tap-lead:");
-                if is_closure_seat && let Some(roof) = closure_roof {
-                    roof
-                } else {
-                    super::joints::MIN_BLIND_ROOF_MM
-                }
-            }
-        }
-    }
-}
-
-struct BlindOp<'a> {
-    id: &'a str,
-    z_min: f64,
-    z_max: f64,
-    min: Vec2,
-    max: Vec2,
-    add: bool,
-    contours: Vec<Contour>,
-    cone: Option<(Vec2, f64, f64)>,
-    kind: Option<BlindKind>,
-}
-
-fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
-    let solid = |points| {
-        vec![Contour {
-            points,
-            hole: false,
-        }]
-    };
-    let ring_pts = |ring: &ExactRing| {
-        let pts = as_ccw(tessellate_exact_ring(ring, 0.005));
-        (pts.len() >= 3).then_some(pts)
-    };
-    let (id, z_min, z_max, add, contours, cone) = match op {
-        BodyOp::Extrude {
-            id,
-            outer,
-            holes,
-            z_min,
-            z_max,
-            ..
-        } => {
-            let mut contours = solid(ring_pts(outer)?);
-            for hole in holes {
-                let mut pts = tessellate_exact_ring(hole, 0.005);
-                if pts.len() >= 3 {
-                    if polygon_signed_area(&pts) > 0.0 {
-                        pts.reverse();
-                    }
-                    contours.push(Contour {
-                        points: pts,
-                        hole: true,
-                    });
-                }
-            }
-            (id.as_str(), *z_min, *z_max, true, contours, None)
-        }
-        BodyOp::UnionPrism {
-            id,
-            ring,
-            z_min,
-            z_max,
-            ..
-        }
-        | BodyOp::SubtractPrism {
-            id,
-            ring,
-            z_min,
-            z_max,
-            ..
-        } => (
-            id.as_str(),
-            *z_min,
-            *z_max,
-            matches!(op, BodyOp::UnionPrism { .. }),
-            solid(ring_pts(ring)?),
-            None,
-        ),
-        BodyOp::UnionCylinder {
-            id,
-            at,
-            radius,
-            z_min,
-            z_max,
-            ..
-        }
-        | BodyOp::SubtractCylinder {
-            id,
-            at,
-            radius,
-            z_min,
-            z_max,
-            ..
-        } => {
-            if !radius.is_finite() || *radius <= 0.0 {
-                return None;
-            }
-            (
-                id.as_str(),
-                *z_min,
-                *z_max,
-                matches!(op, BodyOp::UnionCylinder { .. }),
-                solid(regular_polygon(*at, *radius, *radius, 48, true)),
-                None,
-            )
-        }
-        BodyOp::SubtractCone {
-            id,
-            at,
-            r_bottom,
-            r_top,
-            z_min,
-            z_max,
-            ..
-        } => {
-            let r_max = r_bottom.max(*r_top);
-            if !r_max.is_finite() || r_max <= 0.0 {
-                return None;
-            }
-            (
-                id.as_str(),
-                *z_min,
-                *z_max,
-                false,
-                solid(regular_polygon(*at, r_max, r_max, 48, true)),
-                Some((*at, *r_bottom, *r_top)),
-            )
-        }
-        BodyOp::StepRabbet {
-            id,
-            ring,
-            z_min,
-            z_max,
-            inset,
-            ..
-        } => {
-            let outer_pts = ring_pts(ring)?;
-            let outer_path = polygon_path(&outer_pts);
-            let inner = miter_offset_path(&outer_path, -inset.abs()).unwrap_or_default();
-            let cutter = if *inset <= 0.0 {
-                shapes_ref_to_contours(&inner)
-            } else if inner.is_empty() {
-                solid(outer_pts)
-            } else {
-                let inner_paths: Vec<FloatPath> = inner.into_iter().flatten().collect();
-                shapes_ref_to_contours(&overlay_non_zero(
-                    &vec![outer_path],
-                    &inner_paths,
-                    BooleanOverlayRule::Difference,
-                ))
-            };
-            if cutter.is_empty() {
-                return None;
-            }
-            (id.as_str(), *z_min, *z_max, false, cutter, None)
-        }
-        _ => return None,
-    };
-    let (min, max) = iter_bounds(
-        contours
-            .iter()
-            .filter(|c| !c.hole)
-            .flat_map(|c| c.points.iter().copied()),
-    );
-    Some(BlindOp {
-        id,
-        z_min,
-        z_max,
-        min,
-        max,
-        add,
-        contours,
-        cone,
-        kind: BlindKind::from_op(op),
-    })
-}
-
-fn bands_cover_footprint(
-    ops: &[BlindOp<'_>],
-    target: &BlindOp<'_>,
-    req_lo: f64,
-    req_hi: f64,
-    include_op: impl Fn(&BlindOp<'_>) -> bool,
-) -> bool {
-    let pocket = &target.contours[0].points;
-    let (p_min, p_max) = (target.min, target.max);
-    let required = req_hi - req_lo;
-    if !required.is_finite() || required <= 0.0 {
-        return false;
-    }
-    let relevant: Vec<&BlindOp<'_>> = ops
-        .iter()
-        .filter(|op| {
-            include_op(op)
-                && op.z_max > req_lo + 1e-9
-                && op.z_min < req_hi - 1e-9
-                && aabbs_overlap(op.min, op.max, p_min, p_max, 1e-3)
-        })
-        .collect();
-    if !relevant.iter().any(|op| op.add) {
-        return false;
-    }
-    let mut zs = vec![req_lo, req_hi];
-    for op in &relevant {
-        zs.push(op.z_min.clamp(req_lo, req_hi));
-        zs.push(op.z_max.clamp(req_lo, req_hi));
-    }
-    zs.sort_by(f64::total_cmp);
-    zs.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
-    let near = |contours: &[Contour]| -> Vec<Contour> {
-        contours
-            .iter()
-            .filter(|c| {
-                !c.hole || {
-                    let (lo, hi) = points_bounds(&c.points);
-                    aabbs_overlap(lo, hi, p_min, p_max, 1e-3)
-                }
-            })
-            .cloned()
-            .collect()
-    };
-    let mut covered = 0.0;
-    for &[b_lo, b_hi] in zs.array_windows::<2>() {
-        let span = b_hi - b_lo;
-        if span <= 1e-9 {
-            continue;
-        }
-        let mid = 0.5 * (b_lo + b_hi);
-        let mut solid: Vec<Contour> = Vec::new();
-        for op in &relevant {
-            if op.z_min > mid || op.z_max < mid {
-                continue;
-            }
-            if op.add {
-                let added = near(&op.contours);
-                solid = if solid.is_empty() {
-                    added
-                } else {
-                    non_zero_union_contours(&solid, &added)
-                };
-            } else if !solid.is_empty() {
-                if let Some((at, r_bottom, r_top)) = op.cone {
-                    let dz = op.z_max - op.z_min;
-                    if dz > 1e-9 {
-                        let r_at = |z: f64| {
-                            r_bottom + ((z - op.z_min) / dz).clamp(0.0, 1.0) * (r_top - r_bottom)
-                        };
-                        let r = r_at(b_lo.max(op.z_min)).max(r_at(b_hi.min(op.z_max)));
-                        if r > 1e-9 {
-                            let disc = Contour {
-                                points: regular_polygon(at, r, r, 48, true),
-                                hole: false,
-                            };
-                            solid = non_zero_difference(&solid, &[disc]);
-                        }
-                    }
-                } else {
-                    solid = non_zero_difference(&solid, &op.contours);
-                }
-            }
-        }
-        if !solid.is_empty() && polygon_within_contours(pocket, &solid) {
-            covered += span;
-        } else if span > 1e-6 {
-            return false;
-        }
-    }
-    covered + 1e-6 >= required
-}
-
-/// Authoritative 2.5D blind-pocket and blind-receiver DFM check.
-///
-/// Validates solid roof/floor backing and XY/Z stock containment across the
-/// 2.5D prefix of `body.ops` plus any trailing `ClipPlane` half-space cuts.
-/// Non-planar 3D ops (`CrossBore`, `PerimeterChamfer`, `SubtractSlopedPocket`)
-/// are outside the 2.5D sweep and are not subtracted from backing bands here.
-fn check_blind_ops_and_seats(
-    config: &MechanicalConfiguration,
-    body: &CaseBody,
-    findings: &mut Vec<Finding>,
-) {
-    if !body.ops.iter().any(|op| BlindKind::from_op(op).is_some()) {
-        return;
-    }
-    let closure_roof = match &config.architecture {
-        EnclosureArchitecture::Gasket { closure, .. } => closure
-            .screw_hardware()
-            .map(|hw| hw.roof)
-            .filter(|roof| roof.is_finite() && *roof > 0.0),
-        _ => None,
-    };
-    let layered: Vec<BlindOp<'_>> = body
-        .ops
-        .iter()
-        .take_while(|op| {
-            !matches!(
-                op,
-                BodyOp::ClipPlane { .. }
-                    | BodyOp::CrossBore { .. }
-                    | BodyOp::PerimeterChamfer { .. }
-                    | BodyOp::SubtractSlopedPocket { .. }
-            )
-        })
-        .filter_map(lower_blind_op)
-        .collect();
-    let clip_planes: Vec<(Vec3, Vec3, f64)> = body
-        .ops
-        .iter()
-        .filter_map(|op| match *op {
-            BodyOp::ClipPlane { origin, normal, .. } => {
-                let len = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
-                (len.is_finite() && len > 1e-9).then_some((origin, normal, 1e-6 * len))
-            }
-            _ => None,
-        })
-        .collect();
-    let clears_clips = |pocket: &[Vec2], req_lo: f64, req_hi: f64| {
-        clip_planes.iter().all(|&(o, n, tol)| {
-            pocket.iter().all(|p| {
-                [req_lo, req_hi]
-                    .into_iter()
-                    .all(|z| (p.x - o.x) * n.x + (p.y - o.y) * n.y + (z - o.z) * n.z <= tol)
-            })
-        })
-    };
-    for op in &layered {
-        let Some(kind) = op.kind else { continue };
-        let min_roof = kind.min_roof(op.id, closure_roof);
-        let (lo, hi) = (op.z_min, op.z_max);
-        let pocket = &op.contours[0].points;
-        let include_backing = |other: &BlindOp<'_>| {
-            kind != BlindKind::ReceiverLead
-                || !matches!(
-                    other.kind,
-                    Some(BlindKind::Receiver | BlindKind::ReceiverLead)
-                )
-        };
-        let has_floor = clears_clips(pocket, lo - min_roof, lo)
-            && bands_cover_footprint(&layered, op, lo - min_roof, lo, include_backing);
-        let has_roof = clears_clips(pocket, hi, hi + min_roof)
-            && bands_cover_footprint(&layered, op, hi, hi + min_roof, include_backing);
-        let backing_ok = match body.role {
-            BodyRole::BottomCase => has_floor,
-            BodyRole::TopCase => has_roof,
-            _ => has_floor || has_roof,
-        };
-        if !backing_ok {
-            emit_case_finding(
-                findings,
-                &body.id,
-                "blind-roof",
-                Some(op.id),
-                Severity::Error,
-                format!(
-                    "Blind seat '{}' leaves insufficient solid roof (< {min_roof:.2} mm) across its footprint.",
-                    op.id
-                ),
-            );
-        }
-        if !bands_cover_footprint(&layered, op, lo, hi, |o| o.kind.is_none()) {
-            emit_case_finding(
-                findings,
-                &body.id,
-                "blind-containment",
-                Some(op.id),
-                Severity::Error,
-                format!(
-                    "Blind pocket '{}' ({lo:.2}..{hi:.2} mm) extends outside body stock without solid roof/floor containment.",
-                    op.id
-                ),
-            );
-        }
-    }
 }
 
 fn floor_dimension_for_part(
@@ -1404,12 +1037,7 @@ pub fn sharp_corner(points: &[Vec2]) -> bool {
 }
 
 pub fn bottom_process(config: &MechanicalConfiguration) -> Option<ManufacturingProcessProfile> {
-    config
-        .part_processes
-        .iter()
-        .flatten()
-        .find(|process| process.part_id == "bottom")
-        .and_then(|process| process.profile)
+    body_process_record(config, "bottom").and_then(|process| process.profile)
 }
 
 pub fn minimum_wall(config: &MechanicalConfiguration) -> f64 {
@@ -1423,325 +1051,4 @@ pub fn minimum_web(config: &MechanicalConfiguration) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{configuration, rect_points, rectangle};
-
-    /// A wedge-sculpted bottom whose raw vertical stock is misleadingly thick:
-    /// the sloped underside eats into the pocket floor toward the rear.
-    fn wedge_bottom(pocket_z: f64) -> (MechanicalConfiguration, CaseIR) {
-        let mut config = configuration("board");
-        let mut process =
-            crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 7.0);
-        process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-        process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-        process.constraints_version = JLC_VERSION.into();
-        config.part_processes = Some(vec![process]);
-        let mut body = crate::mechanical::profiles::plate_case_ir(
-            0,
-            "bottom",
-            "Bottom",
-            "board",
-            Some(-4.0),
-            7.0,
-            vec![rectangle(0.0, 0.0, 50.0, 50.0)],
-        );
-        let theta = 10.0f64.to_radians();
-        let (sin, cos) = theta.sin_cos();
-        body.body.ops = vec![
-            BodyOp::Extrude {
-                id: "bottom-stock:0".into(),
-                outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
-                holes: vec![],
-                z_min: -4.0,
-                z_max: 3.0,
-                semantic: None,
-            },
-            BodyOp::SubtractPrism {
-                id: "battery-pocket".into(),
-                ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
-                z_min: pocket_z,
-                z_max: 3.0,
-                semantic: Some(FeatureSemantic::BatteryPocket),
-            },
-            BodyOp::ClipPlane {
-                id: "typing-wedge".into(),
-                origin: Vec3 {
-                    x: 25.0,
-                    y: 0.0,
-                    z: -3.0,
-                },
-                normal: Vec3 {
-                    x: 0.0,
-                    y: -sin,
-                    z: -cos,
-                },
-                semantic: Some(FeatureSemantic::TypingWedge),
-            },
-        ];
-        (config, body)
-    }
-
-    #[test]
-    fn battery_pocket_floor_is_measured_perpendicular_to_the_typing_wedge() {
-        let (config, body) = wedge_bottom(-2.7);
-        let prepared = crate::case::prepare(&CaseAssemblyIR {
-            revision: 0,
-            bodies: vec![body],
-        })
-        .expect("prepares");
-        let findings = check(
-            &config,
-            &crate::mechanical::empty_assembly(0, &[]),
-            &prepared,
-        );
-        // The raw `z_min - base` stock is 1.3 mm and would pass, but the
-        // perpendicular gap to the sloped underside is only ~0.64 mm.
-        let finding = findings
-            .iter()
-            .find(|finding| finding.id == "mechanical:dfm:pocket-floor:bottom:opening:0")
-            .unwrap_or_else(|| panic!("expected a pocket-floor finding, got {findings:?}"));
-        assert_eq!(finding.severity, Severity::Error);
-        assert!(finding.target_ids.iter().any(|id| id == "opening:0"));
-    }
-
-    #[test]
-    fn battery_pocket_with_thick_wedge_floor_passes() {
-        let (config, body) = wedge_bottom(-1.0);
-        let prepared = crate::case::prepare(&CaseAssemblyIR {
-            revision: 0,
-            bodies: vec![body],
-        })
-        .expect("prepares");
-        let findings = check(
-            &config,
-            &crate::mechanical::empty_assembly(0, &[]),
-            &prepared,
-        );
-        assert!(
-            !findings
-                .iter()
-                .any(|finding| finding.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
-            "{findings:?}"
-        );
-    }
-
-    /// A wedge-sculpted bottom whose battery pocket floor follows the sloped
-    /// underside at `floor_stock` perpendicular distance.
-    fn sloped_pocket_bottom(floor_stock: f64) -> (MechanicalConfiguration, CaseIR) {
-        let mut config = configuration("board");
-        let mut process =
-            crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 7.0);
-        process.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
-        process.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
-        process.constraints_version = JLC_VERSION.into();
-        config.part_processes = Some(vec![process]);
-        let mut body = crate::mechanical::profiles::plate_case_ir(
-            0,
-            "bottom",
-            "Bottom",
-            "board",
-            Some(-4.0),
-            7.0,
-            vec![rectangle(0.0, 0.0, 50.0, 50.0)],
-        );
-        let theta = 10.0f64.to_radians();
-        let (sin, cos) = theta.sin_cos();
-        let origin = Vec3 {
-            x: 25.0,
-            y: 0.0,
-            z: -1.0,
-        };
-        let normal = Vec3 {
-            x: 0.0,
-            y: -sin,
-            z: -cos,
-        };
-        let floor_origin = Vec3 {
-            x: origin.x - normal.x * floor_stock,
-            y: origin.y - normal.y * floor_stock,
-            z: origin.z - normal.z * floor_stock,
-        };
-        body.body.ops = vec![
-            BodyOp::Extrude {
-                id: "bottom-stock:0".into(),
-                outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
-                holes: vec![],
-                z_min: -4.0,
-                z_max: 3.0,
-                semantic: None,
-            },
-            BodyOp::SubtractSlopedPocket {
-                id: "battery-pocket".into(),
-                ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
-                z_max: 3.0,
-                floor_origin,
-                floor_normal: normal,
-                semantic: Some(FeatureSemantic::BatteryPocket),
-            },
-            BodyOp::ClipPlane {
-                id: "typing-wedge".into(),
-                origin,
-                normal,
-                semantic: Some(FeatureSemantic::TypingWedge),
-            },
-        ];
-        (config, body)
-    }
-
-    #[test]
-    fn battery_pocket_floor_is_constant_on_a_parallel_sloped_pocket() {
-        let floor_stock = 1.2;
-        let (config, body) = sloped_pocket_bottom(floor_stock);
-        let process = process(&config, "bottom").expect("bottom process");
-        let rules = DfmRuleSet::for_profile(process.profile);
-        let mut findings = Vec::new();
-        let check = BodyCheck {
-            body: &body.body,
-            process,
-            rules,
-            findings: &mut findings,
-        };
-        let opening = CaseOpening {
-            points: rect_points(10.0, 2.0, 40.0, 18.0),
-            z: -2.0,
-            height: 5.0,
-        };
-        let floor = check
-            .battery_pocket_floor(&opening)
-            .expect("sloped battery pocket floor");
-        assert!(
-            (floor - floor_stock).abs() < 1e-9,
-            "expected {floor_stock}, got {floor}"
-        );
-    }
-
-    #[test]
-    fn sloped_battery_pocket_with_thick_floor_passes() {
-        let (config, body) = sloped_pocket_bottom(1.2);
-        let prepared = crate::case::prepare(&CaseAssemblyIR {
-            revision: 0,
-            bodies: vec![body],
-        })
-        .expect("prepares");
-        let findings = check(
-            &config,
-            &crate::mechanical::empty_assembly(0, &[]),
-            &prepared,
-        );
-        assert!(
-            !findings
-                .iter()
-                .any(|finding| finding.id.starts_with("mechanical:dfm:pocket-floor:bottom")),
-            "{findings:?}"
-        );
-    }
-
-    #[test]
-    fn sloped_battery_pocket_with_thin_floor_errors() {
-        let (config, body) = sloped_pocket_bottom(0.5);
-        let prepared = crate::case::prepare(&CaseAssemblyIR {
-            revision: 0,
-            bodies: vec![body],
-        })
-        .expect("prepares");
-        let findings = check(
-            &config,
-            &crate::mechanical::empty_assembly(0, &[]),
-            &prepared,
-        );
-        let finding = findings
-            .iter()
-            .find(|finding| finding.id == "mechanical:dfm:pocket-floor:bottom:opening:0")
-            .unwrap_or_else(|| panic!("expected a pocket-floor finding, got {findings:?}"));
-        assert_eq!(finding.severity, Severity::Error);
-        assert!(finding.message.contains("0.500 mm"), "{}", finding.message);
-    }
-
-    #[test]
-    fn sloped_pocket_requires_multi_setup() {
-        let (_, body) = sloped_pocket_bottom(1.2);
-        assert!(rules::requires_multi_setup(&body.body));
-    }
-
-    #[test]
-    fn horizontal_sloped_pocket_does_not_require_multi_setup() {
-        let mut body = crate::mechanical::profiles::plate_case_ir(
-            0,
-            "bottom",
-            "Bottom",
-            "board",
-            Some(-4.0),
-            7.0,
-            vec![rectangle(0.0, 0.0, 50.0, 50.0)],
-        );
-        body.body.ops = vec![
-            BodyOp::Extrude {
-                id: "bottom-stock:0".into(),
-                outer: ExactRing::from_polygon(&rect_points(0.0, 0.0, 50.0, 50.0)),
-                holes: vec![],
-                z_min: -4.0,
-                z_max: 3.0,
-                semantic: None,
-            },
-            BodyOp::SubtractSlopedPocket {
-                id: "battery-pocket".into(),
-                ring: ExactRing::from_polygon(&rect_points(10.0, 2.0, 40.0, 18.0)),
-                z_max: 3.0,
-                floor_origin: Vec3 {
-                    x: 25.0,
-                    y: 10.0,
-                    z: -2.0,
-                },
-                floor_normal: Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: -1.0,
-                },
-                semantic: Some(FeatureSemantic::BatteryPocket),
-            },
-        ];
-        assert!(!rules::requires_multi_setup(&body.body));
-    }
-
-    #[test]
-    fn strict_cnc_plastic_battery_pocket_near_mount_bore_does_not_fail_web() {
-        let (mut config, mut body) = wedge_bottom(-0.5);
-        let process = config
-            .part_processes
-            .as_mut()
-            .and_then(|processes| processes.first_mut())
-            .expect("bottom process");
-        process.profile = Some(ManufacturingProcessProfile::JlcCncPlastic);
-        process.material = ManufacturingProcessProfile::JlcCncPlastic.material_options()[0].into();
-        // Place a 3 mm mount bore 0.8 mm from the pocket edge (< 1.2 mm CNC-plastic min_web).
-        body.body.ops.insert(
-            1,
-            BodyOp::SubtractCylinder {
-                id: "mount:m1".into(),
-                at: Vec2 { x: 7.7, y: 10.0 },
-                radius: 1.5,
-                z_min: -4.0,
-                z_max: 3.0,
-                semantic: Some(FeatureSemantic::HeatSetInsert),
-            },
-        );
-        let prepared = crate::case::prepare(&CaseAssemblyIR {
-            revision: 0,
-            bodies: vec![body],
-        })
-        .expect("prepares");
-        let findings = check(
-            &config,
-            &crate::mechanical::empty_assembly(0, &[]),
-            &prepared,
-        );
-        assert!(
-            !findings.iter().any(|finding| {
-                finding.id.starts_with("mechanical:dfm:web:bottom")
-                    || finding.id.starts_with("mechanical:dfm:pocket-floor:bottom")
-            }),
-            "{findings:?}"
-        );
-    }
-}
+mod tests;
