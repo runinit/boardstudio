@@ -3,9 +3,7 @@
 
 pub use boardstudio_model::model;
 
-#[cfg(test)]
-pub(crate) use boardstudio_core_kernel::generators;
-pub(crate) use boardstudio_core_kernel::{case, geometry, geometry2d, matrix};
+pub(crate) use boardstudio_core_kernel::{case, generators, geometry, geometry2d, matrix};
 pub(crate) use boardstudio_core_mechanical_base::mechanical_checks;
 pub(crate) use boardstudio_core_modules::modules;
 #[cfg(test)]
@@ -15,6 +13,7 @@ pub(crate) mod test_support;
 
 pub mod compilers;
 pub mod construction;
+pub mod gasket;
 pub mod inputs;
 pub mod preview;
 pub mod resolve;
@@ -26,6 +25,7 @@ pub mod stages;
 pub mod mechanical {
     pub use crate::compilers;
     pub use crate::construction;
+    pub use crate::gasket::{self, magnetic_rail_disc_centers};
     pub use crate::inputs::{self, effective_inputs};
     pub use crate::preview::{
         self, MechanicalPreviewPatch, PreviewCompileOptions, PreviewCompileOutput,
@@ -40,12 +40,12 @@ pub mod mechanical {
         MechanicalInputs, MechanicalTarget, auto_port_candidates, battery_keepout, builtin_profile,
         change, clearance, datums, default_layer_process, default_material,
         default_plate_foam_thickness, default_plate_thickness, dfm, empty_assembly,
-        expanded_outline, features, foam, gasket, generator_switch_family, halves,
-        inferred_switch_family, inside_outline, is_monolithic_tray, is_switch_position, joints,
-        keepouts, material_is_valid, mounting_datum, normalize_process_profile,
-        normalized_processes, outline_prep, pair, part_geometry, part_mounting_candidates,
-        placement, plate_case_ir, ports, profiles, resized_battery_exit, rules, stack,
-        switch_mounting_datum, tilt, types,
+        expanded_outline, features, foam, generator_switch_family, halves, inferred_switch_family,
+        inside_outline, is_monolithic_tray, is_switch_position, joints, keepouts,
+        material_is_valid, mounting_datum, normalize_process_profile, normalized_processes,
+        outline_prep, pair, part_geometry, part_mounting_candidates, placement, plate_case_ir,
+        ports, profiles, resized_battery_exit, rules, shell_builder, stack, switch_mounting_datum,
+        tilt, types,
     };
 }
 

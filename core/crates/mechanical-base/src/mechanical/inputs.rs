@@ -8,7 +8,6 @@
 //! presentation all reuse it. Filled in by the effective-inputs slice.
 use crate::geometry::board_contours;
 use crate::model::*;
-use std::collections::BTreeMap;
 
 use boardstudio_model::mechanical::change::MechanicalTarget;
 
@@ -69,47 +68,16 @@ impl MechanicalInputs {
     }
 }
 
-/// Resolves the effective mechanical configuration for a board or physical half.
+/// Resolves the base effective mechanical configuration for a board or physical half,
+/// without pair-linked gasket resolution.
 ///
 /// Boards and physical instances with usable geometry can resolve in Auto mode.
 /// Disabled or empty targets without a stored construction have no effective inputs.
-///
-/// Callback resolving an author half's mechanical assembly without introducing a
-/// `mechanical-base -> mechanical-compilers` dependency cycle.
-pub type ResolveAuthorAssembly<'a> = &'a dyn Fn(&ProjectDoc, &[Contour]) -> MechanicalAssembly;
-
-/// Reflected geometry of a pair-linked suppressed magnetic rail in the
-/// destination half's Case frame.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SuppressedPairMagneticRail {
-    pub id: String,
-    pub at: Vec2,
-    pub tangent: Vec2,
-    pub normal: Vec2,
-    pub length: Option<f64>,
-}
-
-/// Pair-linked gasket supports and magnetic rails resolved together from a
-/// single cached author resolve per distinct author half.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ResolvedPairGasketFeatures {
-    pub gasket_supports: Vec<MechanicalGasketSupport>,
-    pub magnetic_rails: Vec<ResolvedMagneticRail>,
-    pub suppressed_magnetic_rails: Vec<SuppressedPairMagneticRail>,
-    /// Linked magnetic rail member IDs authored by another half in the pair.
-    /// Derived halves skip these IDs if the author half could not reflect them
-    /// instead of resolving the raw un-mirrored author anchor.
-    pub remote_linked_rail_ids: Vec<String>,
-}
-
-/// The settings read includes generated details when `resolve_generated` is `Some`.
-/// Assembly projection passes `None` during construction, which also keeps
-/// pair-linked gasket reads from recursing.
-pub fn effective_inputs_inner(
+pub fn effective_inputs_base(
     document: &ProjectDoc,
     board_contours: &[BoardContours],
     target: &MechanicalTarget,
-    resolve_generated: Option<ResolveAuthorAssembly<'_>>,
+    include_preview_battery: bool,
 ) -> Result<MechanicalInputs, String> {
     let (board_id, instance) = super::types::resolve_target(document, target)?;
     let thickness = board_thickness(document, &board_id)?;
@@ -160,7 +128,7 @@ pub fn effective_inputs_inner(
         findings.push(fallback_contour_finding(&board_id));
     }
     let mut configuration = defaults_for_board(document, configuration, &board_id);
-    if resolve_generated.is_some()
+    if include_preview_battery
         && wants_wireless_battery(document)
         && configuration.battery.is_none()
     {
@@ -175,22 +143,9 @@ pub fn effective_inputs_inner(
             findings.push(battery_omitted_finding(&board_id));
         }
     }
-    let pair_features = if let Some(resolve_author) = resolve_generated
-        && instance.is_some()
-    {
-        resolved_pair_gasket_features_with(
-            document,
-            board_contours,
-            target,
-            &configuration,
-            resolve_author,
-        )?
-    } else {
-        ResolvedPairGasketFeatures::default()
-    };
     Ok(MechanicalInputs {
-        gasket_supports: pair_features.gasket_supports,
-        magnetic_rails: pair_features.magnetic_rails,
+        gasket_supports: Vec::new(),
+        magnetic_rails: Vec::new(),
         configuration,
         automatic,
         parts: effective_parts(document, &board_id, flipped),
@@ -200,324 +155,18 @@ pub fn effective_inputs_inner(
     })
 }
 
-struct PairResolveScope<'a> {
-    hardware: &'a HardwareConfiguration,
-    pair: &'a MechanicalMirrorPair,
-    instance_id: &'a str,
-    destination: Vec<Contour>,
-}
-
-fn pair_resolve_scope<'a>(
-    document: &'a ProjectDoc,
-    board_contours: &'a [BoardContours],
-    target: &'a MechanicalTarget,
-    configuration: &MechanicalConfiguration,
-) -> Option<PairResolveScope<'a>> {
-    let MechanicalTarget::Instance { instance_id } = target else {
-        return None;
-    };
-    let hardware = document.hardware.as_ref()?;
-    let pair = owning_pair(hardware, instance_id)?;
-    if !pair.features.iter().any(|feature| {
-        matches!(
-            feature.kind,
-            MechanicalFeatureKind::GasketSupport | MechanicalFeatureKind::MagneticRail
-        )
-    }) {
-        return None;
-    }
-    let instance = hardware
-        .instances
-        .iter()
-        .find(|instance| instance.id == *instance_id)?;
-    // Supports and perimeter magnetic rails sit on the case's expanded perimeter,
-    // not on the bare board outline, so association allows for wall and clearance.
-    let destination = match super::types::expanded_outline(
-        &destination_contours(board_contours, instance),
-        configuration.clearance.max(0.0) + configuration.wall_thickness.max(0.0),
-        document.revision,
-    ) {
-        Ok(expanded) => expanded,
-        Err(_) => destination_contours(board_contours, instance),
-    };
-    Some(PairResolveScope {
-        hardware,
-        pair,
-        instance_id,
-        destination,
-    })
-}
-
-fn pair_author_mapping(pair: &MechanicalMirrorPair, author_id: &str) -> Pose2 {
-    if pair
-        .members
-        .first()
-        .is_some_and(|first| *first == author_id)
-    {
-        pair.mapping
-    } else {
-        super::features::inverse_pose(pair.mapping)
-    }
-}
-
-fn prepare_author_context(
+/// Returns accepted contours for `board_id` when present, otherwise recomputes them.
+pub fn resolved_board_contours(
     document: &ProjectDoc,
     board_contours: &[BoardContours],
-    author_id: &str,
-) -> Result<Option<(ProjectDoc, Vec<Contour>)>, String> {
-    let projected = boardstudio_core_kernel::outline_edit::resolved_doc(document);
-    let document = projected.as_ref();
-    let author_target = MechanicalTarget::Instance {
-        instance_id: author_id.to_owned(),
-    };
-    // The author's configuration is read without the gasket projection so resolving its
-    // own support or rail cannot recurse through this path.
-    let configuration =
-        effective_inputs_inner(document, board_contours, &author_target, None)?.configuration;
-    let Some(hardware) = document.hardware.as_ref() else {
-        return Ok(None);
-    };
-    let Some(author) = hardware
-        .instances
-        .iter()
-        .find(|instance| instance.id == author_id)
-    else {
-        return Ok(None);
-    };
-    let mut author_document = document.clone();
-    author_document.physical_instance_id = Some(author_id.to_owned());
-    author_document.mechanical = Some(configuration);
-    // The author's own anchor is already projected into that configuration, so the
-    // recursive resolve must not reflect any pair-linked gasket support or magnetic
-    // rail itself: that would re-enter this path and could not terminate.
-    if let Some(hardware) = author_document.hardware.as_mut() {
-        for pair in hardware.pairs.iter_mut() {
-            pair.features.retain(|feature| {
-                !matches!(
-                    feature.kind,
-                    MechanicalFeatureKind::GasketSupport | MechanicalFeatureKind::MagneticRail
-                )
-            });
-        }
+    board_id: &str,
+) -> Vec<Contour> {
+    let declared = declared_contours(board_contours, board_id);
+    if !declared.is_empty() {
+        return declared;
     }
-    if author.flipped {
-        mirror_document_parts(&mut author_document, document, &author.board_id);
-        for reference in &mut author_document.board_references {
-            if reference.board_id == author.board_id {
-                reference.enabled = false;
-            }
-        }
-    }
-    let mut contours = declared_contours(board_contours, &author.board_id);
-    if contours.is_empty() {
-        let (cache, _, _) = crate::geometry::outlines(document, None, &[]);
-        contours = board_contours_for(document, &cache, &author.board_id);
-    }
-    if author.flipped {
-        contours = mirror_contours(contours);
-    }
-    Ok(Some((author_document, contours)))
-}
-
-/// Pair-linked gasket supports and magnetic rails resolved once per distinct author
-/// half and reflected into this target's frame.
-pub fn resolved_pair_gasket_features_with(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    target: &MechanicalTarget,
-    configuration: &MechanicalConfiguration,
-    resolve_author: ResolveAuthorAssembly<'_>,
-) -> Result<ResolvedPairGasketFeatures, String> {
-    let Some(scope) = pair_resolve_scope(document, board_contours, target, configuration) else {
-        return Ok(ResolvedPairGasketFeatures::default());
-    };
-    let _ = scope.hardware;
-    let mut resolved = ResolvedPairGasketFeatures::default();
-    let mut author_assemblies: BTreeMap<&str, Option<MechanicalAssembly>> = BTreeMap::new();
-    for feature in &scope.pair.features {
-        if !matches!(
-            feature.kind,
-            MechanicalFeatureKind::GasketSupport | MechanicalFeatureKind::MagneticRail
-        ) {
-            continue;
-        }
-        let Some(member) = feature
-            .members
-            .iter()
-            .find(|member| member.instance_id == scope.instance_id)
-        else {
-            continue;
-        };
-        if member.state != MechanicalFeatureState::Linked {
-            continue;
-        }
-        let is_author = feature.author == scope.instance_id;
-        if feature.kind == MechanicalFeatureKind::MagneticRail && !is_author {
-            resolved
-                .remote_linked_rail_ids
-                .push(member.feature_id.clone());
-        }
-        // A suppressed magnetic rail authored by this half is already handled
-        // directly from its local anchor without a recursive author resolve.
-        if let MechanicalFeatureValue::MagneticRail { rail: anchor } = &feature.value
-            && anchor.suppressed
-        {
-            if is_author {
-                continue;
-            }
-            let author_assembly = match author_assemblies.entry(feature.author.as_str()) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(author_resolved_assembly_with(
-                        document,
-                        board_contours,
-                        &feature.author,
-                        resolve_author,
-                    )?)
-                }
-            };
-            if let Some(assembly) = author_assembly.as_ref()
-                && let Some(candidate) = super::gasket::shared::on_tracks(
-                    &assembly.gasket_tracks,
-                    Some(&anchor.region_id),
-                    anchor.anchor,
-                )
-            {
-                let mapping = pair_author_mapping(scope.pair, &feature.author);
-                resolved
-                    .suppressed_magnetic_rails
-                    .push(SuppressedPairMagneticRail {
-                        id: member.feature_id.clone(),
-                        at: boardstudio_model::mechanical::pair::forward(mapping, candidate.at),
-                        tangent: boardstudio_model::mechanical::pair::forward_vector(
-                            mapping,
-                            candidate.tangent,
-                        ),
-                        normal: boardstudio_model::mechanical::pair::forward_vector(
-                            mapping,
-                            candidate.normal,
-                        ),
-                        length: anchor.length,
-                    });
-            }
-            continue;
-        }
-        let author_assembly = match author_assemblies.entry(feature.author.as_str()) {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(author_resolved_assembly_with(
-                    document,
-                    board_contours,
-                    &feature.author,
-                    resolve_author,
-                )?)
-            }
-        };
-        let Some(assembly) = author_assembly.as_ref() else {
-            continue;
-        };
-        let Some(author_member) = super::features::feature_member(feature, &feature.author) else {
-            continue;
-        };
-        match feature.kind {
-            MechanicalFeatureKind::GasketSupport => {
-                let Some(author_support) = assembly
-                    .gasket_supports
-                    .iter()
-                    .find(|support| support.id == author_member.feature_id)
-                else {
-                    continue;
-                };
-                let mut support = if is_author {
-                    author_support.clone()
-                } else {
-                    super::features::mirror_support(
-                        pair_author_mapping(scope.pair, &feature.author),
-                        author_support,
-                    )
-                };
-                support.id.clone_from(&member.feature_id);
-                support.pair_id = Some(feature.id.clone());
-                support.mirror_axis = None;
-                if !scope.destination.is_empty()
-                    && !crate::geometry2d::inside_outline(support.at, &scope.destination)
-                {
-                    support.fit_error = Some(
-                        "The reflected gasket support does not associate with this half's board outline."
-                            .into(),
-                    );
-                }
-                resolved.gasket_supports.push(support);
-            }
-            MechanicalFeatureKind::MagneticRail => {
-                let Some(author_rail) = assembly
-                    .magnetic_rails
-                    .iter()
-                    .find(|rail| rail.id == author_member.feature_id)
-                else {
-                    continue;
-                };
-                let mut rail = if is_author {
-                    author_rail.clone()
-                } else {
-                    super::features::mirror_rail(
-                        pair_author_mapping(scope.pair, &feature.author),
-                        author_rail,
-                    )
-                };
-                rail.id.clone_from(&member.feature_id);
-                rail.pair_id = Some(feature.id.clone());
-                rail.mirror_axis = None;
-                if !scope.destination.is_empty()
-                    && !crate::geometry2d::inside_outline(rail.at, &scope.destination)
-                {
-                    rail.fit_error = Some(
-                        "The reflected magnetic rail does not associate with this half's board outline."
-                            .into(),
-                    );
-                }
-                resolved.magnetic_rails.push(rail);
-            }
-            _ => {}
-        }
-    }
-    Ok(resolved)
-}
-
-/// Pair-linked gasket supports resolved on their author's contours and reflected here.
-pub fn resolved_pair_gasket_supports_with(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    target: &MechanicalTarget,
-    configuration: &MechanicalConfiguration,
-    resolve_author: ResolveAuthorAssembly<'_>,
-) -> Result<Vec<MechanicalGasketSupport>, String> {
-    Ok(resolved_pair_gasket_features_with(
-        document,
-        board_contours,
-        target,
-        configuration,
-        resolve_author,
-    )?
-    .gasket_supports)
-}
-
-/// Pair-linked magnetic rails resolved on their author's contours and reflected here.
-pub fn resolved_pair_magnetic_rails_with(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    target: &MechanicalTarget,
-    configuration: &MechanicalConfiguration,
-    resolve_author: ResolveAuthorAssembly<'_>,
-) -> Result<Vec<ResolvedMagneticRail>, String> {
-    Ok(resolved_pair_gasket_features_with(
-        document,
-        board_contours,
-        target,
-        configuration,
-        resolve_author,
-    )?
-    .magnetic_rails)
+    let (cache, _, _) = crate::geometry::outlines(document, None, &[]);
+    board_contours_for(document, &cache, board_id)
 }
 
 /// Checks the final linked pad against hardware owned by the destination member.
@@ -540,50 +189,6 @@ pub fn pair_support_conflict(
         .find(|feature| &feature.id == feature_id)?;
     pair_findings::local_conflict(&feature.value, instance, pair, Some(pad))
         .map(|other| format!("The linked gasket overlaps local feature {other}."))
-}
-
-/// Resolve the author half's full mechanical assembly once in its accepted coordinate frame.
-pub fn author_resolved_assembly_with(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    author_id: &str,
-    resolve_author: ResolveAuthorAssembly<'_>,
-) -> Result<Option<MechanicalAssembly>, String> {
-    let Some((author_document, contours)) =
-        prepare_author_context(document, board_contours, author_id)?
-    else {
-        return Ok(None);
-    };
-    AUTHOR_GASKET_RESOLVES.with(|count| count.set(count.get() + 1));
-    Ok(Some(resolve_author(&author_document, &contours)))
-}
-
-/// Resolve all supports once in the author's accepted coordinate frame.
-pub fn author_resolved_gasket_assembly_with(
-    document: &ProjectDoc,
-    board_contours: &[BoardContours],
-    author_id: &str,
-    resolve_author: ResolveAuthorAssembly<'_>,
-) -> Result<Vec<MechanicalGasketSupport>, String> {
-    Ok(
-        author_resolved_assembly_with(document, board_contours, author_id, resolve_author)?
-            .map(|assembly| assembly.gasket_supports)
-            .unwrap_or_default(),
-    )
-}
-
-thread_local! {
-    static AUTHOR_GASKET_RESOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[doc(hidden)]
-pub fn reset_author_gasket_resolves() {
-    AUTHOR_GASKET_RESOLVES.with(|count| count.set(0));
-}
-
-#[doc(hidden)]
-pub fn author_gasket_resolves() -> usize {
-    AUTHOR_GASKET_RESOLVES.with(std::cell::Cell::get)
 }
 
 /// The target board's effective parts, mirrored when the target half is flipped.
@@ -762,7 +367,7 @@ fn pair_configuration(
     Ok(configuration)
 }
 
-fn owning_pair<'a>(
+pub fn owning_pair<'a>(
     hardware: &'a HardwareConfiguration,
     instance_id: &str,
 ) -> Option<&'a MechanicalMirrorPair> {
@@ -794,7 +399,7 @@ pub fn apply_mechanical_defaults(
     configuration
 }
 
-fn preview_battery(
+pub fn preview_battery(
     document: &ProjectDoc,
     configuration: &mut MechanicalConfiguration,
     contours: &[Contour],
@@ -932,7 +537,7 @@ fn placed_battery(
     super::outline_prep::preview_automatic_battery(&projected, configuration, contours, fit)
 }
 
-fn defaults_for_board(
+pub fn defaults_for_board(
     document: &ProjectDoc,
     mut configuration: MechanicalConfiguration,
     board_id: &str,
@@ -977,7 +582,7 @@ fn defaults_for_board(
 ///
 /// A missing canonical or instance configuration is not an error here: the structural
 /// projection (instance identity, part mirroring, contours) is still meaningful, and
-/// callers that require a configuration use [`effective_inputs`] directly. This matches
+/// callers that require a configuration use [`effective_inputs_base`] directly. This matches
 /// the host projection's previous leniency.
 pub fn effective_document(
     document: &ProjectDoc,
@@ -1005,7 +610,7 @@ pub fn effective_document_with_contours(
     let mut effective = document.clone();
     let flipped = instance.is_some_and(|instance| instance.flipped);
     effective.physical_instance_id = instance.map(|instance| instance.id.clone());
-    let contours = match effective_inputs_inner(document, per_board, target, None) {
+    let contours = match effective_inputs_base(document, per_board, target, false) {
         Ok(inputs) => {
             effective.mechanical_auto = inputs.automatic;
             effective.mechanical = Some(inputs.configuration);

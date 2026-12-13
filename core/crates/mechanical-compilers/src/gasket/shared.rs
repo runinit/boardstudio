@@ -286,8 +286,7 @@ pub fn is_auto_placed_gasket_tab(part: &Part) -> bool {
     part.properties
         .as_ref()
         .and_then(|props| props.get(AUTO_PLACED_GASKET_TAB_PROP))
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
+        .is_some_and(|value| *value == true)
 }
 
 /// One canonical tab site on a PCB edge.
@@ -676,17 +675,6 @@ pub fn placed_tab_regions_filtered(
     regions
 }
 
-fn unwrap_mirrored_part_id(part_id: &str) -> &str {
-    if let Some((len_str, after_len)) = part_id.split_once('/')
-        && let Ok(pair_len) = len_str.parse::<usize>()
-        && let Some(after_pair) = after_len.get(pair_len..)
-        && let Some(inner) = after_pair.strip_prefix("/part/")
-    {
-        return inner;
-    }
-    part_id
-}
-
 /// Returns `true` when `id` encodes a PCB-carried gasket tab support
 /// (`{region}:{part_id}:{local_id}[:pad-{n}]` or `{region}:synth:{r}:{s}`),
 /// including mirrored-prefix part IDs (`5/right/part/gasket-tab/...`) and
@@ -721,11 +709,7 @@ pub fn is_pcb_tab_support_id(id: &str) -> bool {
     let Some((part_id, local_id)) = body.rsplit_once(':') else {
         return false;
     };
-    if part_id.is_empty() || local_id.is_empty() {
-        return false;
-    }
-    let canonical = unwrap_mirrored_part_id(part_id);
-    canonical.starts_with("gasket-tab/") || canonical != part_id || !part_id.is_empty()
+    !part_id.is_empty() && !local_id.is_empty()
 }
 
 pub use crate::mechanical::rules::{GasketFoam, GasketSettings, GasketSpec};
@@ -989,7 +973,6 @@ pub fn pair_gasket_features(
     document: &ProjectDoc,
     configuration: &MechanicalConfiguration,
     accepted_contours: &[Contour],
-    resolve_author: inputs::ResolveAuthorAssembly<'_>,
 ) -> Result<inputs::ResolvedPairGasketFeatures, String> {
     let Some((instance_id, canonical, contours)) =
         canonical_pair_context(document, accepted_contours)
@@ -1002,12 +985,11 @@ pub fn pair_gasket_features(
         .and_then(|hardware| hardware.instances.iter().find(|i| i.id == instance_id))
         .map(|instance| instance.board_id.clone())
         .unwrap_or_else(|| configuration.board_id.clone());
-    inputs::resolved_pair_gasket_features_with(
+    inputs::resolved_pair_gasket_features(
         &canonical,
         &[BoardContours { board_id, contours }],
         &MechanicalTarget::Instance { instance_id },
         configuration,
-        resolve_author,
     )
 }
 

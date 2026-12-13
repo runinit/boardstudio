@@ -29,7 +29,11 @@ pub(super) fn finalize_assembly(
     timings.finalize_case_preparation_ms = lap();
     let prepared = match prepared {
         Ok(prepared) => {
-            resolver.validate_gasket_motion(component_volumes, &prepared);
+            crate::gasket::internal::motion::validation::validate_motion(
+                resolver,
+                component_volumes,
+                &prepared,
+            );
             timings.finalize_gasket_motion_ms = lap();
             let result = &mut resolver.result;
             let (dfm_findings, quick_fixes) = dfm::check_with_fixes(config, result, &prepared);

@@ -31,7 +31,6 @@ pub struct GasketInputs<'a> {
     /// re-planned. Passed explicitly so `generate` no longer reads them back
     /// off the bottom body mid-build.
     pub shell_openings: &'a [CaseOpening],
-    pub resolve_author: crate::mechanical::inputs::ResolveAuthorAssembly<'a>,
 }
 
 /// Matches screw-closure insert installation to the top-case process.
@@ -126,7 +125,6 @@ pub(super) fn generate(
         keepouts,
         accepted_contours,
         shell_openings,
-        resolve_author,
     } = inputs;
     let style = spec.style;
     let carrier = effective_carrier(spec);
@@ -266,7 +264,7 @@ pub(super) fn generate(
     };
     gasket.publish_live_outputs(None, None, result);
     gasket.resolve_closures(&caps, &|_| 0., result)?;
-    let pair_features = pair_gasket_features(document, config, accepted_contours, resolve_author)?;
+    let pair_features = pair_gasket_features(document, config, accepted_contours)?;
     gasket.plan_user_magnetic_rails(
         pair_features.magnetic_rails,
         pair_features.suppressed_magnetic_rails,

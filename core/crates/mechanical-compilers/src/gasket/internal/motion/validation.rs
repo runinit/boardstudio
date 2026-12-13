@@ -809,23 +809,21 @@ fn check_case(
     Ok(())
 }
 
-impl crate::mechanical::types::MechanicalResolver<'_> {
-    pub fn validate_gasket_motion(
-        &mut self,
-        components: &[(String, CaseOpening)],
-        prepared: &PreparedCaseAssemblyIR,
+pub(crate) fn validate_motion(
+    resolver: &mut crate::mechanical::types::MechanicalResolver<'_>,
+    components: &[(String, CaseOpening)],
+    prepared: &PreparedCaseAssemblyIR,
+) {
+    if resolver.result.generation_blocked || !resolver.config.architecture.is_gasket() {
+        return;
+    }
+    if let Err(message) = validate_final(
+        resolver.config,
+        &resolver.result,
+        components,
+        prepared,
+        Some(resolver.document),
     ) {
-        if self.result.generation_blocked || !self.config.architecture.is_gasket() {
-            return;
-        }
-        if let Err(message) = validate_final(
-            self.config,
-            &self.result,
-            components,
-            prepared,
-            Some(self.document),
-        ) {
-            self.issue("gasket-motion", Severity::Error, &message, vec![]);
-        }
+        resolver.issue("gasket-motion", Severity::Error, &message, vec![]);
     }
 }

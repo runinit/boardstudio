@@ -5,6 +5,7 @@ use crate::model::*;
 
 use crate::compilers;
 use crate::construction;
+use crate::gasket::shared::{GasketSpec, sanitized_nonneg};
 use crate::mechanical::clearance;
 use crate::mechanical::datums;
 use crate::mechanical::inputs;
@@ -19,7 +20,6 @@ use crate::mechanical::profiles::empty_assembly;
 use crate::mechanical::stack::dimensions_are_valid;
 use crate::mechanical::types::MechanicalResolver;
 use crate::stages;
-use boardstudio_core_mechanical_base::mechanical::gasket::shared::{GasketSpec, sanitized_nonneg};
 use boardstudio_core_mechanical_base::mechanical::tilt::SlopedUnderside;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

@@ -9,7 +9,6 @@ pub mod datums;
 pub mod dfm;
 pub mod features;
 pub mod foam;
-pub mod gasket;
 pub mod halves;
 pub mod inputs;
 pub mod joints;
@@ -27,7 +26,6 @@ pub mod tilt;
 pub mod types;
 
 pub use crate::geometry2d::inside_outline;
-pub use gasket::magnetic_rail_disc_centers;
 pub use inputs::MechanicalInputs;
 pub use part_geometry::{
     battery_edge_exits, battery_keepout, battery_local_frame, effective_battery_keepout,

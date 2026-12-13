@@ -104,7 +104,6 @@ impl ArchitectureCompiler for GasketCompiler {
                     keepouts: ctx.keepouts,
                     accepted_contours: ctx.contours,
                     shell_openings: &shell_openings,
-                    resolve_author: &crate::resolve::resolve,
                 },
             )
         {

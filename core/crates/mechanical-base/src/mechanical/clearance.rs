@@ -456,7 +456,7 @@ fn collect_projected_holes(document: &ProjectDoc, board_contours: &[BoardContour
             let target = MechanicalTarget::Instance {
                 instance_id: instance.id.clone(),
             };
-            if let Ok(inputs) = super::inputs::effective_inputs_inner(document, &[], &target, None)
+            if let Ok(inputs) = super::inputs::effective_inputs_base(document, &[], &target, false)
             {
                 add_configuration(&inputs.configuration, instance.flipped);
             } else if let Some(configuration) = instance.mechanical.as_ref() {

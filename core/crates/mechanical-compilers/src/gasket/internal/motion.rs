@@ -4,7 +4,7 @@ use crate::model::*;
 
 mod foam_clearance;
 mod travel_cache;
-mod validation;
+pub(crate) mod validation;
 
 pub use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union};
 pub use foam_clearance::clear_foam;
