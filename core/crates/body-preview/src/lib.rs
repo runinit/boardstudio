@@ -10,9 +10,10 @@
 //! (`PerimeterChamfer`, `SubtractSlopedPocket`) sweep into a planar
 //! [`face::FaceMesh`]; `ClipPlane` and `CrossBore` then cut that mesh in op
 //! order; finally faces are triangulated and posed once. Every sculpting op is
-//! subtractive, so applying the mesh-level cuts after the sweep is exact as
-//! long as no additive op follows a mesh-level cut, which [`mesh_body`]
-//! rejects.
+//! subtractive with a fixed cutter, so applying the mesh-level cuts after the
+//! sweep is exact as long as no additive op and no `PerimeterChamfer` (whose
+//! cutter derives from the current body) follows a mesh-level cut; [`mesh_body`]
+//! rejects both so callers fall back.
 
 mod bands;
 mod chamfer;
@@ -77,6 +78,17 @@ pub fn mesh_body(body: &CaseBody, options: &PreviewOptions) -> Result<PreviewMes
         match op {
             BodyOp::ClipPlane { .. } => cuts.push(MeshCut::Clip(op)),
             BodyOp::CrossBore { .. } => cuts.push(MeshCut::Bore(op)),
+            // The chamfer cutter derives from the body's current extreme cap,
+            // so it does not commute with an earlier cut (a typing-wedge clip
+            // replaces the bottom it would bevel). Fall back instead of
+            // bevelling the uncut stock.
+            BodyOp::PerimeterChamfer { .. } if !cuts.is_empty() => {
+                return Err(format!(
+                    "body {}: PerimeterChamfer {} follows a ClipPlane/CrossBore",
+                    body.id,
+                    op.id()
+                ));
+            }
             BodyOp::Extrude { .. } | BodyOp::UnionPrism { .. } | BodyOp::UnionCylinder { .. }
                 if !cuts.is_empty() =>
             {

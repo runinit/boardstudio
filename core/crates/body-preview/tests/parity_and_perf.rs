@@ -577,12 +577,39 @@ fn record_edge(net: &mut BTreeMap<(usize, usize), i32>, u: usize, v: usize) {
     }
 }
 
-fn verify_fixture_parity(fixture_name: &str) {
+/// A `PerimeterChamfer` after a `ClipPlane`/`CrossBore` (typing wedge then
+/// bottom chamfer) is order-dependent, so `mesh_body` must fall back.
+fn chamfer_follows_cut(body: &CaseBody) -> bool {
+    let first_cut = body
+        .ops
+        .iter()
+        .position(|op| matches!(op, BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. }));
+    first_cut.is_some_and(|cut| {
+        body.ops[cut..]
+            .iter()
+            .any(|op| matches!(op, BodyOp::PerimeterChamfer { .. }))
+    })
+}
+
+/// Checks every body and returns how many fell back on an order-dependent
+/// chamfer.
+fn verify_fixture_parity(fixture_name: &str) -> usize {
     let bodies = load_bodies(fixture_name);
     assert!(!bodies.is_empty(), "{fixture_name} has no bodies");
     let opts = PreviewOptions::default();
+    let mut fallbacks = 0;
 
     for body in &bodies {
+        if chamfer_follows_cut(body) {
+            let err = mesh_body(body, &opts).expect_err("chamfer after a cut must fall back");
+            assert!(
+                err.contains("PerimeterChamfer"),
+                "{fixture_name} / {}: {err}",
+                body.id
+            );
+            fallbacks += 1;
+            continue;
+        }
         let mesh = mesh_body(body, &opts)
             .unwrap_or_else(|e| panic!("{fixture_name} / {} failed: {e}", body.id));
         let vol = assert_triangle_mesh_closed_and_positive_volume(&body.id, &mesh);
@@ -623,6 +650,7 @@ fn verify_fixture_parity(fixture_name: &str) {
             body.id
         );
     }
+    fallbacks
 }
 
 #[test]
@@ -725,7 +753,9 @@ fn parity_split_42() {
 
 #[test]
 fn parity_wedged_battery() {
-    verify_fixture_parity("wedged-battery");
+    // The wedged bottom case lists its bottom chamfer after the typing-wedge
+    // clip; it must take the fallback rather than bevel the unclipped stock.
+    assert!(verify_fixture_parity("wedged-battery") >= 1);
 }
 
 #[test]

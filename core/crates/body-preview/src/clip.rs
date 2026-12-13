@@ -823,8 +823,7 @@ fn stitch_chain_cycles(
                     norms.extend_from_slice(&chain.normals);
                 }
                 feats.extend_from_slice(&chain.feature);
-            } else if let Some(&prev_end) = pts.last() {
-                let first_pt = chain.points[0];
+            } else if let (Some(&prev_end), Some(&first_pt)) = (pts.last(), chain.points.first()) {
                 if v_len(v_sub(prev_end, first_pt)) > 1e-7 {
                     // Cut segment from previous chain's exit to this chain's entry.
                     feats.push(true);
@@ -1088,13 +1087,10 @@ pub(crate) fn assemble_cap_faces_from_segments(
 }
 
 fn loop_probe_point(ring: &[[f64; 2]]) -> [f64; 2] {
-    if ring.len() >= 2 {
-        [
-            0.5 * (ring[0][0] + ring[1][0]),
-            0.5 * (ring[0][1] + ring[1][1]),
-        ]
-    } else {
-        ring[0]
+    match ring {
+        [a, b, ..] => [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])],
+        [a] => *a,
+        [] => [f64::NAN; 2],
     }
 }
 
