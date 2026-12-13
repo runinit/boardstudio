@@ -878,11 +878,11 @@ impl InternalGasket<'_> {
             .gasket_outputs
             .as_ref()
             .map_or(&[][..], |g| g.magnetic_rails.as_slice());
-        for (index, ring) in self.rings.iter().enumerate() {
-            let id = region_id(self.document, &self.config.board_id, ring, index);
+        let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
+        for id in &region_ids {
             let normals: Vec<Vec2> = rails
                 .iter()
-                .filter(|rail| rail.region_id == id && rail.fit_error.is_none())
+                .filter(|rail| rail.region_id == *id && rail.fit_error.is_none())
                 .map(|rail| rail.normal)
                 .collect();
             if !has_balanced_perimeter_coverage(&normals) {
@@ -946,8 +946,10 @@ impl InternalGasket<'_> {
                     .into(),
             );
         }
-        let bottom_cnc = *part_method(self.config, "bottom") == PlateMethod::Cnc;
-        let top_cnc = *part_method(self.config, "top-case") == PlateMethod::Cnc;
+        let bottom_cnc = *crate::mechanical::rules::body_process_method(self.config, "bottom")
+            == PlateMethod::Cnc;
+        let top_cnc = *crate::mechanical::rules::body_process_method(self.config, "top-case")
+            == PlateMethod::Cnc;
         let rails = out
             .gasket_outputs
             .as_ref()

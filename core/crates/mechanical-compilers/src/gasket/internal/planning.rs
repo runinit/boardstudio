@@ -1,135 +1,40 @@
 use super::super::shared::*;
 use super::constants::*;
-use super::envelope::{closure_land, magnet_land};
 use super::perimeter_fit::{
     build_region, check_outline_staleness, format_fit_error, nearest_ring_index,
     remaining_wall_failure, resolve_saved_track_candidate,
 };
 use super::placement;
 use super::state::InternalGasket;
-use super::tabs::{candidates, reflect};
+use super::tabs::reflect;
 use super::validation::remaining_wall;
 use crate::compilers::shared::CompiledEnclosure;
-use crate::geometry2d::{
-    add, distance, overlaps, points_bounds, polygon_within_contours as contained, regular_polygon,
-    scale, sub,
-};
+use crate::geometry2d::{distance, overlaps, polygon_within_contours as contained};
 use crate::mechanical::inputs;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 
 pub(super) type PlacedSupport = (String, Candidate, f64, f64);
 
-struct ClosureMismatch {
-    stage: u8,
-    normal_err: f64,
-    along_abs: f64,
-    detail: String,
+/// Trailing `:N` slot index of a gasket support id.
+fn support_slot(id: &str) -> Option<usize> {
+    id.rsplit_once(':').and_then(|(_, n)| n.parse().ok())
 }
 
-pub(super) fn magnet_pocket_dims(closure: &CaseClosureSpec) -> Option<(f64, f64, u32)> {
-    match closure {
-        CaseClosureSpec::Magnets {
-            diameter_mm,
-            depth_mm,
-            min_per_half,
-            ..
-        } => Some((
-            diameter_mm + MAGNET_POCKET_ALLOWANCE_MM,
-            *depth_mm,
-            *min_per_half,
-        )),
-        _ => None,
-    }
-}
-
-pub(super) fn magnet_land_half_mm(pocket_diameter: f64, clearance: f64) -> f64 {
-    pocket_diameter / 2. + MAGNET_MIN_WALL_MM + clearance
-}
-
-pub(super) fn magnet_center_at(c: &Candidate, rail_inner: f64, land_half: f64) -> Vec2 {
-    add(c.at, scale(c.normal, rail_inner + land_half))
-}
-
-pub(super) fn magnet_pocket_disc_at(
-    c: &Candidate,
-    rail_inner: f64,
-    land_half: f64,
-    pocket_diameter: f64,
-) -> Vec<Vec2> {
-    regular_polygon(
-        magnet_center_at(c, rail_inner, land_half),
-        pocket_diameter / 2.,
-        pocket_diameter / 2.,
-        16,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn valid_closure_candidates(
-    ring: &Contour,
-    outer_half: &[Contour],
-    base_rings: &[Contour],
-    carrier: GasketCarrier,
-    clearance: f64,
-    tolerance: f64,
-    caps: &[Vec<Vec2>],
-    land_half: f64,
-    land_poly: &dyn Fn(&Candidate, f64, f64) -> Vec<Vec2>,
-    wall_ok: &dyn Fn(&Candidate) -> bool,
-) -> Vec<Candidate> {
-    let closure_ring = placement::closure_ring(ring);
-    let cap_bounds: Vec<(Vec2, Vec2)> = caps.iter().map(|cap| points_bounds(cap)).collect();
-    candidates(&closure_ring, land_half + 1.)
-        .into_iter()
-        .filter(|c| {
-            let land = land_poly(c, 0., tolerance);
-            if !contained(&land, outer_half)
-                || overlaps(&land, &ring.points)
-                || (carrier == GasketCarrier::Plate
-                    && base_rings
-                        .iter()
-                        .any(|r| overlaps(&land_poly(c, clearance, 0.), &r.points)))
-            {
-                return false;
-            }
-            let (land_min, land_max) = points_bounds(&land);
-            let hits_cap = caps
-                .iter()
-                .zip(cap_bounds.iter())
-                .any(|(cap, (cap_min, cap_max))| {
-                    land_min.x < cap_max.x
-                        && land_max.x > cap_min.x
-                        && land_min.y < cap_max.y
-                        && land_max.y > cap_min.y
-                        && overlaps(&land, cap)
-                });
-            !hits_cap && wall_ok(c)
-        })
-        .collect()
-}
-
-/// Per-closure-architecture parameters for the shared region-resolution
-/// engine below..
-/// Screws and magnets share the region-resolution skeleton (candidate
-/// filtering, saved-mount matching, keepout filtering, slot filling) and
-/// differ only in land geometry, site counts, and diagnostic labels.
-struct ClosureSitePolicy<'a> {
-    slot_offset: &'a dyn Fn(&str) -> f64,
-    prefix_kind: &'static str,
-    land_half: f64,
-    hole_diameter: f64,
-    /// Extra minimum site count on top of the spacing-driven count
-    /// (magnet per-half minimum; `0.0` for screws).
-    min_count: f64,
-    too_many_label: &'static str,
-    no_layout_label: &'static str,
-    land_poly: &'a dyn Fn(&Candidate, f64, f64) -> Vec<Vec2>,
-    center: &'a dyn Fn(&Candidate) -> Vec2,
-    /// Extra per-candidate wall check (magnet pocket wall; always true
-    /// for screws).
-    wall_ok: &'a dyn Fn(&Candidate) -> bool,
+/// Variable fields for [`InternalGasket::build_support`]; Z band, thickness,
+/// and the candidate pose are filled from resolved state.
+#[derive(Default)]
+struct SupportSpec {
+    id: String,
+    region_id: String,
+    outline_key: String,
+    length: f64,
+    width: f64,
+    fit_error: Option<String>,
+    placement: Option<GasketPlacement>,
+    pair_id: Option<String>,
+    mirror_axis: Option<f64>,
+    unlinked: bool,
 }
 
 /// Exact reason a gasket support candidate fails [`InternalGasket::valid_support`].
@@ -172,614 +77,39 @@ impl InternalGasket<'_> {
     }
 
     pub(super) fn pocket(&self, c: &Candidate, length: f64, width: f64) -> Vec<Vec2> {
+        self.pocket_with_extra(c, length, width, 0.)
+    }
+
+    /// Support pocket rectangle, extended lengthwise by `extra_length`.
+    pub(super) fn pocket_with_extra(
+        &self,
+        c: &Candidate,
+        length: f64,
+        width: f64,
+        extra_length: f64,
+    ) -> Vec<Vec2> {
         rectangle(
             c,
-            length + 2. * TAB_MARGIN + 2. * self.env.clearance,
+            length + 2. * TAB_MARGIN + 2. * self.env.clearance + extra_length,
             ROOT_OVERLAP,
             self.env.pad_inner + width + TAB_MARGIN + self.env.clearance,
         )
     }
 
-    pub(super) fn is_magnets(&self) -> bool {
-        matches!(self.closure, CaseClosureSpec::Magnets { .. })
-    }
-
-    /// Whether a saved closure is fixed to its authored position: every screw
-    /// closure is, and magnets only when pinned.
-    fn closure_is_fixed_saved(&self, id: &str) -> bool {
-        !self.is_magnets()
-            || self
-                .config
-                .pinned_closure_mount_ids
-                .as_ref()
-                .is_none_or(|pinned| pinned.iter().any(|pinned| pinned == id))
-    }
-
-    pub(super) fn is_magnetic_rails(&self) -> bool {
-        matches!(self.closure, CaseClosureSpec::MagneticRails { .. })
-    }
-
-    /// Magnet pocket diameter (magnet + glue/fit allowance), pocket depth,
-    /// and per-half minimum site count.
-    pub(super) fn magnet_pocket(&self) -> Option<(f64, f64, u32)> {
-        magnet_pocket_dims(self.closure)
-    }
-
-    fn magnet_land_half(&self) -> f64 {
-        let pocket_diameter = self
-            .magnet_pocket()
-            .map(|(diameter, _, _)| diameter)
-            .unwrap_or(0.);
-        magnet_land_half_mm(pocket_diameter, self.env.clearance)
-    }
-
-    pub(super) fn magnet_center(&self, c: &Candidate) -> Vec2 {
-        magnet_center_at(c, self.env.rail_inner, self.magnet_land_half())
-    }
-
-    /// Closure-rail footprint for either closure architecture (screw lands or
-    /// magnet rail blocks).
-    pub(super) fn closure_land_poly(
+    /// Whether `candidate`'s pocket overlaps any pocket already in `placed`.
+    pub(super) fn overlaps_placed_pocket(
         &self,
-        c: &Candidate,
-        extra_width: f64,
-        outer_inset: f64,
-    ) -> Vec<Vec2> {
-        if self.is_magnets() {
-            magnet_land(
-                c,
-                self.env,
-                self.magnet_land_half(),
-                extra_width,
-                outer_inset,
-            )
-        } else {
-            closure_land(c, self.env, extra_width, outer_inset)
-        }
+        candidate: &Candidate,
+        length: f64,
+        width: f64,
+        placed: &[PlacedSupport],
+    ) -> bool {
+        let pocket = self.pocket(candidate, length, width);
+        placed.iter().any(|(_, other, other_length, other_width)| {
+            overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
+        })
     }
 
-    /// Evaluates one candidate closure site against a saved mount through all
-    /// matcher stages in order. Returns `Ok((normal_err, along_abs, placed))`
-    /// when every check passes, or `Err(ClosureMismatch)` naming the first
-    /// failing stage.
-    fn evaluate_closure_candidate(
-        &self,
-        mount: &Mount,
-        c: &Candidate,
-        policy: &ClosureSitePolicy<'_>,
-        land_half: f64,
-    ) -> Result<(f64, f64, Candidate), ClosureMismatch> {
-        let max_radial_shift = self.env.outer_offset.max(land_half * 2.);
-        let delta = sub(mount.at, (policy.center)(c));
-        let normal_err = (delta.x * c.normal.x + delta.y * c.normal.y).abs();
-        let along = delta.x * c.tangent.x + delta.y * c.tangent.y;
-        let along_abs = along.abs();
-        let fail = |stage: u8, detail: String| {
-            Err(ClosureMismatch {
-                stage,
-                normal_err,
-                along_abs,
-                detail,
-            })
-        };
-        if self.is_magnets() {
-            let from_ring = sub(mount.at, c.at);
-            if from_ring.x * c.normal.x + from_ring.y * c.normal.y <= 0. {
-                return fail(
-                    0,
-                    "the mount lies inside the case ring instead of outboard of it".into(),
-                );
-            }
-            if normal_err > max_radial_shift {
-                return fail(
-                    1,
-                    format!(
-                        "the mount is {normal_err:.1} mm off the magnet track (limit {max_radial_shift:.1} mm)"
-                    ),
-                );
-            }
-        } else if normal_err > 1e-2 {
-            return fail(
-                1,
-                format!("the mount is {normal_err:.2} mm off the closure track"),
-            );
-        }
-        if along_abs > 0.51 {
-            return fail(
-                2,
-                format!(
-                    "the mount is {along_abs:.1} mm along the track from the nearest closure site"
-                ),
-            );
-        }
-        let mut placed = c.clone();
-        placed.at = add(c.at, scale(c.tangent, along));
-        let land = (policy.land_poly)(&placed, 0., self.settings.tolerance);
-        if !contained(&land, self.outer) {
-            return fail(
-                3,
-                "the closure land leaves the case outline at the nearest site".into(),
-            );
-        }
-        if !(policy.wall_ok)(&placed) {
-            return fail(
-                4,
-                "the magnet pocket leaves too little wall at the nearest site".into(),
-            );
-        }
-        if !self.clears_keepouts(&land, Some(&mount.id)) {
-            return fail(
-                5,
-                "the closure land overlaps a component keepout at the nearest site".into(),
-            );
-        }
-        Ok((normal_err, along_abs, placed))
-    }
-
-    /// Why a saved closure mount matches no current candidate site. Every
-    /// candidate runs [`Self::evaluate_closure_candidate`], and the candidate
-    /// that progressed furthest (ties: smaller normal error, then smaller
-    /// along-track offset) names the cause.
-    fn saved_closure_mismatch_detail(
-        &self,
-        mount: &Mount,
-        available: &[Candidate],
-        policy: &ClosureSitePolicy<'_>,
-        land_half: f64,
-    ) -> String {
-        self.saved_closure_mismatch_detail_of(mount, available.iter(), policy, land_half)
-    }
-
-    /// [`Self::saved_closure_mismatch_detail`] over candidates from any number
-    /// of regions, so an unresolved closure can name the best mismatch once.
-    fn saved_closure_mismatch_detail_of<'a>(
-        &self,
-        mount: &Mount,
-        candidates: impl Iterator<Item = &'a Candidate>,
-        policy: &ClosureSitePolicy<'_>,
-        land_half: f64,
-    ) -> String {
-        candidates
-            .map(
-                |c| match self.evaluate_closure_candidate(mount, c, policy, land_half) {
-                    Err(failure) => failure,
-                    Ok((normal_err, along_abs, _)) => ClosureMismatch {
-                        stage: 6,
-                        normal_err,
-                        along_abs,
-                        detail: "the mount no longer aligns with any closure site on this region"
-                            .into(),
-                    },
-                },
-            )
-            .max_by(|a, b| {
-                a.stage
-                    .cmp(&b.stage)
-                    .then_with(|| b.normal_err.total_cmp(&a.normal_err))
-                    .then_with(|| b.along_abs.total_cmp(&a.along_abs))
-            })
-            .map_or_else(
-                || "no closure sites fit the current outline, openings, and clearance".into(),
-                |m| m.detail,
-            )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resolve_closure_region(
-        &self,
-        index: usize,
-        available: &[Candidate],
-        closures: &mut Vec<(String, Candidate)>,
-        prefix: &str,
-        policy: &ClosureSitePolicy<'_>,
-        gap_scale: f64,
-    ) -> Result<(), String> {
-        let ring = &self.rings[index];
-        let id = region_id(self.document, &self.config.board_id, ring, index);
-        let land_half = policy.land_half;
-        let saved_for_region: Vec<&Mount> = self
-            .config
-            .active_closure_mounts()
-            .filter(|closure| {
-                let m = &closure.mount;
-                self.closure_is_fixed_saved(&m.id)
-                    && (closure.region_id.as_deref() == Some(id.as_str())
-                        || (closure.region_id.is_none()
-                            && !closures.iter().any(|(id, _)| *id == m.id)
-                            && available.iter().any(|c| {
-                                self.evaluate_closure_candidate(m, c, policy, land_half)
-                                    .is_ok()
-                            })))
-            })
-            .map(|closure| &closure.mount)
-            .collect();
-        let mut fixed_in_region = 0usize;
-        for mount in &saved_for_region {
-            let matched = if self.is_magnets() {
-                available
-                    .iter()
-                    .filter_map(|c| {
-                        self.evaluate_closure_candidate(mount, c, policy, land_half)
-                            .ok()
-                    })
-                    .min_by(|(na, aa, _), (nb, ab, _)| {
-                        na.total_cmp(nb).then_with(|| aa.total_cmp(ab))
-                    })
-                    .map(|(_, _, placed)| placed)
-            } else {
-                available
-                    .iter()
-                    .filter_map(|c| {
-                        self.evaluate_closure_candidate(mount, c, policy, land_half)
-                            .ok()
-                    })
-                    .next()
-                    .map(|(_, _, placed)| placed)
-            };
-            let Some(candidate) = matched else {
-                let detail =
-                    self.saved_closure_mismatch_detail(mount, available, policy, land_half);
-                return Err(format!(
-                    "Closure {} no longer fits its fixed position ({detail}); move it explicitly or change the hardware/clearance.",
-                    mount.id
-                ));
-            };
-            closures.push((mount.id.clone(), candidate));
-            fixed_in_region += 1;
-        }
-        if !self.is_magnets() && fixed_in_region > 0 {
-            return Ok(());
-        }
-        let (_, perimeter) = ring_edges(ring);
-        // Site pairs keep opposite rails balanced; magnetic closure honors
-        // its per-half minimum on top of the spacing-driven count.
-        let closure_count = ((perimeter / (2. * CLOSURE_SPACING_MM)).ceil() * 2.)
-            .max(4.)
-            .max(policy.min_count) as usize;
-        if closure_count > MAX_AUTOMATIC_CLOSURES {
-            return Err(format!(
-                "Case region {id} needs more than {MAX_AUTOMATIC_CLOSURES} automatic {}; split the case into smaller regions.",
-                policy.too_many_label
-            ));
-        }
-        let remaining = closure_count.saturating_sub(fixed_in_region);
-        if remaining == 0 {
-            return Ok(());
-        }
-        let clear_extra = if self.is_magnets() {
-            self.env.clearance.max(1.)
-        } else {
-            1.
-        };
-        let tab_pockets: Vec<(Vec<Vec2>, (Vec2, Vec2))> = self
-            .pcb_tabs
-            .iter()
-            .map(|tab| {
-                let pocket = self.tab_fit_pocket(&tab.candidate, tab.length, tab.width);
-                let bounds = points_bounds(&pocket);
-                (pocket, bounds)
-            })
-            .collect();
-        let mut available: Vec<_> = available
-            .iter()
-            .cloned()
-            .filter_map(|candidate| {
-                let land = (policy.land_poly)(&candidate, 0., self.settings.tolerance);
-                if !self.clears_keepouts(&land, None) {
-                    return None;
-                }
-                if !tab_pockets.is_empty() {
-                    let fit_land = (policy.land_poly)(&candidate, self.env.clearance, 0.);
-                    let (fit_min, fit_max) = points_bounds(&fit_land);
-                    let hits_pocket = tab_pockets.iter().any(|(pocket, (min, max))| {
-                        fit_min.x < max.x
-                            && fit_max.x > min.x
-                            && fit_min.y < max.y
-                            && fit_max.y > min.y
-                            && overlaps(&fit_land, pocket)
-                    });
-                    if hits_pocket {
-                        return None;
-                    }
-                }
-                let expanded_land = (policy.land_poly)(&candidate, clear_extra, 0.);
-                Some((candidate, expanded_land))
-            })
-            .collect();
-        let end_search_radius = if closure_count == 4 {
-            f64::INFINITY
-        } else {
-            CLOSURE_END_PREFERENCE_MM
-        };
-        let minimum_anchor_gap = (0.5 * gap_scale) / closure_count as f64;
-        // Prune against each selected land once, retaining the original
-        // candidate order and the exact contact test for every remaining site.
-        let clear_land =
-            |available: &mut Vec<(Candidate, Vec<Vec2>)>, other_id: &str, other: &Candidate| {
-                let same_region = other_id.starts_with(prefix);
-                let occupied = (policy.land_poly)(other, clear_extra, 0.);
-                available.retain(|(candidate, land)| {
-                    !(same_region
-                        && anchor_distance(candidate.anchor, other.anchor) < minimum_anchor_gap
-                        || overlaps(land, &occupied))
-                });
-            };
-        for (id, candidate) in closures.iter() {
-            clear_land(&mut available, id, candidate);
-        }
-        let closure_ring = placement::closure_ring(ring);
-        let placement = placement::ClosurePlacement::new(&closure_ring);
-        let mut next_slot = 0usize;
-        for step in 0..remaining {
-            while closures
-                .iter()
-                .any(|(existing, _)| *existing == format!("{prefix}{next_slot}"))
-            {
-                next_slot += 1;
-            }
-            let target = ((next_slot % closure_count) as f64 + (policy.slot_offset)(&id))
-                / closure_count as f64;
-            let candidate = placement
-                .select(
-                    available.iter().map(|(candidate, _)| candidate),
-                    land_half + 1.,
-                    target,
-                    end_search_radius,
-                )
-                .ok_or_else(|| {
-                    format!(
-                        "No independent {} fits {id}; increase perimeter clearance or move openings.",
-                        policy.no_layout_label
-                    )
-                })?;
-            let id = format!("{prefix}{next_slot}");
-            next_slot += 1;
-            if step + 1 < remaining {
-                clear_land(&mut available, &id, &candidate);
-            }
-            closures.push((id, candidate));
-        }
-        Ok(())
-    }
-
-    fn resolve_closures_with_policy(
-        &self,
-        caps: &[Vec<Vec2>],
-        out: &mut CompiledEnclosure,
-        policy: &ClosureSitePolicy<'_>,
-    ) -> Result<Vec<(String, Candidate)>, String> {
-        // Test containment against each region's own outer half only: the
-        // candidate ring already traces `rings[index]`, so other halves can
-        // never contain its lands. The candidates do not depend on the slot
-        // offset, so they are computed once and published before any saved
-        // closure is matched: a closure that no longer fits still leaves the
-        // placement editor eligible sites to snap it back onto.
-        let available_by_region: Vec<Vec<Candidate>> = self
-            .rings
-            .iter()
-            .zip(self.outer)
-            .map(|(ring, outer_half)| {
-                valid_closure_candidates(
-                    ring,
-                    std::slice::from_ref(outer_half),
-                    self.base_rings,
-                    self.carrier,
-                    self.env.clearance,
-                    self.settings.tolerance,
-                    caps,
-                    policy.land_half,
-                    policy.land_poly,
-                    policy.wall_ok,
-                )
-            })
-            .collect();
-        out.gasket_outputs
-            .get_or_insert_with(Default::default)
-            .closure_sites = available_by_region
-            .iter()
-            .enumerate()
-            .flat_map(|(index, available)| {
-                let region = region_id(
-                    self.document,
-                    &self.config.board_id,
-                    &self.rings[index],
-                    index,
-                );
-                available.iter().map(move |c| MechanicalClosureSite {
-                    region_id: region.clone(),
-                    center: (policy.center)(c),
-                    tangent: c.tangent,
-                    normal: c.normal,
-                })
-            })
-            .collect();
-        let mut closures: Vec<(String, Candidate)> = vec![];
-        // The region each resolved closure belongs to, parallel to `closures`.
-        let mut closure_regions: Vec<String> = vec![];
-        for (index, available) in available_by_region.iter().enumerate() {
-            let ring = &self.rings[index];
-            let id = region_id(self.document, &self.config.board_id, ring, index);
-            let prefix = format!("{}:{id}:", policy.prefix_kind);
-            let base = (policy.slot_offset)(&id);
-            let mut failure: Option<String> = None;
-            'search: for gap_scale in [1.0, 0.5] {
-                for offset in [base, base + 0.5, base + 0.25, base + 0.75] {
-                    let shadow = ClosureSitePolicy {
-                        slot_offset: &|_: &str| offset,
-                        ..*policy
-                    };
-                    let checkpoint = closures.len();
-                    match self.resolve_closure_region(
-                        index,
-                        available,
-                        &mut closures,
-                        &prefix,
-                        &shadow,
-                        gap_scale,
-                    ) {
-                        Ok(()) => {
-                            failure = None;
-                            break 'search;
-                        }
-                        Err(err) => {
-                            closures.truncate(checkpoint);
-                            failure = Some(err);
-                        }
-                    }
-                }
-            }
-            if let Some(err) = failure {
-                return Err(err);
-            }
-            closure_regions.resize(closures.len(), id);
-        }
-        if let Some(closure) = self
-            .config
-            .active_closure_mounts()
-            .filter(|closure| self.closure_is_fixed_saved(&closure.mount.id))
-            .find(|closure| {
-                if closure.region_id.is_some() {
-                    !closures.iter().any(|(id, _)| *id == closure.mount.id)
-                } else {
-                    // A region-less closure is resolved when a region accepts
-                    // it. A generated site can reuse its id, so test the mount
-                    // against the published candidates instead of the ids.
-                    !available_by_region.iter().any(|available| {
-                        available.iter().any(|candidate| {
-                            self.evaluate_closure_candidate(
-                                &closure.mount,
-                                candidate,
-                                policy,
-                                policy.land_half,
-                            )
-                            .is_ok()
-                        })
-                    })
-                }
-            })
-        {
-            if closure.region_id.is_some() {
-                return Err("An established closure references an unresolved case region; explicitly convert or reset closures.".into());
-            }
-            // A fixed saved closure that matches no region is a fixed-position
-            // failure, not an unplaced hand-added closure: name the mismatch so
-            // the user knows to move it rather than re-place it from scratch.
-            let detail = self.saved_closure_mismatch_detail_of(
-                &closure.mount,
-                available_by_region.iter().flatten(),
-                policy,
-                policy.land_half,
-            );
-            return Err(format!(
-                "Closure {} no longer fits its fixed position ({detail}); move it explicitly or change the hardware/clearance.",
-                closure.mount.id
-            ));
-        }
-        for (index, (id, c)) in closures.iter().enumerate() {
-            if closures[..index].iter().any(|(other_id, other)| {
-                id == other_id
-                    || overlaps(
-                        &(policy.land_poly)(c, self.env.clearance, 0.),
-                        &(policy.land_poly)(other, self.env.clearance, 0.),
-                    )
-            }) {
-                return Err(format!("Closure {id} conflicts with another closure land."));
-            }
-        }
-        let kind = if self.is_magnets() {
-            ClosureMountKind::Magnet
-        } else {
-            ClosureMountKind::GasketScrew
-        };
-        out.suggested_mounts = Some(
-            closures
-                .iter()
-                .zip(closure_regions)
-                .map(|((id, c), region)| {
-                    let at = if self.is_magnets() {
-                        (policy.center)(c)
-                    } else {
-                        self.config
-                            .closure_mounts
-                            .iter()
-                            .flatten()
-                            .find(|closure| closure.mount.id == *id)
-                            .map_or_else(|| (policy.center)(c), |closure| closure.mount.at)
-                    };
-                    ClosureMount {
-                        kind,
-                        region_id: Some(region),
-                        mount: Mount {
-                            id: id.clone(),
-                            at,
-                            kind: MountKind::Hole,
-                            hole_diameter: policy.hole_diameter,
-                            boss_diameter: Some(2. * policy.land_half),
-                            height: None,
-                        },
-                    }
-                })
-                .collect(),
-        );
-        Ok(closures)
-    }
-
-    pub(super) fn resolve_closures(
-        &mut self,
-        caps: &[Vec<Vec2>],
-        slot_offset: &dyn Fn(&str) -> f64,
-        out: &mut CompiledEnclosure,
-    ) -> Result<(), String> {
-        if self.is_magnetic_rails() {
-            self.closures.clear();
-            out.suggested_mounts = Some(Vec::new());
-            out.gasket_outputs
-                .get_or_insert_with(Default::default)
-                .closure_sites
-                .clear();
-            return Ok(());
-        }
-        self.closures = if self.is_magnets() {
-            let Some((pocket_diameter, _, min_per_half)) = self.magnet_pocket() else {
-                return Err("Magnetic closure needs magnet dimensions.".into());
-            };
-            let land_half = self.magnet_land_half();
-            let policy = ClosureSitePolicy {
-                slot_offset,
-                prefix_kind: "magnet",
-                land_half,
-                hole_diameter: pocket_diameter,
-                min_count: min_per_half as f64,
-                too_many_label: "magnet sites",
-                no_layout_label: "magnet layout",
-                land_poly: &|c, extra, tol| self.closure_land_poly(c, extra, tol),
-                center: &|c| self.magnet_center(c),
-                wall_ok: &|c| {
-                    let disc =
-                        magnet_pocket_disc_at(c, self.env.rail_inner, land_half, pocket_diameter);
-                    remaining_wall(&disc, self.outer) + 1e-9
-                        >= self.env.groove_inner_offset + MAGNET_MIN_WALL_MM
-                },
-            };
-            self.resolve_closures_with_policy(caps, out, &policy)?
-        } else {
-            let env = self.env;
-            let policy = ClosureSitePolicy {
-                slot_offset,
-                prefix_kind: "closure",
-                land_half: env.closure_radius,
-                hole_diameter: self.settings.hardware.hole_diameter,
-                min_count: 0.0,
-                too_many_label: "closure screws",
-                no_layout_label: "closure layout",
-                land_poly: &|c, extra, tol| closure_land(c, env, extra, tol),
-                center: &|c| add(c.at, scale(c.normal, env.front + env.closure_radius)),
-                wall_ok: &|_| true,
-            };
-            self.resolve_closures_with_policy(caps, out, &policy)?
-        };
-        Ok(())
-    }
     fn valid_support(
         &self,
         candidate: &Candidate,
@@ -791,15 +121,13 @@ impl InternalGasket<'_> {
             .is_none()
     }
 
-    fn tab_fit_pocket(&self, candidate: &Candidate, length: f64, width: f64) -> Vec<Vec2> {
-        let clearance = self.env.clearance;
-        let pocket_outer = self.env.pad_inner + width + TAB_MARGIN + clearance;
-        rectangle(
-            candidate,
-            length + 2. * TAB_MARGIN + 2. * clearance + 1.,
-            ROOT_OVERLAP,
-            pocket_outer,
-        )
+    pub(super) fn tab_fit_pocket(
+        &self,
+        candidate: &Candidate,
+        length: f64,
+        width: f64,
+    ) -> Vec<Vec2> {
+        self.pocket_with_extra(candidate, length, width, 1.)
     }
 
     /// Exact reason a support candidate fails, or `None` when it fits. The
@@ -967,12 +295,7 @@ impl InternalGasket<'_> {
                         &failure.describe(),
                         "shorten it or move it clear of corners, closures and other supports.",
                     ))
-                } else if chosen.iter().any(|(_, other, other_length, other_width)| {
-                    overlaps(
-                        &self.pocket(&c, length, width),
-                        &self.pocket(other, *other_length, *other_width),
-                    )
-                }) {
+                } else if self.overlaps_placed_pocket(&c, length, width, chosen) {
                     Some("Gasket overlaps another support; shorten or move it.".to_string())
                 } else {
                     None
@@ -1022,10 +345,9 @@ impl InternalGasket<'_> {
             fit_error = Some("Gasket dimensions must be finite.".into());
             occupies_track = false;
         }
-        out.gasket_outputs
-            .get_or_insert_with(Default::default)
-            .supports
-            .push(MechanicalGasketSupport {
+        let support = self.build_support(
+            &candidate,
+            SupportSpec {
                 fit_error,
                 placement: Some(if saved.is_some() {
                     GasketPlacement::User
@@ -1035,22 +357,43 @@ impl InternalGasket<'_> {
                 id: support_id.clone(),
                 region_id: region.id.clone(),
                 outline_key: region.key.clone(),
-                anchor: candidate.anchor,
-                at: candidate.at,
-                tangent: candidate.tangent,
-                normal: candidate.normal,
                 length,
                 width,
-                z: self.env.contact,
-                thickness: self.env.compressed,
-                pair_id: None,
-                mirror_axis: None,
                 unlinked: saved.is_some_and(|s| s.unlinked),
-            });
+                ..SupportSpec::default()
+            },
+        );
+        out.gasket_outputs
+            .get_or_insert_with(Default::default)
+            .supports
+            .push(support);
         if occupies_track {
             chosen.push((support_id, candidate, length, width));
         }
         Ok(())
+    }
+
+    /// Assemble a resolved support record, filling the envelope-derived Z band
+    /// and thickness.
+    fn build_support(&self, candidate: &Candidate, spec: SupportSpec) -> MechanicalGasketSupport {
+        MechanicalGasketSupport {
+            fit_error: spec.fit_error,
+            placement: spec.placement,
+            id: spec.id,
+            region_id: spec.region_id,
+            outline_key: spec.outline_key,
+            anchor: candidate.anchor,
+            at: candidate.at,
+            tangent: candidate.tangent,
+            normal: candidate.normal,
+            length: spec.length,
+            width: spec.width,
+            z: self.env.contact,
+            thickness: self.env.compressed,
+            pair_id: spec.pair_id,
+            mirror_axis: spec.mirror_axis,
+            unlinked: spec.unlinked,
+        }
     }
 
     fn plan_region(
@@ -1083,11 +426,10 @@ impl InternalGasket<'_> {
             .collect();
         // A linked support retains its member ID after being assigned to a
         // different region. Its suffix still reserves that region's slot.
-        let slot_of = |id: &str| {
-            id.rsplit_once(':')
-                .and_then(|(_, n)| n.parse::<usize>().ok())
-        };
-        let linked_slots: Vec<_> = linked.iter().filter_map(|(id, _)| slot_of(id)).collect();
+        let linked_slots: Vec<_> = linked
+            .iter()
+            .filter_map(|(id, _)| support_slot(id))
+            .collect();
         let local: Vec<_> = foam
             .supports
             .iter()
@@ -1096,7 +438,7 @@ impl InternalGasket<'_> {
                     && s.placement != Some(GasketPlacement::Generated)
                     && !is_pcb_tab_support_id(&s.id)
             })
-            .filter(|s| !slot_of(&s.id).is_some_and(|slot| linked_slots.contains(&slot)))
+            .filter(|s| !support_slot(&s.id).is_some_and(|slot| linked_slots.contains(&slot)))
             .filter_map(|s| on_track(&region, s.anchor).map(|c| (s, c)))
             .collect();
         let pinned: Vec<_> = local
@@ -1133,9 +475,7 @@ impl InternalGasket<'_> {
                                 ),
                             )
                         })
-                        && !chosen.iter().any(|(_, other, other_length, other_width)| {
-                            overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
-                        })
+                        && !self.overlaps_placed_pocket(c, length, foam.width, chosen)
                         && !planned.iter().any(|(other, other_length)| {
                             overlaps(&pocket, &self.pocket(other, *other_length, foam.width))
                         })
@@ -1239,10 +579,10 @@ impl InternalGasket<'_> {
     /// resolved or synthesized tabs: each contact pad becomes one support, and
     /// pair-projected plate-tab supports do not apply (tabs mirror as parts).
     fn plan_pcb_tabs(&self, out: &mut CompiledEnclosure) -> Result<Vec<PlacedSupport>, String> {
+        let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
         let gasket_out = out.gasket_outputs.get_or_insert_with(Default::default);
-        for (index, ring) in self.rings.iter().enumerate() {
-            let id = region_id(self.document, &self.config.board_id, ring, index);
-            gasket_out.tracks.extend(placement::tracks(ring, &id));
+        for (ring, id) in self.rings.iter().zip(&region_ids) {
+            gasket_out.tracks.extend(placement::tracks(ring, id));
         }
         let mut chosen = Vec::new();
         for tab in self.pcb_tabs {
@@ -1252,7 +592,7 @@ impl InternalGasket<'_> {
                     tab.tab_id
                 ));
             };
-            let id = region_id(self.document, &self.config.board_id, ring, tab.region);
+            let id = &region_ids[tab.region];
             let key = outline_key(ring);
             let fit_error = if !tab.length.is_finite() || !tab.width.is_finite() {
                 Some("Gasket dimensions must be finite.".to_string())
@@ -1267,12 +607,7 @@ impl InternalGasket<'_> {
                     &failure.describe(),
                     "move the tab clear of corners, closures, and other tabs.",
                 ))
-            } else if chosen.iter().any(|(_, other, other_length, other_width)| {
-                overlaps(
-                    &self.pocket(&tab.candidate, tab.length, tab.width),
-                    &self.pocket(other, *other_length, *other_width),
-                )
-            }) {
+            } else if self.overlaps_placed_pocket(&tab.candidate, tab.length, tab.width, &chosen) {
                 Some(
                     "Gasket tab pocket overlaps another tab; move the tab clear of corners, closures, and other tabs."
                         .to_string(),
@@ -1280,29 +615,25 @@ impl InternalGasket<'_> {
             } else {
                 None
             };
-            let support_id = format!("{}:{}", id, tab.tab_id);
-            gasket_out.supports.push(MechanicalGasketSupport {
-                fit_error,
-                placement: Some(if tab.synthesized {
-                    GasketPlacement::Generated
-                } else {
-                    GasketPlacement::User
-                }),
-                id: support_id.clone(),
-                region_id: id,
-                outline_key: key,
-                anchor: tab.candidate.anchor,
-                at: tab.candidate.at,
-                tangent: tab.candidate.tangent,
-                normal: tab.candidate.normal,
-                length: tab.length,
-                width: tab.width,
-                z: self.env.contact,
-                thickness: self.env.compressed,
-                pair_id: None,
-                mirror_axis: None,
-                unlinked: false,
-            });
+            let support_id = format!("{id}:{}", tab.tab_id);
+            let support = self.build_support(
+                &tab.candidate,
+                SupportSpec {
+                    fit_error,
+                    placement: Some(if tab.synthesized {
+                        GasketPlacement::Generated
+                    } else {
+                        GasketPlacement::User
+                    }),
+                    id: support_id.clone(),
+                    region_id: id.clone(),
+                    outline_key: key,
+                    length: tab.length,
+                    width: tab.width,
+                    ..SupportSpec::default()
+                },
+            );
+            gasket_out.supports.push(support);
             chosen.push((support_id, tab.candidate.clone(), tab.length, tab.width));
         }
         gasket_out
@@ -1332,6 +663,7 @@ impl InternalGasket<'_> {
             let _ = projected;
             return self.plan_pcb_tabs(out);
         }
+        let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
         let mut chosen = Vec::new();
         for mut support in projected.iter().cloned() {
             // PCB-tab supports belong to GasketCarrier::Pcb; ignore them when
@@ -1352,27 +684,19 @@ impl InternalGasket<'_> {
                 .iter()
                 .enumerate()
                 .find_map(|(index, ring)| {
-                    let id = region_id(self.document, &self.config.board_id, ring, index);
+                    let id = &region_ids[index];
                     let slot = support
                         .id
                         .strip_prefix(&format!("{id}:"))?
                         .parse::<usize>()
                         .ok()?;
-                    (slot < limit).then(|| (id, outline_key(ring)))
+                    (slot < limit).then(|| (id.clone(), outline_key(ring)))
                 })
                 .or_else(|| {
-                    let slot = support
-                        .id
-                        .rsplit_once(':')
-                        .and_then(|(_, value)| value.parse::<usize>().ok())?;
+                    let slot = support_slot(&support.id)?;
                     (slot < limit).then_some(())?;
-                    nearest_ring_index(self.rings, support.at).map(|index| {
-                        let ring = &self.rings[index];
-                        (
-                            region_id(self.document, &self.config.board_id, ring, index),
-                            outline_key(ring),
-                        )
-                    })
+                    nearest_ring_index(self.rings, support.at)
+                        .map(|index| (region_ids[index].clone(), outline_key(&self.rings[index])))
                 });
             let Some((id, key)) = region else {
                 if support.fit_error.is_none() {
@@ -1419,12 +743,7 @@ impl InternalGasket<'_> {
         }
         // Placement prioritizes pinned supports; presentation keeps stable slot order.
         gasket_out.supports.sort_unstable_by(|a, b| {
-            let slot = |id: &str| {
-                id.rsplit(':')
-                    .next()
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .unwrap_or(0)
-            };
+            let slot = |id: &str| support_slot(id).unwrap_or(0);
             a.region_id
                 .cmp(&b.region_id)
                 .then_with(|| slot(&a.id).cmp(&slot(&b.id)))
@@ -1452,7 +771,7 @@ impl InternalGasket<'_> {
             for slot in 0..gasket_out
                 .supports
                 .iter()
-                .filter_map(|s| s.id.rsplit(':').next()?.parse::<usize>().ok())
+                .filter_map(|s| support_slot(&s.id))
                 .max()
                 .map_or(0, |slot| slot + 1)
             {
@@ -1590,677 +909,4 @@ impl InternalGasket<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::envelope::InternalEnvelope;
-    use super::super::placement;
-    use super::super::tabs::PcbTab;
-    use super::*;
-    use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-    use crate::test_support::{self, configuration, rect_points};
-
-    /// Synthetic single-region gasket over a 100×60 ring in an 8 mm outer
-    /// case; the bottom-edge candidate at anchor 0.15 fits by default.
-    struct FitHarness {
-        document: ProjectDoc,
-        config: MechanicalConfiguration,
-        settings: GasketSettings,
-        foam: GasketFoam,
-        compression: GasketCompressionSpec,
-        nominal: Vec<Contour>,
-        rings: Vec<Contour>,
-        base_rings: Vec<Contour>,
-        outer: Vec<Contour>,
-        top_opening: Vec<Contour>,
-        keepouts: KeepoutMap,
-        tabs: Vec<PcbTab>,
-        shell_openings: Vec<CaseOpening>,
-        env: InternalEnvelope,
-        closure_spec: CaseClosureSpec,
-        closures: Vec<(String, Candidate)>,
-        exclusions: Vec<Vec<Vec2>>,
-    }
-
-    impl FitHarness {
-        fn new() -> Self {
-            let config = configuration("board");
-            let keepouts = KeepoutMap::from_configuration(&config);
-            let architecture = EnclosureArchitecture::plate_tab_gasket_default();
-            let spec = GasketSpec::of(&architecture).expect("gasket architecture");
-            Self {
-                document: ProjectDoc::empty("doc", "Fixture"),
-                config,
-                settings: GasketSettings::resolve(spec),
-                foam: GasketFoam::resolve(spec, &[]),
-                compression: spec.compression.clone(),
-                nominal: Vec::new(),
-                rings: vec![test_support::rectangle(0.0, 0.0, 100.0, 60.0)],
-                base_rings: Vec::new(),
-                outer: vec![test_support::rectangle(-8.0, -8.0, 108.0, 68.0)],
-                top_opening: Vec::new(),
-                keepouts,
-                tabs: Vec::new(),
-                shell_openings: Vec::new(),
-                env: InternalEnvelope {
-                    compressed: 1.7,
-                    front: 4.0,
-                    o_ring_channel_offset: 0.0,
-                    rail_inner: 1.0,
-                    groove_inner_offset: 1.0,
-                    seam: 0.0,
-                    pad_inner: 2.0,
-                    contact: 1.8,
-                    floor_z: 0.0,
-                    bottom_z: 0.0,
-                    length: 0.0,
-                    boss_depth: 0.0,
-                    top_height: 0.0,
-                    boss_radius: 0.0,
-                    closure_radius: 3.0,
-                    cavity_offset: 0.0,
-                    outer_offset: 8.0,
-                    clearance: 0.3,
-                    carrier_bottom: 0.0,
-                    carrier_top: 0.0,
-                    parting: 0.0,
-                    wall: 0.0,
-                    travel_down: 0.0,
-                },
-                closure_spec: CaseClosureSpec::default_screws(),
-                closures: Vec::new(),
-                exclusions: Vec::new(),
-            }
-        }
-
-        fn gasket(&self) -> InternalGasket<'_> {
-            InternalGasket {
-                document: &self.document,
-                config: &self.config,
-                settings: &self.settings,
-                style: GasketStyle::PoronStrip,
-                carrier: GasketCarrier::Plate,
-                plate_mode: PlateMode::Plated,
-                closure: &self.closure_spec,
-                compression: &self.compression,
-                foam: &self.foam,
-                nominal: &self.nominal,
-                rings: &self.rings,
-                base_rings: &self.base_rings,
-                outer: &self.outer,
-                top_opening: &self.top_opening,
-                keepouts: &self.keepouts,
-                closures: self.closures.clone(),
-                user_rail_exclusions: self.exclusions.clone(),
-                suppressed_rail_ids: Vec::new(),
-                suppressed_rail_zones: Vec::new(),
-                pcb_tabs: &self.tabs,
-                shell_openings: &self.shell_openings,
-                accepted_contours: &self.base_rings,
-                two_piece: None,
-                env: &self.env,
-            }
-        }
-
-        fn region(&self) -> Region {
-            Region {
-                id: "board".into(),
-                key: outline_key(&self.rings[0]),
-                tracks: placement::tracks(&self.rings[0], "board"),
-            }
-        }
-
-        fn candidate(&self) -> Candidate {
-            on_track(&self.region(), 0.15).expect("bottom-edge candidate")
-        }
-
-        fn add_keepout(&mut self, points: Vec<Vec2>) {
-            self.keepouts
-                .add_with_z("part", KeepoutKind::ComponentBody, points, (-2.0, 2.0));
-        }
-    }
-
-    fn reason_of(harness: &FitHarness, candidate: &Candidate) -> Option<SupportFitFailure> {
-        let gasket = harness.gasket();
-        let reason = gasket.valid_support_reason(candidate, 20.0, 3.0, None);
-        assert_eq!(
-            gasket.valid_support(candidate, 20.0, 3.0, None),
-            reason.is_none(),
-            "bool wrapper matches the attributed reason"
-        );
-        reason
-    }
-
-    #[test]
-    fn support_fit_base_candidate_fits() {
-        let harness = FitHarness::new();
-        let candidate = harness.candidate();
-        assert!((candidate.at.x - 48.0).abs() < 1e-6 && candidate.at.y.abs() < 1e-6);
-        assert_eq!(reason_of(&harness, &candidate), None);
-    }
-
-    #[test]
-    fn support_fit_attributes_each_failure() {
-        let base = FitHarness::new();
-        let candidate = base.candidate();
-        let pocket = base.gasket().pocket(&candidate, 20.0, 3.0);
-
-        let mut top = FitHarness::new();
-        top.top_opening = vec![test_support::rectangle(40.0, -6.0, 56.0, -1.0)];
-        assert_eq!(
-            reason_of(&top, &candidate),
-            Some(SupportFitFailure::TopOpening)
-        );
-
-        let mut keepout = FitHarness::new();
-        keepout.add_keepout(rect_points(40.0, -6.0, 56.0, -1.0));
-        assert_eq!(
-            reason_of(&keepout, &candidate),
-            Some(SupportFitFailure::Keepout)
-        );
-
-        // A keepout overlapping only the tower (below the pocket) reports the
-        // same keepout reason.
-        let mut tower_keepout = FitHarness::new();
-        tower_keepout.add_keepout(rect_points(40.0, -7.9, 56.0, -6.1));
-        assert_eq!(
-            reason_of(&tower_keepout, &candidate),
-            Some(SupportFitFailure::Keepout)
-        );
-
-        let mut pcb = FitHarness::new();
-        pcb.base_rings = vec![test_support::rectangle(40.0, -9.0, 56.0, -3.0)];
-        assert_eq!(
-            reason_of(&pcb, &candidate),
-            Some(SupportFitFailure::PcbOutline)
-        );
-
-        let mut hole = FitHarness::new();
-        hole.nominal = vec![Contour {
-            points: rect_points(40.0, -2.0, 56.0, 1.0),
-            hole: true,
-        }];
-        assert_eq!(
-            reason_of(&hole, &candidate),
-            Some(SupportFitFailure::BoardHole)
-        );
-
-        let mut closure = FitHarness::new();
-        closure.closures = vec![("closure:x".into(), candidate.clone())];
-        assert_eq!(
-            reason_of(&closure, &candidate),
-            Some(SupportFitFailure::ClosureLand)
-        );
-
-        let mut rail = FitHarness::new();
-        rail.exclusions = vec![pocket];
-        assert_eq!(
-            reason_of(&rail, &candidate),
-            Some(SupportFitFailure::MagneticRail)
-        );
-
-        let mut outer = FitHarness::new();
-        outer.outer = vec![test_support::rectangle(-8.0, -5.0, 108.0, 68.0)];
-        assert_eq!(
-            reason_of(&outer, &candidate),
-            Some(SupportFitFailure::OuterContainment)
-        );
-
-        // The outer wall 1.7 mm from the pocket side clears containment but
-        // misses the 2.05 mm minimum wall.
-        let mut wall = FitHarness::new();
-        wall.outer = vec![test_support::rectangle(-8.0, -8.0, 61.0, 68.0)];
-        match reason_of(&wall, &candidate) {
-            Some(SupportFitFailure::RemainingWall {
-                remaining,
-                required,
-            }) => {
-                assert!((remaining - 1.7).abs() < 1e-6, "remaining {remaining}");
-                assert!((required - 2.05).abs() < 1e-9, "required {required}");
-            }
-            other => panic!("expected RemainingWall, got {other:?}"),
-        }
-
-        // A chamfered outer corner keeps every vertex-to-edge distance above
-        // the minimum wall but cuts the analytic wall buffer.
-        let mut buffer = FitHarness::new();
-        buffer.outer = vec![Contour {
-            points: vec![
-                Vec2 { x: -8.0, y: -8.0 },
-                Vec2 { x: 61.0, y: -8.0 },
-                Vec2 { x: 66.0, y: -3.0 },
-                Vec2 { x: 66.0, y: 68.0 },
-                Vec2 { x: -8.0, y: 68.0 },
-            ],
-            hole: false,
-        }];
-        assert_eq!(
-            reason_of(&buffer, &candidate),
-            Some(SupportFitFailure::WallBuffer)
-        );
-    }
-
-    #[test]
-    fn support_fit_descriptions_name_the_cause() {
-        for (failure, noun) in [
-            (SupportFitFailure::TopOpening, "bezel"),
-            (SupportFitFailure::Keepout, "keepout"),
-            (SupportFitFailure::PcbOutline, "PCB"),
-            (SupportFitFailure::BoardHole, "board hole"),
-            (SupportFitFailure::ClosureLand, "closure land"),
-            (SupportFitFailure::MagneticRail, "rail"),
-            (SupportFitFailure::OuterContainment, "case outline"),
-            (
-                SupportFitFailure::RemainingWall {
-                    remaining: 1.0,
-                    required: 2.0,
-                },
-                "wall",
-            ),
-            (SupportFitFailure::WallBuffer, "buffer"),
-        ] {
-            assert!(
-                failure.describe().contains(noun),
-                "{failure:?} names {noun}"
-            );
-        }
-    }
-
-    #[test]
-    fn resolve_slot_degrades_an_invalid_saved_anchor_to_a_fit_error() {
-        let mut harness = FitHarness::new();
-        let region = harness.region();
-        harness.foam.supports = vec![MechanicalGasketAnchor {
-            length: Some(20.0),
-            width: Some(3.0),
-            placement: Some(GasketPlacement::User),
-            id: "board:0".into(),
-            region_id: region.id.clone(),
-            outline_key: region.key.clone(),
-            anchor: 1.5,
-            unlinked: false,
-        }];
-        let gasket = harness.gasket();
-        let mut out = CompiledEnclosure::default();
-        let mut planned = Vec::new().into_iter();
-        let mut chosen = Vec::new();
-        gasket
-            .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut out)
-            .unwrap();
-        assert!(
-            chosen.is_empty(),
-            "a fallback placeholder reserves no track"
-        );
-        let supports = &out.gasket_outputs.as_ref().unwrap().supports;
-        assert_eq!(supports.len(), 1);
-        let support = &supports[0];
-        assert_eq!(support.id, "board:0");
-        assert!(
-            support
-                .fit_error
-                .as_deref()
-                .is_some_and(|message| message.contains("anchor")),
-            "degraded fit_error: {:?}",
-            support.fit_error
-        );
-
-        // A valid saved anchor still resolves cleanly.
-        let mut valid = FitHarness::new();
-        let region = valid.region();
-        valid.foam.supports = vec![MechanicalGasketAnchor {
-            length: Some(20.0),
-            width: Some(3.0),
-            placement: Some(GasketPlacement::User),
-            id: "board:0".into(),
-            region_id: region.id.clone(),
-            outline_key: region.key.clone(),
-            anchor: 0.15,
-            unlinked: false,
-        }];
-        let gasket = valid.gasket();
-        let mut out = CompiledEnclosure::default();
-        let mut planned = Vec::new().into_iter();
-        let mut chosen = Vec::new();
-        gasket
-            .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut out)
-            .unwrap();
-        assert_eq!(
-            out.gasket_outputs.as_ref().unwrap().supports[0].fit_error,
-            None
-        );
-
-        // A region without tracks cannot place even a fallback.
-        let mut trackless = FitHarness::new();
-        trackless.foam.supports = vec![MechanicalGasketAnchor {
-            length: Some(20.0),
-            width: Some(3.0),
-            placement: Some(GasketPlacement::User),
-            id: "board:0".into(),
-            region_id: "board".into(),
-            outline_key: "key".into(),
-            anchor: 1.5,
-            unlinked: false,
-        }];
-        let gasket = trackless.gasket();
-        let mut out = CompiledEnclosure::default();
-        let mut planned = Vec::new().into_iter();
-        let mut chosen = Vec::new();
-        let region = Region {
-            id: "board".into(),
-            key: "key".into(),
-            tracks: Vec::new(),
-        };
-        assert!(
-            gasket
-                .resolve_slot(&region, &mut planned, &mut chosen, 0, &mut out)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn invalid_saved_anchor_placeholder_does_not_overlap_valid_supports() {
-        let mut harness = FitHarness::new();
-        let region = harness.region();
-        let saved = |id: &str, anchor: f64| MechanicalGasketAnchor {
-            length: Some(20.0),
-            width: Some(3.0),
-            placement: Some(GasketPlacement::User),
-            id: id.into(),
-            region_id: region.id.clone(),
-            outline_key: region.key.clone(),
-            anchor,
-            unlinked: false,
-        };
-        // `1.15` falls back to the same track position as the valid `0.15`.
-        harness.foam.supports = vec![saved("board:0", 0.15), saved("board:1", 1.15)];
-        let gasket = harness.gasket();
-        let mut out = CompiledEnclosure::default();
-        let mut planned = Vec::new().into_iter();
-        let mut chosen = Vec::new();
-        for slot in [1, 0] {
-            gasket
-                .resolve_slot(&region, &mut planned, &mut chosen, slot, &mut out)
-                .unwrap();
-        }
-        let error = |id: &str| {
-            out.gasket_outputs
-                .as_ref()
-                .unwrap()
-                .supports
-                .iter()
-                .find(|support| support.id == id)
-                .and_then(|support| support.fit_error.clone())
-        };
-        assert!(error("board:1").is_some_and(|message| message.contains("anchor")));
-        assert_eq!(
-            error("board:0"),
-            None,
-            "no spurious overlap with the placeholder"
-        );
-        assert_eq!(
-            chosen
-                .iter()
-                .map(|(id, ..)| id.as_str())
-                .collect::<Vec<_>>(),
-            ["board:0"]
-        );
-    }
-
-    fn screw_policy<'a>(
-        land_poly: &'a dyn Fn(&Candidate, f64, f64) -> Vec<Vec2>,
-        center: &'a dyn Fn(&Candidate) -> Vec2,
-        wall_ok: &'a dyn Fn(&Candidate) -> bool,
-        slot_offset: &'a dyn Fn(&str) -> f64,
-    ) -> ClosureSitePolicy<'a> {
-        ClosureSitePolicy {
-            slot_offset,
-            prefix_kind: "closure",
-            land_half: 2.0,
-            hole_diameter: 2.2,
-            min_count: 0.0,
-            too_many_label: "closure screws",
-            no_layout_label: "closure layout",
-            land_poly,
-            center,
-            wall_ok,
-        }
-    }
-
-    fn mount_at(id: &str, at: Vec2) -> Mount {
-        Mount {
-            id: id.into(),
-            at,
-            kind: MountKind::Hole,
-            hole_diameter: 2.2,
-            boss_diameter: None,
-            height: None,
-        }
-    }
-
-    #[test]
-    fn saved_closure_mismatch_attributes_each_cause() {
-        let harness = FitHarness::new();
-        let candidate = harness.candidate();
-        let available = vec![candidate.clone()];
-        let land_poly = |c: &Candidate, _: f64, _: f64| rectangle(c, 4.0, 2.0, 2.0);
-        let center = |c: &Candidate| c.at;
-        let wall_ok = |_: &Candidate| true;
-        let slot_offset = |_: &str| 0.0;
-        let policy = screw_policy(&land_poly, &center, &wall_ok, &slot_offset);
-        let gasket = harness.gasket();
-        let detail =
-            |mount: &Mount| gasket.saved_closure_mismatch_detail(mount, &available, &policy, 2.0);
-
-        assert!(
-            gasket
-                .saved_closure_mismatch_detail(
-                    &mount_at("closure:x", Vec2 { x: 48.0, y: 0.0 }),
-                    &[],
-                    &policy,
-                    2.0
-                )
-                .contains("no closure sites")
-        );
-        assert!(
-            detail(&mount_at("closure:x", Vec2 { x: 48.0, y: -0.5 }))
-                .contains("off the closure track")
-        );
-        assert!(
-            detail(&mount_at("closure:x", Vec2 { x: 49.0, y: 0.0 })).contains("along the track")
-        );
-        // A mount matching every check in isolation falls back to the
-        // region-level diagnosis.
-        assert!(
-            detail(&mount_at("closure:x", Vec2 { x: 48.0, y: 0.0 })).contains("no longer aligns")
-        );
-
-        let mut keepout = FitHarness::new();
-        keepout.add_keepout(rect_points(46.0, -2.0, 50.0, 2.0));
-        assert!(
-            keepout
-                .gasket()
-                .saved_closure_mismatch_detail(
-                    &mount_at("closure:x", Vec2 { x: 48.0, y: 0.0 }),
-                    &available,
-                    &policy,
-                    2.0
-                )
-                .contains("keepout")
-        );
-
-        let mut tight = FitHarness::new();
-        tight.outer = vec![test_support::rectangle(0.0, 0.0, 1.0, 1.0)];
-        assert!(
-            tight
-                .gasket()
-                .saved_closure_mismatch_detail(
-                    &mount_at("closure:x", Vec2 { x: 48.0, y: 0.0 }),
-                    &available,
-                    &policy,
-                    2.0
-                )
-                .contains("leaves the case outline")
-        );
-
-        let mut magnets = FitHarness::new();
-        magnets.closure_spec = CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        };
-        let magnetic = magnets.gasket();
-        let magnet_center = |c: &Candidate| add(c.at, scale(c.normal, 7.0));
-        let magnet_policy = screw_policy(&land_poly, &magnet_center, &wall_ok, &slot_offset);
-        let magnetic_detail = |mount: &Mount| {
-            magnetic.saved_closure_mismatch_detail(mount, &available, &magnet_policy, 2.0)
-        };
-        assert!(
-            magnetic_detail(&mount_at("magnet:x", Vec2 { x: 48.0, y: 5.0 }))
-                .contains("inside the case ring")
-        );
-        assert!(
-            magnetic_detail(&mount_at("magnet:x", Vec2 { x: 48.0, y: -30.0 }))
-                .contains("off the magnet track")
-        );
-        assert!(
-            magnetic_detail(&mount_at("magnet:x", Vec2 { x: 49.0, y: -7.0 }))
-                .contains("along the track")
-        );
-
-        let wall_fails = |_: &Candidate| false;
-        let wall_policy = screw_policy(&land_poly, &magnet_center, &wall_fails, &slot_offset);
-        assert!(
-            magnetic
-                .saved_closure_mismatch_detail(
-                    &mount_at("magnet:x", Vec2 { x: 48.0, y: -7.0 }),
-                    &available,
-                    &wall_policy,
-                    2.0
-                )
-                .contains("too little wall")
-        );
-    }
-
-    #[test]
-    fn saved_closure_mismatch_blames_the_furthest_progressing_candidate() {
-        let land_poly = |c: &Candidate, _: f64, _: f64| rectangle(c, 4.0, 2.0, 2.0);
-        let center = |c: &Candidate| c.at;
-        let wall_ok = |_: &Candidate| true;
-        let slot_offset = |_: &str| 0.0;
-        let policy = screw_policy(&land_poly, &center, &wall_ok, &slot_offset);
-        let shifted = |base: &Candidate, at: Vec2| Candidate { at, ..base.clone() };
-
-        // Screws: the nearest-normal candidate fails along-track, while the
-        // other clears every check up to the keepout.
-        let mut keepout = FitHarness::new();
-        keepout.add_keepout(rect_points(46.0, -2.0, 50.0, 2.0));
-        let site = keepout.candidate();
-        let available = vec![shifted(&site, Vec2 { x: 46.0, y: 0.005 }), site.clone()];
-        let detail = keepout.gasket().saved_closure_mismatch_detail(
-            &mount_at("closure:x", Vec2 { x: 48.0, y: 0.005 }),
-            &available,
-            &policy,
-            2.0,
-        );
-        assert!(detail.contains("keepout"), "{detail}");
-
-        // Magnets: the nearest-normal candidate sits on the wrong side of the
-        // mount, while the other only misses along the track.
-        let mut magnets = FitHarness::new();
-        magnets.closure_spec = CaseClosureSpec::Magnets {
-            diameter_mm: 3.0,
-            depth_mm: 2.1,
-            step_height_mm: 3.0,
-            radial_clearance_mm: 0.15,
-            min_per_half: 4,
-        };
-        let site = magnets.candidate();
-        let available = vec![shifted(&site, Vec2 { x: 49.0, y: -0.6 }), site.clone()];
-        let detail = magnets.gasket().saved_closure_mismatch_detail(
-            &mount_at("magnet:x", Vec2 { x: 49.0, y: -0.5 }),
-            &available,
-            &policy,
-            2.0,
-        );
-        assert!(detail.contains("along the track"), "{detail}");
-    }
-
-    #[test]
-    fn is_pcb_tab_support_id_parses_canonical_mirrored_and_custom_tab_ids() {
-        let cases = [
-            ("board:0", false),
-            ("left:3", false),
-            ("right/left:0", false),
-            ("outline-0:1", false),
-            ("region", false),
-            ("", false),
-            ("board:", false),
-            ("board::tab", false),
-            ("board:custom", false),
-            ("board:gasket-tab/1:tab", true),
-            ("left:gasket-tab/left/e0/f33:tab", true),
-            ("right:5/right/part/gasket-tab/left/e0/f33:tab", true),
-            ("right:4/pair/part/custom-tab:tab", true),
-            ("board:tab-bottom:tab", true),
-            ("board:tab-bottom:left:pad-0", true),
-            ("board:custom-tab:0", true),
-            ("board:synth:0:2", true),
-        ];
-        for (id, expected) in cases {
-            assert_eq!(is_pcb_tab_support_id(id), expected, "id = {id:?}");
-        }
-    }
-
-    #[test]
-    fn plate_transition_ignores_mirrored_prefix_and_custom_saved_pcb_tab_supports() {
-        let mut harness = FitHarness::new();
-        let region = harness.region();
-        let saved_tab = |id: &str, anchor: f64| MechanicalGasketAnchor {
-            length: Some(12.0),
-            width: Some(3.0),
-            placement: Some(GasketPlacement::User),
-            id: id.into(),
-            region_id: region.id.clone(),
-            outline_key: region.key.clone(),
-            anchor,
-            unlinked: false,
-        };
-        harness.foam.supports = vec![
-            saved_tab("board:gasket-tab/left/e0/f33:tab", 0.10),
-            saved_tab("board:5/right/part/gasket-tab/left/e0/f33:tab", 0.25),
-            saved_tab("board:custom-hand-tab:tab", 0.40),
-            saved_tab("board:custom-hand-tab:left:pad-0", 0.60),
-        ];
-        let projected_tab = MechanicalGasketSupport {
-            id: "board:5/right/part/gasket-tab/left/e0/f33:tab".into(),
-            region_id: region.id.clone(),
-            outline_key: region.key.clone(),
-            anchor: 0.25,
-            at: Vec2 { x: 50.0, y: 0.0 },
-            tangent: Vec2 { x: 1.0, y: 0.0 },
-            normal: Vec2 { x: 0.0, y: -1.0 },
-            length: 12.0,
-            width: 3.0,
-            z: 1.8,
-            thickness: 1.7,
-            placement: Some(GasketPlacement::User),
-            fit_error: None,
-            pair_id: Some("pair".into()),
-            mirror_axis: None,
-            unlinked: false,
-        };
-        let gasket = harness.gasket();
-        let mut out = CompiledEnclosure::default();
-        let chosen = gasket
-            .resolve_support_layout(&[projected_tab], &mut out)
-            .expect("Pcb -> Plate transition must ignore saved and projected PCB-tab supports");
-        assert!(!chosen.is_empty());
-        let supports = &out.gasket_outputs.as_ref().unwrap().supports;
-        assert!(
-            supports
-                .iter()
-                .all(|support| !is_pcb_tab_support_id(&support.id)),
-            "plate supports must exclude all PCB-tab supports: {supports:?}"
-        );
-    }
-}
+pub(super) mod tests;

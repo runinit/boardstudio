@@ -94,16 +94,32 @@ pub fn simple_ring(contour: &Contour) -> Contour {
         points,
     }
 }
-pub fn part_method<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> &'a PlateMethod {
-    config
-        .part_processes
-        .iter()
-        .flatten()
-        .find(|p| p.part_id == part_id)
-        .map_or(&config.method, |p| &p.method)
-}
 pub fn region_id(document: &ProjectDoc, board_id: &str, ring: &Contour, index: usize) -> String {
     let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
+    region_id_with_poses(&poses, document, board_id, ring, index)
+}
+
+/// Region id for every ring in `rings`, building the evaluated part index once.
+pub fn region_ids_for_rings(
+    document: &ProjectDoc,
+    board_id: &str,
+    rings: &[Contour],
+) -> Vec<String> {
+    let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
+    rings
+        .iter()
+        .enumerate()
+        .map(|(index, ring)| region_id_with_poses(&poses, document, board_id, ring, index))
+        .collect()
+}
+
+fn region_id_with_poses(
+    poses: &crate::matrix::layout::EvaluatedPartIndex<'_>,
+    document: &ProjectDoc,
+    board_id: &str,
+    ring: &Contour,
+    index: usize,
+) -> String {
     document
         .layouts
         .iter()
@@ -125,6 +141,7 @@ pub fn region_id(document: &ProjectDoc, board_id: &str, ring: &Contour, index: u
         })
         .map_or_else(|| format!("outline-{index}"), |layout| layout.id.clone())
 }
+
 pub fn outline_key(ring: &Contour) -> String {
     let origin = ring.points[0];
     ring.points
@@ -292,11 +309,7 @@ pub fn same_board_mirror_rings(
     board_id: &str,
     rings: &[Contour],
 ) -> Vec<(usize, usize, Pose2)> {
-    let region_ids: Vec<String> = rings
-        .iter()
-        .enumerate()
-        .map(|(index, ring)| region_id(document, board_id, ring, index))
-        .collect();
+    let region_ids = region_ids_for_rings(document, board_id, rings);
     let board_layout = |layout_id: &str| {
         document
             .layouts
@@ -344,11 +357,7 @@ pub fn canonical_tab_sites_for_board(
     rings: &[Contour],
     fits: &impl Fn(&[Vec2]) -> bool,
 ) -> Vec<(usize, TabSite)> {
-    let region_ids: Vec<String> = rings
-        .iter()
-        .enumerate()
-        .map(|(index, ring)| region_id(document, board_id, ring, index))
-        .collect();
+    let region_ids = region_ids_for_rings(document, board_id, rings);
     let mirror_rings = same_board_mirror_rings(document, board_id, rings);
     let mut skip_regions = std::collections::BTreeSet::new();
     for &(_, dst_idx, _) in &mirror_rings {
@@ -679,6 +688,16 @@ pub fn anchor_distance(a: f64, b: f64) -> f64 {
     d.min(1. - d)
 }
 
+/// Whether any pair of `normals` points in opposing directions (`dot < -0.5`).
+pub fn has_opposing_normals(normals: &[Vec2]) -> bool {
+    normals.iter().enumerate().any(|(a, first)| {
+        normals
+            .iter()
+            .skip(a + 1)
+            .any(|second| first.x * second.x + first.y * second.y < -0.5)
+    })
+}
+
 /// Returns `true` when the outward normals cover at least three compass sides
 /// or an opposing pair (`+X/-X`, `+Y/-Y`, or `dot < -0.5`).
 pub fn has_balanced_perimeter_coverage(normals: &[Vec2]) -> bool {
@@ -689,12 +708,7 @@ pub fn has_balanced_perimeter_coverage(normals: &[Vec2]) -> bool {
         normals.iter().map(|&normal| compass_side(normal)).collect();
     let opposing_pair =
         (sides.contains(&0) && sides.contains(&1)) || (sides.contains(&2) && sides.contains(&3));
-    let opposed = normals.iter().enumerate().any(|(a, first)| {
-        normals
-            .iter()
-            .skip(a + 1)
-            .any(|second| first.x * second.x + first.y * second.y < -0.5)
-    });
+    let opposed = has_opposing_normals(normals);
     sides.len() >= 3 || opposing_pair || opposed
 }
 
@@ -1325,7 +1339,9 @@ pub fn closure_magnetic_hints(
         } => match end_cap {
             MagneticRailEndCap::Rounded => true,
             MagneticRailEndCap::Square => false,
-            MagneticRailEndCap::Auto => *part_method(config, part_id) == PlateMethod::Cnc,
+            MagneticRailEndCap::Auto => {
+                *crate::mechanical::rules::body_process_method(config, part_id) == PlateMethod::Cnc
+            }
         },
         _ => false,
     };

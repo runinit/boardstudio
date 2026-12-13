@@ -2,8 +2,7 @@ use super::super::shared::*;
 use super::constants::effective_carrier;
 use super::state::InternalGasket;
 use crate::compilers::shared::CompiledEnclosure;
-use crate::geometry2d::{overlaps, point_segment_distance};
-use crate::mechanical::dfm;
+use crate::geometry2d::point_segment_distance;
 use crate::model::*;
 
 pub(super) fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
@@ -27,22 +26,6 @@ pub(super) fn remaining_wall(pocket: &[Vec2], outer: &[Contour]) -> f64 {
         }
     }
     minimum
-}
-
-pub(super) fn retainer_installation(
-    config: &MechanicalConfiguration,
-) -> Option<InsertInstallation> {
-    match part_method(config, "top-case") {
-        PlateMethod::Printed
-            if dfm::process_profile(config, "top-case")
-                == Some(ManufacturingProcessProfile::Jlc3dpSla) =>
-        {
-            Some(InsertInstallation::Tapped)
-        }
-        PlateMethod::Printed => Some(InsertInstallation::HeatSet),
-        PlateMethod::Cnc => Some(InsertInstallation::Tapped),
-        _ => None,
-    }
 }
 
 fn validate_gasket_spec(spec: GasketSpec<'_>) -> Result<(), String> {
@@ -89,9 +72,10 @@ pub(super) fn validate(
         "Gasket support clearance",
     )?;
     if !matches!(
-        part_method(config, "bottom"),
+        crate::mechanical::rules::body_process_method(config, "bottom"),
         PlateMethod::Printed | PlateMethod::Cnc
-    ) || retainer_installation(config).as_ref() != Some(&hardware.installation)
+    ) || crate::mechanical::rules::body_insert_installation(config, "top-case").as_ref()
+        != Some(&hardware.installation)
     {
         return Err("Selected insert installation is incompatible with the top-case process; supply a matching printed or machined installation specification.".into());
     }
@@ -140,14 +124,14 @@ impl InternalGasket<'_> {
         // tabs exist, so sparse or single-sided user tab sets warn instead of
         // failing the build.
         if self.carrier == GasketCarrier::Pcb {
-            for (index, ring) in self.rings.iter().enumerate() {
-                let id = region_id(self.document, &self.config.board_id, ring, index);
+            let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
+            for id in &region_ids {
                 let normals: Vec<Vec2> = out
                     .gasket_outputs
                     .as_ref()
                     .map_or(&[][..], |g| g.supports.as_slice())
                     .iter()
-                    .filter(|support| support.region_id == id)
+                    .filter(|support| support.region_id == *id)
                     .map(|support| support.normal)
                     .collect();
                 if normals.len() < 2 {
@@ -159,13 +143,7 @@ impl InternalGasket<'_> {
                     ));
                     continue;
                 }
-                let opposed = normals.iter().enumerate().any(|(a, first)| {
-                    normals
-                        .iter()
-                        .skip(a + 1)
-                        .any(|second| first.x * second.x + first.y * second.y < -0.5)
-                });
-                if !opposed {
+                if !has_opposing_normals(&normals) {
                     out.diagnostics.push(case_finding(
                         format!("gasket-tab-coverage:{id}"),
                         Severity::Warning,
@@ -185,12 +163,7 @@ impl InternalGasket<'_> {
                 .get_or_insert_with(Default::default)
                 .supports;
             for (index, (id, candidate, length, width)) in chosen.iter().enumerate() {
-                let pocket = self.pocket(candidate, *length, *width);
-                if chosen[..index]
-                    .iter()
-                    .any(|(_, other, other_length, other_width)| {
-                        overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
-                    })
+                if self.overlaps_placed_pocket(candidate, *length, *width, &chosen[..index])
                     && let Some(support) = supports.iter_mut().find(|s| s.id == *id)
                 {
                     support.fit_error =
@@ -198,14 +171,14 @@ impl InternalGasket<'_> {
                 }
             }
         }
-        for (index, ring) in self.rings.iter().enumerate() {
-            let id = region_id(self.document, &self.config.board_id, ring, index);
+        let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
+        for id in &region_ids {
             let normals: Vec<Vec2> = out
                 .gasket_outputs
                 .as_ref()
                 .map_or(&[][..], |g| g.supports.as_slice())
                 .iter()
-                .filter(|support| support.region_id == id)
+                .filter(|support| support.region_id == *id)
                 .map(|support| support.normal)
                 .collect();
             if !has_balanced_perimeter_coverage(&normals) {
