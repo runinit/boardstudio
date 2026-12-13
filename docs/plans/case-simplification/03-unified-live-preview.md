@@ -5,9 +5,21 @@
 | **Campaign** | Case Simplification Campaign (Track 3 of 4) |
 | **Base Commit** | `c52789b3c` |
 | **Branch** | `dev` |
-| **Status** | Ready for Handoff |
+| **Status** | In progress — Waves 3A–3C done on `dev` (see Wave Tracker) |
 | **Primary Outcome** | Single `PlacementDraft` hardware-drag pipeline + first-class live battery preview & incremental `BodyPatch` + compiler-emitted `LivePlacementContext` + 4→2 Case mesher consolidation unlocking smooth continuous parametric slider live preview |
 | **Execution Structure** | 5 sequential waves (`3A` → `3B` → `3C` → `3D` → `3E`), 2 strictly file-disjoint worktree lanes per wave, Codex Sol read-only validation after each wave |
+
+### Wave Tracker
+
+Execution base `a2ed567b3` (after Tracks 2 and 1).
+
+| Wave | Status | Commits on `dev` | Review | Deferred / seams |
+|---|---|---|---|---|
+| 3A | Done | `df4e57bda` prep, `6d6948397` 3A-1, `c90d07d93` 3A-2 merge, `26e18d68b`, `f65065f1e` review fixes | H1/M1 fixed | — |
+| 3B | Done | `ed27b6490` prep, `81964a903` 3B-1, `7636f916c` 3B-2 merge, `600a2bdcc` review fixes | M1/M2/L2 fixed | L1: gasket-pad / mount drag proxies use proxy ids, not compiled layer ids, so exploded rank falls back to the group rank (identical in the canonical 6-layer stack). L3: battery is one vertex-coloured body (single material). |
+| 3C | Done | `83fcf7a5d` prep, `a9bc22866` 3C-1, `f5f2d633f` 3C-2 merge, `d6e8733ef`, `c0bdf1bd8` review fixes | H1/M1/M2 fixed | Design: `ClipPlane`/`CrossBore` are mesh-level cuts after the band sweep; `PerimeterChamfer`/`SubtractSlopedPocket` are band-level. `mesh_body` returns `Err` (caller must fall back to the exact Tier 2 mesh, never a coarser geometry) for an additive op or a `PerimeterChamfer` after a cut, i.e. typing wedge + bottom chamfer; an ordered mesh-level chamfer is the follow-up. L1 shared vec/weld helpers and L2 compact digest fixture are open (advisory). |
+| 3D | Pending | | | Must route `mesh_body` `Err` bodies to the exact mesh fallback. |
+| 3E | Pending | | | |
 
 ### Prerequisites & Cross-Track Seams
 
