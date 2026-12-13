@@ -211,8 +211,12 @@ name = "boardstudio-body-preview"
 version = "0.1.0"
 dependencies = [
  "boardstudio-contracts",
+ "boardstudio-core-mechanical",
+ "boardstudio-model",
  "i_overlay",
  "lyon_tessellation",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
