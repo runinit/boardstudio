@@ -207,6 +207,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "boardstudio-body-preview"
+version = "0.1.0"
+dependencies = [
+ "boardstudio-contracts",
+ "i_overlay",
+ "lyon_tessellation",
+]
+
+[[package]]
 name = "boardstudio-cad-worker"
 version = "0.1.0"
 dependencies = [

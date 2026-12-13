@@ -1,0 +1,15 @@
+[package]
+name = "boardstudio-body-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Tier 1 fast BodyOp preview mesher for BoardStudio case bodies (render-only; never export input)."
+
+[dependencies]
+boardstudio-contracts = { path = "../../../contracts/rust" }
+i_overlay = "=9.0.0"
+lyon_tessellation = "=1.0.22"
+
+[lints]
+workspace = true
