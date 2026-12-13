@@ -428,7 +428,9 @@ fn case_base_reuses_board_and_meshes_until_inputs_change_or_cache_clears() {
 }
 
 #[test]
-fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
+fn project_case_emits_battery_body_and_invalidates_warm_key() {
+    use crate::viewport_3d::battery_mesh::{BATTERY_MESH_ID, build_battery_mesh};
+
     let (_runtime, identity, draft) = draft_case();
     let viewer = (&identity.scope, identity.snapshot_token, identity.revision);
     let battery = boardstudio_model::model::MechanicalBattery {
@@ -491,10 +493,25 @@ fn project_case_serializes_resolved_battery_and_invalidates_warm_key() {
         },
     )
     .unwrap();
-    assert_eq!(payload.input["battery"]["at"]["x"], -34.0);
-    assert_eq!(payload.input["battery"]["size"]["z"], 3.0);
-    assert_eq!(payload.input["battery"]["cableExit"]["x"], -17.0);
-    assert_eq!(payload.input["battery"]["angleDeg"], 0.0);
+    assert!(payload.input.get("battery").is_none());
+    let idx = payload
+        .meshes
+        .bodies
+        .iter()
+        .position(|body| body.id == BATTERY_MESH_ID)
+        .expect("battery body must be emitted in meshes.bodies");
+    let expected = build_battery_mesh(&battery, -3.1, None, [0.76, 0.43, 0.24, 1.0]).unwrap();
+    let entry = &payload.meshes.bodies[idx];
+    assert_eq!(entry.explosion_group.as_deref(), Some(BATTERY_MESH_ID));
+    assert_eq!(entry.color, None);
+    assert_eq!(entry.positions.as_ref(), expected.positions.as_ref());
+    assert_eq!(entry.normals.as_ref(), expected.normals.as_ref());
+    assert_eq!(entry.colors.as_deref(), expected.colors.as_deref());
+    assert_eq!(
+        payload.meshes.body_hashes.len(),
+        payload.meshes.bodies.len()
+    );
+    assert!(payload.meshes.body_hashes[idx].is_some());
     assert!(
         payload
             .layers
@@ -552,7 +569,9 @@ fn battery_scene_with(
 #[test]
 fn project_case_carries_battery_yaw_through_primary_and_mirrored_companion() {
     let (_runtime, identity, draft) = draft_case();
+    let scene_zero = battery_scene_with_yaw(&draft, 0.0);
     let scene = battery_scene_with_yaw(&draft, 45.0);
+    let source_zero = case_source(scene_zero, None);
     let source = case_source(scene.clone(), None);
 
     let mut right_scope = identity.scope.clone();
@@ -568,6 +587,20 @@ fn project_case_carries_battery_yaw_through_primary_and_mirrored_companion() {
         keycaps_preview: None,
     };
 
+    let unrotated = project_source(
+        &source_zero,
+        &identity,
+        SceneProjectionInput {
+            theme: "dark",
+            board_style: "pcb",
+            preview: None,
+            model_rows: None,
+            keycaps_preview: None,
+            warm_scene_key: None,
+            companion: None,
+        },
+    )
+    .unwrap();
     let payload = project_source(
         &source,
         &identity,
@@ -583,15 +616,39 @@ fn project_case_carries_battery_yaw_through_primary_and_mirrored_companion() {
     )
     .unwrap();
 
-    assert_eq!(payload.input["battery"]["angleDeg"], 45.0);
-    // The companion half is projected through the same split-half path, so its
-    // header must carry the yaw too.
-    assert_eq!(payload.input["halves"][0]["battery"]["angleDeg"], 45.0);
+    assert!(payload.input.get("battery").is_none());
+    assert!(payload.input["halves"][0].get("battery").is_none());
+    let zero_bat = unrotated
+        .meshes
+        .bodies
+        .iter()
+        .find(|body| body.id == "battery")
+        .unwrap();
+    let primary_bat = payload
+        .meshes
+        .bodies
+        .iter()
+        .find(|body| body.id == "battery")
+        .unwrap();
+    let companion_bat = payload.meshes.halves[0]
+        .meshes
+        .bodies
+        .iter()
+        .find(|body| body.id == "battery")
+        .unwrap();
+    assert_ne!(primary_bat.positions.as_ref(), zero_bat.positions.as_ref());
+    assert_eq!(
+        primary_bat.positions.as_ref(),
+        companion_bat.positions.as_ref()
+    );
+    assert_eq!(companion_bat.explosion_group.as_deref(), Some("battery"));
     crate::viewport_3d::clear_warm_projection_cache();
 }
 
 #[test]
-fn project_case_omits_absent_pose_and_emits_camel_case_pose_when_sloped() {
+fn project_case_builds_flat_and_sloped_battery_bodies_without_header_entry() {
+    use crate::viewport_3d::battery_mesh::build_battery_mesh;
+
     let (_runtime, identity, draft) = draft_case();
     let project = |scene: Rc<CadScene>| {
         project_source(
@@ -610,17 +667,32 @@ fn project_case_omits_absent_pose_and_emits_camel_case_pose_when_sloped() {
         .unwrap()
     };
 
-    // Flat cells keep the legacy four-key payload: no `pose` field at all.
-    let flat = project(battery_scene_with(&draft, 0.0, None));
-    let flat_battery = flat.input["battery"]
-        .as_object()
-        .expect("battery payload is an object");
-    assert!(!flat_battery.contains_key("pose"));
-    assert_eq!(flat_battery.len(), 4);
-    assert_eq!(flat.input["battery"]["at"]["x"], -34.0);
-    assert_eq!(flat.input["battery"]["angleDeg"], 0.0);
+    let flat_scene = battery_scene_with(&draft, 0.0, None);
+    let flat_battery = flat_scene
+        .mechanical
+        .as_ref()
+        .unwrap()
+        .battery
+        .as_ref()
+        .unwrap()
+        .clone();
+    let flat = project(flat_scene);
+    assert!(flat.input.get("battery").is_none());
+    let flat_entry = flat
+        .meshes
+        .bodies
+        .iter()
+        .find(|body| body.id == "battery")
+        .expect("flat battery body");
+    assert_eq!(
+        flat_entry.positions.as_ref(),
+        build_battery_mesh(&flat_battery, -3.1, None, [0.76, 0.43, 0.24, 1.0])
+            .unwrap()
+            .positions
+            .as_ref()
+    );
 
-    // Sloped cells carry the rigid frame with camelCase axes.
+    // Sloped cells use the exact `Pose3` frame and ignore stack `z_center`.
     let pose = boardstudio_model::model::Pose3 {
         origin: boardstudio_model::model::Vec3 {
             x: 1.0,
@@ -644,18 +716,24 @@ fn project_case_omits_absent_pose_and_emits_camel_case_pose_when_sloped() {
         },
     };
     let posed = project(battery_scene_with(&draft, 0.0, Some(pose)));
-    let battery = &posed.input["battery"];
-    assert_eq!(battery["pose"]["origin"]["x"], 1.0);
-    assert_eq!(battery["pose"]["origin"]["y"], 2.0);
-    assert_eq!(battery["pose"]["origin"]["z"], 3.0);
-    assert_eq!(battery["pose"]["xAxis"]["x"], 1.0);
-    assert_eq!(battery["pose"]["yAxis"]["y"], 0.6);
-    assert_eq!(battery["pose"]["yAxis"]["z"], 0.8);
-    assert_eq!(battery["pose"]["zAxis"]["y"], -0.8);
-    assert_eq!(battery["pose"]["zAxis"]["z"], 0.6);
-    // The legacy keys are still present alongside the pose.
-    assert_eq!(battery["at"]["x"], -34.0);
-    assert_eq!(battery["angleDeg"], 0.0);
+    assert!(posed.input.get("battery").is_none());
+    let posed_entry = posed
+        .meshes
+        .bodies
+        .iter()
+        .find(|body| body.id == "battery")
+        .expect("posed battery body");
+    assert_eq!(
+        posed_entry.positions.as_ref(),
+        build_battery_mesh(&flat_battery, 99.0, Some(pose), [0.76, 0.43, 0.24, 1.0])
+            .unwrap()
+            .positions
+            .as_ref()
+    );
+    assert_ne!(
+        posed_entry.positions.as_ref(),
+        flat_entry.positions.as_ref()
+    );
     crate::viewport_3d::clear_warm_projection_cache();
 }
 

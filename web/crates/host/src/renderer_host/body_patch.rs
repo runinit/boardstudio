@@ -112,30 +112,18 @@ pub(super) fn authored_scene_matches(old: &Value, next: &Value) -> bool {
         "keepCamera",
         "selectedLayer",
         "hidden",
-        "battery",
         "assemblyRoles",
     ];
     let old_stack_empty = old["mechanicalStack"].as_array().is_some_and(Vec::is_empty);
     let next_stack_empty = next["mechanicalStack"]
         .as_array()
         .is_some_and(Vec::is_empty);
-    // The renderer builds battery meshes directly inside `setScene` from
-    // `input.battery` and the `"battery"` stack layer's Z; if the battery is
-    // present and its stack elevation/thickness changed, fall back to a full
-    // `setScene` so its meshes move to the updated Z.
-    fn battery_stack_layer(value: &Value) -> Option<&Value> {
-        value["mechanicalStack"]
-            .as_array()?
-            .iter()
-            .find(|layer| layer.get("id").and_then(Value::as_str) == Some("battery"))
-    }
-    let battery_elevation_matches = next.get("battery").is_none_or(Value::is_null)
-        || battery_stack_layer(old) == battery_stack_layer(next);
-    next["view"] == "assembled"
-        && next["keepCamera"] == true
-        && next["hidden"].as_array().is_some_and(Vec::is_empty)
+    matches!(
+        next["view"].as_str(),
+        Some("assembled" | "exploded" | "section")
+    ) && next["keepCamera"] == true
+        && next["hidden"].is_array()
         && (old_stack_empty || !next_stack_empty)
-        && battery_elevation_matches
         && [old, next].into_iter().all(|input| {
             input["mechanicalStack"].is_array()
                 && input.as_object().is_some_and(|fields| {
@@ -403,6 +391,22 @@ mod tests {
                 "{field}"
             );
         }
+        // Unchanged exploded/section views and unchanged hidden arrays admit patches;
+        // unsupported views or non-array hidden fields still force a rebuild.
+        for view in ["assembled", "exploded", "section"] {
+            let mut same = input.clone();
+            same["view"] = json!(view);
+            same["hidden"] = json!(["Models"]);
+            assert!(
+                BodyPatch::plan(&same, &old, &same, &old).is_some(),
+                "{view}"
+            );
+        }
+        for (field, invalid) in [("view", json!("wireframe")), ("hidden", json!("Models"))] {
+            let mut bad = input.clone();
+            bad[field] = invalid;
+            assert!(BodyPatch::plan(&bad, &old, &bad, &old).is_none(), "{field}");
+        }
         let mut next = old.clone();
         next.bodies.swap(0, 1);
         assert!(BodyPatch::plan(&input, &old, &input, &next).is_none());
@@ -412,77 +416,92 @@ mod tests {
     }
 
     #[test]
-    fn battery_changes_or_elevation_shifts_require_a_complete_scene() {
-        let (mut input, old) = scene();
-        let battery = json!({
-            "at": {"x": 10.0, "y": 5.0},
-            "size": {"x": 30.0, "y": 20.0, "z": 5.0},
-            "cableExit": {"x": 27.0, "y": 5.0},
-            "angleDeg": 0.0
-        });
-        input["mechanicalStack"] = json!([
-            {"id": "pcb", "z": -1.6, "thickness": 1.6},
-            {"id": "battery", "z": -6.6, "thickness": 5.0}
-        ]);
-        input["battery"] = battery.clone();
-        // Unchanged battery and battery stack layer still allow incremental body patching.
-        assert!(BodyPatch::plan(&input, &old, &input, &old).is_some());
+    fn battery_add_move_yaw_pose_elevation_and_remove_patch_incrementally() {
+        let battery_body = |positions: [f32; 3], normals: [f32; 3], hash: u64| {
+            let mut entry = mesh("battery");
+            entry.explosion_group = Some("battery".into());
+            entry.color = None;
+            entry.positions = Rc::from(positions);
+            entry.normals = Rc::from(normals);
+            entry.lines = None;
+            (entry, hash)
+        };
 
-        // Adding, moving, or removing the battery falls back to full setScene.
-        let mut removed = input.clone();
-        removed["battery"] = json!(null);
-        assert!(BodyPatch::plan(&input, &old, &removed, &old).is_none());
-
-        let mut moved = input.clone();
-        moved["battery"]["at"]["x"] = json!(15.0);
-        assert!(BodyPatch::plan(&input, &old, &moved, &old).is_none());
-
-        // Changing only the yaw rotates the pouch/seal/cable meshes, so it also
-        // requires a complete scene rather than an incremental body patch.
-        let mut yawed = input.clone();
-        yawed["battery"]["angleDeg"] = json!(45.0);
-        assert!(BodyPatch::plan(&input, &old, &yawed, &old).is_none());
-
-        // Shifting the battery layer Z in mechanicalStack also forces full setScene.
-        let mut shifted_z = input.clone();
-        shifted_z["mechanicalStack"][1]["z"] = json!(-9.0);
-        assert!(BodyPatch::plan(&input, &old, &shifted_z, &old).is_none());
-    }
-
-    #[test]
-    fn battery_pose_additions_changes_and_removals_require_a_complete_scene() {
-        let (mut base_input, old) = scene();
+        let (mut base_input, base_meshes) = scene();
         base_input["mechanicalStack"] = json!([
             {"id": "pcb", "z": -1.6, "thickness": 1.6},
             {"id": "battery", "z": -6.6, "thickness": 5.0}
         ]);
-        let pose = json!({
-            "origin": {"x": 1.0, "y": 2.0, "z": 3.0},
-            "xAxis": {"x": 1.0, "y": 0.0, "z": 0.0},
-            "yAxis": {"x": 0.0, "y": 1.0, "z": 0.0},
-            "zAxis": {"x": 0.0, "y": 0.0, "z": 1.0}
-        });
-        let mut flat = base_input.clone();
-        flat["battery"] = json!({
-            "at": {"x": 10.0, "y": 5.0},
-            "size": {"x": 30.0, "y": 20.0, "z": 5.0},
-            "cableExit": {"x": 27.0, "y": 5.0},
-            "angleDeg": 0.0
-        });
-        // A flat battery (no pose) still patches its bodies incrementally.
-        assert!(BodyPatch::plan(&flat, &old, &flat, &old).is_some());
 
-        // Adding a pose tilts the cell, so rebuild the battery meshes.
-        let mut posed = flat.clone();
-        posed["battery"]["pose"] = pose.clone();
-        assert!(BodyPatch::plan(&flat, &old, &posed, &old).is_none());
+        let flat_entry = battery_body([10.0, 5.0, -4.1], [0.0, 0.0, 1.0], 101);
+        let mut with_flat = base_meshes.clone();
+        with_flat.bodies.push(flat_entry.0.clone());
+        with_flat.body_hashes.push(Some(flat_entry.1));
 
-        // Changing only the pose tilt also rebuilds the meshes.
-        let mut tilted = posed.clone();
-        tilted["battery"]["pose"]["zAxis"] = json!({"x": 0.0, "y": 0.6, "z": 0.8});
-        assert!(BodyPatch::plan(&posed, &old, &tilted, &old).is_none());
+        // Add battery -> Some(BodyPatch) upserting "battery".
+        let add_patch =
+            BodyPatch::plan(&base_input, &base_meshes, &base_input, &with_flat).unwrap();
+        assert!(add_patch.removals.is_empty());
+        assert_eq!(
+            add_patch
+                .upserts
+                .iter()
+                .map(|(b, _)| b.id.as_str())
+                .collect::<Vec<_>>(),
+            ["battery"]
+        );
 
-        // Dropping the pose returns the cell to the flat placement too.
-        assert!(BodyPatch::plan(&posed, &old, &flat, &old).is_none());
+        // Unchanged battery -> Some(BodyPatch) with no upserts or removals.
+        let keep_patch = BodyPatch::plan(&base_input, &with_flat, &base_input, &with_flat).unwrap();
+        assert!(keep_patch.upserts.is_empty() && keep_patch.removals.is_empty());
+
+        // Move, yaw rotation, and sloped pose -> Some(BodyPatch) upserting "battery".
+        for (label, next_pos, next_norm, next_hash) in [
+            ("move", [15.0, 5.0, -4.1], [0.0, 0.0, 1.0], 102),
+            ("yaw", [10.0, 5.0, -4.1], [0.707, 0.707, 0.0], 103),
+            ("sloped-pose", [10.0, 5.0, -3.5], [0.0, 0.6, 0.8], 104),
+        ] {
+            let mut next = base_meshes.clone();
+            let entry = battery_body(next_pos, next_norm, next_hash);
+            next.bodies.push(entry.0);
+            next.body_hashes.push(Some(entry.1));
+            let patch = BodyPatch::plan(&base_input, &with_flat, &base_input, &next)
+                .unwrap_or_else(|| panic!("{label} must produce a BodyPatch"));
+            assert!(patch.removals.is_empty(), "{label}");
+            assert_eq!(
+                patch
+                    .upserts
+                    .iter()
+                    .map(|(b, _)| b.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["battery"],
+                "{label}"
+            );
+        }
+
+        // Shifting the battery stack elevation (and its body vertices) -> Some(BodyPatch).
+        let mut shifted_input = base_input.clone();
+        shifted_input["mechanicalStack"][1]["z"] = json!(-9.0);
+        let mut shifted_meshes = base_meshes.clone();
+        let shifted_entry = battery_body([10.0, 5.0, -6.5], [0.0, 0.0, 1.0], 105);
+        shifted_meshes.bodies.push(shifted_entry.0);
+        shifted_meshes.body_hashes.push(Some(shifted_entry.1));
+        let elev_patch =
+            BodyPatch::plan(&base_input, &with_flat, &shifted_input, &shifted_meshes).unwrap();
+        assert!(elev_patch.removals.is_empty());
+        assert_eq!(
+            elev_patch
+                .upserts
+                .iter()
+                .map(|(b, _)| b.id.as_str())
+                .collect::<Vec<_>>(),
+            ["battery"]
+        );
+
+        // Remove battery -> Some(BodyPatch) removing "battery".
+        let remove_patch =
+            BodyPatch::plan(&base_input, &with_flat, &base_input, &base_meshes).unwrap();
+        assert!(remove_patch.upserts.is_empty());
+        assert_eq!(remove_patch.removals, ["battery"]);
     }
 }

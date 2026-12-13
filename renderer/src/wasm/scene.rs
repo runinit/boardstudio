@@ -829,11 +829,6 @@ pub(super) fn build_scene(mut input: SceneInput) -> Result<BuiltScene, JsValue> 
                 output.objects.push(object);
             }
         }
-        if let Some(battery) = &input.battery
-            && !input.hides("battery")
-        {
-            append_battery(&mut output, &input, battery, &stack_ranks)?;
-        }
     }
     for object in output
         .objects
@@ -1008,245 +1003,6 @@ fn append_board_models(
         }
         objects.push(object);
     }
-    Ok(())
-}
-
-/// Local-frame measurements the flat and posed battery construction share:
-/// the cable exit projected into the pouch's yaw frame, the edge the cable
-/// leaves from, and the seal/plug footprints chosen from that edge.
-struct BatteryLayout {
-    local_dx: f32,
-    local_dy: f32,
-    along_x: bool,
-    sign: f32,
-    local_edge: [f32; 2],
-    seal_size: [f32; 3],
-    plug_size: [f32; 3],
-    inset: f32,
-}
-
-fn battery_layout(battery: &BatteryInput, cos: f32, sin: f32) -> BatteryLayout {
-    let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
-    let exit = [battery.cable_exit.x, battery.cable_exit.y];
-    let (dx, dy) = (exit[0] - battery.at.x, exit[1] - battery.at.y);
-    let local_dx = dx * cos + dy * sin;
-    let local_dy = -dx * sin + dy * cos;
-    let along_x = local_dx.abs() * hy >= local_dy.abs() * hx;
-    let sign = if along_x {
-        local_dx.signum()
-    } else {
-        local_dy.signum()
-    };
-    let seal_height = battery.size.z + 0.2;
-    let (local_edge, seal_size, plug_size) = if along_x {
-        (
-            [sign * hx, local_dy.clamp(-hy, hy)],
-            [2.0, (battery.size.y - 1.0).max(0.5), seal_height],
-            [4.5, 6.0, 3.0],
-        )
-    } else {
-        (
-            [local_dx.clamp(-hx, hx), sign * hy],
-            [(battery.size.x - 1.0).max(0.5), 2.0, seal_height],
-            [6.0, 4.5, 3.0],
-        )
-    };
-    BatteryLayout {
-        local_dx,
-        local_dy,
-        along_x,
-        sign,
-        local_edge,
-        seal_size,
-        plug_size,
-        inset: sign * 1.0,
-    }
-}
-
-/// Transform every vertex position `(x, y, z, 1.0)` and every normal
-/// `(nx, ny, nz, 0.0)` by `mat`, renormalizing normals the 3x3 linear part
-/// leaves non-degenerate.
-fn transform_rigid_mesh(mesh: &mut MeshData, mat: Mat4) {
-    for point in &mut mesh.positions {
-        let out = mat * Vec4::new(point[0], point[1], point[2], 1.0);
-        *point = [out.x, out.y, out.z];
-    }
-    for normal in &mut mesh.normals {
-        let [nx, ny, nz] = *normal;
-        let out = mat * Vec4::new(nx, ny, nz, 0.0);
-        let vector = Vec3::new(out.x, out.y, out.z);
-        if vector.magnitude() > 1e-6 {
-            let unit = vector.normalize();
-            *normal = [unit.x, unit.y, unit.z];
-        } else {
-            *normal = [vector.x, vector.y, vector.z];
-        }
-    }
-}
-
-fn append_battery(
-    output: &mut BuiltScene,
-    input: &SceneInput,
-    battery: &BatteryInput,
-    stack_ranks: &std::collections::HashMap<String, i32>,
-) -> Result<(), JsValue> {
-    let offset = if input.view == "exploded" {
-        explode_offset(stack_index_with_ranks(stack_ranks, "battery"))
-    } else {
-        0.0
-    };
-    let center_z = input
-        .mechanical_stack
-        .iter()
-        .find(|layer| layer.id == "battery")
-        .map_or(-battery.size.z / 2.0, |layer| {
-            layer.z + layer.thickness / 2.0
-        })
-        + offset;
-    // A non-finite yaw is treated as the unrotated cell so a malformed packet
-    // still renders instead of producing NaN vertices.
-    let theta = if battery.angle_deg.is_finite() {
-        battery.angle_deg.to_radians()
-    } else {
-        0.0
-    };
-    let (cos, sin) = (theta.cos(), theta.sin());
-    // Sloped placements carry a rigid pose whose axes already fold in the yaw;
-    // any non-rigid or non-finite pose falls through to the byte-identical horizontal path.
-    if let Some(pose) = battery.pose.as_ref().filter(|pose| pose.is_valid_rigid()) {
-        return append_battery_posed(output, input, battery, pose, offset, cos, sin);
-    }
-    let push_box =
-        |output: &mut BuiltScene, size: [f32; 3], at: [f32; 2], color, roughness, metallic| {
-            let [cx, cy] = at;
-            let mut mesh = box_data(size);
-            let transform = Mat4::from_translation(Vec3::new(cx, cy, center_z))
-                * Mat4::from_angle_z(three_d::Rad(theta));
-            if theta == 0.0 {
-                // Exact legacy path: identity rotation moves positions only.
-                translate_mesh(&mut mesh, transform);
-            } else {
-                rotate_mesh(&mut mesh, transform, cos, sin);
-            }
-            push_data(output, "battery", mesh, color, roughness, metallic);
-        };
-    let (x, y) = (battery.at.x, battery.at.y);
-    push_box(
-        output,
-        [battery.size.x, battery.size.y, battery.size.z],
-        [x, y],
-        input.layer_color("battery", [0.76, 0.43, 0.24, 1.0]),
-        0.7,
-        0.02,
-    );
-    // The cable leaves the cell edge nearest its exit, behind a lighter
-    // pouch seal strip, and ends in a JST-PH-sized connector so the cell's
-    // orientation reads at a glance. `cable_exit` is already rotated with the
-    // cell, so undo the yaw to place the seal/cable edge on the unrotated
-    // pouch, then re-apply it to the resulting points.
-    let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
-    let exit = [battery.cable_exit.x, battery.cable_exit.y];
-    let BatteryLayout {
-        along_x,
-        sign,
-        local_edge,
-        seal_size,
-        plug_size,
-        inset,
-        ..
-    } = battery_layout(battery, cos, sin);
-    let rotate_about = |local: [f32; 2]| {
-        [
-            x + local[0] * cos - local[1] * sin,
-            y + local[0] * sin + local[1] * cos,
-        ]
-    };
-    // Preserve the exact unrotated arithmetic at zero yaw so the fast path
-    // stays byte-identical to the pre-yaw scene.
-    let seal_at = if theta == 0.0 {
-        if along_x {
-            [x + sign * hx - inset, y]
-        } else {
-            [x, y + sign * hy - inset]
-        }
-    } else {
-        rotate_about(if along_x {
-            [sign * hx - inset, 0.0]
-        } else {
-            [0.0, sign * hy - inset]
-        })
-    };
-    let seal_color = [0.9, 0.74, 0.56, 1.0];
-    push_box(output, seal_size, seal_at, seal_color, 0.6, 0.02);
-    let edge = rotate_about(local_edge);
-    if (exit[0] - edge[0]).hypot(exit[1] - edge[1]) > 1e-3 {
-        let cable = stroke_mesh(&[edge, exit], 0.45, center_z, [0.0, 0.0, 1.0])
-            .map_err(|error| JsValue::from_str(&error))?;
-        push_data(output, "battery", cable, [0.81, 0.25, 0.22, 1.0], 0.72, 0.0);
-    }
-    // The plug's center is the (already rotated) cable exit; only its body
-    // turns with the pouch.
-    push_box(output, plug_size, exit, [0.93, 0.91, 0.86, 1.0], 0.55, 0.0);
-    Ok(())
-}
-
-/// Emit the pouch, seal strip, cable and JST plug through a rigid `Pose3` frame
-/// that already folds in the cell's yaw and the case underside slope. Local
-/// plane coordinates match the horizontal layout, so only the final transform
-/// differs.
-fn append_battery_posed(
-    output: &mut BuiltScene,
-    input: &SceneInput,
-    battery: &BatteryInput,
-    pose: &Pose3Input,
-    offset: f32,
-    cos: f32,
-    sin: f32,
-) -> Result<(), JsValue> {
-    // Column-major rigid frame; the explode offset rides world Z on origin.
-    let pose_mat = Mat4::from_cols(
-        Vec4::new(pose.x_axis.x, pose.x_axis.y, pose.x_axis.z, 0.0),
-        Vec4::new(pose.y_axis.x, pose.y_axis.y, pose.y_axis.z, 0.0),
-        Vec4::new(pose.z_axis.x, pose.z_axis.y, pose.z_axis.z, 0.0),
-        Vec4::new(pose.origin.x, pose.origin.y, pose.origin.z + offset, 1.0),
-    );
-    let layout = battery_layout(battery, cos, sin);
-    let mut pouch = box_data([battery.size.x, battery.size.y, battery.size.z]);
-    transform_rigid_mesh(&mut pouch, pose_mat);
-    push_data(
-        output,
-        "battery",
-        pouch,
-        input.layer_color("battery", [0.76, 0.43, 0.24, 1.0]),
-        0.7,
-        0.02,
-    );
-    let (hx, hy) = (battery.size.x / 2.0, battery.size.y / 2.0);
-    let local_seal = if layout.along_x {
-        [layout.sign * hx - layout.inset, 0.0]
-    } else {
-        [0.0, layout.sign * hy - layout.inset]
-    };
-    let mut seal = box_data(layout.seal_size);
-    transform_rigid_mesh(
-        &mut seal,
-        pose_mat * Mat4::from_translation(Vec3::new(local_seal[0], local_seal[1], 0.0)),
-    );
-    push_data(output, "battery", seal, [0.9, 0.74, 0.56, 1.0], 0.6, 0.02);
-    let local_exit = [layout.local_dx, layout.local_dy];
-    let local_edge = layout.local_edge;
-    if (local_exit[0] - local_edge[0]).hypot(local_exit[1] - local_edge[1]) > 1e-3 {
-        let mut cable = stroke_mesh(&[local_edge, local_exit], 0.45, 0.0, [0.0, 0.0, 1.0])
-            .map_err(|error| JsValue::from_str(&error))?;
-        transform_rigid_mesh(&mut cable, pose_mat);
-        push_data(output, "battery", cable, [0.81, 0.25, 0.22, 1.0], 0.72, 0.0);
-    }
-    let mut plug = box_data(layout.plug_size);
-    transform_rigid_mesh(
-        &mut plug,
-        pose_mat * Mat4::from_translation(Vec3::new(local_exit[0], local_exit[1], 0.0)),
-    );
-    push_data(output, "battery", plug, [0.93, 0.91, 0.86, 1.0], 0.55, 0.0);
     Ok(())
 }
 
@@ -1929,20 +1685,6 @@ fn translate_mesh(mesh: &mut MeshData, transform: Mat4) {
     }
 }
 
-/// Apply a rigid Z rotation to a mesh: positions through the full transform,
-/// normals through the rotation columns so lighting follows the turned body.
-fn rotate_mesh(mesh: &mut MeshData, transform: Mat4, cos: f32, sin: f32) {
-    for point in &mut mesh.positions {
-        let output = transform * Vec4::new(point[0], point[1], point[2], 1.0);
-        *point = [output.x, output.y, output.z];
-    }
-    for normal in &mut mesh.normals {
-        let [nx, ny, nz] = *normal;
-        let rotated = Vec3::new(nx * cos - ny * sin, nx * sin + ny * cos, nz).normalize();
-        *normal = [rotated.x, rotated.y, rotated.z];
-    }
-}
-
 /// Upper 3x3 is identity: no rotation, scale or shear.
 pub(super) fn is_pure_translation(transform: Mat4) -> bool {
     let cols: [[f32; 4]; 4] = transform.into();
@@ -1957,380 +1699,64 @@ pub(super) fn is_pure_translation(transform: Mat4) -> bool {
         && cols[2][2] == 1.0
 }
 
-fn box_data(size: [f32; 3]) -> MeshData {
-    let vertices = box_corners(size);
-    let faces = [
-        [0, 1, 2, 3],
-        [4, 7, 6, 5],
-        [0, 4, 5, 1],
-        [1, 5, 6, 2],
-        [2, 6, 7, 3],
-        [4, 0, 3, 7],
-    ];
-    let mut data = MeshData::default();
-    for face in faces {
-        for triangle in [[face[0], face[1], face[2]], [face[0], face[2], face[3]]] {
-            let start = data.positions.len() as u32;
-            for index in triangle {
-                data.positions.push(vertices[index]);
-            }
-            let a = Vec3::new(
-                data.positions[start as usize][0],
-                data.positions[start as usize][1],
-                data.positions[start as usize][2],
-            );
-            let b = Vec3::new(
-                data.positions[start as usize + 1][0],
-                data.positions[start as usize + 1][1],
-                data.positions[start as usize + 1][2],
-            );
-            let c = Vec3::new(
-                data.positions[start as usize + 2][0],
-                data.positions[start as usize + 2][1],
-                data.positions[start as usize + 2][2],
-            );
-            let n = (b - a).cross(c - a).normalize();
-            data.normals.extend_from_slice(&[[n.x, n.y, n.z]; 3]);
-            data.indices
-                .extend_from_slice(&[start, start + 1, start + 2]);
-        }
-    }
-    data
-}
-
 #[cfg(test)]
-mod battery_rotation_tests {
+mod battery_body_tests {
     use super::*;
 
-    const SIZE: [f32; 3] = [30.0, 12.0, 3.0];
-
-    fn battery(cable_exit: [f32; 2], angle_deg: f32) -> BatteryInput {
-        BatteryInput {
-            at: Vec2Input { x: 0.0, y: 0.0 },
-            size: Vec3Input {
-                x: SIZE[0],
-                y: SIZE[1],
-                z: SIZE[2],
-            },
-            cable_exit: Vec2Input {
-                x: cable_exit[0],
-                y: cable_exit[1],
-            },
-            angle_deg,
-            pose: None,
-        }
-    }
-
-    fn build(battery: BatteryInput) -> BuiltScene {
-        build_with(SceneInput::default(), battery)
-    }
-
-    fn build_with(input: SceneInput, battery: BatteryInput) -> BuiltScene {
-        let ranks = precompute_stack_ranks(&input.mechanical_stack);
-        let mut output = BuiltScene::empty();
-        append_battery(&mut output, &input, &battery, &ranks).expect("battery geometry builds");
-        output
-    }
-
-    fn object_positions(object: &SceneObject) -> &[Vec3] {
-        let Positions::F32(points) = &object.mesh.positions else {
-            panic!("battery meshes are F32");
-        };
-        points
-    }
-
-    fn object_normals(object: &SceneObject) -> &[Vec3] {
-        object.mesh.normals.as_deref().unwrap_or(&[])
-    }
-
-    fn bounds3(object: &SceneObject) -> ([f32; 3], [f32; 3]) {
-        let mut low = [f32::INFINITY; 3];
-        let mut high = [f32::NEG_INFINITY; 3];
-        for point in object_positions(object) {
-            low[0] = low[0].min(point.x);
-            low[1] = low[1].min(point.y);
-            low[2] = low[2].min(point.z);
-            high[0] = high[0].max(point.x);
-            high[1] = high[1].max(point.y);
-            high[2] = high[2].max(point.z);
-        }
-        (low, high)
-    }
-
-    fn centroid3(object: &SceneObject) -> [f32; 3] {
-        let (low, high) = bounds3(object);
-        [
-            (low[0] + high[0]) / 2.0,
-            (low[1] + high[1]) / 2.0,
-            (low[2] + high[2]) / 2.0,
-        ]
-    }
-
-    fn position_bits(object: &SceneObject) -> Vec<[u32; 3]> {
-        object_positions(object)
-            .iter()
-            .map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
-            .collect()
-    }
-
-    fn normal_bits(object: &SceneObject) -> Vec<[u32; 3]> {
-        object_normals(object)
-            .iter()
-            .map(|n| [n.x.to_bits(), n.y.to_bits(), n.z.to_bits()])
-            .collect()
-    }
-
-    /// A 90° tilt about X: local +Z becomes world +Y (`z_axis`), local +Y
-    /// becomes world -Z (`y_axis`).
-    fn tilt_pose(origin: [f32; 3]) -> Pose3Input {
-        Pose3Input {
-            origin: Vec3Input {
-                x: origin[0],
-                y: origin[1],
-                z: origin[2],
-            },
-            x_axis: Vec3Input {
-                x: 1.0,
-                y: 0.0,
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn battery_body_explodes_by_mechanical_stack_rank_and_keeps_vertex_colors() {
+        let stack = [
+            StackLayerInput {
+                id: "pcb".into(),
                 z: 0.0,
+                thickness: 1.6,
             },
-            y_axis: Vec3Input {
-                x: 0.0,
-                y: 0.0,
-                z: -1.0,
+            StackLayerInput {
+                id: "battery".into(),
+                z: -4.6,
+                thickness: 3.0,
             },
-            z_axis: Vec3Input {
-                x: 0.0,
-                y: 1.0,
-                z: 0.0,
-            },
-        }
-    }
-
-    fn assert_near(actual: [f32; 3], expected: [f32; 3]) {
-        for (a, e) in actual.iter().zip(expected) {
-            assert!(
-                (a - e).abs() < 1e-3,
-                "expected {expected:?}, got {actual:?}"
-            );
-        }
-    }
-
-    fn xy_bounds(object: &SceneObject) -> ([f32; 2], [f32; 2]) {
-        let Positions::F32(points) = &object.mesh.positions else {
-            panic!("battery meshes are F32");
-        };
-        let mut low = [f32::INFINITY; 2];
-        let mut high = [f32::NEG_INFINITY; 2];
-        for point in points {
-            low[0] = low[0].min(point.x);
-            low[1] = low[1].min(point.y);
-            high[0] = high[0].max(point.x);
-            high[1] = high[1].max(point.y);
-        }
-        (low, high)
-    }
-
-    fn center(object: &SceneObject) -> [f32; 2] {
-        let (low, high) = xy_bounds(object);
-        [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0]
-    }
-
-    fn assert_xy(low: [f32; 2], high: [f32; 2], expected_low: [f32; 2], expected_high: [f32; 2]) {
-        for (actual, expected) in [(low, expected_low), (high, expected_high)] {
-            assert!(
-                (actual[0] - expected[0]).abs() < 1e-2 && (actual[1] - expected[1]).abs() < 1e-2,
-                "expected bounds {expected:?}, got {actual:?}"
-            );
-        }
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn zero_yaw_preserves_axis_aligned_pouch_seal_and_plug() {
-        let scene = build(battery([20.0, 0.0], 0.0));
-        // pouch, seal strip, cable, JST plug
-        assert_eq!(scene.objects.len(), 4);
-        let (pouch_low, pouch_high) = xy_bounds(&scene.objects[0]);
-        assert_xy(pouch_low, pouch_high, [-15.0, -6.0], [15.0, 6.0]);
-        let (seal_low, seal_high) = xy_bounds(&scene.objects[1]);
-        assert_xy(seal_low, seal_high, [13.0, -5.5], [15.0, 5.5]);
-        let (plug_low, plug_high) = xy_bounds(&scene.objects[3]);
-        assert_xy(plug_low, plug_high, [17.75, -3.0], [22.25, 3.0]);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn ninety_degree_yaw_turns_the_pouch_and_tracks_the_rotated_exit() {
-        // Exit already rotated 90° CCW from the local +X face.
-        let scene = build(battery([0.0, 20.0], 90.0));
-        assert_xy(
-            xy_bounds(&scene.objects[0]).0,
-            xy_bounds(&scene.objects[0]).1,
-            [-6.0, -15.0],
-            [6.0, 15.0],
-        );
-        assert_xy(
-            xy_bounds(&scene.objects[1]).0,
-            xy_bounds(&scene.objects[1]).1,
-            [-5.5, 13.0],
-            [5.5, 15.0],
-        );
-        let plug = center(&scene.objects[3]);
-        assert!((plug[0] - 0.0).abs() < 1e-2 && (plug[1] - 20.0).abs() < 1e-2);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn forty_five_degree_yaw_rotates_bounds_and_keeps_plug_at_exit() {
-        let diag = std::f32::consts::FRAC_1_SQRT_2;
-        let exit = [20.0 * diag, 20.0 * diag];
-        let scene = build(battery(exit, 45.0));
-
-        let pouch_extent = 15.0 * diag + 6.0 * diag;
-        assert_xy(
-            xy_bounds(&scene.objects[0]).0,
-            xy_bounds(&scene.objects[0]).1,
-            [-pouch_extent, -pouch_extent],
-            [pouch_extent, pouch_extent],
-        );
-
-        let plug = center(&scene.objects[3]);
-        assert!((plug[0] - exit[0]).abs() < 1e-2 && (plug[1] - exit[1]).abs() < 1e-2);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn posed_battery_maps_parts_onto_the_tilted_plane() {
-        let mut cell = battery([20.0, 0.0], 0.0);
-        cell.pose = Some(tilt_pose([0.0, 0.0, 0.0]));
-        let scene = build(cell);
-        // pouch, seal strip, cable, JST plug
-        assert_eq!(scene.objects.len(), 4);
-
-        // The tilted pouch spans the cell's 30x12 footprint in world X/Z and
-        // its 3 mm thickness in world Y.
-        let (low, high) = bounds3(&scene.objects[0]);
-        assert!((low[0] + 15.0).abs() < 1e-3 && (high[0] - 15.0).abs() < 1e-3);
-        assert!((low[1] + 1.5).abs() < 1e-3 && (high[1] - 1.5).abs() < 1e-3);
-        assert!((low[2] + 6.0).abs() < 1e-3 && (high[2] - 6.0).abs() < 1e-3);
-
-        // Every transformed normal stays unit length and at least one follows
-        // the tilted +Z axis (world +Y).
-        let normals = object_normals(&scene.objects[0]);
-        assert!(!normals.is_empty());
-        assert!(normals.iter().all(|n| (n.magnitude() - 1.0).abs() < 1e-4));
-        assert!(
-            normals
-                .iter()
-                .any(|n| { n.x.abs() < 1e-4 && (n.y - 1.0).abs() < 1e-4 && n.z.abs() < 1e-4 })
-        );
-
-        // Seal strip sits just inside the +X edge on the tilted plane.
-        assert_near(centroid3(&scene.objects[1]), [14.0, 0.0, 0.0]);
-        // The cable stroke is coplanar with the pouch (local z = 0).
-        assert!(
-            object_positions(&scene.objects[2])
-                .iter()
-                .all(|p| p.y.abs() < 1e-3)
-        );
-        // The plug follows the cable exit on the tilted plane.
-        assert_near(centroid3(&scene.objects[3]), [20.0, 0.0, 0.0]);
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn posed_battery_explodes_along_world_z() {
-        let stack = || {
-            vec![
-                StackLayerInput {
-                    id: "battery".into(),
-                    z: -4.6,
-                    thickness: 3.0,
-                },
-                StackLayerInput {
-                    id: "pcb".into(),
-                    z: 0.0,
-                    thickness: 1.6,
-                },
-            ]
-        };
-        let posed = || {
-            let mut cell = battery([20.0, 0.0], 0.0);
-            cell.pose = Some(tilt_pose([0.0, 0.0, -3.1]));
-            cell
-        };
-        let assembled_input = SceneInput {
-            mechanical_stack: stack(),
-            ..SceneInput::default()
-        };
-        let assembled = build_with(assembled_input, posed());
-
-        let exploded_input = SceneInput {
-            view: "exploded".into(),
-            mechanical_stack: stack(),
-            ..SceneInput::default()
-        };
-        let exploded = build_with(exploded_input, posed());
-
-        let offset = explode_offset(stack_index_with_ranks(
-            &precompute_stack_ranks(&stack()),
-            "battery",
-        ));
-        assert!(offset < 0.0, "battery must sit above the PCB in the stack");
-        let assembled_points = object_positions(&assembled.objects[0]);
-        let exploded_points = object_positions(&exploded.objects[0]);
-        assert_eq!(assembled_points.len(), exploded_points.len());
-        for (base, shifted) in assembled_points.iter().zip(exploded_points) {
-            assert!((shifted.x - base.x).abs() < 1e-4);
-            assert!((shifted.y - base.y).abs() < 1e-4);
-            assert!((shifted.z - (base.z + offset)).abs() < 1e-4);
-        }
-    }
-
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn non_finite_or_non_rigid_pose_falls_back_to_the_legacy_horizontal_path() {
-        let legacy = build(battery([20.0, 0.0], 0.0));
-        let bad_poses = [
-            Pose3Input {
-                origin: Vec3Input {
-                    x: f32::NAN,
-                    ..Vec3Input::default()
-                },
-                ..tilt_pose([20.0, 0.0, -3.1])
-            },
-            Pose3Input::default(),
-            Pose3Input {
-                x_axis: Vec3Input {
-                    x: 2.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                ..tilt_pose([20.0, 0.0, -3.1])
-            },
-            Pose3Input {
-                z_axis: Vec3Input {
-                    x: 0.0,
-                    y: 0.0,
-                    z: -1.0,
-                },
-                y_axis: Vec3Input {
-                    x: 0.0,
-                    y: 1.0,
-                    z: 0.0,
-                },
-                x_axis: Vec3Input {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                ..tilt_pose([20.0, 0.0, -3.1])
+            StackLayerInput {
+                id: "bottom".into(),
+                z: -7.6,
+                thickness: 3.0,
             },
         ];
-        for bad_pose in bad_poses {
-            let mut fallback = battery([20.0, 0.0], 0.0);
-            fallback.pose = Some(bad_pose);
-            let posed = build(fallback);
-            assert_eq!(legacy.objects.len(), posed.objects.len());
-            for (expected, actual) in legacy.objects.iter().zip(&posed.objects) {
-                assert_eq!(position_bits(expected), position_bits(actual));
-                assert_eq!(normal_bits(expected), normal_bits(actual));
-            }
+        let body = || BodyInput {
+            id: "battery".into(),
+            name: "Battery".into(),
+            explosion_group: Some("battery".into()),
+            mesh: MeshInput {
+                positions: vec![0.0, 0.0, -3.1, 1.0, 0.0, -3.1, 0.0, 1.0, -3.1],
+                normals: [0.0, 0.0, 1.0].repeat(3),
+                colors: Some([0.76, 0.43, 0.24].repeat(3)),
+                ..MeshInput::default()
+            },
+            ..BodyInput::default()
+        };
+        let assembled = build_body_object(body(), "dark", "assembled", "", &[], &stack)
+            .unwrap()
+            .unwrap();
+        let exploded = build_body_object(body(), "dark", "exploded", "", &[], &stack)
+            .unwrap()
+            .unwrap();
+        let expected_explode = explode_offset(stack_index_with_ranks(
+            &precompute_stack_ranks(&stack),
+            "battery",
+        ));
+        assert_eq!(expected_explode, -12.0);
+        assert_eq!(assembled.groups, vec!["battery".to_owned()]);
+        assert_eq!(assembled.explode, expected_explode);
+        assert_eq!(exploded.explode, expected_explode);
+        assert!(assembled.has_vertex_colors());
+        let Positions::F32(base_pts) = &assembled.mesh.positions else {
+            panic!("expected F32 positions");
+        };
+        let Positions::F32(exp_pts) = &exploded.mesh.positions else {
+            panic!("expected F32 positions");
+        };
+        for (b, e) in base_pts.iter().zip(exp_pts.iter()) {
+            assert_eq!([e.x, e.y, e.z], [b.x, b.y, b.z + expected_explode]);
         }
     }
 }

@@ -724,6 +724,9 @@ pub(super) fn body_patch_packet(
             Reflect::set(&packet, &key.into(), &value.into()).map_err(js_error)?;
         }
     }
+    if let Some(hidden) = input.get("hidden").filter(|value| value.is_array()) {
+        Reflect::set(&packet, &"hidden".into(), &json_to_js(hidden)?).map_err(js_error)?;
+    }
     if let Some(legends) = delta.legends
         && let Err(error) = legend_atlas::attach(&packet, legends)
     {
@@ -1851,6 +1854,50 @@ mod tests {
         );
         assert!(
             Reflect::get(&board, &"packedModels".into())
+                .unwrap()
+                .is_undefined()
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn body_patch_packet_forwards_hidden_when_present() {
+        let delta = BodyPatch {
+            upserts: Vec::new(),
+            removals: Vec::new(),
+            pcb_z_shift: None,
+            legends: None,
+        };
+        let with_hidden = serde_json::json!({
+            "theme": "dark",
+            "view": "exploded",
+            "selectedLayer": "",
+            "hidden": ["Models", "battery"],
+            "mechanicalStack": [],
+        });
+        let packet = body_patch_packet(&with_hidden, delta, 9).unwrap();
+        let hidden = Reflect::get(&packet, &"hidden".into())
+            .unwrap()
+            .dyn_into::<Array>()
+            .unwrap();
+        assert_eq!(hidden.length(), 2);
+        assert_eq!(hidden.get(0).as_string().as_deref(), Some("Models"));
+        assert_eq!(hidden.get(1).as_string().as_deref(), Some("battery"));
+
+        let delta = BodyPatch {
+            upserts: Vec::new(),
+            removals: Vec::new(),
+            pcb_z_shift: None,
+            legends: None,
+        };
+        let without_hidden = serde_json::json!({
+            "theme": "dark",
+            "view": "assembled",
+            "selectedLayer": "",
+            "mechanicalStack": [],
+        });
+        let packet = body_patch_packet(&without_hidden, delta, 10).unwrap();
+        assert!(
+            Reflect::get(&packet, &"hidden".into())
                 .unwrap()
                 .is_undefined()
         );

@@ -46,8 +46,7 @@ use crate::{
     },
 };
 use boardstudio_board_mesh::{
-    BoardContour, MeshData, board_mesh, board_mesh_with_cap_indices, box_corners,
-    feature_edges_from_triangles, stroke_mesh,
+    BoardContour, MeshData, board_mesh, board_mesh_with_cap_indices, feature_edges_from_triangles,
 };
 // Keep stack helpers private while exercising the same source in native tests.
 include!("mechanical.rs");

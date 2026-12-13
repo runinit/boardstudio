@@ -54,7 +54,6 @@ pub(in crate::viewport_3d::host) struct ProjectedCaseHalf {
     layers: Vec<(String, String)>,
     legends: Rc<[LegendDecal]>,
     stack: Value,
-    battery: Value,
     assembly_roles: Value,
     base_scene: Option<Rc<CaseSceneBase>>,
 }
@@ -256,26 +255,36 @@ pub(in crate::viewport_3d::host) fn project_case_half(
     let battery_pose = cad_scene
         .and_then(|scene| scene.mechanical.as_ref())
         .and_then(|assembly| assembly.battery_pose);
-    if battery.is_some() && !layers.iter().any(|(id, _)| id == "battery") {
-        layers.push(("battery".into(), "Battery".into()));
-    }
     bodies.extend(base.bodies.iter().cloned());
     body_hashes.extend(base.body_hashes.iter().copied());
     layers.extend(base.layers.iter().cloned());
-    let battery_input = battery.map(|battery| {
-        let mut payload = json!({
-            "at": battery.at,
-            "size": battery.size,
-            "cableExit": battery.cable_exit,
-            "angleDeg": battery.angle_deg,
-        });
-        // Only sloped/tilted placements carry a runtime pose; flat cells keep
-        // the legacy four-key payload byte-identical.
-        if let Some(pose) = battery_pose {
-            payload["pose"] = json!(pose);
+    if let Some(battery) = battery {
+        let z_center = stack
+            .iter()
+            .find(|layer| layer.id == crate::viewport_3d::battery_mesh::BATTERY_MESH_ID)
+            .map_or(-(battery.size.z as f32) / 2.0, |layer| {
+                layer.z as f32 + layer.thickness as f32 / 2.0
+            });
+        if let Some(entry) = crate::viewport_3d::battery_mesh::build_battery_mesh(
+            battery,
+            z_center,
+            battery_pose,
+            [0.76, 0.43, 0.24, 1.0],
+        ) {
+            if !layers
+                .iter()
+                .any(|(id, _)| id == crate::viewport_3d::battery_mesh::BATTERY_MESH_ID)
+            {
+                layers.push((
+                    crate::viewport_3d::battery_mesh::BATTERY_MESH_ID.into(),
+                    "Battery".into(),
+                ));
+            }
+            let hash = body_geometry_hash(&entry.positions, &entry.normals);
+            bodies.push(entry);
+            body_hashes.push(Some(hash));
         }
-        payload
-    });
+    }
     let assembly_roles = build_case_assembly_roles(
         document,
         &board.id,
@@ -290,7 +299,6 @@ pub(in crate::viewport_3d::host) fn project_case_half(
         layers,
         legends: base.legends.clone(),
         stack: json!(stack),
-        battery: json!(battery_input),
         assembly_roles,
         base_scene: Some(preview.map_or_else(
             || Rc::new(CaseSceneBase::outline(thickness, contours.to_vec())),
@@ -324,7 +332,6 @@ pub(in crate::viewport_3d::host) fn project_case(
     )?;
     let mut header = scene_header(theme, board_style);
     header.insert("mechanicalStack".into(), primary.stack);
-    header.insert("battery".into(), primary.battery);
     header.insert("assemblyRoles".into(), primary.assembly_roles);
 
     let mut legends = primary.legends.to_vec();
@@ -352,7 +359,6 @@ pub(in crate::viewport_3d::host) fn project_case(
         }
         let mut comp_header = scene_header(theme, board_style);
         comp_header.insert("mechanicalStack".into(), comp_half.stack);
-        comp_header.insert("battery".into(), comp_half.battery);
         comp_header.insert("assemblyRoles".into(), comp_half.assembly_roles);
         half_inputs.push(Value::Object(comp_header));
         halves.push(HalfSceneMeshBuffers {
