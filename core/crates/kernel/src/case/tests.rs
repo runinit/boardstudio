@@ -147,11 +147,13 @@ fn disjoint_outers_are_reported_as_regions() {
 
 /// Test-only annular rim derivation: the production path lowers gasket cuts to
 /// `BodyOp`s, so this keeps the legacy inset/width geometry check independent.
+type RingProfile = (Vec<Vec2>, Vec<Vec<Vec2>>);
+
 fn gasket_ring_profiles(
     exterior: &[Vec2],
     gasket: &Gasket,
     id: &str,
-) -> Result<Vec<(Vec<Vec2>, Vec<Vec<Vec2>>)>, String> {
+) -> Result<Vec<RingProfile>, String> {
     let outer = offset_single(exterior, -gasket.inset, id)?;
     let inner = offset_single(exterior, -(gasket.inset + gasket.width), id)?;
     Ok(outer
