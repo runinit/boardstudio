@@ -344,16 +344,21 @@ class QuickPlanTests(unittest.TestCase):
     def test_missing_runtime_providers_reports_renderer_and_cad_gaps_unless_build_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            renderer_plan = [("test", [["cargo", "test", "--locked", "-p", "boardstudio-web"]])]
+            native_only_plan = [("test", [["cargo", "test", "--locked", "-p", "boardstudio-web"]])]
+            self.assertEqual(check.missing_runtime_providers(native_only_plan, root), [])
+            model_lookup_plan = [("browser", [check.PROVIDER_CHECKS[2]])]
+            self.assertEqual(check.missing_runtime_providers(model_lookup_plan, root), [])
+            renderer_plan = [("browser", [[check.PY, "scripts/run-wasm-tests.py", "--all"]])]
             self.assertEqual(
                 check.missing_runtime_providers(renderer_plan, root),
                 sorted(check.RENDERER_PROVIDER_FILES),
             )
+            for cad_cmd in (check.CAD_BROWSER, check.CAD_PROVIDER):
+                self.assertEqual(
+                    check.missing_runtime_providers([("browser", [cad_cmd])], root),
+                    sorted(check.CAD_PROVIDER_FILES),
+                )
             cad_plan = [("browser", [check.CAD_BROWSER])]
-            self.assertEqual(
-                check.missing_runtime_providers(cad_plan, root),
-                sorted(check.CAD_PROVIDER_FILES),
-            )
             self.assertEqual(
                 check.missing_runtime_providers([("build", [["dummy"]]), *renderer_plan, *cad_plan], root),
                 [],

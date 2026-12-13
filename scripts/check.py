@@ -82,9 +82,10 @@ CASE_LIVE_TRIGGER_PREFIXES = (
     "scripts/run-drag-browser.py",
 )
 CAD_BROWSER = [PY, "cad/scripts/test-cad-browser.py"]
+CAD_PROVIDER = [PY, "cad/scripts/test-cad-provider.py"]
 OFFLINE_SMOKE = [PY, "scripts/run-offline-browser.py"]
 PROVIDER_CHECKS = [
-    [PY, "cad/scripts/test-cad-provider.py"],
+    CAD_PROVIDER,
     [PY, "-B", "scripts/ergogen-parity/test_generate.py", "--source"],
     [PY, "scripts/model-lookup-pilot.py", "--gate"],
 ]
@@ -993,19 +994,11 @@ def missing_runtime_providers(plan, root: Path = ROOT) -> list[str]:
     required: list[str] = []
     need_renderer = False
     need_cad = False
-    for name, commands in plan:
+    for _name, commands in plan:
         for cmd in commands:
             if "scripts/run-wasm-tests.py" in cmd:
                 need_renderer = True
-            if name == "test" and (
-                "--workspace" in cmd
-                or any(
-                    flag in ("-p", "--package") and pkg == PAGE_PACKAGE
-                    for flag, pkg in zip(cmd, cmd[1:])
-                )
-            ):
-                need_renderer = True
-            if cmd == CAD_BROWSER or cmd == PROVIDER_CHECKS[0]:
+            if cmd in (CAD_BROWSER, CAD_PROVIDER):
                 need_cad = True
     if need_renderer:
         required.extend(RENDERER_PROVIDER_FILES)

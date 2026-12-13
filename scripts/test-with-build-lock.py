@@ -31,7 +31,7 @@ class WithBuildLockTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(res.returncode, 2)
-            self.assertIn("usage: scripts/with-build-lock.sh", res.stderr)
+            self.assertIn("with-build-lock.sh", res.stderr)
 
     def test_sets_env_holds_flock_on_fd9_and_propagates_exit_code(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -40,6 +40,7 @@ class WithBuildLockTests(unittest.TestCase):
             probe = (
                 "import fcntl, os, sys\n"
                 "assert os.environ['BOARDSTUDIO_BUILD_LOCK_FD'] == '9'\n"
+                "assert os.environ['BOARDSTUDIO_BUILD_LOCK_PATH'] == sys.argv[2]\n"
                 "assert os.environ['TMPDIR'] == sys.argv[1]\n"
                 "cargo_bin = os.path.join(os.path.expanduser('~'), '.cargo', 'bin')\n"
                 "assert cargo_bin in os.environ['PATH'].split(os.pathsep)\n"
@@ -59,6 +60,30 @@ class WithBuildLockTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(res.returncode, 7, res.stdout + res.stderr)
+
+    def test_nested_invocation_on_same_lock_does_not_deadlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self._env(root)
+            probe = (
+                "import fcntl, os, sys\n"
+                "assert os.environ['BOARDSTUDIO_BUILD_LOCK_FD'] == '9'\n"
+                "with open(sys.argv[1], 'a') as fh:\n"
+                "    try:\n"
+                "        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                "    except BlockingIOError:\n"
+                "        pass\n"
+                "    else:\n"
+                "        raise AssertionError('expected outer lock on FD 9 to remain held')\n"
+            )
+            res = subprocess.run(
+                [str(WRAPPER), str(WRAPPER), sys.executable, "-c", probe, env["BOARDSTUDIO_BUILD_LOCK_FILE"]],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def test_overlapping_invocations_serialize(self):
         with tempfile.TemporaryDirectory() as tmp:

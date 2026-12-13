@@ -120,6 +120,18 @@ def _strip_rust_comments_and_strings(src: str) -> str:
                     out.append("\n" if src[j] == "\n" else " ")
                     j += 1
             i = j
+        elif (
+            c in ("r", "b")
+            and (not i or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+            and (m := re.match(r'b?r(#*)"', src[i:]))
+        ):
+            close = '"' + m.group(1)
+            j = i + len(m.group(0))
+            end = src.find(close, j)
+            end = n if end == -1 else end + len(close)
+            for ch in src[i:end]:
+                out.append("\n" if ch == "\n" else " ")
+            i = end
         elif c == '"':
             out.append(" ")
             i += 1

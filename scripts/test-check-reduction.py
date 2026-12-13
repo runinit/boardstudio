@@ -114,7 +114,10 @@ class CheckReductionTests(unittest.TestCase):
             base, _ = _init_sample_repo(repo)
             foo = repo / "src/foo.rs"
             foo.write_text(
-                '// old_sym removed\npub fn keep() -> &\'static str { "old_sym" }\npub fn my_old_sym_extra() {}\n',
+                '// old_sym removed\n'
+                'pub fn keep() -> &\'static str { "old_sym" }\n'
+                'pub fn raw() -> (&\'static str, &\'static [u8]) { (r#"a" old_sym "b"#, br##"x"# old_sym "y"##) }\n'
+                'pub fn my_old_sym_extra() {}\n',
                 encoding="utf-8",
             )
             _git(repo, "add", "src/foo.rs")
