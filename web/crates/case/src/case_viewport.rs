@@ -50,6 +50,24 @@ fn resolve_placement_priority_message(
         .or(placement_error)
 }
 
+/// Whether a retained parametric overlay is superseded by the settled exact scene.
+///
+/// An active scrub overlay is never superseded by the pre-commit exact scene of
+/// the same token (that would freeze the canvas on every tick); a post-commit
+/// rekeyed overlay yields cleanly once the new revision's exact scene lands.
+fn is_overlay_superseded(
+    exact_scene: Option<&Rc<CadScene>>,
+    overlay: &CadScene,
+    scrub_active: bool,
+) -> bool {
+    !scrub_active
+        && exact_scene.is_some_and(|exact| {
+            exact.is_exact()
+                && exact.token == overlay.token
+                && exact.scope.same_location(&overlay.scope)
+        })
+}
+
 #[derive(Clone)]
 struct CaseKeycapsSource {
     scope: Scope,
@@ -324,14 +342,12 @@ fn CaseViewportStage(
     // the shared prepared IR. A landed exact scene for the overlay token
     // supersedes it, so the settled scene swaps in with zero flash.
     let retained_preview = preview_ctl.and_then(|controller| controller.preview_scene());
+    let scrub_active = preview_ctl.is_some_and(|controller| controller.scrub_active());
     let overlay_scene = retained_preview.as_ref().and_then(|retained| {
-        let superseded = exact_scene.as_ref().is_some_and(|exact| {
-            exact.is_exact()
-                && exact.token == retained.scene.token
-                && exact.scope.same_location(&retained.scene.scope)
-        });
+        let superseded = is_overlay_superseded(exact_scene.as_ref(), &retained.scene, scrub_active);
         (!superseded).then(|| retained.scene.clone())
     });
+    let is_parametric_overlay = overlay_scene.is_some();
     let displayed_scene = overlay_scene.or(displayed_scene);
     let mechanical_settings = exact_scene
         .as_ref()
@@ -433,9 +449,7 @@ fn CaseViewportStage(
 
     // Interactive quality during an active scrub: skip the 2x2 supersample
     // pass from the first preview tick until commit/cancel/settle returns it.
-    let scrub_active = preview_ctl
-        .map(|controller| controller.scrub_active())
-        .unwrap_or(false);
+    // (`scrub_active` is read above before the overlay supersede check.)
     let interactive_bridge = bridge.clone();
     use_effect(use_reactive((&scrub_active,), move |(scrub_active,)| {
         if let Some(bridge) = interactive_bridge.as_ref() {
@@ -755,6 +769,7 @@ fn CaseViewportStage(
         handles: Vec<ViewerHandle>,
         settings: Option<MechanicalSettingsState>,
         live_preview: bool,
+        is_parametric_overlay: bool,
     }
     impl SignalLive {
         fn is_current(&self, identity: &ViewerIdentity) -> bool {
@@ -778,6 +793,12 @@ fn CaseViewportStage(
                     });
                     if !(current.0 && current.1) {
                         return false;
+                    }
+                    // An active parametric overlay rides on a warm Exact scene
+                    // with the same token; accepted currency above already
+                    // guards staleness, so viewer events stay accepted.
+                    if self.is_parametric_overlay && !scene.is_exact() {
+                        return true;
                     }
                     let retained = self.runtime.cad_scene();
                     if scene.is_exact() {
@@ -811,6 +832,7 @@ fn CaseViewportStage(
             handles: Vec::new(),
             settings: None,
             live_preview: false,
+            is_parametric_overlay: false,
         }))
     });
     *live.borrow_mut() = SignalLive {
@@ -824,6 +846,7 @@ fn CaseViewportStage(
         handles: handles.clone(),
         settings: mechanical_settings.clone(),
         live_preview,
+        is_parametric_overlay,
     };
     let signal_live = live.clone();
     let on_signal = use_callback(move |event: ScopedViewerSignal| {
@@ -1391,6 +1414,61 @@ mod tests {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let mut work = std::pin::pin!(dom.wait_for_work());
         let _ = std::future::Future::poll(work.as_mut(), &mut cx);
+    }
+
+    fn overlay_test_scene(token: u64, revision: u64, fidelity: CaseSceneFidelity) -> Rc<CadScene> {
+        use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
+        use boardstudio_model::model::{PreparedCaseAssemblyIR, ProjectDoc};
+        use boardstudio_web_runtime::test_support::empty_scene;
+        use std::sync::Arc;
+        let scope = Scope {
+            session_epoch: SessionEpoch(1),
+            scope_epoch: 0,
+            document_id: "doc".into(),
+            board_id: "main".into(),
+            instance_id: None,
+        };
+        let mut document = ProjectDoc::empty("doc", "Doc");
+        document.revision = revision;
+        let snapshot = AcceptedSnapshot {
+            token: SnapshotToken(token),
+            session_epoch: SessionEpoch(1),
+            document: Arc::new(document),
+            scene: empty_scene(revision),
+        };
+        Rc::new(CadScene {
+            scope,
+            token: snapshot.token,
+            snapshot,
+            result: Default::default(),
+            prepared: Rc::new(PreparedCaseAssemblyIR {
+                revision,
+                bodies: Vec::new(),
+            }),
+            physical_fingerprint: None,
+            mechanical: None,
+            fidelity,
+            contours: Rc::from([]),
+        })
+    }
+
+    #[test]
+    fn parametric_overlay_supersede_gates_on_scrub_and_token() {
+        use crate::case_generation_lifecycle::CaseSceneFidelity;
+        // (a) Active scrub on a warm Exact scene displays the overlay.
+        let exact = overlay_test_scene(7, 3, CaseSceneFidelity::Exact);
+        let overlay = overlay_test_scene(7, 3, CaseSceneFidelity::FastPreview);
+        assert!(!is_overlay_superseded(Some(&exact), &overlay, true));
+        // (b) Post-commit rekeyed overlay with new token stays displayed
+        // while the old Exact scene is still present.
+        let rekeyed = overlay_test_scene(8, 4, CaseSceneFidelity::FastPreview);
+        assert!(!is_overlay_superseded(Some(&exact), &rekeyed, false));
+        // (c) Once the new revision's Exact scene arrives with matching
+        // token and no active scrub, the overlay yields cleanly.
+        let new_exact = overlay_test_scene(8, 4, CaseSceneFidelity::Exact);
+        assert!(is_overlay_superseded(Some(&new_exact), &rekeyed, false));
+        // No settled scene never supersedes.
+        assert!(!is_overlay_superseded(None, &rekeyed, false));
     }
 
     #[test]

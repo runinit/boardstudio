@@ -169,14 +169,15 @@ mod tests {
     use std::borrow::Cow;
 
     fn board_contours() -> Vec<BoardContours> {
+        let pts = |x, y| Vec2 { x, y };
         vec![BoardContours {
             board_id: "board".into(),
             contours: vec![Contour {
                 points: vec![
-                    Vec2 { x: 0.0, y: 0.0 },
-                    Vec2 { x: 120.0, y: 0.0 },
-                    Vec2 { x: 120.0, y: 60.0 },
-                    Vec2 { x: 0.0, y: 60.0 },
+                    pts(0.0, 0.0),
+                    pts(120.0, 0.0),
+                    pts(120.0, 60.0),
+                    pts(0.0, 60.0),
                 ],
                 hole: false,
             }],
@@ -184,39 +185,24 @@ mod tests {
     }
 
     fn tray_document(id: &str, revision: u64) -> ProjectDoc {
+        use boardstudio_core_mechanical::mechanical::edit::default_configuration;
         let mut document = ProjectDoc::empty(id, "Tray");
         document.revision = revision;
         document.boards.push(
             serde_json::from_value(serde_json::json!({
-                "id": "board",
-                "name": "Board",
-                "outlineIds": ["outline"],
-                "partIds": [],
-                "netIds": [],
-                "thickness": 1.6,
-                "traces": [],
-                "vias": []
+                "id": "board", "name": "Board", "outlineIds": ["outline"], "partIds": [],
+                "netIds": [], "thickness": 1.6, "traces": [], "vias": []
             }))
             .unwrap(),
         );
         document.outline.push(
             serde_json::from_value(serde_json::json!({
-                "kind": "polygon",
-                "id": "outline",
-                "operation": "add",
-                "points": [
-                    {"x": 0.0, "y": 0.0},
-                    {"x": 120.0, "y": 0.0},
-                    {"x": 120.0, "y": 60.0},
-                    {"x": 0.0, "y": 60.0}
-                ]
+                "kind": "polygon", "id": "outline", "operation": "add",
+                "points": [{"x": 0.0, "y": 0.0}, {"x": 120.0, "y": 0.0}, {"x": 120.0, "y": 60.0}, {"x": 0.0, "y": 60.0}]
             }))
             .unwrap(),
         );
-        let mut config = boardstudio_core_mechanical::mechanical::edit::default_configuration(
-            &document, "board",
-        )
-        .unwrap();
+        let mut config = default_configuration(&document, "board").unwrap();
         config.method = PlateMethod::Cnc;
         config.architecture = EnclosureArchitecture::Tray {
             profile: TrayProfile::Recessed,
@@ -224,14 +210,17 @@ mod tests {
         };
         config.exterior_profile = ExteriorProfileSpec {
             typing_angle_deg: 5.0,
-            tenting_angle_deg: 0.0,
             front_chin_height_mm: Some(12.0),
-            top_chamfer_mm: 0.0,
-            bottom_chamfer_mm: 0.0,
-            cherry_lip: None,
+            ..Default::default()
         };
         document.mechanical = Some(config);
         document
+    }
+
+    fn board_target() -> MechanicalTarget {
+        MechanicalTarget::Board {
+            board_id: "board".into(),
+        }
     }
 
     fn mechanical_frame(session_epoch: u64, document: &ProjectDoc) -> Vec<u8> {
@@ -239,9 +228,7 @@ mod tests {
         serde_json::to_vec(&MechanicalWorkerFrame::Mechanical(MechanicalRequest {
             session_epoch,
             document: Cow::Borrowed(document),
-            target: MechanicalTarget::Board {
-                board_id: "board".into(),
-            },
+            target: board_target(),
             board_contours: Cow::Borrowed(&contours),
             outline: None,
             physical_contours: None,
@@ -257,9 +244,7 @@ mod tests {
         serde_json::to_vec(&MechanicalWorkerFrame::PreviewParametric {
             session_epoch,
             base_revision,
-            target: MechanicalTarget::Board {
-                board_id: "board".into(),
-            },
+            target: board_target(),
             patch,
         })
         .unwrap()
@@ -330,9 +315,7 @@ mod tests {
 
     #[test]
     fn cold_epoch_mismatch_and_revision_mismatch_return_typed_cold_error() {
-        let target = MechanicalTarget::Board {
-            board_id: "board".into(),
-        };
+        let target = board_target();
         let mut sent = false;
         let err = resolve_preview_parametric(
             None,

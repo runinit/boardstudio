@@ -1574,20 +1574,15 @@ mod tests {
         let (mech, mut mech_rx) = mech_job(&accepted, &scope);
         let (p1_tx, mut p1_rx) = oneshot::channel();
         let (p2_tx, mut p2_rx) = oneshot::channel();
-        let p1 = ParametricPreviewJob {
+        let mk_job = |patch, seq, reply| ParametricPreviewJob {
             accepted: accepted.clone(),
             scope: scope.clone(),
-            patch: MechanicalPreviewPatch::WallThickness(2.0),
-            seq: 1,
-            reply: p1_tx,
+            patch,
+            seq,
+            reply,
         };
-        let p2 = ParametricPreviewJob {
-            accepted: accepted.clone(),
-            scope: scope.clone(),
-            patch: MechanicalPreviewPatch::WallThickness(3.0),
-            seq: 2,
-            reply: p2_tx,
-        };
+        let p1 = mk_job(MechanicalPreviewPatch::WallThickness(2.0), 1, p1_tx);
+        let p2 = mk_job(MechanicalPreviewPatch::WallThickness(3.0), 2, p2_tx);
 
         assert!(
             lanes
