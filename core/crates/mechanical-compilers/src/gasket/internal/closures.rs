@@ -62,10 +62,12 @@ struct ClosureSitePolicy<'a> {
 
 /// Whether `polygon` overlaps any polygon in `others`, rejecting cheaply on
 /// non-overlapping axis-aligned bounds.
-fn overlaps_any_bounded(polygon: &[Vec2], others: &[Vec<Vec2>]) -> bool {
+fn overlaps_any_bounded<'a>(
+    polygon: &[Vec2],
+    others: impl IntoIterator<Item = (&'a [Vec2], (Vec2, Vec2))>,
+) -> bool {
     let (min, max) = points_bounds(polygon);
-    others.iter().any(|other| {
-        let (other_min, other_max) = points_bounds(other);
+    others.into_iter().any(|(other, (other_min, other_max))| {
         aabbs_overlap(min, max, other_min, other_max, 0.0) && overlaps(polygon, other)
     })
 }
@@ -160,7 +162,7 @@ impl InternalGasket<'_> {
         &self,
         ring: &Contour,
         outer_half: &Contour,
-        caps: &[Vec<Vec2>],
+        caps: &[(&[Vec2], (Vec2, Vec2))],
         policy: &ClosureSitePolicy<'_>,
     ) -> Vec<Candidate> {
         let closure_ring = placement::closure_ring(ring);
@@ -177,7 +179,7 @@ impl InternalGasket<'_> {
                 {
                     return false;
                 }
-                !overlaps_any_bounded(&land, caps) && (policy.wall_ok)(c)
+                !overlaps_any_bounded(&land, caps.iter().copied()) && (policy.wall_ok)(c)
             })
             .collect()
     }
@@ -377,10 +379,14 @@ impl InternalGasket<'_> {
         if remaining == 0 {
             return Ok(());
         }
-        let tab_pockets: Vec<Vec<Vec2>> = self
+        let tab_pockets: Vec<(Vec<Vec2>, (Vec2, Vec2))> = self
             .pcb_tabs
             .iter()
-            .map(|tab| self.tab_fit_pocket(&tab.candidate, tab.length, tab.width))
+            .map(|tab| {
+                let pocket = self.tab_fit_pocket(&tab.candidate, tab.length, tab.width);
+                let bounds = points_bounds(&pocket);
+                (pocket, bounds)
+            })
             .collect();
         let mut available: Vec<_> = available
             .iter()
@@ -392,7 +398,12 @@ impl InternalGasket<'_> {
                 }
                 if !tab_pockets.is_empty() {
                     let fit_land = (policy.land_poly)(&candidate, self.env.clearance, 0.);
-                    if overlaps_any_bounded(&fit_land, &tab_pockets) {
+                    if overlaps_any_bounded(
+                        &fit_land,
+                        tab_pockets
+                            .iter()
+                            .map(|(poly, bounds)| (poly.as_slice(), *bounds)),
+                    ) {
                         return None;
                     }
                 }
@@ -469,12 +480,16 @@ impl InternalGasket<'_> {
         // offset, so they are computed once and published before any saved
         // closure is matched: a closure that no longer fits still leaves the
         // placement editor eligible sites to snap it back onto.
+        let caps_bounded: Vec<(&[Vec2], (Vec2, Vec2))> = caps
+            .iter()
+            .map(|poly| (poly.as_slice(), points_bounds(poly)))
+            .collect();
         let available_by_region: Vec<Vec<Candidate>> = self
             .rings
             .iter()
             .zip(self.outer)
             .map(|(ring, outer_half)| {
-                self.closure_candidates_for_region(ring, outer_half, caps, policy)
+                self.closure_candidates_for_region(ring, outer_half, &caps_bounded, policy)
             })
             .collect();
         out.gasket_outputs

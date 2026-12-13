@@ -108,6 +108,24 @@ fn rotated_battery_exit_rotates_the_exit_about_the_cell() {
 }
 
 #[test]
+fn rotated_battery_exit_preserves_rotate_point_order_at_non_axis_angle() {
+    let mut battery = cell(0.0);
+    battery.at = Vec2 { x: 1.3, y: 2.7 };
+    battery.cable_exit = Vec2 { x: 13.9, y: 4.1 };
+    let rel = Vec2 {
+        x: battery.cable_exit.x - battery.at.x,
+        y: battery.cable_exit.y - battery.at.y,
+    };
+    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+    let rot = crate::geometry2d::rotate_point(rel, sin, cos);
+    let expected = Vec2 {
+        x: battery.at.x + rot.x,
+        y: battery.at.y + rot.y,
+    };
+    assert_eq!(rotated_battery_exit(&battery, 30.0), expected);
+}
+
+#[test]
 fn resized_battery_exit_keeps_the_same_cell_edge_after_rotation() {
     let mut battery = cell(0.0);
     battery.at = Vec2 { x: 0.0, y: 0.0 };

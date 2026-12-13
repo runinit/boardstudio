@@ -183,44 +183,43 @@ impl BodyCheck<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn minimum_with_fix(
         &mut self,
         quick_fixes: &mut Vec<DfmQuickFix>,
         code: &str,
         actual: f64,
         minimum: Minimum,
-        label: &str,
-        fix: &str,
-        field: Option<crate::mechanical::change::MechanicalDimension>,
-        fix_noun: &str,
+        msg: (&str, &str),
+        fix_target: Option<(crate::mechanical::change::MechanicalDimension, &str)>,
     ) {
         let before = self.findings.len();
-        self.minimum(code, None, actual, minimum, label, fix);
+        self.minimum(code, None, actual, minimum, msg.0, msg.1);
         if self.findings.len() > before
-            && let Some(field) = field
+            && let Some((field, noun)) = fix_target
         {
             quick_fixes.push(DfmQuickFix {
                 finding_id: format!("mechanical:dfm:{code}:{}", self.body.id),
                 part_id: self.body.id.clone(),
                 field,
                 value: minimum.1,
-                label: format!("Set {fix_noun} to {:.2} mm", minimum.1),
+                label: format!("Set {noun} to {:.2} mm", minimum.1),
             });
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn check_depth_to_radius(
         &mut self,
         code: &str,
         feature: Option<&str>,
         depth: f64,
         radius: f64,
-        limit: f64,
         label: &str,
         fix: &str,
     ) {
+        let Some(tool) = self.rules.pocket_tool else {
+            return;
+        };
+        let limit = tool.depth_to_radius;
         if radius > EPSILON && depth / radius > limit + EPSILON {
             let severity = if self.process.strict {
                 Severity::Error
@@ -279,7 +278,6 @@ impl BodyCheck<'_> {
             None,
             depth,
             radius,
-            tool.depth_to_radius,
             "CNC cavity depth",
             "Reduce depth or increase the radius",
         );
@@ -585,7 +583,6 @@ impl BodyCheck<'_> {
                     Some(id),
                     height,
                     arc_radius.unwrap_or(narrow / 2.0),
-                    tool.depth_to_radius,
                     "CNC magnet pocket depth",
                     "Reduce depth or widen the pocket",
                 );
@@ -920,10 +917,11 @@ pub fn check_with_fixes(
                 "wall",
                 super::rules::effective_wall_thickness(config),
                 min_wall,
-                "wall thickness",
-                "Thicken the wall",
-                Some(crate::mechanical::change::MechanicalDimension::WallThickness),
-                "wall thickness",
+                ("wall thickness", "Thicken the wall"),
+                Some((
+                    crate::mechanical::change::MechanicalDimension::WallThickness,
+                    "wall thickness",
+                )),
             );
         }
         let floor = body.thickness;
@@ -932,10 +930,11 @@ pub fn check_with_fixes(
             "floor",
             floor,
             check.rules.min_floor,
-            "stock or floor thickness",
-            "Increase the finished thickness",
-            floor_dimension_for_part(body.role, body.explosion_group),
-            "thickness",
+            (
+                "stock or floor thickness",
+                "Increase the finished thickness",
+            ),
+            floor_dimension_for_part(body.role, body.explosion_group).map(|f| (f, "thickness")),
         );
         let details = BodyDetails::new(part);
         // Boolean splinters (micron-scale slivers sibling to the real pocket

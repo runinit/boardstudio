@@ -210,7 +210,12 @@ pub fn rotated_battery_exit(battery: &MechanicalBattery, next_angle_deg: f64) ->
         x: battery.cable_exit.x - battery.at.x,
         y: battery.cable_exit.y - battery.at.y,
     };
-    BatteryFrame::from_angle(delta).to_world(battery.at, rel)
+    let (sin, cos) = delta.to_radians().sin_cos();
+    let rot = crate::geometry2d::rotate_point(rel, sin, cos);
+    Vec2 {
+        x: battery.at.x + rot.x,
+        y: battery.at.y + rot.y,
+    }
 }
 
 /// The four edge exits a rotated cell evaluates for cable routing, in the
@@ -266,6 +271,14 @@ pub fn resized_battery_exit(battery: &MechanicalBattery, size: Vec3) -> Vec2 {
         x: battery.cable_exit.x - battery.at.x,
         y: battery.cable_exit.y - battery.at.y,
     };
+    if battery.angle_deg == 0.0 {
+        return cell_edge_exit(offset, battery.size, size).map_or(battery.cable_exit, |exit| {
+            Vec2 {
+                x: battery.at.x + exit.x,
+                y: battery.at.y + exit.y,
+            }
+        });
+    }
     let frame = BatteryFrame::from_angle(battery.angle_deg);
     let local_offset = frame.to_local(offset);
     cell_edge_exit(local_offset, battery.size, size)
