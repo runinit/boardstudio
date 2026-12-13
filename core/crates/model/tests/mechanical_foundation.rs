@@ -278,6 +278,7 @@ fn empty_assembly() -> boardstudio_model::model::MechanicalAssembly {
         battery_pose: None,
         diagnostics: vec![],
         generation_blocked: false,
+        live_placement: None,
     }
 }
 

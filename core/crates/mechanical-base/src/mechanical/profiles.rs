@@ -290,6 +290,7 @@ pub fn empty_assembly(revision: u64, contours: &[Contour]) -> MechanicalAssembly
         battery_pose: None,
         diagnostics: vec![],
         generation_blocked: false,
+        live_placement: None,
     }
 }
 

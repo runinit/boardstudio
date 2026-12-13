@@ -325,6 +325,125 @@ pub struct MechanicalStackLayer {
     pub thickness: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveKeepoutKind {
+    SwitchHousing,
+    HotswapSocket,
+    Stabilizer,
+    Component,
+    Module,
+    BatteryAndCable,
+    PortCorridor,
+    CaseOpening,
+    KeycapEnvelope,
+    Mount,
+    GasketSupport,
+    MagneticRail,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveKeepout {
+    pub owner: String,
+    pub kind: LiveKeepoutKind,
+    pub points: Vec<Vec2>,
+    pub bounds: (Vec2, Vec2),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circle: Option<(Vec2, f64)>,
+    pub z_range: (f64, f64),
+    #[serde(default)]
+    pub courtyard_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlopedPlaneSpec {
+    pub origin: Vec3,
+    pub normal: Vec3,
+    pub floor_offset_mm: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStackDatums {
+    pub pcb_bottom: f64,
+    pub plate_bottom: f64,
+    pub suspension_top: f64,
+    pub stack_range: (f64, f64),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_z_band: Option<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray_driver_radius: Option<f64>,
+    pub clearance: f64,
+    pub minimum_wall: f64,
+    pub settings_tolerance: f64,
+    pub travel_down: f64,
+    pub travel_up: f64,
+    pub travel_tolerance: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveGasketTower {
+    pub inner: f64,
+    pub width: f64,
+    pub extra_length: f64,
+    pub z_band: (f64, f64),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveGasketContext {
+    pub style: GasketStyle,
+    pub pad_inner: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper_z_band: Option<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tadpole_stem: Option<((f64, f64), ExplosionGroup)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tower: Option<LiveGasketTower>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveMagneticShell {
+    pub floor: f64,
+    pub seam: f64,
+    pub roof: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_interior: Vec<Contour>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_cutouts: Vec<Vec<Vec2>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gasket_grooves: Vec<CaseOpening>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnet_pocket_radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_pocket: Option<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper_pocket: Option<(f64, f64)>,
+    pub lower_bar_rounded: bool,
+    pub upper_bar_rounded: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePlacementContext {
+    pub effective_board_contours: Vec<Contour>,
+    pub outer_shell_contours: Vec<Contour>,
+    pub keepouts: Vec<LiveKeepout>,
+    pub datums: LiveStackDatums,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure_spec: Option<CaseClosureSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gasket: Option<LiveGasketContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnetic_shell: Option<LiveMagneticShell>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_underside_plane: Option<SlopedPlaneSpec>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MechanicalAssembly {
@@ -371,6 +490,10 @@ pub struct MechanicalAssembly {
     pub diagnostics: Vec<Finding>,
     #[serde(default)]
     pub generation_blocked: bool,
+    /// Runtime-only live-preview context emitted by the mechanical compiler;
+    /// never stored in `ProjectDoc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_placement: Option<LivePlacementContext>,
 }
 
 impl MechanicalAssembly {
