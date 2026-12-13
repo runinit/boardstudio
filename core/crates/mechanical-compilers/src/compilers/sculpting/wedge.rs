@@ -55,9 +55,8 @@ fn check_weight_overlaps(
             } else {
                 ""
             };
-            push_finding(
-                diagnostics,
-                "battery-weight-overlap",
+            diagnostics.push(case_finding(
+                "mechanical:battery-weight-overlap",
                 severity.clone(),
                 format!(
                     "The recessed battery pocket overlaps weight bay '{}'; review the \
@@ -65,7 +64,7 @@ fn check_weight_overlaps(
                     spec.id
                 ),
                 vec!["battery".into(), format!("weight:{}", spec.id)],
-            );
+            ));
         }
     }
     overlapped
@@ -247,9 +246,8 @@ pub(super) fn apply_typing_wedge(
             } else {
                 ("battery pocket", "sloped")
             };
-            push_finding(
-                diagnostics,
-                "battery-tilt-clearance",
+            diagnostics.push(case_finding(
+                "mechanical:battery-tilt-clearance",
                 Severity::Error,
                 format!(
                     "The {label} would leave only {floor_stock:.2} mm of perpendicular floor \
@@ -257,7 +255,7 @@ pub(super) fn apply_typing_wedge(
                      was not cut."
                 ),
                 vec!["battery".into(), body_id.clone()],
-            );
+            ));
         } else if !sloped_mode {
             check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Warning);
             pocket_to_cut = Some(BatteryPocketCut::Horizontal {

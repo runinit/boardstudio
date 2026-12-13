@@ -127,6 +127,34 @@ pub fn body_process_method<'a>(
     body_process_record(config, part_id).map_or(&config.method, |process| &process.method)
 }
 
+/// Canonical receiver fastener installation for `body_id`: heat-set inserts on
+/// FDM/SLS/MJF printed shells, direct tapping on CNC or brittle SLA resin, and
+/// `None` on sheet/FR-4 bodies that cannot host blind receivers.
+pub fn body_insert_installation(
+    config: &MechanicalConfiguration,
+    body_id: &str,
+) -> Option<InsertInstallation> {
+    match body_process_method(config, body_id) {
+        PlateMethod::Cnc => Some(InsertInstallation::Tapped),
+        PlateMethod::Printed
+            if super::dfm::process_profile(config, body_id)
+                == Some(ManufacturingProcessProfile::Jlc3dpSla) =>
+        {
+            Some(InsertInstallation::Tapped)
+        }
+        PlateMethod::Printed => Some(InsertInstallation::HeatSet),
+        PlateMethod::CutSheet | PlateMethod::PcbFr4 => None,
+    }
+}
+
+/// Iterates all active mounts: regular board mounts followed by active closure mounts.
+pub fn all_active_mounts(config: &MechanicalConfiguration) -> impl Iterator<Item = &Mount> {
+    config
+        .mounts
+        .iter()
+        .chain(config.active_closure_mounts().map(|closure| &closure.mount))
+}
+
 /// Effective outer housing wall thickness (mm) taking bezel margins into account.
 pub fn effective_wall_thickness(config: &MechanicalConfiguration) -> f64 {
     match &config.architecture {

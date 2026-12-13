@@ -227,7 +227,7 @@ pub fn union_plate_cutouts(
                     && ring_distance(&outer.points, &hole.points) > CONTACT
             })
         {
-            super::part_geometry::push_finding(
+            super::types::push_finding(
                 diagnostics,
                 generation_blocked,
                 &format!("outside:{index}"),
@@ -261,7 +261,7 @@ pub fn union_plate_cutouts(
     match subtract_foam_exclusions(&contours, &[]) {
         Ok(contours) => contours,
         Err(message) => {
-            super::part_geometry::push_finding(
+            super::types::push_finding(
                 diagnostics,
                 generation_blocked,
                 "plate-cutouts",
