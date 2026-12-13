@@ -871,12 +871,22 @@ impl Renderer {
             low = Vec3::new(-1., -1., -1.);
             high = -low;
         }
-        let (equation, center) = section_location(
-            [low.x, low.y, low.z],
-            [high.x, high.y, high.z],
-            &self.scene.state.section_plane,
-            self.scene.state.section_position,
-        );
+        let (equation, center) = if self.scene.state.section_plane == "XY"
+            && let Some(z) = self.scene.state.section_z_mm
+            && z.is_finite()
+        {
+            (
+                [0., 0., 1., z],
+                [(low.x + high.x) / 2., (low.y + high.y) / 2., z],
+            )
+        } else {
+            section_location(
+                [low.x, low.y, low.z],
+                [high.x, high.y, high.z],
+                &self.scene.state.section_plane,
+                self.scene.state.section_position,
+            )
+        };
         (
             Vec4::new(equation[0], equation[1], equation[2], equation[3]),
             Vec3::new(center[0], center[1], center[2]),

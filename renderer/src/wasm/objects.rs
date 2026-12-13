@@ -525,6 +525,9 @@ pub(super) struct DisplayState {
     pub(super) explode_amount: Option<f32>,
     pub(super) section_plane: String,
     pub(super) section_position: f32,
+    /// Optional exact world-Z slice plane (mm) used for `"XY"` layer-aligned
+    /// placement slicing, bypassing percentage interpolation over scene bounds.
+    pub(super) section_z_mm: Option<f32>,
     pub(super) show_section_plane: bool,
     pub(super) show_hidden: bool,
     pub(super) colors: std::collections::HashMap<String, String>,
@@ -539,6 +542,9 @@ pub(super) struct DisplayState {
     /// Render shell, PCB, plate, and switches translucently while keeping
     /// controllers, connectors, ports, and handles opaque and legible.
     pub(super) translucent_assembly: bool,
+    /// Soften/desaturate non-selected scene objects so the active placement part
+    /// and its live proxies stand out clearly without losing cavity geometry.
+    pub(super) dim_non_selected: bool,
     /// When `Some(false)`, hide companion half objects in a two-half scene.
     pub(super) show_companion_half: Option<bool>,
     /// Transiently force controllers/connectors/ports visible without altering `hidden`.
@@ -565,6 +571,7 @@ impl DisplayState {
             && self.mode == next.mode
             && self.section_plane == next.section_plane
             && self.section_position == next.section_position
+            && self.section_z_mm == next.section_z_mm
             && self.show_section_plane == next.show_section_plane
             && self.selected_layer == next.selected_layer
             && self.translucent_assembly == next.translucent_assembly

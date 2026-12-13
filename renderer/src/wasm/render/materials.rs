@@ -441,7 +441,13 @@ pub(super) fn resolve_effective_albedo<S: AsRef<str>>(
     let final_albedo = if highlight.is_some() {
         albedo
     } else {
-        apply_assembly_translucency(albedo, class, state.is_translucent_assembly())
+        let dimmed =
+            if state.dim_non_selected && !viewer_selected && class != AssemblyClass::LiveProxy {
+                dim_non_selected_albedo(albedo, &state.theme)
+            } else {
+                albedo
+            };
+        apply_assembly_translucency(dimmed, class, state.is_translucent_assembly())
     };
     (final_albedo, viewer_selected)
 }
@@ -571,6 +577,8 @@ pub(super) fn apply_batch_render_object_state(
         && state.mode != "wireframe"
     {
         145
+    } else if state.dim_non_selected && !selected && state.mode != "wireframe" {
+        155
     } else {
         255
     };
@@ -657,4 +665,21 @@ fn selection_tint(base: Srgba, theme: &str) -> Srgba {
         mix(base.b, accent[2]),
         base.a,
     )
+}
+
+/// Desaturate and gently soften non-selected scene parts during placement/drag
+/// modes so the moving part and its cavity clearance stand out clearly.
+fn dim_non_selected_albedo(base: Srgba, theme: &str) -> Srgba {
+    let luma = 0.299 * f32::from(base.r) + 0.587 * f32::from(base.g) + 0.114 * f32::from(base.b);
+    let (neutral, neutral_weight, desat_weight): (f32, f32, f32) = if theme == "dark" {
+        (58.0, 0.42, 0.55)
+    } else {
+        (206.0, 0.38, 0.55)
+    };
+    let soften = |channel: u8| {
+        let desat = f32::from(channel) * (1.0 - desat_weight) + luma * desat_weight;
+        let muted = desat * (1.0 - neutral_weight) + neutral * neutral_weight;
+        muted.clamp(0.0, 255.0).round() as u8
+    };
+    Srgba::new(soften(base.r), soften(base.g), soften(base.b), base.a)
 }

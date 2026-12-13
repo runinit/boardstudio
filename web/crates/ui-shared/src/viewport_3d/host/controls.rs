@@ -61,11 +61,17 @@ pub struct TransientView {
     pub explode_amount: f32,
     pub section_plane: &'static str,
     pub section_position: f32,
+    /// Exact world-Z slice plane (mm) for `"XY"` layer-aligned placement slicing.
+    /// `None` uses the percentage `section_position` slider over scene bounds.
+    pub section_z_mm: Option<f32>,
     pub show_section_plane: bool,
     pub show_hidden: bool,
     /// Render shell, PCB, plate, and switches translucently while keeping
     /// controllers, connectors, ports, and edit handles opaque.
     pub translucent_assembly: bool,
+    /// Soften/desaturate non-selected scene objects during placement/drag modes
+    /// so the moving part stands out clearly while keeping cavity walls legible.
+    pub dim_non_selected: bool,
     /// Transiently show a companion half in two-half assemblies (e.g. Case placement).
     pub show_companion_half: bool,
     /// Transiently force controller/connector/port hardware visible without altering
@@ -81,9 +87,11 @@ impl Default for TransientView {
             explode_amount: 1.0,
             section_plane: "YZ",
             section_position: 0.0,
+            section_z_mm: None,
             show_section_plane: true,
             show_hidden: false,
             translucent_assembly: false,
+            dim_non_selected: false,
             show_companion_half: false,
             force_show_hardware: false,
         }
@@ -115,8 +123,38 @@ impl TransientView {
     #[must_use]
     pub const fn with_translucent_placement(mut self, show_both_halves: bool) -> Self {
         self.translucent_assembly = true;
+        self.dim_non_selected = true;
         self.show_companion_half = show_both_halves;
         self.force_show_hardware = true;
+        self
+    }
+
+    /// Configure layer-sliced placement mode at `slice_z_mm` (clipping shells above
+    /// the active layer via horizontal `"XY"` section) with non-selected parts dimmed.
+    /// Falls back to translucent placement when `slice_z_mm` is `None`.
+    #[must_use]
+    pub const fn with_layer_slice_placement(
+        mut self,
+        slice_z_mm: Option<f32>,
+        show_both_halves: bool,
+    ) -> Self {
+        self.dim_non_selected = true;
+        self.show_companion_half = show_both_halves;
+        self.force_show_hardware = true;
+        match slice_z_mm {
+            Some(z_mm) => {
+                self.assembly = AssemblyView::Section;
+                self.section_plane = "XY";
+                self.section_z_mm = Some(z_mm);
+                self.show_section_plane = false;
+                self.translucent_assembly = false;
+            }
+            None => {
+                self.assembly = AssemblyView::Assembled;
+                self.section_z_mm = None;
+                self.translucent_assembly = true;
+            }
+        }
         self
     }
 
@@ -300,7 +338,12 @@ pub(crate) fn ViewerChrome(
             ("Exploded", AssemblyView::Exploded),
             ("Section", AssemblyView::Section),
         ],
-        move |assembly| transient.with_mut(|view| view.assembly = assembly),
+        move |assembly| {
+            transient.with_mut(|view| {
+                view.assembly = assembly;
+                view.section_z_mm = None;
+            })
+        },
     );
     let inline_hidden_toggle = rsx! {
         ToggleGroup {
@@ -442,7 +485,7 @@ fn assembly_adjustments(mut transient: Signal<TransientView>, inline: bool) -> E
             }
         };
     }
-    if transient().assembly != AssemblyView::Section {
+    if transient().assembly != AssemblyView::Section || transient().section_z_mm.is_some() {
         return rsx! {};
     }
     let show_plane = if inline {
@@ -455,12 +498,18 @@ fn assembly_adjustments(mut transient: Signal<TransientView>, inline: bool) -> E
             label: "Section plane",
             value: transient().section_plane,
             options: ["XY", "XZ", "YZ"].map(|plane| (plane, plane.to_owned())).into(),
-            on_commit: move |plane| transient.with_mut(|state| state.section_plane = plane),
+            on_commit: move |plane| transient.with_mut(|state| {
+                state.section_plane = plane;
+                state.section_z_mm = None;
+            }),
         }
         Slider {
             label: "Section position", min: -100.0, max: 100.0, step: 1.0, class: SLIDER_CLASS,
             value: Some(f64::from(transient().section_position)),
-            on_value_change: move |value: f64| transient.with_mut(|state| state.section_position = (value as f32).clamp(-100.0, 100.0)),
+            on_value_change: move |value: f64| transient.with_mut(|state| {
+                state.section_position = (value as f32).clamp(-100.0, 100.0);
+                state.section_z_mm = None;
+            }),
         }
         SwitchField {
             label: show_plane,
