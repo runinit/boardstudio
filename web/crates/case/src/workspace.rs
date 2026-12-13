@@ -113,10 +113,12 @@ fn use_case_workspace_state_signals() -> CaseWorkspaceState {
 pub fn use_case_workspace_state() -> CaseWorkspaceState {
     let state = use_case_workspace_state_signals();
     let placement_draft = crate::case_viewport::use_placement_draft_controller();
+    let preview = crate::parametric_preview::use_parametric_preview_controller();
     use_context_provider(|| state);
     use_context_provider(|| state.selection);
     use_context_provider(|| state.target_selection());
     use_context_provider(|| placement_draft);
+    use_context_provider(|| preview);
     state
 }
 
@@ -179,6 +181,8 @@ pub fn CaseWorkspace(#[props(default)] guide: ChromeGuideSlots) -> Element {
     let case_state = existing_case_state.unwrap_or(fallback_case_state);
     use_context_provider(|| case_state);
     use_context_provider(|| case_state.selection());
+    let preview = crate::parametric_preview::use_parametric_preview_controller();
+    use_context_provider(|| preview);
 
     let runtime = store.runtime();
     let scope = scope_slice.or_else(|| runtime.scope());

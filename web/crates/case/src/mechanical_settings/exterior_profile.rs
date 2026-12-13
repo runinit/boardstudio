@@ -3,8 +3,10 @@
 //! whole-struct [`MechanicalSettingsPatch::SetExteriorProfile`] patch; the
 //! pure helpers below supply valid defaults so enabling an optional feature
 //! never fails Core validation on commit.
-use super::{Fields, MechanicalSettingsPatch, Sender};
+use super::{Fields, MechanicalSettingsPatch, Sender, parametric_slider};
+use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_model::model::{CherryLipSpec, ExteriorProfileSpec};
+use boardstudio_web_runtime::MechanicalPreviewPatch;
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{ChoiceRow, PanelAccordion};
 use dioxus::prelude::*;
@@ -115,6 +117,7 @@ pub(crate) fn ExteriorProfileSection(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let preview = try_use_context::<CaseParametricPreviewController>();
     let count = active_feature_count(&profile);
     rsx! {
         PanelAccordion {
@@ -123,18 +126,10 @@ pub(crate) fn ExteriorProfileSection(
             badge: (count > 0).then(|| format!("{count} active")),
             default_open: false,
             Fields { editable,
-                NumericField {
-                    label: "Typing angle",
-                    unit: "°",
-                    value: profile.typing_angle_deg,
-                    min: 0.0,
-                    max: TYPING_ANGLE_MAX_DEG,
-                    step: 0.5,
-                    on_commit: {
+                {parametric_slider("Typing angle", "°", (0.0, Some(TYPING_ANGLE_MAX_DEG), 0.5), profile.typing_angle_deg, MechanicalPreviewPatch::TypingAngleDeg, {
                         let profile = profile.clone();
                         move |value| commit_profile(send, with_typing_angle(&profile, value))
-                    },
-                }
+                    }, preview)}
                 ChoiceRow::<i32> {
                     aria_label: "Quick typing angles".to_owned(),
                     value: (profile.typing_angle_deg * 10.0).round() as i32,
@@ -149,18 +144,10 @@ pub(crate) fn ExteriorProfileSection(
                         }
                     },
                 }
-                NumericField {
-                    label: "Tenting angle",
-                    unit: "°",
-                    value: profile.tenting_angle_deg,
-                    min: -TENTING_ANGLE_MAX_DEG,
-                    max: TENTING_ANGLE_MAX_DEG,
-                    step: 0.5,
-                    on_commit: {
+                {parametric_slider("Tenting angle", "°", (-TENTING_ANGLE_MAX_DEG, Some(TENTING_ANGLE_MAX_DEG), 0.5), profile.tenting_angle_deg, MechanicalPreviewPatch::TentingAngleDeg, {
                         let profile = profile.clone();
                         move |value| commit_profile(send, with_tenting_angle(&profile, value))
-                    },
-                }
+                    }, preview)}
                 ChoiceRow::<i32> {
                     aria_label: "Quick tenting angles".to_owned(),
                     value: (profile.tenting_angle_deg * 10.0).round() as i32,
@@ -184,35 +171,11 @@ pub(crate) fn ExteriorProfileSection(
                     },
                 }
                 if let Some(chin) = profile.front_chin_height_mm {
-                    NumericField {
-                        label: "Front chin height",
-                        unit: "mm",
-                        value: chin,
-                        min: 1.0,
-                        max: 40.0,
-                        step: 0.5,
-                        on_commit: profile_commit(send, &profile, |next, value| next.front_chin_height_mm = Some(value)),
-                    }
+                    {parametric_slider("Front chin height", "mm", (1.0, Some(40.0), 0.5), chin, |value| MechanicalPreviewPatch::FrontChinHeightMm(Some(value)), profile_commit(send, &profile, |next, value| next.front_chin_height_mm = Some(value)), preview)}
                 }
                 div { class: "od-field-row",
-                    NumericField {
-                        label: "Top chamfer",
-                        unit: "mm",
-                        value: profile.top_chamfer_mm,
-                        min: 0.0,
-                        max: 5.0,
-                        step: 0.1,
-                        on_commit: profile_commit(send, &profile, |next, value| next.top_chamfer_mm = value),
-                    }
-                    NumericField {
-                        label: "Bottom chamfer",
-                        unit: "mm",
-                        value: profile.bottom_chamfer_mm,
-                        min: 0.0,
-                        max: 5.0,
-                        step: 0.1,
-                        on_commit: profile_commit(send, &profile, |next, value| next.bottom_chamfer_mm = value),
-                    }
+                    {parametric_slider("Top chamfer", "mm", (0.0, Some(5.0), 0.1), profile.top_chamfer_mm, MechanicalPreviewPatch::TopChamferMm, profile_commit(send, &profile, |next, value| next.top_chamfer_mm = value), preview)}
+                    {parametric_slider("Bottom chamfer", "mm", (0.0, Some(5.0), 0.1), profile.bottom_chamfer_mm, MechanicalPreviewPatch::BottomChamferMm, profile_commit(send, &profile, |next, value| next.bottom_chamfer_mm = value), preview)}
                 }
                 ToggleField {
                     label: "Cherry lip",

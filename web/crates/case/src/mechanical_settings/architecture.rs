@@ -6,7 +6,11 @@
 use super::gasket::{GasketSection, default_compression, with_carrier};
 use super::tray::{TraySection, tray_with_profile};
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
-use super::{MechanicalSettingsEdit, MechanicalSettingsPatch, Sender, submit_settings_request};
+use super::{
+    MechanicalSettingsEdit, MechanicalSettingsPatch, Sender, parametric_slider,
+    submit_settings_request,
+};
+use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_application::{AcceptedSnapshot, Scope};
 use boardstudio_core_mechanical::mechanical::MechanicalEditDisposition;
 use boardstudio_core_mechanical::mechanical::change::{MechanicalEdit, MechanicalTarget};
@@ -18,6 +22,7 @@ use boardstudio_model::model::{
     GasketCompressionSpec, GasketStyle, MechanicalBottomStyle, MechanicalConfiguration, PlateMode,
     StackLayerKind, StackLayerSpec, TrayProfile, TwoPieceSpec,
 };
+use boardstudio_web_runtime::MechanicalPreviewPatch;
 use boardstudio_web_ui_model::try_use_app_store;
 use boardstudio_web_ui_shared::inspector_fields::{NumericField, SelectField, ToggleField};
 use boardstudio_web_ui_shared::inspector_primitives::{ItemCard, StatusBadge, StatusBadgeTone};
@@ -931,17 +936,10 @@ fn TwoPieceSection(
     two_piece: TwoPieceSpec,
     send: Sender,
 ) -> Element {
+    let preview = try_use_context::<CaseParametricPreviewController>();
     rsx! {
         div { class: "od-field-row",
-            NumericField {
-                label: "Bezel top height",
-                unit: "mm",
-                value: two_piece.bezel_top_height,
-                min: 0.0,
-                max: 25.0,
-                step: 0.5,
-                on_commit: two_piece_commit(send, &architecture, |spec, v| spec.bezel_top_height = v),
-            }
+            {parametric_slider("Bezel top height", "mm", (0.0, Some(25.0), 0.5), two_piece.bezel_top_height, MechanicalPreviewPatch::BezelTopHeightMm, two_piece_commit(send, &architecture, |spec, v| spec.bezel_top_height = v), preview)}
             NumericField {
                 label: "Bezel margin",
                 unit: "mm",

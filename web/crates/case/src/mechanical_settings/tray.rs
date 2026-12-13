@@ -4,9 +4,11 @@
 //! `EnclosureArchitecture::Tray { profile, rim_height_mm }`; the pure helpers
 //! below supply the option labels and the profile-aware rim default.
 use super::visual_cards::{CaseSectionDiagram, VisualChoice, VisualChoicePicker};
-use super::{MechanicalSettingsPatch, Sender};
+use super::{MechanicalSettingsPatch, Sender, parametric_slider};
+use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_model::model::{EnclosureArchitecture, TrayProfile};
-use boardstudio_web_ui_shared::inspector_fields::{NumericField, ToggleField};
+use boardstudio_web_runtime::MechanicalPreviewPatch;
+use boardstudio_web_ui_shared::inspector_fields::ToggleField;
 use dioxus::prelude::*;
 
 /// Seed for the custom rim height toggle: the compiler's MX-nominal default rim
@@ -37,6 +39,7 @@ pub(crate) fn TraySection(
     rim_height_mm: Option<f64>,
     send: Sender,
 ) -> Element {
+    let preview = try_use_context::<CaseParametricPreviewController>();
     let options = vec![
         VisualChoice::new(
             TrayProfile::Recessed,
@@ -73,22 +76,14 @@ pub(crate) fn TraySection(
             },
         }
         if let Some(rim) = rim_height_mm {
-            NumericField {
-                label: "Rim height",
-                unit: "mm",
-                value: rim,
-                min: 0.5,
-                max: 25.0,
-                step: 0.5,
-                on_commit: move |value| {
+            {parametric_slider("Rim height", "mm", (0.5, Some(25.0), 0.5), rim, |value| MechanicalPreviewPatch::TrayRimHeightMm(Some(value)), move |value| {
                     send.send(MechanicalSettingsPatch::SetArchitecture(
                         EnclosureArchitecture::Tray {
                             profile,
                             rim_height_mm: Some(value),
                         },
                     ));
-                },
-            }
+                }, preview)}
         }
     }
 }

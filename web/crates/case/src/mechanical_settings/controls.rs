@@ -1,5 +1,8 @@
 use super::*;
+use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_model::model::Vec2;
+use boardstudio_web_runtime::MechanicalPreviewPatch;
+use boardstudio_web_ui_shared::inspector_fields::ParametricSliderField;
 
 pub(crate) fn gasket_anchor(support: &MechanicalGasketSupport) -> MechanicalGasketAnchor {
     MechanicalGasketAnchor {
@@ -97,6 +100,53 @@ pub(crate) fn dimension(
     on_commit: impl FnMut(f64) + 'static,
 ) -> Element {
     number(label, "mm", dimension_range(field), value, on_commit)
+}
+
+/// Continuous twin of [`number`]: the same range and commit path, but pointer
+/// drags and arrow/Home/End/PageUp/PageDown keys preview through the
+/// latest-wins controller first. Pointer release, `Enter`, or focus leaving
+/// the field commits exactly once through `commit`; `Escape` reverts. Without
+/// a controller (setup guides) this degrades to a plain committing slider.
+pub(crate) fn parametric_slider(
+    label: &str,
+    unit: &'static str,
+    (min, max, step): FieldRange,
+    value: f64,
+    patch: fn(f64) -> MechanicalPreviewPatch,
+    mut commit: impl FnMut(f64) + 'static,
+    controller: Option<CaseParametricPreviewController>,
+) -> Element {
+    rsx! {
+        ParametricSliderField {
+            key: "{label}",
+            label: label.to_owned(),
+            unit,
+            value,
+            min,
+            max: max.unwrap_or(min + step),
+            step,
+            on_preview: move |next: f64| {
+                if let Some(controller) = controller {
+                    controller.preview(patch(next));
+                }
+            },
+            on_commit: move |next: f64| {
+                let before = controller.and_then(|controller| controller.current_revision());
+                commit(next);
+                if let Some(controller) = controller {
+                    match before {
+                        Some(before) => controller.committed(before),
+                        None => controller.cancel(),
+                    }
+                }
+            },
+            on_cancel: move |_| {
+                if let Some(controller) = controller {
+                    controller.cancel();
+                }
+            },
+        }
+    }
 }
 
 /// The patch a plate-foam (PCB-to-plate) toggle commits: off omits the layer

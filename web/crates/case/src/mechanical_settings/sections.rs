@@ -2,13 +2,15 @@ use super::visual_cards::{
     CaseSectionDiagram, CaseSectionPreview, VisualChoice, VisualChoicePicker,
 };
 use super::*;
-use crate::mechanical_rules::{BATTERY_ANGLE, COORDINATE, POSITIVE, SIZE};
+use crate::mechanical_rules::{BATTERY_ANGLE, COORDINATE, POSITIVE, SIZE, dimension_range};
+use crate::parametric_preview::CaseParametricPreviewController;
 use boardstudio_core_mechanical::mechanical::change::{
     BatteryChange, GasketSupportChange, MountChange, OpeningChange, PartMountingChange,
 };
 use boardstudio_model::model::{
     BATTERY_PRESETS, CaseClosureSpec, ClosureMount, EnclosureArchitecture, Vec3,
 };
+use boardstudio_web_runtime::MechanicalPreviewPatch;
 
 type SizeAxis = fn(&mut Vec3) -> &mut f64;
 const SIZE_X: SizeAxis = |size| &mut size.x;
@@ -248,6 +250,7 @@ pub(super) fn DimensionsSection(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let preview = try_use_context::<CaseParametricPreviewController>();
     rsx! {
         PanelAccordion {
             title: "Dimensions & clearances".to_owned(),
@@ -255,12 +258,12 @@ pub(super) fn DimensionsSection(
             default_open: false,
             Fields { editable,
                 div { class: "od-field-row",
-                    {dimension("Plate thickness", MechanicalDimension::PlateThickness, config.plate_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateThickness, value }))}
-                    {dimension("Wall thickness", MechanicalDimension::WallThickness, config.wall_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::WallThickness, value }))}
+                    {parametric_slider("Plate thickness", "mm", dimension_range(MechanicalDimension::PlateThickness), config.plate_thickness, MechanicalPreviewPatch::PlateThickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::PlateThickness, value }), preview)}
+                    {parametric_slider("Wall thickness", "mm", dimension_range(MechanicalDimension::WallThickness), config.wall_thickness, MechanicalPreviewPatch::WallThickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::WallThickness, value }), preview)}
                 }
                 div { class: "od-field-row",
-                    {dimension("Clearance", MechanicalDimension::Clearance, config.clearance, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::Clearance, value }))}
-                    {dimension("Bottom thickness", MechanicalDimension::BottomThickness, config.bottom_thickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomThickness, value }))}
+                    {parametric_slider("Clearance", "mm", dimension_range(MechanicalDimension::Clearance), config.clearance, MechanicalPreviewPatch::Clearance, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::Clearance, value }), preview)}
+                    {parametric_slider("Bottom thickness", "mm", dimension_range(MechanicalDimension::BottomThickness), config.bottom_thickness, MechanicalPreviewPatch::BottomThickness, move |value| send.send(MechanicalSettingsPatch::SetDimension { field: MechanicalDimension::BottomThickness, value }), preview)}
                 }
                 SubSection { title: "Foam, PCB & opening allowances".to_owned(),
                     FoamAllowancesBody { config: config.clone(), send }
@@ -470,6 +473,7 @@ fn BatteryBody(
     editable: bool,
     send: Sender,
 ) -> Element {
+    let preview = try_use_context::<CaseParametricPreviewController>();
     let has_tilt = config.exterior_profile.typing_angle_deg > 0.0
         || config.exterior_profile.tenting_angle_deg != 0.0;
     rsx! {
@@ -498,7 +502,7 @@ fn BatteryBody(
                         send.send(MechanicalSettingsPatch::Battery(if is_exit { BatteryChange::SetCableExit(at) } else { BatteryChange::SetPosition(at) }))
                     })}
                 }
-                {number("Angle", "°", BATTERY_ANGLE, battery.angle_deg, move |value| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetAngle(value))))}
+                {parametric_slider("Angle", "°", BATTERY_ANGLE, battery.angle_deg, MechanicalPreviewPatch::BatteryAngleDeg, move |value| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetAngle(value))), preview)}
                 if has_tilt {
                     ToggleField {
                         label: "Recess into sloped underside",

@@ -17,6 +17,7 @@ use crate::case_preview::NativePreviewSnapshot;
 use crate::mechanical_settings::{
     self, MechanicalSettingsPatchExt, MechanicalSettingsState, is_gasket_layer,
 };
+use crate::parametric_preview::CaseParametricPreviewController;
 use crate::runtime::{CadScene, Runtime};
 use crate::shared_viewer::{
     CaseDisplay, CaseViewerSource, CompanionHalfSource, ScopedDisplayChange, ScopedViewerSignal,
@@ -302,6 +303,7 @@ fn CaseViewportStage(
     let store = use_app_store();
     let settings_slot = try_use_context::<mechanical_settings::MechanicalSettingsSlot>();
     let placement = use_context::<PlacementDraftController>();
+    let preview_ctl = try_use_context::<CaseParametricPreviewController>();
     let bridge = try_use_context::<Viewport3dControlBridge>();
     let case_transient =
         try_use_context::<crate::cad_presentation::CaseTransientView>().map(|slot| slot.0);
@@ -316,6 +318,21 @@ fn CaseViewportStage(
         exact_scene,
         preview,
     } = source;
+    // Parametric slider overlay: the retained preview frame feeds projection
+    // as a FastPreview scene (unkeyed, so the warm pool and its projection
+    // cache stay clean) while roles, explosion groups, and layer labels ride
+    // the shared prepared IR. A landed exact scene for the overlay token
+    // supersedes it, so the settled scene swaps in with zero flash.
+    let retained_preview = preview_ctl.and_then(|controller| controller.preview_scene());
+    let overlay_scene = retained_preview.as_ref().and_then(|retained| {
+        let superseded = exact_scene.as_ref().is_some_and(|exact| {
+            exact.is_exact()
+                && exact.token == retained.scene.token
+                && exact.scope.same_location(&retained.scene.scope)
+        });
+        (!superseded).then(|| retained.scene.clone())
+    });
+    let displayed_scene = overlay_scene.or(displayed_scene);
     let mechanical_settings = exact_scene
         .as_ref()
         .and_then(|_| settings_slot.map(|slot| slot.current()));
@@ -363,11 +380,82 @@ fn CaseViewportStage(
     let current_edit_mode = edit_mode();
     let placement_active_now = placement.is_active();
     let placement_scope_matches = placement.is_active_for(&scope);
+    // Parametric preview sync: scope moves cancel the scrub; an accepted
+    // revision past the retained base re-keys the overlay (the commit path
+    // already re-keys synchronously — this covers external advances); the
+    // settled exact scene for the overlay token clears it with zero flash.
+    // A failed commit already reverted in `committed`, so a lingering
+    // retained-but-superseded frame can only be a settled truth.
+    let overlay_token = retained_preview
+        .as_ref()
+        .map(|retained| retained.scene.token);
+    let overlay_base = retained_preview
+        .as_ref()
+        .map(|retained| retained.base_revision);
+    let accepted_revision = snapshot_meta.as_ref().map(|meta| meta.revision);
+    let settled_token = exact_scene.as_ref().map(|scene| scene.token);
+    use_effect(use_reactive(
+        (
+            &scope,
+            &accepted_revision,
+            &settled_token,
+            &overlay_token,
+            &overlay_base,
+        ),
+        move |(scope, accepted, settled, overlay, base)| {
+            let Some(controller) = preview_ctl else {
+                return;
+            };
+            let (Some(_), Some(base)) = (overlay, base) else {
+                return;
+            };
+            let overlay_scope = controller
+                .preview_scene()
+                .map(|retained| retained.scene.scope.clone());
+            if overlay_scope
+                .as_ref()
+                .is_none_or(|current| *current != scope)
+            {
+                controller.cancel();
+                return;
+            }
+            if accepted.is_some_and(|revision| revision != base) {
+                controller.rekey();
+            }
+            let landed = controller
+                .preview_scene()
+                .is_some_and(|retained| Some(retained.scene.token) == settled);
+            if landed && !controller.scrub_active() {
+                controller.cancel();
+            }
+        },
+    ));
+
+    // Interactive quality during an active scrub: skip the 2x2 supersample
+    // pass from the first preview tick until commit/cancel/settle returns it.
+    let scrub_active = preview_ctl
+        .map(|controller| controller.scrub_active())
+        .unwrap_or(false);
+    let interactive_bridge = bridge.clone();
+    use_effect(use_reactive((&scrub_active,), move |(scrub_active,)| {
+        if let Some(bridge) = interactive_bridge.as_ref() {
+            bridge.set_interactive(scrub_active);
+        }
+    }));
 
     // Clear any router-owned placement draft when Case unmounts so stale drafts
     // never survive teardown into another workspace or scope.
+    let drop_bridge = bridge.clone();
     use_drop(move || {
         placement.clear_silent();
+        if let Some(preview) = preview_ctl {
+            preview.cancel();
+        }
+        // Effects do not re-run after unmount, so clear the quality toggle
+        // explicitly; the renderer would otherwise keep skipping supersample.
+        if let Some(bridge) = drop_bridge.as_ref() {
+            bridge.set_interactive(false);
+        }
     });
 
     use_effect(use_reactive(

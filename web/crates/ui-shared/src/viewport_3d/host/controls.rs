@@ -608,6 +608,9 @@ pub(crate) const fn viewport_command_action(command: Viewport3dCommand) -> Camer
         Viewport3dCommand::View(CameraViewPreset::Front) => |host| host.view("front"),
         Viewport3dCommand::View(CameraViewPreset::Side) => |host| host.view("side"),
         Viewport3dCommand::SetPose(_) => |_| Ok(()),
+        // Handled in `run_camera_command` (carries a payload, so it cannot
+        // name a `fn` pointer here); unreachable through this map.
+        Viewport3dCommand::SetInteractive(_) => |_| Ok(()),
     }
 }
 
