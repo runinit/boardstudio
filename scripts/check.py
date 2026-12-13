@@ -978,10 +978,10 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
 
 
 def quick(files: list[str] | None, update_native_baseline: bool = False,
-          *, keep_going: bool = False) -> int:
+          *, keep_going: bool = False, base: str | None = None) -> int:
     import check_quick
 
-    chosen = files if files else check_quick.changed_files(ROOT)
+    chosen = files if files else check_quick.changed_files(ROOT, base=base)
     packages = check_quick.workspace_packages(ROOT)
     selection = check_quick.select(chosen, packages)
     print(f"quick: {len(chosen)} changed file(s)")
@@ -999,7 +999,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("steps", nargs="*", metavar="STEP", help="steps to run (default: the full check)")
     parser.add_argument("--list", action="store_true", help="print every step and its commands")
     parser.add_argument("--files", nargs="+", metavar="FILE",
-                        help="with `quick`: the changed files, instead of the git diff against main")
+                        help="with `quick`: the changed files, instead of the git diff against --base/dev/main")
+    parser.add_argument("--base", metavar="REF",
+                        help="with `quick`: base ref for git diff (defaults to dev on feature branches, else main)")
     parser.add_argument("--keep-going", action="store_true",
                         help="in `browser`/`case-live`: continue independent browser launches after a failure "
                         "and exit nonzero if any launch failed")
@@ -1026,13 +1028,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--update-native-baseline applies to the `test` step (or `quick`, or a full check)")
     if args.files and args.steps != ["quick"]:
         parser.error("--files applies to `quick` only")
+    if args.base and args.steps != ["quick"]:
+        parser.error("--base applies to `quick` only")
+    if args.base and args.files:
+        parser.error("--base cannot be combined with --files")
     unknown = [name for name in args.steps if name not in STEPS]
     if args.steps not in (["quick"], ["no-raw-launch"]) and unknown:
         parser.error(f"unknown step(s): {', '.join(unknown)}; choose from {', '.join(STEPS)}")
     if not args.list:
         browser_tools._inherited_build_lock()
     if args.steps == ["quick"]:
-        return quick(args.files, args.update_native_baseline, keep_going=args.keep_going)
+        return quick(args.files, args.update_native_baseline, keep_going=args.keep_going, base=args.base)
     if args.steps == ["no-raw-launch"]:
         return no_raw_launch()
     if args.list:

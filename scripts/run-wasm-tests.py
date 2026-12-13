@@ -44,8 +44,21 @@ CHROME_BIN_ENV = "CHROME_BIN"
 WEBDRIVER_CONFIG_ENV = "WASM_BINDGEN_TEST_WEBDRIVER_JSON"
 TEST_LINE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|FAIL)\b", re.M)
 INVOKED_LINE = re.compile(r"^\s*Invoking test: (\S+)", re.M)
+RENDERER_PROVIDER_FILES = (
+    "web/assets/renderer/boardstudio_renderer_wasm.js",
+    "web/assets/renderer/boardstudio_renderer_wasm_bg.wasm",
+)
 class RunnerError(RuntimeError):
     pass
+
+
+def require_renderer_provider(root=ROOT):
+    root = Path(root)
+    for rel in RENDERER_PROVIDER_FILES:
+        if not (root / rel).is_file():
+            raise RunnerError(
+                f"{rel} is missing; run python3 scripts/build-web.py --providers-only --fast first"
+            )
 
 
 
@@ -291,6 +304,8 @@ def main(argv=None):
             print(build_page_test(root, os.environ))
             return 0
         custom = bool(os.environ.get(RUNNER_ENV))
+        if not custom:
+            require_renderer_provider(root)
         env = wasm_bindgen_tools.configure(os.environ.copy(), root) if custom else runner_environment(root)
         if not custom:
             env[PAGE_ARTIFACT] = str(args.test_binary.resolve() if args.test_binary else build_page_test(root, env))

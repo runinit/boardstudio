@@ -56,12 +56,22 @@ def workspace_packages(root: Path) -> dict[str, Package]:
     return packages
 
 
-def changed_files(root: Path, base: str = "main") -> list[str]:
+def changed_files(root: Path, base: str | None = None) -> list[str]:
     def git(*args: str) -> list[str]:
         done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
         return done.stdout.split("\n") if done.returncode == 0 else []
 
-    merge_base = next((line for ref in (base, f"origin/{base}")
+    if base is not None:
+        refs: tuple[str, ...] = (base, f"origin/{base}")
+    else:
+        branch_lines = git("rev-parse", "--abbrev-ref", "HEAD")
+        branch = branch_lines[0] if branch_lines else "HEAD"
+        refs = (
+            ("dev", "origin/dev", "main", "origin/main")
+            if branch not in ("dev", "main", "HEAD")
+            else ("main", "origin/main")
+        )
+    merge_base = next((line for ref in refs
                        if (line := (git("merge-base", "HEAD", ref) or [""])[0])), "HEAD")
     files = set(git("diff", "--name-only", merge_base)) | set(git("ls-files", "--others", "--exclude-standard"))
     return sorted(file for file in files if file)
