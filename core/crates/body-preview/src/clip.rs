@@ -128,7 +128,7 @@ pub(crate) fn slice_cap_2d(
     Ok(loops)
 }
 
-fn assemble_2d_loops(
+pub(crate) fn assemble_2d_loops(
     segs: &[(V3, V3)],
     origin: V3,
     u_d: V3,

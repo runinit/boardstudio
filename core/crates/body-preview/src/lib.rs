@@ -2,9 +2,11 @@
 //! Tier 1 fast `BodyOp` preview mesher (Track 3, ADR-0044 IR).
 
 mod bands;
+mod chamfer;
 mod clip;
 mod cross_bore;
 mod face;
+mod inset;
 mod rings;
 mod triangulate;
 
@@ -43,36 +45,35 @@ pub fn mesh_body(body: &CaseBody, options: &PreviewOptions) -> Result<PreviewMes
     if body.ops.is_empty() {
         return Err(format!("body {}: no BodyOps to mesh", body.id));
     }
-    let (mut band_ops, mut cuts) = (Vec::with_capacity(body.ops.len()), Vec::new());
+    let (mut band_ops, mut post_ops) = (Vec::with_capacity(body.ops.len()), Vec::new());
     for op in &body.ops {
         match op {
-            BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } => cuts.push(op),
-            // Chamfer derives from the current extreme cap, so it cannot follow a cut.
-            BodyOp::PerimeterChamfer { .. } if !cuts.is_empty() => {
-                return Err(format!(
-                    "body {}: PerimeterChamfer {} follows a ClipPlane/CrossBore",
-                    body.id,
-                    op.id()
-                ));
+            BodyOp::ClipPlane { .. } | BodyOp::CrossBore { .. } => post_ops.push(op),
+            BodyOp::PerimeterChamfer { target_normal, .. }
+                if target_normal.is_some() || !post_ops.is_empty() =>
+            {
+                post_ops.push(op);
             }
             BodyOp::Extrude { .. } | BodyOp::UnionPrism { .. } | BodyOp::UnionCylinder { .. }
-                if !cuts.is_empty() =>
+                if !post_ops.is_empty() =>
             {
                 return Err(format!(
-                    "body {}: additive op {} follows a ClipPlane/CrossBore",
+                    "body {}: additive op {} follows a ClipPlane/CrossBore/PerimeterChamfer",
                     body.id,
                     op.id()
                 ));
             }
+            // Post-clip SubtractSlopedPocket commutes into band_ops because it removes an
+            // interior void disjoint from the exterior wedge clip (guarded by bands::sweep).
             _ => band_ops.push(op),
         }
     }
     let mut tri_mesh =
         bands::sweep(&band_ops, options).map_err(|e| format!("body {}: {e}", body.id))?;
-    for op in cuts {
-        match *op {
+    for op in post_ops {
+        match op {
             BodyOp::ClipPlane { origin, normal, .. } => {
-                clip::clip_plane(&mut tri_mesh, face::v3(origin), face::v3(normal))
+                clip::clip_plane(&mut tri_mesh, face::v3(*origin), face::v3(*normal))
             }
             BodyOp::CrossBore {
                 origin,
@@ -82,13 +83,27 @@ pub fn mesh_body(body: &CaseBody, options: &PreviewOptions) -> Result<PreviewMes
                 ..
             } => cross_bore::cross_bore(
                 &mut tri_mesh,
-                face::v3(origin),
-                face::v3(axis),
-                radius,
-                depth,
+                face::v3(*origin),
+                face::v3(*axis),
+                *radius,
+                *depth,
                 options,
             ),
-            _ => Err("unsupported cut op".into()),
+            BodyOp::PerimeterChamfer {
+                id,
+                size,
+                top,
+                target_normal,
+                ..
+            } => chamfer::chamfer_mesh_cap(
+                &mut tri_mesh,
+                id,
+                *size,
+                *top,
+                target_normal.map(face::v3),
+                options,
+            ),
+            _ => Err("unsupported post op".into()),
         }
         .map_err(|e| format!("body {}: {e}", body.id))?;
     }
