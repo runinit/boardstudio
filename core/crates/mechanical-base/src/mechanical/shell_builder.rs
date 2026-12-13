@@ -835,7 +835,7 @@ mod tests {
         let nominal = rectangle(0.0, 0.0, 10.0, 10.0);
         let mut hole = rectangle(2.0, 2.0, 4.0, 4.0);
         hole.hole = true;
-        let mut builder = ShellBuilder::flat_plate(
+        let builder = ShellBuilder::flat_plate(
             1,
             "plate",
             "plate",

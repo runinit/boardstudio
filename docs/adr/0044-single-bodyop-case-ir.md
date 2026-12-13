@@ -14,7 +14,7 @@ touches:
 
 The Case pipeline still carried a legacy contour + `CaseKind` + `CaseFeature` +
 `CaseOpening` + `Mount` + `Gasket` wire schema next to the typed `BodyOp` +
-`ExactRing` + `BodyRole` IR ([ADR-0042](../0042-extensible-enclosure-ir-and-format-v9.md)).
+`ExactRing` + `BodyRole` IR ([ADR-0042](0042-extensible-enclosure-ir-and-format-v9.md)).
 Every non-`pcb_source` body therefore had to be lowered by region writers
 (`build_regions`, `preview_regions`, `cavity_polygon`) and legacy writers
 (`legacy_sections`, `exact_lowering`, `build_base_enclosure`, `raise_tray_rim`,

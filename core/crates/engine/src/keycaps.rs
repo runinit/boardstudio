@@ -560,7 +560,7 @@ mod tests {
             z_max: 8.,
             semantic: None,
         };
-        let lowered = base.clone();
+        let mut lowered = base.clone();
         for ops in [
             vec![stock("bottom-stock:0", 0., 8., vec![]), pocket],
             vec![
