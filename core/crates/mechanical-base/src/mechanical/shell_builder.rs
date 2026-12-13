@@ -846,7 +846,6 @@ mod tests {
             vec![widened.clone(), hole.clone()],
         )
         .unwrap();
-        let _ = &mut builder;
         let mut ir = builder.build();
         let mut grown_hole = rectangle(1.5, 1.5, 5.0, 5.0);
         grown_hole.hole = true;

@@ -654,7 +654,7 @@ python3 docs/plans/clean-slate-reduction/check_reduction.py \
 | **1A** | `DatumSolveInput`, `ResolvedUnderside`, `ShellBuilder`, arc-native `BodyDetails` | Done | `335d12a9d` | *(bundled w/ 1B)* | `check.py quick` green (2920 native tests) |
 | **1B** | Direct `BodyOp` emission across all compilers/gasket/joints/ports/attachments/sculpting + delete `exact_lowering.rs` / `FilletOps` + golden parity | Done | `122b72981` | Crux Alpha: pass, 0 Blocker/High, M1 fixed in 7eb95bdc2 | `check.py quick` green (2923 tests); golden parity `matrix_housings_preserve_legacy_geometry` + `core_cnc_shell_fillet_ops` pass; `body_ir_inventory` 0 empty-ops bodies |
 | **1C** | `CasePcbSource::drills` migration + `web/` reader migrations + `BodyRole` cleanup | Done | `789678f86` | *(bundled w/ 1D)* | `check.py quick` green (2925 tests); providers refreshed, wasm cad check pass |
-| **1D** | Atomic `contracts/rust` cutover + `support_owner.rs` eviction + `cad/core` `build_regions`/`preview_regions` deletion + `check_reduction.py` + closeout | Pending | — | Pending | — |
+| **1D** | Atomic `contracts/rust` cutover + `support_owner.rs` eviction + `cad/core` `build_regions`/`preview_regions` deletion + `check_reduction.py` + closeout | Done | `d58941071` | Claude Opus 5.5 (focused re-review 3): **Yes**, 0 Blocker/High/Medium | `cargo fmt --all --check` + clippy `-D warnings` green; crate/integration/CAD suites green; providers + wasm `cad` check + CAD browser green; `check_reduction.py --base 3c0a0eb29` PASSED (prod net −987, relocation 0.14) |
 
 ### Ready-to-Use Coordinator Kickoff Prompt
 
@@ -682,3 +682,5 @@ Execution Rules:
 
 Begin by checking `git status`, `git worktree list`, and `df -h .`, then start Wave 1A.
 ```
+
+**Track 3 residual ticket (accepted at Track 1 closeout, review M-2):** pin a per-body exact-shell parity digest (each body's op kinds, IDs, Z spans and ring hashes) for the demo-board × architecture matrix, so changes to `ShellBuilder` or the allowance lowering can't move geometry without a fixture diff.
