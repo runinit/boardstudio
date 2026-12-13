@@ -88,7 +88,8 @@ pub(crate) fn clip_plane(mesh: &mut TriMesh, origin: V3, normal: V3) -> Result<(
                 (l.min(d), h.max(d))
             });
     if lo >= -PLANE_EPS {
-        (mesh.tris.clear(), mesh.edges.clear());
+        mesh.tris.clear();
+        mesh.edges.clear();
         return Ok(());
     }
     if hi <= PLANE_EPS {
