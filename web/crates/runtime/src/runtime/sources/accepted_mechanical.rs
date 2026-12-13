@@ -1648,6 +1648,7 @@ mod tests {
         assert_eq!(reply_alert(true), None);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn parametric_preview_supersedes_queued_requests_and_preserves_accepted_state_and_caches() {
         use crate::test_support::{
@@ -1744,6 +1745,7 @@ mod tests {
         assert!(crate::captured_case::try_resolved_mechanical_cached(&accepted, &scope).is_none());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn parametric_preview_coalesces_backlog_in_flight_and_guards_revision_changes() {
         use crate::test_support::{

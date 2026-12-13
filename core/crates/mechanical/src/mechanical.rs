@@ -4,16 +4,17 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     MechanicalInputs, MechanicalTarget, SlopedUnderside, auto_port_candidates, battery_edge_exits,
     battery_keepout, battery_local_frame, builtin_profile, change, clearance,
     default_layer_process, default_material, default_plate_foam_thickness, default_plate_thickness,
-    effective_battery_keepout, expanded_outline, features, halves, inside_outline,
-    magnetic_rail_disc_centers, mounting_datum, pair, part_mounting_candidates,
-    resized_battery_exit, rotated_battery_exit, rules, sloped_plane_for_battery,
+    effective_battery_keepout, expanded_outline, features, halves, inside_outline, mounting_datum,
+    pair, part_mounting_candidates, resized_battery_exit, rotated_battery_exit, rules,
+    sloped_plane_for_battery,
 };
 pub use boardstudio_core_mechanical_base::mechanical::{
-    datums, dfm, foam, gasket, joints, keepouts, outline_prep, part_geometry, placement, ports,
-    profiles, stack, tilt, types,
+    datums, dfm, foam, joints, keepouts, outline_prep, part_geometry, placement, ports, profiles,
+    stack, tilt, types,
 };
+pub use boardstudio_core_mechanical_compilers::gasket::magnetic_rail_disc_centers;
 pub use boardstudio_core_mechanical_compilers::{
-    MechanicalStageTimings, compilers, effective_inputs, inputs, preview, resolve,
+    MechanicalStageTimings, compilers, effective_inputs, gasket, inputs, preview, resolve,
     resolve_accepted, resolve_accepted_timed,
 };
 
