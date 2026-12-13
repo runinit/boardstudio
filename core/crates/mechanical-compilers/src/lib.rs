@@ -15,6 +15,7 @@ pub(crate) mod test_support;
 pub mod compilers;
 pub mod construction;
 pub mod inputs;
+pub mod preview;
 pub mod resolve;
 pub mod stages;
 
@@ -25,6 +26,10 @@ pub mod mechanical {
     pub use crate::compilers;
     pub use crate::construction;
     pub use crate::inputs::{self, effective_inputs};
+    pub use crate::preview::{
+        self, MechanicalPreviewPatch, PreviewCompileOptions, PreviewCompileOutput,
+        resolve_preview_bodies,
+    };
     pub use crate::resolve::{
         self, MechanicalStageTimings, resolve, resolve_accepted, resolve_accepted_timed,
     };

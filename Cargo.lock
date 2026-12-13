@@ -345,6 +345,7 @@ dependencies = [
  "boardstudio-core-kernel",
  "boardstudio-core-mechanical-base",
  "boardstudio-model",
+ "serde",
  "serde_json",
 ]
 

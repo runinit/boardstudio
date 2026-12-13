@@ -510,11 +510,13 @@ fn board_model_selections(
 
 mod layout_preview;
 mod mechanical_export;
+mod parametric_preview;
 mod pcb_mount_sync;
 mod projects;
 mod scene_preview;
 mod sources;
 
+pub use parametric_preview::{MechanicalPreviewPatch, ParametricPreviewFrame};
 pub use pcb_mount_sync::PcbMountSyncOutcome;
 
 impl Runtime {

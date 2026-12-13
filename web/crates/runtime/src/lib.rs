@@ -46,7 +46,7 @@ pub mod firmware_request_adapter;
 pub mod pcb_handoff;
 pub mod renderer_host_page;
 pub mod runtime;
-pub use runtime::MechanicalPackageScope;
+pub use runtime::{MechanicalPackageScope, MechanicalPreviewPatch, ParametricPreviewFrame};
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub(crate) mod types;

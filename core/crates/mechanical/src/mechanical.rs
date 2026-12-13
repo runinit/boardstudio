@@ -13,8 +13,8 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     profiles, stack, tilt, types,
 };
 pub use boardstudio_core_mechanical_compilers::{
-    MechanicalStageTimings, compilers, effective_inputs, inputs, resolve, resolve_accepted,
-    resolve_accepted_timed,
+    MechanicalStageTimings, compilers, effective_inputs, inputs, preview, resolve,
+    resolve_accepted, resolve_accepted_timed,
 };
 
 pub mod edit;

@@ -128,10 +128,14 @@ fn effective_contours<'a>(
 struct ResolvedOutline<'a> {
     outline: Option<outline_prep::GasketBoardOutline<'a>>,
     input: &'a [Contour],
+    simplified: Option<Vec<Contour>>,
 }
 
 impl<'a> ResolvedOutline<'a> {
     fn contours(&self) -> &[Contour] {
+        if let Some(simplified) = &self.simplified {
+            return simplified.as_slice();
+        }
         self.outline
             .as_ref()
             .map_or(self.input, |outline| outline.board_contours.as_ref())
@@ -160,6 +164,7 @@ fn resolve_outline<'doc, 'a>(
     contours: &'a [Contour],
     accepted_outline: Option<(&'a CaseOutlineProjection, &'a [Contour])>,
     incompatible_switches: Vec<String>,
+    simplify_xy_eps: Option<f64>,
 ) -> Option<OutlineOutcome<'doc, 'a>> {
     let document = resolver.document;
     let early_gbo = (!contours.is_empty() && dimensions_are_valid(resolver.config))
@@ -176,9 +181,21 @@ fn resolve_outline<'doc, 'a>(
     // Preserve diagnostic order (`frame-outline` before `validate_base_inputs`)
     // whenever `gasket_board_outline` does not supply replacement contours, while
     // avoiding a duplicate 200ms `expanded_outline` before replacement.
+    let mut simplified_input = None;
     let mut frame_contours = match &early_gbo {
         Some(Ok(Some(_))) => Vec::new(),
-        _ => resolver.resolve_frame_contours(contours),
+        _ => {
+            let frame_source = match simplify_xy_eps {
+                Some(eps) => match crate::preview::simplify_contours_if_dense(contours, eps) {
+                    std::borrow::Cow::Owned(simplified) => {
+                        simplified_input.insert(simplified).as_slice()
+                    }
+                    std::borrow::Cow::Borrowed(orig) => orig,
+                },
+                None => contours,
+            };
+            resolver.resolve_frame_contours(frame_source)
+        }
     };
     let board = resolver.validate_base_inputs(contours, incompatible_switches)?;
     let outline = match early_gbo
@@ -195,11 +212,18 @@ fn resolve_outline<'doc, 'a>(
             return None;
         }
     };
-    let resolved = ResolvedOutline {
+    let mut resolved = ResolvedOutline {
         outline,
         input: contours,
+        simplified: simplified_input,
     };
     if resolved.outline.is_some() {
+        if let Some(eps) = simplify_xy_eps
+            && let std::borrow::Cow::Owned(simplified) =
+                crate::preview::simplify_contours_if_dense(resolved.contours(), eps)
+        {
+            resolved.simplified = Some(simplified);
+        }
         frame_contours = resolver.resolve_frame_contours(resolved.contours());
     }
     let monolithic_tray = compilers::is_monolithic_tray(resolver.config);
@@ -747,10 +771,59 @@ fn populate_live_placement(
     });
 }
 
+pub(crate) fn resolve_preview(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    accepted_outline: Option<&CaseOutlineProjection>,
+    simplify_xy_eps: Option<f64>,
+) -> MechanicalAssembly {
+    resolve_pipeline(
+        document,
+        contours,
+        accepted_outline,
+        None,
+        false,
+        simplify_xy_eps,
+        false,
+        || 0.0,
+    )
+    .0
+}
+
 fn resolve_inner(
     document: &ProjectDoc,
     contours: &[Contour],
     accepted: Option<AcceptedCase<'_>>,
+    now_ms: impl Fn() -> f64,
+) -> (
+    MechanicalAssembly,
+    Option<PreparedCaseAssemblyIR>,
+    MechanicalStageTimings,
+) {
+    let retain_preparation = accepted.is_some();
+    let accepted_outline = accepted.as_ref().and_then(|case| case.outline);
+    let proposals = accepted.map(|case| case.proposals);
+    resolve_pipeline(
+        document,
+        contours,
+        accepted_outline,
+        proposals,
+        retain_preparation,
+        None,
+        true,
+        now_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_pipeline(
+    document: &ProjectDoc,
+    contours: &[Contour],
+    accepted_outline: Option<&CaseOutlineProjection>,
+    mut proposals: Option<&mut ClosureProposalCache>,
+    retain_preparation: bool,
+    simplify_xy_eps: Option<f64>,
+    run_finalize_and_live: bool,
     now_ms: impl Fn() -> f64,
 ) -> (
     MechanicalAssembly,
@@ -762,12 +835,7 @@ fn resolve_inner(
         outline_and_placement_ms: (now_ms() - stage1_start).max(0.0),
         ..Default::default()
     };
-    let retain_preparation = accepted.is_some();
-    let accepted_outline = accepted
-        .as_ref()
-        .and_then(|case| case.outline)
-        .map(|outline| (outline, contours));
-    let mut proposals = accepted.map(|case| case.proposals);
+    let accepted_outline = accepted_outline.map(|outline| (outline, contours));
     let mut fallback = Vec::new();
     let (contours, diagnostics) = effective_contours(document, contours, &mut fallback);
     let mut result = empty_assembly(document.revision, contours);
@@ -791,31 +859,34 @@ fn resolve_inner(
         contours,
         accepted_outline,
         incompatible_switches,
+        simplify_xy_eps,
     )
     else {
-        let keepouts = KeepoutMap::from_configuration(resolver.config);
-        let fallback_frame =
-            if crate::mechanical::stack::frame_dimensions_are_valid(resolver.config) {
-                crate::mechanical::types::expanded_outline(
-                    contours,
-                    resolver.config.wall_thickness + resolver.config.clearance,
-                    resolver.document.revision,
-                )
-                .unwrap_or_else(|_| contours.to_vec())
-            } else {
-                contours.to_vec()
-            };
-        populate_live_placement(
-            &mut resolver,
-            contours,
-            &fallback_frame,
-            &keepouts,
-            None,
-            Vec::new(),
-            None,
-            None,
-            None,
-        );
+        if run_finalize_and_live {
+            let keepouts = KeepoutMap::from_configuration(resolver.config);
+            let fallback_frame =
+                if crate::mechanical::stack::frame_dimensions_are_valid(resolver.config) {
+                    crate::mechanical::types::expanded_outline(
+                        contours,
+                        resolver.config.wall_thickness + resolver.config.clearance,
+                        resolver.document.revision,
+                    )
+                    .unwrap_or_else(|_| contours.to_vec())
+                } else {
+                    contours.to_vec()
+                };
+            populate_live_placement(
+                &mut resolver,
+                contours,
+                &fallback_frame,
+                &keepouts,
+                None,
+                Vec::new(),
+                None,
+                None,
+                None,
+            );
+        }
         return (resolver.result, None, stage1_only());
     };
     let contours = resolved_outline.contours();
@@ -870,17 +941,19 @@ fn resolve_inner(
         contours,
         &frame_contours,
     ) else {
-        populate_live_placement(
-            &mut resolver,
-            contours,
-            &frame_contours,
-            &keepouts,
-            None,
-            Vec::new(),
-            None,
-            None,
-            None,
-        );
+        if run_finalize_and_live {
+            populate_live_placement(
+                &mut resolver,
+                contours,
+                &frame_contours,
+                &keepouts,
+                None,
+                Vec::new(),
+                None,
+                None,
+                None,
+            );
+        }
         return (resolver.result, None, stage1_only());
     };
     let mut result = resolver.result;
@@ -961,6 +1034,10 @@ fn resolve_inner(
     let compile_ms = (stage3_start - stage2_start).max(0.0);
     let (pcb_requirements, battery_underside_plane) =
         compile_joints_ports_and_modules(&mut resolver, &ctx, &mut compiled_phase, modules.modules);
+
+    if !run_finalize_and_live {
+        return (resolver.result, None, MechanicalStageTimings::default());
+    }
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
     let stage4_start = now_ms();
