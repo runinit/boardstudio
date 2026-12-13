@@ -1,6 +1,7 @@
 use super::super::shared::*;
 use super::constants::effective_carrier;
 use super::state::InternalGasket;
+use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{overlaps, point_segment_distance};
 use crate::mechanical::dfm;
 use crate::model::*;
@@ -133,7 +134,7 @@ impl InternalGasket<'_> {
     pub(super) fn validate_layout(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) {
         // PCB-carried layouts guide rather than block: synthesis guarantees
         // tabs exist, so sparse or single-sided user tab sets warn instead of
@@ -141,14 +142,16 @@ impl InternalGasket<'_> {
         if self.carrier == GasketCarrier::Pcb {
             for (index, ring) in self.rings.iter().enumerate() {
                 let id = region_id(self.document, &self.config.board_id, ring, index);
-                let normals: Vec<Vec2> = result
-                    .gasket_supports
+                let normals: Vec<Vec2> = out
+                    .gasket_outputs
+                    .as_ref()
+                    .map_or(&[][..], |g| g.supports.as_slice())
                     .iter()
                     .filter(|support| support.region_id == id)
                     .map(|support| support.normal)
                     .collect();
                 if normals.len() < 2 {
-                    result.diagnostics.push(case_finding(
+                    out.diagnostics.push(case_finding(
                         format!("gasket-tab-coverage:{id}"),
                         Severity::Warning,
                         "A floating PCB gasket region floats best on at least two tabs; add another BoardStudio:GasketTab or reset to the canonical placements.",
@@ -163,7 +166,7 @@ impl InternalGasket<'_> {
                         .any(|second| first.x * second.x + first.y * second.y < -0.5)
                 });
                 if !opposed {
-                    result.diagnostics.push(case_finding(
+                    out.diagnostics.push(case_finding(
                         format!("gasket-tab-coverage:{id}"),
                         Severity::Warning,
                         "Gasket tabs should oppose across the PCB; single-sided tabs let the board rock under typing load.",
@@ -171,52 +174,60 @@ impl InternalGasket<'_> {
                     ));
                 }
             }
-            record_support_fit_errors(result);
-            self.validate_magnetic_rail_layout(result);
+            record_support_fit_errors(out);
+            self.validate_magnetic_rail_layout(out);
             return;
         }
         // Validate final reflected positions together, not against a follower's temporary placement.
-        for (index, (id, candidate, length, width)) in chosen.iter().enumerate() {
-            let pocket = self.pocket(candidate, *length, *width);
-            if chosen[..index]
-                .iter()
-                .any(|(_, other, other_length, other_width)| {
-                    overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
-                })
-                && let Some(support) = result.gasket_supports.iter_mut().find(|s| s.id == *id)
-            {
-                support.fit_error =
-                    Some("Gasket overlaps another support; shorten or move it.".into());
+        {
+            let supports = &mut out
+                .gasket_outputs
+                .get_or_insert_with(Default::default)
+                .supports;
+            for (index, (id, candidate, length, width)) in chosen.iter().enumerate() {
+                let pocket = self.pocket(candidate, *length, *width);
+                if chosen[..index]
+                    .iter()
+                    .any(|(_, other, other_length, other_width)| {
+                        overlaps(&pocket, &self.pocket(other, *other_length, *other_width))
+                    })
+                    && let Some(support) = supports.iter_mut().find(|s| s.id == *id)
+                {
+                    support.fit_error =
+                        Some("Gasket overlaps another support; shorten or move it.".into());
+                }
             }
         }
         for (index, ring) in self.rings.iter().enumerate() {
             let id = region_id(self.document, &self.config.board_id, ring, index);
-            let normals: Vec<Vec2> = result
-                .gasket_supports
+            let normals: Vec<Vec2> = out
+                .gasket_outputs
+                .as_ref()
+                .map_or(&[][..], |g| g.supports.as_slice())
                 .iter()
                 .filter(|support| support.region_id == id)
                 .map(|support| support.normal)
                 .collect();
             if !has_balanced_perimeter_coverage(&normals) {
-                result.diagnostics.push(case_finding(
+                out.diagnostics.push(case_finding(
                     format!("gasket-coverage:{id}"),
                     Severity::Error,
                     "Gaskets must support opposing or at least three perimeter sides; move or reset the supports to restore coverage.",
                     vec![],
                 ));
-                result.generation_blocked = true;
+                out.generation_blocked = true;
             }
         }
-        record_support_fit_errors(result);
-        self.validate_magnetic_rail_layout(result);
+        record_support_fit_errors(out);
+        self.validate_magnetic_rail_layout(out);
     }
 
-    pub(super) fn emit_closure_warnings(&self, result: &mut MechanicalAssembly) {
+    pub(super) fn emit_closure_warnings(&self, out: &mut CompiledEnclosure) {
         match self.closure {
             CaseClosureSpec::Screws {
                 hardware_id: Some(requested),
                 ..
-            } => result.diagnostics.push(case_finding(
+            } => out.diagnostics.push(case_finding(
                 "closure-hardware",
                 Severity::Warning,
                 format!(
@@ -224,7 +235,7 @@ impl InternalGasket<'_> {
                 ),
                 vec!["bottom".into(), "top-case".into()],
             )),
-            CaseClosureSpec::Snap { .. } => result.diagnostics.push(case_finding(
+            CaseClosureSpec::Snap { .. } => out.diagnostics.push(case_finding(
                 "closure-snap",
                 Severity::Warning,
                 "Snap-fit closure is not modeled for gasket mounts; an outboard screw closure was built instead.",
@@ -237,7 +248,7 @@ impl InternalGasket<'_> {
     /// Plateless retention validation: plate-mount stabilizers and 3-pin
     /// switches (flagged through a numeric `pins` part property) have nothing
     /// to hold them without a switch plate.
-    pub(super) fn emit_plateless_warnings(&self, result: &mut MechanicalAssembly) {
+    pub(super) fn emit_plateless_warnings(&self, out: &mut CompiledEnclosure) {
         let stabilizers: Vec<String> = self
             .config
             .stabilizers
@@ -247,7 +258,7 @@ impl InternalGasket<'_> {
             .map(|stabilizer| stabilizer.part_id.clone())
             .collect();
         if !stabilizers.is_empty() {
-            result.diagnostics.push(case_finding(
+            out.diagnostics.push(case_finding(
                 "plateless-stabilizers",
                 Severity::Warning,
                 "Plateless builds need PCB-mount stabilizers; these wide keys still request plate-mount stabilizers.",
@@ -283,7 +294,7 @@ impl InternalGasket<'_> {
             .map(|part| part.id.clone())
             .collect();
         if !three_pin.is_empty() {
-            result.diagnostics.push(case_finding(
+            out.diagnostics.push(case_finding(
                 "plateless-switch-retention",
                 Severity::Warning,
                 "Plateless builds need 5-pin PCB-mount switches for retention; these switches are flagged as 3-pin plate-mount.",

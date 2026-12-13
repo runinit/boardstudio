@@ -7,7 +7,7 @@ mod travel_cache;
 pub(crate) mod validation;
 
 pub use crate::geometry::BooleanOverlayRule::{self, Difference, Intersect, Union};
-pub use foam_clearance::clear_foam;
+pub use foam_clearance::{clear_foam, clear_foam_bodies};
 pub use validation::sections;
 #[doc(hidden)]
 pub use validation::validate;

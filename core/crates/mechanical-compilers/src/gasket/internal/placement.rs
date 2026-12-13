@@ -107,13 +107,7 @@ impl ClosurePlacement {
 }
 
 fn side(candidate: &Candidate) -> usize {
-    if candidate.normal.x.abs() > candidate.normal.y.abs() {
-        if candidate.normal.x > 0. { 0 } else { 1 }
-    } else if candidate.normal.y > 0. {
-        2
-    } else {
-        3
-    }
+    compass_side(candidate.normal)
 }
 
 fn group(

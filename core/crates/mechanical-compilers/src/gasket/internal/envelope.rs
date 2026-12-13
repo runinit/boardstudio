@@ -1,6 +1,7 @@
 use super::super::shared::*;
 use super::constants::*;
 use super::tabs::{PcbTab, keycap_envelopes, required_offset};
+use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::polygon_within_contours as contained;
 use crate::mechanical::dfm;
 use crate::mechanical::types::expanded_outline;
@@ -312,7 +313,7 @@ pub(super) fn resolve_horizontal_envelope(
 
 pub(super) fn resolve_internal_envelope(
     ctx: &EnvelopeContext<'_>,
-    result: &MechanicalAssembly,
+    out: &CompiledEnclosure,
     component_volumes: &[(String, CaseOpening)],
     rings: &[Contour],
     tabs: &[PcbTab],
@@ -358,8 +359,7 @@ pub(super) fn resolve_internal_envelope(
         h.wall,
         h.contact,
     );
-    let old_bottom = result
-        .case
+    let old_bottom = out
         .bodies
         .iter()
         .find(|b| b.body.role == BodyRole::BottomCase)
@@ -370,11 +370,11 @@ pub(super) fn resolve_internal_envelope(
     // A battery recessed below the nominal floor already carries its gasket
     // travel reserve in `battery_z`; counting it again here would subtract
     // `travel + tolerance` twice and collapse the wedge recess.
-    let battery_recessed = result
+    let battery_recessed = out
         .stack
         .iter()
         .any(|layer| layer.id == "battery" && layer.z < nominal_floor - 1e-6);
-    let occupied_bottom = result
+    let occupied_bottom = out
         .stack
         .iter()
         .filter(|layer| {
@@ -485,8 +485,8 @@ pub(super) fn resolve_internal_envelope(
     ))
 }
 
-pub(super) fn tag_last_gasket_body(result: &mut MechanicalAssembly, group: ExplosionGroup) {
-    if let Some(body) = result.case.bodies.last_mut() {
+pub(super) fn tag_last_gasket_body(out: &mut CompiledEnclosure, group: ExplosionGroup) {
+    if let Some(body) = out.bodies.last_mut() {
         body.body.explosion_group = Some(group);
     }
 }

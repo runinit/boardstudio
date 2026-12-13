@@ -3,6 +3,7 @@ use super::constants::*;
 use super::envelope::InternalEnvelope;
 use super::envelope::{inset_plate_contours, tag_last_gasket_body};
 use super::state::InternalGasket;
+use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{add, inside_outline, overlaps, points_bounds, scale};
 use crate::mechanical::dfm;
 use crate::mechanical::shell_builder::{LipStepSpec, ShellBuilder};
@@ -40,13 +41,13 @@ impl InternalGasket<'_> {
     fn build_hard_stops(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) {
         let env = self.env;
         let stop_top = env.carrier_bottom - env.travel_down;
         let height = stop_top - env.floor_z;
         if height < 0.5 {
-            result.diagnostics.push(case_finding(
+            out.diagnostics.push(case_finding(
                 "gasket-hard-stop",
                 Severity::Info,
                 "The case floor leaves no room for hard-stop bosses below the PCB travel envelope.",
@@ -75,7 +76,11 @@ impl InternalGasket<'_> {
             .map(|(_, c)| self.closure_land_poly(c, env.clearance, 0.))
             .collect();
         if let Some(spec) = self.magnetic_rail_spec() {
-            for rail in &result.magnetic_rails {
+            for rail in out
+                .gasket_outputs
+                .as_ref()
+                .map_or(&[][..], |g| g.magnetic_rails.as_slice())
+            {
                 let c = Candidate {
                     at: rail.at,
                     tangent: rail.tangent,
@@ -155,7 +160,7 @@ impl InternalGasket<'_> {
                 placed += 1;
             }
             if placed == 0 {
-                result.diagnostics.push(case_finding(
+                out.diagnostics.push(case_finding(
                     format!("gasket-hard-stop:{id}"),
                     Severity::Info,
                     "No component-free PCB zone fits a floor hard-stop boss in this region.",
@@ -163,8 +168,7 @@ impl InternalGasket<'_> {
                 ));
             }
         }
-        let Some(bottom) = result
-            .case
+        let Some(bottom) = out
             .bodies
             .iter_mut()
             .find(|entry| entry.body.role == BodyRole::BottomCase)
@@ -188,18 +192,18 @@ impl InternalGasket<'_> {
         &self,
         chosen: &[(String, Candidate, f64, f64)],
         openings: Vec<CaseOpening>,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let mut live_grooves: Option<Vec<CaseOpening>> = None;
         let mut live_step_interior: Option<Vec<Contour>> = None;
         let res = self.build_case_inner(
             chosen,
             openings,
-            result,
+            out,
             &mut live_grooves,
             &mut live_step_interior,
         );
-        self.publish_live_outputs(live_step_interior, live_grooves, result);
+        self.publish_live_outputs(live_step_interior, live_grooves, out);
         res
     }
 
@@ -207,11 +211,11 @@ impl InternalGasket<'_> {
         &self,
         chosen: &[(String, Candidate, f64, f64)],
         openings: Vec<CaseOpening>,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
         live_grooves: &mut Option<Vec<CaseOpening>>,
         live_step_interior: &mut Option<Vec<Contour>>,
     ) -> Result<(), String> {
-        self.prepare_plate_for_gasket(chosen, result)?;
+        self.prepare_plate_for_gasket(chosen, out)?;
 
         let bottom_semantics: BTreeMap<String, FeatureSemantic> = BTreeMap::new();
         let top_semantics = bottom_semantics.clone();
@@ -231,16 +235,16 @@ impl InternalGasket<'_> {
         } else {
             self.build_pad_pockets(chosen, &mut shells);
         }
-        self.assemble_case_shells(shells, result, live_step_interior)?;
-        self.build_gasket_elements(chosen, o_ring_cs, result)?;
-        self.finalize_case_stack(chosen, result);
+        self.assemble_case_shells(shells, out, live_step_interior)?;
+        self.build_gasket_elements(chosen, o_ring_cs, out)?;
+        self.finalize_case_stack(chosen, out);
         Ok(())
     }
 
     fn prepare_plate_for_gasket(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let env = self.env;
         if self.style != GasketStyle::ORing && self.carrier == GasketCarrier::Plate {
@@ -260,7 +264,7 @@ impl InternalGasket<'_> {
                     )
                 })
                 .collect();
-            apply_plate_tabs(result, self.nominal, &tabs)?;
+            apply_plate_tabs(out, self.nominal, &tabs)?;
         }
         if self.carrier == GasketCarrier::Pcb && self.plate_mode == PlateMode::Plated {
             // PCB gasket tabs must never leak onto the switch plate: cut the
@@ -286,8 +290,8 @@ impl InternalGasket<'_> {
                 );
             }
             if !cuts.is_empty() {
-                subtract_plate_cuts(result, &cuts)?;
-                result.nominal_plate_contours = result.plate_contours.clone();
+                subtract_plate_cuts(out, &cuts)?;
+                out.nominal_plate_contours = out.plate_contours.clone();
             }
             // A floating switch plate never touches the case: inset it so the
             // bezel window (offset `front` outside the PCB) clears the plate
@@ -295,20 +299,20 @@ impl InternalGasket<'_> {
             // keep the un-inset plate with a warning instead of blocking.
             let inset = (1. - env.front).max(0.);
             if inset > 1e-9 {
-                match inset_plate_contours(&result.plate_contours, inset) {
+                let current_plate = out.plate_contours.as_deref().unwrap_or(&[]);
+                match inset_plate_contours(current_plate, inset) {
                     Some(inset_plate) => {
-                        result.plate_contours = inset_plate.clone();
-                        result.nominal_plate_contours = inset_plate;
-                        if let Some(plate) = result
-                            .case
+                        out.plate_contours = Some(inset_plate.clone());
+                        out.nominal_plate_contours = Some(inset_plate);
+                        if let Some(plate) = out
                             .bodies
                             .iter_mut()
                             .find(|entry| entry.body.role == BodyRole::Plate)
                         {
-                            plate.contours = result.plate_contours.clone();
+                            plate.contours = out.plate_contours.clone().unwrap_or_default();
                         }
                     }
-                    None => result.diagnostics.push(case_finding(
+                    None => out.diagnostics.push(case_finding(
                         "plate-bezel-clearance",
                         Severity::Warning,
                         "Plate cutouts reach the board edge, so the floating plate keeps less than 1.0 mm of bezel clearance.",
@@ -327,7 +331,7 @@ impl InternalGasket<'_> {
                         crate::geometry2d::regular_polygon(pin_at, r, r, 24, true)
                     })
                     .collect();
-                subtract_plate_cuts(result, &cuts)?;
+                subtract_plate_cuts(out, &cuts)?;
             }
             GasketStyle::LeafSpring => {
                 let mut cuts = Vec::with_capacity(chosen.len() * 2);
@@ -346,7 +350,7 @@ impl InternalGasket<'_> {
                         ));
                     }
                 }
-                subtract_plate_cuts(result, &cuts)?;
+                subtract_plate_cuts(out, &cuts)?;
             }
             _ => {}
         }
@@ -668,7 +672,7 @@ impl InternalGasket<'_> {
     fn assemble_case_shells(
         &self,
         mut shells: ShellAssemblyState,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
         live_step_interior: &mut Option<Vec<Contour>>,
     ) -> Result<(), String> {
         let env = self.env;
@@ -676,43 +680,37 @@ impl InternalGasket<'_> {
             self.build_magnetic_rail_features(
                 &mut shells.bottom_features,
                 &mut shells.top_features,
-                result,
+                out,
             )?;
         } else if self.is_magnets() {
-            self.build_magnet_features(
-                &mut shells.bottom_features,
-                &mut shells.top_features,
-                result,
-            )?;
+            self.build_magnet_features(&mut shells.bottom_features, &mut shells.top_features, out)?;
         } else {
             self.build_closure_features(
                 &mut shells.bottom_features,
                 &mut shells.top_features,
                 &mut shells.openings,
-                result,
+                out,
             );
         }
-        self.emit_closure_warnings(result);
+        self.emit_closure_warnings(out);
         let step = self.lip_step_spec()?;
         let (bottom, top, interior) = self.assemble_shells(shells, step)?;
         *live_step_interior = interior;
         // Overlay the bottom body's data; keep its position so gasket elements
         // appended after stay in stack order.
-        if let Some(existing) = result
-            .case
+        if let Some(existing) = out
             .bodies
             .iter_mut()
             .find(|b| b.body.role == BodyRole::BottomCase)
         {
             *existing = bottom;
         } else {
-            result.case.bodies.push(bottom);
+            out.bodies.push(bottom);
         }
-        result.case.bodies.push(top);
+        out.bodies.push(top);
         // Stop any sheet-bottom middle-frame ring at the lower gasket seat so it
         // does not intrude into the suspended carrier's downward travel envelope.
-        if let Some(middle) = result
-            .case
+        if let Some(middle) = out
             .bodies
             .iter_mut()
             .find(|b| b.body.role == BodyRole::MidLayer)
@@ -721,12 +719,12 @@ impl InternalGasket<'_> {
             let max_thickness = (env.contact - middle_z).max(0.5);
             if middle.body.thickness > max_thickness {
                 middle.body.thickness = max_thickness;
-                if let Some(layer) = result.stack.iter_mut().find(|l| l.id == "middle-frame") {
+                if let Some(layer) = out.stack.iter_mut().find(|l| l.id == "middle-frame") {
                     layer.thickness = max_thickness;
                 }
             }
         }
-        result.stack.push(MechanicalStackLayer {
+        out.stack.push(MechanicalStackLayer {
             id: "top-case".into(),
             z: env.parting,
             thickness: env.top_height,
@@ -959,7 +957,7 @@ impl InternalGasket<'_> {
         &self,
         step_interior_override: Option<Vec<Contour>>,
         gasket_grooves_override: Option<Vec<CaseOpening>>,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) {
         let env = self.env;
         let is_magnetic = self.is_magnets() || self.is_magnetic_rails();
@@ -978,15 +976,14 @@ impl InternalGasket<'_> {
             } else {
                 Vec::new()
             };
-            let pockets = self
-                .magnet_pocket_bands()
-                .map(|p| (p.radius, p.lower, p.upper));
+            let (pockets, bar_rounded) =
+                closure_magnetic_hints(self.config, self.closure, self.env.parting);
             (
                 step_interior,
                 top_cutouts,
                 gasket_grooves,
                 pockets,
-                self.bar_end_caps_rounded(),
+                bar_rounded,
             )
         } else {
             (Vec::new(), Vec::new(), Vec::new(), None, (false, false))
@@ -1012,49 +1009,29 @@ impl InternalGasket<'_> {
                 pockets,
                 bar_rounded,
             });
-        result.live_placement = Some(LivePlacementContext {
-            effective_board_contours: Vec::new(),
-            outer_shell_contours: self.outer.to_vec(),
-            keepouts: Vec::new(),
-            datums: LiveStackDatums {
-                pcb_bottom: 0.0,
-                plate_bottom: 0.0,
-                suspension_top: 0.0,
-                stack_range: (0.0, 0.0),
-                battery_z_band: None,
-                tray_driver_radius: None,
-                clearance: 0.0,
-                minimum_wall: 0.0,
-                settings_tolerance: 0.0,
-                travel_down: 0.0,
-                travel_up: 0.0,
-                travel_tolerance: 0.0,
-            },
-            closure_spec: None,
-            gasket: Some(live_gasket),
-            magnetic_shell: live_magnetic_shell,
-            battery_underside_plane: None,
-        });
+        out.outer_shell_contours = self.outer.to_vec();
+        out.live_gasket = Some(live_gasket);
+        out.live_magnetic_shell = live_magnetic_shell;
     }
 
     fn build_gasket_elements(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
         o_ring_cs: f64,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         match self.style {
             GasketStyle::PoronStrip | GasketStyle::LeafSpring => {
-                self.build_strip_gasket_elements(chosen, result);
+                self.build_strip_gasket_elements(chosen, out);
             }
             GasketStyle::GasketSock => {
-                self.build_sock_gasket_elements(chosen, result);
+                self.build_sock_gasket_elements(chosen, out);
             }
             GasketStyle::Tadpole => {
-                self.build_tadpole_gasket_elements(chosen, result);
+                self.build_tadpole_gasket_elements(chosen, out);
             }
             GasketStyle::ORing => {
-                self.build_o_ring_gasket_elements(o_ring_cs, result)?;
+                self.build_o_ring_gasket_elements(o_ring_cs, out)?;
             }
         }
         Ok(())
@@ -1063,7 +1040,7 @@ impl InternalGasket<'_> {
     fn build_strip_gasket_elements(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) {
         let env = self.env;
         let foam = self.foam;
@@ -1081,8 +1058,7 @@ impl InternalGasket<'_> {
             )
         };
         for (id, c, length, width) in chosen {
-            result
-                .generated_materials
+            out.generated_materials
                 .push(MechanicalMaterialSpecification {
                     adhesive_thickness: foam.adhesive_thickness.unwrap_or(0.),
                     id: format!("{mat_prefix}:{id}"),
@@ -1109,7 +1085,7 @@ impl InternalGasket<'_> {
             push_gasket_pad_bodies(
                 self.config,
                 self.document.revision,
-                result,
+                out,
                 id,
                 pad,
                 [("lower", env.contact), ("upper", env.carrier_top)],
@@ -1120,7 +1096,7 @@ impl InternalGasket<'_> {
 
     fn push_gasket_parts(
         &self,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
         id: &str,
         parts: [(&str, f64, f64, Vec<Vec2>, ExplosionGroup); 3],
     ) {
@@ -1128,7 +1104,7 @@ impl InternalGasket<'_> {
             push_gasket_element_body(
                 self.config,
                 self.document.revision,
-                result,
+                out,
                 format!("gasket:{id}:{suffix}"),
                 z,
                 thickness,
@@ -1137,14 +1113,14 @@ impl InternalGasket<'_> {
                     points,
                 }],
             );
-            tag_last_gasket_body(result, group);
+            tag_last_gasket_body(out, group);
         }
     }
 
     fn build_sock_gasket_elements(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) {
         let env = self.env;
         let sock_thickness = env.seam - env.contact;
@@ -1159,7 +1135,7 @@ impl InternalGasket<'_> {
             let cap = rectangle(c, span, -outer_edge, outer_edge + SOCK_WALL);
             // Lower and upper flanges wrap the carrier tab without intersecting it (M1).
             self.push_gasket_parts(
-                result,
+                out,
                 id,
                 [
                     (
@@ -1185,8 +1161,7 @@ impl InternalGasket<'_> {
                     ),
                 ],
             );
-            result
-                .generated_materials
+            out.generated_materials
                 .push(MechanicalMaterialSpecification {
                     adhesive_thickness: 0.,
                     id: format!("sock:{id}"),
@@ -1207,7 +1182,7 @@ impl InternalGasket<'_> {
     fn build_tadpole_gasket_elements(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) {
         let env = self.env;
         let pin_height = env.seam - env.contact;
@@ -1225,7 +1200,7 @@ impl InternalGasket<'_> {
                 crate::geometry2d::regular_polygon(pin_at, stem_radius, stem_radius, 24, true);
             // Lower bulb, stem fitting strictly inside the carrier hole, and upper bulb (M1).
             self.push_gasket_parts(
-                result,
+                out,
                 id,
                 [
                     (
@@ -1251,8 +1226,7 @@ impl InternalGasket<'_> {
                     ),
                 ],
             );
-            result
-                .generated_materials
+            out.generated_materials
                 .push(MechanicalMaterialSpecification {
                     adhesive_thickness: 0.,
                     id: format!("tadpole:{id}"),
@@ -1273,7 +1247,7 @@ impl InternalGasket<'_> {
     fn build_o_ring_gasket_elements(
         &self,
         o_ring_cs: f64,
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) -> Result<(), String> {
         let env = self.env;
         // Round-cord cross-section: the Ø `o_ring_cs` free cord bites the
@@ -1314,20 +1288,19 @@ impl InternalGasket<'_> {
             push_gasket_element_body(
                 self.config,
                 self.document.revision,
-                result,
+                out,
                 body_id.clone(),
                 env.contact,
                 o_ring_thickness,
                 ring_contours,
             );
-            tag_last_gasket_body(result, ExplosionGroup::LowerGasket);
+            tag_last_gasket_body(out, ExplosionGroup::LowerGasket);
             let perimeter: f64 = centerline_contours
                 .iter()
                 .filter(|r| !r.hole)
                 .map(|r| ring_edges(r).1)
                 .sum();
-            result
-                .generated_materials
+            out.generated_materials
                 .push(MechanicalMaterialSpecification {
                     adhesive_thickness: 0.,
                     id: if multi {
@@ -1356,31 +1329,30 @@ impl InternalGasket<'_> {
     fn finalize_case_stack(
         &self,
         chosen: &[(String, Candidate, f64, f64)],
-        result: &mut MechanicalAssembly,
+        out: &mut CompiledEnclosure,
     ) {
         let env = self.env;
-        if let Some(layer) = result.stack.iter_mut().find(|l| l.id == "bottom") {
+        if let Some(layer) = out.stack.iter_mut().find(|l| l.id == "bottom") {
             layer.z = env.bottom_z;
             layer.thickness = env.floor_z - env.bottom_z;
         }
         if self.carrier == GasketCarrier::Pcb {
-            self.build_hard_stops(chosen, result);
+            self.build_hard_stops(chosen, out);
         }
         if self.plate_mode == PlateMode::Plateless {
-            result.case.bodies.retain(|entry| {
+            out.bodies.retain(|entry| {
                 entry.body.role != BodyRole::Plate
                     && !(entry.body.role == BodyRole::Foam
                         && entry.body.explosion_group == Some(ExplosionGroup::Plate))
             });
-            result
-                .stack
+            out.stack
                 .retain(|layer| layer.id != "plate" && layer.id != "plate-foam");
-            result.plate_contours = Vec::new();
-            result.nominal_plate_contours = Vec::new();
-            self.emit_plateless_warnings(result);
+            out.plate_contours = Some(Vec::new());
+            out.nominal_plate_contours = Some(Vec::new());
+            self.emit_plateless_warnings(out);
         }
         if self.style == GasketStyle::PoronStrip {
-            result.diagnostics.push(case_finding(
+            out.diagnostics.push(case_finding(
                 "mechanical:internal-foam-material",
                 Severity::Warning,
                 "Foam compression limits and material tolerances are unverified; vertical geometry uses the supplied preload and tolerance.",

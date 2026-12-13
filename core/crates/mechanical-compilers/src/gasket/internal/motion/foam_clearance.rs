@@ -50,10 +50,8 @@ fn circular_disc_expansion(points: &[Vec2], margin: f64) -> Option<Vec<Vec2>> {
     )
 }
 
-fn collect_case_supports(result: &MechanicalAssembly) -> Vec<(Vec<Vec2>, f64, f64)> {
-    result
-        .case
-        .bodies
+fn collect_case_supports(bodies: &[CaseIR]) -> Vec<(Vec<Vec2>, f64, f64)> {
+    bodies
         .iter()
         .filter(|body| matches!(body.body.role, BodyRole::BottomCase | BodyRole::TopCase))
         .flat_map(|body| BodyDetails::read_features(&body.body))
@@ -112,20 +110,19 @@ fn append_support_exclusion(
     Ok(())
 }
 
-pub fn clear_foam(
+pub fn clear_foam_bodies(
     config: &MechanicalConfiguration,
     settings: &GasketSettings,
     travel: f64,
-    result: &mut MechanicalAssembly,
+    revision: u64,
+    bodies: &mut [CaseIR],
 ) -> Result<(), String> {
     let travel = travel + settings.tolerance;
     // Reserve fit clearance as well as the lateral tolerance used by validation.
     let margin =
         config.clearance.max(settings.tolerance) + settings.tolerance + OFFSET_GRID_ALLOWANCE;
-    let supports = collect_case_supports(result);
-    for foam in result
-        .case
-        .bodies
+    let supports = collect_case_supports(bodies);
+    for foam in bodies
         .iter_mut()
         .filter(|body| body.body.role == BodyRole::Foam)
     {
@@ -141,13 +138,7 @@ pub fn clear_foam(
         let mut exclusions = Vec::new();
         for (points, bottom, top) in &supports {
             if high > *bottom && low < *top {
-                append_support_exclusion(
-                    points,
-                    margin,
-                    foam_bounds,
-                    result.revision,
-                    &mut exclusions,
-                )?;
+                append_support_exclusion(points, margin, foam_bounds, revision, &mut exclusions)?;
             }
         }
         if !exclusions.is_empty() {
@@ -158,4 +149,19 @@ pub fn clear_foam(
         }
     }
     Ok(())
+}
+
+pub fn clear_foam(
+    config: &MechanicalConfiguration,
+    settings: &GasketSettings,
+    travel: f64,
+    result: &mut MechanicalAssembly,
+) -> Result<(), String> {
+    clear_foam_bodies(
+        config,
+        settings,
+        travel,
+        result.revision,
+        &mut result.case.bodies,
+    )
 }

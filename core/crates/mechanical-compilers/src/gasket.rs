@@ -9,8 +9,8 @@ pub fn generate(
     document: &ProjectDoc,
     config: &MechanicalConfiguration,
     spec: GasketSpec<'_>,
-    result: &mut MechanicalAssembly,
+    out: &mut crate::compilers::shared::CompiledEnclosure,
     inputs: GasketInputs<'_>,
 ) -> Result<(), String> {
-    internal::generate(document, config, spec, result, inputs)
+    internal::generate(document, config, spec, out, inputs)
 }
