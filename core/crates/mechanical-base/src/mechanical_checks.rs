@@ -8,7 +8,7 @@ use boardstudio_contracts::polygon_contains;
 use crate::case::offset_opening;
 use crate::geometry2d::{
     cross, distance, iter_bounds, point_segment_distance, regular_polygon, ring_distance,
-    segments_cross,
+    ring_edge_segments, segments_cross,
 };
 use crate::mechanical::dfm::{JLC_VERSION, LEGACY_VERSION};
 use crate::mechanical::shell_builder::ShellBuilder;
@@ -355,7 +355,7 @@ fn contact_bounds(points: &[Vec2]) -> Option<ContactBounds> {
     bounded.then(|| ContactBounds {
         min,
         max,
-        axis_aligned: ring_edges(points).all(|(a, b)| a.x == b.x || a.y == b.y),
+        axis_aligned: ring_edge_segments(points).all(|(a, b)| a.x == b.x || a.y == b.y),
     })
 }
 
@@ -395,7 +395,7 @@ fn rings_touch(
 }
 
 fn possible_crossing(a: &[Vec2], b: &[Vec2], b_min: Vec2, b_max: Vec2) -> bool {
-    ring_edges(a).any(|(a0, a1)| {
+    ring_edge_segments(a).any(|(a0, a1)| {
         // The rounded cross product is monotone along each axis. Opposite box
         // corners bound the signs it can produce, even for nearly collinear
         // edges where the stock crossing test can report contact outside the box.
@@ -411,15 +411,8 @@ fn possible_crossing(a: &[Vec2], b: &[Vec2], b_min: Vec2, b_max: Vec2) -> bool {
         };
         cross(a0, a1, Vec2 { x: lo_x, y: lo_y }) < 0.0
             && cross(a0, a1, Vec2 { x: hi_x, y: hi_y }) > 0.0
-            && ring_edges(b).any(|(b0, b1)| segments_cross(a0, a1, b0, b1))
+            && ring_edge_segments(b).any(|(b0, b1)| segments_cross(a0, a1, b0, b1))
     })
-}
-
-fn ring_edges(points: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> {
-    points
-        .iter()
-        .copied()
-        .zip(points.iter().copied().cycle().skip(1))
 }
 
 fn expected_layer_thickness(config: &MechanicalConfiguration, part_id: &str) -> Option<f64> {

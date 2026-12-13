@@ -177,6 +177,177 @@ pub fn gasket_board_outline<'a>(
     }))
 }
 
+/// Frame-independent keepout state: everything [`build_keepouts`] computes up
+/// to (not including) the frame-dependent automatic port openings. Wave 4C
+/// `BezelProbe` borrows this and calls [`apply_frame_ports`] on expanded
+/// frame contours, so it stays free of any frame input. (`KeepoutMap` is not
+/// `Clone`, so this struct borrows instead of cloning.)
+pub struct BaseKeepouts {
+    pub keepouts: KeepoutMap,
+    pub part_geometry: PartGeometry,
+    pub part_volume_count: usize,
+    pub modules: ModuleResolution,
+    pub floor_z: f64,
+}
+
+/// The exact keepout-build sequence of the compiler's placement stage,
+/// shared with `live_interference::build_live_snapshot` so the live
+/// evaluator can never drift from the compiler (plan §3.2).
+///
+/// Runs everything up to (not including) the frame-dependent automatic port
+/// openings; pair with [`apply_frame_ports`] (or call [`build_keepouts`]).
+pub fn build_base_keepouts(
+    resolver: &mut super::types::MechanicalResolver<'_>,
+    board: &Board,
+    contours: &[Contour],
+) -> BaseKeepouts {
+    let mut keepouts = keepouts::KeepoutMap::from_configuration(resolver.config);
+    let mut geometry =
+        super::part_geometry::collect_part_geometry(resolver, board, contours, &mut keepouts);
+    let module_resolution =
+        crate::modules::resolve_modules(resolver.document, &resolver.config.board_id);
+    let part_volume_count = geometry.component_volumes.len();
+    let module_floor = resolver.collect_module_and_hardware(
+        board,
+        &module_resolution,
+        &mut geometry.component_volumes,
+        &mut geometry.profile_openings,
+        &mut keepouts,
+    );
+    add_base_volumes(resolver.config, &mut keepouts, &geometry, part_volume_count);
+    let floor_z = base_floor_z(resolver.config, &geometry, module_floor);
+    BaseKeepouts {
+        keepouts,
+        part_geometry: geometry,
+        part_volume_count,
+        modules: module_resolution,
+        floor_z,
+    }
+}
+
+/// Resolver-free core of [`build_base_keepouts`] for paths that must not
+/// construct a [`super::types::MechanicalResolver`] (see [`pcb_tab_obstacles`]).
+fn build_base_keepouts_direct(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    board: &Board,
+    contours: &[Contour],
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
+) -> BaseKeepouts {
+    let mut keepouts = keepouts::KeepoutMap::from_configuration(config);
+    let mut geometry = super::part_geometry::collect_part_geometry_inner(
+        document,
+        config,
+        board,
+        contours,
+        &mut keepouts,
+        None,
+        diagnostics,
+        generation_blocked,
+    );
+    let module_resolution = crate::modules::resolve_modules(document, &config.board_id);
+    let part_volume_count = geometry.component_volumes.len();
+    let module_floor = super::resolver::collect_module_and_hardware_inner(
+        document,
+        config,
+        board,
+        &module_resolution,
+        &mut geometry.component_volumes,
+        &mut geometry.profile_openings,
+        &mut keepouts,
+        diagnostics,
+        generation_blocked,
+    );
+    add_base_volumes(config, &mut keepouts, &geometry, part_volume_count);
+    let floor_z = base_floor_z(config, &geometry, module_floor);
+    BaseKeepouts {
+        keepouts,
+        part_geometry: geometry,
+        part_volume_count,
+        modules: module_resolution,
+        floor_z,
+    }
+}
+
+/// Folds part, module, and profile-opening volumes into the keepout map.
+/// Volumes before `part_volume_count` are part bodies; later ones arrived
+/// with the module resolution.
+fn add_base_volumes(
+    config: &MechanicalConfiguration,
+    keepouts: &mut KeepoutMap,
+    geometry: &PartGeometry,
+    part_volume_count: usize,
+) {
+    for (index, (owner, volume)) in geometry.component_volumes.iter().enumerate() {
+        let kind = if index < part_volume_count {
+            keepouts::KeepoutKind::ComponentBody
+        } else {
+            keepouts::KeepoutKind::ModuleVolume
+        };
+        keepouts.add_volume(owner, kind, volume, config);
+    }
+    for opening in &geometry.profile_openings {
+        keepouts.add_volume(
+            "",
+            keepouts::KeepoutKind::PortAccessCorridor,
+            opening,
+            config,
+        );
+    }
+}
+
+/// Lowest occupied Z over the foam base, module floor, socket reserve, and
+/// every component volume.
+fn base_floor_z(
+    config: &MechanicalConfiguration,
+    geometry: &PartGeometry,
+    module_floor: f64,
+) -> f64 {
+    let pcb_bottom = -config.pcb_thickness;
+    let bottom_foam_z = pcb_bottom - config.bottom_foam_thickness;
+    let mut floor_z = bottom_foam_z.min(module_floor);
+    if super::dfm::bottom_rules(config).is_some() {
+        // Reserve room for sockets and trimmed leads even when a footprint
+        // supplies no vertical envelope. Deeper authored volumes lower it further.
+        const MIN_UNDER_PCB_CLEARANCE: f64 = 2.5;
+        floor_z = floor_z.min(pcb_bottom - MIN_UNDER_PCB_CLEARANCE);
+    }
+    geometry
+        .component_volumes
+        .iter()
+        .map(|(_, volume)| volume.z)
+        .fold(floor_z, f64::min)
+}
+
+/// Frame-dependent second half of [`build_keepouts`]: cuts the automatic
+/// port openings for `frame_contours` into a [`BaseKeepouts`], returning the
+/// full [`PlacementGeometry`]. Clean for reuse on expanded frame contours.
+pub fn apply_frame_ports(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    mut base: BaseKeepouts,
+    frame_contours: &[Contour],
+    diagnostics: &mut Vec<Finding>,
+) -> PlacementGeometry {
+    let auto_openings = super::ports::openings(
+        document,
+        config,
+        frame_contours,
+        &mut base.floor_z,
+        &mut base.keepouts,
+        diagnostics,
+    );
+    PlacementGeometry {
+        keepouts: base.keepouts,
+        part_geometry: base.part_geometry,
+        part_volume_count: base.part_volume_count,
+        modules: base.modules,
+        auto_openings,
+        floor_z: base.floor_z,
+    }
+}
+
 /// The exact keepout-build sequence of the compiler's placement stage,
 /// shared with `live_interference::build_live_snapshot` so the live
 /// evaluator can never drift from the compiler (plan §3.2).
@@ -186,67 +357,50 @@ pub fn build_keepouts(
     contours: &[Contour],
     frame_contours: &[Contour],
 ) -> PlacementGeometry {
-    let pcb_bottom = -resolver.config.pcb_thickness;
-    let bottom_foam_z = pcb_bottom - resolver.config.bottom_foam_thickness;
-    let mut keepouts = keepouts::KeepoutMap::from_configuration(resolver.config);
-    let mut geometry =
-        super::part_geometry::collect_part_geometry(resolver, board, contours, &mut keepouts);
-    let component_volumes = &mut geometry.component_volumes;
-    let profile_openings = &mut geometry.profile_openings;
-    let module_resolution =
-        crate::modules::resolve_modules(resolver.document, &resolver.config.board_id);
-    let part_volume_count = component_volumes.len();
-    let module_floor = resolver.collect_module_and_hardware(
-        board,
-        &module_resolution,
-        component_volumes,
-        profile_openings,
-        &mut keepouts,
-    );
-    for (index, (owner, volume)) in component_volumes.iter().enumerate() {
-        let kind = if index < part_volume_count {
-            keepouts::KeepoutKind::ComponentBody
-        } else {
-            keepouts::KeepoutKind::ModuleVolume
-        };
-        keepouts.add_volume(owner, kind, volume, resolver.config);
-    }
-    for opening in profile_openings {
-        keepouts.add_volume(
-            "",
-            keepouts::KeepoutKind::PortAccessCorridor,
-            opening,
-            resolver.config,
-        );
-    }
-    let mut floor_z = bottom_foam_z.min(module_floor);
-    if super::dfm::bottom_rules(resolver.config).is_some() {
-        // Reserve room for sockets and trimmed leads even when a footprint
-        // supplies no vertical envelope. Deeper authored volumes lower it further.
-        const MIN_UNDER_PCB_CLEARANCE: f64 = 2.5;
-        floor_z = floor_z.min(pcb_bottom - MIN_UNDER_PCB_CLEARANCE);
-    }
-    floor_z = component_volumes
-        .iter()
-        .map(|(_, volume)| volume.z)
-        .fold(floor_z, f64::min);
-    let auto_openings = super::ports::openings(
-        resolver.document,
-        resolver.config,
+    let base = build_base_keepouts(resolver, board, contours);
+    let (document, config) = (resolver.document, resolver.config);
+    apply_frame_ports(
+        document,
+        config,
+        base,
         frame_contours,
-        &mut floor_z,
-        &mut keepouts,
         &mut resolver.result.diagnostics,
-    );
+    )
+}
 
-    PlacementGeometry {
-        keepouts,
-        part_geometry: geometry,
-        part_volume_count,
-        modules: module_resolution,
-        auto_openings,
-        floor_z,
+/// Resolver-free frame-contour resolution using the exact same
+/// `frame_dimensions_are_valid` + `wall_thickness + clearance` rule as
+/// [`super::types::MechanicalResolver::resolve_frame_contours`]. Unlike the
+/// resolver method this never touches `plate_contours`, which no
+/// resolver-free path reads back.
+fn resolve_frame_contours_only(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    contours: &[Contour],
+    diagnostics: &mut Vec<Finding>,
+) -> Vec<Contour> {
+    let mut frame_contours = contours.to_vec();
+    if super::stack::frame_dimensions_are_valid(config) {
+        match super::types::expanded_outline(
+            contours,
+            config.wall_thickness + config.clearance,
+            document.revision,
+        ) {
+            Ok(expanded) => {
+                frame_contours = expanded;
+            }
+            Err(message) => {
+                diagnostics.push(Finding {
+                    id: "mechanical:frame-outline".into(),
+                    severity: Severity::Error,
+                    scope: Scope::Case,
+                    message,
+                    target_ids: vec![],
+                });
+            }
+        }
     }
+    frame_contours
 }
 
 /// Unified obstacle snapshot (`KeepoutMap` + all case/port openings) shared
@@ -297,17 +451,163 @@ pub fn pcb_tab_obstacles(
             openings,
         };
     };
-    let mut resolver = MechanicalResolver {
+    // Resolver-free: the obstacle snapshot needs no assembly, only the
+    // keepout map and the authored/profile/automatic openings.
+    let mut diagnostics = Vec::new();
+    let mut generation_blocked = false;
+    let frame = resolve_frame_contours_only(document, config, contours, &mut diagnostics);
+    let base = build_base_keepouts_direct(
         document,
         config,
-        result: empty_assembly(document.revision, contours),
-    };
-    let frame = resolver.resolve_frame_contours(contours);
-    let geometry = build_keepouts(&mut resolver, board, contours, &frame);
+        board,
+        contours,
+        &mut diagnostics,
+        &mut generation_blocked,
+    );
+    let geometry = apply_frame_ports(document, config, base, &frame, &mut diagnostics);
     openings.extend(geometry.part_geometry.profile_openings);
     openings.extend(geometry.auto_openings.into_iter().map(|port| port.opening));
     PcbTabObstacles {
         keepouts: geometry.keepouts,
         openings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        configuration, definition, part_at, rect_points, rectangle, switch_document,
+    };
+
+    fn usb_jack_document() -> ProjectDoc {
+        let mut jack = definition("usb-c", "connector", None);
+        jack.port_interfaces = vec![PortInterface {
+            id: "usb-c".into(),
+            label: "USB-C".into(),
+            at: Vec2 { x: 0.0, y: 16.51 },
+            out: Vec2 { x: 0.0, y: 1.0 },
+            width: 9.0,
+            z_bottom: 1.5,
+            height: 4.5,
+            corner_radius: 1.2,
+            max_reach: None,
+        }];
+        switch_document(vec![part_at("jack", "usb-c", 36.0, 30.0)], vec![jack])
+    }
+
+    #[test]
+    fn split_keepouts_matches_unified_build() {
+        let doc = usb_jack_document();
+        let config = configuration("board");
+        let contours = vec![rectangle(0.0, 0.0, 60.0, 50.0)];
+        let board = doc
+            .boards
+            .iter()
+            .find(|board| board.id == config.board_id)
+            .expect("fixture board");
+        let mut unified_resolver = MechanicalResolver {
+            document: &doc,
+            config: &config,
+            result: empty_assembly(doc.revision, &contours),
+        };
+        let frame = unified_resolver.resolve_frame_contours(&contours);
+        let unified = build_keepouts(&mut unified_resolver, board, &contours, &frame);
+        let unified_diagnostics = unified_resolver.result.diagnostics.clone();
+
+        let mut split_resolver = MechanicalResolver {
+            document: &doc,
+            config: &config,
+            result: empty_assembly(doc.revision, &contours),
+        };
+        let split_frame = split_resolver.resolve_frame_contours(&contours);
+        let base = build_base_keepouts(&mut split_resolver, board, &contours);
+        let (document, config_ref) = (split_resolver.document, split_resolver.config);
+        let split = apply_frame_ports(
+            document,
+            config_ref,
+            base,
+            &split_frame,
+            &mut split_resolver.result.diagnostics,
+        );
+
+        assert_eq!(split.floor_z, unified.floor_z);
+        assert_eq!(split.part_volume_count, unified.part_volume_count);
+        assert_eq!(split.modules, unified.modules);
+        assert_eq!(
+            split.part_geometry.component_volumes,
+            unified.part_geometry.component_volumes
+        );
+        assert_eq!(
+            split.part_geometry.profile_openings,
+            unified.part_geometry.profile_openings
+        );
+        assert_eq!(split.auto_openings.len(), unified.auto_openings.len());
+        assert!(
+            !unified.auto_openings.is_empty(),
+            "fixture should exercise the automatic port path"
+        );
+        for (actual, expected) in split.auto_openings.iter().zip(unified.auto_openings.iter()) {
+            assert_eq!(actual.part_id, expected.part_id);
+            assert_eq!(actual.max_reach, expected.max_reach);
+            assert_eq!(actual.corner_radius, expected.corner_radius);
+            assert_eq!(actual.opening, expected.opening);
+        }
+        assert_eq!(split_resolver.result.diagnostics, unified_diagnostics);
+    }
+
+    #[test]
+    fn pcb_tab_obstacles_matches_unified_snapshot() {
+        let doc = usb_jack_document();
+        let config = configuration("board");
+        let contours = vec![rectangle(0.0, 0.0, 60.0, 50.0)];
+        let obstacles = pcb_tab_obstacles(&doc, &config, &contours);
+        // Far outside the board clears every snapshot.
+        assert!(obstacles.clears(&rect_points(1000.0, 1000.0, 1004.0, 1004.0)));
+
+        let board = doc
+            .boards
+            .iter()
+            .find(|board| board.id == config.board_id)
+            .expect("fixture board");
+        let mut resolver = MechanicalResolver {
+            document: &doc,
+            config: &config,
+            result: empty_assembly(doc.revision, &contours),
+        };
+        let frame = resolver.resolve_frame_contours(&contours);
+        let unified = build_keepouts(&mut resolver, board, &contours, &frame);
+        let mut unified_openings: Vec<CaseOpening> = config
+            .openings
+            .iter()
+            .flatten()
+            .map(MechanicalOpening::as_case_opening)
+            .collect();
+        unified_openings.extend(unified.part_geometry.profile_openings.iter().cloned());
+        unified_openings.extend(
+            unified
+                .auto_openings
+                .iter()
+                .map(|port| port.opening.clone()),
+        );
+        assert_eq!(obstacles.openings.len(), unified_openings.len());
+        let mut probe = vec![rect_points(1000.0, 1000.0, 1004.0, 1004.0)];
+        for x in (0..60).step_by(10) {
+            for y in (0..50).step_by(10) {
+                probe.push(rect_points(
+                    x as f64,
+                    y as f64,
+                    x as f64 + 4.0,
+                    y as f64 + 4.0,
+                ));
+            }
+        }
+        for solid in &probe {
+            assert_eq!(
+                obstacles.clears(solid),
+                tab_solid_clears_obstacles(solid, &unified.keepouts, &unified_openings),
+                "obstacle mismatch at {solid:?}"
+            );
+        }
     }
 }

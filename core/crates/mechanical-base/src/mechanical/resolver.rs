@@ -187,112 +187,19 @@ impl<'a> MechanicalResolver<'a> {
         profile_openings: &mut Vec<CaseOpening>,
         keepouts: &mut KeepoutMap,
     ) -> f64 {
-        for finding in crate::modules::embedded_findings(self.document, &self.config.board_id)
-            .iter()
-            .filter(|finding| finding.scope == Scope::Case)
-        {
-            self.issue(
-                &finding.id,
-                finding.severity.clone(),
-                &finding.message,
-                finding.target_ids.clone(),
-            );
-        }
-        for part in self
-            .document
-            .parts
-            .iter()
-            .filter(|part| board.part_ids.contains(&part.id))
-        {
-            if let Some(definition) = self
-                .document
-                .definitions
-                .iter()
-                .find(|definition| definition.id == part.definition_id)
-            {
-                for gate in definition
-                    .hardware_profile
-                    .iter()
-                    .flat_map(|profile| &profile.gates)
-                    .filter(|gate| gate.output == HardwareOutput::Mechanical)
-                {
-                    self.issue(
-                        &format!("hardware/{}/{}", part.id, gate.code),
-                        Severity::Error,
-                        &gate.message,
-                        vec![part.id.clone()],
-                    );
-                }
-            }
-        }
-        let mut module_floor = f64::INFINITY;
-        for finding in module_resolution
-            .findings
-            .iter()
-            .filter(|f| f.scope == Scope::Case)
-        {
-            self.issue(
-                &finding.id,
-                finding.severity.clone(),
-                &finding.message,
-                finding.target_ids.clone(),
-            );
-        }
-        for module in &module_resolution.modules {
-            let Some(instance) = self.document.modules.iter().find(|m| m.id == module.id) else {
-                continue;
-            };
-            let travel = match self.config.architecture.gasket_compression() {
-                Some(compression) if instance.attachment == ModuleAttachment::Board => {
-                    compression.downward_travel_mm
-                }
-                _ => 0.0,
-            };
-            for support in &module.mount_supports {
-                module_floor = module_floor.min(support.z);
-                let radius = support.outer_diameter / 2.;
-                keepouts.add_volume(
-                    &module.id,
-                    KeepoutKind::ExistingHardware,
-                    &CaseOpening {
-                        points: crate::geometry2d::regular_polygon(
-                            support.at, radius, radius, 32, true,
-                        ),
-                        z: support.z,
-                        height: support.height,
-                    },
-                    self.config,
-                );
-            }
-            for volume in module
-                .board
-                .iter()
-                .chain(module.volumes.iter().map(|v| &v.geometry))
-            {
-                let mut swept = volume.clone();
-                swept.z -= travel + instance.service_clearance;
-                swept.height += 2.0 * (travel + instance.service_clearance);
-                module_floor = module_floor.min(swept.z);
-                component_volumes.push((module.id.clone(), swept));
-            }
-            profile_openings.extend(module.openings.iter().map(|v| v.geometry.clone()));
-            if module
-                .volumes
-                .iter()
-                .chain(&module.openings)
-                .any(|v| !v.qualified)
-            {
-                self.issue(
-                    &format!("module/{}/unqualified-volume", module.id),
-                    Severity::Error,
-                    "Module occupancy or access geometry requires qualification before exact case output.",
-                    vec![module.id.clone()],
-                );
-            }
-        }
-        module_floor
+        let (document, config) = (self.document, self.config);
+        collect_module_and_hardware_inner(
+            document,
+            config,
+            board,
+            module_resolution,
+            component_volumes,
+            profile_openings,
+            keepouts,
+            &mut self.result.diagnostics,
+            &mut self.result.generation_blocked,
+        )
     }
-
     pub fn prepare_placement(
         &mut self,
         board: &Board,
@@ -681,4 +588,133 @@ impl<'a> MechanicalResolver<'a> {
         }
         self.result.modules = modules;
     }
+}
+
+/// Resolver-free core of
+/// [`MechanicalResolver::collect_module_and_hardware`]: folds module and
+/// hardware occupancy into `component_volumes`/`profile_openings`/`keepouts`
+/// and returns the module floor, recording diagnostics through
+/// `diagnostics`/`generation_blocked`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_module_and_hardware_inner(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    board: &Board,
+    module_resolution: &crate::model::ModuleResolution,
+    component_volumes: &mut Vec<(String, CaseOpening)>,
+    profile_openings: &mut Vec<CaseOpening>,
+    keepouts: &mut KeepoutMap,
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
+) -> f64 {
+    for finding in crate::modules::embedded_findings(document, &config.board_id)
+        .iter()
+        .filter(|finding| finding.scope == Scope::Case)
+    {
+        part_geometry::push_finding(
+            diagnostics,
+            generation_blocked,
+            &finding.id,
+            finding.severity.clone(),
+            &finding.message,
+            finding.target_ids.clone(),
+        );
+    }
+    for part in document
+        .parts
+        .iter()
+        .filter(|part| board.part_ids.contains(&part.id))
+    {
+        if let Some(definition) = document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id)
+        {
+            for gate in definition
+                .hardware_profile
+                .iter()
+                .flat_map(|profile| &profile.gates)
+                .filter(|gate| gate.output == HardwareOutput::Mechanical)
+            {
+                part_geometry::push_finding(
+                    diagnostics,
+                    generation_blocked,
+                    &format!("hardware/{}/{}", part.id, gate.code),
+                    Severity::Error,
+                    &gate.message,
+                    vec![part.id.clone()],
+                );
+            }
+        }
+    }
+    let mut module_floor = f64::INFINITY;
+    for finding in module_resolution
+        .findings
+        .iter()
+        .filter(|f| f.scope == Scope::Case)
+    {
+        part_geometry::push_finding(
+            diagnostics,
+            generation_blocked,
+            &finding.id,
+            finding.severity.clone(),
+            &finding.message,
+            finding.target_ids.clone(),
+        );
+    }
+    for module in &module_resolution.modules {
+        let Some(instance) = document.modules.iter().find(|m| m.id == module.id) else {
+            continue;
+        };
+        let travel = match config.architecture.gasket_compression() {
+            Some(compression) if instance.attachment == ModuleAttachment::Board => {
+                compression.downward_travel_mm
+            }
+            _ => 0.0,
+        };
+        for support in &module.mount_supports {
+            module_floor = module_floor.min(support.z);
+            let radius = support.outer_diameter / 2.;
+            keepouts.add_volume(
+                &module.id,
+                KeepoutKind::ExistingHardware,
+                &CaseOpening {
+                    points: crate::geometry2d::regular_polygon(
+                        support.at, radius, radius, 32, true,
+                    ),
+                    z: support.z,
+                    height: support.height,
+                },
+                config,
+            );
+        }
+        for volume in module
+            .board
+            .iter()
+            .chain(module.volumes.iter().map(|v| &v.geometry))
+        {
+            let mut swept = volume.clone();
+            swept.z -= travel + instance.service_clearance;
+            swept.height += 2.0 * (travel + instance.service_clearance);
+            module_floor = module_floor.min(swept.z);
+            component_volumes.push((module.id.clone(), swept));
+        }
+        profile_openings.extend(module.openings.iter().map(|v| v.geometry.clone()));
+        if module
+            .volumes
+            .iter()
+            .chain(&module.openings)
+            .any(|v| !v.qualified)
+        {
+            part_geometry::push_finding(
+                diagnostics,
+                generation_blocked,
+                &format!("module/{}/unqualified-volume", module.id),
+                Severity::Error,
+                "Module occupancy or access geometry requires qualification before exact case output.",
+                vec![module.id.clone()],
+            );
+        }
+    }
+    module_floor
 }
