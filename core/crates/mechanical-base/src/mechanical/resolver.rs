@@ -560,16 +560,12 @@ impl<'a> MechanicalResolver<'a> {
 }
 
 fn mounts_geometry_valid(config: &MechanicalConfiguration) -> bool {
-    config
-        .mounts
-        .iter()
-        .chain(config.active_closure_mounts().map(|closure| &closure.mount))
-        .all(|m| {
-            m.at.x.is_finite()
-                && m.at.y.is_finite()
-                && m.hole_diameter.is_finite()
-                && m.hole_diameter > 0.0
-        })
+    super::rules::all_active_mounts(config).all(|m| {
+        m.at.x.is_finite()
+            && m.at.y.is_finite()
+            && m.hole_diameter.is_finite()
+            && m.hole_diameter > 0.0
+    })
 }
 
 /// Resolver-free check matching the early-return guards of
@@ -611,7 +607,7 @@ pub(crate) fn collect_module_and_hardware_inner(
         .iter()
         .filter(|finding| finding.scope == Scope::Case)
     {
-        part_geometry::push_finding(
+        super::types::push_finding(
             diagnostics,
             generation_blocked,
             &finding.id,
@@ -636,7 +632,7 @@ pub(crate) fn collect_module_and_hardware_inner(
                 .flat_map(|profile| &profile.gates)
                 .filter(|gate| gate.output == HardwareOutput::Mechanical)
             {
-                part_geometry::push_finding(
+                super::types::push_finding(
                     diagnostics,
                     generation_blocked,
                     &format!("hardware/{}/{}", part.id, gate.code),
@@ -653,7 +649,7 @@ pub(crate) fn collect_module_and_hardware_inner(
         .iter()
         .filter(|f| f.scope == Scope::Case)
     {
-        part_geometry::push_finding(
+        super::types::push_finding(
             diagnostics,
             generation_blocked,
             &finding.id,
@@ -706,7 +702,7 @@ pub(crate) fn collect_module_and_hardware_inner(
             .chain(&module.openings)
             .any(|v| !v.qualified)
         {
-            part_geometry::push_finding(
+            super::types::push_finding(
                 diagnostics,
                 generation_blocked,
                 &format!("module/{}/unqualified-volume", module.id),

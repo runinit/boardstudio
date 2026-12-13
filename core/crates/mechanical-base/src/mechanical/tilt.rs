@@ -170,23 +170,28 @@ impl SlopedUnderside {
             .unwrap_or(self.origin.z)
     }
 
+    /// Signed perpendicular distance from `(p.x, p.y, z)` to the sloped underside plane.
+    pub fn perpendicular_distance_at(&self, p: Vec2, z: f64) -> f64 {
+        -((p.x - self.origin.x) * self.normal.x
+            + (p.y - self.origin.y) * self.normal.y
+            + (z - self.origin.z) * self.normal.z)
+    }
+
     /// Minimum perpendicular distance from a pocket floor at `pocket_z_min`
     /// up to the sloped underside over `points`.
     pub fn perpendicular_thickness(&self, points: &[Vec2], pocket_z_min: f64) -> f64 {
-        let thickness_at = |p: Vec2| {
-            -((p.x - self.origin.x) * self.normal.x
-                + (p.y - self.origin.y) * self.normal.y
-                + (pocket_z_min - self.origin.z) * self.normal.z)
-        };
         points
             .iter()
-            .map(|p| thickness_at(*p))
+            .map(|p| self.perpendicular_distance_at(*p, pocket_z_min))
             .reduce(f64::min)
             .unwrap_or_else(|| {
-                thickness_at(Vec2 {
-                    x: self.origin.x,
-                    y: self.origin.y,
-                })
+                self.perpendicular_distance_at(
+                    Vec2 {
+                        x: self.origin.x,
+                        y: self.origin.y,
+                    },
+                    pocket_z_min,
+                )
             })
     }
 
@@ -396,31 +401,29 @@ impl ResolvedUnderside {
             let max_front = floor_top - 1.0;
             z_front = requested.min(max_front);
             if requested > max_front {
-                diagnostics.push(Finding {
-                    id: "mechanical:typing-wedge-chin".into(),
-                    severity: Severity::Warning,
-                    scope: Scope::Case,
-                    message: format!(
+                diagnostics.push(super::types::case_finding(
+                    "mechanical:typing-wedge-chin",
+                    Severity::Warning,
+                    format!(
                         "Front chin height {chin:.2} mm would thin the front floor below 1.0 mm; \
                          the wedge front was clamped to {max_front:.2} mm."
                     ),
-                    target_ids: vec![body_id.to_string()],
-                });
+                    vec![body_id.to_string()],
+                ));
             }
             if let Some(limit) = max_front_for_battery
                 && z_front > limit + 1e-6
             {
                 z_front = limit;
-                diagnostics.push(Finding {
-                    id: "mechanical:battery-tilt-clearance".into(),
-                    severity: Severity::Warning,
-                    scope: Scope::Case,
-                    message: format!(
+                diagnostics.push(super::types::case_finding(
+                    "mechanical:battery-tilt-clearance",
+                    Severity::Warning,
+                    format!(
                         "The requested front chin leaves less than required sloped floor \
                          above the battery pocket; the wedge front was lowered to {limit:.2} mm."
                     ),
-                    target_ids: vec!["battery".into(), body_id.to_string()],
-                });
+                    vec!["battery".into(), body_id.to_string()],
+                ));
             }
         }
 

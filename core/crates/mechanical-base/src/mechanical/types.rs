@@ -10,16 +10,14 @@ pub struct MechanicalResolver<'a> {
 
 impl<'a> MechanicalResolver<'a> {
     pub fn issue(&mut self, id: &str, severity: Severity, message: &str, targets: Vec<String>) {
-        if severity == Severity::Error {
-            self.result.generation_blocked = true;
-        }
-        self.result.diagnostics.push(Finding {
-            id: format!("mechanical:{id}"),
+        push_finding(
+            &mut self.result.diagnostics,
+            &mut self.result.generation_blocked,
+            id,
             severity,
-            scope: Scope::Case,
-            message: message.into(),
-            target_ids: targets,
-        });
+            message,
+            targets,
+        );
     }
 
     pub fn resolve_frame_contours_with_offset(
@@ -73,14 +71,14 @@ pub fn expand_frame_contours(
     ) {
         Ok(expanded) => (expanded, true),
         Err(message) => {
-            *generation_blocked = true;
-            diagnostics.push(Finding {
-                id: "mechanical:frame-outline".into(),
-                severity: Severity::Error,
-                scope: Scope::Case,
+            push_finding(
+                diagnostics,
+                generation_blocked,
+                "frame-outline",
+                Severity::Error,
                 message,
-                target_ids: vec![],
-            });
+                vec![],
+            );
             (contours.to_vec(), false)
         }
     }
@@ -99,6 +97,27 @@ pub fn case_finding(
         message: message.into(),
         target_ids,
     }
+}
+
+/// Push a `mechanical:{id}` case-scoped finding onto `diagnostics`,
+/// marking `generation_blocked` when `severity == Severity::Error`.
+pub fn push_finding(
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
+    id: &str,
+    severity: Severity,
+    message: impl Into<String>,
+    target_ids: Vec<String>,
+) {
+    if severity == Severity::Error {
+        *generation_blocked = true;
+    }
+    diagnostics.push(case_finding(
+        format!("mechanical:{id}"),
+        severity,
+        message,
+        target_ids,
+    ));
 }
 
 /// FNV-1a hash over outline points plus the offset, so cache lookups reject

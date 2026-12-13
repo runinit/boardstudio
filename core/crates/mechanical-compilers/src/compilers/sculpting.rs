@@ -4,6 +4,7 @@
 use super::shared::CompileContext;
 use crate::model::*;
 use boardstudio_core_mechanical_base::mechanical::shell_builder::unique_op_id_in_ops;
+use boardstudio_core_mechanical_base::mechanical::types::case_finding;
 
 mod chamfers;
 mod cross_bores;
@@ -37,24 +38,13 @@ pub fn compile_sculpting(
     (battery_pose, underside_plane)
 }
 
-fn push_finding(
-    diagnostics: &mut Vec<Finding>,
-    code: &str,
-    severity: Severity,
-    message: String,
-    targets: Vec<String>,
-) {
-    diagnostics.push(Finding {
-        id: format!("mechanical:{code}"),
-        severity,
-        scope: Scope::Case,
-        message,
-        target_ids: targets,
-    });
-}
-
 fn push_warning(diagnostics: &mut Vec<Finding>, code: &str, message: String, targets: Vec<String>) {
-    push_finding(diagnostics, code, Severity::Warning, message, targets);
+    diagnostics.push(case_finding(
+        format!("mechanical:{code}"),
+        Severity::Warning,
+        message,
+        targets,
+    ));
 }
 
 fn shell_index(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {

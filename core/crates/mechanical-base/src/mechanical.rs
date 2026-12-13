@@ -4,6 +4,7 @@ pub use boardstudio_model::mechanical::change;
 pub use boardstudio_model::mechanical::pair;
 pub use change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 
+pub mod battery;
 pub mod clearance;
 pub mod datums;
 pub mod dfm;

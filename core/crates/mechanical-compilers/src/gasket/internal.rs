@@ -7,6 +7,7 @@ use crate::mechanical::keepouts::KeepoutMap;
 use crate::mechanical::types::expanded_outline;
 use crate::model::*;
 mod assembly;
+mod closures;
 mod constants;
 mod envelope;
 mod magnetic_rails;
@@ -23,7 +24,7 @@ use constants::effective_carrier;
 use envelope::{EnvelopeContext, resolve_internal_envelope};
 use state::InternalGasket;
 use tabs::{PcbTab, placed_pcb_tabs, synthesize_pcb_tabs};
-use validation::{retainer_installation, validate};
+use validation::validate;
 
 pub struct GasketInputs<'a> {
     pub component_volumes: &'a [(String, CaseOpening)],
@@ -37,7 +38,8 @@ pub struct GasketInputs<'a> {
 
 /// Matches screw-closure insert installation to the top-case process.
 pub fn reconcile_installation(config: &mut MechanicalConfiguration) {
-    if let Some(installation) = retainer_installation(config)
+    if let Some(installation) =
+        crate::mechanical::rules::body_insert_installation(config, "top-case")
         && let EnclosureArchitecture::Gasket {
             closure: CaseClosureSpec::Screws { hardware, .. },
             ..
@@ -60,7 +62,8 @@ fn prepare_gasket_inputs(config: &MechanicalConfiguration, spec: GasketSpec<'_>)
     let mut default = InternalClosureHardware::default_m2();
     default.installation = settings.hardware.installation.clone();
     if settings.hardware == default
-        && let Some(installation) = retainer_installation(config)
+        && let Some(installation) =
+            crate::mechanical::rules::body_insert_installation(config, "top-case")
     {
         settings.hardware.installation = installation;
     }
