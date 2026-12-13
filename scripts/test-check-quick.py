@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -339,6 +340,42 @@ class QuickPlanTests(unittest.TestCase):
         self.assertNotIn("APPDIR", native_lane[-1][2])
         cad_lane = next(lane for lane in batch if lane[0][0] == check.CAD_TEST)
         self.assertEqual(len(cad_lane), 1)
+
+    def test_missing_runtime_providers_reports_renderer_and_cad_gaps_unless_build_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            renderer_plan = [("test", [["cargo", "test", "--locked", "-p", "boardstudio-web"]])]
+            self.assertEqual(
+                check.missing_runtime_providers(renderer_plan, root),
+                sorted(check.RENDERER_PROVIDER_FILES),
+            )
+            cad_plan = [("browser", [check.CAD_BROWSER])]
+            self.assertEqual(
+                check.missing_runtime_providers(cad_plan, root),
+                sorted(check.CAD_PROVIDER_FILES),
+            )
+            self.assertEqual(
+                check.missing_runtime_providers([("build", [["dummy"]]), *renderer_plan, *cad_plan], root),
+                [],
+            )
+            for rel in (*check.RENDERER_PROVIDER_FILES, *check.CAD_PROVIDER_FILES):
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("ok")
+            self.assertEqual(check.missing_runtime_providers([*renderer_plan, *cad_plan], root), [])
+
+    def test_quick_returns_1_without_running_plan_when_runtime_providers_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = [("browser", [check.CAD_BROWSER])]
+            with mock.patch.object(check, "ROOT", root), \
+                 mock.patch.object(check, "quick_plan", return_value=plan), \
+                 mock.patch.object(check, "run_plan") as run_plan, \
+                 mock.patch.object(quick, "workspace_packages", return_value={}), \
+                 mock.patch.object(quick, "select", return_value=quick.Selection()):
+                code = check.quick(["cad/core/src/lib.rs"])
+            self.assertEqual(code, 1)
+            run_plan.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -47,6 +47,7 @@ TOOLING_TESTS = (
     "scripts/test-build-web.py", "scripts/test-build-patched-wasm-bindgen.py",
     "scripts/test-chrome-for-testing.py",
     "scripts/test-check-native-tests.py", "scripts/test-verify-no-node.py",
+    "scripts/test-with-build-lock.py",
     "scripts/test-run-drag-browser.py", "scripts/test-run-offline-browser.py",
     "scripts/test-serve-web.py",
     "scripts/ergogen-parity/test_sandbox_entry.py",
@@ -87,6 +88,14 @@ PROVIDER_CHECKS = [
     [PY, "-B", "scripts/ergogen-parity/test_generate.py", "--source"],
     [PY, "scripts/model-lookup-pilot.py", "--gate"],
 ]
+RENDERER_PROVIDER_FILES = (
+    "web/assets/renderer/boardstudio_renderer_wasm.js",
+    "web/assets/renderer/boardstudio_renderer_wasm_bg.wasm",
+)
+CAD_PROVIDER_FILES = (
+    "cad/wasm/pkg/boardstudio_cad_wasm.js",
+    "cad/wasm/pkg/boardstudio_cad_wasm_bg.wasm",
+)
 # Two depth-one pages. Each further page costs ~15s of loading, more than
 # splitting the larger group with `--max-group-tests` saves (measured 2026-11-19).
 PAGE_SUITE = [PY, "scripts/run-wasm-tests.py", "--all", "--depth", "1",
@@ -977,6 +986,34 @@ def quick_plan(selection: "check_quick.Selection", packages: "dict[str, check_qu
     return plan
 
 
+def missing_runtime_providers(plan, root: Path = ROOT) -> list[str]:
+    """Return missing staged runtime providers required by commands in `plan`."""
+    if any(name == "build" for name, _ in plan):
+        return []
+    required: list[str] = []
+    need_renderer = False
+    need_cad = False
+    for name, commands in plan:
+        for cmd in commands:
+            if "scripts/run-wasm-tests.py" in cmd:
+                need_renderer = True
+            if name == "test" and (
+                "--workspace" in cmd
+                or any(
+                    flag in ("-p", "--package") and pkg == PAGE_PACKAGE
+                    for flag, pkg in zip(cmd, cmd[1:])
+                )
+            ):
+                need_renderer = True
+            if cmd == CAD_BROWSER or cmd == PROVIDER_CHECKS[0]:
+                need_cad = True
+    if need_renderer:
+        required.extend(RENDERER_PROVIDER_FILES)
+    if need_cad:
+        required.extend(CAD_PROVIDER_FILES)
+    return sorted(rel for rel in set(required) if not (root / rel).is_file())
+
+
 def quick(files: list[str] | None, update_native_baseline: bool = False,
           *, keep_going: bool = False, base: str | None = None) -> int:
     import check_quick
@@ -990,6 +1027,15 @@ def quick(files: list[str] | None, update_native_baseline: bool = False,
     for path in selection.unplaced:
         print(f"quick: {path}: not mapped to a crate, so every Rust check applies")
     plan = quick_plan(selection, packages)
+    missing = missing_runtime_providers(plan, ROOT)
+    if missing:
+        print(
+            "check: missing runtime provider(s): "
+            + ", ".join(missing)
+            + "; run python3 scripts/build-web.py --providers-only --fast first",
+            file=sys.stderr,
+        )
+        return 1
     print("quick: running " + ", ".join(dict.fromkeys(name for name, _ in plan)))
     return run_plan(plan, update_native_baseline, keep_going=keep_going, overlap_quick=True)
 
