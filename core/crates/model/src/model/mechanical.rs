@@ -328,6 +328,8 @@ pub struct MechanicalStackLayer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LiveKeepoutKind {
+    SwitchCutout,
+    SwitchPin,
     SwitchHousing,
     HotswapSocket,
     Stabilizer,

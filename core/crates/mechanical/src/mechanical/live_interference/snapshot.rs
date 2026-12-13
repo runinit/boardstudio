@@ -1,6 +1,7 @@
-use super::types::{GasketTower, LiveClearanceSnapshot, MagneticShell, SnapshotKeepout, sanitized};
+use super::types::{
+    LiveClearanceSnapshot, MagneticShell, SnapshotDatums, SnapshotKeepout, sanitized,
+};
 use crate::mechanical::inputs::MechanicalInputs;
-use crate::mechanical::keepouts::KeepoutKind;
 use crate::mechanical::tilt::SlopedUnderside;
 use crate::model::*;
 use boardstudio_model::mechanical::change::MountCollection;
@@ -14,61 +15,21 @@ pub(super) fn build_live_snapshot_impl(
 ) -> LiveClearanceSnapshot {
     let config = &inputs.configuration;
     let live = assembly.live_placement.as_ref();
-    let base_rings = live
-        .map(|c| c.effective_board_contours.clone())
-        .unwrap_or_else(|| inputs.board_contours.clone());
-    let outer = live
-        .map(|c| c.outer_shell_contours.clone())
-        .unwrap_or_else(|| base_rings.clone());
-    let keepout_of = |owner: String,
-                      kind: KeepoutKind,
-                      points: Vec<Vec2>,
-                      bounds: (Vec2, Vec2),
-                      circle: Option<(Vec2, f64)>,
-                      z_range: (f64, f64),
-                      courtyard_only: bool| SnapshotKeepout {
-        owner,
-        kind,
-        points,
-        bounds,
-        circle,
-        z_range,
-        courtyard_only,
-    };
-    let keepouts = live
-        .map(|c| {
-            c.keepouts
-                .iter()
-                .map(|e| {
-                    keepout_of(
-                        e.owner.clone(),
-                        map_kind(e.kind),
-                        e.points.clone(),
-                        e.bounds,
-                        e.circle,
-                        e.z_range,
-                        e.courtyard_only,
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_else(|| {
+    let base_rings = live.map_or_else(
+        || inputs.board_contours.clone(),
+        |c| c.effective_board_contours.clone(),
+    );
+    let outer = live.map_or_else(|| base_rings.clone(), |c| c.outer_shell_contours.clone());
+    let keepouts = live.map_or_else(
+        || {
             crate::mechanical::keepouts::KeepoutMap::from_configuration(config)
                 .entries()
                 .iter()
-                .map(|e| {
-                    keepout_of(
-                        e.owner.clone(),
-                        e.kind,
-                        e.points.clone(),
-                        e.bounds,
-                        e.circle,
-                        e.z_range,
-                        e.courtyard_only,
-                    )
-                })
+                .map(SnapshotKeepout::from_entry)
                 .collect()
-        });
+        },
+        |c| c.keepouts.iter().map(SnapshotKeepout::from_live).collect(),
+    );
     let mut holes: Vec<Vec<Vec2>> = Vec::new();
     for contour in base_rings.iter().chain(outer.iter()).filter(|c| c.hole) {
         if !holes.contains(&contour.points) {
@@ -120,92 +81,13 @@ pub(super) fn build_live_snapshot_impl(
             mounts.push((closure.mount, MountCollection::Closure));
         }
     }
-    let (
-        pcb_bottom,
-        plate_bottom,
-        suspension_top,
-        stack_range,
-        minimum_wall,
-        settings_tolerance,
-        travel_down,
-        travel_up,
-        travel_tolerance,
-        tray_driver_radius,
-        clearance,
-    ) = match live.map(|c| c.datums) {
-        Some(d) => (
-            d.pcb_bottom,
-            d.plate_bottom,
-            d.suspension_top,
-            d.stack_range,
-            sanitized(d.minimum_wall),
-            sanitized(d.settings_tolerance),
-            sanitized(d.travel_down),
-            sanitized(d.travel_up),
-            sanitized(d.travel_tolerance),
-            d.tray_driver_radius,
-            sanitized(d.clearance),
-        ),
-        None => {
-            let map = crate::mechanical::keepouts::KeepoutMap::from_configuration(config);
-            let (mw, tol) = crate::mechanical::gasket::GasketSpec::of(&config.architecture).map_or(
-                (
-                    GasketTuningSpec::default().minimum_wall_mm,
-                    GasketCompressionSpec::poron_default().tolerance_mm,
-                ),
-                |s| (s.tuning.minimum_wall_mm, s.compression.tolerance_mm),
-            );
-            let (td, tu, tt) = crate::mechanical::gasket::GasketSpec::of(&config.architecture)
-                .map_or((0.0, 0.0, 0.0), |s| {
-                    (
-                        sanitized(s.compression.downward_travel_mm),
-                        sanitized(s.compression.upward_travel_mm),
-                        sanitized(s.compression.tolerance_mm),
-                    )
-                });
-            let tray = if config.architecture.is_tray() {
-                let r = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
-                    + crate::mechanical::dfm::minimum_web(config);
-                (r.is_finite() && r > 0.0).then_some(r)
-            } else {
-                None
-            };
-            (
-                map.pcb_bottom(),
-                map.plate_bottom(),
-                map.suspension_top(),
-                map.stack_range(),
-                sanitized(mw) + sanitized(tol),
-                sanitized(tol),
-                td,
-                tu,
-                tt,
-                tray,
-                sanitized(config.clearance),
-            )
-        }
-    };
+    let datums = live.map_or_else(
+        || SnapshotDatums::from_config(config),
+        |c| SnapshotDatums::from_live(c.datums),
+    );
     let magnetic_shell = live
         .and_then(|c| c.magnetic_shell.as_ref())
-        .map(|shell| MagneticShell {
-            floor: shell.floor,
-            seam: shell.seam,
-            roof: shell.roof,
-            step_interior: shell.step_interior.clone(),
-            top_cutouts: shell.top_cutouts.clone(),
-            gasket_tower: gasket_ctx.and_then(|g| g.tower).map(|t| GasketTower {
-                inner: t.inner,
-                width: t.width,
-                extra_length: t.extra_length,
-                z_band: t.z_band,
-            }),
-            gasket_grooves: shell.gasket_grooves.clone(),
-            magnet_pocket_radius: shell.magnet_pocket_radius,
-            lower_pocket: shell.lower_pocket,
-            upper_pocket: shell.upper_pocket,
-            lower_bar_rounded: shell.lower_bar_rounded,
-            upper_bar_rounded: shell.upper_bar_rounded,
-        });
+        .map(|shell| MagneticShell::from_live(shell, gasket_ctx.and_then(|g| g.tower)));
     let battery_sloped_plane = live
         .and_then(|c| c.battery_underside_plane)
         .and_then(|spec| {
@@ -228,39 +110,21 @@ pub(super) fn build_live_snapshot_impl(
         mounts,
         closure_regions,
         battery: config.battery.clone(),
-        clearance,
+        clearance: datums.clearance,
         gasket_pad_inner: sanitized(gasket_ctx.map_or(0.0, |g| g.pad_inner)),
         gasket_upper_z: gasket_ctx.and_then(|g| g.upper_z_band),
         gasket_style: gasket_ctx.map(|g| g.style),
         gasket_tadpole_stem: gasket_ctx.and_then(|g| g.tadpole_stem),
-        minimum_wall,
-        settings_tolerance,
-        pcb_bottom,
-        plate_bottom,
-        suspension_top,
-        stack_range,
-        travel_down,
-        travel_up,
-        travel_tolerance,
-        tray_driver_radius,
+        minimum_wall: datums.minimum_wall,
+        settings_tolerance: datums.settings_tolerance,
+        pcb_bottom: datums.pcb_bottom,
+        plate_bottom: datums.plate_bottom,
+        suspension_top: datums.suspension_top,
+        stack_range: datums.stack_range,
+        travel_down: datums.travel_down,
+        travel_up: datums.travel_up,
+        travel_tolerance: datums.travel_tolerance,
+        tray_driver_radius: datums.tray_driver_radius,
         battery_sloped_plane,
-    }
-}
-
-fn map_kind(kind: LiveKeepoutKind) -> KeepoutKind {
-    match kind {
-        LiveKeepoutKind::SwitchHousing => KeepoutKind::SwitchHousing,
-        LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket,
-        LiveKeepoutKind::Stabilizer => KeepoutKind::Stabilizer,
-        LiveKeepoutKind::Component => KeepoutKind::ComponentBody,
-        LiveKeepoutKind::Module => KeepoutKind::ModuleVolume,
-        LiveKeepoutKind::BatteryAndCable => KeepoutKind::BatteryAndCable,
-        LiveKeepoutKind::PortCorridor | LiveKeepoutKind::CaseOpening => {
-            KeepoutKind::PortAccessCorridor
-        }
-        LiveKeepoutKind::KeycapEnvelope => KeepoutKind::KeycapEnvelope,
-        LiveKeepoutKind::Mount | LiveKeepoutKind::GasketSupport | LiveKeepoutKind::MagneticRail => {
-            KeepoutKind::ExistingHardware
-        }
     }
 }

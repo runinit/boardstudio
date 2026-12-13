@@ -38,9 +38,9 @@ impl KeepoutKind {
 
     pub fn to_live_kind(self) -> LiveKeepoutKind {
         match self {
-            Self::SwitchCutout | Self::SwitchHousing | Self::SwitchPin => {
-                LiveKeepoutKind::SwitchHousing
-            }
+            Self::SwitchCutout => LiveKeepoutKind::SwitchCutout,
+            Self::SwitchPin => LiveKeepoutKind::SwitchPin,
+            Self::SwitchHousing => LiveKeepoutKind::SwitchHousing,
             Self::HotswapSocket => LiveKeepoutKind::HotswapSocket,
             Self::KeycapEnvelope => LiveKeepoutKind::KeycapEnvelope,
             Self::Stabilizer => LiveKeepoutKind::Stabilizer,
@@ -1047,7 +1047,7 @@ mod tests {
             (
                 "cut",
                 KeepoutKind::SwitchCutout,
-                LiveKeepoutKind::SwitchHousing,
+                LiveKeepoutKind::SwitchCutout,
                 false,
             ),
             (
@@ -1059,7 +1059,7 @@ mod tests {
             (
                 "pin",
                 KeepoutKind::SwitchPin,
-                LiveKeepoutKind::SwitchHousing,
+                LiveKeepoutKind::SwitchPin,
                 false,
             ),
             (

@@ -118,6 +118,146 @@ pub(super) struct GasketTower {
     pub(super) z_band: (f64, f64),
 }
 
+impl SnapshotKeepout {
+    pub(super) fn from_live(e: &LiveKeepout) -> Self {
+        Self {
+            owner: e.owner.clone(),
+            kind: map_live_kind(e.kind),
+            points: e.points.clone(),
+            bounds: e.bounds,
+            circle: e.circle,
+            z_range: e.z_range,
+            courtyard_only: e.courtyard_only,
+        }
+    }
+    pub(super) fn from_entry(e: &crate::mechanical::keepouts::Keepout) -> Self {
+        Self {
+            owner: e.owner.clone(),
+            kind: e.kind,
+            points: e.points.clone(),
+            bounds: e.bounds,
+            circle: e.circle,
+            z_range: e.z_range,
+            courtyard_only: e.courtyard_only,
+        }
+    }
+}
+
+pub(super) fn map_live_kind(kind: LiveKeepoutKind) -> KeepoutKind {
+    match kind {
+        LiveKeepoutKind::SwitchCutout => KeepoutKind::SwitchCutout,
+        LiveKeepoutKind::SwitchPin => KeepoutKind::SwitchPin,
+        LiveKeepoutKind::SwitchHousing => KeepoutKind::SwitchHousing,
+        LiveKeepoutKind::HotswapSocket => KeepoutKind::HotswapSocket,
+        LiveKeepoutKind::Stabilizer => KeepoutKind::Stabilizer,
+        LiveKeepoutKind::Component => KeepoutKind::ComponentBody,
+        LiveKeepoutKind::Module => KeepoutKind::ModuleVolume,
+        LiveKeepoutKind::BatteryAndCable => KeepoutKind::BatteryAndCable,
+        LiveKeepoutKind::PortCorridor | LiveKeepoutKind::CaseOpening => {
+            KeepoutKind::PortAccessCorridor
+        }
+        LiveKeepoutKind::KeycapEnvelope => KeepoutKind::KeycapEnvelope,
+        LiveKeepoutKind::Mount | LiveKeepoutKind::GasketSupport | LiveKeepoutKind::MagneticRail => {
+            KeepoutKind::ExistingHardware
+        }
+    }
+}
+
+impl MagneticShell {
+    pub(super) fn from_live(shell: &LiveMagneticShell, tower: Option<LiveGasketTower>) -> Self {
+        Self {
+            floor: shell.floor,
+            seam: shell.seam,
+            roof: shell.roof,
+            step_interior: shell.step_interior.clone(),
+            top_cutouts: shell.top_cutouts.clone(),
+            gasket_tower: tower.map(|t| GasketTower {
+                inner: t.inner,
+                width: t.width,
+                extra_length: t.extra_length,
+                z_band: t.z_band,
+            }),
+            gasket_grooves: shell.gasket_grooves.clone(),
+            magnet_pocket_radius: shell.magnet_pocket_radius,
+            lower_pocket: shell.lower_pocket,
+            upper_pocket: shell.upper_pocket,
+            lower_bar_rounded: shell.lower_bar_rounded,
+            upper_bar_rounded: shell.upper_bar_rounded,
+        }
+    }
+}
+
+/// Stack datums for a snapshot, from compiler datums or a bare-fixture fallback.
+pub(super) struct SnapshotDatums {
+    pub(super) pcb_bottom: f64,
+    pub(super) plate_bottom: f64,
+    pub(super) suspension_top: f64,
+    pub(super) stack_range: (f64, f64),
+    pub(super) minimum_wall: f64,
+    pub(super) settings_tolerance: f64,
+    pub(super) travel_down: f64,
+    pub(super) travel_up: f64,
+    pub(super) travel_tolerance: f64,
+    pub(super) tray_driver_radius: Option<f64>,
+    pub(super) clearance: f64,
+}
+
+impl SnapshotDatums {
+    pub(super) fn from_live(d: LiveStackDatums) -> Self {
+        Self {
+            pcb_bottom: d.pcb_bottom,
+            plate_bottom: d.plate_bottom,
+            suspension_top: d.suspension_top,
+            stack_range: d.stack_range,
+            minimum_wall: sanitized(d.minimum_wall),
+            settings_tolerance: sanitized(d.settings_tolerance),
+            travel_down: sanitized(d.travel_down),
+            travel_up: sanitized(d.travel_up),
+            travel_tolerance: sanitized(d.travel_tolerance),
+            tray_driver_radius: d.tray_driver_radius,
+            clearance: sanitized(d.clearance),
+        }
+    }
+    pub(super) fn from_config(config: &MechanicalConfiguration) -> Self {
+        let map = crate::mechanical::keepouts::KeepoutMap::from_configuration(config);
+        let spec = crate::mechanical::gasket::GasketSpec::of(&config.architecture);
+        let (mw, tol) = spec.map_or(
+            (
+                GasketTuningSpec::default().minimum_wall_mm,
+                GasketCompressionSpec::poron_default().tolerance_mm,
+            ),
+            |s| (s.tuning.minimum_wall_mm, s.compression.tolerance_mm),
+        );
+        let (td, tu, tt) = spec.map_or((0.0, 0.0, 0.0), |s| {
+            (
+                sanitized(s.compression.downward_travel_mm),
+                sanitized(s.compression.upward_travel_mm),
+                sanitized(s.compression.tolerance_mm),
+            )
+        });
+        let tray = if config.architecture.is_tray() {
+            let r = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+                + crate::mechanical::dfm::minimum_web(config);
+            (r.is_finite() && r > 0.0).then_some(r)
+        } else {
+            None
+        };
+        Self {
+            pcb_bottom: map.pcb_bottom(),
+            plate_bottom: map.plate_bottom(),
+            suspension_top: map.suspension_top(),
+            stack_range: map.stack_range(),
+            minimum_wall: sanitized(mw) + sanitized(tol),
+            settings_tolerance: sanitized(tol),
+            travel_down: td,
+            travel_up: tu,
+            travel_tolerance: tt,
+            tray_driver_radius: tray,
+            clearance: sanitized(config.clearance),
+        }
+    }
+}
+
 /// Magnetic closure checks use the case compiler's minimum blind floor, roof,
 /// and radial septum. Discrete magnets have a fixed 1 mm minimum.
 pub(super) fn magnetic_min_wall(snapshot: &LiveClearanceSnapshot) -> f64 {
