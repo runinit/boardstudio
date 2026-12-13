@@ -396,6 +396,16 @@ def main() -> int:
         action="store_true",
         help="Treat negative --max-{prod,test,script}-delta values as advisory targets while hard-enforcing <= 0 anti-bloat.",
     )
+    parser.add_argument(
+        "--advisory-test",
+        action="store_true",
+        help="Report Test Rust net delta as advisory-only (never fail on added regression tests).",
+    )
+    parser.add_argument(
+        "--check-formatted",
+        action="store_true",
+        help="Run `cargo fmt --all --check` first so unformatted single-line code cannot skew LOC checks.",
+    )
     parser.add_argument("--must-delete", action="append", default=[], help="Tracked path/prefix that must have 0 files.")
     parser.add_argument("--forbid-symbol", action="append", default=[], help="Symbol that must not appear in *.rs.")
     parser.add_argument(
@@ -406,6 +416,16 @@ def main() -> int:
     )
     parser.add_argument("--max-pattern", action="append", default=[], help="Fail if non-test/non-comment REGEX matches >N under PATH_PREFIX (PATH:REGEX=N).")
     parser.add_argument("--max-relocation-ratio", type=float, default=None, help="Fail if relocated fraction of --must-delete prod LOC exceeds ratio.")
+    parser.add_argument(
+        "--relocation-mode",
+        choices=("global", "same-dir"),
+        default="global",
+        help=(
+            "How --max-relocation-ratio measures relocated prod LOC: 'global' uses whole-diff net prod "
+            "(for pure refactors); 'same-dir' counts net prod additions only inside parent directories of "
+            "--must-delete paths (for hybrid feature+refactor tracks adding new crates/features)."
+        ),
+    )
     args = parser.parse_args()
 
     def _limit_and_target(max_val: int, explicit_target: int | None, allow_advisory: bool) -> tuple[int, int | None]:
@@ -426,10 +446,20 @@ def main() -> int:
     }
 
     failures: list[str] = []
+    if args.check_formatted:
+        fmt_res = subprocess.run(["cargo", "fmt", "--all", "--check"], capture_output=True, text=True)
+        if fmt_res.returncode != 0:
+            failures.append("cargo fmt --all --check failed (format code before running LOC gates)")
+            print("FORMAT FAIL: cargo fmt --all --check exited non-zero")
+
     print(f"Reduction Gate ({args.base} -> {args.head})")
     print("-" * 74)
     for cat, (label, limit, target) in labels.items():
         added, deleted, net = deltas[cat]
+        if cat == "test_rust" and args.advisory_test:
+            t_note = f", target {target:+8}" if target is not None else ""
+            print(f"{label:18} +{added:7} -{deleted:7} net {net:+8}  (advisory{t_note})  [ADVISORY]")
+            continue
         ok = net <= limit
         status = "PASS" if ok else "FAIL"
         if target is not None:
@@ -455,9 +485,23 @@ def main() -> int:
         matched = {p for p in file_del if any(p == n or p.startswith(n + "/") for n in del_norms)}
         manifest_del = sum(file_del[p] for p in matched)
         if manifest_del > 0:
-            net_prod = deltas["prod_rust"][2]
-            ratio = max(0.0, (manifest_del + net_prod) / manifest_del)
-            print(f"Relocation Audit: manifest deleted {manifest_del} prod LOC, net prod {net_prod:+d} (relocation ratio {ratio:.0%})")
+            if args.relocation_mode == "same-dir":
+                parent_dirs = {str(PurePosixPath(n).parent) for n in del_norms}
+                sibling_net_added = sum(
+                    max(0, file_add[p] - file_del[p])
+                    for p in set(file_add) | set(file_del)
+                    if p not in matched
+                    and any(p == d or p.startswith(d + "/") for d in parent_dirs if d and d != ".")
+                )
+                ratio = max(0.0, sibling_net_added / manifest_del)
+                print(
+                    f"Relocation Audit (same-dir): manifest deleted {manifest_del} prod LOC, "
+                    f"sibling-dir additions +{sibling_net_added} (relocation ratio {ratio:.0%})"
+                )
+            else:
+                net_prod = deltas["prod_rust"][2]
+                ratio = max(0.0, (manifest_del + net_prod) / manifest_del)
+                print(f"Relocation Audit: manifest deleted {manifest_del} prod LOC, net prod {net_prod:+d} (relocation ratio {ratio:.0%})")
             if args.max_relocation_ratio is not None and ratio > args.max_relocation_ratio:
                 msg = f"Relocation ratio {ratio:.0%} exceeds limit {args.max_relocation_ratio:.0%}"
                 failures.append(msg)

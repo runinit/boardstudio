@@ -49,6 +49,34 @@ class AdrIndexTests(unittest.TestCase):
             self.assertEqual(check.main([str(self.root)]), 1)
         self.assertIn("0003-third.md", errors.getvalue())
 
+    def test_accepted_adr_with_existing_touches_passes(self):
+        self.write("src/live.rs", "// ok\n")
+        self.write(
+            "docs/adr/0001-first.md",
+            "---\nstatus: accepted\ntouches:\n  - src/live.rs\n---\n# First\n",
+        )
+        self.assertEqual(check.missing_anchors(self.root), [])
+
+    def test_accepted_adr_with_missing_touches_fails(self):
+        self.write(
+            "docs/adr/0001-first.md",
+            "---\nstatus: accepted\ntouches:\n  - src/deleted.rs\n---\n# First\n",
+        )
+        issues = check.missing_anchors(self.root)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("src/deleted.rs", issues[0])
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.main([str(self.root)]), 1)
+        self.assertIn("missing-adr-anchor", errors.getvalue())
+
+    def test_superseded_adr_with_missing_touches_is_ignored(self):
+        self.write(
+            "docs/adr/0001-first.md",
+            "---\nstatus: superseded\ntouches:\n  - src/deleted.rs\n---\n# First\n",
+        )
+        self.assertEqual(check.missing_anchors(self.root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

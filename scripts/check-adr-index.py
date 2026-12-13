@@ -28,10 +28,55 @@ def unlisted(root: Path) -> list[str]:
     ]
 
 
+def _frontmatter_status_and_touches(text: str) -> tuple[str | None, list[str]]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None, []
+    status: str | None = None
+    touches: list[str] = []
+    in_touches = False
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped == "---":
+            break
+        if in_touches:
+            if stripped.startswith("- "):
+                item = stripped[2:].strip().strip("\"'")
+                if item:
+                    touches.append(item)
+                continue
+            if stripped and not line.startswith((" ", "\t")):
+                in_touches = False
+            else:
+                continue
+        if stripped.startswith("status:"):
+            status = stripped.split(":", 1)[1].strip().strip("\"'").lower()
+        elif stripped == "touches:":
+            in_touches = True
+    return status, touches
+
+
+def missing_anchors(root: Path) -> list[str]:
+    issues: list[str] = []
+    for file in sorted((root / ADRS).glob("*.md")):
+        if not NAME.match(file.name):
+            continue
+        status, touches = _frontmatter_status_and_touches(file.read_text(encoding="utf-8"))
+        if status != "accepted":
+            continue
+        for rel in touches:
+            target = (root / rel).resolve()
+            if not target.is_relative_to(root.resolve()) or not target.exists():
+                issues.append(
+                    f"missing-adr-anchor: {ADRS.as_posix()}/{file.name} touches '{rel}' which does not exist; update the reference or supersede the ADR"
+                )
+    return issues
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     root = Path(arguments[0]).resolve() if arguments else Path(__file__).resolve().parents[1]
-    messages = unlisted(root)
+    messages = unlisted(root) + missing_anchors(root)
     for message in messages:
         print(message, file=sys.stderr)
     if messages:

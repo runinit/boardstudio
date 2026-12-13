@@ -79,14 +79,22 @@ Every track plan embeds these non-negotiable rules from `AGENTS.md` and `CODING_
   - Zero new `Closure::wrap`/`.forget()` UI listeners (`ui_shared::DomEventListener` only); never read a `ReactiveSlot` in its owning component; single-armed `Pending*` guard + `use_drop` cancellation; zero `sleep`/`setTimeout` hacks that push work past `raf2`.
   - Never call uncached `resolved_mechanical_cached` in pre-paint UI hooks; never drop retained same-scope 3D/Case scenes on `Durability::Saving`; retain `WARM_POOL`/`WARM_BASE_SCENE` across `instance_id: None <-> Some(...)` switches; never batch overlapping shapes under `FillRule::EvenOdd`; preserve `frame-outline` diagnostic order before `validate_base_inputs`.
   - Preview geometry never becomes STEP/STL manufacturing export input (ADR-0015 / ADR-0016).
-  - Structural hard gates via `docs/plans/clean-slate-reduction/check_reduction.py` (`--must-delete`, `--forbid-symbol`, `--max-file-lines`, `--max-pattern`, `LAYER-DIRECTION`, `<= 0` refactor prod delta floor; numeric LOC expectations are advisory only).
-  - Mandatory read-only architectural review (Codex Sol / `gpt-6.2-sol`, `reasoningEffort: "high"`, `isolation: "shared"`, or equivalent independent reviewer if Codex is disabled in the current environment) before closing each track/wave.
+  - Structural hard gates via `docs/plans/clean-slate-reduction/check_reduction.py` (`--check-formatted`, `--must-delete`, `--forbid-symbol`, `--max-file-lines`, word-boundary-anchored `--max-pattern`, `LAYER-DIRECTION`, `<= 0` refactor prod delta floor; use `--relocation-mode same-dir --advisory-test` on hybrid feature+refactor tracks so gates never incentivize line-golfing or test merging; check `ls -lh` byte sizes alongside `wc -l` on minified JSON fixtures).
+  - Run a 30-second per-wave `Pass XD` diff check (`git diff --stat <wave-base>..HEAD` + wave-scoped `--forbid-symbol` / `--max-file-lines`) after *every* wave merge, not just at track closeout.
+  - Mandatory read-only architectural review (`Crux Alpha` free on intermediate waves; `Claude Opus 5.5 high`, `Codex Sol high`, or `Gemini 4 Neon high` at final closeout, `isolation: "shared"`, zero overlapping Cargo jobs) before closing each track/wave.
 
 ---
 
-## 5. How to Start Any Track (Handoff Checklist)
+## 5. Campaign Progress & How to Start Any Track
+
+| Track | Status | Merged HEAD / Notes |
+| --- | --- | --- |
+| **Track 2** | **Done** | `3c0a0eb29` (`formatVersion: 10`, ADR-0043, `-516` prod LOC, 2,902 tests + `case-live` green) |
+| **Track 1** | **Done** | `a2ed567b3` (single `BodyOp` IR, ADR-0044, `-987` prod LOC, 14% relocation, Opus verdict **Yes**) |
+| **Track 3** | **Closing** | Wave `3E` closeout in progress on `dev` (`boardstudio-body-preview` 8.9 ms Split 42, `-613` prod LOC, all 8 legacy preview files deleted) |
+| **Track 4** | **Next** | Launches immediately after Track 3 closes; Wave `4D` simplified because Track 3 already deleted `cad/core/src/layered/preview*` |
 
 1. Confirm clean checkout on `dev` and verify `df -h .` has `> 50 GiB` free.
 2. Open the target track file (`01`–`04`) and check its **Metadata Header** + **Cross-Track Seams** against which tracks have already merged onto `dev`.
-3. Copy the **Ready-to-Use Coordinator Kickoff Prompt** from Section 8 of that track file into a fresh coordinator session.
-4. Note provider availability: call `orchestrator_capabilities` once at kickoff; if a model named in a lane table (e.g., Codex Sol) is disabled in that environment, substitute an available high-reasoning read-only reviewer (such as Claude Opus / Pi `openai/gpt-6.2-sol`) rather than skipping the review gate.
+3. Copy the **Ready-to-Use Coordinator Kickoff Prompt** from Section 8 of that track file into a fresh coordinator session (defaulting to **Gemini 4 Neon High** or **Muse Wonder 1.0 High** to conserve Claude quota).
+4. Call `orchestrator_capabilities` once at kickoff and follow the updated provider table in `docs/agents/model-routing.md` (avoid `Flint 1.1` on Rust refactors; require clean committed worktrees + real test command output per lane).

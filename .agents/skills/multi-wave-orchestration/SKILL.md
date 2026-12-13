@@ -46,12 +46,8 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
   CSS-hook, and E2E IDs (`#m1-objects-panel`, `#m1-inspector-panel-content`,
   `#m1-workspace-panel`, `#m1-tab-Export`, `#m1-layout-*-trigger`) unless
   intentionally retiring their feature.
-- **Spread across providers (with quota fallback):** Cap at 2–3 concurrent worktrees
-  following `docs/agents/model-routing.md` (`antigravity` / `gemini-4-hydrogen`,
-  `claudeAgent` / `claude-opus-5-5`, `codex` / `gpt-6.2-sol`,
-  `muse` / `muse-spark-1.3`, `muse` / `muse-wonder-1.0`). If a provider hits 429/quota
-  (e.g., Muse), fall back cleanly to an unused pool (`claudeAgent` / `codex`) rather
-  than blocking the wave.
+- **Spread across providers (with quota fallback):** Call `orchestrator_capabilities` first and cap at 2–3 concurrent worktrees following `docs/agents/model-routing.md` (primary non-Claude pool: `antigravity` / `gemini-4-hydrogen`, `muse` / `muse-spark-1.3`, `acpRegistry_cmd` free models `meta/muse-ember` & `reflection/beam-contributor:free`, `deepseek/deepseek-v4.1-flash` fallback; reserve `claudeAgent` / `claude-opus-5-5` for hardest lanes & final reviews, and skip `Flint 1.1` on multi-file Rust refactors). If a provider hits 429/quota, fall back cleanly to an unused pool rather than blocking the wave.
+- **Verifiable lane receipts & anti-polling:** Every worktree delegate MUST leave a clean committed worktree (`git status --short` empty) and return exact test command + exit code + passed test counts (never prose-only summaries). Coordinators MUST NOT wake on repeated empty polling turns — wait for completion notifications, and only inspect once via `t3_thread_read` if a lane exceeds ~30 min with no commit.
 - **Avoid unnecessary foundational-crate churn:** Do not edit foundational crates
   (`web/crates/ui-primitives`, `core/crates/mechanical-base`) across separate
   sub-waves unless required; when edits are necessary, batch them into a single
@@ -64,10 +60,13 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
   `scripts/check.py quick` / full `scripts/check.py` for the coordinator merge pass.
 
 ## 3. Coordinator Merge Pass (`Pass XD`)
-1. Merge completed lane commits into the feature branch and **immediately**
-   `git worktree remove` each merged worktree (and check `df -h .` > 50 GiB free).
+1. Verify each completed lane left a clean committed branch with real command output (if a lane returned only a prose summary or uncommitted edits, re-run its checks before merging). Merge completed lane commits into the feature branch and **immediately** `git worktree remove` each merged worktree (and check `df -h .` > 50 GiB free).
 2. Perform planned cross-lane wiring and delete deferred dead shared modules.
-3. Run the pre-review merge gate under `exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9` (`export BOARDSTUDIO_BUILD_LOCK_FD=9 TMPDIR="$HOME/.cache/tmp"`):
+3. **Per-wave structural health check (30 s, every wave — do NOT defer to track closeout):**
+   - Run `git diff --stat <wave-base>..HEAD` and inspect any new or growing prod file `> 500` LOC or any fixture file `> 500` lines (check `ls -lh` byte sizes alongside `wc -l` so single-line minified JSON files are never misread as empty).
+   - Run wave-applicable `--forbid-symbol` / `--max-file-lines` / word-boundary-anchored `--max-pattern` checks (e.g., `\bops\.is_empty\(\)`, never unanchored `ops\.is_empty\(\)`).
+   - When invoking `docs/plans/clean-slate-reduction/check_reduction.py`, always pass `--check-formatted` (never measure unformatted single-line LOC); on hybrid feature+refactor tracks that add new crates/features alongside `--must-delete` files, pass `--relocation-mode same-dir --advisory-test` so structural gates catch sibling copy-paste without incentivizing line-golfing or test merging.
+4. Run the pre-review merge gate under `exec 9>"$HOME/.cache/tmp/boardstudio-build.lock" && flock 9` (`export BOARDSTUDIO_BUILD_LOCK_FD=9 TMPDIR="$HOME/.cache/tmp"`):
    - **Pre-review merge gate (all waves):** Run `cargo fmt --all --check`,
      `python3 scripts/check.py repo tooling`, and `python3 scripts/check.py quick`
      (plus any wave-specific targeted gate such as `check.py case-live` or
@@ -97,9 +96,9 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
 Passing `scripts/check.py` is necessary but **not sufficient**—waves routinely
 harbor state-scoping, focus, gesture, or dead-code regressions outside automated
 coverage.
-1. Launch 1 read-only review delegate (`codex` / `gpt-6.2-sol`,
-   `reasoningEffort: "high"`, `isolation: "shared"`) auditing the wave diff
-   against `DESIGN.md`, `CODING_STANDARDS.md`, and the plan's guardrails.
+1. Launch 1 read-only review delegate (`isolation: "shared"`, zero overlapping Cargo jobs) auditing the wave diff against `DESIGN.md`, `CODING_STANDARDS.md`, and the plan's guardrails:
+   - **Intermediate waves:** **Crux Alpha** (`acpRegistry_cmd` / `stealth/crux-alpha:free`) or **Codex Sol** (`codex` / `gpt-6.2-sol`, `reasoningEffort: "high"`, when enabled in `orchestrator_capabilities`).
+   - **Final track closeout:** **Claude Opus 5.5** (`claudeAgent` / `claude-opus-5-5`, `effort: "high"`), **Codex Sol** (`high`, when enabled), or **Gemini 4 Neon High** (`antigravity` / `gemini-4-neon`, `thought_level: "high"` when Claude is rate-limited).
    - For multi-track merges (e.g., UI + 3D + Core), follow domain reviews with
      a fresh-context architectural review on the merged branch to catch
      cross-track seams, hook/callback leaks, and dead state layers.

@@ -5,7 +5,7 @@ touches:
   - core/crates/kernel/src/case/readers.rs
   - core/crates/model/src/model.rs
   - cad/core/src/layered/build.rs
-  - cad/core/src/layered/preview/ops.rs
+  - core/crates/body-preview/src/lib.rs
 ---
 
 # Single `BodyOp` case IR
