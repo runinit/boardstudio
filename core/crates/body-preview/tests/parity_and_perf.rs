@@ -350,12 +350,11 @@ fn posed_op_extents(body: &CaseBody) -> ([f64; 3], [f64; 3]) {
                 collect_ring_points(outer, &mut pts);
                 (pts, *z_min, *z_max)
             }
+            // `allow_exterior == false` only keeps the ring inside the stock
+            // footprint in XY; the prism may still reach past the stock in Z
+            // (e.g. closure bosses hanging below a top case).
             BodyOp::UnionPrism {
-                ring,
-                z_min,
-                z_max,
-                allow_exterior: true,
-                ..
+                ring, z_min, z_max, ..
             } => {
                 let mut pts = Vec::new();
                 collect_ring_points(ring, &mut pts);
