@@ -5,7 +5,7 @@ use super::brep::{
     EdgeCurve, EdgeUse, Face, FxHashMap, FxHashSet, Point3, Strip, Support, Topology, Vector3,
     fx_map_with_capacity,
 };
-use boardstudio_contracts::{ExportMeshOptions, Pose3};
+use boardstudio_contracts::ExportMeshOptions;
 use cgmath::InnerSpace;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::{borrow::Cow, collections::hash_map::Entry};
@@ -568,41 +568,6 @@ fn triangulate_2d(
         positions,
         triangles,
     })
-}
-
-/// Extrudes a CCW exterior with CW holes, keeping cap and wall vertices identical.
-pub(super) fn append_sheet(
-    mesh: &mut crate::mesh::MeshBuffers,
-    rings: Vec<Vec<Point2<f64>>>,
-    low: f64,
-    high: f64,
-    pose: Option<Pose3>,
-) -> std::result::Result<(), CapError> {
-    let lengths: Vec<_> = rings.iter().map(Vec::len).collect();
-    let points: Vec<_> = rings.iter().flatten().copied().collect();
-    let triangles = triangulate_planar_rings(rings)?;
-    if triangles.is_empty() {
-        return Err(CapError::Constraint("no planar material triangles".into()));
-    }
-    let at = |i: usize, z| Point3::new(points[i].x, points[i].y, z);
-    let mut emit = |triangle| {
-        crate::mesh::push_generated_triangle(mesh, crate::mesh::place_triangle(triangle, pose))
-    };
-    for [a, b, c] in triangles {
-        emit([at(a, high), at(b, high), at(c, high)])?;
-        emit([at(a, low), at(c, low), at(b, low)])?;
-    }
-    let mut start = 0;
-    for length in lengths {
-        for i in 0..length {
-            let a = start + i;
-            let b = start + (i + 1) % length;
-            emit([at(a, low), at(b, low), at(b, high)])?;
-            emit([at(a, low), at(b, high), at(a, high)])?;
-        }
-        start += length;
-    }
-    Ok(())
 }
 
 /// Triangles are CCW and index into the vertices in flattened ring order.

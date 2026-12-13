@@ -1,4 +1,4 @@
-//! Native release benchmark for preview and exact STEP/STL export.
+//! Native release benchmark for exact B-rep build, mesh and STEP/STL export.
 //!
 //! cargo run --release --manifest-path cad/Cargo.toml -p boardstudio-cad \
 //!     --example case_export_bench --features bench-timing -- [iterations] [label filter]
@@ -6,13 +6,10 @@
 //! Includes bundled prepared fixtures. Set BOARDSTUDIO_CASE_BENCH_DIR to also
 //! replay the *.assembly.json outputs of the mechanical finalize-stage benchmark.
 //! Segment counts describe explicit input rings (implicit round features have no
-//! authored segments). Each digest covers the body's STEP, STL and preview buffers.
+//! authored segments). Each digest covers the body's STEP, STL and exact mesh buffers.
 #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
 use boardstudio_cad::bench_timing::{self, Snapshot, Stage};
-use boardstudio_cad::{
-    build_case, export_step, export_stl_with_report, mesh_profile_with_retries,
-    preview_layered_mesh,
-};
+use boardstudio_cad::{build_case, export_step, export_stl_with_report, mesh_profile_with_retries};
 use boardstudio_contracts::{
     BodyOp, ExportMeshOptions, PreparedCaseAssemblyIR, PreparedCaseIR, RingSegment,
 };
@@ -149,7 +146,7 @@ fn segments(input: &PreparedCaseIR) -> (usize, usize) {
     (lines, arcs)
 }
 
-const PHASES: [&str; 4] = ["preview", "build", "STEP", "STL"];
+const PHASES: [&str; 4] = ["build", "mesh", "STEP", "STL"];
 
 struct Timing {
     ms: f64,
@@ -217,19 +214,10 @@ fn bench_body(label: &str, body: &PreparedCaseIR, iterations: usize) {
     let mut expected_digest = None;
     // One warm-up, then timed samples. Digest and inspect the warm-up too.
     for iteration in 0..=iterations {
-        let (preview, preview_time) = time(|| {
-            if let Some(mesh) = preview_layered_mesh(body)? {
-                Ok((mesh, "direct"))
-            } else {
-                let model = build_case(body)?;
-                let (mesh, _) = mesh_profile_with_retries(&model)?;
-                Ok::<_, String>((mesh, "fallback"))
-            }
-        });
-        let (preview, preview_path) =
-            preview.unwrap_or_else(|error| panic!("{label}/{id}: preview: {error}"));
         let (model, build_time) = time(|| build_case(body));
         let model = model.unwrap_or_else(|error| panic!("{label}/{id}: build: {error}"));
+        let (mesh, mesh_time) = time(|| mesh_profile_with_retries(&model));
+        let (mesh, _) = mesh.unwrap_or_else(|error| panic!("{label}/{id}: mesh: {error}"));
         let (step, step_time) = time(|| export_step(&model));
         let step = step.unwrap_or_else(|error| panic!("{label}/{id}: STEP: {error}"));
         let (stl, stl_time) = time(|| export_stl_with_report(&model, ExportMeshOptions::default()));
@@ -238,7 +226,7 @@ fn bench_body(label: &str, body: &PreparedCaseIR, iterations: usize) {
         let mut hasher = DefaultHasher::new();
         step.hash(&mut hasher);
         stl.hash(&mut hasher);
-        for value in preview.positions.iter().chain(&preview.normals) {
+        for value in mesh.positions.iter().chain(&mesh.normals) {
             value.to_bits().hash(&mut hasher);
         }
         let digest = hasher.finish();
@@ -261,15 +249,15 @@ fn bench_body(label: &str, body: &PreparedCaseIR, iterations: usize) {
                 planes + cylinders + cones
             );
             println!(
-                "{label} / {} [{id}]: {input}, ops={ops}, input-lines={lines}, input-arcs={arcs}, STEP faces (plane/cylinder/cone)={planes}/{cylinders}/{cones}, STEP bytes={}, STL triangles={}, preview={preview_path}, digest={digest:016x}",
+                "{label} / {} [{id}]: {input}, ops={ops}, input-lines={lines}, input-arcs={arcs}, STEP faces (plane/cylinder/cone)={planes}/{cylinders}/{cones}, STEP bytes={}, STL triangles={}, digest={digest:016x}",
                 body.body.name,
                 step.len(),
                 report.triangles
             );
         } else {
-            runs.push([preview_time, build_time, step_time, stl_time]);
+            runs.push([build_time, mesh_time, step_time, stl_time]);
         }
-        black_box((model, preview));
+        black_box((model, mesh));
     }
 
     print!("  median ms:");
@@ -277,12 +265,12 @@ fn bench_body(label: &str, body: &PreparedCaseIR, iterations: usize) {
         let ms = median(runs.iter().map(|run| run[index].ms).collect());
         print!(" {phase}={ms:.3}");
     }
-    let export_ms = median(
+    let total_ms = median(
         runs.iter()
-            .map(|[_, build, step, stl]| build.ms + step.ms + stl.ms)
+            .map(|[build, mesh, step, stl]| build.ms + mesh.ms + step.ms + stl.ms)
             .collect(),
     );
-    println!(" export={export_ms:.3}");
+    println!(" total={total_ms:.3}");
     #[cfg(all(feature = "bench-timing", not(target_arch = "wasm32")))]
     print_breakdown(&runs);
 }

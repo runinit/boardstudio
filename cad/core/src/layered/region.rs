@@ -1,7 +1,6 @@
 //! Shared 2D planar region representation and boolean algebra parameterized over ring types.
 //!
-//! `contours::Ring` uses `Result<_, String>` with exact segment lineage, while
-//! `preview::PreviewRing` uses `Result<_, ()>` to defer to the exact kernel with zero lineage cost.
+//! `contours::Ring` uses `Result<_, String>` with exact segment lineage.
 use cavalier_contours::polyline::{
     BooleanOp, BooleanResultInfo, CoincidentSegmentBehavior, PlineOffsetOptions, PlineSource,
     Polyline, TouchingLoopBehavior,
@@ -44,19 +43,11 @@ impl<R> Region<R> {
     pub(super) fn into_parts(self) -> (R, Vec<R>) {
         (self.outer, self.holes)
     }
-
-    pub(super) fn rings(&self) -> impl Iterator<Item = &R> {
-        std::iter::once(&self.outer).chain(&self.holes)
-    }
 }
 
 /// Ring-level operations required by the shared 2D region boolean algebra.
 pub(super) trait RingOps: Clone + Sized {
     type Error;
-
-    /// Fast preview path uses `difference_region(ar, &cut.outer)` so holes
-    /// disjoint from the cutter skip Cavalier `Not` booleans.
-    const SUBTRACT_VIA_DIFFERENCE: bool = false;
 
     fn bounds_disjoint(&self, other: &Self) -> bool;
     fn same_path(&self, other: &Self) -> bool;
@@ -293,16 +284,12 @@ pub(super) fn subtract_profile<R: RingOps>(
                 remaining.push(ar.clone());
                 continue;
             }
-            if R::SUBTRACT_VIA_DIFFERENCE {
-                remaining.extend(difference_region(ar, &cut.outer)?);
-            } else {
-                let (pos, neg, _) = ar.outer.boolean_pair(&cut.outer, BooleanOp::Not)?;
-                let mut next = R::assemble_regions(pos, neg)?;
-                for h in &ar.holes {
-                    next = difference_profile(&next, h)?;
-                }
-                remaining.extend(next);
+            let (pos, neg, _) = ar.outer.boolean_pair(&cut.outer, BooleanOp::Not)?;
+            let mut next = R::assemble_regions(pos, neg)?;
+            for h in &ar.holes {
+                next = difference_profile(&next, h)?;
             }
+            remaining.extend(next);
         }
         for island in &cut.holes {
             for ar in &previous {

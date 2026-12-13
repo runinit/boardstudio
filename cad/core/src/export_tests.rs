@@ -1533,13 +1533,6 @@ fn sloped_pocket_typing_wedge_and_compound_tenting_exact_volume_round_trip() {
             ir.body.thickness = 20.0;
             ir
         };
-        // Preview must defer so its faceted mesh never disagrees with exact B-rep.
-        assert!(
-            crate::layered::preview::build(&input)
-                .expect("preview analysis")
-                .is_none(),
-            "{label}: sloped pocket must defer the preview mesh"
-        );
         let model = crate::layered::build_layered_case(&input).expect("build sloped pocket");
         let volume = exact_volume(&model);
         assert!(
@@ -1778,7 +1771,7 @@ fn sloped_pocket_rejects_piercing_outside_and_colliding_geometry() {
 }
 
 #[test]
-fn pure_tenting_bottom_perimeter_chamfer_builds_exact_and_preview() {
+fn pure_tenting_bottom_perimeter_chamfer_builds_exact() {
     let tenting = 10.0_f64.to_radians();
     let mut input = ops_case(
         vec![
@@ -1798,12 +1791,10 @@ fn pure_tenting_bottom_perimeter_chamfer_builds_exact_and_preview() {
     let model = crate::layered::build_layered_case(&input)
         .expect("pure tenting bottom chamfer exact build");
     assert_stl_and_step_roundtrip(&model, ExportMeshOptions::default(), 1, None, None);
-    let preview = crate::layered::preview::build(&input)
-        .expect("pure tenting preview analysis")
-        .expect("pure tenting bottom chamfer keeps the fast preview");
+    let mesh = crate::profile::mesh_profile(&model).expect("pure tenting exact mesh");
     assert!(
-        !preview.positions.is_empty(),
-        "pure tenting preview mesh must contain triangles"
+        !mesh.positions.is_empty(),
+        "pure tenting exact mesh must contain triangles"
     );
 }
 

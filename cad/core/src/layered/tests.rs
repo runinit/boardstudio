@@ -1,5 +1,4 @@
 pub(super) use super::brep::{Point3, Vector3};
-use super::build::preview_flat_sheet_mesh;
 use super::*;
 use crate::export_tests::{StepRecords, assert_step_round_trip, id, list, num, step_text};
 use crate::test_support::{
@@ -12,8 +11,6 @@ use boardstudio_contracts::*;
 pub(super) use cgmath::prelude::*;
 pub(super) use oracle::*;
 
-mod flat_sheet;
-mod layered_preview;
 mod oracle;
 
 pub(super) type Vector2 = cgmath::Vector2<f64>;
@@ -52,7 +49,7 @@ pub(super) fn point_bounds(points: impl IntoIterator<Item = Point3>) -> [[f64; 3
 }
 
 #[test]
-fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
+fn compiled_plate_extrude_builds_exact_and_rejects_touching_hole() {
     let matrix: Vec<(serde_json::Value, PreparedCaseAssemblyIR)> = serde_json::from_str(
         include_str!("../../tests/fixtures/layered/mechanical-matrix.prepared.json"),
     )
@@ -69,27 +66,11 @@ fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
         [BodyOp::Extrude { .. }]
     ));
 
-    let preview = preview_flat_sheet_mesh(&plate).unwrap().unwrap();
     let exact =
         crate::profile::mesh_profile(&crate::layered::build_layered_case(&plate).unwrap()).unwrap();
-    let measurements = [&preview, &exact].map(|mesh| {
-        let triangles = mesh_buffer_triangles(mesh);
-        assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
-        let volume = crate::profile::shell_signed_volume(triangles.iter().copied());
-        assert!(volume > 0.);
-        let area = triangles
-            .iter()
-            .map(|&[a, b, c]| (b - a).cross(c - a).magnitude() / 2.)
-            .sum::<f64>();
-        (point_bounds(triangles.into_iter().flatten()), area, volume)
-    });
-    let [
-        (fast_bounds, fast_area, fast_volume),
-        (exact_bounds, exact_area, exact_volume),
-    ] = measurements;
-    assert_eq!(fast_bounds, exact_bounds);
-    assert!((fast_area - exact_area).abs() < 1e-3);
-    assert!((fast_volume - exact_volume).abs() < 1e-3);
+    let triangles = mesh_buffer_triangles(&exact);
+    assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
+    assert!(crate::profile::shell_signed_volume(triangles.iter().copied()) > 0.);
 
     let BodyOp::Extrude {
         id, outer, holes, ..
@@ -108,7 +89,6 @@ fn compiled_plate_extrude_preview_matches_exact_and_defers_touching_hole() {
             (x.min(p.x), y.min(p.y))
         });
     holes.push(ExactRing::from_polygon(&rectangle(left, bottom, 2., 2.)));
-    assert!(preview_flat_sheet_mesh(&plate).unwrap().is_none());
     let error = crate::layered::build_layered_case(&plate)
         .err()
         .expect("exact builder rejects the touching hole");
@@ -138,14 +118,14 @@ fn mesh_buffer_triangles(mesh: &MeshBuffers) -> Vec<[Point3; 3]> {
         .collect()
 }
 
-fn assert_preview_matches_exact(preview: &MeshBuffers, exact_volume: f64) {
-    let triangles = mesh_buffer_triangles(preview);
+fn assert_exact_volume(exact: &MeshBuffers, exact_volume: f64) {
+    let triangles = mesh_buffer_triangles(exact);
     assert!(crate::profile::closed_oriented_shell_triangles(&triangles));
-    let preview_volume = crate::profile::shell_signed_volume(triangles.into_iter());
-    assert!(preview_volume > 0.);
+    let volume = crate::profile::shell_signed_volume(triangles.into_iter());
+    assert!(volume > 0.);
     assert!(
-        (preview_volume - exact_volume).abs() <= exact_volume * 0.005,
-        "preview volume {preview_volume} vs exact {exact_volume}"
+        (volume - exact_volume).abs() <= exact_volume * 0.005,
+        "exact volume {volume} vs expected {exact_volume}"
     );
 }
 
@@ -1868,11 +1848,11 @@ fn choc_top_mount_skirt_bezel_and_blind_seat_form_one_oriented_shell() {
 }
 
 #[test]
-fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
+fn cone_clip_plane_matches_exact_trim_rejection() {
     let stock = || extrude("stock", exact_rect(0., 0., 40., 30.), 0., 8.);
     let cone = || subtract_cone("countersink", 12., 15., 1., 2., 6., 8.);
     // A plane slicing through the cone envelope must trim a conical face in
-    // exact B-rep (brep3d/clip.rs); the faceted preview defers instead.
+    // exact B-rep (brep3d/clip.rs), which the exact kernel rejects.
     let cut = ops_case(
         vec![
             stock(),
@@ -1881,15 +1861,13 @@ fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
         ],
         false,
     );
-    assert!(crate::layered::preview::build(&cut).unwrap().is_none());
     assert!(
         build_layered_case(&cut)
             .err()
             .unwrap()
             .contains("cannot trim conical surface")
     );
-    // A plane that never touches the cone envelope keeps the fast path with
-    // preview and exact in agreement.
+    // A plane that never touches the cone envelope builds exactly.
     let kept = ops_case(
         vec![
             stock(),
@@ -1898,19 +1876,16 @@ fn preview_cone_clip_plane_fallback_matches_exact_trim_rejection() {
         ],
         false,
     );
-    let preview = crate::layered::preview::build(&kept)
-        .unwrap()
-        .expect("far plane keeps the fast preview");
     let exact =
         crate::profile::mesh_profile(&crate::layered::build_layered_case(&kept).unwrap()).unwrap();
     let exact_volume =
         crate::profile::shell_signed_volume(mesh_buffer_triangles(&exact).into_iter());
     assert!(exact_volume > 0.);
-    assert_preview_matches_exact(&preview, exact_volume);
+    assert_exact_volume(&exact, exact_volume);
 }
 
 #[test]
-fn preview_step_rabbet_inner_hole_matches_exact() {
+fn step_rabbet_inner_hole_matches_exact() {
     // C-shaped outline whose inward offset pinches the notch shut, trapping a
     // void loop that the exact kernel treats as part of the rabbet cutter.
     let outline = exact_ring(&[
@@ -1968,15 +1943,15 @@ fn preview_step_rabbet_inner_hole_matches_exact() {
         ),
     ];
     for (input, expected_volume, probes) in cases {
-        let preview = crate::layered::preview::build(&input)
-            .unwrap()
-            .expect("rabbet keeps the fast preview");
         let model = build_layered_case(&input).unwrap();
         let mesh = check_ops_model_volume(&model, expected_volume);
         for &(point, inside) in probes {
             material(&mesh, point, inside);
         }
-        assert_preview_matches_exact(&preview, mesh.volume());
+        assert_exact_volume(
+            &crate::profile::mesh_profile(&model).unwrap(),
+            mesh.volume(),
+        );
     }
 }
 

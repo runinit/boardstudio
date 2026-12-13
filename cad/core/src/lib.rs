@@ -51,7 +51,3 @@ mod layered;
 ///
 /// Returns an error for unsupported feature interactions or invalid geometry.
 pub use layered::build_layered_case as build_case;
-
-/// Meshes prepared 2.5D geometry directly. Ambiguous and unsupported geometry
-/// returns `None` so callers can build the exact model instead.
-pub use layered::preview::build as preview_layered_mesh;

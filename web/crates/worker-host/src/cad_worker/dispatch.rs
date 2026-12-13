@@ -264,16 +264,12 @@ async fn preview(
     timings: &mut Option<CadTimingReport>,
 ) -> Result<JsValue, OperationError> {
     let bodies = Array::new();
-    let preview_body_ids = Array::new();
     let revision = match ctx.request.keycaps.as_ref() {
         Some(keycaps) => build_keycap_batches(ctx, keycaps, &bodies).await?,
-        None => preview_prepared_bodies(ctx, &bodies, &preview_body_ids, timings).await?,
+        None => preview_prepared_bodies(ctx, &bodies, timings).await?,
     };
     let result = revision_object(revision)?;
     js_set(&result, "bodies", &bodies)?;
-    if preview_body_ids.length() != 0 {
-        js_set(&result, "previewBodyIds", &preview_body_ids)?;
-    }
     Ok(result.into())
 }
 
@@ -314,7 +310,6 @@ async fn build_keycap_batches(
 async fn preview_prepared_bodies(
     ctx: &OperationCtx<'_>,
     bodies: &Array,
-    preview_body_ids: &Array,
     timings: &mut Option<CadTimingReport>,
 ) -> Result<u64, OperationError> {
     let request = ctx.request;
@@ -348,25 +343,18 @@ async fn preview_prepared_bodies(
         // `serde_json` directly, skipping the `JSON.parse` +
         // `serde_wasm_bindgen` round trip.
         let json = serde_json::to_string(body).map_err(|error| failed(error.to_string()))?;
+        // Exact-only: the provider always returns the exact B-rep mesh, so no
+        // `allowFastPreview` argument is passed and every body is exact.
         let output = ctx.invoke(
             "preview_body_json",
             &[
                 JsValue::from_str(&json),
                 JsValue::from_str(&key),
                 progress.as_ref().clone(),
-                JsValue::from_bool(request.operation == CadOperation::Preview),
             ],
         )?;
         if let Some(timing) = decode_timing_field::<CadBodyTiming>(&output) {
             body_timings.push(timing);
-        }
-        let exact = ctx
-            .get(&output, "exact")
-            .ok()
-            .and_then(|value| value.as_bool())
-            .unwrap_or(true);
-        if !exact {
-            preview_body_ids.push(&JsValue::from_str(&body.body.id));
         }
         let object = Object::new();
         js_set(&object, "id", &JsValue::from_str(&body.body.id))?;

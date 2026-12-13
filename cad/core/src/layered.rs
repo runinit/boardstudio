@@ -7,7 +7,6 @@ mod chamfer_geom;
 mod contours;
 mod feature;
 mod pcb;
-pub(crate) mod preview;
 mod region;
 pub(crate) mod tessellation;
 mod topology;
