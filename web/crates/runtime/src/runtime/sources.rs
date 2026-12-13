@@ -124,8 +124,13 @@ impl Runtime {
         scope: Scope,
     ) -> Result<(Rc<MechanicalAssembly>, MechanicalConfiguration), String> {
         self.ensure_keycaps_source_current(&accepted, &scope)?;
-        crate::captured_case::resolved_mechanical_cached(&accepted, &scope)
-            .map_err(|error| format!("Could not resolve accepted mechanical settings: {error:?}"))
+        let resolved = crate::captured_case::resolved_mechanical_cached(&accepted, &scope)
+            .map_err(|error| {
+                format!("Could not resolve accepted mechanical settings: {error:?}")
+            })?;
+        #[cfg(not(target_arch = "wasm32"))]
+        mesh_preview_in_process(&accepted, &scope, &resolved.0);
+        Ok(resolved)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -144,6 +149,19 @@ impl Runtime {
         _accepted: AcceptedSnapshot,
         _scope: Scope,
     ) {
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn request_companion_fast_preview(
+        self: &Rc<Self>,
+        accepted: AcceptedSnapshot,
+        scope: Scope,
+    ) {
+        if let Ok((assembly, _)) =
+            crate::captured_case::resolved_mechanical_cached(&accepted, &scope)
+        {
+            mesh_preview_in_process(&accepted, &scope, &assembly);
+        }
     }
 
     /// Wiring is board-scoped even when a physical instance is selected.
@@ -647,3 +665,20 @@ mod tests {
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod accepted_mechanical;
+
+/// Native stand-in for the mechanical worker's Tier 1 meshing.
+#[cfg(not(target_arch = "wasm32"))]
+fn mesh_preview_in_process(
+    accepted: &AcceptedSnapshot,
+    scope: &Scope,
+    assembly: &MechanicalAssembly,
+) {
+    if crate::captured_case::try_preview_bodies_cached(accepted, scope).is_some() {
+        return;
+    }
+    if let Err(error) = boardstudio_web_host::accepted_mechanical::preview_bodies_packet(assembly)
+        .and_then(|packet| crate::captured_case::publish_preview_packet(accepted, scope, &packet))
+    {
+        crate::platform::warn(&format!("Case preview unavailable: {error}"));
+    }
+}

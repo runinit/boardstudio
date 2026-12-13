@@ -11,8 +11,8 @@ pub use inputs::{
 };
 pub use prepare::{
     mechanical_request, prepare_captured_case, prepare_captured_case_cached,
-    prepared_case_bodies_cached, publish_mechanical_resolution, resolved_mechanical_cached,
-    try_resolved_mechanical_cached,
+    prepared_case_bodies_cached, publish_mechanical_resolution, publish_preview_packet,
+    resolved_mechanical_cached, try_preview_bodies_cached, try_resolved_mechanical_cached,
 };
 
 use boardstudio_application::{AcceptedSnapshot, Scope};

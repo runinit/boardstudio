@@ -3,7 +3,7 @@ use boardstudio_core_mechanical::mechanical::{
     ClosureProposalCache, LiveClearanceSnapshot, MechanicalInputs,
 };
 use boardstudio_model::model::*;
-use boardstudio_web_host::cad_jobs::CadJobError;
+use boardstudio_web_host::cad_jobs::{CadBodyMesh, CadJobError};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -91,6 +91,8 @@ pub(super) struct ResolvedMechanicalCacheEntry {
     pub(super) preparation: CasePreparation,
     pub(super) inputs: Option<Rc<MechanicalInputs>>,
     pub(super) counterpart_inputs: Option<(Scope, Rc<MechanicalInputs>)>,
+    /// The mechanical worker's Tier 1 meshes of `assembly`. Render only.
+    pub(super) preview_bodies: Option<Rc<[CadBodyMesh]>>,
 }
 
 pub(super) enum CasePreparation {

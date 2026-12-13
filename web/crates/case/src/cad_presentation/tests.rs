@@ -537,7 +537,7 @@ fn cold_case_builds_once_per_scene_and_ignores_unrelated_ticks() {
     automatic.write().set_enabled(true);
     // Render the real live-preview toggle before running its generation task.
     dom.render_immediate_to_vec();
-    assert_eq!(preview_mode(&dom), "draft");
+    assert_eq!(preview_mode(&dom), "fast-2.5d");
     assert_eq!(counts().2, settled.2 + 1);
 
     automatic.write().set_enabled(false);

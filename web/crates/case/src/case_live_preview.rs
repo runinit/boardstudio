@@ -5,7 +5,7 @@
 //! reuses the GPU upload. No CAD job, document clone, or debounce sits on the
 //! path.
 
-use crate::draft_mesh::{boss_cylinder_proxy, extruded_polygon_mesh, oriented_box_proxy};
+use crate::draft_mesh::{boss_cylinder_proxy, convex_prism_proxy, oriented_box_proxy};
 use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     GasketSolidGeometry, MagnetPocketGeometry, MagneticRailGeometry, PlacementEvaluation,
@@ -308,11 +308,7 @@ impl HardwareProxySpec<'_> {
                 if !low.is_finite() || !high.is_finite() || high <= low {
                     return None;
                 }
-                let mesh = extruded_polygon_mesh(ring, z_band.0, z_band.1, None)?;
-                if mesh.positions.is_empty() {
-                    return None;
-                }
-                triangle_entry(id, mesh.positions, mesh.normals)
+                convex_prism_proxy(id, ring, z_band)?
             }
             ProxyPrimitive::DiscArray {
                 centers,

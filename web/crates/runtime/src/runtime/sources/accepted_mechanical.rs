@@ -15,7 +15,7 @@ use futures_channel::oneshot;
 use {
     crate::captured_case::{
         captured_case_inputs_cached, mechanical_request, publish_mechanical_resolution,
-        try_resolved_mechanical_cached,
+        publish_preview_packet, try_preview_bodies_cached, try_resolved_mechanical_cached,
     },
     boardstudio_web_host::accepted_mechanical::{
         MechanicalResolution, MechanicalWorkerFrame, decode_preview_metadata,
@@ -99,6 +99,7 @@ impl Runtime {
             MechanicalRequestJob {
                 accepted: accepted.clone(),
                 scope: scope.clone(),
+                companion: false,
                 reply,
             },
         );
@@ -111,6 +112,38 @@ impl Runtime {
             .map_err(|_| "Mechanical request was superseded".to_owned())??;
         self.ensure_accepted_mechanical_source_current(&accepted, &scope)?;
         Ok(assembly)
+    }
+
+    /// Mesh the split board's other half in the mechanical worker, so the page
+    /// never resolves it. Returns once [`Runtime::case_fast_preview`] can serve
+    /// `scope`, if it ever can.
+    pub async fn request_companion_fast_preview(
+        self: &Rc<Self>,
+        accepted: AcceptedSnapshot,
+        scope: Scope,
+    ) {
+        if self
+            .ensure_accepted_mechanical_project_current(&accepted)
+            .is_err()
+            || try_preview_bodies_cached(&accepted, &scope).is_some()
+        {
+            return;
+        }
+        let (reply, receive) = oneshot::channel();
+        self.worker_lanes.mechanical.submit(
+            true,
+            MechanicalRequestJob {
+                accepted,
+                scope,
+                companion: true,
+                reply,
+            },
+        );
+        self.ensure_worker_loop(
+            |runtime| &runtime.worker_lanes.mechanical,
+            Self::resolve_mechanical_in_worker,
+        );
+        let _ = receive.await;
     }
 
     /// Background mechanical prefetch for the predicted Case scope while the user
@@ -135,6 +168,7 @@ impl Runtime {
             MechanicalRequestJob {
                 accepted,
                 scope,
+                companion: false,
                 reply,
             },
         ) {
@@ -257,6 +291,7 @@ impl Runtime {
         (encode_span, rtt_span, decode_span): (&'static str, &'static str, &'static str),
         decode_error: &'static str,
         alert_on_reply_error: impl Fn(&str),
+        first: Option<Box<dyn FnOnce(js_sys::ArrayBuffer)>>,
         encode: impl FnOnce() -> Result<Vec<u8>, String>,
         ensure_current: impl Fn() -> Result<(), String>,
     ) -> Result<(Resp, f64, f64), String> {
@@ -268,7 +303,7 @@ impl Runtime {
         let (worker, reply) = {
             let _span = crate::perf::PerfSpan::new(rtt_span);
             let worker = lane.acquire_worker(session_epoch, MechanicalWorker::new)?;
-            let reply = worker.resolve(bytes, None).await;
+            let reply = worker.resolve(bytes, first).await;
             (worker, reply)
         };
         let rtt_end = crate::perf::now();
@@ -295,6 +330,9 @@ impl Runtime {
         foreground: bool,
     ) -> Resolution {
         let (accepted, scope) = (&request.accepted, &request.scope);
+        // A companion half is never the current scope, so it only has to stay
+        // within the accepted project.
+        let foreground = foreground && !request.companion;
         let ensure_current = || {
             if foreground {
                 self.ensure_accepted_mechanical_source_current(accepted, scope)
@@ -303,9 +341,14 @@ impl Runtime {
             }
         };
         ensure_current()?;
-        if let Some((assembly, _)) = try_resolved_mechanical_cached(accepted, scope) {
+        if let Some((assembly, _)) = try_resolved_mechanical_cached(accepted, scope)
+            && (!request.companion || try_preview_bodies_cached(accepted, scope).is_some())
+        {
             return Ok(assembly);
         }
+        // The worker sends its Tier 1 meshes ahead of the resolution.
+        let preview = Rc::new(RefCell::new(None::<js_sys::ArrayBuffer>));
+        let received = preview.clone();
         let (resolution, rtt_start, rtt_end): (MechanicalResolution, f64, f64) =
             Self::call_worker_json(
                 &self.worker_lanes.mechanical,
@@ -324,6 +367,9 @@ impl Runtime {
                         self.alert(format!("{prefix}: {error}"));
                     }
                 },
+                Some(Box::new(move |buffer| {
+                    *received.borrow_mut() = Some(buffer);
+                })),
                 || {
                     let captured = captured_case_inputs_cached(accepted, scope)
                         .map_err(|error| format!("{error:?}"))?;
@@ -433,9 +479,16 @@ impl Runtime {
                 }
             }
         }
-        publish_mechanical_resolution(accepted, scope, resolution)
-            .map(|(assembly, _)| assembly)
-            .map_err(|error| format!("{error:?}"))
+        let (assembly, _) = publish_mechanical_resolution(accepted, scope, resolution)
+            .map_err(|error| format!("{error:?}"))?;
+        if let Some(buffer) = preview.borrow_mut().take() {
+            let _span = crate::perf::PerfSpan::new("bs:mech_decode_preview");
+            let packet = Uint8Array::new(buffer.as_ref()).to_vec();
+            if let Err(error) = publish_preview_packet(accepted, scope, &packet) {
+                crate::platform::warn(&format!("Case preview unavailable: {error}"));
+            }
+        }
+        Ok(assembly)
     }
 
     async fn run_pcb_preview_in_worker(
@@ -621,6 +674,7 @@ impl Runtime {
             ),
             "Invalid mechanical worker PCB preview output",
             |_| {},
+            None,
             || {
                 serde_json::to_vec(&MechanicalWorkerFrame::PreviewPcb(Cow::Borrowed(request)))
                     .map_err(|error| error.to_string())
@@ -831,6 +885,7 @@ mod tests {
             MechanicalRequestJob {
                 accepted: accepted.clone(),
                 scope: scope.clone(),
+                companion: false,
                 reply,
             },
             rx,
@@ -1340,6 +1395,29 @@ mod tests {
         assert!(foreground_rx.try_recv().is_err());
         assert!(other_rx.try_recv().is_err());
         assert!(!lane.has_foreground());
+    }
+
+    #[test]
+    fn companion_half_queues_beside_the_current_mechanical_request() {
+        let (_, accepted, scope) = opened_session();
+        let lane = WorkerLane::<FakeWorker, MechanicalRequestJob>::default();
+        let other = Scope {
+            instance_id: Some("other".into()),
+            ..scope.clone()
+        };
+        let (primary, mut primary_rx) = mech_job(&accepted, &scope);
+        let (mut companion, mut companion_rx) = mech_job(&accepted, &other);
+        companion.companion = true;
+        assert!(lane.submit(true, primary));
+        assert!(lane.submit(true, companion));
+        assert!(matches!(primary_rx.try_recv(), Ok(None)));
+
+        // A newer request replaces only its own kind.
+        let (mut newer, _newer_rx) = mech_job(&accepted, &other);
+        newer.companion = true;
+        assert!(lane.submit(true, newer));
+        assert!(companion_rx.try_recv().is_err());
+        assert!(matches!(primary_rx.try_recv(), Ok(None)));
     }
 
     #[test]

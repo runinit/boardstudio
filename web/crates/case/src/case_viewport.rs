@@ -28,9 +28,6 @@ use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::change::{GasketSupportChange, PairChange};
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem;
 use boardstudio_model::model::MechanicalAssembly;
-use boardstudio_web_runtime::captured_case::{
-    captured_case_inputs_cached, resolved_mechanical_cached,
-};
 use boardstudio_web_ui_model::{ScopedOwner, store::PtrRc, use_app_store};
 use boardstudio_web_ui_shared::dom::{DomEventListener, on_escape_key};
 use boardstudio_web_ui_shared::ui::{
@@ -38,7 +35,10 @@ use boardstudio_web_ui_shared::ui::{
     button::{Button, ButtonVariant},
 };
 use dioxus::prelude::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 fn resolve_placement_priority_message(
     placement_session: Option<&PlacementDraftSession>,
@@ -246,7 +246,7 @@ pub(crate) fn use_case_scenes(
     let _span = boardstudio_web_runtime::perf::PerfSpan::new("bs:case_scene_build");
     #[cfg(test)]
     SCENE_BUILDS.with(|count| count.set(count.get() + 1));
-    let draft = inputs.draft.as_ref().and_then(|(owner, assembly)| {
+    let draft = inputs.draft.as_ref().and_then(|(owner, _)| {
         if let Some((previous, scenes)) = last.as_ref()
             && previous.draft == inputs.draft
         {
@@ -256,7 +256,7 @@ pub(crate) fn use_case_scenes(
                 .filter(|scene| scene.is_fast_preview())
                 .cloned();
         }
-        build_draft_scene(runtime, owner, &assembly.0)
+        build_draft_scene(runtime, owner)
     });
     let exact = inputs.retained.clone().filter(|_| inputs.current);
     let displayed = draft.or_else(|| inputs.retained.clone());
@@ -270,28 +270,14 @@ pub(crate) fn use_case_scenes(
     (displayed, exact)
 }
 
-fn build_draft_scene(
-    runtime: &Runtime,
-    owner: &ScopedOwner,
-    assembly: &Rc<MechanicalAssembly>,
-) -> Option<Rc<CadScene>> {
+/// The mechanical worker's Tier 1 scene for the current owner; `None` keeps
+/// the retained scene or the loading state until exact CAD arrives.
+fn build_draft_scene(runtime: &Runtime, owner: &ScopedOwner) -> Option<Rc<CadScene>> {
     let snapshot = runtime.with_model(|model| model.accepted.clone())?;
     if !owner.is_current(runtime.scope().as_ref(), Some(&snapshot), None) {
         return None;
     }
-    let captured = captured_case_inputs_cached(&snapshot, &owner.scope).ok()?;
-    let contours = captured
-        .1
-        .board_contours
-        .iter()
-        .find(|entry| entry.board_id == owner.scope.board_id)
-        .map_or(&[][..], |entry| entry.contours.as_slice());
-    crate::case_draft_preview::build_draft_case_scene(
-        &snapshot,
-        &owner.scope,
-        Rc::clone(assembly),
-        contours,
-    )
+    runtime.case_fast_preview(&owner.scope)
 }
 
 /// Canvas-scope Case stage: owns every signal written at 60 Hz during a
@@ -580,11 +566,19 @@ fn CaseViewportStage(
     let mut handle_preview = use_signal(|| None::<Vec<ViewerHandle>>);
     let mut gesture_message = use_signal(|| None::<String>);
     let placement_live_cache = use_hook(|| Rc::new(RefCell::new(PlacementLiveCache::default())));
-    let companion_scene_cache = use_hook(|| {
-        Rc::new(RefCell::new(
-            None::<(Scope, SnapshotToken, u64, Rc<CadScene>)>,
-        ))
+    let companion_half = placement_session.as_ref().and_then(|session| {
+        let identity = session.companion_identity.as_ref()?;
+        let scope = Scope {
+            session_epoch: session.scope.session_epoch,
+            scope_epoch: session.scope.scope_epoch,
+            document_id: session.scope.document_id.clone(),
+            board_id: identity.board_id.clone(),
+            instance_id: Some(identity.half_id.clone()),
+        };
+        Some((identity.clone(), scope))
     });
+    let companion_scene =
+        use_companion_scene(&runtime, companion_half.as_ref().map(|(_, scope)| scope));
     let (placement_live_frame, placement_callout, companion_source, selected_ids) =
         if let Some(session) = placement_session.as_ref() {
             let (buffers, callout) = build_placement_live_frame(
@@ -594,25 +588,18 @@ fn CaseViewportStage(
                 &session.part_references,
                 session.selected_id.as_deref(),
             );
-            let companion = session.companion_identity.as_ref().map(|identity| {
-                let comp_scope = Scope {
-                    session_epoch: session.scope.session_epoch,
-                    scope_epoch: session.scope.scope_epoch,
-                    document_id: session.scope.document_id.clone(),
-                    board_id: identity.board_id.clone(),
-                    instance_id: Some(identity.half_id.clone()),
-                };
-                let scene =
-                    build_cached_companion_scene(&runtime, &comp_scope, &companion_scene_cache);
-                CompanionHalfSource {
-                    identity: identity.clone(),
-                    scope: comp_scope,
-                    scene,
-                    preview: None,
-                    model_rows: None,
-                    keycaps_preview: None,
-                }
-            });
+            // A half without a scene cannot project, so it joins once meshed.
+            let companion =
+                companion_half
+                    .zip(companion_scene)
+                    .map(|((identity, scope), scene)| CompanionHalfSource {
+                        identity,
+                        scope,
+                        scene: Some(scene),
+                        preview: None,
+                        model_rows: None,
+                        keycaps_preview: None,
+                    });
             let selected = session
                 .selected_id
                 .as_deref()
@@ -930,42 +917,53 @@ fn CaseViewportStage(
     }
 }
 
-type CompanionSceneCache = RefCell<Option<(Scope, SnapshotToken, u64, Rc<CadScene>)>>;
+type CompanionKey = (Scope, SnapshotToken, u64);
 
-fn build_cached_companion_scene(
-    runtime: &Runtime,
-    comp_scope: &Scope,
-    cache: &CompanionSceneCache,
-) -> Option<Rc<CadScene>> {
-    let accepted = runtime.with_model(|model| model.accepted.clone())?;
-    if let Some((cached_scope, cached_token, cached_rev, scene)) = cache.borrow().as_ref()
-        && *cached_scope == *comp_scope
-        && *cached_token == accepted.token
-        && *cached_rev == accepted.document.revision
+/// The split board's other half as a Tier 1 scene, meshed by the mechanical
+/// worker so the page never resolves it. The last scene for this half stays up
+/// while the next revision is meshed.
+fn use_companion_scene(runtime: &Rc<Runtime>, scope: Option<&Scope>) -> Option<Rc<CadScene>> {
+    let key: Option<CompanionKey> = scope
+        .zip(runtime.with_model(|model| model.accepted.clone()))
+        .map(|(scope, accepted)| (scope.clone(), accepted.token, accepted.document.revision));
+    let cache = use_hook(|| Rc::new(RefCell::new(None::<(CompanionKey, Rc<CadScene>)>)));
+    let mut arrived = use_signal(|| 0_u64);
+    let _ = arrived();
+    let mut cached = cache.borrow_mut();
+    if let Some(key) = &key
+        && cached.as_ref().is_none_or(|(held, _)| held != key)
+        && let Some(scene) = runtime.case_fast_preview(&key.0)
     {
-        return Some(scene.clone());
+        *cached = Some((key.clone(), scene));
     }
-    let (assembly, _) = resolved_mechanical_cached(&accepted, comp_scope).ok()?;
-    let captured = captured_case_inputs_cached(&accepted, comp_scope).ok()?;
-    let contours = captured
-        .1
-        .board_contours
-        .iter()
-        .find(|entry| entry.board_id == comp_scope.board_id)
-        .map_or(&[][..], |entry| entry.contours.as_slice());
-    let scene = crate::case_draft_preview::build_draft_case_scene(
-        &accepted,
-        comp_scope,
-        Rc::new((*assembly).clone()),
-        contours,
-    )?;
-    *cache.borrow_mut() = Some((
-        comp_scope.clone(),
-        accepted.token,
-        accepted.document.revision,
-        scene.clone(),
-    ));
-    Some(scene)
+    let pending = key.filter(|key| cached.as_ref().is_none_or(|(held, _)| held != key));
+    let task = use_hook(|| Rc::new(Cell::new(None::<dioxus::core::Task>)));
+    let runtime = runtime.clone();
+    use_effect(use_reactive((&pending,), move |(pending,)| {
+        if let Some(task) = task.take() {
+            task.cancel();
+        }
+        let Some((scope, token, revision)) = pending else {
+            return;
+        };
+        let Some(accepted) = runtime
+            .with_model(|model| model.accepted.clone())
+            .filter(|accepted| accepted.token == token && accepted.document.revision == revision)
+        else {
+            return;
+        };
+        let runtime = runtime.clone();
+        task.set(Some(spawn(async move {
+            runtime
+                .request_companion_fast_preview(accepted, scope)
+                .await;
+            arrived += 1;
+        })));
+    }));
+    cached
+        .as_ref()
+        .filter(|(held, _)| scope.is_some_and(|scope| scope.same_location(&held.0)))
+        .map(|(_, scene)| scene.clone())
 }
 
 /// Case viewport shell: resolves accepted scenes, keycap fit and selection
@@ -1256,6 +1254,7 @@ mod tests {
     use crate::runtime::CollisionCheckInput;
     use boardstudio_application::SnapshotToken;
     use boardstudio_model::model::Vec2;
+    use boardstudio_web_runtime::captured_case::resolved_mechanical_cached;
     use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
     use dioxus::core::{ScopeId, VirtualDom};
     use std::cell::Cell;
@@ -1274,9 +1273,10 @@ mod tests {
         let scope = runtime.scope().unwrap();
         let snapshot = runtime.model().accepted.unwrap();
         let owner = ScopedOwner::capture(&snapshot, scope.clone());
-        let (assembly, _) =
-            boardstudio_web_runtime::captured_case::resolved_mechanical_cached(&snapshot, &scope)
-                .unwrap();
+        // Natively the runtime stands in for the worker, meshes included.
+        let (assembly, _) = runtime
+            .resolve_accepted_mechanical_settings(snapshot, scope.clone())
+            .unwrap();
         let (displayed, exact) = use_case_scenes(
             &runtime,
             Some(&scope),
@@ -1447,6 +1447,51 @@ mod tests {
         assert!(rebound.scope.instance_id.is_none());
         assert_ne!(rebound.scope.scope_epoch, exact.scope.scope_epoch);
         assert!(Rc::ptr_eq(&rebound.prepared, &exact.prepared));
+    }
+
+    #[test]
+    fn companion_half_is_served_from_worker_meshes_without_a_page_resolve() {
+        use boardstudio_core_mechanical::mechanical::ClosureProposalCache;
+        use boardstudio_web_host::accepted_mechanical::preview_bodies_packet;
+        use boardstudio_web_runtime::captured_case::{
+            captured_case_inputs_cached, mechanical_request, publish_mechanical_resolution,
+            publish_preview_packet, try_resolved_mechanical_cached,
+        };
+
+        let runtime = new_native_runtime();
+        let document = TestDoc::new("case-companion-preview")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80., y: 60. })
+            .with(|doc| doc.mechanical = Some(default_mech_config("board")))
+            .build();
+        runtime.open_project(document).unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let scope = runtime.scope().unwrap();
+        assert!(runtime.case_fast_preview(&scope).is_none());
+        assert!(
+            try_resolved_mechanical_cached(&accepted, &scope).is_none(),
+            "reading the preview never resolves on the page"
+        );
+
+        // The worker's side of the request.
+        let captured = captured_case_inputs_cached(&accepted, &scope).unwrap();
+        let resolution = mechanical_request(&accepted, &scope, &captured)
+            .unwrap()
+            .resolve_frame(&mut ClosureProposalCache::default())
+            .unwrap();
+        let packet = preview_bodies_packet(&resolution.assembly).unwrap();
+        let (assembly, _) = publish_mechanical_resolution(&accepted, &scope, resolution).unwrap();
+
+        // An empty packet (a body the mesher rejected) publishes no scene.
+        publish_preview_packet(&accepted, &scope, &[]).unwrap();
+        assert!(runtime.case_fast_preview(&scope).is_none());
+
+        publish_preview_packet(&accepted, &scope, &packet).unwrap();
+        let scene = runtime.case_fast_preview(&scope).unwrap();
+        assert!(scene.is_fast_preview() && !scene.is_exact());
+        assert_eq!(scene.result.bodies.len(), assembly.case.bodies.len());
+        assert!(!scene.contours.is_empty());
+        assert!(runtime.cad_scene().is_none(), "never retained as output");
     }
 
     #[test]

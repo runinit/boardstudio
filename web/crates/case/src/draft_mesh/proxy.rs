@@ -1,6 +1,6 @@
 //! Live drag proxies: tessellated stand-ins authored at the gesture-start pose.
 use super::{push_quad, push_triangle};
-use boardstudio_model::model::Vec2;
+use boardstudio_model::model::{Vec2, polygon_signed_area};
 use boardstudio_web_host::renderer_host::SceneMeshEntry;
 
 /// Ordered `(low, high)` Z band with positive thickness, in renderer `f32`.
@@ -168,4 +168,51 @@ pub(crate) fn boss_cylinder_proxy(
         lines
     });
     proxy_entry(id, positions, normals, lines)
+}
+
+/// Prism over a convex `ring` — the magnet rail land and channel stand-ins,
+/// whose footprints are rectangles or hulls. `None` for degenerate or
+/// non-finite input.
+#[must_use]
+pub(crate) fn convex_prism_proxy(id: &str, ring: &[Vec2], z: (f64, f64)) -> Option<SceneMeshEntry> {
+    let (z0, z1) = z_band(z)?;
+    let area = polygon_signed_area(ring);
+    if ring.len() < 3 || area == 0.0 || !area.is_finite() || !ring.iter().all(|p| p.is_finite()) {
+        return None;
+    }
+    let at = |p: Vec2, z: f32| [p.x as f32, p.y as f32, z];
+    let mut ccw = ring.to_vec();
+    if area < 0.0 {
+        ccw.reverse();
+    }
+    let (mut positions, mut normals) = (Vec::new(), Vec::new());
+    for i in 0..ccw.len() {
+        let (a, b) = (ccw[i], ccw[(i + 1) % ccw.len()]);
+        push_quad(
+            &mut positions,
+            &mut normals,
+            at(a, z0),
+            at(b, z0),
+            at(b, z1),
+            at(a, z1),
+        );
+    }
+    for pair in ccw[1..].windows(2) {
+        let (first, a, b) = (ccw[0], pair[0], pair[1]);
+        push_triangle(
+            &mut positions,
+            &mut normals,
+            at(first, z1),
+            at(a, z1),
+            at(b, z1),
+        );
+        push_triangle(
+            &mut positions,
+            &mut normals,
+            at(first, z0),
+            at(b, z0),
+            at(a, z0),
+        );
+    }
+    proxy_entry(id, positions, normals, None)
 }

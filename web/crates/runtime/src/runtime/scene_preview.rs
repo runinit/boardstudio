@@ -14,6 +14,45 @@ impl Runtime {
         )
     }
 
+    /// The Tier 1 placeholder for `scope` from the mechanical worker's meshes,
+    /// if it meshed every body. It never resolves, and it is never retained in
+    /// the `cad_scene` slot, so it cannot replace completed exact output.
+    pub fn case_fast_preview(&self, scope: &Scope) -> Option<Rc<CadScene>> {
+        use crate::captured_case::{
+            captured_case_inputs_cached, try_preview_bodies_cached, try_resolved_mechanical_cached,
+        };
+        let accepted = self.accepted_snapshot()?;
+        let bodies = try_preview_bodies_cached(&accepted, scope)?;
+        let (assembly, _) = try_resolved_mechanical_cached(&accepted, scope)?;
+        let captured = captured_case_inputs_cached(&accepted, scope).ok()?;
+        let contours = captured
+            .1
+            .board_contours
+            .iter()
+            .find(|entry| entry.board_id == scope.board_id)
+            .map_or(&[][..], |entry| entry.contours.as_slice())
+            .into();
+        let revision = accepted.document.revision;
+        Some(Rc::new(CadScene {
+            scope: scope.clone(),
+            token: accepted.token,
+            snapshot: accepted,
+            result: CadResult {
+                revision,
+                bodies: bodies.to_vec(),
+                ..CadResult::default()
+            },
+            prepared: Rc::new(PreparedCaseAssemblyIR {
+                revision,
+                bodies: Vec::new(),
+            }),
+            physical_fingerprint: None,
+            mechanical: Some(assembly),
+            fidelity: crate::case_generation_lifecycle::CaseSceneFidelity::FastPreview,
+            contours,
+        }))
+    }
+
     /// Read-only live clearance snapshot for the accepted revision at
     /// `scope`, shared by Case handle drags and Layout-originated part
     /// drags. Resolved and cached per accepted identity by the host

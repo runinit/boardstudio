@@ -494,7 +494,7 @@ fn mounted_case_keeps_saving_geometry_and_reacts_to_terminal_generation() {
     ] {
         store.generation.set(status);
         flush_case(&mut dom);
-        assert_eq!(preview_mode(&dom), "draft");
+        assert_eq!(preview_mode(&dom), "fast-2.5d");
         store.generation.set(GenerationStatus::Idle);
         flush_case(&mut dom);
         assert_eq!(preview_mode(&dom), "stale");

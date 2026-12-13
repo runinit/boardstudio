@@ -24,9 +24,6 @@ fn recording_worker(requested: Rc<RefCell<Vec<String>>>) -> Rc<CadWorker> {
         for ir in &request.prepared.as_ref().unwrap().bodies {
             let body = &ir.body;
             requested.borrow_mut().push(body.id.clone());
-            if matches!(body.role, BodyRole::BottomCase | BodyRole::Foam) {
-                result.preview_body_ids.push(body.id.clone());
-            }
             result.bodies.push(CadBodyMesh {
                 id: body.id.clone(),
                 name: body.name.clone(),
@@ -50,7 +47,7 @@ fn recording_worker(requested: Rc<RefCell<Vec<String>>>) -> Rc<CadWorker> {
 }
 
 #[test]
-fn case_preview_dispatches_only_changed_bodies_and_preserves_mesh_fidelity() {
+fn case_preview_dispatches_only_changed_bodies() {
     let runtime = crate::runtime::test_hooks::new_runtime().unwrap();
     runtime.open_project(case_document("body-cache")).unwrap();
     let scope = runtime.scope().unwrap();
@@ -91,7 +88,6 @@ fn case_preview_dispatches_only_changed_bodies_and_preserves_mesh_fidelity() {
 
     let first = generate("first", &capture);
     assert_eq!(requested.take(), ids);
-    assert_eq!(first.preview_body_ids, ["case-bottom", "plate-foam"]);
 
     capture.identity.revision += 1;
     capture.prepared.revision += 1;
@@ -106,7 +102,6 @@ fn case_preview_dispatches_only_changed_bodies_and_preserves_mesh_fidelity() {
     let edited = generate("edited", &capture);
     assert_eq!(requested.take(), ["case-bottom", "top-case"]);
     assert_eq!(edited.revision, capture.prepared.revision);
-    assert_eq!(edited.preview_body_ids, ["case-bottom", "renamed-foam"]);
     assert!(edited.bodies.iter().map(|mesh| mesh.id.as_str()).eq([
         "case-bottom",
         "plate",
@@ -126,7 +121,6 @@ fn case_preview_dispatches_only_changed_bodies_and_preserves_mesh_fidelity() {
     let cached = generate("all-hit", &capture);
     assert!(requested.take().is_empty());
     assert_eq!(cached.bodies, edited.bodies);
-    assert_eq!(cached.preview_body_ids, edited.preview_body_ids);
 }
 
 #[test]
@@ -156,7 +150,7 @@ fn case_body_meshes_survive_scope_switches_and_clear_on_project_boundaries() {
         .unwrap();
     block_on(runtime.generate_current(job_id, &scope, &snapshot, &Cell::new(false))).unwrap();
     let scene = runtime.cad_scene().unwrap();
-    assert!(scene.has_cad_fast_preview_bodies());
+    assert!(scene.is_exact());
     assert!(!requested.take().is_empty());
 
     runtime.navigate("other".into(), None).unwrap();
@@ -174,7 +168,6 @@ fn case_body_meshes_survive_scope_switches_and_clear_on_project_boundaries() {
     .unwrap();
     assert!(requested.take().is_empty());
     assert_eq!(cached.bodies, scene.result.bodies);
-    assert_eq!(cached.preview_body_ids, scene.result.preview_body_ids);
 
     runtime.close();
     assert!(runtime.previews.case_body_mesh_cache.borrow().is_empty());

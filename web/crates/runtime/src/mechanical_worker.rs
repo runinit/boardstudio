@@ -61,6 +61,9 @@ impl EarlyPreviewWaiters {
 pub(crate) struct MechanicalRequestJob {
     pub(crate) accepted: AcceptedSnapshot,
     pub(crate) scope: Scope,
+    /// The split board's other half, wanted for its Tier 1 meshes only. It is
+    /// not the runtime's current scope, and it queues beside the current one.
+    pub(crate) companion: bool,
     pub(crate) reply: oneshot::Sender<Resolution>,
 }
 
@@ -122,8 +125,8 @@ impl WorkerJob for MechanicalRequestJob {
         !self.reply.is_canceled()
     }
 
-    fn supersedes(&self, _queued: &Self) -> bool {
-        true
+    fn supersedes(&self, queued: &Self) -> bool {
+        self.companion == queued.companion
     }
 
     fn blocks_background(&self) -> bool {

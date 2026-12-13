@@ -51,9 +51,7 @@ thread_local! {
 /// Which pipeline produced a [`CadScene`].
 ///
 /// `FastPreview` is the Tier 1 placeholder shown before accepted exact CAD
-/// arrives; `Exact` is completed worker output (which may still carry cad-worker
-/// fast preview bodies alongside exact ones — see
-/// [`CadScene::has_cad_fast_preview_bodies`]). Every completed-output gate
+/// arrives; `Exact` is completed cad-worker output. Every completed-output gate
 /// (rebind, warm display, collision, handles, export) keys on
 /// [`CaseSceneFidelity::Exact`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,10 +77,6 @@ pub struct CadScene {
 }
 
 impl CadScene {
-    pub fn has_cad_fast_preview_bodies(&self) -> bool {
-        !self.result.preview_body_ids.is_empty()
-    }
-
     /// Completed worker output: rebindable, warm-displayable, and admitted to
     /// collision checks, handles, export and pose-only drag gating.
     pub fn is_exact(&self) -> bool {

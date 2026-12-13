@@ -7,9 +7,12 @@ use boardstudio_application::{AcceptedSnapshot, CoreEngine, Scope};
 use boardstudio_core_kernel::case::grouped_extrude_ops;
 use boardstudio_core_mechanical::mechanical::ClosureProposalCache;
 use boardstudio_model::model::*;
-use boardstudio_web_host::accepted_mechanical::{MechanicalRequest, MechanicalResolution};
+use boardstudio_web_host::accepted_mechanical::{
+    MechanicalRequest, MechanicalResolution, preview_packet,
+};
 use boardstudio_web_host::cad_jobs::{
-    CadJobError, CadSnapshotIdentity, PreparedCadSnapshot, revision_supported_by_cad_boundary,
+    CadBodyMesh, CadJobError, CadSnapshotIdentity, PreparedCadSnapshot,
+    revision_supported_by_cad_boundary,
 };
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -28,6 +31,43 @@ pub fn try_resolved_mechanical_cached(
             .find(|entry| entry.identity.matches(snapshot, scope))
             .map(|entry| (entry.assembly.clone(), entry.configuration.clone()))
     })
+}
+
+/// Tier 1 meshes the mechanical worker delivered for this accepted identity.
+pub fn try_preview_bodies_cached(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+) -> Option<Rc<[CadBodyMesh]>> {
+    RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| entry.identity.matches(snapshot, scope))
+            .and_then(|entry| entry.preview_bodies.clone())
+    })
+}
+
+/// Keep the worker's Tier 1 preview packet with the resolution it was meshed
+/// from. An empty packet means the worker could not mesh the case.
+pub fn publish_preview_packet(
+    snapshot: &AcceptedSnapshot,
+    scope: &Scope,
+    packet: &[u8],
+) -> Result<(), String> {
+    if packet.is_empty() {
+        return Ok(());
+    }
+    let bodies: Rc<[CadBodyMesh]> = preview_packet::decode(packet)?.into();
+    RESOLVED_MECHANICAL_CACHE.with(|cache| {
+        if let Some(entry) = cache
+            .borrow_mut()
+            .iter_mut()
+            .find(|entry| entry.identity.matches(snapshot, scope))
+        {
+            entry.preview_bodies = Some(bodies);
+        }
+    });
+    Ok(())
 }
 
 /// Resolve and cache the accepted snapshot's mechanical assembly for `scope`, sharing one
@@ -141,6 +181,9 @@ pub fn publish_mechanical_resolution(
             "worker resolved another mechanical revision".into(),
         ));
     }
+    if let Some(error) = &resolution.preview_error {
+        crate::platform::warn(&format!("Case preview unavailable: {error}"));
+    }
     if let Some(hit) = try_resolved_mechanical_cached(snapshot, scope) {
         return Ok(hit);
     }
@@ -181,6 +224,7 @@ pub fn publish_mechanical_resolution(
                 }),
             inputs,
             counterpart_inputs,
+            preview_bodies: None,
         });
     });
     Ok((assembly, configuration))

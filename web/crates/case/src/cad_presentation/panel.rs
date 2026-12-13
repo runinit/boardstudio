@@ -288,11 +288,9 @@ pub(super) fn CasePanelBody(actions: CasePanelBodyActions, show_inline_controls:
     );
     let preview_mode = displayed_scene.as_ref().map_or("none", |scene| {
         if scene.fidelity == CaseSceneFidelity::FastPreview {
-            "draft"
+            "fast-2.5d"
         } else if exact_scene.is_none() {
             "stale"
-        } else if scene.has_cad_fast_preview_bodies() {
-            "fast-2.5d"
         } else {
             "exact"
         }

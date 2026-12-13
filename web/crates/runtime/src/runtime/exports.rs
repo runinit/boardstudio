@@ -13,7 +13,7 @@ use std::{future::poll_fn, task::Poll};
 const CASE_BODY_MESH_CACHE_CAPACITY: usize = 64;
 
 type BodyMeshCache = std::collections::VecDeque<CachedCaseBodyMesh>;
-type PreviewMesh = (usize, Option<[u8; 32]>, CadBodyMesh, bool);
+type PreviewMesh = (usize, Option<[u8; 32]>, CadBodyMesh);
 type PreviewMiss<'a> = (usize, Option<[u8; 32]>, &'a PreparedCaseIR);
 type PlannedPreviewBatch = (
     Vec<(usize, Option<[u8; 32]>)>,
@@ -444,30 +444,20 @@ impl Runtime {
             ..CadResult::default()
         };
         let mut cache = self.previews.case_body_mesh_cache.borrow_mut();
-        for (_, fingerprint, mesh, fast_preview) in meshes {
+        for (_, fingerprint, mesh) in meshes {
             if let Some(fingerprint) = fingerprint {
-                let existing = preview_cache_position(&cache, scope, fingerprint);
-                match existing {
-                    // Identical geometry can be dispatched to different workers in one turn.
-                    Some(index) if fast_preview && !cache[index].fast_preview => {}
-                    existing => {
-                        if let Some(index) = existing {
-                            cache.remove(index);
-                        }
-                        cache.push_back(CachedCaseBodyMesh {
-                            scope: scope.clone(),
-                            fingerprint,
-                            mesh: mesh.clone(),
-                            fast_preview,
-                        });
-                        if cache.len() > CASE_BODY_MESH_CACHE_CAPACITY {
-                            cache.pop_front();
-                        }
-                    }
+                // Identical geometry can be dispatched to different workers in one turn.
+                if let Some(index) = preview_cache_position(&cache, scope, fingerprint) {
+                    cache.remove(index);
                 }
-            }
-            if fast_preview {
-                result.preview_body_ids.push(mesh.id.clone());
+                cache.push_back(CachedCaseBodyMesh {
+                    scope: scope.clone(),
+                    fingerprint,
+                    mesh: mesh.clone(),
+                });
+                if cache.len() > CASE_BODY_MESH_CACHE_CAPACITY {
+                    cache.pop_front();
+                }
             }
             result.bodies.push(mesh);
         }
@@ -492,7 +482,7 @@ impl Runtime {
                 let mut mesh = entry.mesh.clone();
                 mesh.id.clone_from(&body.body.id);
                 mesh.name.clone_from(&body.body.name);
-                meshes.push((index, None, mesh, entry.fast_preview));
+                meshes.push((index, None, mesh));
                 cache.push_back(entry);
             } else {
                 misses.push((index, fingerprint, body));
@@ -568,12 +558,10 @@ impl Runtime {
                         worker.close();
                     }
                     let result = result?;
-                    Ok(indices.into_iter().zip(result.bodies).map(
-                        move |((index, fingerprint), mesh)| {
-                            let fast_preview = result.preview_body_ids.contains(&mesh.id);
-                            (index, fingerprint, mesh, fast_preview)
-                        },
-                    ))
+                    Ok(indices
+                        .into_iter()
+                        .zip(result.bodies)
+                        .map(|((index, fingerprint), mesh)| (index, fingerprint, mesh)))
                 }))
             })
             .collect::<Vec<_>>();

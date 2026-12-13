@@ -1,5 +1,7 @@
 //! The accepted mechanical resolver shared by the page's explicit APIs and the worker.
 
+use boardstudio_body_preview::{PreviewMesh, PreviewOptions, mesh_body};
+use boardstudio_core_kernel::case::grouped_extrude_ops;
 use boardstudio_core_mechanical_compilers::mechanical::{
     ClosureProposalCache, MechanicalInputs, MechanicalTarget, effective_inputs,
     inputs::effective_document_with_contours, resolve_accepted_timed,
@@ -107,6 +109,9 @@ pub struct MechanicalResolution {
     pub prepared: Option<PreparedCaseAssemblyIR>,
     #[serde(default)]
     pub worker_timings: Option<MechanicalTimings>,
+    /// Why the worker sent no Tier 1 preview for this case.
+    #[serde(default)]
+    pub preview_error: Option<String>,
 }
 
 impl MechanicalRequest<'_> {
@@ -223,6 +228,7 @@ impl MechanicalRequest<'_> {
             counterpart_inputs,
             prepared,
             worker_timings,
+            preview_error: None,
         }
     }
 
@@ -250,6 +256,37 @@ impl MechanicalRequest<'_> {
         .ok()
         .map(|inputs| (peer.clone(), inputs))
     }
+}
+
+/// Tier 1 render meshes for every body of a resolved case, as a
+/// [`preview_packet`]; empty when the case has no bodies. One body the mesher
+/// rejects fails the whole scene, so the page never shows a case missing a body.
+pub fn preview_bodies_packet(assembly: &MechanicalAssembly) -> Result<Vec<u8>, String> {
+    let bodies = &assembly.case.bodies;
+    if bodies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let meshes = bodies
+        .iter()
+        .map(mesh_case_body)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(preview_packet::encode(
+        bodies.iter().map(|ir| ir.body.name.as_str()).zip(&meshes),
+    ))
+}
+
+fn mesh_case_body(ir: &CaseIR) -> Result<PreviewMesh, String> {
+    let options = PreviewOptions::default();
+    let body = &ir.body;
+    if body.ops.is_empty() && body.pcb_source.is_some() {
+        // Imported-source stock carries no ops: preview a plain slab of its contours.
+        let z = body.z.unwrap_or(0.0);
+        let mut slab = body.clone();
+        slab.ops =
+            grouped_extrude_ops(&ir.contours, &body.id, "pcb-preview", z, z + body.thickness)?;
+        return mesh_body(&slab, &options);
+    }
+    mesh_body(body, &options)
 }
 
 #[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
@@ -290,6 +327,17 @@ fn resolve_frame_with_cache(
             } else {
                 let _ = parse_request_ms;
             }
+            // The Tier 1 meshes go first, in their own transferable buffer. An
+            // empty buffer means this case has no preview.
+            let preview = {
+                let _span = crate::perf::PerfSpan::new("bs:worker_preview_mesh");
+                preview_bodies_packet(&resolution.assembly)
+            }
+            .unwrap_or_else(|error| {
+                resolution.preview_error = Some(error);
+                Vec::new()
+            });
+            send_preview(preview)?;
             let bytes = {
                 let _span = crate::perf::PerfSpan::new("bs:worker_serialize_reply");
                 serde_json::to_vec(&resolution).map_err(|error| error.to_string())?
@@ -373,7 +421,7 @@ mod tests {
         cache: &mut Option<(u64, String, ClosureProposalCache)>,
         frame: &[u8],
     ) -> Result<(Vec<u8>, bool), String> {
-        super::resolve_frame_with_cache(cache, frame, |_| panic!("unexpected preview metadata"))
+        super::resolve_frame_with_cache(cache, frame, |_| Ok(()))
     }
 
     fn sandwich_document(id: &str) -> ProjectDoc {
@@ -477,6 +525,37 @@ mod tests {
             prepared,
             boardstudio_core_kernel::case::prepare(&resolution.assembly.case).unwrap()
         );
+    }
+
+    #[cfg(feature = "cad")]
+    #[test]
+    fn mechanical_frame_sends_a_preview_mesh_for_every_body_before_the_resolution() {
+        let document = sandwich_document("doc-a");
+        let mut packet = None;
+        let (bytes, _) =
+            super::resolve_frame_with_cache(&mut None, &frame_bytes(1, &document), |preview| {
+                packet = Some(preview);
+                Ok(())
+            })
+            .unwrap();
+        let resolution: MechanicalResolution = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(resolution.preview_error, None);
+        let meshes =
+            preview_packet::decode(&packet.expect("the packet precedes the reply")).unwrap();
+        let bodies = &resolution.assembly.case.bodies;
+        assert!(!bodies.is_empty());
+        assert_eq!(meshes.len(), bodies.len());
+        for (mesh, ir) in meshes.iter().zip(bodies) {
+            assert_eq!((&mesh.id, &mesh.name), (&ir.body.id, &ir.body.name));
+            assert!(!mesh.positions.is_empty(), "body {} is empty", mesh.id);
+        }
+
+        // One body the mesher rejects suppresses the whole scene.
+        let mut assembly = resolution.assembly;
+        let last = assembly.case.bodies.last_mut().unwrap();
+        last.body.ops.clear();
+        let error = preview_bodies_packet(&assembly).unwrap_err();
+        assert!(error.contains("no BodyOps"), "{error}");
     }
 
     #[test]

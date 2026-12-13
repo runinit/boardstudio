@@ -88,7 +88,6 @@ pub(super) struct CachedCaseBodyMesh {
     pub(super) scope: Scope,
     pub(super) fingerprint: [u8; 32],
     pub(super) mesh: CadBodyMesh,
-    pub(super) fast_preview: bool,
 }
 
 /// Worker-built Case board meshes with their surface-free preview metadata.
