@@ -1386,3 +1386,134 @@ fn sloped_battery_keepout_and_live_drag_respect_uphill_overhang() {
     );
     assert_eq!(sloped_hits[0].blocker_id, "sw-overhang");
 }
+
+#[test]
+fn snapshot_battery_plane_offsets_origin_by_floor_offset_over_cos() {
+    let theta = 20f64.to_radians();
+    let (sin, cos) = theta.sin_cos();
+    let origin = Vec3 { x: 10.0, y: 5.0, z: 1.0 };
+    let normal = Vec3 { x: -sin, y: -0.0, z: -cos };
+    let floor_offset = 2.5;
+    let contours = vec![rectangle(0.0, 0.0, 100.0, 60.0)];
+    let mut document = switch_document(vec![], vec![]);
+    document.mechanical = Some(configuration("board"));
+    let mut assembly = crate::mechanical::resolve(&document, &contours);
+    assembly.live_placement = Some(LivePlacementContext {
+        effective_board_contours: contours.clone(),
+        outer_shell_contours: contours.clone(),
+        keepouts: vec![],
+        datums: LiveStackDatums {
+            pcb_bottom: -1.6,
+            plate_bottom: 3.5,
+            suspension_top: 3.5,
+            stack_range: (-6.0, 6.5),
+            battery_z_band: None,
+            tray_driver_radius: None,
+            clearance: 0.5,
+            minimum_wall: 2.05,
+            settings_tolerance: 0.05,
+            travel_down: 0.0,
+            travel_up: 0.0,
+            travel_tolerance: 0.0,
+        },
+        closure_spec: None,
+        gasket: None,
+        magnetic_shell: None,
+        battery_underside_plane: Some(SlopedPlaneSpec {
+            origin,
+            normal,
+            floor_offset_mm: floor_offset,
+        }),
+    });
+    let snapshot = snapshot_for(&document, &contours, &assembly);
+    let plane = snapshot.battery_sloped_plane.expect("sloped plane");
+    assert_close(plane.origin.x, origin.x);
+    assert_close(plane.origin.y, origin.y);
+    assert_close(plane.origin.z, origin.z + floor_offset / cos);
+    for point in [v(0.0, 0.0), v(50.0, 30.0), v(100.0, 60.0)] {
+        let base = crate::mechanical::SlopedUnderside::from_plane(origin, normal).expect("plane");
+        assert_close(plane.height_at(point), base.height_at(point) + floor_offset / cos);
+    }
+}
+
+#[test]
+fn hand_built_live_placement_snapshot_without_compiler() {
+    let contours = vec![rectangle(0.0, 0.0, 80.0, 40.0)];
+    let outer = vec![rectangle(-5.0, -5.0, 85.0, 45.0)];
+    let mut document = switch_document(vec![], vec![]);
+    document.mechanical = Some(configuration("board"));
+    let mut assembly = crate::mechanical::resolve(&document, &contours);
+    let keepout_points = rect(10.0, 10.0, 20.0, 20.0);
+    assembly.live_placement = Some(LivePlacementContext {
+        effective_board_contours: contours.clone(),
+        outer_shell_contours: outer.clone(),
+        keepouts: vec![LiveKeepout {
+            owner: "hand-sw".into(),
+            kind: LiveKeepoutKind::SwitchHousing,
+            points: keepout_points.clone(),
+            bounds: points_bounds(&keepout_points),
+            circle: None,
+            z_range: (0.0, 2.0),
+            courtyard_only: false,
+        }],
+        datums: LiveStackDatums {
+            pcb_bottom: -1.6,
+            plate_bottom: 3.5,
+            suspension_top: 3.5,
+            stack_range: (-6.0, 6.5),
+            battery_z_band: None,
+            tray_driver_radius: Some(2.0),
+            clearance: 0.4,
+            minimum_wall: 2.05,
+            settings_tolerance: 0.05,
+            travel_down: 0.2,
+            travel_up: 0.3,
+            travel_tolerance: 0.1,
+        },
+        closure_spec: None,
+        gasket: Some(LiveGasketContext {
+            style: GasketStyle::PoronStrip,
+            pad_inner: 1.25,
+            upper_z_band: Some((4.0, 5.5)),
+            tadpole_stem: None,
+            tower: Some(LiveGasketTower { inner: 0.5, width: 2.0, extra_length: 1.0, z_band: (1.0, 3.0) }),
+        }),
+        magnetic_shell: Some(LiveMagneticShell {
+            floor: -4.0,
+            seam: 1.0,
+            roof: 6.0,
+            step_interior: vec![],
+            top_cutouts: vec![],
+            gasket_grooves: vec![],
+            magnet_pocket_radius: Some(1.55),
+            lower_pocket: Some((-1.0, 1.0)),
+            upper_pocket: Some((1.0, 3.0)),
+            lower_bar_rounded: false,
+            upper_bar_rounded: true,
+        }),
+        battery_underside_plane: None,
+    });
+    let snapshot = snapshot_for(&document, &contours, &assembly);
+    assert_eq!(snapshot.base_rings, contours);
+    assert_eq!(snapshot.outer, outer);
+    assert_eq!(snapshot.keepouts.len(), 1);
+    assert_eq!(snapshot.keepouts[0].kind, KeepoutKind::SwitchHousing);
+    assert_eq!(snapshot.keepouts[0].points, keepout_points);
+    assert_close(snapshot.minimum_wall, 2.05);
+    assert_close(snapshot.settings_tolerance, 0.05);
+    assert_close(snapshot.clearance, 0.4);
+    assert_close(snapshot.gasket_pad_inner, 1.25);
+    assert_eq!(snapshot.gasket_upper_z, Some((4.0, 5.5)));
+    assert_eq!(snapshot.gasket_style, Some(GasketStyle::PoronStrip));
+    assert_eq!(snapshot.tray_driver_radius, Some(2.0));
+    assert_close(snapshot.travel_down, 0.2);
+    assert_close(snapshot.travel_up, 0.3);
+    assert_close(snapshot.travel_tolerance, 0.1);
+    let shell = snapshot.magnetic_shell.as_ref().expect("shell");
+    assert_close(shell.floor, -4.0);
+    let tower = shell.gasket_tower.as_ref().expect("tower");
+    assert_close(tower.inner, 0.5);
+    assert_close(tower.width, 2.0);
+    assert_close(tower.extra_length, 1.0);
+    assert_eq!(tower.z_band, (1.0, 3.0));
+}
