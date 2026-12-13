@@ -124,6 +124,7 @@ pub(crate) fn item_kind(
         PlacementItem::Mount { .. } => "Suspension mount",
         PlacementItem::GasketSupport { .. } => "Gasket support",
         PlacementItem::MagneticRail { .. } => "Magnetic rail",
+        PlacementItem::Battery { .. } => "Battery",
     }
 }
 
@@ -217,7 +218,7 @@ fn item_length(item: &PlacementItem) -> Option<f64> {
     match item {
         PlacementItem::MagneticRail { rail } => Some(rail.length),
         PlacementItem::GasketSupport { support } => Some(support.length),
-        PlacementItem::Mount { .. } => None,
+        PlacementItem::Mount { .. } | PlacementItem::Battery { .. } => None,
     }
 }
 

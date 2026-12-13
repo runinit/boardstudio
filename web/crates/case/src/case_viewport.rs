@@ -660,6 +660,7 @@ fn CaseViewportStage(
                             crate::case_live_preview::mag_rail_land_proxy_id(&rail.id),
                         ]
                     }
+                    boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementItem::Battery { .. } => Vec::new(),
                 })
                 .unwrap_or_default();
         (Some(Rc::new(buffers)), callout, companion, selected)

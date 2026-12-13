@@ -7,7 +7,8 @@ use crate::test_support::{
     pair_construction_fixture, part_at, pose, rect_points as rect, rectangle, switch_document,
 };
 use boardstudio_model::mechanical::change::{
-    GasketSupportChange, MagneticRailChange, MechanicalTarget, MountChange, PairChange,
+    BatteryChange, GasketSupportChange, MagneticRailChange, MechanicalTarget, MountChange,
+    PairChange,
 };
 use serde_json::json;
 
@@ -2901,5 +2902,220 @@ fn discrete_magnet_snap_and_site_check_stay_scoped_to_mounts_own_region_in_split
         !recompiled.generation_blocked,
         "{:?}",
         recompiled.diagnostics
+    );
+}
+
+// Wave 3B-Prep: first-class battery placement item.
+
+fn cell(at: Vec2, cable_exit: Vec2) -> MechanicalBattery {
+    MechanicalBattery {
+        cable_width: None,
+        size: Vec3 {
+            x: 30.0,
+            y: 12.0,
+            z: 3.0,
+        },
+        at,
+        cable_exit,
+        angle_deg: 0.0,
+        recess_in_wedge: true,
+        follow_underside: false,
+        preset: None,
+    }
+}
+
+#[test]
+fn battery_pose_moves_the_cell_rigidly_and_lowers_to_one_set_placement() {
+    let base = draft([
+        (suspension("s1", v(10.0, 10.0)), true),
+        (
+            PlacementItem::Battery {
+                battery: cell(v(50.0, 30.0), v(70.0, 30.0)),
+            },
+            true,
+        ),
+    ]);
+    assert_eq!(base.get(BATTERY_ITEM_ID).map(|c| c.pinned), Some(true));
+    assert!(
+        base.commit_edits(&base, &board_target(), None)
+            .expect("placement edits")
+            .is_empty()
+    );
+
+    let mut next = base.clone();
+    assert!(
+        !next.remove(BATTERY_ITEM_ID),
+        "the battery is not removable"
+    );
+    assert!(next.set_battery_pose(v(40.0, 25.0), 450.0));
+    let moved = next.battery().expect("battery stays in the draft").clone();
+    assert_point(moved.at, v(40.0, 25.0));
+    assert_close(moved.angle_deg, 90.0);
+    // The +X cable exit 20 mm out turns to +Y and rides along with the cell.
+    assert_point(moved.cable_exit, v(40.0, 45.0));
+    assert_eq!(next.get("s1"), base.get("s1"));
+
+    let changes: Vec<_> = next
+        .commit_edits(&base, &board_target(), None)
+        .expect("placement edits")
+        .into_iter()
+        .map(|edit| edit.change)
+        .collect();
+    assert_eq!(
+        changes,
+        [MechanicalChange::Battery(BatteryChange::SetPlacement {
+            at: moved.at,
+            cable_exit: moved.cable_exit,
+            angle_deg: Some(moved.angle_deg),
+        })]
+    );
+
+    let mut bare = draft([(suspension("s1", v(10.0, 10.0)), true)]);
+    assert!(!bare.set_battery_pose(v(1.0, 1.0), 0.0));
+    let mut invalid = base.clone();
+    assert!(!invalid.set_battery_pose(v(f64::NAN, 1.0), 0.0));
+    assert_eq!(invalid, base);
+}
+
+#[test]
+fn battery_geometry_is_flat_below_the_pcb_or_posed_on_the_sloped_floor() {
+    let flat = PlacementItem::Battery {
+        battery: cell(v(50.0, 30.0), v(70.0, 30.0)),
+    };
+    let evaluator = evaluator(snapshot(), &empty_document());
+    let Some(PlacementGeometry::Battery(geometry)) = evaluator.geometry(&flat) else {
+        panic!("flat battery geometry");
+    };
+    assert_eq!(geometry.board_id, "board");
+    assert_eq!(geometry.pose, None);
+    assert_eq!(geometry.z_band, (-4.6, -1.6));
+    let (low, high) = points_bounds(&geometry.footprint);
+    assert_point(low, v(35.0, 24.0));
+    assert_point(high, v(65.0, 36.0));
+
+    let mut sloped_snapshot = snapshot();
+    let plane = crate::mechanical::SlopedUnderside::from_typing_angle(6.0, v(0.0, 0.0), -8.0)
+        .expect("typing angle");
+    sloped_snapshot.battery_sloped_plane = Some(plane);
+    let sloped_cell = MechanicalBattery {
+        follow_underside: true,
+        angle_deg: 30.0,
+        ..cell(v(50.0, 30.0), v(70.0, 30.0))
+    };
+    let sloped = PlacementItem::Battery {
+        battery: sloped_cell.clone(),
+    };
+    let evaluator = PlacementEvaluator::from_snapshot(
+        sloped_snapshot,
+        &empty_document(),
+        &edit_configuration(),
+    );
+    let Some(PlacementGeometry::Battery(geometry)) = evaluator.geometry(&sloped) else {
+        panic!("sloped battery geometry");
+    };
+    let pose = geometry.pose.expect("sloped pose");
+    pose.validate().expect("rigid battery pose");
+    assert_eq!(
+        pose,
+        plane.battery_pose_on_floor(&sloped_cell, plane.height_at(sloped_cell.at))
+    );
+    let (z0, z1) = geometry.z_band;
+    assert!(z0 < pose.origin.z && pose.origin.z < z1, "{z0} {z1}");
+}
+
+#[test]
+fn battery_evaluation_reports_crossed_case_walls_and_components() {
+    let mut snapshot = snapshot();
+    snapshot.keepouts = vec![keepout(
+        "u1",
+        KeepoutKind::ComponentBody,
+        rect(48.0, 28.0, 52.0, 32.0),
+        (-3.0, -1.6),
+    )];
+    let mut evaluator = evaluator(snapshot, &empty_document());
+    let mut draft = draft([(
+        PlacementItem::Battery {
+            battery: cell(v(50.0, 30.0), v(70.0, 30.0)),
+        },
+        true,
+    )]);
+    let inside = evaluator.evaluate_draft(&draft);
+    assert_eq!(inside.len(), 1);
+    assert_eq!(inside[0].item_id, BATTERY_ITEM_ID);
+    assert!(matches!(
+        inside[0].geometry,
+        Some(PlacementGeometry::Battery(_))
+    ));
+    assert!(
+        inside[0]
+            .obstacles
+            .iter()
+            .any(|obstacle| obstacle.blocker_id == "u1" && !obstacle.near),
+        "{:?}",
+        inside[0].obstacles
+    );
+
+    assert!(draft.set_battery_pose(v(95.0, 30.0), 0.0));
+    let item = draft.get(BATTERY_ITEM_ID).unwrap().item.clone();
+    let crossing = evaluator.evaluate_item(&draft, &item);
+    assert!(
+        crossing
+            .obstacles
+            .iter()
+            .any(|obstacle| obstacle.kind == PlacementObstacleKind::CaseWall && !obstacle.near),
+        "{:?}",
+        crossing.obstacles
+    );
+}
+
+#[test]
+fn resolved_battery_edits_round_trip_without_disturbing_other_hardware() {
+    let (mut document, contours) = crate::test_support::rectangle_gasket_fixture();
+    let board_id = document.boards[0].id.clone();
+    let config = document.mechanical.as_mut().unwrap();
+    config.battery = Some(cell(v(60.0, 40.0), v(80.0, 40.0)));
+    let assembly = crate::mechanical::resolve(&document, &contours);
+    let config = document.mechanical.clone().unwrap();
+    let base = PlacementDraft::from_resolved(&config, &assembly);
+    assert_eq!(base.battery(), config.battery.as_ref());
+    assert_eq!(base.get(BATTERY_ITEM_ID).map(|c| c.pinned), Some(true));
+
+    let mut next = base.clone();
+    assert!(next.set_battery_pose(v(62.0, 38.0), -15.0));
+    let edits = next
+        .commit_edits(
+            &base,
+            &MechanicalTarget::Board {
+                board_id: board_id.clone(),
+            },
+            None,
+        )
+        .expect("placement edits");
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    apply_batch_with_ledger(
+        &mut document,
+        &[BoardContours {
+            board_id,
+            contours: contours.clone(),
+        }],
+        &edits,
+        &MechanicalIdentityLedger::default(),
+    )
+    .expect("battery placement applies");
+    let applied = document.mechanical.as_ref().unwrap();
+    assert_eq!(applied.battery.as_ref(), next.battery());
+    assert_eq!(applied.mounts, config.mounts);
+    assert_eq!(applied.closure_mounts, config.closure_mounts);
+    assert_eq!(applied.gasket_supports, config.gasket_supports);
+    assert_eq!(applied.magnetic_rails, config.magnetic_rails);
+
+    let reopened =
+        PlacementDraft::from_resolved(applied, &crate::mechanical::resolve(&document, &contours));
+    assert_eq!(reopened.battery(), next.battery());
+    assert!(
+        next.commit_edits(&reopened, &board_target(), None)
+            .expect("placement edits")
+            .iter()
+            .all(|edit| !matches!(edit.change, MechanicalChange::Battery(_)))
     );
 }

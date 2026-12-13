@@ -683,6 +683,9 @@ fn handle_end(
                     Some(PlacementItem::MagneticRail { .. }) => {
                         "Selected magnetic rail \u{2014} drag to move or edit length."
                     }
+                    Some(PlacementItem::Battery { .. }) => {
+                        "Selected battery \u{2014} drag to move."
+                    }
                     Some(PlacementItem::Mount { .. }) | None => {
                         "Selected mount \u{2014} drag to move."
                     }

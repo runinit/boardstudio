@@ -183,6 +183,8 @@ pub(crate) fn project_placement_handles(
                 handle.invalid = invalid || rail.fit_error.is_some();
                 handles.push(handle);
             }
+            // Battery handles come from the configuration below.
+            PlacementItem::Battery { .. } => {}
         }
     }
     if let Some(battery) = &configuration.battery

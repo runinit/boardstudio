@@ -1258,6 +1258,7 @@ fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> Pl
                 ..rail.clone()
             })
         }
+        PlacementGeometry::Battery(battery) => PlacementGeometry::Battery(battery.clone()),
     }
 }
 
@@ -1482,6 +1483,7 @@ fn proxy_descriptors(
             }
             out
         }
+        PlacementGeometry::Battery(_) => Vec::new(),
     }
 }
 
@@ -1554,6 +1556,7 @@ fn describe_geometry(
             };
             build_magnetic_rail_meshes(ids, rail)
         }
+        PlacementGeometry::Battery(_) => Vec::new(),
     }
 }
 
@@ -1572,6 +1575,7 @@ fn current_pose_for(geometry: &PlacementGeometry) -> CachedProxyPose {
             at: rail.channel_center,
             rotation: rail.tangent.y.atan2(rail.tangent.x).to_degrees(),
         }),
+        PlacementGeometry::Battery(battery) => CachedProxyPose::Translation(battery.battery.at),
     }
 }
 

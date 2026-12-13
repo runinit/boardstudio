@@ -639,7 +639,9 @@ impl PlacementDraftController {
             .iter()
             .filter_map(|candidate| match &candidate.item {
                 PlacementItem::GasketSupport { support } => Some(support.clone()),
-                PlacementItem::Mount { .. } | PlacementItem::MagneticRail { .. } => None,
+                PlacementItem::Mount { .. }
+                | PlacementItem::MagneticRail { .. }
+                | PlacementItem::Battery { .. } => None,
             })
             .collect();
         let next_supports = match resize_gasket_support(valid_len, item_id, &current_supports) {
@@ -994,7 +996,9 @@ impl PlacementDraftController {
                     .iter()
                     .filter_map(|candidate| match &candidate.item {
                         PlacementItem::GasketSupport { support } => Some(support.clone()),
-                        PlacementItem::Mount { .. } | PlacementItem::MagneticRail { .. } => None,
+                        PlacementItem::Mount { .. }
+                        | PlacementItem::MagneticRail { .. }
+                        | PlacementItem::Battery { .. } => None,
                     })
                     .collect();
                 let next_supports =
@@ -1043,6 +1047,9 @@ impl PlacementDraftController {
                 session
                     .draft
                     .place(PlacementItem::MagneticRail { rail: next });
+            }
+            PlacementItem::Battery { battery } => {
+                session.draft.set_battery_pose(point, battery.angle_deg);
             }
         }
         session.re_evaluate();

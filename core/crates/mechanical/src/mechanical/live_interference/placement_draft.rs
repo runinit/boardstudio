@@ -1,7 +1,7 @@
 //! Interactive hardware placement draft evaluation (Wave UI-4b).
 //!
 //! A [`PlacementDraft`] is the uncommitted set of mounts, magnetic closures,
-//! and gasket supports the Case placement tool edits. [`PlacementEvaluator`] reuses the
+//! gasket supports, and the battery cell the Case placement tool edits. [`PlacementEvaluator`] reuses the
 //! live clearance snapshot (the compiler's exact keepout sequence) to return,
 //! per pointer move, full-size 3D preview descriptors and obstacles attributed
 //! to the exact obstructing part ("USB-C opening", "PCB", "controller", "plate
@@ -35,16 +35,24 @@ use crate::mechanical::gasket::{
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::mechanical::pair;
+use crate::mechanical::part_geometry::{
+    battery_local_frame, effective_battery_envelope, rotated_battery_exit,
+};
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
 use boardstudio_model::mechanical::change::{
-    GasketSupportChange, MagneticRailChange, MechanicalChange, MechanicalEdit, MechanicalTarget,
-    MountChange, MountCollection, PairChange,
+    BatteryChange, GasketSupportChange, MagneticRailChange, MechanicalChange, MechanicalEdit,
+    MechanicalTarget, MountChange, MountCollection, PairChange,
 };
 
 /// Minimum spacing between two same-kind draft items, matching the live
 /// evaluator's peer-mount gap (`move_case_mount`).
 const PEER_GAP_MM: f64 = 0.5;
+
+/// Draft id of the board's single battery cell. `MechanicalBattery` carries no
+/// id of its own; this matches the live-interference `"battery"` target and
+/// keepout owner and the 3D scene's `"battery"` body.
+pub const BATTERY_ITEM_ID: &str = "battery";
 
 /// Metric screw size implied by a mount's clearance hole, using the same
 /// thresholds as the joint compiler's `screw_thread_diameter`.
@@ -96,6 +104,10 @@ pub enum PlacementItem {
     MagneticRail {
         rail: ResolvedMagneticRail,
     },
+    /// The board's battery cell; always pinned, never regenerated.
+    Battery {
+        battery: MechanicalBattery,
+    },
 }
 
 impl PlacementItem {
@@ -104,6 +116,7 @@ impl PlacementItem {
             Self::Mount { mount, .. } => &mount.id,
             Self::GasketSupport { support } => &support.id,
             Self::MagneticRail { rail } => &rail.id,
+            Self::Battery { .. } => BATTERY_ITEM_ID,
         }
     }
 
@@ -112,6 +125,7 @@ impl PlacementItem {
             Self::Mount { mount, .. } => mount.at,
             Self::GasketSupport { support } => support.at,
             Self::MagneticRail { rail } => rail.at,
+            Self::Battery { battery } => battery.at,
         }
     }
 
@@ -125,6 +139,9 @@ impl PlacementItem {
                 support: support.clone(),
             },
             Self::MagneticRail { rail } => DragTarget::MagneticRail { rail: rail.clone() },
+            Self::Battery { battery } => DragTarget::Battery {
+                battery: battery.clone(),
+            },
         }
     }
 }
@@ -217,12 +234,29 @@ pub struct MagneticRailGeometry {
     pub land_z_band: (f64, f64),
 }
 
+/// Full-size battery cell for 3D preview, built by the shared
+/// `battery_mesh` builder from `battery` and `pose`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatteryProxyGeometry {
+    pub board_id: String,
+    pub battery: MechanicalBattery,
+    /// Plan-view cell envelope (tilt-projected when `pose` is `Some`).
+    pub footprint: Vec<Vec2>,
+    /// Flat cells hang `size.z` below the PCB bottom, as the live lowering
+    /// tests them; sloped cells span their posed corners.
+    pub z_band: (f64, f64),
+    /// Exact sloped pose from `LivePlacementContext::battery_underside_plane` when
+    /// `battery.recess_in_wedge && battery.follow_underside`; `None` for flat cells.
+    pub pose: Option<Pose3>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlacementGeometry {
     ScrewBore(ScrewBoreGeometry),
     GasketSolid(GasketSolidGeometry),
     MagnetPocket(MagnetPocketGeometry),
     MagneticRail(MagneticRailGeometry),
+    Battery(BatteryProxyGeometry),
 }
 
 impl PlacementGeometry {
@@ -236,6 +270,7 @@ impl PlacementGeometry {
                 Some(pin) => (&[], Some((pin.pin_at, pin.bulb_radius))),
                 None => (&solid.footprint, None),
             },
+            Self::Battery(battery) => (&battery.footprint, None),
         }
     }
 
@@ -248,6 +283,7 @@ impl PlacementGeometry {
                 pocket.upper_z_band.1,
             ),
             Self::MagneticRail(rail) => (rail.land_z_band.0, rail.upper_z_band.1),
+            Self::Battery(battery) => battery.z_band,
         }
     }
 }
@@ -433,6 +469,20 @@ impl MirrorPartner {
                     ..rail.clone()
                 },
             },
+            PlacementItem::Battery { battery } => {
+                let (x_axis, _) = battery_local_frame(battery.angle_deg);
+                let x_axis = pair::forward_vector(self.mapping, x_axis);
+                PlacementItem::Battery {
+                    battery: MechanicalBattery {
+                        at: self.project_point(battery.at),
+                        cable_exit: self.project_point(battery.cable_exit),
+                        angle_deg: normalize_battery_angle_deg(
+                            x_axis.y.atan2(x_axis.x).to_degrees(),
+                        ),
+                        ..battery.clone()
+                    },
+                }
+            }
         }
     }
 
@@ -459,6 +509,8 @@ impl MirrorPartner {
                 }
                 (MechanicalFeatureKind::MagneticRail, rail.id.clone())
             }
+            // The battery is a per-half cell, not a paired feature.
+            PlacementItem::Battery { .. } => return None,
         };
         let partner_id = match self.feature_links.get(&key) {
             Some(link) if !link.linked => return None,
@@ -471,6 +523,7 @@ impl MirrorPartner {
                 PlacementItem::Mount { mount, .. } => id.clone_into(&mut mount.id),
                 PlacementItem::GasketSupport { support } => id.clone_into(&mut support.id),
                 PlacementItem::MagneticRail { rail } => id.clone_into(&mut rail.id),
+                PlacementItem::Battery { .. } => {}
             }
         }
         Some(projected)
@@ -597,6 +650,12 @@ impl PlacementDraft {
                 item: PlacementItem::MagneticRail { rail: rail.clone() },
             }
         }));
+        candidates.extend(config.battery.iter().map(|battery| PlacementCandidate {
+            item: PlacementItem::Battery {
+                battery: battery.clone(),
+            },
+            pinned: true,
+        }));
         Self {
             candidates,
             removed_rails: config
@@ -685,13 +744,13 @@ impl PlacementDraft {
     }
 
     /// Removes `id` from the draft. Removed magnetic rails are recorded with
-    /// `suppressed: true` so committing suppresses auto-fill on that run.
+    /// `suppressed: true` so committing suppresses auto-fill on that run. The
+    /// battery is never removed: disabling it is a battery setting, not a
+    /// placement edit.
     pub fn remove(&mut self, id: &str) -> bool {
-        let Some(index) = self
-            .candidates
-            .iter()
-            .position(|candidate| candidate.item.id() == id)
-        else {
+        let Some(index) = self.candidates.iter().position(|candidate| {
+            candidate.item.id() == id && !matches!(candidate.item, PlacementItem::Battery { .. })
+        }) else {
             return false;
         };
         let removed = self.candidates.remove(index);
@@ -715,6 +774,38 @@ impl PlacementDraft {
                 None => self.removed_rails.push(anchor),
             }
         }
+        true
+    }
+
+    /// The draft's battery cell, when the configuration has one.
+    pub fn battery(&self) -> Option<&MechanicalBattery> {
+        self.candidates
+            .iter()
+            .find_map(|candidate| match &candidate.item {
+                PlacementItem::Battery { battery } => Some(battery),
+                _ => None,
+            })
+    }
+
+    /// Moves the battery cell to `at` and turns it to `angle_deg`, carrying
+    /// the cable exit rigidly with the cell. Returns `false` (and leaves the
+    /// draft unchanged) when the draft has no battery or the pose is not finite.
+    pub fn set_battery_pose(&mut self, at: Vec2, angle_deg: f64) -> bool {
+        if !at.is_finite() || !angle_deg.is_finite() {
+            return false;
+        }
+        let Some(mut battery) = self.battery().cloned() else {
+            return false;
+        };
+        let angle_deg = normalize_battery_angle_deg(angle_deg);
+        battery.cable_exit = rotated_battery_exit(&battery, angle_deg);
+        battery.angle_deg = angle_deg;
+        battery.cable_exit = Vec2 {
+            x: battery.cable_exit.x + (at.x - battery.at.x),
+            y: battery.cable_exit.y + (at.y - battery.at.y),
+        };
+        battery.at = at;
+        self.place(PlacementItem::Battery { battery });
         true
     }
 
@@ -842,8 +933,11 @@ impl PlacementDraft {
             .cloned()
             .collect();
         let snapshot = &evaluator.snapshot;
+        // The battery already participates as a snapshot keepout; keep it out
+        // of the peer-spacing set so seeding it leaves suggestions unchanged.
         let pinned_geometry: Vec<_> = pinned
             .iter()
+            .filter(|candidate| !matches!(candidate.item, PlacementItem::Battery { .. }))
             .map(|candidate| {
                 let target = candidate.item.drag_target();
                 (
@@ -915,7 +1009,8 @@ impl PlacementDraft {
     /// changed collection (each closure carrying its recorded kind and region),
     /// then one `SetGasketSupportPlacement` per moved support (with its linked
     /// partner's anchor when the partner is in the draft), followed by any
-    /// change to the authored rail anchors. Commit the result
+    /// change to the authored rail anchors, then one battery `SetPlacement`
+    /// when the cell moved or turned. Commit the result
     /// as one batch so Apply is a single revision and a single Undo step.
     ///
     /// Errors when a closure item has no recorded identity and the architecture
@@ -1047,6 +1142,18 @@ impl PlacementDraft {
         if !upserts.is_empty() {
             edits.push(edit(MechanicalChange::MagneticRail(
                 MagneticRailChange::SetPlacement { rails: upserts },
+            )));
+        }
+        if let (Some(battery), Some(known)) = (self.battery(), base.battery())
+            && (battery.at, battery.cable_exit, battery.angle_deg)
+                != (known.at, known.cable_exit, known.angle_deg)
+        {
+            edits.push(edit(MechanicalChange::Battery(
+                BatteryChange::SetPlacement {
+                    at: battery.at,
+                    cable_exit: battery.cable_exit,
+                    angle_deg: Some(battery.angle_deg),
+                },
             )));
         }
         Ok(edits)
@@ -1586,6 +1693,9 @@ impl PlacementEvaluator {
                     tadpole,
                 }))
             }
+            PlacementItem::Battery { battery } => {
+                battery_proxy_geometry(snapshot, battery, board_id).map(PlacementGeometry::Battery)
+            }
         }
     }
 
@@ -1962,6 +2072,50 @@ impl PlacementEvaluator {
             },
         }
     }
+}
+
+/// Battery preview geometry: the sloped pose sits the cell on the compiled
+/// pocket floor (`battery_underside_plane` lifted by its floor offset), exactly
+/// as the wedge compiler's `battery_pose_on_floor` does.
+fn battery_proxy_geometry(
+    snapshot: &LiveClearanceSnapshot,
+    battery: &MechanicalBattery,
+    board_id: &str,
+) -> Option<BatteryProxyGeometry> {
+    if !battery.at.is_finite()
+        || !battery.cable_exit.is_finite()
+        || !battery.angle_deg.is_finite()
+        || ![battery.size.x, battery.size.y, battery.size.z]
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
+    {
+        return None;
+    }
+    let sloped = (battery.recess_in_wedge && battery.follow_underside)
+        .then_some(snapshot.battery_sloped_plane.as_ref())
+        .flatten();
+    let pose =
+        sloped.map(|plane| plane.battery_pose_on_floor(battery, plane.height_at(battery.at)));
+    let z_band = match &pose {
+        Some(pose) => {
+            let half_z = 0.5 * battery.size.x * pose.x_axis.z.abs()
+                + 0.5 * battery.size.y * pose.y_axis.z.abs()
+                + 0.5 * battery.size.z * pose.z_axis.z.abs();
+            (pose.origin.z - half_z, pose.origin.z + half_z)
+        }
+        None => (snapshot.pcb_bottom - battery.size.z, snapshot.pcb_bottom),
+    };
+    let footprint = effective_battery_envelope(battery, sloped, 0.0);
+    if footprint.len() < 3 {
+        return None;
+    }
+    Some(BatteryProxyGeometry {
+        board_id: board_id.to_owned(),
+        battery: battery.clone(),
+        footprint,
+        z_band: valid_band(z_band)?,
+        pose,
+    })
 }
 
 fn align_mirrored_item_to_snapshot(
