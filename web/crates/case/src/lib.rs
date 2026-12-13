@@ -46,6 +46,7 @@ mod mechanical_fits;
 mod mechanical_layers;
 mod mechanical_profiles;
 pub mod mechanical_settings;
+pub(crate) mod parametric_preview;
 mod placement_types;
 pub mod workspace;
 /// The shared 3D viewer now lives in `ui-shared`; Case selection state and

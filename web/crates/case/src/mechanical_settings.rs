@@ -82,7 +82,7 @@ pub(crate) use state::{MechanicalSceneData, MechanicalSettingsSlot};
 pub(crate) use controls::{
     AXIS_X, AXIS_Y, Fields, SavePcbMountingHoles, Sender, attachment_port_options, dimension,
     finding_list, gasket_anchor, gasket_support_id, is_gasket_layer, method_options, number,
-    with_axis,
+    parametric_slider, with_axis,
 };
 use controls::{
     SettingsBanner, bottom_foam_toggle_patch, mount_label, plate_foam_toggle_patch,

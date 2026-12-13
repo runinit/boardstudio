@@ -1,4 +1,5 @@
 //! Reusable declarative inspector field molecules and primitive input wrappers.
+use crate::dom;
 use crate::ui::{
     button::{Button, ButtonVariant},
     checkbox::{Checkbox, CheckboxState},
@@ -11,6 +12,7 @@ use crate::ui::{
     },
     label::Label,
     select::{Select, SelectOption},
+    slider::Slider,
     switch::Switch,
 };
 use dioxus::prelude::*;
@@ -462,6 +464,181 @@ pub fn NumericField(
             }
         }),
     )
+}
+
+/// Snap a slider position onto the `step` grid and clamp into `[min, max]`.
+/// Non-finite positions settle on `min`; a non-positive step only clamps.
+/// Mirrors the arrow/Home/End/PageUp/PageDown rounding the slider primitives
+/// apply so previewed, committed, and displayed values always agree.
+pub fn clamp_slider_value(raw: f64, min: f64, max: f64, step: f64) -> f64 {
+    let clamped = if raw.is_finite() {
+        raw.clamp(min, max)
+    } else if raw > 0.0 {
+        max
+    } else {
+        min
+    };
+    if step.is_finite() && step > 0.0 {
+        ((clamped / step).round() * step).clamp(min, max)
+    } else {
+        clamped
+    }
+}
+
+/// One continuous slider scrub: `None` while the field matches the committed
+/// value, `Some(draft)` from the first previewed move until commit/cancel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScrubSession {
+    draft: Option<f64>,
+}
+
+impl ScrubSession {
+    /// Preview `value` against `committed`; returns true when the visible
+    /// draft changed (a new preview frame is due).
+    pub fn preview(&mut self, value: f64, committed: f64) -> bool {
+        let next = (value != committed).then_some(value);
+        let changed = self.draft != next;
+        self.draft = next;
+        changed
+    }
+
+    /// Take the scrub value for a single commit; `None` commits nothing.
+    pub fn commit(&mut self) -> Option<f64> {
+        self.draft.take()
+    }
+
+    /// Drop the scrub; returns true when a preview was active and the caller
+    /// must revert it.
+    pub fn cancel(&mut self) -> bool {
+        self.draft.take().is_some()
+    }
+
+    /// The value the controls display: the scrub draft over the committed one.
+    pub fn display(&self, committed: f64) -> f64 {
+        self.draft.unwrap_or(committed)
+    }
+}
+
+/// Continuous parametric slider: a [`Slider`] for scrubbing plus the existing
+/// [`NumericField`] for exact direct entry, sharing one [`ScrubSession`].
+///
+/// Pointer drags and arrow/Home/End/PageUp/PageDown keys preview through
+/// `on_preview` without committing; pointer release, `Enter`, or focus leaving
+/// the field commits the scrub exactly once through `on_commit`; `Escape`
+/// reverts through `on_cancel` (fired only while a scrub is dirty).
+/// Numeric entry commits through `on_commit` on `Enter`/blur. Zero
+/// `Closure::wrap`/`.forget()`; DOM access stays behind [`crate::dom`].
+#[component]
+pub fn ParametricSliderField(
+    label: String,
+    #[props(into, optional)] unit: Option<String>,
+    value: f64,
+    min: f64,
+    #[props(default = 100.0)] max: f64,
+    #[props(default = 1.0)] step: f64,
+    #[props(default = 3)] precision: usize,
+    #[props(into, optional)] disabled_reason: Option<String>,
+    #[props(into, optional)] id: Option<String>,
+    #[props(into, optional)] aria_label: Option<String>,
+    #[props(into, optional)] description: Option<String>,
+    on_preview: EventHandler<f64>,
+    on_commit: EventHandler<f64>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let disabled = disabled_reason.is_some();
+    let mut session = use_signal(ScrubSession::default);
+    let mut escape_guard = use_signal(|| None::<crate::DomEventListener>);
+    let container = use_hook(|| Rc::new(std::cell::RefCell::new(None::<dom::Element>)));
+    let shown = session().display(value);
+    let slider_label = aria_label
+        .clone()
+        .unwrap_or_else(|| format!("{label} slider"));
+    let do_commit = use_callback(move |_| {
+        if let Some(next) = session.with_mut(|session| session.commit()) {
+            on_commit.call(next);
+        }
+    });
+    let do_cancel = use_callback(move |_| {
+        if session.with_mut(|session| session.cancel()) {
+            on_cancel.call(());
+        }
+    });
+    let dirty = session().display(value) != value;
+    use_effect(use_reactive((&dirty,), move |(dirty,)| {
+        escape_guard.set(
+            dirty
+                .then(|| dom::on_escape_key(move || do_cancel.call(())))
+                .flatten(),
+        );
+    }));
+    let mounted_container = container.clone();
+    rsx! {
+        div {
+            class: "gap-1 min-w-0",
+            onmounted: move |data| {
+                *mounted_container.borrow_mut() = dom::mounted_element(&data);
+            },
+            onfocusout: move |event: FocusEvent| {
+                // Commit a scrub only when focus truly leaves the field; moves
+                // between the slider thumb and the numeric input keep it alive.
+                let outside = dom::focus_related_target(&event).is_none_or(|next| {
+                    container
+                        .borrow()
+                        .as_ref()
+                        .is_none_or(|root| !dom::contains(root, &next))
+                });
+                if outside {
+                    do_commit.call(());
+                }
+            },
+            onpointerup: move |_| do_commit.call(()),
+            onpointercancel: move |_| do_commit.call(()),
+            onkeydown: move |event: KeyboardEvent| {
+                match event.key() {
+                    Key::Enter => do_commit.call(()),
+                    Key::Escape => {
+                        event.prevent_default();
+                        do_cancel.call(());
+                    }
+                    _ => {}
+                }
+            },
+            Slider {
+                label: slider_label,
+                min,
+                max,
+                step,
+                value: Some(shown),
+                disabled,
+                on_value_change: move |position: f64| {
+                    let next = clamp_slider_value(position, min, max, step);
+                    if session.with_mut(|session| session.preview(next, value))
+                    {
+                        on_preview.call(next);
+                    }
+                },
+            }
+            NumericField {
+                label: label.clone(),
+                unit,
+                value: shown,
+                min: Some(min),
+                max: Some(max),
+                step: Some(step),
+                precision,
+                disabled_reason,
+                id,
+                aria_label,
+                description,
+                on_commit: move |next: f64| {
+                    session.with_mut(|session| {
+                        session.commit();
+                    });
+                    on_commit.call(next);
+                },
+            }
+        }
+    }
 }
 
 /// Numeric draft whose owner applies it together with other fields.
@@ -1742,5 +1919,137 @@ mod color_swatch_picker_tests {
         let custom_edits = dom.render_immediate_to_vec().edits;
         let custom_classes = collect_attrs(&custom_edits, "class");
         assert!(custom_classes.contains(&"od-swatch od-swatch-custom is-active".to_owned()));
+    }
+}
+
+/// Slider step/clamp math plus the [`ScrubSession`] commit/cancel state
+/// machine behind [`ParametricSliderField`]: keyboard targets (arrows,
+/// Home/End, PageUp/PageDown) flow through [`clamp_slider_value`], and only a
+/// dirty scrub commits once or cancels.
+#[cfg(test)]
+mod parametric_slider_tests {
+    use super::*;
+
+    fn arrow_target(current: f64, direction: f64, min: f64, max: f64, step: f64) -> f64 {
+        clamp_slider_value(current + direction * step, min, max, step)
+    }
+
+    fn page_target(current: f64, direction: f64, min: f64, max: f64, step: f64) -> f64 {
+        clamp_slider_value(current + direction * 10.0 * step, min, max, step)
+    }
+
+    #[test]
+    fn arrow_steps_snap_and_clamp_into_range() {
+        assert_eq!(arrow_target(5.0, 1.0, 0.0, 15.0, 0.5), 5.5);
+        assert_eq!(arrow_target(5.0, -1.0, 0.0, 15.0, 0.5), 4.5);
+        // Off-grid drag positions snap before preview/commit.
+        assert_eq!(clamp_slider_value(5.26, 0.0, 15.0, 0.5), 5.5);
+        assert_eq!(clamp_slider_value(5.24, 0.0, 15.0, 0.5), 5.0);
+        // Ends stay pinned: arrows past the bounds hold.
+        assert_eq!(arrow_target(15.0, 1.0, 0.0, 15.0, 0.5), 15.0);
+        assert_eq!(arrow_target(0.0, -1.0, 0.0, 15.0, 0.5), 0.0);
+    }
+
+    #[test]
+    fn home_end_and_page_keys_land_on_snapped_bounds() {
+        // Home/End are plain bounds.
+        assert_eq!(
+            clamp_slider_value(f64::NEG_INFINITY, -20.0, 20.0, 0.5),
+            -20.0
+        );
+        assert_eq!(clamp_slider_value(f64::INFINITY, -20.0, 20.0, 0.5), 20.0);
+        // PageUp/PageDown move ten steps and snap back onto the grid.
+        assert_eq!(page_target(0.0, 1.0, -20.0, 20.0, 0.5), 5.0);
+        assert_eq!(page_target(17.0, 1.0, -20.0, 20.0, 0.5), 20.0);
+        assert_eq!(page_target(-17.0, -1.0, -20.0, 20.0, 0.5), -20.0);
+        // A max off the step grid (bezel 8.0 of 0..25 x 0.5 is on-grid;
+        // emulate an off-grid cap) still clamps after rounding.
+        assert_eq!(clamp_slider_value(25.04, 0.0, 25.0, 0.5), 25.0);
+    }
+
+    #[test]
+    fn non_finite_and_degenerate_steps_settle_safely() {
+        assert_eq!(clamp_slider_value(f64::NAN, 1.0, 40.0, 0.5), 1.0);
+        assert_eq!(clamp_slider_value(5.0, 1.0, 40.0, 0.0), 5.0);
+        assert_eq!(clamp_slider_value(99.0, 1.0, 40.0, -0.5), 40.0);
+    }
+
+    #[test]
+    fn scrub_session_previews_once_commits_once_and_cancels() {
+        let mut session = ScrubSession::default();
+        // A scrub away from committed opens a dirty draft and reports change.
+        assert!(session.preview(5.5, 5.0));
+        assert_eq!(session.display(5.0), 5.5);
+        // Repeating the same position reports no change (no extra frame).
+        assert!(!session.preview(5.5, 5.0));
+        // Dragging back onto the committed value clears the draft silently.
+        assert!(session.preview(5.0, 5.0));
+        assert_eq!(session.display(5.0), 5.0);
+        // Escape on a clean field cancels nothing.
+        assert!(!session.cancel());
+        // A fresh scrub commits exactly once, then commits nothing.
+        assert!(session.preview(6.0, 5.0));
+        assert_eq!(session.commit(), Some(6.0));
+        assert_eq!(session.commit(), None);
+        // Escape after commit cancels nothing.
+        assert!(!session.cancel());
+        // A scrub cancelled mid-drag reports the revert exactly once.
+        assert!(session.preview(7.0, 5.0));
+        assert!(session.cancel());
+        assert!(!session.cancel());
+        assert_eq!(session.display(5.0), 5.0);
+    }
+
+    #[test]
+    fn parametric_field_renders_slider_and_numeric_with_shared_label() {
+        #[derive(Clone)]
+        struct Previews(Rc<std::cell::RefCell<Vec<f64>>>);
+        #[derive(Clone)]
+        struct Commits(Rc<std::cell::RefCell<Vec<f64>>>);
+
+        #[component]
+        fn Probe() -> Element {
+            let previews = use_context::<Previews>();
+            let commits = use_context::<Commits>();
+            rsx! {
+                ParametricSliderField {
+                    label: "Wall thickness".to_owned(),
+                    unit: "mm",
+                    value: 2.0,
+                    min: 0.001,
+                    max: 50.0,
+                    step: 0.1,
+                    on_preview: move |next| previews.0.borrow_mut().push(next),
+                    on_commit: move |next| commits.0.borrow_mut().push(next),
+                    on_cancel: move |_| {},
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(Probe);
+        dom.provide_root_context(Previews(Rc::new(
+            std::cell::RefCell::new(Vec::<f64>::new()),
+        )));
+        dom.provide_root_context(Commits(Rc::new(std::cell::RefCell::new(Vec::<f64>::new()))));
+        let edits = dom.rebuild_to_vec().edits;
+        let labels: Vec<String> = edits
+            .iter()
+            .filter_map(|edit| match edit {
+                dioxus_core::Mutation::SetAttribute {
+                    name: "aria-label",
+                    value: dioxus_core::AttributeValue::Text(label),
+                    ..
+                } => Some(label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.iter().any(|label| label == "Wall thickness slider"),
+            "slider carries an accessible label, got {labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label == "Wall thickness"),
+            "numeric input keeps the visible label, got {labels:?}"
+        );
     }
 }
