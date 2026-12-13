@@ -42,11 +42,17 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
   owned files while keeping the shared definition intact so every worktree compiles
   independently; the coordinator deletes dead shared modules and wires shared contexts
   once all lanes merge.
+- **Pre-declare new submodule stubs in a prep commit:** When Lane A extracts a
+  new submodule of a parent file owned by Lane B (e.g., `placement_session.rs`
+  out of `case_viewport.rs`), declare `mod <submodule>;` + a 1-line placeholder in
+  the prior wave or prep commit before launching Wave N so both lanes stay
+  100% file-disjoint and merge cleanly.
 - **Preserve stable DOM IDs during UI restructures:** Keep existing focus,
   CSS-hook, and E2E IDs (`#m1-objects-panel`, `#m1-inspector-panel-content`,
   `#m1-workspace-panel`, `#m1-tab-Export`, `#m1-layout-*-trigger`) unless
   intentionally retiring their feature.
-- **Spread across providers (with quota fallback):** Call `orchestrator_capabilities` first and cap at 2–3 concurrent worktrees following `docs/agents/model-routing.md` (primary non-Claude pool: `antigravity` / `gemini-4-hydrogen`, `muse` / `muse-spark-1.3`, `acpRegistry_cmd` free models `meta/muse-ember` & `reflection/beam-contributor:free`, `deepseek/deepseek-v4.1-flash` fallback; reserve `claudeAgent` / `claude-opus-5-5` for hardest lanes & final reviews, and skip `Flint 1.1` on multi-file Rust refactors). If a provider hits 429/quota, fall back cleanly to an unused pool rather than blocking the wave.
+- **Spread across providers (with quota fallback & failed-429 cleanup):** Call `orchestrator_capabilities` first and cap at 2–3 concurrent worktrees following `docs/agents/model-routing.md` (primary non-Claude pool: `antigravity` / `gemini-4-hydrogen`, `muse` / `muse-spark-1.3`, `acpRegistry_cmd` free models `meta/muse-ember` & `reflection/beam-contributor:free`, `deepseek/deepseek-v4.1-flash` fallback; reserve `claudeAgent` / `claude-opus-5-5` for hardest lanes & final reviews, and skip `Flint 1.1` on multi-file Rust refactors). If a provider hits 429/quota, fall back cleanly to an unused pool rather than blocking the wave, and only prune the failed-429 orphaned `t3-*` worktree/branch **after** verifying `git -C <wt> status --short` is empty and HEAD matches the wave base (never touch dirty active sibling worktrees).
+- **Follow the plan's `--max-file-lines` caps without inventing tighter ones:** Copy the wave plan's exact caps into lane briefs rather than inventing tighter per-file splits, so delegates do not introduce glob imports (`::*`), `#[allow(unused_imports)]`, or line-golf compression just to satisfy an unspec'd line ceiling.
 - **Verifiable lane receipts & anti-polling:** Every worktree delegate MUST leave a clean committed worktree (`git status --short` empty) and return exact test command + exit code + passed test counts (never prose-only summaries). Coordinators MUST NOT wake on repeated empty polling turns — wait for completion notifications, and only inspect once via `t3_thread_read` if a lane exceeds ~30 min with no commit.
 - **Avoid unnecessary foundational-crate churn:** Do not edit foundational crates
   (`web/crates/ui-primitives`, `core/crates/mechanical-base`) across separate
@@ -82,9 +88,11 @@ parallel `delegate_task` (`isolation: "worktree"`) lanes.
      `python3 scripts/build-web.py --bench` (or `python3 scripts/check.py bench-build`,
      thin LTO `[profile.wasm-bench]`), reserving fat-LTO `scripts/build-web.py` /
      `check.py release` strictly for shipping and WASM size gates.
-   - Note: if `cad/` sources changed, `check.py quick` skips `build` and
-     `test-cad-provider.py` will fail with `CAD WEB package is stale`—run
-     `python3 scripts/build-web.py --providers-only` before `quick`, or
+   - Note: fresh git worktrees lack gitignored WASM providers (`cad/wasm/pkg` and
+     `web/assets/renderer/`), and if `cad/` sources changed, `check.py quick` skips
+     `build` and `test-cad-provider.py` will fail with `CAD WEB package is stale`—run
+     `python3 scripts/build-web.py --providers-only --fast` once in a new worktree (or
+     `--providers-only` after `cad/` changes) before `browser` / `quick`, or run
      `python3 scripts/check.py build browser`.
 4. Before fast-forwarding `dev` (or any target branch), inspect
    `git worktree list` to verify whether `dev` is checked out in another
