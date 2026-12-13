@@ -579,6 +579,7 @@ impl PlacementDraftController {
     /// Clear an out-of-scope or un-restored session without restoring view on the wrong scope.
     pub(crate) fn clear_silent(mut self) {
         self.session.set(None);
+        self.instant.set(None);
         self.last_error.set(None);
         self.length_error.set(None);
         self.rail_length_error.set(None);

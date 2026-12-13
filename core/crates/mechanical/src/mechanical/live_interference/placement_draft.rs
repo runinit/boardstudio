@@ -25,7 +25,7 @@ use super::types::{
     BLOCKER_CASE_HOLE, DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference,
     MarkerPose, case_wall_label, is_magnet_mount, magnetic_fit_label, magnetic_min_wall, mount_top,
 };
-use crate::geometry2d::{add, inside_outline, point_ring_distance, scale};
+use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds, scale};
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
 use crate::mechanical::gasket::{
@@ -36,7 +36,8 @@ use crate::mechanical::inputs::MechanicalInputs;
 use crate::mechanical::keepouts::{KeepoutKind, mount_radius, mount_z_band};
 use crate::mechanical::pair;
 use crate::mechanical::part_geometry::{
-    battery_local_frame, effective_battery_envelope, rotated_battery_exit,
+    battery_local_frame, effective_battery_envelope, effective_battery_keepout,
+    rotated_battery_exit,
 };
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
@@ -1295,6 +1296,9 @@ impl ObstacleLabels {
     }
 }
 
+/// A keepout's XY ring and its bounds.
+type KeepoutFootprint = (Vec<Vec2>, (Vec2, Vec2));
+
 /// Real-time evaluator for one accepted `(scope, revision)`.
 #[derive(Clone, Debug)]
 pub struct PlacementEvaluator {
@@ -1699,6 +1703,43 @@ impl PlacementEvaluator {
         }
     }
 
+    /// Swaps a draft-moved battery into the snapshot: the cell itself and the
+    /// XY footprint of its compiled `BatteryAndCable` keepout (the vertical
+    /// band stays). Without this, peers are checked against where the battery
+    /// was saved, not where the draft put it. Returns what to restore.
+    fn swap_battery(
+        &mut self,
+        battery: MechanicalBattery,
+    ) -> (Option<MechanicalBattery>, Option<KeepoutFootprint>) {
+        let sloped = (battery.recess_in_wedge && battery.follow_underside)
+            .then_some(self.snapshot.battery_sloped_plane.as_ref())
+            .flatten();
+        let points = effective_battery_keepout(&battery, sloped, self.snapshot.clearance);
+        let footprint = (points.len() >= 3 && points.iter().all(|point| point.is_finite()))
+            .then(|| {
+                let bounds = points_bounds(&points);
+                self.set_battery_footprint((points, bounds))
+            })
+            .flatten();
+        (self.snapshot.battery.replace(battery), footprint)
+    }
+
+    /// Replaces the battery keepout's footprint, returning the previous one.
+    fn set_battery_footprint(
+        &mut self,
+        (points, bounds): KeepoutFootprint,
+    ) -> Option<KeepoutFootprint> {
+        let entry = self
+            .snapshot
+            .keepouts
+            .iter_mut()
+            .find(|entry| entry.kind == KeepoutKind::BatteryAndCable)?;
+        Some((
+            std::mem::replace(&mut entry.points, points),
+            std::mem::replace(&mut entry.bounds, bounds),
+        ))
+    }
+
     /// Evaluates every draft item against the snapshot and its draft siblings.
     pub fn evaluate_draft(&mut self, draft: &PlacementDraft) -> Vec<PlacementEvaluation> {
         draft
@@ -1748,6 +1789,10 @@ impl PlacementEvaluator {
         let draft_rails: Vec<ResolvedMagneticRail> =
             draft.rails().map(|(rail, _)| rail.clone()).collect();
         let saved_rails = std::mem::replace(&mut self.snapshot.magnetic_rails, draft_rails);
+        let saved_battery = draft
+            .battery()
+            .filter(|battery| self.snapshot.battery.as_ref() != Some(*battery))
+            .map(|battery| self.swap_battery(battery.clone()));
         let hits = evaluate(&self.snapshot, &item.drag_target(), &[]);
         let mut obstacles: Vec<PlacementObstacle> = hits
             .into_iter()
@@ -1771,6 +1816,12 @@ impl PlacementEvaluator {
         }
         self.snapshot.mounts = saved_mounts;
         self.snapshot.magnetic_rails = saved_rails;
+        if let Some((battery, footprint)) = saved_battery {
+            self.snapshot.battery = battery;
+            if let Some(footprint) = footprint {
+                self.set_battery_footprint(footprint);
+            }
+        }
         if let Some(supports) = saved_supports {
             self.snapshot.supports = supports;
         }

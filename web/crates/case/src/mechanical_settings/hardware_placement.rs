@@ -217,8 +217,16 @@ pub struct HardwarePlacementView {
 }
 
 impl HardwarePlacementView {
+    /// Only red rows for items this draft added or moved block Apply: an
+    /// obstruction already in the saved design (an always-pinned battery,
+    /// say) must not hold up an unrelated edit. Its row still shows.
     pub fn can_apply(&self) -> bool {
-        self.stale.is_none() && !self.blockers.iter().any(|row| row.blocked)
+        self.stale.is_none()
+            && !self.blockers.iter().any(|row| {
+                row.blocked
+                    && (self.diff.added.contains(&row.item_id)
+                        || self.diff.moved.contains(&row.item_id))
+            })
     }
 }
 
@@ -720,6 +728,14 @@ mod tests {
             blocked: true,
             ..row
         }]);
+        // A red row the draft did not touch (pre-existing obstruction) still
+        // shows but leaves Apply available for unrelated edits.
+        view.diff.moved = vec!["b".into()];
+        assert!(view.can_apply());
+        view.diff.moved = vec!["a".into()];
+        assert!(!view.can_apply());
+        view.diff.moved.clear();
+        view.diff.added = vec!["a".into()];
         assert!(!view.can_apply());
     }
 

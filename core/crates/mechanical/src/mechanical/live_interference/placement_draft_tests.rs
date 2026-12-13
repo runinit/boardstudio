@@ -3119,3 +3119,62 @@ fn resolved_battery_edits_round_trip_without_disturbing_other_hardware() {
             .all(|edit| !matches!(edit.change, MechanicalChange::Battery(_)))
     );
 }
+
+#[test]
+fn peers_see_the_draft_battery_footprint_not_the_saved_one() {
+    let saved = cell(v(50.0, 30.0), v(70.0, 30.0));
+    let mut snapshot = snapshot();
+    snapshot.keepouts = vec![keepout(
+        "battery",
+        KeepoutKind::BatteryAndCable,
+        effective_battery_keepout(&saved, None, snapshot.clearance),
+        (-4.6, -1.6),
+    )];
+    snapshot.battery = Some(saved.clone());
+    let mut evaluator = evaluator(snapshot, &empty_document());
+    let blocked_by_battery = |evaluation: &PlacementEvaluation| {
+        evaluation
+            .obstacles
+            .iter()
+            .any(|obstacle| obstacle.blocker_id == "battery" && !obstacle.near)
+    };
+    let mut moving = draft([
+        (suspension("under", v(50.0, 30.0)), true),
+        (suspension("aside", v(20.0, 30.0)), true),
+        (PlacementItem::Battery { battery: saved }, true),
+    ]);
+    let evaluation = |evaluator: &mut PlacementEvaluator, draft: &PlacementDraft, id: &str| {
+        let item = draft.get(id).expect("draft item").item.clone();
+        evaluator.evaluate_item(draft, &item)
+    };
+    assert!(blocked_by_battery(&evaluation(
+        &mut evaluator,
+        &moving,
+        "under"
+    )));
+    assert!(!blocked_by_battery(&evaluation(
+        &mut evaluator,
+        &moving,
+        "aside"
+    )));
+
+    // Moving the cell over `aside` frees `under` and blocks `aside`, and the
+    // compiled snapshot keepout is restored after every call.
+    assert!(moving.set_battery_pose(v(22.0, 30.0), 0.0));
+    assert!(!blocked_by_battery(&evaluation(
+        &mut evaluator,
+        &moving,
+        "under"
+    )));
+    assert!(blocked_by_battery(&evaluation(
+        &mut evaluator,
+        &moving,
+        "aside"
+    )));
+    let unmoved = draft([(suspension("under", v(50.0, 30.0)), true)]);
+    assert!(blocked_by_battery(&evaluation(
+        &mut evaluator,
+        &unmoved,
+        "under"
+    )));
+}
