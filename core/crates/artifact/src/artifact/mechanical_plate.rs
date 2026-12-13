@@ -37,7 +37,7 @@ pub(super) fn export(
         .case
         .bodies
         .iter()
-        .filter(|entry| entry.body.effective_role() == crate::model::BodyRole::Plate)
+        .filter(|entry| entry.body.role == crate::model::BodyRole::Plate)
         .flat_map(|entry| boardstudio_core_kernel::case::readers::body_mount_drills(&entry.body))
     {
         geometry.push_str(&format!("  (footprint \"Mechanical:MountingHole\" (layer \"F.Cu\") (at {:.6} {:.6}) (attr board_only exclude_from_pos_files exclude_from_bom) (pad \"\" np_thru_hole circle (at 0 0) (size {:.6} {:.6}) (drill {:.6}) (layers \"*.Cu\" \"*.Mask\")))\n", mount.at.x, -mount.at.y, mount.diameter, mount.diameter, mount.diameter));

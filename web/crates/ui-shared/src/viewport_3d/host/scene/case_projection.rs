@@ -127,7 +127,7 @@ pub(in crate::viewport_3d::host) fn build_case_assembly_roles(
             let (descriptor, source_body) = case_body_sources(scene, &body.id);
             let role = descriptor
                 .map(|d| d.role)
-                .or_else(|| source_body.map(|b| b.effective_role()));
+                .or_else(|| source_body.map(|b| b.role));
             if let Some(role) = role {
                 roles.insert(body.id.clone(), json!(body_role_key(role)));
             }
@@ -543,7 +543,7 @@ pub(in crate::viewport_3d::host) fn append_case_bodies(
         let (descriptor, source_body) = case_body_sources(scene, &body.id);
         let role = descriptor
             .map(|d| d.role)
-            .or_else(|| source_body.map(|b| b.effective_role()));
+            .or_else(|| source_body.map(|b| b.role));
         let explosion_group = source_body
             .and_then(|b| b.explosion_group)
             .map(|group| group.as_str());

@@ -57,7 +57,7 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
         .case
         .bodies
         .iter_mut()
-        .find(|entry| entry.body.effective_role() == BodyRole::Plate)
+        .find(|entry| entry.body.role == BodyRole::Plate)
     {
         // The plate keeps exact-shell ops alongside its contours: rebuild the
         // flat extrusions from the adjusted outline so CAD matches the allowance.

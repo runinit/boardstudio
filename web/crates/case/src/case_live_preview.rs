@@ -267,7 +267,7 @@ pub(crate) fn capture_live(
             )?;
             mesh.explosion_group = body
                 .explosion_group
-                .or_else(|| match body.effective_role() {
+                .or_else(|| match body.role {
                     BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
                     BodyRole::TopCase => Some(ExplosionGroup::TopShell),
                     BodyRole::Plate => Some(ExplosionGroup::Plate),

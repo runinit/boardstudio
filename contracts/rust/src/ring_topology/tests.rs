@@ -1,6 +1,5 @@
 use super::ring::*;
 use super::*;
-use super::*;
 
 fn brute_force_region(
     exterior: &[[f64; 2]],

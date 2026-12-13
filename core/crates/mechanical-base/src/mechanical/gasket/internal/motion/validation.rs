@@ -735,7 +735,7 @@ fn check_case(
 ) -> Result<(), String> {
     let mut clipper = crate::geometry::OutlineClipper::default();
     for body in &prepared.bodies {
-        let role = body.body.effective_role();
+        let role = body.body.role;
         if role.is_soft_element()
             || role == BodyRole::Plate
             || (role == BodyRole::Foam && body.body.explosion_group == Some(ExplosionGroup::Plate))

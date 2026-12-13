@@ -958,12 +958,6 @@ pub struct CaseBody {
     pub pcb_source: Option<CasePcbSource>,
 }
 
-impl CaseBody {
-    pub fn effective_role(&self) -> BodyRole {
-        self.role
-    }
-}
-
 impl Default for CaseBody {
     fn default() -> Self {
         Self {
@@ -1066,7 +1060,6 @@ pub struct PreparedCaseIR {
 pub struct PreparedCaseRegion {
     pub outer: Vec<Vec2>,
     pub holes: Vec<Vec<Vec2>>,
-    pub cavities: Vec<Vec<Vec2>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1092,5 +1085,21 @@ mod tests {
         assert!(body.pcb_source.is_some());
         assert_eq!(to_value(&body).unwrap(), legacy);
         assert_eq!(serde_json::from_value::<CaseBody>(legacy).unwrap(), body);
+    }
+
+    #[test]
+    fn missing_role_defaults_to_plate_and_ignores_legacy_kind() {
+        // Pre-cutover documents carried `kind` instead of a typed `role`. The
+        // field is simply absent from the new shape, so serde's `#[default]`
+        // must resolve it to `Plate`; `kind` stays an ignored unknown field and
+        // is intentionally not mapped onto `role`.
+        let legacy = json!({
+            "id": "old", "name": "Old", "boardId": "main", "kind": "tray",
+            "thickness": 2.0,
+            "wallHeight": 12.0, "z": 0.0
+        });
+        let body: CaseBody = serde_json::from_value(legacy).unwrap();
+        assert_eq!(body.role, BodyRole::Plate);
+        assert_eq!(body.wall_height, Some(12.0));
     }
 }

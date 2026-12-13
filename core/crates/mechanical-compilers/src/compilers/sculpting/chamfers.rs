@@ -21,7 +21,7 @@ pub(super) fn apply_exterior_chamfers(
     if profile.bottom_chamfer_mm.is_finite() && profile.bottom_chamfer_mm > 0.0 {
         for shell in bodies
             .iter_mut()
-            .filter(|shell| shell.body.effective_role() == BodyRole::BottomCase)
+            .filter(|shell| shell.body.role == BodyRole::BottomCase)
         {
             chamfer_shell_perimeter(ctx, shell, profile.bottom_chamfer_mm, false, diagnostics);
         }
@@ -32,7 +32,7 @@ fn top_shell_indices(bodies: &[CaseIR]) -> Vec<usize> {
     let top_cases: Vec<usize> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, shell)| shell.body.effective_role() == BodyRole::TopCase)
+        .filter(|(_, shell)| shell.body.role == BodyRole::TopCase)
         .map(|(index, _)| index)
         .collect();
     if !top_cases.is_empty() {
@@ -41,7 +41,7 @@ fn top_shell_indices(bodies: &[CaseIR]) -> Vec<usize> {
     let integrated_lids: Vec<usize> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, shell)| shell.body.effective_role() == BodyRole::Plate)
+        .filter(|(_, shell)| shell.body.role == BodyRole::Plate)
         .map(|(index, _)| index)
         .collect();
     if !integrated_lids.is_empty() {
@@ -50,7 +50,7 @@ fn top_shell_indices(bodies: &[CaseIR]) -> Vec<usize> {
     bodies
         .iter()
         .enumerate()
-        .filter(|(_, shell)| shell.body.effective_role() == BodyRole::BottomCase)
+        .filter(|(_, shell)| shell.body.role == BodyRole::BottomCase)
         .map(|(index, _)| index)
         .collect()
 }

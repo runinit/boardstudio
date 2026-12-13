@@ -108,7 +108,7 @@ fn finite_offset(offset: Vec2) -> bool {
 fn body_index_by_role(bodies: &[CaseIR], role: BodyRole) -> Option<usize> {
     bodies
         .iter()
-        .position(|body| body.body.effective_role() == role)
+        .position(|body| body.body.role == role)
 }
 
 struct WallFrame {

@@ -42,7 +42,7 @@ pub fn apply(
     };
     let enclosure_top_z = bodies
         .iter()
-        .filter(|body| !body.body.effective_role().is_soft_element())
+        .filter(|body| !body.body.role.is_soft_element())
         .filter_map(body_z_span)
         .map(|(_, top)| top)
         .fold(f64::NEG_INFINITY, f64::max);
@@ -166,7 +166,7 @@ impl Cutter<'_> {
             if Some(index) == top_shell {
                 continue;
             }
-            let role = body_ir.body.effective_role();
+            let role = body_ir.body.role;
             if role.is_soft_element() || role == BodyRole::BottomCase {
                 continue;
             }
@@ -212,7 +212,7 @@ impl Cutter<'_> {
                 hi,
                 // Tray = bottom shell only: top-case lids carry skirt walls
                 // too, and must still bridge roof stock over the keywell.
-                body_ir.body.effective_role() == BodyRole::BottomCase,
+                body_ir.body.role == BodyRole::BottomCase,
                 body_ir.contours.iter().any(|c| c.hole),
                 body_ir.body.id.clone(),
             )
@@ -325,7 +325,7 @@ impl Cutter<'_> {
         for body_ir in self
             .bodies
             .iter_mut()
-            .filter(|body| body.body.effective_role() == BodyRole::BottomCase)
+            .filter(|body| body.body.role == BodyRole::BottomCase)
         {
             let (Some(z), thickness) = (body_ir.body.z, body_ir.body.thickness) else {
                 continue;
@@ -499,7 +499,7 @@ fn roof_band(body: &CaseIR) -> Option<(f64, f64)> {
     if !z.is_finite() || !thickness.is_finite() || thickness <= 0.0 {
         return None;
     }
-    match body.body.effective_role() {
+    match body.body.role {
         // Lid roofs sit at the top of stock. Thickness covers the roof slab
         // (two-piece) or the full shell height (gasket), so anchor the band
         // to the stock top instead of stacking slab below wall like a tray.
@@ -538,7 +538,7 @@ fn is_upper_shell(
     if !top.is_finite() || top <= plate_to_pcb {
         return false;
     }
-    match body.body.effective_role() {
+    match body.body.role {
         BodyRole::TopCase | BodyRole::MidLayer => true,
         BodyRole::BottomCase => rim_overlaps_aperture(body, aperture, config),
         _ => false,

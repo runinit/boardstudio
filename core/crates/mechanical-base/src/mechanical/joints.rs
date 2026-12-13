@@ -198,7 +198,7 @@ fn body_accepts_boss(body: Option<&CaseIR>, config: &MechanicalConfiguration) ->
     let Some(body) = body else {
         return false;
     };
-    let role = body.body.effective_role();
+    let role = body.body.role;
     if role == BodyRole::BottomCase && super::rules::uses_sheet_bottom(config) {
         return false;
     }
@@ -617,7 +617,7 @@ impl JointShellSpan {
     fn from_body(body: &CaseBody) -> Self {
         // Flat plates ignore nominal wall values; lids hang bosses from the
         // roof slab while trays and plates rise them from the floor slab.
-        let wall_height = if body.effective_role() == BodyRole::Plate {
+        let wall_height = if body.role == BodyRole::Plate {
             0.0
         } else {
             body.wall_height
@@ -625,7 +625,7 @@ impl JointShellSpan {
                 .unwrap_or(0.0)
         };
         Self {
-            is_lid: body.effective_role() == BodyRole::TopCase,
+            is_lid: body.role == BodyRole::TopCase,
             base: body.z.unwrap_or(0.0),
             thickness: body.thickness,
             wall_height,
@@ -1051,7 +1051,6 @@ mod tests {
                 &[rectangle(0.0, 0.0, 60.0, 40.0)],
                 z_base,
                 stock_top,
-                None,
             )
             .unwrap();
         shell.build()

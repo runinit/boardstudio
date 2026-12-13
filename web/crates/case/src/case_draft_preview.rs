@@ -57,7 +57,7 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
     } else {
         board_contours
     };
-    let role = body.effective_role();
+    let role = body.role;
     let base = body.z.unwrap_or(0.0);
     let wall = body.wall_height.unwrap_or(0.0).max(0.0);
     // A top case or integrated plate hangs its walls below the roof slab; every
@@ -561,7 +561,7 @@ mod tests {
                 assert!(
                     draft_irs
                         .iter()
-                        .any(|ir| ir.body.effective_role() == BodyRole::GasketElement)
+                        .any(|ir| ir.body.role == BodyRole::GasketElement)
                 );
             }
             if has("top-case") {

@@ -24,7 +24,7 @@ fn recording_worker(requested: Rc<RefCell<Vec<String>>>) -> Rc<CadWorker> {
         for ir in &request.prepared.as_ref().unwrap().bodies {
             let body = &ir.body;
             requested.borrow_mut().push(body.id.clone());
-            if matches!(body.effective_role(), BodyRole::BottomCase | BodyRole::Foam) {
+            if matches!(body.role, BodyRole::BottomCase | BodyRole::Foam) {
                 result.preview_body_ids.push(body.id.clone());
             }
             result.bodies.push(CadBodyMesh {
@@ -251,7 +251,6 @@ fn synthetic_body(id: &str, role: BodyRole, outer_points: usize) -> PreparedCase
         regions: vec![PreparedCaseRegion {
             outer: vec![Vec2::default(); outer_points],
             holes: Vec::new(),
-            cavities: Vec::new(),
         }],
     }
 }

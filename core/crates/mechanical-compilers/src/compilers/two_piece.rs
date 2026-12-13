@@ -461,13 +461,8 @@ fn staged_shells(
                     })
                     .map(|hole| hole.points.clone())
                     .collect();
-                let rounded = crate::case::fillet_profile_with_arcs(
-                    &ring.points,
-                    &owned,
-                    &ring.points,
-                    radius,
-                    false,
-                );
+                let rounded =
+                    crate::case::fillet_profile_with_arcs(&ring.points, &owned, radius);
                 let points = if let Some(((_, sampled), (_, exact))) = rounded {
                     exact_cuts.extend(exact.into_iter().zip(&sampled).filter_map(
                         |(ring, points)| {
@@ -702,7 +697,7 @@ pub fn relieve_alignment_lips(bodies: &mut [CaseIR]) {
     }
     let Some(lip_top) = bodies
         .iter()
-        .find(|body| body.body.effective_role() == BodyRole::BottomCase)
+        .find(|body| body.body.role == BodyRole::BottomCase)
         .and_then(|body| {
             body.body.ops.iter().find_map(|op| match op {
                 BodyOp::StepRabbet { z_max, .. } => Some(*z_max),
@@ -714,7 +709,7 @@ pub fn relieve_alignment_lips(bodies: &mut [CaseIR]) {
     };
     let relief: Vec<(ExactRing, f64, f64)> = bodies
         .iter()
-        .filter(|body| body.body.effective_role() == BodyRole::TopCase)
+        .filter(|body| body.body.role == BodyRole::TopCase)
         .flat_map(|body| &body.body.ops)
         .filter_map(|op| match op {
             BodyOp::SubtractPrism {
@@ -751,7 +746,7 @@ pub fn relieve_alignment_lips(bodies: &mut [CaseIR]) {
 fn bottom_case_mut(bodies: &mut [CaseIR]) -> Option<&mut CaseIR> {
     bodies
         .iter_mut()
-        .find(|body| body.body.effective_role() == BodyRole::BottomCase)
+        .find(|body| body.body.role == BodyRole::BottomCase)
 }
 
 fn unique_op_id(ops: &[BodyOp], base: &str) -> String {

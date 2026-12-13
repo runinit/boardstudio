@@ -161,9 +161,7 @@ pub(super) fn apply_typing_wedge(
                     && let Some(((_, sampled), (_, exact))) = crate::case::fillet_profile_with_arcs(
                         &outer.points,
                         std::slice::from_ref(&expanded),
-                        &outer.points,
                         radius,
-                        false,
                     )
                 {
                     ring = exact

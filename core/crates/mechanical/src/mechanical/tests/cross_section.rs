@@ -26,7 +26,7 @@ fn assert_blind_roofs_safe(assembly: &MechanicalAssembly, min_roof: f64) {
     for body in &assembly.case.bodies {
         let (base, top) = body_z_span(body);
         let check_interval = |id: &str, lo: f64, hi: f64, checked: &mut usize| {
-            let roof = match body.body.effective_role() {
+            let roof = match body.body.role {
                 BodyRole::TopCase => top - hi,
                 BodyRole::BottomCase => lo - base,
                 _ => (lo - base).max(top - hi),

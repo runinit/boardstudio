@@ -476,7 +476,7 @@ pub fn daughterboard_port_interface(spec: &DaughterboardSpec) -> PortInterface {
 
 pub fn is_walled_enclosure_body(body: &CaseIR) -> bool {
     matches!(
-        body.body.effective_role(),
+        body.body.role,
         BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
     )
 }

@@ -3,6 +3,7 @@ status: accepted
 touches:
   - contracts/rust/src/case.rs
   - core/crates/kernel/src/case/readers.rs
+  - core/crates/model/src/model.rs
   - cad/core/src/layered/build.rs
   - cad/core/src/layered/preview/ops.rs
 ---
@@ -42,3 +43,23 @@ and slots keep zero-deviation STEP accuracy.
    feature/opening/mount writers are deleted; their geometry is emitted
    directly as `BodyOp`s by the compiler/`ShellBuilder` pipeline, and
    consumers read regions from the ops (`BodyDetails`, `body_mount_drills`).
+
+## Consequences
+
+- **One source of truth for cuts.** Cavities, gasket grooves, openings, and
+  mounts are read from `BodyOp`s, so `PreparedCaseRegion` shrinks to
+  `{ outer, holes }`. The previously always-empty `cavities` field (and the
+  earlier `gaskets`/`mounts` projections) are removed; `BodyDetails` still
+  exposes `cavities`/`mounts`, but derives them from ops rather than from the
+  prepared region.
+- **`CaseBody::role` is authoritative.** The `effective_role()` alias is gone;
+  callers read the typed `role` field directly, so there is no compatibility
+  mapping from a legacy `kind`.
+- **Authored geometry types live in the model crate.** `Mount`, `MountKind`,
+  `Gasket`, and `CaseOpening` moved to `core/crates/model` (re-exported through
+  `model::*`). `contracts/rust` keeps only the shared `BodyOp`/`CaseBody` IR and
+  no longer carries a parallel authored-geometry schema.
+- **Old JSON still loads deterministically.** Documents written before the
+  cutover (no `role`, legacy `kind`) deserialize with `role` defaulting to
+  `BodyRole::Plate`; `kind` is treated as an unknown field and is intentionally
+  not reinterpreted as a role. A contracts test pins that behavior.
