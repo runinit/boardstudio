@@ -94,12 +94,13 @@ Every track plan embeds these non-negotiable rules from `AGENTS.md` and `CODING_
 | **Track 3** | **Done** | `1e3125e00` (`boardstudio-body-preview` Tier 1 mesher + unified `PlacementDraft` live preview, `-613` prod LOC, all 8 legacy preview files deleted) |
 | **Track 4** | **Done** | `1d5b06023` (`boardstudio-core-{modules,electronics}` split, `gasket/**` moved to `mechanical-compilers`, `ResolveAuthorAssembly` deleted, `cad/core` domain eviction + `PerimeterChamfer::target_normal`, `-1` prod LOC, Opus 5.5 review fixes + 2,949 native / 429 CAD / `case-live` / `case-placement` green) |
 
-### Post-Campaign Polish Slices
+### Post-Campaign Polish Slices & Track 5
 
 | Slice | Document | Status | Scope |
 | --- | --- | --- | --- |
-| **Polish Slice 1** | [`05-sloped-chamfer-live-preview.md`](05-sloped-chamfer-live-preview.md) | **Handed off** | Sloped-chamfer (`ClipPlane` + `PerimeterChamfer { target_normal }`) support in `boardstudio-body-preview` + zero-fallback Tier 1 `parity_and_perf` & `parametric` tests |
-| **Polish Slice 2** | [`06-docs-sync-and-casebody-cleanup.md`](06-docs-sync-and-casebody-cleanup.md) | **Handed off** | Architecture docs sync (`docs/architecture.md`, `docs/architecture-case-generation.md`), `CaseBody::{wall_height, wall_thickness}` removal, and Track 1 minor lows (`push_preview_extrude`, `rewrite_extrude_holes`) |
+| **Polish Slice 1** | [`05-sloped-chamfer-live-preview.md`](05-sloped-chamfer-live-preview.md) | **Done** | Merged on `dev` (`fd7441572` → `f090cb257`): sloped/post-cut `PerimeterChamfer` in `boardstudio-body-preview`, 0 fallbacks in `parity_and_perf`, wedged `BottomChamferMm` live preview test |
+| **Polish Slice 2** | [`06-docs-sync-and-casebody-cleanup.md`](06-docs-sync-and-casebody-cleanup.md) | **Done** | Merged on `dev` (`09a5d2898`, `433ad6291` → `f090cb257`): architecture docs synced, `CaseBody::{wall_height, wall_thickness}` deleted, `push_preview_extrude` & geometry-matched `rewrite_extrude_holes` cleaned up |
+| **Track 5** | [`07-track-5-ui-and-mechanical-simplification.md`](07-track-5-ui-and-mechanical-simplification.md) | **Ready for Handoff** | Two crate-disjoint simplification sub-tracks (**5A** Mechanical Internals: `planning.rs`/`dfm.rs`/`part_geometry.rs`/`joints.rs`, ~−530 to −700 prod LOC; **5B** Case UI & Viewport: `placement_draft.rs`/`case_viewport.rs`/`mechanical_settings/*`, ~−1,020 to −1,220 prod LOC) |
 
 1. Confirm clean checkout on `dev` and verify `df -h .` has `> 50 GiB` free.
 2. Open the target track file (`01`–`04`) and check its **Metadata Header** + **Cross-Track Seams** against which tracks have already merged onto `dev`.
