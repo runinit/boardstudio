@@ -24,20 +24,50 @@ pub struct PartGeometry {
 /// Every per-part finding names the same part, so the call sites name only
 /// the code suffix, severity and message. Sites with bespoke codes use
 /// [`PartReporter::report_raw`].
-struct PartReporter<'r, 'd> {
-    resolver: &'r mut MechanicalResolver<'d>,
+/// The exact [`MechanicalResolver::issue`] contract as a free function so
+/// resolver-free paths (see [`collect_part_geometry_inner`]) record
+/// identical diagnostics without constructing a resolver.
+pub(crate) fn push_finding(
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
+    id: &str,
+    severity: Severity,
+    message: &str,
+    targets: Vec<String>,
+) {
+    if severity == Severity::Error {
+        *generation_blocked = true;
+    }
+    diagnostics.push(Finding {
+        id: format!("mechanical:{id}"),
+        severity,
+        scope: Scope::Case,
+        message: message.into(),
+        target_ids: targets,
+    });
+}
+
+struct PartReporter<'r> {
+    diagnostics: &'r mut Vec<Finding>,
+    generation_blocked: &'r mut bool,
     part_id: &'r str,
 }
 
-impl PartReporter<'_, '_> {
+impl PartReporter<'_> {
     fn report(&mut self, code: &str, severity: Severity, message: &str) {
         let code = format!("{code}:{}", self.part_id);
         self.report_raw(&code, severity, message);
     }
 
     fn report_raw(&mut self, code: &str, severity: Severity, message: &str) {
-        self.resolver
-            .issue(code, severity, message, vec![self.part_id.to_owned()]);
+        push_finding(
+            &mut *self.diagnostics,
+            &mut *self.generation_blocked,
+            code,
+            severity,
+            message,
+            vec![self.part_id.to_owned()],
+        );
     }
 }
 
@@ -111,7 +141,8 @@ impl<'a> PartGeometryAcc<'a> {
         &mut self,
         part: &Part,
         keepouts: &mut super::keepouts::KeepoutMap,
-        resolver: &mut MechanicalResolver<'_>,
+        diagnostics: &mut Vec<Finding>,
+        generation_blocked: &mut bool,
     ) {
         let definition = self
             .definitions_by_id
@@ -123,7 +154,8 @@ impl<'a> PartGeometryAcc<'a> {
             || !part.pose.rotation.is_finite()
         {
             PartReporter {
-                resolver,
+                diagnostics,
+                generation_blocked,
                 part_id: &part.id,
             }
             .report(
@@ -138,7 +170,8 @@ impl<'a> PartGeometryAcc<'a> {
         // owned shadow only while a half-frame offset applies.
         let part: &Part = &self.poses.evaluated_part(part);
         let mut reporter = PartReporter {
-            resolver,
+            diagnostics,
+            generation_blocked,
             part_id: &part.id,
         };
         let profile = self
@@ -191,7 +224,7 @@ impl<'a> PartGeometryAcc<'a> {
         definition: Option<&PartDefinition>,
         profile: Option<&MechanicalPartProfile>,
         keepouts: &mut super::keepouts::KeepoutMap,
-        reporter: &mut PartReporter<'_, '_>,
+        reporter: &mut PartReporter<'_>,
     ) {
         let offset = clearance::part_z_offset_mm(
             self.document,
@@ -301,7 +334,7 @@ impl<'a> PartGeometryAcc<'a> {
         part: &Part,
         profile: Option<&'a MechanicalPartProfile>,
         is_switch: bool,
-        reporter: &mut PartReporter<'_, '_>,
+        reporter: &mut PartReporter<'_>,
     ) -> Option<Cow<'a, MechanicalPartProfile>> {
         let (profile, is_provisional) = if is_switch && profile.is_none() {
             reporter.report(
@@ -373,7 +406,7 @@ impl<'a> PartGeometryAcc<'a> {
     fn verify_source_hash(
         &mut self,
         profile: &MechanicalPartProfile,
-        reporter: &mut PartReporter<'_, '_>,
+        reporter: &mut PartReporter<'_>,
     ) {
         if let Some(source) = &profile.source_geometry {
             let valid = if let Some(&cached) = self
@@ -406,7 +439,7 @@ impl<'a> PartGeometryAcc<'a> {
         part: &Part,
         definition: Option<&PartDefinition>,
         profile: &MechanicalPartProfile,
-        reporter: &mut PartReporter<'_, '_>,
+        reporter: &mut PartReporter<'_>,
     ) {
         for volume in profile.clearance_volumes.iter().flatten() {
             let surface_frame = definition.is_some_and(|d| {
@@ -474,7 +507,7 @@ impl<'a> PartGeometryAcc<'a> {
         &mut self,
         part: &Part,
         profile: &MechanicalPartProfile,
-        reporter: &mut PartReporter<'_, '_>,
+        reporter: &mut PartReporter<'_>,
     ) {
         for (opening_index, opening) in profile.openings.iter().flatten().enumerate() {
             let transformed = CaseOpening {
@@ -539,7 +572,7 @@ impl<'a> PartGeometryAcc<'a> {
         is_switch: bool,
         cutouts: &PartCutoutGeometry,
         keepouts: &mut super::keepouts::KeepoutMap,
-        reporter: &mut PartReporter<'_, '_>,
+        reporter: &mut PartReporter<'_>,
     ) {
         for (index, polygon) in cutouts.polygons.iter().enumerate() {
             // Stabilizer customs appended past `profile_cutout_count` vary per
@@ -603,7 +636,7 @@ fn collect_stabilizer_geometry(
     switch_family: Option<MechanicalSwitchFamily>,
     is_switch: bool,
     cutouts: &mut PartCutoutGeometry,
-    reporter: &mut PartReporter<'_, '_>,
+    reporter: &mut PartReporter<'_>,
 ) {
     let stabilizer = config
         .stabilizers
@@ -703,7 +736,7 @@ fn collect_pcb_holes(
     part: &Part,
     pcb_holes: &[MechanicalPcbHole],
     pcb_reference_contours: &mut Vec<Contour>,
-    reporter: &mut PartReporter<'_, '_>,
+    reporter: &mut PartReporter<'_>,
 ) {
     for hole in pcb_holes {
         if !hole.diameter.is_finite()
@@ -757,27 +790,62 @@ pub fn collect_part_geometry(
     contours: &[Contour],
     keepouts: &mut super::keepouts::KeepoutMap,
 ) -> PartGeometry {
-    let plate_contours = std::mem::take(&mut resolver.result.plate_contours);
-    let mut acc = PartGeometryAcc::new(
-        resolver.document,
-        resolver.config,
+    let (document, config) = (resolver.document, resolver.config);
+    let mut plate_contours = std::mem::take(&mut resolver.result.plate_contours);
+    let geometry = collect_part_geometry_inner(
+        document,
+        config,
         board,
         contours,
-        plate_contours,
+        keepouts,
+        Some(&mut plate_contours),
+        &mut resolver.result.diagnostics,
+        &mut resolver.result.generation_blocked,
     );
+    resolver.result.plate_contours = super::stack::union_plate_cutouts(resolver, plate_contours);
+    geometry
+}
+
+/// Resolver-free core of [`collect_part_geometry`]: collects part geometry
+/// into `keepouts` and returns the [`PartGeometry`], recording diagnostics
+/// through `diagnostics`/`generation_blocked`.
+///
+/// `plate_contours` carries the in-progress plate cutouts: the resolver path
+/// passes `Some` so cutouts accumulate onto the assembly's contours, while
+/// resolver-free paths (which never read them back) pass `None` to skip the
+/// bookkeeping. Plate-cutout unioning stays with the resolver wrapper above
+/// so its diagnostics keep their exact order.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_part_geometry_inner(
+    document: &ProjectDoc,
+    config: &MechanicalConfiguration,
+    board: &Board,
+    contours: &[Contour],
+    keepouts: &mut super::keepouts::KeepoutMap,
+    plate_contours: Option<&mut Vec<Contour>>,
+    diagnostics: &mut Vec<Finding>,
+    generation_blocked: &mut bool,
+) -> PartGeometry {
+    let mut plate_contours = plate_contours;
+    let incoming = plate_contours
+        .as_deref_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let mut acc = PartGeometryAcc::new(document, config, board, contours, incoming);
     let board_parts: HashSet<&str> = board.part_ids.iter().map(String::as_str).collect();
-    for part in resolver
-        .document
+    for part in document
         .parts
         .iter()
         .filter(|part| board_parts.contains(part.id.as_str()))
     {
-        acc.collect_part(part, keepouts, resolver);
+        acc.collect_part(part, keepouts, diagnostics, generation_blocked);
     }
     let inferred_count = acc.inferred_foam_part_ids.len();
     if inferred_count > 0 {
         let parts = if inferred_count == 1 { "part" } else { "parts" };
-        resolver.issue(
+        push_finding(
+            diagnostics,
+            generation_blocked,
             "foam-approximation",
             Severity::Info,
             &format!(
@@ -786,8 +854,9 @@ pub fn collect_part_geometry(
             acc.inferred_foam_part_ids,
         );
     }
-    resolver.result.plate_contours =
-        super::stack::union_plate_cutouts(resolver, acc.plate_contours);
+    if let Some(plate) = plate_contours {
+        *plate = std::mem::take(&mut acc.plate_contours);
+    }
     PartGeometry {
         pcb_reference_contours: acc.pcb_reference_contours,
         component_volumes: acc.component_volumes,
