@@ -62,7 +62,7 @@ fn draft_body(ir: &CaseIR, board_contours: &[Contour]) -> Option<CadBodyMesh> {
     let wall = body.wall_height.unwrap_or(0.0).max(0.0);
     // A top case or integrated plate hangs its walls below the roof slab; every
     // other body raises them from its slab.
-    let hanging_walls = matches!(role, BodyRole::Plate | BodyRole::TopCase);
+    let hanging_walls = body.is_lid_shell();
     let slab_base = if hanging_walls { base + wall } else { base };
     let slab_top = slab_base + body.thickness;
     // A flat sheet bottom reports the stack's wall height, but its stock stops

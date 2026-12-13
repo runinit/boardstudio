@@ -83,7 +83,11 @@ impl BlindReceiver {
 /// Exterior Z stock band of a receiver body.
 fn receiver_stock(body: &CaseIR) -> (f64, f64) {
     let base = body.body.z.unwrap_or(0.0);
-    let wall = body.body.wall_height.unwrap_or(0.0);
+    let wall = if body.body.is_flat_plate() {
+        0.0
+    } else {
+        body.body.wall_height.unwrap_or(0.0)
+    };
     (base, base + body.body.thickness + wall)
 }
 
@@ -208,7 +212,7 @@ fn body_accepts_boss(body: Option<&CaseIR>, config: &MechanicalConfiguration) ->
     ) {
         return false;
     }
-    if role == BodyRole::Plate {
+    if body.body.is_flat_plate() {
         return false;
     }
     true
@@ -615,9 +619,10 @@ struct JointShellSpan {
 
 impl JointShellSpan {
     fn from_body(body: &CaseBody) -> Self {
-        // Flat plates ignore nominal wall values; lids hang bosses from the
-        // roof slab while trays and plates rise them from the floor slab.
-        let wall_height = if body.effective_role() == BodyRole::Plate {
+        // Flat plates ignore nominal wall values; lids (including integrated
+        // plate frames) hang bosses from the roof slab while trays rise them
+        // from the floor slab.
+        let wall_height = if body.is_flat_plate() {
             0.0
         } else {
             body.wall_height
@@ -625,7 +630,7 @@ impl JointShellSpan {
                 .unwrap_or(0.0)
         };
         Self {
-            is_lid: body.effective_role() == BodyRole::TopCase,
+            is_lid: body.is_lid_shell(),
             base: body.z.unwrap_or(0.0),
             thickness: body.thickness,
             wall_height,
@@ -1879,5 +1884,26 @@ mod tests {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].id, "mechanical:joint-geometry");
         assert_eq!(diagnostics[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn integrated_lid_plate_hangs_closure_boss_from_roof_and_drills_full_stock() {
+        let cfg = config();
+        let mut lid_plate = ops_lid("plate", -4.6, 1.5, 8.1, 5.0);
+        lid_plate.body.role = BodyRole::Plate;
+        let bodies = vec![lid_plate];
+        let mut joint = base_joint(JointKind::ClosureScrew, "closure-1", "plate", vec![]);
+        joint.z_from = -7.6;
+        joint.z_to = -3.6;
+        let compiled = compile_joints(&[joint], &bodies, &cfg);
+        let ops = &compiled.ops_by_body["plate"];
+        let (radius, z_min, z_max) = cylinder_span(find_op(ops, "boss:closure-1"));
+        assert!((radius - 3.0).abs() < 1e-9);
+        assert!((z_min - -0.5).abs() < 1e-9);
+        assert!((z_max - 3.5).abs() < 1e-9);
+        let (radius, z_min, z_max) = cylinder_span(find_op(ops, "hole:closure-1"));
+        assert!((radius - 1.1).abs() < 1e-9);
+        assert!((z_min - -4.6).abs() < 1e-9);
+        assert!((z_max - 5.0).abs() < 1e-9);
     }
 }

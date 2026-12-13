@@ -1063,12 +1063,6 @@ fn tray_rim_wall_height(ctx: &CompileContext<'_>, out: &mut CompiledEnclosure) -
     (rim_top - ctx.datums.floor_z).max(0.0)
 }
 
-/// Whether `body` is the separate flat switch plate (not an integrated
-/// plate frame with walls).
-fn is_flat_plate(body: &CaseBody) -> bool {
-    body.role == BodyRole::Plate && body.wall_height.unwrap_or(0.0) <= 0.0
-}
-
 /// Cuts coaxial driver-access holes into the captive switch plate above each
 /// tray floor post, so top-entry screws can be driven from above through the
 /// plate into the PCB and standoffs. A hole is cut only when the full disc
@@ -1081,7 +1075,7 @@ pub(super) fn add_tray_plate_driver_holes(ctx: &CompileContext<'_>, out: &mut Co
     let Some(index) = out
         .bodies
         .iter()
-        .position(|entry| is_flat_plate(&entry.body))
+        .position(|entry| entry.body.is_flat_plate())
     else {
         return;
     };
@@ -1151,7 +1145,7 @@ pub(super) fn apply_opening_allowance(ctx: &CompileContext<'_>, out: &mut Compil
         .case
         .bodies
         .iter()
-        .map(|entry| is_flat_plate(&entry.body).then(|| entry.contours.clone()))
+        .map(|entry| entry.body.is_flat_plate().then(|| entry.contours.clone()))
         .collect();
     crate::mechanical_checks::apply_allowance(ctx.config, &mut staging);
     // The allowance rewrites the plate profile; re-extrude its stock to match.

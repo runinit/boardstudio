@@ -499,19 +499,20 @@ fn roof_band(body: &CaseIR) -> Option<(f64, f64)> {
     if !z.is_finite() || !thickness.is_finite() || thickness <= 0.0 {
         return None;
     }
-    match body.body.effective_role() {
+    if body.body.is_lid_shell() {
         // Lid roofs sit at the top of stock. Thickness covers the roof slab
-        // (two-piece) or the full shell height (gasket), so anchor the band
-        // to the stock top instead of stacking slab below wall like a tray.
-        BodyRole::TopCase => {
-            let wall = body.body.wall_height.unwrap_or(0.0);
-            let top =
-                body_ops_z_span(&body.body.ops).map_or(z + thickness + wall.max(0.0), |(_, hi)| hi);
-            if !top.is_finite() || top <= z {
-                return None;
-            }
-            Some(((top - thickness).max(z), top))
+        // (two-piece or integrated plate) or the full shell height (gasket),
+        // so anchor the band to the stock top instead of stacking slab below
+        // wall like a tray.
+        let wall = body.body.wall_height.unwrap_or(0.0);
+        let top =
+            body_ops_z_span(&body.body.ops).map_or(z + thickness + wall.max(0.0), |(_, hi)| hi);
+        if !top.is_finite() || top <= z {
+            return None;
         }
+        return Some(((top - thickness).max(z), top));
+    }
+    match body.body.effective_role() {
         BodyRole::BottomCase => {
             let wall = body.body.wall_height.unwrap_or(0.0);
             if !wall.is_finite() || wall <= 0.0 {
@@ -538,8 +539,11 @@ fn is_upper_shell(
     if !top.is_finite() || top <= plate_to_pcb {
         return false;
     }
+    if body.body.is_lid_shell() {
+        return true;
+    }
     match body.body.effective_role() {
-        BodyRole::TopCase | BodyRole::MidLayer => true,
+        BodyRole::MidLayer => true,
         BodyRole::BottomCase => rim_overlaps_aperture(body, aperture, config),
         _ => false,
     }

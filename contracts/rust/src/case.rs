@@ -962,6 +962,41 @@ impl CaseBody {
     pub fn effective_role(&self) -> BodyRole {
         self.role
     }
+
+    /// Whether this body is a flat switch plate (no hanging enclosure walls).
+    ///
+    /// Rigid integrated plate frames carry `BodyRole::Plate` with positive
+    /// `wall_height` (or walled shell/cavity ops), so they behave as a lid
+    /// shell rather than a flat sheet.
+    pub fn is_flat_plate(&self) -> bool {
+        self.effective_role() == BodyRole::Plate && !self.plate_has_walls()
+    }
+
+    /// Whether this body is a lid-like shell whose walls hang below a top
+    /// roof slab (`BodyRole::TopCase`, or `BodyRole::Plate` with walls).
+    pub fn is_lid_shell(&self) -> bool {
+        match self.effective_role() {
+            BodyRole::TopCase => true,
+            BodyRole::Plate => self.plate_has_walls(),
+            _ => false,
+        }
+    }
+
+    fn plate_has_walls(&self) -> bool {
+        if self.wall_height.is_some_and(|h| h.is_finite() && h > 0.0) {
+            return true;
+        }
+        self.ops.iter().any(|op| match op {
+            BodyOp::SubtractPrism { id, .. } => id.starts_with("cavity:"),
+            BodyOp::Extrude { z_min, z_max, .. } => {
+                z_max.is_finite()
+                    && z_min.is_finite()
+                    && self.thickness.is_finite()
+                    && (*z_max - *z_min) > self.thickness + 1e-6
+            }
+            _ => false,
+        })
+    }
 }
 
 impl Default for CaseBody {
@@ -1092,5 +1127,57 @@ mod tests {
         assert!(body.pcb_source.is_some());
         assert_eq!(to_value(&body).unwrap(), legacy);
         assert_eq!(serde_json::from_value::<CaseBody>(legacy).unwrap(), body);
+    }
+
+    #[test]
+    fn case_body_distinguishes_flat_plates_and_lid_shells() {
+        let flat = CaseBody {
+            id: "plate".into(),
+            role: BodyRole::Plate,
+            thickness: 1.5,
+            ..CaseBody::default()
+        };
+        assert!(flat.is_flat_plate());
+        assert!(!flat.is_lid_shell());
+
+        let integrated_with_wall_height = CaseBody {
+            id: "plate".into(),
+            role: BodyRole::Plate,
+            thickness: 1.5,
+            wall_height: Some(8.1),
+            ..CaseBody::default()
+        };
+        assert!(!integrated_with_wall_height.is_flat_plate());
+        assert!(integrated_with_wall_height.is_lid_shell());
+
+        let integrated_from_ops = CaseBody {
+            id: "plate".into(),
+            role: BodyRole::Plate,
+            thickness: 1.5,
+            ops: vec![BodyOp::Extrude {
+                id: "shell-stock:0".into(),
+                outer: ExactRing::from_polygon(&[
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 10.0, y: 0.0 },
+                    Vec2 { x: 10.0, y: 10.0 },
+                ]),
+                holes: vec![],
+                z_min: -4.6,
+                z_max: 5.0,
+                semantic: None,
+            }],
+            ..CaseBody::default()
+        };
+        assert!(!integrated_from_ops.is_flat_plate());
+        assert!(integrated_from_ops.is_lid_shell());
+
+        let top_case = CaseBody {
+            id: "top-case".into(),
+            role: BodyRole::TopCase,
+            thickness: 2.0,
+            ..CaseBody::default()
+        };
+        assert!(!top_case.is_flat_plate());
+        assert!(top_case.is_lid_shell());
     }
 }

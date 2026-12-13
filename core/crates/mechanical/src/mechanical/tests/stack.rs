@@ -231,6 +231,120 @@ fn integrated_frame_uses_lid_and_separate_bottom() {
         "separate bottom stays a flat sheet"
     );
 }
+
+#[test]
+fn integrated_plate_keeps_walls_roof_boss_and_through_hole_with_and_without_allowance() {
+    for allowance in [None, Some(0.25)] {
+        let mut doc = ProjectDoc::empty("test", "test");
+        doc.boards.push(board("board", vec![], 1.6));
+        let mut c = config();
+        c.wall_thickness = 8.0;
+        c.opening_allowance = allowance;
+        c.architecture = EnclosureArchitecture::Rigid {
+            integrated_plate_frame: true,
+            bottom_style: MechanicalBottomStyle::Shell,
+            middle_frame: false,
+        };
+        c.closure_mounts = Some(vec![ClosureMount::new(
+            ClosureMountKind::Screw,
+            Mount {
+                id: "closure-1".into(),
+                at: Vec2 { x: 10.0, y: 46.0 },
+                kind: MountKind::Boss,
+                hole_diameter: 2.2,
+                boss_diameter: Some(6.0),
+                height: Some(4.0),
+            },
+        )]);
+        doc.mechanical = Some(c);
+        let resolved = resolve(&doc, &[rectangle(0.0, 0.0, 80.0, 50.0)]);
+        assert!(
+            !resolved.generation_blocked,
+            "allowance={allowance:?}: {:?}",
+            resolved.diagnostics
+        );
+        let plate = &resolved
+            .case
+            .bodies
+            .iter()
+            .find(|b| b.body.id == "plate")
+            .unwrap()
+            .body;
+        assert_eq!(plate.role, BodyRole::Plate);
+        assert!(plate.is_lid_shell());
+        assert!(!plate.is_flat_plate());
+        let wall_base = plate.z.expect("plate z");
+        assert!(
+            (wall_base + plate.wall_height.unwrap() - 3.5).abs() < 1e-6,
+            "walls must reach plate_bottom (3.5)"
+        );
+        assert!(
+            plate.ops.iter().any(|op| matches!(
+                op,
+                BodyOp::Extrude { id, z_min, z_max, .. }
+                    if id == "shell-stock:0"
+                        && (*z_min - wall_base).abs() < 1e-6
+                        && (*z_max - 5.0).abs() < 1e-6
+            )),
+            "allowance={allowance:?}: missing shell-stock:0 [{wall_base}..5.0]: {:?}",
+            plate.ops
+        );
+        assert!(
+            plate.ops.iter().any(|op| matches!(
+                op,
+                BodyOp::SubtractPrism { id, z_min, z_max, .. }
+                    if id == "cavity:0:0"
+                        && (*z_min - wall_base).abs() < 1e-6
+                        && (*z_max - 3.5).abs() < 1e-6
+            )),
+            "allowance={allowance:?}: missing cavity:0:0 [{wall_base}..3.5]: {:?}",
+            plate.ops
+        );
+        assert!(
+            plate.ops.iter().any(|op| matches!(
+                op,
+                BodyOp::UnionCylinder { id, z_min, z_max, .. }
+                    if id == "boss:closure-1"
+                        && (*z_min - -0.5).abs() < 1e-6
+                        && (*z_max - 3.5).abs() < 1e-6
+            )),
+            "allowance={allowance:?}: missing boss:closure-1 [-0.5..3.5]: {:?}",
+            plate.ops
+        );
+        assert!(
+            plate.ops.iter().any(|op| matches!(
+                op,
+                BodyOp::SubtractCylinder { id, z_min, z_max, .. }
+                    if id == "hole:closure-1"
+                        && (*z_min - wall_base).abs() < 1e-6
+                        && (*z_max - 5.0).abs() < 1e-6
+            )),
+            "allowance={allowance:?}: missing through hole:closure-1 [{wall_base}..5.0]: {:?}",
+            plate.ops
+        );
+    }
+
+    // DFM screens wall thickness on integrated lid-like plates (skipped on flat plates).
+    let mut doc = ProjectDoc::empty("dfm-wall", "dfm-wall");
+    doc.boards.push(board("board", vec![], 1.6));
+    let mut c = config();
+    c.wall_thickness = 0.4;
+    c.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: true,
+        bottom_style: MechanicalBottomStyle::Shell,
+        middle_frame: false,
+    };
+    doc.mechanical = Some(c);
+    let resolved = resolve(&doc, &[rectangle(0.0, 0.0, 80.0, 50.0)]);
+    assert!(
+        resolved
+            .diagnostics
+            .iter()
+            .any(|f| f.id == "mechanical:dfm:wall:plate"),
+        "expected DFM wall check on integrated plate: {:?}",
+        resolved.diagnostics
+    );
+}
 #[test]
 fn gasket_mode_places_discrete_supports_and_retaining_frame_from_defaults() {
     let mut doc = ProjectDoc::empty("gaskets", "Gaskets");

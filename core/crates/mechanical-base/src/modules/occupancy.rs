@@ -325,7 +325,11 @@ pub fn attach_case_supports(
                     return false;
                 }
                 let base = body.body.z.unwrap_or(0.0);
-                let boss_z = base + body.body.thickness;
+                let boss_z = if body.body.is_lid_shell() {
+                    base + body.body.wall_height.unwrap_or(0.0) - support.height
+                } else {
+                    base + body.body.thickness
+                };
                 (boss_z - support.z).abs() <= 1e-5
                     && body.body.thickness.is_finite()
                     && body.body.thickness > 0.0
@@ -1066,6 +1070,7 @@ mod tests {
             2.0,
             vec![rectangle(0., 0., 30., 30.)],
         );
+        body.body.role = BodyRole::BottomCase;
         body.body.pcb_source = Some(crate::model::CasePcbSource {
             contours: vec![],
             slots: vec![],

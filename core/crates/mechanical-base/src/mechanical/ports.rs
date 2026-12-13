@@ -478,7 +478,7 @@ pub fn is_walled_enclosure_body(body: &CaseIR) -> bool {
     matches!(
         body.body.effective_role(),
         BodyRole::BottomCase | BodyRole::TopCase | BodyRole::MidLayer
-    )
+    ) || body.body.is_lid_shell()
 }
 
 fn corridor_anchors(points: &[Vec2]) -> Option<(Vec2, [Vec2; 3])> {

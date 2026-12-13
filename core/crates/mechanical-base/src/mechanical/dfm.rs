@@ -646,7 +646,7 @@ impl BodyCheck<'_> {
             }
             let mut web = if side_access { f64::INFINITY } else { edge };
             if !side_access
-                && self.body.role == BodyRole::Plate
+                && self.body.is_flat_plate()
                 && high >= top - EPSILON
                 && opening.z > base + EPSILON
             {
@@ -820,7 +820,7 @@ pub fn check_with_fixes(
             rules,
             findings: &mut findings,
         };
-        let wall_height = if body.role == BodyRole::Plate {
+        let wall_height = if body.is_flat_plate() {
             0.
         } else {
             body.wall_height.unwrap_or(0.)

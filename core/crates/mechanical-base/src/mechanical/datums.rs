@@ -39,10 +39,14 @@ pub fn gasket_seam_z(plate_top: f64, foam: &GasketFoam) -> f64 {
     plate_top + foam.compressed_thickness()
 }
 
-/// The plate stock starts above the skirt when the legacy plate is also the lid.
+/// The plate stock starts above the skirt when the plate is also a lid.
 pub fn plate_stock_range(body: &CaseBody) -> (f64, f64) {
     let base = body.z.unwrap_or(0.0);
-    let bottom = base;
+    let bottom = if body.is_lid_shell() {
+        base + body.wall_height.unwrap_or(0.0)
+    } else {
+        base
+    };
     (bottom, bottom + body.thickness)
 }
 
@@ -70,7 +74,11 @@ pub fn body_z_span(body: &CaseIR) -> Option<(f64, f64)> {
         return Some(span);
     }
     let z = body.body.z?;
-    let wall_height = body.body.wall_height.unwrap_or(0.0);
+    let wall_height = if body.body.is_flat_plate() {
+        0.0
+    } else {
+        body.body.wall_height.unwrap_or(0.0)
+    };
     let top = z + body.body.thickness + wall_height;
     (top > z).then_some((z, top))
 }

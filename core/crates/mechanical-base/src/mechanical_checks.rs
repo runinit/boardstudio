@@ -1,7 +1,6 @@
 //! Local process screening; these checks are not supplier approval.
 use crate::model::{
-    BodyRole, Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, Scope,
-    Severity, Vec2,
+    Contour, Finding, MechanicalAssembly, MechanicalConfiguration, Mount, Scope, Severity, Vec2,
 };
 use boardstudio_contracts::polygon_contains;
 
@@ -57,7 +56,7 @@ pub fn apply_allowance(config: &MechanicalConfiguration, assembly: &mut Mechanic
         .case
         .bodies
         .iter_mut()
-        .find(|entry| entry.body.effective_role() == BodyRole::Plate)
+        .find(|entry| entry.body.is_flat_plate())
     {
         // The plate keeps exact-shell ops alongside its contours: rebuild the
         // flat extrusions from the adjusted outline so CAD matches the allowance.
@@ -816,5 +815,64 @@ mod tests {
             .expect("rebuilt plate extrusion");
         assert_eq!(extrusion.len(), 1);
         assert_eq!(assembly.case.bodies[0].contours, assembly.plate_contours);
+    }
+
+    #[test]
+    fn opening_allowance_preserves_integrated_lid_plate_shell_ops() {
+        use crate::mechanical::profiles::empty_assembly;
+        use crate::mechanical::shell_builder::ShellBuilder;
+        use crate::model::{BodyOp, BodyRole, Contour, ExactRing};
+        use crate::test_support::{config, rectangle};
+
+        let outer = rectangle(0.0, 0.0, 60.0, 40.0);
+        let hole = Contour {
+            points: vec![
+                Vec2 { x: 20.0, y: 20.0 },
+                Vec2 { x: 30.0, y: 20.0 },
+                Vec2 { x: 30.0, y: 30.0 },
+                Vec2 { x: 20.0, y: 30.0 },
+            ],
+            hole: true,
+        };
+        let mut builder = ShellBuilder::multi_band_shell(
+            0,
+            "plate",
+            "plate",
+            "board",
+            BodyRole::Plate,
+            -4.6,
+            1.5,
+            Some(8.1),
+            Some(8.0),
+            vec![outer.clone(), hole.clone()],
+        );
+        builder
+            .extrude_band("shell-stock", &[outer, hole], -4.6, 5.0, None)
+            .expect("shell stock extrudes");
+        builder.subtract_prism(
+            "cavity:0:0",
+            ExactRing::from_polygon(&rectangle(8.0, 8.0, 52.0, 32.0).points),
+            -4.6,
+            3.5,
+            None,
+        );
+        let plate = builder.build();
+        let mut assembly = empty_assembly(0, &plate.contours);
+        assembly.case.bodies.push(plate);
+        let mut cfg = config();
+        cfg.opening_allowance = Some(0.25);
+        apply_allowance(&cfg, &mut assembly);
+        assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+        let body = &assembly.case.bodies[0].body;
+        assert!(body.ops.iter().any(|op| matches!(
+            op,
+            BodyOp::Extrude { id, z_min, z_max, .. }
+                if id == "shell-stock:0" && (*z_min - -4.6).abs() < 1e-9 && (*z_max - 5.0).abs() < 1e-9
+        )));
+        assert!(body.ops.iter().any(|op| matches!(
+            op,
+            BodyOp::SubtractPrism { id, z_min, z_max, .. }
+                if id == "cavity:0:0" && (*z_min - -4.6).abs() < 1e-9 && (*z_max - 3.5).abs() < 1e-9
+        )));
     }
 }

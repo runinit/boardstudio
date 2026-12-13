@@ -70,7 +70,7 @@ struct ExteriorFace {
 
 impl ExteriorFace {
     fn new(body: &CaseBody, stock: ZSpan) -> Self {
-        let top = body.effective_role() == BodyRole::TopCase;
+        let top = body.is_lid_shell();
         Self {
             z: if top { stock.high } else { stock.low },
             top,

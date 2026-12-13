@@ -13,7 +13,7 @@ use crate::test_support::{
 
 fn body_z_span(body: &CaseIR) -> (f64, f64) {
     let base = body.body.z.unwrap_or(0.0);
-    let wall = if body.body.role == BodyRole::Plate {
+    let wall = if body.body.is_flat_plate() {
         0.0
     } else {
         body.body.wall_height.unwrap_or(0.0)
@@ -26,10 +26,12 @@ fn assert_blind_roofs_safe(assembly: &MechanicalAssembly, min_roof: f64) {
     for body in &assembly.case.bodies {
         let (base, top) = body_z_span(body);
         let check_interval = |id: &str, lo: f64, hi: f64, checked: &mut usize| {
-            let roof = match body.body.effective_role() {
-                BodyRole::TopCase => top - hi,
-                BodyRole::BottomCase => lo - base,
-                _ => (lo - base).max(top - hi),
+            let roof = if body.body.is_lid_shell() {
+                top - hi
+            } else if body.body.effective_role() == BodyRole::BottomCase {
+                lo - base
+            } else {
+                (lo - base).max(top - hi)
             };
             assert!(
                 roof >= min_roof - 1e-6,
