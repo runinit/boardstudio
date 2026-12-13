@@ -1,10 +1,9 @@
 //! Edge-level clip operations: signed-distance extrema, single-edge clipping,
 //! and analytic edge tangents.
 use super::super::B_REP_EPS;
-use super::super::geom::ConicFrame;
 use super::types::{ClipBuilder, ClipPlane, ClippedEdge};
 
-use crate::layered::brep::{Edge, EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
+use crate::layered::brep::{ConicFrame, Edge, EdgeCurve, EdgeUse, Face, Point3, Topology, Vector3};
 use cgmath::InnerSpace;
 use std::collections::HashMap;
 use std::f64::consts::PI;

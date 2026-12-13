@@ -105,15 +105,17 @@ fn chamfer_shell_perimeter(
     let body = &mut shell.body;
     let target_normal = (!top).then_some(()).and_then(|_| {
         body.ops.iter().rev().find_map(|op| match op {
-            BodyOp::ClipPlane { normal, .. }
-                if normal.z < -0.5 && normal.x.hypot(normal.y) > 1e-4 =>
-            {
+            BodyOp::ClipPlane { normal, .. } => {
                 let len = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
-                (len.is_finite() && len > 1e-9).then_some(Vec3 {
+                if !len.is_finite() || len <= 1e-9 {
+                    return None;
+                }
+                let unit = Vec3 {
                     x: normal.x / len,
                     y: normal.y / len,
                     z: normal.z / len,
-                })
+                };
+                (unit.z < -0.5 && unit.x.hypot(unit.y) > 1e-4).then_some(unit)
             }
             _ => None,
         })

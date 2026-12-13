@@ -1182,4 +1182,157 @@ fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment
         }),
         "valid blind magnet pocket and insert+lead must pass: {valid_bottom:?}"
     );
+
+    // 6. Custom gasket closure hardware.roof governs insert/tap seats rather than flat 1.5 mm.
+    let mut custom_cfg = config();
+    let mut custom_hw = InternalClosureHardware::default_m2();
+    custom_hw.roof = 1.0;
+    custom_cfg.architecture = EnclosureArchitecture::Gasket {
+        style: GasketStyle::PoronStrip,
+        carrier: GasketCarrier::Plate,
+        plate_mode: PlateMode::Plated,
+        compression: GasketCompressionSpec::poron_default(),
+        closure: CaseClosureSpec::Screws {
+            hardware_id: None,
+            hardware: Box::new(custom_hw),
+        },
+        tuning: GasketTuningSpec::default(),
+        pad: GasketPadSpec::default(),
+        two_piece: None,
+    };
+    let make_custom_top = |z_max: f64| {
+        let (_, mut body) = fixture(ManufacturingProcessProfile::Jlc3dpFdm);
+        body.body.id = "top-case".into();
+        body.body.role = BodyRole::TopCase;
+        body.body.ops = vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect_ring(0.0, 0.0, 30.0, 30.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "insert:c1".into(),
+                at: Vec2 { x: 15.0, y: 15.0 },
+                radius: 1.6,
+                z_min: 0.0,
+                z_max,
+                semantic: Some(FeatureSemantic::HeatSetInsert),
+            },
+        ];
+        check_part(&custom_cfg, &body)
+    };
+    let has_blind_roof = |findings: &[Finding]| {
+        findings
+            .iter()
+            .find(|f| f.id == "mechanical:dfm:blind-roof:top-case:insert:c1")
+            .map(|f| f.severity.clone())
+    };
+    assert_eq!(
+        has_blind_roof(&make_custom_top(5.0)),
+        None,
+        "custom hardware.roof = 1.0 mm must pass when 1.0 mm roof remains"
+    );
+    assert_eq!(
+        has_blind_roof(&make_custom_top(5.2)),
+        Some(Severity::Error),
+        "custom hardware.roof = 1.0 mm must fail when only 0.8 mm roof remains"
+    );
+
+    // 7. Trailing ClipPlane cutting into a blind pocket's required floor triggers blind-roof.
+    let clipped_floor = check_ops_case(
+        BodyRole::BottomCase,
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect_ring(0.0, 0.0, 40.0, 24.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "magnet-pocket-lower:clipped".into(),
+                at: Vec2 { x: 20.0, y: 12.0 },
+                radius: 1.5,
+                z_min: 1.2,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+            },
+            BodyOp::ClipPlane {
+                id: "wedge".into(),
+                origin: Vec3 {
+                    x: 20.0,
+                    y: 12.0,
+                    z: 0.5,
+                },
+                normal: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: -1.0,
+                },
+                semantic: None,
+            },
+        ],
+    );
+    assert_eq!(
+        diagnostic(&clipped_floor, "blind-roof", "magnet-pocket-lower:clipped"),
+        Some(Severity::Error),
+        "trailing ClipPlane removing floor below blind pocket must fail blind-roof: {clipped_floor:?}"
+    );
+}
+
+#[test]
+fn exposed_weight_on_sheet_bottom_retains_receiver_drills() {
+    use crate::mechanical::resolve;
+    let mut doc = mx_document();
+    let mut cfg = config();
+    cfg.architecture = EnclosureArchitecture::Rigid {
+        integrated_plate_frame: false,
+        bottom_style: MechanicalBottomStyle::Sheet,
+        middle_frame: false,
+    };
+    cfg.part_processes = Some(vec![default_layer_process(
+        "bottom",
+        PlateMethod::CutSheet,
+        2.0,
+    )]);
+    cfg.attachments.weights = vec![WeightBaySpec {
+        id: "w1".into(),
+        name: "Weight".into(),
+        exposed: true,
+        width: 30.0,
+        depth: 15.0,
+        thickness: 1.5,
+        offset: Vec2 { x: 0.0, y: 0.0 },
+    }];
+    doc.mechanical = Some(cfg);
+    let contours = vec![rectangle(0.0, 0.0, 90.0, 60.0)];
+    let assembly = resolve(&doc, &contours);
+    let bottom = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|body| body.body.id == "bottom")
+        .expect("sheet bottom body");
+    let drills = bottom
+        .body
+        .ops
+        .iter()
+        .filter(|op| {
+            matches!(
+                op,
+                BodyOp::SubtractCylinder { id, .. }
+                if id.starts_with("hole:weight-fastener:w1:")
+                    || id.starts_with("seat:weight-fastener:w1:")
+            )
+        })
+        .count();
+    assert_eq!(
+        drills, 4,
+        "exposed weight on a sheet bottom must keep its 4 receiver drills: {:?}",
+        bottom.body.ops
+    );
 }

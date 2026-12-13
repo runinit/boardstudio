@@ -237,7 +237,17 @@ fn lower(ops: &[&BodyOp], opts: &PreviewOptions) -> Result<Lowered, String> {
                 };
                 ([*z0, *z1], s, None)
             }
-            PerimeterChamfer { size, top, .. } => {
+            PerimeterChamfer {
+                size,
+                top,
+                target_normal,
+                ..
+            } => {
+                if target_normal.is_some() {
+                    return Err(format!(
+                        "PerimeterChamfer '{id}' target_normal requires exact CAD"
+                    ));
+                }
                 chamfers.push(Chamfer {
                     id: id.into(),
                     size: *size,

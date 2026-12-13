@@ -11,7 +11,7 @@ pub(super) mod periodic;
 mod types;
 
 use self::cap::build_clip_cap;
-use self::edge::{append_directed, clip_single_edge, edge_sd_cached, face_sd_extrema};
+use self::edge::{append_directed, clip_single_edge, face_sd_extrema};
 use self::face::{clip_planar_face, clip_round_face};
 use self::periodic::split_cut_periodic_round_faces;
 use self::types::{ClipBuilder, ClipPlane, ClippedEdge};
@@ -145,28 +145,13 @@ fn shell_sd_extrema(
     origin: Point3,
     unit_n: Vector3,
 ) -> (f64, f64) {
-    let mut min_sd = f64::INFINITY;
-    let mut max_sd = f64::NEG_INFINITY;
     let mut cache = HashMap::new();
-    for face in faces {
-        for ring in &face.rings {
-            for edge_use in ring {
-                if !cache.contains_key(&edge_use.index) {
-                    let (emin, emax) = edge_sd_cached(
-                        &mut cache,
-                        edge_use.index,
-                        &topology.edges[edge_use.index],
-                        topology,
-                        origin,
-                        unit_n,
-                    );
-                    min_sd = min_sd.min(emin);
-                    max_sd = max_sd.max(emax);
-                }
-            }
-        }
-    }
-    (min_sd, max_sd)
+    faces
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), face| {
+            let (flo, fhi) = face_sd_extrema(face, topology, origin, unit_n, &mut cache);
+            (lo.min(flo), hi.max(fhi))
+        })
 }
 
 fn clip_shell(

@@ -382,9 +382,9 @@ fn lower_layered_ops(layered_ops: &[BodyOp]) -> Result<(Vec<Feature>, Vec<f64>),
 fn build_ops(input: &PreparedCaseIR) -> Result<ExactModel, String> {
     let (layered_ops, trailing_3d_ops) = layered_and_3d_ops(input)?;
     let (features, heights) = lower_layered_ops(layered_ops)?;
-    let _bands = sweep_bands(&heights, &features)?;
+    let bands = sweep_bands(&heights, &features)?;
 
-    let mut built = topology::assemble(&_bands, &features)?;
+    let mut built = topology::assemble(&bands, &features)?;
     check_shell_count(built.shells.len(), input.body.allow_multi_shell)?;
     for op in trailing_3d_ops {
         built = brep3d::apply_op(built, op)?;

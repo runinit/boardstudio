@@ -832,7 +832,7 @@ pub fn check_with_fixes(
         if body.role.is_soft_element() {
             continue;
         }
-        check_blind_ops_and_seats(body, &mut findings);
+        check_blind_ops_and_seats(config, body, &mut findings);
         let Some(process) = process(config, &body.id) else {
             continue;
         };
@@ -981,10 +981,20 @@ impl BlindKind {
         }
     }
 
-    fn min_roof(self) -> f64 {
+    fn min_roof(self, op_id: &str, closure_roof: Option<f64>) -> f64 {
         match self {
             Self::Magnet => MIN_MAGNET_BLIND_WALL_MM,
-            Self::Receiver | Self::ReceiverLead => super::joints::MIN_BLIND_ROOF_MM,
+            Self::Receiver | Self::ReceiverLead => {
+                let is_closure_seat = op_id.starts_with("insert:")
+                    || op_id.starts_with("tap:")
+                    || op_id.starts_with("insert-lead:")
+                    || op_id.starts_with("tap-lead:");
+                if is_closure_seat && let Some(roof) = closure_roof {
+                    roof
+                } else {
+                    super::joints::MIN_BLIND_ROOF_MM
+                }
+            }
         }
     }
 }
@@ -1008,6 +1018,10 @@ fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
             hole: false,
         }]
     };
+    let ring_pts = |ring: &ExactRing| {
+        let pts = as_ccw(tessellate_exact_ring(ring, 0.005));
+        (pts.len() >= 3).then_some(pts)
+    };
     let (id, z_min, z_max, add, contours, cone) = match op {
         BodyOp::Extrude {
             id,
@@ -1017,11 +1031,7 @@ fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
             z_max,
             ..
         } => {
-            let outer_pts = as_ccw(tessellate_exact_ring(outer, 0.005));
-            if outer_pts.len() < 3 {
-                return None;
-            }
-            let mut contours = solid(outer_pts);
+            let mut contours = solid(ring_pts(outer)?);
             for hole in holes {
                 let mut pts = tessellate_exact_ring(hole, 0.005);
                 if pts.len() >= 3 {
@@ -1049,20 +1059,14 @@ fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
             z_min,
             z_max,
             ..
-        } => {
-            let pts = as_ccw(tessellate_exact_ring(ring, 0.005));
-            if pts.len() < 3 {
-                return None;
-            }
-            (
-                id.as_str(),
-                *z_min,
-                *z_max,
-                matches!(op, BodyOp::UnionPrism { .. }),
-                solid(pts),
-                None,
-            )
-        }
+        } => (
+            id.as_str(),
+            *z_min,
+            *z_max,
+            matches!(op, BodyOp::UnionPrism { .. }),
+            solid(ring_pts(ring)?),
+            None,
+        ),
         BodyOp::UnionCylinder {
             id,
             at,
@@ -1082,13 +1086,12 @@ fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
             if !radius.is_finite() || *radius <= 0.0 {
                 return None;
             }
-            let pts = regular_polygon(*at, *radius, *radius, 48, true);
             (
                 id.as_str(),
                 *z_min,
                 *z_max,
                 matches!(op, BodyOp::UnionCylinder { .. }),
-                solid(pts),
+                solid(regular_polygon(*at, *radius, *radius, 48, true)),
                 None,
             )
         }
@@ -1105,13 +1108,12 @@ fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
             if !r_max.is_finite() || r_max <= 0.0 {
                 return None;
             }
-            let pts = regular_polygon(*at, r_max, r_max, 48, true);
             (
                 id.as_str(),
                 *z_min,
                 *z_max,
                 false,
-                solid(pts),
+                solid(regular_polygon(*at, r_max, r_max, 48, true)),
                 Some((*at, *r_bottom, *r_top)),
             )
         }
@@ -1123,10 +1125,7 @@ fn lower_blind_op(op: &BodyOp) -> Option<BlindOp<'_>> {
             inset,
             ..
         } => {
-            let outer_pts = as_ccw(tessellate_exact_ring(ring, 0.005));
-            if outer_pts.len() < 3 {
-                return None;
-            }
+            let outer_pts = ring_pts(ring)?;
             let outer_path = polygon_path(&outer_pts);
             let inner = miter_offset_path(&outer_path, -inset.abs()).unwrap_or_default();
             let cutter = if *inset <= 0.0 {
@@ -1260,10 +1259,27 @@ fn bands_cover_footprint(
     covered + 1e-6 >= required
 }
 
-fn check_blind_ops_and_seats(body: &CaseBody, findings: &mut Vec<Finding>) {
+/// Authoritative 2.5D blind-pocket and blind-receiver DFM check.
+///
+/// Validates solid roof/floor backing and XY/Z stock containment across the
+/// 2.5D prefix of `body.ops` plus any trailing `ClipPlane` half-space cuts.
+/// Non-planar 3D ops (`CrossBore`, `PerimeterChamfer`, `SubtractSlopedPocket`)
+/// are outside the 2.5D sweep and are not subtracted from backing bands here.
+fn check_blind_ops_and_seats(
+    config: &MechanicalConfiguration,
+    body: &CaseBody,
+    findings: &mut Vec<Finding>,
+) {
     if !body.ops.iter().any(|op| BlindKind::from_op(op).is_some()) {
         return;
     }
+    let closure_roof = match &config.architecture {
+        EnclosureArchitecture::Gasket { closure, .. } => closure
+            .screw_hardware()
+            .map(|hw| hw.roof)
+            .filter(|roof| roof.is_finite() && *roof > 0.0),
+        _ => None,
+    };
     let layered: Vec<BlindOp<'_>> = body
         .ops
         .iter()
@@ -1278,10 +1294,31 @@ fn check_blind_ops_and_seats(body: &CaseBody, findings: &mut Vec<Finding>) {
         })
         .filter_map(lower_blind_op)
         .collect();
+    let clip_planes: Vec<(Vec3, Vec3, f64)> = body
+        .ops
+        .iter()
+        .filter_map(|op| match *op {
+            BodyOp::ClipPlane { origin, normal, .. } => {
+                let len = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+                (len.is_finite() && len > 1e-9).then_some((origin, normal, 1e-6 * len))
+            }
+            _ => None,
+        })
+        .collect();
+    let clears_clips = |pocket: &[Vec2], req_lo: f64, req_hi: f64| {
+        clip_planes.iter().all(|&(o, n, tol)| {
+            pocket.iter().all(|p| {
+                [req_lo, req_hi]
+                    .into_iter()
+                    .all(|z| (p.x - o.x) * n.x + (p.y - o.y) * n.y + (z - o.z) * n.z <= tol)
+            })
+        })
+    };
     for op in &layered {
         let Some(kind) = op.kind else { continue };
-        let min_roof = kind.min_roof();
+        let min_roof = kind.min_roof(op.id, closure_roof);
         let (lo, hi) = (op.z_min, op.z_max);
+        let pocket = &op.contours[0].points;
         let include_backing = |other: &BlindOp<'_>| {
             kind != BlindKind::ReceiverLead
                 || !matches!(
@@ -1289,8 +1326,10 @@ fn check_blind_ops_and_seats(body: &CaseBody, findings: &mut Vec<Finding>) {
                     Some(BlindKind::Receiver | BlindKind::ReceiverLead)
                 )
         };
-        let has_floor = bands_cover_footprint(&layered, op, lo - min_roof, lo, include_backing);
-        let has_roof = bands_cover_footprint(&layered, op, hi, hi + min_roof, include_backing);
+        let has_floor = clears_clips(pocket, lo - min_roof, lo)
+            && bands_cover_footprint(&layered, op, lo - min_roof, lo, include_backing);
+        let has_roof = clears_clips(pocket, hi, hi + min_roof)
+            && bands_cover_footprint(&layered, op, hi, hi + min_roof, include_backing);
         let backing_ok = match body.role {
             BodyRole::BottomCase => has_floor,
             BodyRole::TopCase => has_roof,

@@ -345,7 +345,7 @@ impl EdgeSamples {
         let edge = topology.edges[index];
         let [first, last] = edge.vertices.map(|index| topology.vertices[index]);
         let mut points = vec![first];
-        if let Some(frame) = super::brep3d::geom::ConicFrame::from_curve(edge.curve, first) {
+        if let Some(frame) = super::brep::ConicFrame::from_curve(edge.curve, first) {
             if steps > MAX_ARC_STEPS {
                 return Err(format!(
                     "Layered arc from {first:?} to {last:?} exceeds the sampling budget"

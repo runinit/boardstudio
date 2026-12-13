@@ -1,4 +1,5 @@
 //! Unified typed fastener/joint specification and compiler.
+use super::shell_builder::unique_op_id_in_ops;
 use crate::model::*;
 use std::collections::BTreeMap;
 
@@ -394,13 +395,15 @@ pub fn compile_joints(
 
         let is_hardware_closure = joint.kind == JointKind::ClosureScrew && joint.hardware.is_some();
         // Exposed underside weights bolt upward through the thin floor web between the
-        // weight pocket and interior cavity; that receiver bore is a through-hole, not
-        // a blind insert seat.
-        let is_exposed_weight_through =
-            joint.kind == JointKind::WeightFastener && joint.axis.z > 0.0;
+        // weight pocket and interior cavity; on boss-accepting shells emit a scoped
+        // through-bore (`semantic: None`) instead of a blind insert or full-height drill.
+        let weight_through_bore = joint.kind == JointKind::WeightFastener
+            && joint.axis.z > 0.0
+            && receiver_accepts_boss
+            && span > 0.0;
 
         if !is_hardware_closure {
-            if has_receiver && !is_exposed_weight_through {
+            if has_receiver && !weight_through_bore {
                 let receiver_mount = if is_boss {
                     Mount {
                         id: joint.id.clone(),
@@ -460,7 +463,7 @@ pub fn compile_joints(
                 );
             }
 
-            if is_exposed_weight_through && has_receiver && receiver_accepts_boss && span > 0.0 {
+            if weight_through_bore && has_receiver {
                 per_body
                     .entry(joint.receiver_body_id.clone())
                     .or_default()
@@ -879,8 +882,6 @@ fn joint_stock_span(body: Option<&CaseIR>, span: JointShellSpan) -> (f64, f64) {
     }
 }
 
-use super::shell_builder::unique_op_id_in_ops as unique_joint_op_id;
-
 /// Lower one body's mounts and staged seat/support ops to final [`BodyOp`]s.
 ///
 /// Mounts become `boss:` `UnionCylinder` unions plus `hole:` `SubtractCylinder`
@@ -942,7 +943,7 @@ fn lower_mounts_to_ops(
             };
             hole_low = hole_low.min(boss_base);
             hole_high = hole_high.max(boss_base + height);
-            let id = unique_joint_op_id(ops, &format!("boss:{}", mount.id));
+            let id = unique_op_id_in_ops(ops, &format!("boss:{}", mount.id));
             ops.push(BodyOp::UnionCylinder {
                 id,
                 at: mount.at,
@@ -958,7 +959,7 @@ fn lower_mounts_to_ops(
         {
             continue;
         }
-        let id = unique_joint_op_id(ops, &format!("hole:{}", mount.id));
+        let id = unique_op_id_in_ops(ops, &format!("hole:{}", mount.id));
         ops.push(BodyOp::SubtractCylinder {
             id,
             at: mount.at,
@@ -1020,7 +1021,7 @@ fn lower_features_to_ops(
                     diagnostics.push(invalid("round-seat"));
                     continue;
                 }
-                let op_id = unique_joint_op_id(ops, &id);
+                let op_id = unique_op_id_in_ops(ops, &id);
                 ops.push(BodyOp::SubtractCylinder {
                     id: op_id,
                     at: *at,
@@ -1048,7 +1049,7 @@ fn lower_features_to_ops(
                     diagnostics.push(invalid("conical-seat"));
                     continue;
                 }
-                let op_id = unique_joint_op_id(ops, &id);
+                let op_id = unique_op_id_in_ops(ops, &id);
                 if r_bottom == r_top {
                     ops.push(BodyOp::SubtractCylinder {
                         id: op_id,
@@ -1072,7 +1073,7 @@ fn lower_features_to_ops(
                     // clearance extension underneath on pre-extended stock so
                     // the wedge clip cannot bury a tilted bottom countersink.
                     if *z_min <= nominal_base + 1e-6 && *z_min > stock_lo + 1e-6 {
-                        let ext_id = unique_joint_op_id(ops, &format!("{op_id}:wedge-ext"));
+                        let ext_id = unique_op_id_in_ops(ops, &format!("{op_id}:wedge-ext"));
                         ops.push(BodyOp::SubtractCylinder {
                             id: ext_id,
                             at: *at,
@@ -1099,7 +1100,7 @@ fn lower_features_to_ops(
                     diagnostics.push(invalid("support-prism"));
                     continue;
                 }
-                let op_id = unique_joint_op_id(ops, &id);
+                let op_id = unique_op_id_in_ops(ops, &id);
                 ops.push(BodyOp::UnionPrism {
                     id: op_id,
                     ring: ring.clone(),
@@ -1124,7 +1125,7 @@ fn lower_features_to_ops(
                     diagnostics.push(invalid("prism-pocket"));
                     continue;
                 }
-                let op_id = unique_joint_op_id(ops, &id);
+                let op_id = unique_op_id_in_ops(ops, &id);
                 ops.push(BodyOp::SubtractPrism {
                     id: op_id,
                     ring: ring.clone(),
@@ -1160,7 +1161,7 @@ pub fn apply_compiled_joints(bodies: &mut [CaseIR], compiled: &CompiledJoints) {
         };
         for op in ops {
             let mut op = op.clone();
-            *op.id_mut() = unique_joint_op_id(&body.body.ops, op.id());
+            *op.id_mut() = unique_op_id_in_ops(&body.body.ops, op.id());
             body.body.ops.push(op);
         }
     }

@@ -94,7 +94,14 @@ pub fn simple_ring(contour: &Contour) -> Contour {
         points,
     }
 }
-pub use crate::mechanical::rules::body_process_method as part_method;
+pub fn part_method<'a>(config: &'a MechanicalConfiguration, part_id: &str) -> &'a PlateMethod {
+    config
+        .part_processes
+        .iter()
+        .flatten()
+        .find(|p| p.part_id == part_id)
+        .map_or(&config.method, |p| &p.method)
+}
 pub fn region_id(document: &ProjectDoc, board_id: &str, ring: &Contour, index: usize) -> String {
     let poses = crate::matrix::layout::EvaluatedPartIndex::build(document);
     document
