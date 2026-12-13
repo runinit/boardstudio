@@ -1,583 +1,43 @@
-//! Live Case drag preview (Wave H §4.2–4.3): Start-time clearance capture,
-//! GPU proxy frame building, and worst-hit guidance/callout formatting.
-//!
-//! The capture is taken once at gesture Start — an `Rc<LiveClearanceSnapshot>`
-//! (host-cached per accepted revision), proxy meshes authored at the accepted
-//! pose, and a pose-only fingerprint of the scene. Every Move then evaluates
-//! the draft synchronously (`evaluate_drag`) and poses the proxies by id.
-//! Every frame (Start and Move alike) carries the full proxy set: the `Rc`
-//! mesh buffers make resending cheap and the renderer fingerprint-reuses the
-//! GPU upload, so a coalesced Start or a mid-drag scene resubmit can never
-//! strand a drag without its proxies. No CAD job, document clone, or debounce
-//! sits on the Move path.
+//! Live proxies for a [`PlacementDraft`](boardstudio_core_mechanical::mechanical::live_interference::placement_draft::PlacementDraft):
+//! each evaluated item lowers to [`HardwareProxySpec`]s, and a proxy's mesh is
+//! built only when its `(proxy_id, shape_key)` is not cached. Frames otherwise
+//! carry the cached `Rc` mesh buffers plus a pose matrix, so the renderer
+//! reuses the GPU upload. No CAD job, document clone, or debounce sits on the
+//! path.
 
-use crate::case_gesture_math::mount_radius;
 use crate::draft_mesh::{boss_cylinder_proxy, extruded_polygon_mesh, oriented_box_proxy};
-use crate::runtime::CadScene;
-use boardstudio_application::{Scope, SnapshotToken};
 use boardstudio_core_mechanical::mechanical::change::MountCollection as Collection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    GasketSolidGeometry, MagnetPocketGeometry, MagneticRailGeometry, PlacementCandidate,
-    PlacementEvaluation, PlacementGeometry, PlacementObstacle, PlacementObstacleKind,
-    ScrewBoreGeometry, TadpolePinGeometry, live_blocker_obstacle_kind,
+    GasketSolidGeometry, MagnetPocketGeometry, MagneticRailGeometry, PlacementEvaluation,
+    PlacementGeometry, PlacementObstacle, PlacementObstacleKind, ScrewBoreGeometry,
+    TadpolePinGeometry,
 };
 use boardstudio_core_mechanical::mechanical::live_interference::{
     BLOCKER_CLOSURE_SITE, BLOCKER_POCKET_FLOOR, BLOCKER_POCKET_ROOF, BLOCKER_RAIL_DISCS,
-    BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN, case_wall_label, magnetic_fit_label,
-};
-use boardstudio_core_mechanical::mechanical::{
-    DragTarget, LiveBlockerKind, LiveClearanceSnapshot, LiveInterference, MAX_LIVE_HITS,
-    evaluate_drag,
+    BLOCKER_RAIL_LENGTH, BLOCKER_RAIL_RUN,
 };
 use boardstudio_model::model::{
-    BodyRole, CaseBody, ExplosionGroup, MagneticRailProfile, MechanicalGasketSupport, Mount, Pose2,
-    Vec2,
+    ExplosionGroup, MagneticRailProfile, MechanicalBattery, Pose2, Pose3, Vec2, Vec3,
 };
 use boardstudio_web_host::renderer_host::{
     HighlightSeverity, LiveHighlight, LivePreviewBuffers, LiveProxy, SceneMeshEntry,
 };
+use boardstudio_web_ui_shared::viewport_3d::battery_mesh::build_battery_mesh;
 use boardstudio_web_ui_shared::viewport_3d::live_preview::{
     live_translation_matrix, push_live_pose, rigid_2d_delta_matrix,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-};
+use std::{borrow::Cow, collections::BTreeMap};
 
-/// The dragged geometry a capture is taken for, borrowed from the gesture
-/// draft at Start.
-pub(crate) enum LiveDragKind<'a> {
-    Gasket {
-        support_id: &'a str,
-        supports: &'a [MechanicalGasketSupport],
-    },
-    Mount {
-        collection: Collection,
-        mount: &'a Mount,
-        /// Prepared body carrying the mount boss (`"bottom"` / `"plate"`),
-        /// already proven present by `mount_constraints` at drag start.
-        body_id: &'a str,
-    },
-}
+/// The renderer's battery pouch colour.
+const BATTERY_POUCH_COLOR: [f32; 4] = [0.76, 0.43, 0.24, 1.0];
 
-/// The draft's pending pose set for one Move frame.
-pub(crate) enum LivePending<'a> {
-    Gasket(&'a [MechanicalGasketSupport]),
-    Mount {
-        collection: Collection,
-        mounts: &'a [Mount],
-    },
-}
-
-enum ProxyBaseline {
-    Gasket {
-        support_id: String,
-        baseline: MechanicalGasketSupport,
-    },
-    Mount {
-        mount_id: String,
-        baseline_at: Vec2,
-    },
-}
-
-struct ProxySpec {
-    id: String,
-    mesh: SceneMeshEntry,
-    baseline: ProxyBaseline,
-}
-
-/// Everything one live Case drag needs, captured once at Start. Lives in the
-/// `Drag` preview slot beside the draft and drops with it on End/Cancel.
-pub(crate) struct CaseLiveCapture {
-    snapshot: Rc<LiveClearanceSnapshot>,
-    scope: Scope,
-    token: SnapshotToken,
-    revision: u64,
-    /// Cheap pose-only fingerprint of the accepted assembly the retained
-    /// scene was projected from (revision + support/track/stack/body shape).
-    /// Compared per Move instead of deep-comparing the whole assembly.
-    assembly_revision: u64,
-    support_ids: Vec<String>,
-    track_count: usize,
-    stack_len: usize,
-    body_count: usize,
-    /// Part id → human reference (`SW12`), resolved once at Start so Move
-    /// frames never look parts up for labels or delivered-model tints.
-    part_references: BTreeMap<String, String>,
-    suspension_ids: Vec<String>,
-    closure_ids: Vec<String>,
-    contour_count: usize,
-    proxies: Vec<ProxySpec>,
-    /// Last frame handed to the viewport, for no-op culling.
-    pub(crate) last_frame: Option<Rc<LivePreviewBuffers>>,
-}
-
-impl CaseLiveCapture {
-    pub(crate) fn part_references(&self) -> &BTreeMap<String, String> {
-        &self.part_references
-    }
-}
-
-pub(crate) fn gasket_proxy_id(support_id: &str) -> String {
-    format!("live-proxy:gasket:{support_id}")
-}
-
-pub(crate) fn gasket_upper_proxy_id(support_id: &str) -> String {
-    format!("live-proxy:gasket:{support_id}:upper")
-}
-
-pub(crate) fn gasket_stem_proxy_id(support_id: &str) -> String {
-    format!("live-proxy:gasket:{support_id}:stem")
-}
-
-pub(crate) fn mount_proxy_id(collection: Collection, mount_id: &str) -> String {
-    let name = match collection {
-        Collection::Suspension => "suspension",
-        Collection::Closure => "closure",
-    };
-    format!("live-proxy:mount:{name}/{mount_id}")
-}
-
-fn linked_pair<'a>(
-    support: &MechanicalGasketSupport,
-    supports: &'a [MechanicalGasketSupport],
-) -> Option<&'a MechanicalGasketSupport> {
-    if support.unlinked {
-        return None;
-    }
-    supports.iter().find(|sibling| {
-        sibling.id != support.id
-            && !sibling.unlinked
-            && (support.pair_id.as_deref() == Some(sibling.id.as_str())
-                || sibling.pair_id.as_deref() == Some(support.id.as_str()))
-    })
-}
-
-/// Boss proxy Z band: the carrying body's base up the mount's boss height
-/// (mirrors the base/top derivation in `mount_constraints`).
-fn mount_proxy_band(body: &CaseBody, mount: &Mount) -> Option<(f64, f64)> {
-    let base = body.z.unwrap_or(0.0);
-    let height = mount
-        .height
-        .filter(|height| height.is_finite() && *height > 0.0)
-        .unwrap_or(body.thickness);
-    (base.is_finite() && height.is_finite() && height > 0.0).then_some((base, base + height))
-}
-
-/// Capture the live context for one gesture. `None` when the scene has no
-/// mechanical assembly or any proxy degenerates — the gesture then falls
-/// back to handle-only dragging with visible "unavailable" guidance.
-pub(crate) fn capture_live(
-    snapshot: Rc<LiveClearanceSnapshot>,
-    scene: &CadScene,
-    suspension: &[Mount],
-    closure: &[Mount],
-    kind: &LiveDragKind<'_>,
-) -> Option<CaseLiveCapture> {
-    let assembly = scene.mechanical.as_ref()?;
-    let mut proxies = Vec::new();
-    match kind {
-        LiveDragKind::Gasket {
-            support_id,
-            supports,
-        } => {
-            let dragged = supports.iter().find(|support| support.id == *support_id)?;
-            let mut posed = vec![dragged];
-            if let Some(pair) = linked_pair(dragged, supports) {
-                posed.push(pair);
-            }
-            for support in posed {
-                // The compiled pad spans `[pad_inner, pad_inner + width]`
-                // along the support normal, so its centre sits half a width
-                // beyond the pad's inner edge — not on `support.at`.
-                let centre_offset = snapshot.gasket_pad_inner_offset() + support.width * 0.5;
-                let centre = Vec2 {
-                    x: support.at.x + support.normal.x * centre_offset,
-                    y: support.at.y + support.normal.y * centre_offset,
-                };
-                let baseline = || ProxyBaseline::Gasket {
-                    support_id: support.id.clone(),
-                    baseline: support.clone(),
-                };
-                // Pad-above-carrier styles seat a second (upper) pad over
-                // the same footprint; it drags rigidly with the lower pad.
-                let pads = [
-                    (
-                        gasket_proxy_id(&support.id),
-                        ExplosionGroup::LowerGasket,
-                        Some((support.z, support.z + support.thickness)),
-                    ),
-                    (
-                        gasket_upper_proxy_id(&support.id),
-                        ExplosionGroup::UpperGasket,
-                        snapshot.gasket_pad_upper_z(support),
-                    ),
-                ];
-                let pad_prefix = format!("gasket:{}", support.id);
-                for (id, group, band) in pads {
-                    let Some(band) = band else { continue };
-                    // Reuse the compiled pad's exact stack rank when present.
-                    // The group covers styles without one body per support.
-                    let layer = assembly.case.bodies.iter().find(|pad| {
-                        pad.body.explosion_group == Some(group)
-                            && pad
-                                .body
-                                .id
-                                .rsplit_once(':')
-                                .is_some_and(|(prefix, _)| prefix == pad_prefix)
-                    });
-                    let mut mesh = oriented_box_proxy(
-                        layer.map_or(id.as_str(), |pad| &pad.body.id),
-                        centre,
-                        support.tangent,
-                        support.length,
-                        support.width,
-                        band,
-                    )?;
-                    mesh.explosion_group = Some(group.as_str().into());
-                    proxies.push(ProxySpec {
-                        id,
-                        mesh,
-                        baseline: baseline(),
-                    });
-                }
-            }
-        }
-        LiveDragKind::Mount {
-            collection,
-            mount,
-            body_id,
-        } => {
-            let id = mount_proxy_id(*collection, &mount.id);
-            let body = &scene
-                .prepared
-                .bodies
-                .iter()
-                .find(|body| body.body.id == *body_id)?
-                .body;
-            let radius = mount_radius(mount);
-            let hole_radius = mount.hole_diameter / 2.0;
-            let hole = (hole_radius > 0.0 && hole_radius < radius).then_some(hole_radius);
-            let mut mesh = boss_cylinder_proxy(
-                &body.id,
-                mount.at,
-                radius,
-                mount_proxy_band(body, mount)?,
-                hole,
-            )?;
-            mesh.explosion_group = body
-                .explosion_group
-                .or(match body.role {
-                    BodyRole::BottomCase => Some(ExplosionGroup::BottomShell),
-                    BodyRole::TopCase => Some(ExplosionGroup::TopShell),
-                    BodyRole::Plate => Some(ExplosionGroup::Plate),
-                    _ => None,
-                })
-                .map(|group| group.as_str().into());
-            proxies.push(ProxySpec {
-                id,
-                mesh,
-                baseline: ProxyBaseline::Mount {
-                    mount_id: mount.id.clone(),
-                    baseline_at: mount.at,
-                },
-            });
-        }
-    }
-    Some(CaseLiveCapture {
-        snapshot,
-        scope: scene.scope.clone(),
-        token: scene.token,
-        revision: scene.snapshot.document.revision,
-        assembly_revision: assembly.revision,
-        support_ids: assembly
-            .gasket_supports
-            .iter()
-            .map(|support| support.id.clone())
-            .collect(),
-        track_count: assembly.gasket_tracks.len(),
-        stack_len: assembly.stack.len(),
-        body_count: assembly.case.bodies.len(),
-        part_references: scene
-            .snapshot
-            .document
-            .parts
-            .iter()
-            .filter(|part| !part.reference.trim().is_empty())
-            .map(|part| (part.id.clone(), part.reference.clone()))
-            .collect(),
-        suspension_ids: suspension.iter().map(|mount| mount.id.clone()).collect(),
-        closure_ids: closure.iter().map(|mount| mount.id.clone()).collect(),
-        contour_count: scene.contours.len(),
-        proxies,
-        last_frame: None,
-    })
-}
-
-/// Pose-only gate (§2.5): the retained exact scene may stand in for the drag
-/// only while scope/token/revision, the mechanical assembly fingerprint,
-/// and the configuration mount sets are unchanged since capture. The draft
-/// itself differs from accepted only in the dragged target (+ mirror pair)
-/// by construction of the gesture math.
-pub(crate) fn is_case_pose_only_compatible(
-    capture: &CaseLiveCapture,
-    scene: &CadScene,
-    suspension: &[Mount],
-    closure: &[Mount],
-) -> bool {
-    scene.is_exact()
-        && scene.scope == capture.scope
-        && scene.token == capture.token
-        && scene.snapshot.document.revision == capture.revision
-        && scene.prepared.revision == capture.revision
-        && scene.contours.len() == capture.contour_count
-        && scene.mechanical.as_ref().is_some_and(|assembly| {
-            assembly.revision == capture.assembly_revision
-                && assembly.gasket_tracks.len() == capture.track_count
-                && assembly.stack.len() == capture.stack_len
-                && assembly.case.bodies.len() == capture.body_count
-                && capture
-                    .support_ids
-                    .iter()
-                    .eq(assembly.gasket_supports.iter().map(|support| &support.id))
-        })
-        && capture
-            .suspension_ids
-            .iter()
-            .eq(suspension.iter().map(|mount| &mount.id))
-        && capture
-            .closure_ids
-            .iter()
-            .eq(closure.iter().map(|mount| &mount.id))
-}
-
-/// Evaluate the draft's pending poses against the captured snapshot. Gasket
-/// drags evaluate the dragged support and its mirror pair as one call frame
-/// so both halves highlight; results merge worst-first, capped like the
-/// evaluator's own output.
-pub(crate) fn evaluate_live(
-    capture: &CaseLiveCapture,
-    pending: &LivePending<'_>,
-) -> Vec<LiveInterference> {
-    let mut hits = Vec::new();
-    // A support with both pads has two proxies but is one drag target.
-    let mut evaluated: BTreeSet<&str> = BTreeSet::new();
-    match pending {
-        LivePending::Gasket(supports) => {
-            for proxy in &capture.proxies {
-                let ProxyBaseline::Gasket { support_id, .. } = &proxy.baseline else {
-                    continue;
-                };
-                if !evaluated.insert(support_id.as_str()) {
-                    continue;
-                }
-                if let Some(support) = supports.iter().find(|support| &support.id == support_id) {
-                    hits.extend(evaluate_drag(
-                        &capture.snapshot,
-                        &DragTarget::GasketSupport {
-                            support: support.clone(),
-                        },
-                    ));
-                }
-            }
-        }
-        LivePending::Mount { collection, mounts } => {
-            for proxy in &capture.proxies {
-                let ProxyBaseline::Mount { mount_id, .. } = &proxy.baseline else {
-                    continue;
-                };
-                if !evaluated.insert(mount_id.as_str()) {
-                    continue;
-                }
-                if let Some(mount) = mounts.iter().find(|mount| &mount.id == mount_id) {
-                    hits.extend(evaluate_drag(
-                        &capture.snapshot,
-                        &DragTarget::Mount {
-                            mount: mount.clone(),
-                            collection: *collection,
-                        },
-                    ));
-                }
-            }
-        }
-    }
-    hits.sort_by(|a, b| {
-        b.deficit_mm
-            .total_cmp(&a.deficit_mm)
-            .then_with(|| a.blocker_id.cmp(&b.blocker_id))
-            .then_with(|| a.target_id.cmp(&b.target_id))
-    });
-    hits.truncate(MAX_LIVE_HITS);
-    hits
-}
-
-fn support_pose(support: &MechanicalGasketSupport) -> Pose2 {
-    Pose2 {
-        at: support.at,
-        rotation: support.tangent.y.atan2(support.tangent.x).to_degrees(),
-    }
-}
-
-/// Every proxy standing in for `target_id` (a gasket support may carry a
-/// lower and an upper pad proxy; both tint together).
-fn proxy_ids_for_target<'a>(capture: &'a CaseLiveCapture, target_id: &str) -> Vec<&'a str> {
-    capture
-        .proxies
-        .iter()
-        .filter_map(|proxy| match &proxy.baseline {
-            ProxyBaseline::Gasket { support_id, .. } if support_id == target_id => {
-                Some(proxy.id.as_str())
-            }
-            ProxyBaseline::Mount { mount_id, .. } if mount_id == target_id => {
-                Some(proxy.id.as_str())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Renderer scene object ids that stand for one blocker, so the tint lands
-/// on geometry the user can see: exact gasket pad bodies, keycap bodies,
-/// shell bodies for the case wall, and part placeholders / delivered models
-/// (addressed by part id and by human reference) for component blockers.
-/// Unknown ids are ignored by the renderer, so over-naming is harmless.
-fn blocker_scene_ids(capture: &CaseLiveCapture, hit: &LiveInterference) -> Vec<String> {
-    let id = hit.blocker_id.trim();
-    let mut ids: Vec<String> = match hit.kind {
-        LiveBlockerKind::CaseWall => vec!["bottom".to_owned(), "top".to_owned()],
-        LiveBlockerKind::SiblingGasket => {
-            vec![format!("gasket:{id}:lower"), format!("gasket:{id}:upper")]
-        }
-        LiveBlockerKind::KeycapEnvelope => vec![format!("keycap:{id}"), id.to_owned()],
-        _ => vec![id.to_owned()],
-    };
-    if let Some(reference) = capture.part_references.get(id)
-        && !ids.iter().any(|existing| existing == reference)
-    {
-        ids.push(reference.clone());
-    }
-    // A blocker that is itself proxied this gesture (e.g. the mirror pair)
-    // tints through its proxies as well as its exact bodies.
-    for proxy_id in proxy_ids_for_target(capture, id) {
-        if !ids.iter().any(|existing| existing == proxy_id) {
-            ids.push(proxy_id.to_owned());
-        }
-    }
-    ids
-}
-
-fn severity_of(hit: &LiveInterference) -> HighlightSeverity {
-    if hit.deficit_mm > 0.0 {
-        HighlightSeverity::Red
-    } else {
-        HighlightSeverity::Amber
-    }
-}
-
-/// Build one live frame: the full proxy set (every frame — the renderer
-/// fingerprint-reuses unchanged GPU uploads, so a coalesced Start or a
-/// mid-drag resubmit can never lose them), rigid poses for the dragged
-/// proxies (and no one else), plus the full highlight set for `hits`.
-pub(crate) fn build_case_live_frame(
-    capture: &CaseLiveCapture,
-    pending: &LivePending<'_>,
-    hits: &[LiveInterference],
-) -> LivePreviewBuffers {
-    let mut buffers = LivePreviewBuffers {
-        proxies: capture
-            .proxies
-            .iter()
-            .map(|proxy| LiveProxy {
-                id: proxy.id.clone(),
-                mesh: proxy.mesh.clone(),
-            })
-            .collect(),
-        ..LivePreviewBuffers::default()
-    };
-    for proxy in &capture.proxies {
-        let matrix = match (&proxy.baseline, pending) {
-            (
-                ProxyBaseline::Gasket {
-                    support_id,
-                    baseline,
-                },
-                LivePending::Gasket(supports),
-            ) => supports
-                .iter()
-                .find(|support| &support.id == support_id)
-                .map(|next| {
-                    rigid_2d_delta_matrix(support_pose(baseline), support_pose(next), None)
-                }),
-            (
-                ProxyBaseline::Mount {
-                    mount_id,
-                    baseline_at,
-                    ..
-                },
-                LivePending::Mount { mounts, .. },
-            ) => mounts
-                .iter()
-                .find(|mount| &mount.id == mount_id)
-                .map(|next| live_translation_matrix(*baseline_at, next.at)),
-            _ => None,
-        };
-        if let Some(matrix) = matrix {
-            push_live_pose(&mut buffers, &proxy.id, matrix);
-        }
-    }
-    let mut tints: BTreeMap<String, HighlightSeverity> = BTreeMap::new();
-    for hit in hits {
-        let severity = severity_of(hit);
-        for id in proxy_ids_for_target(capture, &hit.target_id)
-            .into_iter()
-            .map(str::to_owned)
-            .chain(blocker_scene_ids(capture, hit))
-        {
-            tints
-                .entry(id)
-                .and_modify(|current| {
-                    if severity == HighlightSeverity::Red {
-                        *current = HighlightSeverity::Red;
-                    }
-                })
-                .or_insert(severity);
-        }
-    }
-    buffers.highlights = tints
-        .into_iter()
-        .map(|(id, severity)| LiveHighlight { id, severity })
-        .collect();
-    buffers
-}
-
-/// Human label for one blocker, e.g. `SW12 socket` / `case wall`. Part
-/// blockers name their Start-resolved reference (`SW12`) instead of the raw
-/// part id; ids that already read as references pass through unchanged.
-pub(crate) fn blocker_label(
-    references: Option<&BTreeMap<String, String>>,
-    hit: &LiveInterference,
-) -> String {
-    let raw = hit.blocker_id.trim();
-    let id = references
-        .and_then(|references| references.get(raw))
-        .map_or(raw, String::as_str);
-    match hit.kind {
-        LiveBlockerKind::CaseWall => case_wall_label(raw).to_owned(),
-        LiveBlockerKind::Battery => "battery".to_owned(),
-        LiveBlockerKind::HotswapSocket => format!("{id} socket"),
-        LiveBlockerKind::Switch => format!("{id} switch"),
-        LiveBlockerKind::Stabilizer => format!("{id} stabilizer"),
-        LiveBlockerKind::Port => format!("{id} port"),
-        LiveBlockerKind::SiblingMount => format!("{id} mount"),
-        LiveBlockerKind::SiblingGasket => format!("{id} gasket"),
-        LiveBlockerKind::SiblingMagneticRail => format!("{id} magnetic rail"),
-        LiveBlockerKind::StepLip => "alignment step lip".to_owned(),
-        LiveBlockerKind::Pcb => "PCB".to_owned(),
-        LiveBlockerKind::CaseExterior => "case exterior".to_owned(),
-        LiveBlockerKind::MagneticFit => magnetic_fit_label(raw).to_owned(),
-        LiveBlockerKind::KeycapEnvelope => format!("{id} keycap"),
-        LiveBlockerKind::Component => id.to_owned(),
-    }
+/// The single projected callout the viewport shows for the worst hit.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LiveCallout {
+    pub text: String,
+    pub at: Vec2,
+    pub z: f64,
+    pub red: bool,
 }
 
 /// Shared blocked-obstacle phrasing for the inspector, drag, and live guidance.
@@ -621,64 +81,24 @@ pub(crate) fn format_blocked_obstacle(
     }
 }
 
-/// Terse viewport callout for the worst hit: `⚠ -0.8 mm · SW12 socket` (red)
-/// or `0.2 mm clear · case wall` (amber). One decimal only — the live deficit
-/// is a closest-approach estimate, never labelled exact.
-pub(crate) fn callout_text(
-    references: Option<&BTreeMap<String, String>>,
-    hit: &LiveInterference,
-) -> String {
-    let label = blocker_label(references, hit);
-    if hit.deficit_mm > 0.0 {
-        format!("\u{26a0} -{:.1} mm \u{b7} {label}", hit.deficit_mm)
-    } else {
-        format!("{:.1} mm clear \u{b7} {label}", -hit.deficit_mm)
-    }
+pub(crate) fn gasket_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:gasket:{support_id}")
 }
 
-/// Guidance-line text for a valid move with live evaluation available.
-pub(crate) fn guidance_text(
-    references: Option<&BTreeMap<String, String>>,
-    hits: &[LiveInterference],
-) -> String {
-    match hits.first() {
-        None => "Release to place.".to_owned(),
-        Some(hit) if hit.deficit_mm > 0.0 => format!(
-            "{} \u{2014} release to place anyway, or keep dragging.",
-            format_blocked_obstacle(
-                live_blocker_obstacle_kind(hit.kind, hit.blocker_id.trim(), false),
-                &hit.blocker_id,
-                Some(&blocker_label(references, hit)),
-                hit.deficit_mm,
-            )
-        ),
-        Some(hit) => format!(
-            "Too close to {} ({:.1} mm clear) \u{2014} release to place.",
-            blocker_label(references, hit),
-            -hit.deficit_mm,
-        ),
-    }
+pub(crate) fn gasket_upper_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:gasket:{support_id}:upper")
 }
 
-/// The single projected callout the viewport shows for the worst hit.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LiveCallout {
-    pub text: String,
-    pub at: Vec2,
-    pub z: f64,
-    pub red: bool,
+pub(crate) fn gasket_stem_proxy_id(support_id: &str) -> String {
+    format!("live-proxy:gasket:{support_id}:stem")
 }
 
-pub(crate) fn worst_callout(
-    references: Option<&BTreeMap<String, String>>,
-    hits: &[LiveInterference],
-) -> Option<LiveCallout> {
-    hits.first().map(|hit| LiveCallout {
-        text: callout_text(references, hit),
-        at: hit.marker_pose.at,
-        z: hit.marker_pose.z,
-        red: hit.deficit_mm > 0.0,
-    })
+pub(crate) fn mount_proxy_id(collection: Collection, mount_id: &str) -> String {
+    let name = match collection {
+        Collection::Suspension => "suspension",
+        Collection::Closure => "closure",
+    };
+    format!("live-proxy:mount:{name}/{mount_id}")
 }
 
 pub(crate) fn mirror_gasket_proxy_id(support_id: &str) -> String {
@@ -741,16 +161,554 @@ pub(crate) fn mirror_mag_rail_land_proxy_id(rail_id: &str) -> String {
     format!("live-proxy:mirror:mag-rail:{rail_id}:land")
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum CachedProxyPose {
     Translation(Vec2),
     Rigid2d(Pose2),
+    Rigid3d(Pose3),
+}
+
+/// Everything that changes a proxy's mesh other than where it sits, so a moved
+/// part is posed and a resized one rebuilt. Lengths are quantised to 0.1 µm so
+/// rounding in a rotated frame does not rebuild.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ProxyShapeKey {
+    ScrewBore {
+        radius_bits: u64,
+        hole_bits: u64,
+        z0_bits: u64,
+        z1_bits: u64,
+    },
+    GasketBox {
+        len_bits: u64,
+        wid_bits: u64,
+        z0_bits: u64,
+        z1_bits: u64,
+        upper: bool,
+    },
+    TadpolePart {
+        part: u8,
+        radius_bits: u64,
+        z0_bits: u64,
+        z1_bits: u64,
+    },
+    MagnetPocket {
+        side: u8,
+        radius_bits: u64,
+        z0_bits: u64,
+        z1_bits: u64,
+    },
+    MagneticRailBar {
+        side: u8,
+        handed: i8,
+        pts: usize,
+        len_bits: u64,
+        wid_bits: u64,
+        z0_bits: u64,
+        z1_bits: u64,
+    },
+    MagneticRailDiscs {
+        side: u8,
+        handed: i8,
+        count: usize,
+        spacing_bits: u64,
+        len_bits: u64,
+        wid_bits: u64,
+        z0_bits: u64,
+        z1_bits: u64,
+    },
+    MagneticRailLand {
+        handed: i8,
+        offset_bits: u64,
+        len_bits: u64,
+        wid_bits: u64,
+        z0_bits: u64,
+        z1_bits: u64,
+    },
+    Battery {
+        sx_bits: u64,
+        sy_bits: u64,
+        sz_bits: u64,
+        exit_local_x_bits: u64,
+        exit_local_y_bits: u64,
+        /// Height of a flat cell; `None` when a rigid pose places it.
+        z_bits: Option<u64>,
+    },
+}
+
+fn bits(value: f64) -> u64 {
+    // Adding zero folds -0.0 into 0.0.
+    ((value * 1e4).round() / 1e4 + 0.0).to_bits()
+}
+
+/// What a proxy looks like at its current pose.
+enum ProxyPrimitive<'a> {
+    Cylinder {
+        center: Vec2,
+        radius: f64,
+        hole_radius: Option<f64>,
+        z_band: (f64, f64),
+    },
+    OrientedBox {
+        center: Vec2,
+        tangent: Vec2,
+        length: f64,
+        width: f64,
+        z_band: (f64, f64),
+    },
+    ExtrudedRing {
+        ring: &'a [Vec2],
+        z_band: (f64, f64),
+    },
+    DiscArray {
+        centers: &'a [Vec2],
+        radius: f64,
+        z_band: (f64, f64),
+    },
+    BatteryAssembly {
+        battery: &'a MechanicalBattery,
+        z_center: f32,
+        pose: Option<Pose3>,
+    },
+}
+
+/// One proxy of one hardware item. Its identity, pose and mesh all come from
+/// the same value, so the cache key cannot drift from the geometry.
+struct HardwareProxySpec<'a> {
+    proxy_id: String,
+    /// Mesh id when it differs from the proxy id: the compiled stack layer, so
+    /// the host ranks the proxy like that layer in exploded view.
+    layer_id: Option<String>,
+    shape_key: ProxyShapeKey,
+    pose: CachedProxyPose,
+    explosion_group: Option<ExplosionGroup>,
+    primitive: ProxyPrimitive<'a>,
+}
+
+impl HardwareProxySpec<'_> {
+    /// `None` for non-finite or degenerate geometry.
+    fn build_mesh(&self) -> Option<SceneMeshEntry> {
+        let id = self.layer_id.as_deref().unwrap_or(&self.proxy_id);
+        let mut mesh = match self.primitive {
+            ProxyPrimitive::Cylinder {
+                center,
+                radius,
+                hole_radius,
+                z_band,
+            } => boss_cylinder_proxy(id, center, radius, z_band, hole_radius)?,
+            ProxyPrimitive::OrientedBox {
+                center,
+                tangent,
+                length,
+                width,
+                z_band,
+            } => oriented_box_proxy(id, center, tangent, length, width, z_band)?,
+            ProxyPrimitive::ExtrudedRing { ring, z_band } => {
+                let (low, high) = z_band;
+                if !low.is_finite() || !high.is_finite() || high <= low {
+                    return None;
+                }
+                let mesh = extruded_polygon_mesh(ring, z_band.0, z_band.1, None)?;
+                if mesh.positions.is_empty() {
+                    return None;
+                }
+                triangle_entry(id, mesh.positions, mesh.normals)
+            }
+            ProxyPrimitive::DiscArray {
+                centers,
+                radius,
+                z_band,
+            } => {
+                let (mut positions, mut normals) = (Vec::new(), Vec::new());
+                for &center in centers {
+                    let disc = boss_cylinder_proxy(id, center, radius, z_band, None)?;
+                    positions.extend_from_slice(&disc.positions);
+                    normals.extend_from_slice(&disc.normals);
+                }
+                triangle_entry(id, positions, normals)
+            }
+            // The battery body keeps its own id and explosion group.
+            ProxyPrimitive::BatteryAssembly {
+                battery,
+                z_center,
+                pose,
+            } => return build_battery_mesh(battery, z_center, pose, BATTERY_POUCH_COLOR),
+        };
+        if let Some(group) = self.explosion_group {
+            mesh.explosion_group = Some(group.as_str().into());
+        }
+        Some(mesh)
+    }
+}
+
+fn triangle_entry(id: &str, positions: Vec<f32>, normals: Vec<f32>) -> SceneMeshEntry {
+    SceneMeshEntry {
+        id: id.to_owned(),
+        name: None,
+        color: None,
+        explosion_group: None,
+        positions: positions.into(),
+        normals: normals.into(),
+        colors: None,
+        lines: None,
+        edge_starts: None,
+        edge_ends: None,
+    }
+}
+
+/// The proxy ids one item's `geometry` draws under.
+pub(crate) fn placement_proxy_ids(item_id: &str, geometry: &PlacementGeometry) -> Vec<String> {
+    lower_hardware_proxies(item_id, geometry, false)
+        .into_iter()
+        .map(|spec| spec.proxy_id)
+        .collect()
+}
+
+fn lower_hardware_proxies<'a>(
+    item_id: &str,
+    geometry: &'a PlacementGeometry,
+    mirrored: bool,
+) -> Vec<HardwareProxySpec<'a>> {
+    let pick = |primary: fn(&str) -> String, mirror: fn(&str) -> String| {
+        if mirrored {
+            mirror(item_id)
+        } else {
+            primary(item_id)
+        }
+    };
+    match geometry {
+        PlacementGeometry::ScrewBore(bore) => {
+            let radius = bore.outer_radius.max(bore.bore_radius);
+            let hole = (bore.bore_radius > 0.0 && bore.bore_radius < radius - 1e-5)
+                .then_some(bore.bore_radius);
+            vec![HardwareProxySpec {
+                proxy_id: if mirrored {
+                    mirror_mount_proxy_id(bore.collection, item_id)
+                } else {
+                    mount_proxy_id(bore.collection, item_id)
+                },
+                layer_id: None,
+                shape_key: ProxyShapeKey::ScrewBore {
+                    radius_bits: bits(radius),
+                    hole_bits: bits(hole.unwrap_or(0.0)),
+                    z0_bits: bits(bore.z_band.0),
+                    z1_bits: bits(bore.z_band.1),
+                },
+                pose: CachedProxyPose::Translation(bore.at),
+                explosion_group: Some(ExplosionGroup::BottomShell),
+                primitive: ProxyPrimitive::Cylinder {
+                    center: bore.at,
+                    radius,
+                    hole_radius: hole,
+                    z_band: bore.z_band,
+                },
+            }]
+        }
+        PlacementGeometry::GasketSolid(solid) => {
+            let lower_id = pick(gasket_proxy_id, mirror_gasket_proxy_id);
+            let upper_id = pick(gasket_upper_proxy_id, mirror_gasket_upper_proxy_id);
+            if let Some(pin) = &solid.tadpole {
+                // Lower bulb, stem through the carrier hole, upper bulb.
+                let stem_id = pick(gasket_stem_proxy_id, mirror_gasket_stem_proxy_id);
+                return [
+                    (
+                        lower_id,
+                        "tadpole",
+                        pin.bulb_radius,
+                        Some(solid.z_band),
+                        ExplosionGroup::LowerGasket,
+                    ),
+                    (
+                        stem_id,
+                        "tadpole-stem",
+                        pin.stem_radius,
+                        pin.stem_z_band,
+                        pin.stem_explosion_group,
+                    ),
+                    (
+                        upper_id,
+                        "tadpole-upper",
+                        pin.bulb_radius,
+                        solid.upper_z_band,
+                        ExplosionGroup::UpperGasket,
+                    ),
+                ]
+                .into_iter()
+                .zip(0u8..)
+                .filter_map(|((proxy_id, layer, radius, band, group), part)| {
+                    let band = band?;
+                    Some(HardwareProxySpec {
+                        proxy_id,
+                        layer_id: Some(format!("gasket:{}:{layer}", solid.support_id)),
+                        shape_key: ProxyShapeKey::TadpolePart {
+                            part,
+                            radius_bits: bits(radius),
+                            z0_bits: bits(band.0),
+                            z1_bits: bits(band.1),
+                        },
+                        pose: CachedProxyPose::Translation(pin.pin_at),
+                        explosion_group: Some(group),
+                        primitive: ProxyPrimitive::Cylinder {
+                            center: pin.pin_at,
+                            radius,
+                            hole_radius: None,
+                            z_band: band,
+                        },
+                    })
+                })
+                .collect();
+            }
+            let center = solid_pad_center(solid);
+            let pose = CachedProxyPose::Rigid2d(Pose2 {
+                at: center,
+                rotation: solid.tangent.y.atan2(solid.tangent.x).to_degrees(),
+            });
+            [
+                (
+                    lower_id,
+                    Some(solid.z_band),
+                    false,
+                    ExplosionGroup::LowerGasket,
+                ),
+                (
+                    upper_id,
+                    solid.upper_z_band,
+                    true,
+                    ExplosionGroup::UpperGasket,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(proxy_id, band, upper, group)| {
+                let band = band?;
+                Some(HardwareProxySpec {
+                    proxy_id,
+                    layer_id: None,
+                    shape_key: ProxyShapeKey::GasketBox {
+                        len_bits: bits(solid.length),
+                        wid_bits: bits(solid.width),
+                        z0_bits: bits(band.0),
+                        z1_bits: bits(band.1),
+                        upper,
+                    },
+                    pose,
+                    explosion_group: Some(group),
+                    primitive: ProxyPrimitive::OrientedBox {
+                        center,
+                        tangent: solid.tangent,
+                        length: solid.length,
+                        width: solid.width,
+                        z_band: band,
+                    },
+                })
+            })
+            .collect()
+        }
+        PlacementGeometry::MagnetPocket(pocket) => [
+            (
+                pick(mag_pocket_lower_proxy_id, mirror_mag_pocket_lower_proxy_id),
+                pocket.lower_z_band,
+                ExplosionGroup::BottomShell,
+            ),
+            (
+                pick(mag_pocket_upper_proxy_id, mirror_mag_pocket_upper_proxy_id),
+                pocket.upper_z_band,
+                ExplosionGroup::TopShell,
+            ),
+        ]
+        .into_iter()
+        .zip(0u8..)
+        .map(|((proxy_id, band, group), side)| HardwareProxySpec {
+            proxy_id,
+            layer_id: None,
+            shape_key: ProxyShapeKey::MagnetPocket {
+                side,
+                radius_bits: bits(pocket.pocket_radius),
+                z0_bits: bits(band.0),
+                z1_bits: bits(band.1),
+            },
+            pose: CachedProxyPose::Translation(pocket.at),
+            explosion_group: Some(group),
+            primitive: ProxyPrimitive::Cylinder {
+                center: pocket.at,
+                radius: pocket.pocket_radius,
+                hole_radius: None,
+                z_band: band,
+            },
+        })
+        .collect(),
+        PlacementGeometry::MagneticRail(rail) => lower_rail_proxies(
+            rail,
+            [
+                pick(mag_rail_lower_proxy_id, mirror_mag_rail_lower_proxy_id),
+                pick(mag_rail_upper_proxy_id, mirror_mag_rail_upper_proxy_id),
+                pick(mag_rail_land_proxy_id, mirror_mag_rail_land_proxy_id),
+            ],
+        ),
+        PlacementGeometry::Battery(cell) => {
+            let battery = &cell.battery;
+            let (sin, cos) = battery.angle_deg.to_radians().sin_cos();
+            let (dx, dy) = (
+                battery.cable_exit.x - battery.at.x,
+                battery.cable_exit.y - battery.at.y,
+            );
+            let z_center = (cell.z_band.0 + cell.z_band.1) / 2.0;
+            vec![HardwareProxySpec {
+                proxy_id: if mirrored {
+                    "live-proxy:mirror:battery".to_owned()
+                } else {
+                    "live-proxy:battery".to_owned()
+                },
+                layer_id: None,
+                shape_key: ProxyShapeKey::Battery {
+                    sx_bits: bits(battery.size.x),
+                    sy_bits: bits(battery.size.y),
+                    sz_bits: bits(battery.size.z),
+                    exit_local_x_bits: bits(dx * cos + dy * sin),
+                    exit_local_y_bits: bits(dy * cos - dx * sin),
+                    z_bits: cell.pose.is_none().then(|| bits(z_center)),
+                },
+                pose: cell.pose.map_or(
+                    CachedProxyPose::Rigid2d(Pose2 {
+                        at: battery.at,
+                        rotation: battery.angle_deg,
+                    }),
+                    CachedProxyPose::Rigid3d,
+                ),
+                explosion_group: None,
+                primitive: ProxyPrimitive::BatteryAssembly {
+                    battery,
+                    z_center: z_center as f32,
+                    pose: cell.pose,
+                },
+            }]
+        }
+    }
+}
+
+/// `ids` are the rail's `[lower, upper, land]` proxy ids.
+fn lower_rail_proxies(rail: &MagneticRailGeometry, ids: [String; 3]) -> Vec<HardwareProxySpec<'_>> {
+    let tangent_len = rail.tangent.x.hypot(rail.tangent.y);
+    if !tangent_len.is_finite() || tangent_len <= f64::EPSILON {
+        return Vec::new();
+    }
+    let pose = CachedProxyPose::Rigid2d(Pose2 {
+        at: rail.channel_center,
+        rotation: rail.tangent.y.atan2(rail.tangent.x).to_degrees(),
+    });
+    let handed: i8 = if rail.tangent.x * rail.normal.y - rail.tangent.y * rail.normal.x >= 0.0 {
+        1
+    } else {
+        -1
+    };
+    let [lower_id, upper_id, land_id] = ids;
+    let spec = |proxy_id, shape_key, group, primitive| HardwareProxySpec {
+        proxy_id,
+        layer_id: None,
+        shape_key,
+        pose,
+        explosion_group: Some(group),
+        primitive,
+    };
+    match rail.profile {
+        MagneticRailProfile::Bar { .. } => {
+            let upper_ring = rail
+                .upper_channel_footprint
+                .as_deref()
+                .unwrap_or(&rail.channel_footprint);
+            [
+                (
+                    lower_id,
+                    rail.channel_footprint.as_slice(),
+                    rail.lower_z_band,
+                    ExplosionGroup::BottomShell,
+                ),
+                (
+                    upper_id,
+                    upper_ring,
+                    rail.upper_z_band,
+                    ExplosionGroup::TopShell,
+                ),
+            ]
+            .into_iter()
+            .zip(0u8..)
+            .map(|((proxy_id, ring, band, group), side)| {
+                let key = ProxyShapeKey::MagneticRailBar {
+                    side,
+                    handed,
+                    pts: ring.len(),
+                    len_bits: bits(rail.length),
+                    wid_bits: bits(rail.channel_width),
+                    z0_bits: bits(band.0),
+                    z1_bits: bits(band.1),
+                };
+                spec(
+                    proxy_id,
+                    key,
+                    group,
+                    ProxyPrimitive::ExtrudedRing { ring, z_band: band },
+                )
+            })
+            .collect()
+        }
+        MagneticRailProfile::DiscArray { spacing_mm } => {
+            let channel_offset = (rail.channel_center.x - rail.at.x) * rail.normal.x
+                + (rail.channel_center.y - rail.at.y) * rail.normal.y;
+            let land = spec(
+                land_id,
+                ProxyShapeKey::MagneticRailLand {
+                    handed,
+                    offset_bits: bits(channel_offset),
+                    len_bits: bits(rail.length),
+                    wid_bits: bits(rail.land_width),
+                    z0_bits: bits(rail.land_z_band.0),
+                    z1_bits: bits(rail.land_z_band.1),
+                },
+                ExplosionGroup::BottomShell,
+                ProxyPrimitive::ExtrudedRing {
+                    ring: &rail.land_footprint,
+                    z_band: rail.land_z_band,
+                },
+            );
+            let discs = [
+                (lower_id, rail.lower_z_band, ExplosionGroup::BottomShell),
+                (upper_id, rail.upper_z_band, ExplosionGroup::TopShell),
+            ]
+            .into_iter()
+            .zip(0u8..)
+            .map(|((proxy_id, band, group), side)| {
+                let key = ProxyShapeKey::MagneticRailDiscs {
+                    side,
+                    handed,
+                    count: rail.disc_centers.len(),
+                    spacing_bits: bits(spacing_mm),
+                    len_bits: bits(rail.length),
+                    wid_bits: bits(rail.channel_width),
+                    z0_bits: bits(band.0),
+                    z1_bits: bits(band.1),
+                };
+                let primitive = if rail.disc_centers.is_empty() {
+                    ProxyPrimitive::ExtrudedRing {
+                        ring: &rail.channel_footprint,
+                        z_band: band,
+                    }
+                } else {
+                    ProxyPrimitive::DiscArray {
+                        centers: &rail.disc_centers,
+                        radius: rail.channel_width / 2.0,
+                        z_band: band,
+                    }
+                };
+                spec(proxy_id, key, group, primitive)
+            });
+            std::iter::once(land).chain(discs).collect()
+        }
+    }
 }
 
 #[derive(Clone)]
 struct CachedPlacementProxy {
     proxy_id: String,
-    shape_key: String,
+    shape_key: ProxyShapeKey,
     baseline: CachedProxyPose,
     mesh: SceneMeshEntry,
 }
@@ -802,402 +760,6 @@ fn solid_pad_center(solid: &GasketSolidGeometry) -> Vec2 {
         x: sum.x / count,
         y: sum.y / count,
     }
-}
-
-fn screw_bore_shape_key(bore: &ScrewBoreGeometry) -> String {
-    format!(
-        "bore:{}:{:.4}:{:.4}:{:.4}:{:.4}",
-        bore.board_id, bore.bore_radius, bore.outer_radius, bore.z_band.0, bore.z_band.1
-    )
-}
-
-fn gasket_solid_shape_key(solid: &GasketSolidGeometry, upper: bool) -> String {
-    let band = if upper {
-        solid.upper_z_band.unwrap_or(solid.z_band)
-    } else {
-        solid.z_band
-    };
-    format!(
-        "gasket:{}:{}:{:.4}:{:.4}:{:.4}:{:.4}",
-        solid.board_id, upper, solid.length, solid.width, band.0, band.1
-    )
-}
-
-fn build_screw_bore_mesh(proxy_id: &str, bore: &ScrewBoreGeometry) -> Option<SceneMeshEntry> {
-    let radius = bore.outer_radius.max(bore.bore_radius);
-    let hole =
-        (bore.bore_radius > 0.0 && bore.bore_radius < radius - 1e-5).then_some(bore.bore_radius);
-    let mut mesh = boss_cylinder_proxy(proxy_id, bore.at, radius, bore.z_band, hole)?;
-    mesh.explosion_group = Some(
-        match bore.collection {
-            Collection::Closure => ExplosionGroup::BottomShell,
-            Collection::Suspension => ExplosionGroup::BottomShell,
-        }
-        .as_str()
-        .into(),
-    );
-    Some(mesh)
-}
-
-fn tadpole_shape_key(
-    solid: &GasketSolidGeometry,
-    part: &str,
-    radius: f64,
-    band: (f64, f64),
-) -> String {
-    format!(
-        "tadpole:{}:{part}:{radius:.4}:{:.4}:{:.4}",
-        solid.board_id, band.0, band.1
-    )
-}
-
-/// Tadpole pin proxies: lower bulb, stem through the carrier hole, and upper
-/// bulb, each a cylinder centred on `pin_at` so drags pose them by translation.
-fn build_tadpole_meshes(
-    ids: [&str; 3],
-    solid: &GasketSolidGeometry,
-    pin: &TadpolePinGeometry,
-) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
-    let [lower_id, stem_id, upper_id] = ids;
-    let parts = [
-        (
-            lower_id,
-            "lower",
-            "tadpole",
-            pin.bulb_radius,
-            Some(solid.z_band),
-            ExplosionGroup::LowerGasket,
-        ),
-        (
-            stem_id,
-            "stem",
-            "tadpole-stem",
-            pin.stem_radius,
-            pin.stem_z_band,
-            pin.stem_explosion_group,
-        ),
-        (
-            upper_id,
-            "upper",
-            "tadpole-upper",
-            pin.bulb_radius,
-            solid.upper_z_band,
-            ExplosionGroup::UpperGasket,
-        ),
-    ];
-    parts
-        .into_iter()
-        .filter_map(|(id, part, layer_suffix, radius, band, group)| {
-            let band = band?;
-            // Carry the compiled stack layer id on `mesh.id` so the host emits
-            // `explosionLayer` and exploded view matches the compiled height ranks.
-            let layer_id = format!("gasket:{}:{layer_suffix}", solid.support_id);
-            let mut mesh = boss_cylinder_proxy(&layer_id, pin.pin_at, radius, band, None)?;
-            mesh.explosion_group = Some(group.as_str().into());
-            Some((
-                id.to_owned(),
-                tadpole_shape_key(solid, part, radius, band),
-                CachedProxyPose::Translation(pin.pin_at),
-                mesh,
-            ))
-        })
-        .collect()
-}
-
-fn build_gasket_meshes(
-    ids: [&str; 3],
-    solid: &GasketSolidGeometry,
-) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
-    if let Some(pin) = &solid.tadpole {
-        return build_tadpole_meshes(ids, solid, pin);
-    }
-    let [lower_id, _, upper_id] = ids;
-    let mut out = Vec::new();
-    let center = solid_pad_center(solid);
-    let pose = Pose2 {
-        at: center,
-        rotation: solid.tangent.y.atan2(solid.tangent.x).to_degrees(),
-    };
-    if let Some(mut mesh) = oriented_box_proxy(
-        lower_id,
-        center,
-        solid.tangent,
-        solid.length,
-        solid.width,
-        solid.z_band,
-    ) {
-        mesh.explosion_group = Some(ExplosionGroup::LowerGasket.as_str().into());
-        out.push((
-            lower_id.to_owned(),
-            gasket_solid_shape_key(solid, false),
-            CachedProxyPose::Rigid2d(pose),
-            mesh,
-        ));
-    }
-    if let Some(upper_band) = solid.upper_z_band
-        && let Some(mut mesh) = oriented_box_proxy(
-            upper_id,
-            center,
-            solid.tangent,
-            solid.length,
-            solid.width,
-            upper_band,
-        )
-    {
-        mesh.explosion_group = Some(ExplosionGroup::UpperGasket.as_str().into());
-        out.push((
-            upper_id.to_owned(),
-            gasket_solid_shape_key(solid, true),
-            CachedProxyPose::Rigid2d(pose),
-            mesh,
-        ));
-    }
-    out
-}
-
-fn valid_proxy_band(band: (f64, f64)) -> bool {
-    band.0.is_finite() && band.1.is_finite() && band.1 > band.0
-}
-
-fn mag_pocket_shape_key(pocket: &MagnetPocketGeometry, side: &str, band: (f64, f64)) -> String {
-    format!(
-        "mag-pocket:{}:{side}:{:.4}:{:.4}:{:.4}",
-        pocket.board_id, pocket.pocket_radius, band.0, band.1
-    )
-}
-
-fn mag_rail_bar_shape_key(
-    rail: &MagneticRailGeometry,
-    side: &str,
-    handed: i32,
-    pts: usize,
-    band: (f64, f64),
-) -> String {
-    format!(
-        "mag-rail:{}:bar:{side}:{handed}:{pts}:{:.4}:{:.4}:{:.4}:{:.4}",
-        rail.board_id, rail.length, rail.channel_width, band.0, band.1
-    )
-}
-
-fn mag_rail_disc_land_shape_key(
-    rail: &MagneticRailGeometry,
-    handed: i32,
-    channel_offset: f64,
-) -> String {
-    format!(
-        "mag-rail:{}:disc-land:{handed}:{:.4}:{:.4}:{:.4}:{:.4}:{:.4}",
-        rail.board_id,
-        rail.length,
-        rail.land_width,
-        channel_offset,
-        rail.land_z_band.0,
-        rail.land_z_band.1
-    )
-}
-
-fn mag_rail_disc_shape_key(
-    rail: &MagneticRailGeometry,
-    side: &str,
-    handed: i32,
-    disc_count: usize,
-    spacing_mm: f64,
-    band: (f64, f64),
-) -> String {
-    format!(
-        "mag-rail:{}:disc:{side}:{handed}:{disc_count}:{spacing_mm:.4}:{:.4}:{:.4}:{:.4}:{:.4}",
-        rail.board_id, rail.length, rail.channel_width, band.0, band.1
-    )
-}
-
-fn build_magnet_pocket_meshes(
-    ids: [String; 2],
-    pocket: &MagnetPocketGeometry,
-) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
-    let [lower_id, upper_id] = ids;
-    [
-        (
-            lower_id,
-            "lower",
-            pocket.lower_z_band,
-            ExplosionGroup::BottomShell,
-        ),
-        (
-            upper_id,
-            "upper",
-            pocket.upper_z_band,
-            ExplosionGroup::TopShell,
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(id, side, band, group)| {
-        let mut mesh = boss_cylinder_proxy(&id, pocket.at, pocket.pocket_radius, band, None)?;
-        mesh.explosion_group = Some(group.as_str().into());
-        let shape_key = mag_pocket_shape_key(pocket, side, band);
-        Some((id, shape_key, CachedProxyPose::Translation(pocket.at), mesh))
-    })
-    .collect()
-}
-
-fn extruded_proxy_entry(
-    id: &str,
-    ring: &[Vec2],
-    z_band: (f64, f64),
-    group: ExplosionGroup,
-) -> Option<SceneMeshEntry> {
-    if !z_band.0.is_finite() || !z_band.1.is_finite() || z_band.1 <= z_band.0 {
-        return None;
-    }
-    let mesh = extruded_polygon_mesh(ring, z_band.0, z_band.1, None)?;
-    if mesh.positions.is_empty() || mesh.positions.len() != mesh.normals.len() {
-        return None;
-    }
-    Some(SceneMeshEntry {
-        id: id.to_owned(),
-        name: None,
-        color: None,
-        explosion_group: Some(group.as_str().into()),
-        positions: mesh.positions.into(),
-        normals: mesh.normals.into(),
-        colors: None,
-        lines: None,
-        edge_starts: None,
-        edge_ends: None,
-    })
-}
-
-fn disc_array_proxy_entry(
-    id: &str,
-    centers: &[Vec2],
-    radius: f64,
-    z_band: (f64, f64),
-    fallback_ring: &[Vec2],
-    group: ExplosionGroup,
-) -> Option<SceneMeshEntry> {
-    if centers.is_empty() {
-        return extruded_proxy_entry(id, fallback_ring, z_band, group);
-    }
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    for &center in centers {
-        let disc = boss_cylinder_proxy(id, center, radius, z_band, None)?;
-        positions.extend_from_slice(&disc.positions);
-        normals.extend_from_slice(&disc.normals);
-    }
-    (!positions.is_empty() && positions.len() == normals.len()).then_some(SceneMeshEntry {
-        id: id.to_owned(),
-        name: None,
-        color: None,
-        explosion_group: Some(group.as_str().into()),
-        positions: positions.into(),
-        normals: normals.into(),
-        colors: None,
-        lines: None,
-        edge_starts: None,
-        edge_ends: None,
-    })
-}
-
-fn build_magnetic_rail_meshes(
-    ids: [String; 3],
-    rail: &MagneticRailGeometry,
-) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
-    let tangent_len = rail.tangent.x.hypot(rail.tangent.y);
-    if !tangent_len.is_finite() || tangent_len <= f64::EPSILON {
-        return Vec::new();
-    }
-    let pose = CachedProxyPose::Rigid2d(Pose2 {
-        at: rail.channel_center,
-        rotation: rail.tangent.y.atan2(rail.tangent.x).to_degrees(),
-    });
-    let handed = if rail.tangent.x * rail.normal.y - rail.tangent.y * rail.normal.x >= 0.0 {
-        1
-    } else {
-        -1
-    };
-    let channel_offset = (rail.channel_center.x - rail.at.x) * rail.normal.x
-        + (rail.channel_center.y - rail.at.y) * rail.normal.y;
-    let [lower_id, upper_id, land_id] = ids;
-    let mut out = Vec::new();
-    match rail.profile {
-        MagneticRailProfile::Bar { .. } => {
-            let lower_pts = rail.channel_footprint.len();
-            let upper_ring = rail
-                .upper_channel_footprint
-                .as_deref()
-                .unwrap_or(&rail.channel_footprint);
-            let upper_pts = upper_ring.len();
-            if let Some(mesh) = extruded_proxy_entry(
-                &lower_id,
-                &rail.channel_footprint,
-                rail.lower_z_band,
-                ExplosionGroup::BottomShell,
-            ) {
-                let shape_key =
-                    mag_rail_bar_shape_key(rail, "lower", handed, lower_pts, rail.lower_z_band);
-                out.push((lower_id, shape_key, pose.clone(), mesh));
-            }
-            if let Some(mesh) = extruded_proxy_entry(
-                &upper_id,
-                upper_ring,
-                rail.upper_z_band,
-                ExplosionGroup::TopShell,
-            ) {
-                let shape_key =
-                    mag_rail_bar_shape_key(rail, "upper", handed, upper_pts, rail.upper_z_band);
-                out.push((upper_id, shape_key, pose, mesh));
-            }
-        }
-        MagneticRailProfile::DiscArray { spacing_mm } => {
-            let disc_radius = rail.channel_width / 2.0;
-            let disc_count = rail.disc_centers.len();
-            if let Some(mesh) = extruded_proxy_entry(
-                &land_id,
-                &rail.land_footprint,
-                rail.land_z_band,
-                ExplosionGroup::BottomShell,
-            ) {
-                let shape_key = mag_rail_disc_land_shape_key(rail, handed, channel_offset);
-                out.push((land_id, shape_key, pose.clone(), mesh));
-            }
-            if let Some(mesh) = disc_array_proxy_entry(
-                &lower_id,
-                &rail.disc_centers,
-                disc_radius,
-                rail.lower_z_band,
-                &rail.channel_footprint,
-                ExplosionGroup::BottomShell,
-            ) {
-                let shape_key = mag_rail_disc_shape_key(
-                    rail,
-                    "lower",
-                    handed,
-                    disc_count,
-                    spacing_mm,
-                    rail.lower_z_band,
-                );
-                out.push((lower_id, shape_key, pose.clone(), mesh));
-            }
-            if let Some(mesh) = disc_array_proxy_entry(
-                &upper_id,
-                &rail.disc_centers,
-                disc_radius,
-                rail.upper_z_band,
-                &rail.channel_footprint,
-                ExplosionGroup::TopShell,
-            ) {
-                let shape_key = mag_rail_disc_shape_key(
-                    rail,
-                    "upper",
-                    handed,
-                    disc_count,
-                    spacing_mm,
-                    rail.upper_z_band,
-                );
-                out.push((upper_id, shape_key, pose, mesh));
-            }
-        }
-    }
-    out
 }
 
 fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> PlacementGeometry {
@@ -1262,321 +824,50 @@ fn transform_geometry_2d(geometry: &PlacementGeometry, matrix: &[f64; 16]) -> Pl
     }
 }
 
-/// Returns `(proxy_id, shape_key)` pairs without allocating or extruding any mesh geometry.
-fn proxy_descriptors(
-    item_id: &str,
-    geometry: &PlacementGeometry,
-    mirrored: bool,
-) -> Vec<(String, String)> {
-    match geometry {
-        PlacementGeometry::ScrewBore(bore) => {
-            let radius = bore.outer_radius.max(bore.bore_radius);
-            if !bore.at.is_finite()
-                || !radius.is_finite()
-                || radius <= 0.0
-                || !valid_proxy_band(bore.z_band)
-            {
-                return Vec::new();
-            }
-            if bore.bore_radius > 0.0
-                && bore.bore_radius < radius - 1e-5
-                && !bore.bore_radius.is_finite()
-            {
-                return Vec::new();
-            }
-            let proxy_id = if mirrored {
-                mirror_mount_proxy_id(bore.collection, item_id)
-            } else {
-                mount_proxy_id(bore.collection, item_id)
-            };
-            vec![(proxy_id, screw_bore_shape_key(bore))]
+/// Column-major motion carrying a mesh authored at `from` to `to`; `None` when
+/// it has not moved.
+fn pose_delta(from: CachedProxyPose, to: CachedProxyPose) -> Option<[f32; 16]> {
+    match (from, to) {
+        (CachedProxyPose::Translation(from), CachedProxyPose::Translation(to)) => {
+            ((from.x - to.x).abs() > 1e-6 || (from.y - to.y).abs() > 1e-6)
+                .then(|| live_translation_matrix(from, to))
         }
-        PlacementGeometry::GasketSolid(solid) => {
-            let [lower_id, stem_id, upper_id] = if mirrored {
-                [
-                    mirror_gasket_proxy_id(item_id),
-                    mirror_gasket_stem_proxy_id(item_id),
-                    mirror_gasket_upper_proxy_id(item_id),
-                ]
-            } else {
-                [
-                    gasket_proxy_id(item_id),
-                    gasket_stem_proxy_id(item_id),
-                    gasket_upper_proxy_id(item_id),
-                ]
-            };
-            if let Some(pin) = &solid.tadpole {
-                if !pin.pin_at.is_finite() {
-                    return Vec::new();
-                }
-                return [
-                    (lower_id, "lower", pin.bulb_radius, Some(solid.z_band)),
-                    (stem_id, "stem", pin.stem_radius, pin.stem_z_band),
-                    (upper_id, "upper", pin.bulb_radius, solid.upper_z_band),
-                ]
-                .into_iter()
-                .filter_map(|(id, part, radius, band)| {
-                    let band = band.filter(|&b| valid_proxy_band(b))?;
-                    (radius.is_finite() && radius > 0.0)
-                        .then(|| (id, tadpole_shape_key(solid, part, radius, band)))
-                })
-                .collect();
-            }
-            let center = solid_pad_center(solid);
-            if !center.is_finite()
-                || !solid.tangent.is_finite()
-                || solid.tangent.x.hypot(solid.tangent.y) <= f64::EPSILON
-                || !solid.length.is_finite()
-                || solid.length <= 0.0
-                || !solid.width.is_finite()
-                || solid.width <= 0.0
-            {
-                return Vec::new();
-            }
-            let mut out = Vec::new();
-            if valid_proxy_band(solid.z_band) {
-                out.push((lower_id, gasket_solid_shape_key(solid, false)));
-            }
-            if let Some(upper_band) = solid.upper_z_band
-                && valid_proxy_band(upper_band)
-            {
-                out.push((upper_id, gasket_solid_shape_key(solid, true)));
-            }
-            out
+        (CachedProxyPose::Rigid2d(from), CachedProxyPose::Rigid2d(to)) => {
+            ((from.at.x - to.at.x).abs() > 1e-6
+                || (from.at.y - to.at.y).abs() > 1e-6
+                || (from.rotation - to.rotation).abs() > 1e-5)
+                .then(|| rigid_2d_delta_matrix(from, to, None))
         }
-        PlacementGeometry::MagnetPocket(pocket) => {
-            if !pocket.at.is_finite()
-                || !pocket.pocket_radius.is_finite()
-                || pocket.pocket_radius <= 0.0
-            {
-                return Vec::new();
-            }
-            let [lower_id, upper_id] = if mirrored {
-                [
-                    mirror_mag_pocket_lower_proxy_id(item_id),
-                    mirror_mag_pocket_upper_proxy_id(item_id),
-                ]
-            } else {
-                [
-                    mag_pocket_lower_proxy_id(item_id),
-                    mag_pocket_upper_proxy_id(item_id),
-                ]
-            };
-            [
-                (lower_id, "lower", pocket.lower_z_band),
-                (upper_id, "upper", pocket.upper_z_band),
-            ]
-            .into_iter()
-            .filter_map(|(id, side, band)| {
-                valid_proxy_band(band).then(|| (id, mag_pocket_shape_key(pocket, side, band)))
-            })
-            .collect()
+        (CachedProxyPose::Rigid3d(from), CachedProxyPose::Rigid3d(to)) => {
+            (from != to).then(|| rigid_3d_delta_matrix(from, to))
         }
-        PlacementGeometry::MagneticRail(rail) => {
-            let tangent_len = rail.tangent.x.hypot(rail.tangent.y);
-            if !tangent_len.is_finite() || tangent_len <= f64::EPSILON {
-                return Vec::new();
-            }
-            let handed = if rail.tangent.x * rail.normal.y - rail.tangent.y * rail.normal.x >= 0.0 {
-                1
-            } else {
-                -1
-            };
-            let channel_offset = (rail.channel_center.x - rail.at.x) * rail.normal.x
-                + (rail.channel_center.y - rail.at.y) * rail.normal.y;
-            let [lower_id, upper_id, land_id] = if mirrored {
-                [
-                    mirror_mag_rail_lower_proxy_id(item_id),
-                    mirror_mag_rail_upper_proxy_id(item_id),
-                    mirror_mag_rail_land_proxy_id(item_id),
-                ]
-            } else {
-                [
-                    mag_rail_lower_proxy_id(item_id),
-                    mag_rail_upper_proxy_id(item_id),
-                    mag_rail_land_proxy_id(item_id),
-                ]
-            };
-            let poly_valid = |ring: &[Vec2], band: (f64, f64)| {
-                ring.len() >= 3 && valid_proxy_band(band) && ring.iter().all(|p| p.is_finite())
-            };
-            let mut out = Vec::new();
-            match rail.profile {
-                MagneticRailProfile::Bar { .. } => {
-                    let lower_pts = rail.channel_footprint.len();
-                    let upper_ring = rail
-                        .upper_channel_footprint
-                        .as_deref()
-                        .unwrap_or(&rail.channel_footprint);
-                    let upper_pts = upper_ring.len();
-                    if poly_valid(&rail.channel_footprint, rail.lower_z_band) {
-                        out.push((
-                            lower_id,
-                            mag_rail_bar_shape_key(
-                                rail,
-                                "lower",
-                                handed,
-                                lower_pts,
-                                rail.lower_z_band,
-                            ),
-                        ));
-                    }
-                    if poly_valid(upper_ring, rail.upper_z_band) {
-                        out.push((
-                            upper_id,
-                            mag_rail_bar_shape_key(
-                                rail,
-                                "upper",
-                                handed,
-                                upper_pts,
-                                rail.upper_z_band,
-                            ),
-                        ));
-                    }
-                }
-                MagneticRailProfile::DiscArray { spacing_mm } => {
-                    let disc_radius = rail.channel_width / 2.0;
-                    let disc_count = rail.disc_centers.len();
-                    let discs_valid = |band: (f64, f64)| {
-                        if rail.disc_centers.is_empty() {
-                            poly_valid(&rail.channel_footprint, band)
-                        } else {
-                            valid_proxy_band(band)
-                                && disc_radius.is_finite()
-                                && disc_radius > 0.0
-                                && rail.disc_centers.iter().all(|c| c.is_finite())
-                        }
-                    };
-                    if poly_valid(&rail.land_footprint, rail.land_z_band) {
-                        out.push((
-                            land_id,
-                            mag_rail_disc_land_shape_key(rail, handed, channel_offset),
-                        ));
-                    }
-                    if discs_valid(rail.lower_z_band) {
-                        out.push((
-                            lower_id,
-                            mag_rail_disc_shape_key(
-                                rail,
-                                "lower",
-                                handed,
-                                disc_count,
-                                spacing_mm,
-                                rail.lower_z_band,
-                            ),
-                        ));
-                    }
-                    if discs_valid(rail.upper_z_band) {
-                        out.push((
-                            upper_id,
-                            mag_rail_disc_shape_key(
-                                rail,
-                                "upper",
-                                handed,
-                                disc_count,
-                                spacing_mm,
-                                rail.upper_z_band,
-                            ),
-                        ));
-                    }
-                }
-            }
-            out
-        }
-        PlacementGeometry::Battery(_) => Vec::new(),
+        // A change of pose kind changes the shape key, so it rebuilds.
+        _ => None,
     }
 }
 
-fn describe_geometry(
-    item_id: &str,
-    geometry: &PlacementGeometry,
-    mirrored: bool,
-) -> Vec<(String, String, CachedProxyPose, SceneMeshEntry)> {
-    match geometry {
-        PlacementGeometry::ScrewBore(bore) => {
-            let proxy_id = if mirrored {
-                mirror_mount_proxy_id(bore.collection, item_id)
-            } else {
-                mount_proxy_id(bore.collection, item_id)
-            };
-            build_screw_bore_mesh(&proxy_id, bore)
-                .map(|mesh| {
-                    vec![(
-                        proxy_id,
-                        screw_bore_shape_key(bore),
-                        CachedProxyPose::Translation(bore.at),
-                        mesh,
-                    )]
-                })
-                .unwrap_or_default()
+/// `to · from⁻¹` for two rigid frames.
+fn rigid_3d_delta_matrix(from: Pose3, to: Pose3) -> [f32; 16] {
+    let columns =
+        |pose: Pose3| [pose.x_axis, pose.y_axis, pose.z_axis].map(|axis| [axis.x, axis.y, axis.z]);
+    let (f, t) = (columns(from), columns(to));
+    // Rotation R = T·Fᵀ, stored by columns.
+    let rotation: [[f64; 3]; 3] =
+        std::array::from_fn(|c| std::array::from_fn(|r| (0..3).map(|k| t[k][r] * f[k][c]).sum()));
+    let origin = |v: Vec3| [v.x, v.y, v.z];
+    let (from_origin, to_origin) = (origin(from.origin), origin(to.origin));
+    let translation: [f64; 3] = std::array::from_fn(|r| {
+        to_origin[r] - (0..3).map(|c| rotation[c][r] * from_origin[c]).sum::<f64>()
+    });
+    let mut matrix = [0.0f32; 16];
+    for c in 0..3 {
+        for r in 0..3 {
+            matrix[c * 4 + r] = rotation[c][r] as f32;
         }
-        PlacementGeometry::GasketSolid(solid) => {
-            let [lower_id, stem_id, upper_id] = if mirrored {
-                [
-                    mirror_gasket_proxy_id(item_id),
-                    mirror_gasket_stem_proxy_id(item_id),
-                    mirror_gasket_upper_proxy_id(item_id),
-                ]
-            } else {
-                [
-                    gasket_proxy_id(item_id),
-                    gasket_stem_proxy_id(item_id),
-                    gasket_upper_proxy_id(item_id),
-                ]
-            };
-            build_gasket_meshes([&lower_id, &stem_id, &upper_id], solid)
-        }
-        PlacementGeometry::MagnetPocket(pocket) => {
-            let ids = if mirrored {
-                [
-                    mirror_mag_pocket_lower_proxy_id(item_id),
-                    mirror_mag_pocket_upper_proxy_id(item_id),
-                ]
-            } else {
-                [
-                    mag_pocket_lower_proxy_id(item_id),
-                    mag_pocket_upper_proxy_id(item_id),
-                ]
-            };
-            build_magnet_pocket_meshes(ids, pocket)
-        }
-        PlacementGeometry::MagneticRail(rail) => {
-            let ids = if mirrored {
-                [
-                    mirror_mag_rail_lower_proxy_id(item_id),
-                    mirror_mag_rail_upper_proxy_id(item_id),
-                    mirror_mag_rail_land_proxy_id(item_id),
-                ]
-            } else {
-                [
-                    mag_rail_lower_proxy_id(item_id),
-                    mag_rail_upper_proxy_id(item_id),
-                    mag_rail_land_proxy_id(item_id),
-                ]
-            };
-            build_magnetic_rail_meshes(ids, rail)
-        }
-        PlacementGeometry::Battery(_) => Vec::new(),
+        matrix[12 + c] = translation[c] as f32;
     }
-}
-
-fn current_pose_for(geometry: &PlacementGeometry) -> CachedProxyPose {
-    match geometry {
-        PlacementGeometry::ScrewBore(bore) => CachedProxyPose::Translation(bore.at),
-        PlacementGeometry::GasketSolid(GasketSolidGeometry {
-            tadpole: Some(pin), ..
-        }) => CachedProxyPose::Translation(pin.pin_at),
-        PlacementGeometry::GasketSolid(solid) => CachedProxyPose::Rigid2d(Pose2 {
-            at: solid_pad_center(solid),
-            rotation: solid.tangent.y.atan2(solid.tangent.x).to_degrees(),
-        }),
-        PlacementGeometry::MagnetPocket(pocket) => CachedProxyPose::Translation(pocket.at),
-        PlacementGeometry::MagneticRail(rail) => CachedProxyPose::Rigid2d(Pose2 {
-            at: rail.channel_center,
-            rotation: rail.tangent.y.atan2(rail.tangent.x).to_degrees(),
-        }),
-        PlacementGeometry::Battery(battery) => CachedProxyPose::Translation(battery.battery.at),
-    }
+    matrix[15] = 1.0;
+    matrix
 }
 
 fn placement_obstacle_severity(obstacle: &PlacementObstacle) -> HighlightSeverity {
@@ -1707,10 +998,9 @@ pub(crate) fn placement_worst_callout(
 }
 
 /// Build full-size primary + mirrored-partner proxies and per-obstruction
-/// highlights (`HighlightSeverity::Red` / `Amber`) for the active placement draft.
+/// highlights (`HighlightSeverity::Red` / `Amber`) for a placement draft.
 pub(crate) fn build_placement_live_frame(
     cache: &mut PlacementLiveCache,
-    _candidates: &[PlacementCandidate],
     evaluations: &[PlacementEvaluation],
     mirror_transform: Option<[f64; 16]>,
     part_references: &BTreeMap<String, String>,
@@ -1721,99 +1011,56 @@ pub(crate) fn build_placement_live_frame(
         cache.mirror_transform = mirror_transform;
     }
 
-    struct DesiredGeom<'a> {
-        eval_item_id: &'a str,
-        is_mirror: bool,
-        world_geom: PlacementGeometry,
-        descriptors: Vec<(String, String)>,
-    }
-    let mut desired_geoms: Vec<DesiredGeom<'_>> = Vec::new();
+    let mut desired: Vec<(&str, Cow<'_, PlacementGeometry>, bool)> = Vec::new();
     for eval in evaluations {
-        if let Some(geom) = eval.geometry.as_ref() {
-            let descriptors = proxy_descriptors(&eval.item_id, geom, false);
-            if !descriptors.is_empty() {
-                desired_geoms.push(DesiredGeom {
-                    eval_item_id: &eval.item_id,
-                    is_mirror: false,
-                    world_geom: geom.clone(),
-                    descriptors,
-                });
-            }
+        if let Some(geometry) = eval.geometry.as_ref() {
+            desired.push((&eval.item_id, Cow::Borrowed(geometry), false));
         }
         if let (Some(mirrored), Some(matrix)) = (eval.mirrored.as_ref(), mirror_transform.as_ref())
         {
-            let world_mirrored = transform_geometry_2d(mirrored, matrix);
-            let descriptors = proxy_descriptors(&eval.item_id, &world_mirrored, true);
-            if !descriptors.is_empty() {
-                desired_geoms.push(DesiredGeom {
-                    eval_item_id: &eval.item_id,
-                    is_mirror: true,
-                    world_geom: world_mirrored,
-                    descriptors,
-                });
-            }
+            let world = transform_geometry_2d(mirrored, matrix);
+            desired.push((&eval.item_id, Cow::Owned(world), true));
         }
     }
 
-    // Check if cache keys/shapes match before building meshes, retaining matching
-    // `Rc` mesh buffers so live drags only ship pose matrices.
-    let total_desired: usize = desired_geoms.iter().map(|g| g.descriptors.len()).sum();
-    let mut next_cached = Vec::with_capacity(total_desired);
-    let mut live_poses_to_push: Vec<(String, [f32; 16])> = Vec::new();
+    // Matching cache entries keep their `Rc` mesh buffers, so live drags only
+    // ship pose matrices.
+    let mut next_cached = Vec::with_capacity(cache.proxies.len());
+    let mut live_poses: Vec<(String, [f32; 16])> = Vec::new();
     let mut item_proxy_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
-    for desired in desired_geoms {
-        let mut built_meshes: Option<Vec<(String, String, CachedProxyPose, SceneMeshEntry)>> = None;
-        for (proxy_id, shape_key) in desired.descriptors {
-            item_proxy_ids
-                .entry(desired.eval_item_id.to_owned())
-                .or_default()
-                .push(proxy_id.clone());
-
-            if let Some(existing) = cache
+    for (item_id, geometry, mirrored) in &desired {
+        #[cfg(test)]
+        let mut rebuilt = false;
+        for spec in lower_hardware_proxies(item_id, geometry, *mirrored) {
+            let cached = cache
                 .proxies
                 .iter()
-                .find(|entry| entry.proxy_id == proxy_id && entry.shape_key == shape_key)
-            {
-                let pose = current_pose_for(&desired.world_geom);
-                let matrix = match (&existing.baseline, &pose) {
-                    (CachedProxyPose::Translation(from), CachedProxyPose::Translation(to)) => {
-                        ((from.x - to.x).abs() > 1e-6 || (from.y - to.y).abs() > 1e-6)
-                            .then(|| live_translation_matrix(*from, *to))
-                    }
-                    (CachedProxyPose::Rigid2d(from), CachedProxyPose::Rigid2d(to)) => {
-                        ((from.at.x - to.at.x).abs() > 1e-6
-                            || (from.at.y - to.at.y).abs() > 1e-6
-                            || (from.rotation - to.rotation).abs() > 1e-5)
-                            .then(|| rigid_2d_delta_matrix(*from, *to, None))
-                    }
-                    _ => None,
-                };
-                if let Some(matrix) = matrix {
-                    live_poses_to_push.push((proxy_id.clone(), matrix));
+                .find(|entry| entry.proxy_id == spec.proxy_id && entry.shape_key == spec.shape_key);
+            let entry = if let Some(existing) = cached {
+                if let Some(matrix) = pose_delta(existing.baseline, spec.pose) {
+                    live_poses.push((spec.proxy_id, matrix));
                 }
-                next_cached.push(existing.clone());
+                existing.clone()
             } else {
-                let built = built_meshes.get_or_insert_with(|| {
-                    #[cfg(test)]
-                    {
-                        cache.rebuild_calls += 1;
-                    }
-                    describe_geometry(desired.eval_item_id, &desired.world_geom, desired.is_mirror)
-                });
-                if let Some((built_id, built_shape, baseline, mesh)) = built
-                    .iter()
-                    .find(|(built_id, _, _, _)| built_id == &proxy_id)
-                    .cloned()
-                {
-                    next_cached.push(CachedPlacementProxy {
-                        proxy_id: built_id,
-                        shape_key: built_shape,
-                        baseline,
-                        mesh,
-                    });
+                #[cfg(test)]
+                if !std::mem::replace(&mut rebuilt, true) {
+                    cache.rebuild_calls += 1;
                 }
-            }
+                let Some(mesh) = spec.build_mesh() else {
+                    continue;
+                };
+                CachedPlacementProxy {
+                    proxy_id: spec.proxy_id,
+                    shape_key: spec.shape_key,
+                    baseline: spec.pose,
+                    mesh,
+                }
+            };
+            item_proxy_ids
+                .entry((*item_id).to_owned())
+                .or_default()
+                .push(entry.proxy_id.clone());
+            next_cached.push(entry);
         }
     }
     cache.proxies = next_cached;
@@ -1829,7 +1076,7 @@ pub(crate) fn build_placement_live_frame(
             .collect(),
         ..LivePreviewBuffers::default()
     };
-    for (id, matrix) in live_poses_to_push {
+    for (id, matrix) in live_poses {
         push_live_pose(&mut buffers, &id, matrix);
     }
 
@@ -1866,467 +1113,17 @@ pub(crate) fn build_placement_live_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::case_generation_lifecycle::CaseSceneFidelity;
-    use boardstudio_application::{AcceptedSnapshot, SessionEpoch};
     use boardstudio_core_mechanical::mechanical::MarkerPose;
-    use boardstudio_model::model::{
-        MechanicalAssembly, MountKind, PreparedCaseAssemblyIR, ProjectDoc, Readiness, SceneDelta,
-    };
-    use std::sync::Arc;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::BatteryProxyGeometry;
+    use std::rc::Rc;
 
     fn v(x: f64, y: f64) -> Vec2 {
         Vec2 { x, y }
     }
 
-    fn support(id: &str, at: Vec2, pair_id: Option<&str>) -> MechanicalGasketSupport {
-        MechanicalGasketSupport {
-            id: id.into(),
-            fit_error: None,
-            placement: None,
-            region_id: "plate".into(),
-            outline_key: "outer".into(),
-            anchor: 0.25,
-            at,
-            tangent: v(1.0, 0.0),
-            normal: v(0.0, 1.0),
-            length: 8.0,
-            width: 3.0,
-            z: 2.0,
-            thickness: 1.0,
-            pair_id: pair_id.map(str::to_owned),
-            mirror_axis: pair_id.map(|_| 50.0),
-            unlinked: false,
-        }
-    }
-
-    fn mount(id: &str, at: Vec2) -> Mount {
-        Mount {
-            id: id.into(),
-            kind: MountKind::Boss,
-            at,
-            hole_diameter: 2.2,
-            boss_diameter: Some(5.0),
-            height: Some(4.0),
-        }
-    }
-
-    fn empty_assembly() -> MechanicalAssembly {
-        serde_json::from_value(serde_json::json!({
-            "revision": 1,
-            "case": { "revision": 1, "bodies": [] },
-            "stack": [],
-            "suggestedMounts": [],
-            "nominalPlateContours": [],
-            "plateContours": [],
-            "diagnostics": []
-        }))
-        .expect("empty MechanicalAssembly parses")
-    }
-
-    fn make_scene(assembly: MechanicalAssembly) -> CadScene {
-        let scope = Scope {
-            session_epoch: SessionEpoch(1),
-            scope_epoch: 0,
-            document_id: "doc".into(),
-            board_id: "board".into(),
-            instance_id: None,
-        };
-        let mut document = ProjectDoc::empty("doc", "live preview");
-        document.revision = 7;
-        let snapshot = AcceptedSnapshot {
-            token: SnapshotToken(3),
-            session_epoch: SessionEpoch(1),
-            document: Arc::new(document),
-            scene: Arc::new(SceneDelta {
-                module_scenes: vec![],
-                revision: 7,
-                transaction_id: String::new(),
-                changed_ids: vec![],
-                transforms: vec![],
-                matrix_scenes: vec![],
-                contours: vec![],
-                board_contours: vec![],
-                board_readiness: vec![],
-                board_outline_scenes: vec![],
-                finding_markers: vec![],
-                findings: vec![],
-                readiness: Readiness {
-                    layout: true,
-                    outline: true,
-                    pcb: true,
-                    case_ready: true,
-                },
-            }),
-        };
-        CadScene {
-            scope,
-            token: SnapshotToken(3),
-            snapshot,
-            result: Default::default(),
-            prepared: Rc::new(PreparedCaseAssemblyIR {
-                revision: 7,
-                bodies: vec![],
-            }),
-            physical_fingerprint: None,
-            mechanical: Some(Rc::new(assembly)),
-            fidelity: CaseSceneFidelity::Exact,
-            contours: Rc::from([]),
-        }
-    }
-
-    fn gasket_capture(supports: Vec<MechanicalGasketSupport>) -> (CadScene, CaseLiveCapture) {
-        let mut assembly = empty_assembly();
-        assembly.gasket_supports = supports.clone();
-        let scene = make_scene(assembly);
-        let capture = capture_live(
-            Rc::new(LiveClearanceSnapshot::default()),
-            &scene,
-            &[],
-            &[],
-            &LiveDragKind::Gasket {
-                support_id: "s1",
-                supports: &supports,
-            },
-        )
-        .expect("gasket capture");
-        (scene, capture)
-    }
-
-    fn hit(
-        target_id: &str,
-        blocker_id: &str,
-        kind: LiveBlockerKind,
-        deficit_mm: f64,
-    ) -> LiveInterference {
-        LiveInterference {
-            target_id: target_id.into(),
-            blocker_id: blocker_id.into(),
-            kind,
-            deficit_mm,
-            near: deficit_mm <= 0.0,
-            marker_pose: MarkerPose {
-                at: v(12.0, 20.0),
-                z: 2.5,
-            },
-        }
-    }
-
-    #[test]
-    fn every_frame_carries_dragged_and_pair_proxies_and_poses_only_them() {
-        let supports = vec![
-            support("s1", v(10.0, 20.0), Some("s2")),
-            support("s2", v(90.0, 20.0), Some("s1")),
-            support("s3", v(50.0, 55.0), None),
-        ];
-        let (_scene, capture) = gasket_capture(supports.clone());
-        let mut pending = supports.clone();
-        pending[0].at = v(14.0, 20.0);
-        pending[1].at = v(86.0, 20.0);
-        pending[2].at = v(51.0, 55.0);
-
-        let start = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &[]);
-        assert_eq!(start.proxies.len(), 2, "dragged + pair upload once");
-        assert!(start.highlights.is_empty());
-
-        let moved = build_case_live_frame(&capture, &LivePending::Gasket(&pending), &[]);
-        assert_eq!(
-            moved
-                .proxies
-                .iter()
-                .map(|proxy| proxy.id.as_str())
-                .collect::<Vec<_>>(),
-            start
-                .proxies
-                .iter()
-                .map(|proxy| proxy.id.as_str())
-                .collect::<Vec<_>>(),
-            "Move frames carry the same proxy set as Start (H3)"
-        );
-        assert_eq!(
-            moved.ids,
-            [gasket_proxy_id("s1"), gasket_proxy_id("s2")],
-            "only dragged + pair are posed, never bystanders"
-        );
-        assert_eq!(moved.matrices.len(), 32);
-        // Column-major translation of the dragged box: +4 mm in X.
-        assert!((moved.matrices[12] - 4.0).abs() < 1e-5);
-        assert!((moved.matrices[16 + 12] + 4.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn hits_map_to_dragged_proxy_and_blocker_highlights_with_red_winning() {
-        let supports = vec![support("s1", v(10.0, 20.0), None)];
-        let (_scene, capture) = gasket_capture(supports.clone());
-        let hits = vec![
-            hit("s1", "SW12", LiveBlockerKind::HotswapSocket, 0.8),
-            hit("s1", "case-wall", LiveBlockerKind::CaseWall, -0.2),
-        ];
-        let frame = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &hits);
-        let by_id: BTreeMap<_, _> = frame
-            .highlights
-            .iter()
-            .map(|highlight| (highlight.id.as_str(), highlight.severity))
-            .collect();
-        assert_eq!(
-            by_id.get(gasket_proxy_id("s1").as_str()),
-            Some(&HighlightSeverity::Red),
-            "worst severity wins for the dragged proxy"
-        );
-        assert_eq!(by_id.get("SW12"), Some(&HighlightSeverity::Red));
-        // CaseWall blockers tint the shell bodies, not the raw owner id.
-        assert_eq!(by_id.get("bottom"), Some(&HighlightSeverity::Amber));
-        assert_eq!(by_id.get("top"), Some(&HighlightSeverity::Amber));
-        assert!(!by_id.contains_key("case-wall"));
-    }
-
-    #[test]
-    fn pose_only_gate_truth_table() {
-        let supports = vec![support("s1", v(10.0, 20.0), None)];
-        let (scene, capture) = gasket_capture(supports);
-        let mounts = [mount("m1", v(5.0, 5.0))];
-        // Capture saw no mounts; matching empty sets pass.
-        assert!(is_case_pose_only_compatible(&capture, &scene, &[], &[]));
-        // A mount appearing mid-gesture breaks the gate.
-        assert!(!is_case_pose_only_compatible(
-            &capture,
-            &scene,
-            &mounts,
-            &[]
-        ));
-        assert!(!is_case_pose_only_compatible(
-            &capture,
-            &scene,
-            &[],
-            &mounts
-        ));
-
-        // Revision change breaks the gate.
-        let mut assembly = empty_assembly();
-        assembly.gasket_supports = vec![support("s1", v(10.0, 20.0), None)];
-        let mut newer = make_scene(assembly);
-        Rc::make_mut(&mut newer.prepared).revision = 8;
-        assert!(!is_case_pose_only_compatible(&capture, &newer, &[], &[]));
-
-        // Support removed from the assembly breaks the gate.
-        let shrunk = make_scene(empty_assembly());
-        assert!(!is_case_pose_only_compatible(&capture, &shrunk, &[], &[]));
-
-        // Non-exact (provisional/superseded) scenes break the gate.
-        let mut assembly = empty_assembly();
-        assembly.gasket_supports = vec![support("s1", v(10.0, 20.0), None)];
-        let mut inexact = make_scene(assembly);
-        inexact.fidelity = CaseSceneFidelity::Draft;
-        assert!(!is_case_pose_only_compatible(&capture, &inexact, &[], &[]));
-    }
-
-    #[test]
-    fn gasket_proxy_is_centred_on_the_compiled_pad_span() {
-        // Default snapshot: pad_inner offset 0, so the pad spans
-        // [0, width] along the normal from `at` and its centre sits at
-        // at + normal * width/2 = (10, 20 + 1.5).
-        let supports = vec![support("s1", v(10.0, 20.0), None)];
-        let (_scene, capture) = gasket_capture(supports);
-        assert_eq!(capture.proxies.len(), 1, "no upper pad in this style");
-        let positions = &capture.proxies[0].mesh.positions;
-        let ys: Vec<f32> = positions.iter().skip(1).step_by(3).copied().collect();
-        let (min_y, max_y) = (
-            ys.iter().copied().fold(f32::INFINITY, f32::min),
-            ys.iter().copied().fold(f32::NEG_INFINITY, f32::max),
-        );
-        assert!(
-            (min_y - 20.0).abs() < 1e-5 && (max_y - 23.0).abs() < 1e-5,
-            "pad proxy must span [pad_inner, pad_inner + width] along the normal: {min_y}..{max_y}"
-        );
-    }
-
-    #[test]
-    fn gasket_proxies_carry_the_compiled_pad_layers() {
-        use boardstudio_core_mechanical::mechanical::{
-            MechanicalTarget, build_live_snapshot, effective_inputs,
-        };
-        use boardstudio_model::model::CaseIR;
-        use boardstudio_web_runtime::test_support::TestDoc;
-
-        let mut assembly = empty_assembly();
-        let supports = vec![support("s1", v(10.0, 20.0), None)];
-        assembly.gasket_supports = supports.clone();
-        let pads = [
-            ("gasket:s1:lower", ExplosionGroup::LowerGasket, 2.0),
-            ("gasket:s1:upper", ExplosionGroup::UpperGasket, 5.0),
-        ];
-        assembly.case.bodies = pads
-            .iter()
-            .map(|&(id, group, z)| CaseIR {
-                revision: 7,
-                body: CaseBody {
-                    id: id.into(),
-                    explosion_group: Some(group),
-                    z: Some(z),
-                    thickness: 1.0,
-                    ..Default::default()
-                },
-                contours: Vec::new(),
-            })
-            .collect();
-        // The compiled upper pad band now arrives via LivePlacementContext
-        // (Track 3 Wave 3A) instead of BodyOp scraping.
-        assembly.live_placement = Some(boardstudio_model::model::LivePlacementContext {
-            effective_board_contours: Vec::new(),
-            outer_shell_contours: Vec::new(),
-            keepouts: Vec::new(),
-            datums: boardstudio_model::model::LiveStackDatums {
-                pcb_bottom: 0.0,
-                plate_bottom: 0.0,
-                suspension_top: 0.0,
-                stack_range: (0.0, 0.0),
-                battery_z_band: None,
-                tray_driver_radius: None,
-                clearance: 0.0,
-                minimum_wall: 0.0,
-                settings_tolerance: 0.0,
-                travel_down: 0.0,
-                travel_up: 0.0,
-                travel_tolerance: 0.0,
-            },
-            closure_spec: None,
-            gasket: Some(boardstudio_model::model::LiveGasketContext {
-                style: boardstudio_model::model::GasketStyle::PoronStrip,
-                pad_inner: 0.0,
-                upper_z_band: Some((5.0, 6.0)),
-                tadpole_stem: None,
-                tower: None,
-            }),
-            magnetic_shell: None,
-            battery_underside_plane: None,
-        });
-        let scene = make_scene(assembly);
-        let document = TestDoc::new("gasket-proxy").board("board", &[]).build();
-        let inputs = effective_inputs(
-            &document,
-            &[],
-            &MechanicalTarget::Board {
-                board_id: "board".into(),
-            },
-        )
-        .unwrap();
-        let snapshot = build_live_snapshot(&document, &inputs, scene.mechanical.as_ref().unwrap());
-        let capture = capture_live(
-            Rc::new(snapshot),
-            &scene,
-            &[],
-            &[],
-            &LiveDragKind::Gasket {
-                support_id: "s1",
-                supports: &supports,
-            },
-        )
-        .unwrap();
-        let frame = build_case_live_frame(&capture, &LivePending::Gasket(&supports), &[]);
-        assert_eq!(
-            frame.ids,
-            [gasket_proxy_id("s1"), gasket_upper_proxy_id("s1")]
-        );
-        assert_eq!(frame.proxies.len(), pads.len());
-        for (proxy, (id, group, _)) in frame.proxies.iter().zip(pads) {
-            assert_eq!(proxy.mesh.id, id);
-            assert_eq!(proxy.mesh.explosion_group.as_deref(), Some(group.as_str()));
-        }
-    }
-
-    #[test]
-    fn mount_proxy_carries_the_carrier_layer_and_explosion_group() {
-        use boardstudio_model::model::PreparedCaseIR;
-
-        for (body_id, role, group, expected) in [
-            ("bottom", BodyRole::BottomCase, None, "bottom-shell"),
-            ("top-case", BodyRole::TopCase, None, "top-shell"),
-            (
-                "layer:bezel",
-                BodyRole::TopCase,
-                Some(ExplosionGroup::TopShell),
-                "top-shell",
-            ),
-        ] {
-            let mut scene = make_scene(empty_assembly());
-            Rc::make_mut(&mut scene.prepared)
-                .bodies
-                .push(PreparedCaseIR {
-                    revision: 7,
-                    body: CaseBody {
-                        id: body_id.into(),
-                        role,
-                        explosion_group: group,
-                        z: Some(1.0),
-                        thickness: 2.0,
-                        ..Default::default()
-                    },
-                    regions: Vec::new(),
-                });
-            let mount = mount("m1", v(10.0, 20.0));
-            let capture = capture_live(
-                Rc::new(LiveClearanceSnapshot::default()),
-                &scene,
-                &[],
-                std::slice::from_ref(&mount),
-                &LiveDragKind::Mount {
-                    collection: Collection::Closure,
-                    mount: &mount,
-                    body_id,
-                },
-            )
-            .unwrap();
-            let [proxy] = capture.proxies.as_slice() else {
-                panic!("one mount proxy expected")
-            };
-            assert_eq!(proxy.id, mount_proxy_id(Collection::Closure, "m1"));
-            assert_eq!(proxy.mesh.id, body_id);
-            assert_eq!(proxy.mesh.explosion_group.as_deref(), Some(expected));
-        }
-    }
-
-    #[test]
-    fn blocker_scene_ids_map_to_visible_scene_objects() {
-        let supports = vec![support("s1", v(10.0, 20.0), None)];
-        let (_scene, mut capture) = gasket_capture(supports);
-        capture
-            .part_references
-            .insert("part-1".to_owned(), "SW1".to_owned());
-        assert_eq!(
-            blocker_scene_ids(
-                &capture,
-                &hit("s1", "g2", LiveBlockerKind::SiblingGasket, 1.0)
-            ),
-            ["gasket:g2:lower", "gasket:g2:upper"]
-        );
-        assert_eq!(
-            blocker_scene_ids(
-                &capture,
-                &hit("s1", "part-1", LiveBlockerKind::KeycapEnvelope, 1.0)
-            ),
-            ["keycap:part-1", "part-1", "SW1"]
-        );
-        assert_eq!(
-            blocker_scene_ids(
-                &capture,
-                &hit("s1", "part-1", LiveBlockerKind::Component, 1.0)
-            ),
-            ["part-1", "SW1"],
-            "delivered models are addressed by reference as well as part id"
-        );
-        assert_eq!(
-            blocker_scene_ids(
-                &capture,
-                &hit("s1", "case-wall", LiveBlockerKind::CaseWall, 1.0)
-            ),
-            ["bottom", "top"]
-        );
-    }
-
     #[test]
     fn placement_live_frame_builds_primary_and_mirrored_proxies_reuses_buffers_and_tints() {
-        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-            PlacementItem, ScrewThread,
-        };
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::ScrewThread;
         use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
 
         let mut cache = PlacementLiveCache::default();
@@ -2359,21 +1156,6 @@ mod tests {
             upper_z_band: Some((3.5, 4.5)),
             tadpole: None,
         };
-        let candidates = vec![
-            PlacementCandidate {
-                item: PlacementItem::Mount {
-                    mount: mount("m1", v(20.0, 20.0)),
-                    collection: Collection::Suspension,
-                },
-                pinned: true,
-            },
-            PlacementCandidate {
-                item: PlacementItem::GasketSupport {
-                    support: support("g1", v(10.0, 30.0), None),
-                },
-                pinned: false,
-            },
-        ];
         let evals = vec![
             PlacementEvaluation {
                 item_id: "m1".into(),
@@ -2414,14 +1196,8 @@ mod tests {
         let mut refs = BTreeMap::new();
         refs.insert("part-sw".into(), "SW1".into());
 
-        let (frame1, callout1) = build_placement_live_frame(
-            &mut cache,
-            &candidates,
-            &evals,
-            Some(mirror),
-            &refs,
-            Some("m1"),
-        );
+        let (frame1, callout1) =
+            build_placement_live_frame(&mut cache, &evals, Some(mirror), &refs, Some("m1"));
         // Primary mount (1) + mirrored mount (1) + primary gasket (lower+upper=2) + mirrored gasket (2) = 6 proxies.
         assert_eq!(frame1.proxies.len(), 6);
         assert!(
@@ -2473,14 +1249,8 @@ mod tests {
         if let Some(PlacementGeometry::ScrewBore(ref mut b)) = evals_moved[0].mirrored {
             b.at.x -= 0.5;
         }
-        let (frame2, _) = build_placement_live_frame(
-            &mut cache,
-            &candidates,
-            &evals_moved,
-            Some(mirror),
-            &refs,
-            Some("m1"),
-        );
+        let (frame2, _) =
+            build_placement_live_frame(&mut cache, &evals_moved, Some(mirror), &refs, Some("m1"));
         assert!(Rc::ptr_eq(
             &frame1.proxies[0].mesh.positions,
             &frame2.proxies[0].mesh.positions
@@ -2560,7 +1330,6 @@ mod tests {
         let pin_at = v(10.0, 32.25);
         let (frame1, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             &[tadpole_eval(pin_at, Some(pin_at))],
             Some(mirror),
             &refs,
@@ -2602,8 +1371,8 @@ mod tests {
         assert_eq!(
             cache.proxies[..3]
                 .iter()
-                .map(|p| p.shape_key.as_str())
-                .collect::<std::collections::BTreeSet<_>>()
+                .map(|p| &p.shape_key)
+                .collect::<std::collections::HashSet<_>>()
                 .len(),
             3
         );
@@ -2650,7 +1419,6 @@ mod tests {
 
         let (frame2, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             &[tadpole_eval(v(12.0, 31.25), Some(v(12.0, 31.25)))],
             Some(mirror),
             &refs,
@@ -2706,7 +1474,6 @@ mod tests {
         };
         let (frame1, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             std::slice::from_ref(&pocket_eval),
             Some(mirror),
             &refs,
@@ -2763,7 +1530,6 @@ mod tests {
         }
         let (frame2, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             &[pocket_moved],
             Some(mirror),
             &refs,
@@ -2839,7 +1605,6 @@ mod tests {
         ];
         let (rframe1, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             &rail_evals,
             Some(mirror),
             &refs,
@@ -2893,7 +1658,6 @@ mod tests {
         }
         let (rframe2, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             &rail_moved,
             Some(mirror),
             &refs,
@@ -2921,7 +1685,6 @@ mod tests {
         }
         let (rframe3, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             &rail_moved_again,
             Some(mirror),
             &refs,
@@ -2929,7 +1692,7 @@ mod tests {
         );
         assert_eq!(
             cache.rebuild_calls, 0,
-            "cache hit drag frame must not call describe_geometry"
+            "cache hit drag frame must not build meshes"
         );
         for (a, b) in rframe1.proxies.iter().zip(&rframe3.proxies) {
             assert!(Rc::ptr_eq(&a.mesh.positions, &b.mesh.positions));
@@ -2943,7 +1706,6 @@ mod tests {
         }
         let (asym_frame1, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             std::slice::from_ref(&asym_eval),
             Some(mirror),
             &refs,
@@ -2960,7 +1722,6 @@ mod tests {
         cache.rebuild_calls = 0;
         let (asym_frame2, _) = build_placement_live_frame(
             &mut cache,
-            &[],
             &[asym_eval],
             Some(mirror),
             &refs,
@@ -2972,28 +1733,126 @@ mod tests {
         }
     }
 
+    fn bore_spec_key(bore: &ScrewBoreGeometry) -> ProxyShapeKey {
+        let geometry = PlacementGeometry::ScrewBore(bore.clone());
+        lower_hardware_proxies("m1", &geometry, false)
+            .remove(0)
+            .shape_key
+    }
+
     #[test]
-    fn blocker_label_distinguishes_magnetic_fit_kinds() {
-        for (blocker_id, expected) in [
-            ("rail-length", "minimum magnetic rail length"),
-            ("rail-run", "straight perimeter run"),
-            ("pocket-floor", "blind pocket floor"),
-            ("pocket-roof", "blind pocket roof"),
-            (BLOCKER_RAIL_DISCS, magnetic_fit_label(BLOCKER_RAIL_DISCS)),
-            ("magnetic-fit", "magnetic closure fit"),
-        ] {
-            let hit = LiveInterference {
-                target_id: "r1".into(),
-                blocker_id: blocker_id.into(),
-                kind: LiveBlockerKind::MagneticFit,
-                deficit_mm: 1.0,
-                near: false,
-                marker_pose: MarkerPose {
-                    at: Vec2::default(),
-                    z: 0.0,
-                },
-            };
-            assert_eq!(blocker_label(None, &hit), expected, "{blocker_id}");
+    fn proxy_shape_key_ignores_position_and_tracks_size() {
+        use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::ScrewThread;
+        let bore = ScrewBoreGeometry {
+            mount_id: "m1".into(),
+            board_id: "board".into(),
+            collection: Collection::Suspension,
+            thread: ScrewThread::M2,
+            at: v(20.0, 20.0),
+            bore_radius: 1.1,
+            outer_radius: 2.25,
+            z_band: (-2.0, 2.0),
+        };
+        let moved = ScrewBoreGeometry {
+            at: v(31.0, 7.0),
+            ..bore.clone()
+        };
+        assert_eq!(bore_spec_key(&bore), bore_spec_key(&moved));
+        let resized = ScrewBoreGeometry {
+            outer_radius: 2.5,
+            ..bore.clone()
+        };
+        assert_ne!(bore_spec_key(&bore), bore_spec_key(&resized));
+    }
+
+    fn battery_eval(at: Vec2, angle_deg: f64, size_x: f64) -> PlacementEvaluation {
+        let (sin, cos) = angle_deg.to_radians().sin_cos();
+        let battery = MechanicalBattery {
+            cable_width: None,
+            size: Vec3 {
+                x: size_x,
+                y: 20.0,
+                z: 6.0,
+            },
+            at,
+            cable_exit: v(at.x + 17.0 * cos, at.y + 17.0 * sin),
+            angle_deg,
+            recess_in_wedge: true,
+            follow_underside: false,
+            preset: None,
+        };
+        PlacementEvaluation {
+            item_id: "battery".into(),
+            geometry: Some(PlacementGeometry::Battery(BatteryProxyGeometry {
+                board_id: "board".into(),
+                battery,
+                footprint: vec![],
+                z_band: (-7.6, -1.6),
+                pose: None,
+            })),
+            obstacles: vec![],
+            mirrored: None,
         }
+    }
+
+    #[test]
+    fn battery_moves_and_yaws_by_pose_and_rebuilds_on_resize() {
+        let mut cache = PlacementLiveCache::default();
+        let refs = BTreeMap::new();
+        let mut frame = |eval: PlacementEvaluation| {
+            build_placement_live_frame(&mut cache, &[eval], None, &refs, None).0
+        };
+        let start = frame(battery_eval(v(50.0, 50.0), 0.0, 30.0));
+        assert_eq!(start.proxies.len(), 1);
+        assert_eq!(start.proxies[0].id, "live-proxy:battery");
+        assert!(start.ids.is_empty(), "the authored pose needs no matrix");
+
+        let turned = frame(battery_eval(v(60.0, 45.0), 90.0, 30.0));
+        assert!(Rc::ptr_eq(
+            &start.proxies[0].mesh.positions,
+            &turned.proxies[0].mesh.positions
+        ));
+        assert_eq!(turned.ids, ["live-proxy:battery"]);
+        // The cell centre (50, 50) lands on (60, 45) after the quarter turn.
+        let m = &turned.matrices;
+        assert!((m[0] * 50.0 + m[4] * 50.0 + m[12] - 60.0).abs() < 1e-4);
+        assert!((m[1] * 50.0 + m[5] * 50.0 + m[13] - 45.0).abs() < 1e-4);
+
+        let resized = frame(battery_eval(v(60.0, 45.0), 90.0, 40.0));
+        assert!(!Rc::ptr_eq(
+            &start.proxies[0].mesh.positions,
+            &resized.proxies[0].mesh.positions
+        ));
+    }
+
+    #[test]
+    fn rigid_3d_delta_carries_the_authored_frame_onto_the_new_one() {
+        let axis = |x, y, z| Vec3 { x, y, z };
+        let from = Pose3 {
+            origin: axis(1.0, 2.0, 3.0),
+            x_axis: axis(1.0, 0.0, 0.0),
+            y_axis: axis(0.0, 1.0, 0.0),
+            z_axis: axis(0.0, 0.0, 1.0),
+        };
+        let to = Pose3 {
+            origin: axis(10.0, 20.0, 30.0),
+            x_axis: axis(0.0, 1.0, 0.0),
+            y_axis: axis(0.0, 0.0, 1.0),
+            z_axis: axis(1.0, 0.0, 0.0),
+        };
+        let m = rigid_3d_delta_matrix(from, to);
+        let apply = |p: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r])
+        };
+        assert_eq!(apply([1.0, 2.0, 3.0]), [10.0, 20.0, 30.0]);
+        // One unit along the authored x axis lands one unit along the new one.
+        assert_eq!(apply([2.0, 2.0, 3.0]), [10.0, 21.0, 30.0]);
+        assert!(
+            pose_delta(
+                CachedProxyPose::Rigid3d(from),
+                CachedProxyPose::Rigid3d(from)
+            )
+            .is_none()
+        );
     }
 }

@@ -7,15 +7,16 @@
 //! - Live 2D drag, `0.1 mm` / `1.0 mm` keyboard nudging, numeric coordinate
 //!   editing, pin/unpin, and `PlacementDraft::regenerate_unpinned`.
 //! - Single-commit / single-Undo Apply via `EditOperation::ApplyMechanicalEdits`.
+//! - [`DraftCommitMode::InstantOnRelease`]: one handle drag outside placement
+//!   mode edits a second, ephemeral draft and commits it on pointer release.
 //! - `TransientViewSnapshot` camera + transient visibility capture & restore.
-
-#![allow(dead_code)]
 
 use crate::case_gesture_math::{
     move_gasket_support, move_magnetic_rail, rail_length_bounds, resize_gasket_support,
     resize_magnetic_rail, supports_equal_positions, validate_gasket_support_length,
 };
 use crate::mechanical_settings::MountCollection as Collection;
+use crate::placement_types::{PlacementDiffSummary, PlacementStaleReason};
 use crate::runtime::Runtime;
 use crate::shared_viewer::{TransientView, TransientViewSnapshot, Viewport3dControlBridge};
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
@@ -31,9 +32,9 @@ use boardstudio_core_mechanical::mechanical::live_interference::placement_draft:
 use boardstudio_core_mechanical::mechanical::resolve;
 use boardstudio_model::model::{
     BoardContours, CaseClosureSpec, ClosureMount, Contour, EditOperation, EnclosureArchitecture,
-    ExteriorProfileSpec, MagneticRailAnchor, MechanicalAssembly, MechanicalConfiguration,
-    MechanicalGasketSupport, MechanicalGasketTrack, ModularAttachments, PartDefinition,
-    PlateMethod, ProjectDoc, Vec2,
+    ExteriorProfileSpec, MagneticRailAnchor, MechanicalAssembly, MechanicalBattery,
+    MechanicalConfiguration, MechanicalGasketSupport, MechanicalGasketTrack, ModularAttachments,
+    PartDefinition, PlateMethod, ProjectDoc, Vec2,
 };
 use boardstudio_web_runtime::captured_case::{
     captured_case_inputs_cached, effective_inputs_cached, live_clearance_snapshot_cached,
@@ -42,7 +43,7 @@ use boardstudio_web_runtime::captured_case::{
 use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
 use dioxus::prelude::*;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// Coarse nudge step (`Shift + Arrow`) in millimetres.
@@ -97,55 +98,29 @@ impl ConstructionFingerprint {
     }
 }
 
-/// Human-readable reason an open placement draft became stale.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PlacementStaleReason {
-    pub message: String,
-    pub base_revision: u64,
-    pub current_revision: u64,
-    pub construction_changed: bool,
-}
-
-/// Summary of draft differences relative to the accepted baseline.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct PlacementDiffSummary {
-    pub added: Vec<String>,
-    pub moved: Vec<String>,
-    pub kept: Vec<String>,
-    pub removed: Vec<String>,
-}
-
-impl PlacementDiffSummary {
-    #[must_use]
-    pub(crate) fn has_changes(&self) -> bool {
-        !self.added.is_empty() || !self.moved.is_empty() || !self.removed.is_empty()
-    }
-}
-
-/// One attributed clearance blocker row surfaced for the active draft (for D2b / tests).
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PlacementBlockerRow {
-    pub item_id: String,
-    pub half_label: String,
-    pub at: Vec2,
-    pub blocker_id: String,
-    pub kind: PlacementObstacleKind,
-    pub label: String,
-    pub deficit_mm: f64,
-    /// `true` for amber clearance shortfalls; `false` for red obstructions.
-    pub near: bool,
-}
-
 /// Outcome of committing an active placement session.
 #[derive(Clone, Debug)]
 pub(crate) enum PlacementApplyOutcome {
-    Applied(AcceptedSnapshot),
+    Applied,
     Unchanged,
+}
+
+/// When a draft's edits reach the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DraftCommitMode {
+    /// Explicit placement mode: edits wait for Apply.
+    SessionDeferred,
+    /// One handle drag: edits commit when the pointer is released.
+    InstantOnRelease,
 }
 
 /// Active scoped placement editing state.
 #[derive(Clone, Debug)]
 pub(crate) struct PlacementDraftSession {
+    pub mode: DraftCommitMode,
+    /// Items an instant drag evaluates: the dragged one and its linked gasket
+    /// pair. A deferred session evaluates the whole draft.
+    focus_ids: Vec<String>,
     pub scope: Scope,
     pub base_token: SnapshotToken,
     pub base_revision: u64,
@@ -153,7 +128,6 @@ pub(crate) struct PlacementDraftSession {
     pub target: MechanicalTarget,
     pub owner_id: String,
     pub half_label: String,
-    pub mirror_half_label: Option<String>,
     pub base_draft: PlacementDraft,
     pub draft: PlacementDraft,
     pub evaluations: Vec<PlacementEvaluation>,
@@ -188,7 +162,9 @@ fn companion_live_snapshot(
 
 impl PlacementDraftSession {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn build(
+    fn build(
+        mode: DraftCommitMode,
+        focus_ids: Vec<String>,
         accepted: &AcceptedSnapshot,
         scope: &Scope,
         assembly: &MechanicalAssembly,
@@ -198,29 +174,34 @@ impl PlacementDraftSession {
         entry_edit_group: usize,
         view_snapshot: Option<TransientViewSnapshot>,
     ) -> Self {
-        let companion_identity = HalfSceneIdentity::from_mirror_pair(&accepted.document, scope);
+        // An instant drag shows only the edited half.
+        let deferred = mode == DraftCommitMode::SessionDeferred;
+        let companion_identity = deferred
+            .then(|| HalfSceneIdentity::from_mirror_pair(&accepted.document, scope))
+            .flatten();
         let mirror = scope
             .instance_id
             .as_deref()
+            .filter(|_| deferred)
             .and_then(|id| MirrorPartner::for_instance(&accepted.document, id));
         let mirror_transform = companion_identity.as_ref().map(|id| id.transform);
         let (target, owner_id) = target_for_scope(scope);
-        let (half_label, mirror_half_label) =
-            half_labels_for_scope(&accepted.document, scope, mirror.as_ref());
+        let half_label = half_label_for_scope(&accepted.document, scope);
         let mirror_snapshot = companion_live_snapshot(accepted, scope, companion_identity.as_ref());
-        let mut evaluator = PlacementEvaluator::from_snapshot(snapshot, effective_doc, config)
+        let evaluator = PlacementEvaluator::from_snapshot(snapshot, effective_doc, config)
             .with_mirror(mirror.clone())
             .with_mirror_snapshot(mirror_snapshot);
         let base_draft = PlacementDraft::from_accepted(config, assembly);
         let draft = base_draft.clone();
-        let evaluations = evaluator.evaluate_draft(&draft);
         let part_references = effective_doc
             .parts
             .iter()
             .filter(|part| !part.reference.trim().is_empty())
             .map(|part| (part.id.clone(), part.reference.clone()))
             .collect();
-        Self {
+        let mut session = Self {
+            mode,
+            focus_ids,
             scope: scope.clone(),
             base_token: accepted.token,
             base_revision: accepted.document.revision,
@@ -228,10 +209,9 @@ impl PlacementDraftSession {
             target,
             owner_id,
             half_label,
-            mirror_half_label,
             base_draft,
             draft,
-            evaluations,
+            evaluations: Vec::new(),
             evaluator,
             tracks: assembly.gasket_tracks.clone(),
             config: config.clone(),
@@ -243,11 +223,21 @@ impl PlacementDraftSession {
             stale: None,
             view_snapshot,
             entry_edit_group,
-        }
+        };
+        session.re_evaluate();
+        session
     }
 
     pub(crate) fn re_evaluate(&mut self) {
-        self.evaluations = self.evaluator.evaluate_draft(&self.draft);
+        self.evaluations = match self.mode {
+            DraftCommitMode::SessionDeferred => self.evaluator.evaluate_draft(&self.draft),
+            DraftCommitMode::InstantOnRelease => self
+                .focus_ids
+                .iter()
+                .filter_map(|id| self.draft.get(id))
+                .map(|candidate| self.evaluator.evaluate_item(&self.draft, &candidate.item))
+                .collect(),
+        };
     }
 
     pub(crate) fn has_companion_half(&self) -> bool {
@@ -257,46 +247,15 @@ impl PlacementDraftSession {
     pub(crate) fn evaluation_for(&self, id: &str) -> Option<&PlacementEvaluation> {
         self.evaluations.iter().find(|eval| eval.item_id == id)
     }
-
-    pub(crate) fn diff_summary(&self) -> PlacementDiffSummary {
-        compute_diff_summary(&self.base_draft, &self.draft)
-    }
-
-    pub(crate) fn blocker_rows(&self) -> Vec<PlacementBlockerRow> {
-        let mut rows = Vec::new();
-        for evaluation in &self.evaluations {
-            let Some(candidate) = self.draft.get(&evaluation.item_id) else {
-                continue;
-            };
-            let at = candidate.item.at();
-            for obstacle in &evaluation.obstacles {
-                rows.push(PlacementBlockerRow {
-                    item_id: evaluation.item_id.clone(),
-                    half_label: self.half_label.clone(),
-                    at,
-                    blocker_id: obstacle.blocker_id.clone(),
-                    kind: obstacle.kind,
-                    label: obstacle.label.clone(),
-                    deficit_mm: obstacle.deficit_mm,
-                    near: obstacle.near,
-                });
-            }
-        }
-        rows.sort_by(|a, b| {
-            a.near
-                .cmp(&b.near)
-                .then_with(|| b.deficit_mm.total_cmp(&a.deficit_mm))
-                .then_with(|| a.item_id.cmp(&b.item_id))
-                .then_with(|| a.blocker_id.cmp(&b.blocker_id))
-        });
-        rows
-    }
 }
 
 /// Single-owner Dioxus controller for Case hardware placement drafts.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct PlacementDraftController {
     session: Signal<Option<PlacementDraftSession>>,
+    /// The handle drag in flight outside placement mode. Kept apart from
+    /// `session` so placement-mode readers never see it.
+    instant: Signal<Option<PlacementDraftSession>>,
     last_error: Signal<Option<String>>,
     length_error: Signal<Option<(String, String)>>,
     rail_length_error: Signal<Option<(String, String)>>,
@@ -305,12 +264,14 @@ pub(crate) struct PlacementDraftController {
 
 pub(crate) fn use_placement_draft_controller() -> PlacementDraftController {
     let session = use_signal(|| None::<PlacementDraftSession>);
+    let instant = use_signal(|| None::<PlacementDraftSession>);
     let last_error = use_signal(|| None::<String>);
     let length_error = use_signal(|| None::<(String, String)>);
     let rail_length_error = use_signal(|| None::<(String, String)>);
     let mounting_hole = use_signal(|| None::<Rc<PartDefinition>>);
     PlacementDraftController {
         session,
+        instant,
         last_error,
         length_error,
         rail_length_error,
@@ -332,28 +293,16 @@ impl PlacementDraftController {
             .is_some_and(|session| session.scope == *scope)
     }
 
-    #[must_use]
-    pub(crate) fn scope(&self) -> Option<Scope> {
-        self.session
-            .read()
-            .as_ref()
-            .map(|session| session.scope.clone())
-    }
-
-    #[must_use]
+    #[cfg(test)]
     pub(crate) fn is_stale(&self) -> bool {
-        self.session
-            .read()
-            .as_ref()
-            .is_some_and(|session| session.stale.is_some())
+        self.with_session(|session| session.stale.is_some())
+            .unwrap_or(false)
     }
 
-    #[must_use]
-    pub(crate) fn stale_reason(&self) -> Option<PlacementStaleReason> {
-        self.session
-            .read()
-            .as_ref()
-            .and_then(|session| session.stale.clone())
+    #[cfg(test)]
+    pub(crate) fn candidates(&self) -> Vec<PlacementCandidate> {
+        self.with_session(|session| session.draft.candidates.clone())
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -393,7 +342,7 @@ impl PlacementDraftController {
         self.mounting_hole.set(hole);
     }
 
-    #[must_use]
+    #[cfg(test)]
     pub(crate) fn selected_id(&self) -> Option<String> {
         self.session
             .read()
@@ -415,68 +364,127 @@ impl PlacementDraftController {
         session.selected_id = next;
     }
 
-    #[must_use]
-    pub(crate) fn candidates(&self) -> Vec<PlacementCandidate> {
-        self.session
-            .read()
-            .as_ref()
-            .map(|session| session.draft.candidates.clone())
-            .unwrap_or_default()
+    /// The draft that pointer edits land in: the instant drag while one is in
+    /// flight, else the placement session.
+    fn target(&self) -> Signal<Option<PlacementDraftSession>> {
+        if self.instant.peek().is_some() {
+            self.instant
+        } else {
+            self.session
+        }
     }
 
     #[must_use]
     pub(crate) fn candidate(&self, id: &str) -> Option<PlacementCandidate> {
-        self.session
+        self.target()
             .read()
             .as_ref()
             .and_then(|session| session.draft.get(id).cloned())
     }
 
     #[must_use]
-    pub(crate) fn evaluations(&self) -> Vec<PlacementEvaluation> {
-        self.session
-            .read()
-            .as_ref()
-            .map(|session| session.evaluations.clone())
-            .unwrap_or_default()
-    }
-
-    #[must_use]
     pub(crate) fn evaluation_for(&self, id: &str) -> Option<PlacementEvaluation> {
-        self.session
+        self.target()
             .read()
             .as_ref()
             .and_then(|session| session.evaluation_for(id).cloned())
     }
 
-    #[must_use]
-    pub(crate) fn blocker_rows(&self) -> Vec<PlacementBlockerRow> {
-        self.session
-            .read()
-            .as_ref()
-            .map(PlacementDraftSession::blocker_rows)
-            .unwrap_or_default()
-    }
-
-    #[must_use]
-    pub(crate) fn diff_summary(&self) -> Option<PlacementDiffSummary> {
-        self.session
-            .read()
-            .as_ref()
-            .map(PlacementDraftSession::diff_summary)
-    }
-
-    #[must_use]
-    pub(crate) fn has_changes(&self) -> bool {
-        self.session
-            .read()
-            .as_ref()
-            .is_some_and(|session| session.diff_summary().has_changes())
-    }
-
     pub(crate) fn with_session<R>(&self, f: impl FnOnce(&PlacementDraftSession) -> R) -> Option<R> {
         let guard = self.session.read();
         guard.as_ref().map(f)
+    }
+
+    /// The handle drag in flight outside placement mode, if any.
+    pub(crate) fn with_instant<R>(&self, f: impl FnOnce(&PlacementDraftSession) -> R) -> Option<R> {
+        let guard = self.instant.read();
+        guard.as_ref().map(f)
+    }
+
+    /// The draft pointer edits land in (see [`Self::target`]).
+    pub(crate) fn with_target<R>(&self, f: impl FnOnce(&PlacementDraftSession) -> R) -> Option<R> {
+        self.target().read().as_ref().map(f)
+    }
+
+    /// Open the ephemeral draft behind one handle drag of `item_id`. Refused
+    /// while a placement session is open or when the accepted design has no
+    /// such item.
+    pub(crate) fn begin_instant(
+        mut self,
+        accepted: &AcceptedSnapshot,
+        scope: &Scope,
+        item_id: &str,
+    ) -> Result<(), String> {
+        if self.session.peek().is_some() {
+            return Err("A placement session is already open.".to_owned());
+        }
+        let mut session = open_session(
+            DraftCommitMode::InstantOnRelease,
+            vec![item_id.to_owned()],
+            accepted,
+            scope,
+            0,
+            None,
+        )?;
+        let Some(candidate) = session.draft.get(item_id) else {
+            return Err("The selected hardware item is no longer available.".to_owned());
+        };
+        if let PlacementItem::GasketSupport { support } = &candidate.item
+            && !support.unlinked
+            && let Some(pair_id) = support.pair_id.clone()
+        {
+            session.focus_ids.push(pair_id);
+            session.re_evaluate();
+        }
+        self.clear_error();
+        self.instant.set(Some(session));
+        Ok(())
+    }
+
+    /// Drop the instant drag without touching the document.
+    pub(crate) fn discard_instant(mut self) {
+        if self.instant.peek().is_some() {
+            self.instant.set(None);
+        }
+    }
+
+    /// Commit the instant drag as one `ApplyMechanicalEdits` batch and close
+    /// it. A drag that ends where it started commits nothing.
+    pub(crate) fn commit_instant(
+        mut self,
+        runtime: &Rc<Runtime>,
+    ) -> Result<PlacementApplyOutcome, String> {
+        let Some(session) = self.instant.write().take() else {
+            return Ok(PlacementApplyOutcome::Unchanged);
+        };
+        // Pins alone are no edit: a drag that returns to its start commits nothing.
+        if !PlacementDiffSummary::between(&session.base_draft, &session.draft).has_changes() {
+            return Ok(PlacementApplyOutcome::Unchanged);
+        }
+        let Some(accepted) = runtime.with_model(|model| model.accepted.clone()) else {
+            return Err("No accepted project snapshot is open.".to_owned());
+        };
+        if let Some(reason) = evaluate_freshness(&session, &accepted, &session.scope) {
+            return Err(reason.message);
+        }
+        commit_session(runtime, &session, self.mounting_hole.peek().as_deref())
+    }
+
+    /// Stage a battery pose in the draft (pinning it) and re-evaluate.
+    pub(crate) fn set_battery(mut self, battery: MechanicalBattery) -> Result<(), String> {
+        let mut slot = self.target();
+        let mut guard = slot.write();
+        let Some(session) = guard.as_mut() else {
+            return Err("No active hardware placement session.".to_owned());
+        };
+        if session.draft.battery().is_none() {
+            return Err("The battery is no longer part of this case.".to_owned());
+        }
+        session.draft.place(PlacementItem::Battery { battery });
+        session.re_evaluate();
+        drop(guard);
+        self.last_error.set(None);
+        Ok(())
     }
 
     /// Enter placement mode from the runtime's current accepted snapshot, capturing
@@ -533,24 +541,16 @@ impl PlacementDraftController {
         edit_group: usize,
         view_snapshot: Option<TransientViewSnapshot>,
     ) -> Result<(), String> {
-        let (assembly, _config) = resolved_mechanical_cached(accepted, scope)
-            .map_err(|err| format_and_store_error(&mut self.last_error, err.to_string()))?;
-        let captured = captured_case_inputs_cached(accepted, scope)
-            .map_err(|err| format_and_store_error(&mut self.last_error, err.to_string()))?;
-        let inputs = effective_inputs_cached(accepted, scope)
-            .map_err(|err| format_and_store_error(&mut self.last_error, err.to_string()))?;
-        let snapshot = live_clearance_snapshot_cached(accepted, scope)
-            .map_err(|err| format_and_store_error(&mut self.last_error, err.to_string()))?;
-        let session = PlacementDraftSession::build(
+        let session = open_session(
+            DraftCommitMode::SessionDeferred,
+            Vec::new(),
             accepted,
             scope,
-            &assembly,
-            &inputs.configuration,
-            &captured.0,
-            (*snapshot).clone(),
             edit_group,
             view_snapshot,
-        );
+        )
+        .map_err(|err| format_and_store_error(&mut self.last_error, err))?;
+        self.discard_instant();
         self.session.set(Some(session));
         self.last_error.set(None);
         self.length_error.set(None);
@@ -874,14 +874,6 @@ impl PlacementDraftController {
         session.draft.set_pinned(id, !currently_pinned)
     }
 
-    pub(crate) fn set_pinned(mut self, id: &str, pinned: bool) -> bool {
-        let mut guard = self.session.write();
-        let Some(session) = guard.as_mut() else {
-            return false;
-        };
-        session.draft.set_pinned(id, pinned)
-    }
-
     /// Move a specific mount (disambiguated by collection + id) in the draft and re-evaluate.
     pub(crate) fn set_mount_position(
         mut self,
@@ -894,7 +886,8 @@ impl PlacementDraftController {
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         }
-        let mut guard = self.session.write();
+        let mut slot = self.target();
+        let mut guard = slot.write();
         let Some(session) = guard.as_mut() else {
             let msg = "No active hardware placement session.".to_owned();
             drop(guard);
@@ -957,7 +950,8 @@ impl PlacementDraftController {
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         }
-        let mut guard = self.session.write();
+        let mut slot = self.target();
+        let mut guard = slot.write();
         let Some(session) = guard.as_mut() else {
             let msg = "No active hardware placement session.".to_owned();
             drop(guard);
@@ -1272,93 +1266,32 @@ impl PlacementDraftController {
             self.last_error.set(Some(msg.clone()));
             return Err(msg);
         };
-        let (scope, base_revision, target, owner_id, draft, base_draft, view_snapshot) = {
+        let session = {
             let mut guard = self.session.write();
             let Some(session) = guard.as_mut() else {
                 let msg = "No active hardware placement session.".to_owned();
                 self.last_error.set(Some(msg.clone()));
                 return Err(msg);
             };
-            let live_scope = runtime
-                .with_model(|model| model.accepted.as_ref().map(|_| session.scope.clone()))
-                .unwrap_or_else(|| session.scope.clone());
+            let live_scope = session.scope.clone();
             if let Some(reason) = evaluate_freshness(session, &accepted, &live_scope) {
                 session.stale = Some(reason.clone());
                 self.last_error.set(Some(reason.message.clone()));
                 return Err(reason.message);
             }
-            (
-                session.scope.clone(),
-                session.base_revision,
-                session.target.clone(),
-                session.owner_id.clone(),
-                session.draft.clone(),
-                session.base_draft.clone(),
-                session.view_snapshot,
-            )
+            session.clone()
         };
-        if scope.session_epoch != accepted.session_epoch {
-            let msg = "The project session changed; reopen placement to continue.".to_owned();
-            self.last_error.set(Some(msg.clone()));
-            return Err(msg);
-        }
         let hole = self.mounting_hole.read().clone();
-        let edits = match draft.commit_edits(&base_draft, &target, hole.as_deref()) {
-            Ok(edits) => edits,
-            Err(msg) => {
-                self.last_error.set(Some(msg.clone()));
-                return Err(msg);
-            }
-        };
-        if edits.is_empty() {
-            self.session.set(None);
-            restore_view_and_mode(
-                view_snapshot,
-                transient.as_mut(),
-                bridge,
-                edit_mode.as_mut(),
-            );
-            return Ok(PlacementApplyOutcome::Unchanged);
-        }
-        let resolver_edits = edits.clone();
-        let resolver =
-            EditResolver::new("hardware-placement", move |current: &AcceptedSnapshot| {
-                if current.document.revision != base_revision {
-                    return Resolution::Retire(
-                        "The keyboard changed before Apply completed; review placement and retry."
-                            .into(),
-                    );
-                }
-                match preview_edits(
-                    &current.document,
-                    &current.scene.board_contours,
-                    base_revision,
-                    &resolver_edits,
-                ) {
-                    Ok(preview) if preview.disposition == MechanicalEditDisposition::Unchanged => {
-                        Resolution::Unchanged
-                    }
-                    Ok(preview) if preview.disposition == MechanicalEditDisposition::Retire => {
-                        Resolution::Retire("The mechanical target is no longer available.".into())
-                    }
-                    Ok(_) | Err(_) => Resolution::submit(
-                        vec![owner_id.clone()],
-                        EditOperation::ApplyMechanicalEdits {
-                            edits: resolver_edits.clone(),
-                        },
-                    ),
-                }
-            });
-        match runtime.commit("Apply hardware placement", resolver) {
-            Ok(committed) => {
+        match commit_session(runtime, &session, hole.as_deref()) {
+            Ok(outcome) => {
                 self.session.set(None);
                 restore_view_and_mode(
-                    view_snapshot,
+                    session.view_snapshot,
                     transient.as_mut(),
                     bridge,
                     edit_mode.as_mut(),
                 );
-                Ok(PlacementApplyOutcome::Applied(committed))
+                Ok(outcome)
             }
             Err(err) => {
                 self.last_error.set(Some(err.clone()));
@@ -1366,6 +1299,80 @@ impl PlacementDraftController {
             }
         }
     }
+}
+
+/// Capture the accepted case inputs for `scope` into a fresh draft.
+fn open_session(
+    mode: DraftCommitMode,
+    focus_ids: Vec<String>,
+    accepted: &AcceptedSnapshot,
+    scope: &Scope,
+    edit_group: usize,
+    view_snapshot: Option<TransientViewSnapshot>,
+) -> Result<PlacementDraftSession, String> {
+    let (assembly, _config) =
+        resolved_mechanical_cached(accepted, scope).map_err(|err| err.to_string())?;
+    let captured = captured_case_inputs_cached(accepted, scope).map_err(|err| err.to_string())?;
+    let inputs = effective_inputs_cached(accepted, scope).map_err(|err| err.to_string())?;
+    let snapshot =
+        live_clearance_snapshot_cached(accepted, scope).map_err(|err| err.to_string())?;
+    Ok(PlacementDraftSession::build(
+        mode,
+        focus_ids,
+        accepted,
+        scope,
+        &assembly,
+        &inputs.configuration,
+        &captured.0,
+        (*snapshot).clone(),
+        edit_group,
+        view_snapshot,
+    ))
+}
+
+/// Lower one draft's diff into a single atomic commit (one revision, one Undo).
+fn commit_session(
+    runtime: &Rc<Runtime>,
+    session: &PlacementDraftSession,
+    mounting_hole: Option<&PartDefinition>,
+) -> Result<PlacementApplyOutcome, String> {
+    let edits = session
+        .draft
+        .commit_edits(&session.base_draft, &session.target, mounting_hole)?;
+    if edits.is_empty() {
+        return Ok(PlacementApplyOutcome::Unchanged);
+    }
+    let base_revision = session.base_revision;
+    let owner_id = session.owner_id.clone();
+    let resolver = EditResolver::new("hardware-placement", move |current: &AcceptedSnapshot| {
+        if current.document.revision != base_revision {
+            return Resolution::Retire(
+                "The keyboard changed before Apply completed; review placement and retry.".into(),
+            );
+        }
+        match preview_edits(
+            &current.document,
+            &current.scene.board_contours,
+            base_revision,
+            &edits,
+        ) {
+            Ok(preview) if preview.disposition == MechanicalEditDisposition::Unchanged => {
+                Resolution::Unchanged
+            }
+            Ok(preview) if preview.disposition == MechanicalEditDisposition::Retire => {
+                Resolution::Retire("The mechanical target is no longer available.".into())
+            }
+            Ok(_) | Err(_) => Resolution::submit(
+                vec![owner_id.clone()],
+                EditOperation::ApplyMechanicalEdits {
+                    edits: edits.clone(),
+                },
+            ),
+        }
+    });
+    runtime
+        .commit("Apply hardware placement", resolver)
+        .map(|_| PlacementApplyOutcome::Applied)
 }
 
 fn resolve_mount_target_point(
@@ -1493,28 +1500,18 @@ fn target_for_scope(scope: &Scope) -> (MechanicalTarget, String) {
     }
 }
 
-fn half_labels_for_scope(
-    document: &ProjectDoc,
-    scope: &Scope,
-    mirror: Option<&MirrorPartner>,
-) -> (String, Option<String>) {
+fn half_label_for_scope(document: &ProjectDoc, scope: &Scope) -> String {
     let Some(instance_id) = scope.instance_id.as_deref() else {
-        return (scope.board_id.clone(), None);
+        return scope.board_id.clone();
     };
-    let name_for = |id: &str| {
-        document
-            .hardware
-            .as_ref()
-            .and_then(|hw| hw.instances.iter().find(|inst| inst.id == id))
-            .map(|inst| inst.name.trim())
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| id.to_owned())
-    };
-    (
-        name_for(instance_id),
-        mirror.map(|m| name_for(&m.instance_id)),
-    )
+    document
+        .hardware
+        .as_ref()
+        .and_then(|hw| hw.instances.iter().find(|inst| inst.id == instance_id))
+        .map(|inst| inst.name.trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(instance_id)
+        .to_owned()
 }
 
 fn evaluate_freshness(
@@ -1652,36 +1649,6 @@ fn build_regeneration_suggestions(
     (suggestions, closures)
 }
 
-fn compute_diff_summary(base: &PlacementDraft, current: &PlacementDraft) -> PlacementDiffSummary {
-    let mut summary = PlacementDiffSummary::default();
-    let mut base_by_id: BTreeMap<&str, &PlacementCandidate> = BTreeMap::new();
-    for candidate in &base.candidates {
-        base_by_id.insert(candidate.item.id(), candidate);
-    }
-    let mut seen = BTreeSet::new();
-    for candidate in &current.candidates {
-        let id = candidate.item.id();
-        seen.insert(id);
-        match base_by_id.get(id) {
-            None => summary.added.push(id.to_owned()),
-            Some(old) => {
-                if candidate.item == old.item {
-                    summary.kept.push(id.to_owned());
-                } else {
-                    summary.moved.push(id.to_owned());
-                }
-            }
-        }
-    }
-    for candidate in &base.candidates {
-        let id = candidate.item.id();
-        if !seen.contains(id) {
-            summary.removed.push(id.to_owned());
-        }
-    }
-    summary
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1775,6 +1742,120 @@ mod tests {
             camera_pose: Rc::new(move || *pose_for_query.borrow()),
         });
         (bridge, commands, reg)
+    }
+
+    fn battery_test_doc() -> ProjectDoc {
+        let mut doc = placement_test_doc();
+        doc.mechanical.as_mut().unwrap().battery =
+            Some(boardstudio_model::model::MechanicalBattery {
+                cable_width: None,
+                size: boardstudio_model::model::Vec3 {
+                    x: 20.0,
+                    y: 12.0,
+                    z: 4.0,
+                },
+                at: Vec2 { x: 40.0, y: 30.0 },
+                cable_exit: Vec2 { x: 52.0, y: 30.0 },
+                angle_deg: 0.0,
+                recess_in_wedge: false,
+                follow_underside: false,
+                preset: None,
+            });
+        doc
+    }
+
+    #[test]
+    fn instant_battery_move_and_yaw_commit_one_placement_edit_or_nothing() {
+        use boardstudio_core_mechanical::mechanical::change::{BatteryChange, MechanicalChange};
+
+        let runtime = new_native_runtime();
+        runtime.open_project(battery_test_doc()).unwrap();
+        let scope = runtime.scope().unwrap();
+        let (_dom, slot) = mount_controller_dom();
+        let controller = slot.borrow().unwrap();
+        let accepted = || runtime.model().accepted.unwrap();
+        let start_revision = accepted().document.revision;
+        let staged = |controller: PlacementDraftController| {
+            controller
+                .with_instant(|session| {
+                    session
+                        .draft
+                        .commit_edits(&session.base_draft, &session.target, None)
+                        .unwrap()
+                })
+                .expect("instant drag in flight")
+        };
+        let battery = |controller: PlacementDraftController| match controller
+            .candidate("battery")
+            .unwrap()
+            .item
+        {
+            PlacementItem::Battery { battery } => battery,
+            other => panic!("expected the battery, got {other:?}"),
+        };
+
+        // Cancel discards the draft with zero revisions.
+        controller
+            .begin_instant(&accepted(), &scope, "battery")
+            .unwrap();
+        assert!(
+            !controller.is_active(),
+            "an instant drag is not placement mode"
+        );
+        let mut moved = battery(controller);
+        moved.at.x += 4.0;
+        moved.cable_exit.x += 4.0;
+        controller.set_battery(moved).unwrap();
+        controller.discard_instant();
+        assert!(controller.with_instant(|_| ()).is_none());
+        assert_eq!(accepted().document.revision, start_revision);
+
+        // Releasing where the drag started commits nothing either.
+        controller
+            .begin_instant(&accepted(), &scope, "battery")
+            .unwrap();
+        controller.set_battery(battery(controller)).unwrap();
+        assert!(matches!(
+            controller.commit_instant(&runtime),
+            Ok(PlacementApplyOutcome::Unchanged)
+        ));
+        assert_eq!(accepted().document.revision, start_revision);
+
+        for (dx, angle_deg) in [(4.0, 0.0), (0.0, 90.0)] {
+            let revision = accepted().document.revision;
+            controller
+                .begin_instant(&accepted(), &scope, "battery")
+                .unwrap();
+            let mut next = battery(controller);
+            next.at.x += dx;
+            next.angle_deg = angle_deg;
+            next.cable_exit = Vec2 {
+                x: next.at.x + 12.0 * angle_deg.to_radians().cos(),
+                y: next.at.y + 12.0 * angle_deg.to_radians().sin(),
+            };
+            controller.set_battery(next.clone()).unwrap();
+            let edits = staged(controller);
+            assert_eq!(edits.len(), 1, "{edits:?}");
+            assert!(matches!(
+                &edits[0].change,
+                MechanicalChange::Battery(BatteryChange::SetPlacement { at, angle_deg: Some(angle), .. })
+                    if *at == next.at && *angle == next.angle_deg
+            ));
+            assert!(matches!(
+                controller.commit_instant(&runtime),
+                Ok(PlacementApplyOutcome::Applied)
+            ));
+            assert!(controller.with_instant(|_| ()).is_none());
+            assert_eq!(accepted().document.revision, revision + 1);
+            let saved = accepted()
+                .document
+                .mechanical
+                .clone()
+                .unwrap()
+                .battery
+                .unwrap();
+            assert_eq!((saved.at, saved.angle_deg), (next.at, next.angle_deg));
+        }
     }
 
     #[test]
@@ -1874,7 +1955,7 @@ mod tests {
         let outcome = controller
             .apply(&runtime, Some(transient_sig), Some(&bridge), None)
             .expect("apply succeeds");
-        assert!(matches!(outcome, PlacementApplyOutcome::Applied(_)));
+        assert!(matches!(outcome, PlacementApplyOutcome::Applied));
         assert!(!controller.is_active());
         let after_apply = runtime.model().accepted.clone().unwrap();
         assert_eq!(after_apply.document.revision, initial_rev + 1);
@@ -2268,7 +2349,7 @@ mod tests {
         let outcome = controller
             .apply(&runtime, Some(transient_sig), Some(&bridge), None)
             .expect("apply succeeds");
-        assert!(matches!(outcome, PlacementApplyOutcome::Applied(_)));
+        assert!(matches!(outcome, PlacementApplyOutcome::Applied));
         let after_apply = runtime.model().accepted.clone().unwrap();
         assert_eq!(after_apply.document.revision, initial_rev + 1);
         let (resolved_after, _) = resolved_mechanical_cached(&after_apply, &scope).unwrap();
@@ -2674,7 +2755,7 @@ mod tests {
         let outcome = controller
             .apply(&runtime, Some(transient_sig), Some(&bridge), None)
             .expect("apply gasket length edits");
-        assert!(matches!(outcome, PlacementApplyOutcome::Applied(_)));
+        assert!(matches!(outcome, PlacementApplyOutcome::Applied));
         let after_apply = runtime.model().accepted.clone().unwrap();
         assert_eq!(after_apply.document.revision, initial_rev + 1);
         let (resolved_after, _) = resolved_mechanical_cached(&after_apply, &scope).unwrap();

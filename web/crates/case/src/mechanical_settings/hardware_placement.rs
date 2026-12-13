@@ -3,9 +3,12 @@
 //! [`HardwarePlacementPanel`] is stateless: it renders a [`HardwarePlacementView`] projected from
 //! the scoped placement draft and reports every intent through callback props, so the single
 //! draft owner (the scoped draft controller) stays the only writer.
+use crate::placement_types::{
+    PlacementBlockerRow, PlacementDiffSummary, PlacementHalf, PlacementStaleReason,
+};
 use boardstudio_core_mechanical::mechanical::change::MountCollection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem, PlacementObstacleKind,
+    BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementGeometry, PlacementItem,
 };
 use boardstudio_core_mechanical::mechanical::rules::{
     GASKET_SUPPORT_LENGTH_STEP_MM, MIN_GASKET_SUPPORT_LENGTH_MM,
@@ -30,73 +33,6 @@ pub(crate) const ERROR_BANNER_ID: &str = "placement-error-banner";
 pub(crate) const KEYBOARD_HINT: &str = "Arrow keys: 0.1 mm · Shift+Arrow: 1 mm";
 const FINE_STEP_MM: f64 = 0.1;
 const COARSE_STEP_MM: f64 = 1.0;
-const MOVE_EPSILON_MM: f64 = 1e-6;
-
-/// Split-keyboard half that owns a placement item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlacementHalf {
-    Left,
-    Right,
-}
-
-impl PlacementHalf {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Left => "Left half",
-            Self::Right => "Right half",
-        }
-    }
-
-    /// `data-half` attribute value.
-    pub fn attr(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Right => "right",
-        }
-    }
-}
-
-/// One obstructed (red) or short-of-clearance (amber) draft item.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PlacementBlockerRow {
-    pub item_id: String,
-    pub half: PlacementHalf,
-    pub kind: PlacementObstacleKind,
-    pub blocker_id: String,
-    /// Item kind and draft position, e.g. `Closure screw at 12.0, 4.5`.
-    pub location: String,
-    /// Worst obstacle label, e.g. `USB-C opening`.
-    pub obstacle: String,
-    pub deficit_mm: f64,
-    /// A red obstruction; amber-only rows do not block Apply.
-    pub blocked: bool,
-}
-
-impl PlacementBlockerRow {
-    pub fn summary(&self) -> String {
-        format!(
-            "{} · {} · {}",
-            self.half.label(),
-            self.location,
-            self.obstacle
-        )
-    }
-
-    pub fn detail(&self) -> String {
-        // Same sign convention as `LiveInterference::deficit_mm`: overlap depth when blocked,
-        // remaining gap inside the required clearance otherwise.
-        let depth = self.deficit_mm.abs();
-        if !self.blocked {
-            return format!("Inside clearance · {depth:.1} mm gap");
-        }
-        crate::case_live_preview::format_blocked_obstacle(
-            self.kind,
-            &self.blocker_id,
-            None,
-            self.deficit_mm,
-        )
-    }
-}
 
 /// Display kind of a draft item. A closure mount evaluated as a magnet pocket (the
 /// discrete `Magnets` closure) reads as a magnet pocket rather than a screw.
@@ -147,6 +83,7 @@ pub fn placement_blocker_rows(
             Some(PlacementBlockerRow {
                 item_id: item.id().to_owned(),
                 half: half_of(item),
+                at,
                 kind: worst.kind,
                 blocker_id: worst.blocker_id.clone(),
                 location: format!(
@@ -155,93 +92,13 @@ pub fn placement_blocker_rows(
                     at.x,
                     at.y
                 ),
-                obstacle: worst.label.clone(),
+                label: worst.label.clone(),
                 deficit_mm: worst.deficit_mm,
+                near: worst.near,
                 blocked: !evaluation.is_clear(),
             })
         })
         .collect()
-}
-
-/// Draft-versus-accepted change counts shown before Apply.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PlacementDiffSummary {
-    pub added: usize,
-    pub moved: usize,
-    pub kept: usize,
-    pub removed: usize,
-}
-
-impl PlacementDiffSummary {
-    pub fn between(base: &PlacementDraft, draft: &PlacementDraft) -> Self {
-        let mut summary = Self::default();
-        for candidate in &draft.candidates {
-            match base.get(candidate.item.id()) {
-                None => summary.added += 1,
-                Some(previous) => {
-                    let (a, b) = (previous.item.at(), candidate.item.at());
-                    let resized = match (item_length(&previous.item), item_length(&candidate.item))
-                    {
-                        (Some(before), Some(after)) => (before - after).abs() > MOVE_EPSILON_MM,
-                        _ => false,
-                    };
-                    let unlinked_changed = matches!(
-                        (&previous.item, &candidate.item),
-                        (
-                            PlacementItem::GasketSupport { support: before },
-                            PlacementItem::GasketSupport { support: after },
-                        ) if before.unlinked != after.unlinked
-                    );
-                    if resized || unlinked_changed || (a.x - b.x).hypot(a.y - b.y) > MOVE_EPSILON_MM
-                    {
-                        summary.moved += 1;
-                    } else {
-                        summary.kept += 1;
-                    }
-                }
-            }
-        }
-        summary.removed = base
-            .candidates
-            .iter()
-            .filter(|candidate| draft.get(candidate.item.id()).is_none())
-            .count();
-        summary
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.added == 0 && self.moved == 0 && self.removed == 0
-    }
-}
-
-fn item_length(item: &PlacementItem) -> Option<f64> {
-    match item {
-        PlacementItem::MagneticRail { rail } => Some(rail.length),
-        PlacementItem::GasketSupport { support } => Some(support.length),
-        PlacementItem::Mount { .. } | PlacementItem::Battery { .. } => None,
-    }
-}
-
-/// Why the open draft no longer matches the accepted document.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlacementStaleReason {
-    /// An Undo/Redo outside the draft replaced the accepted placement.
-    ExternalUndo,
-    /// The construction (plate, case, PCB) changed under the draft.
-    ConstructionChanged,
-}
-
-impl PlacementStaleReason {
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::ExternalUndo => {
-                "The saved keyboard changed outside this draft, so these positions no longer match the case."
-            }
-            Self::ConstructionChanged => {
-                "The case construction changed, so this draft's positions may no longer fit."
-            }
-        }
-    }
 }
 
 /// The draft item under edit, with its draft position.
@@ -430,16 +287,18 @@ pub fn HardwarePlacementPanel(
         .map(|selected| selected.item_id.clone());
     let blocked = view.blockers.iter().filter(|row| row.blocked).count();
     let can_apply = view.can_apply();
-    let diff = view.diff;
+    let diff = view.diff.clone();
     let diff_text = format!(
         "{} added · {} moved · {} kept",
-        diff.added, diff.moved, diff.kept
+        diff.added.len(),
+        diff.moved.len(),
+        diff.kept.len()
     );
-    let removed_text = format!(" · {} removed", diff.removed);
-    let stale_text = view.stale.map(|reason| {
+    let removed_text = format!(" · {} removed", diff.removed.len());
+    let stale_text = view.stale.as_ref().map(|reason| {
         format!(
             "{} Suggest locations again to rebuild it.",
-            reason.message()
+            reason.summary()
         )
     });
     let on_arrow = move |event: KeyboardEvent| {
@@ -556,14 +415,17 @@ pub fn HardwarePlacementPanel(
                                     "{glyph}"
                                 }
                             }
-                            Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
-                                id: "placement-toggle-pin",
-                                attributes: testid("placement-toggle-pin"),
-                                onclick: {
-                                    let id = selection.item_id.clone();
-                                    move |_| on_toggle_pin.call(id.clone())
-                                },
-                                if selection.pinned { "Unpin" } else { "Pin" }
+                            // The battery cell always stays where the draft puts it.
+                            if selection.item_id != BATTERY_ITEM_ID {
+                                Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm,
+                                    id: "placement-toggle-pin",
+                                    attributes: testid("placement-toggle-pin"),
+                                    onclick: {
+                                        let id = selection.item_id.clone();
+                                        move |_| on_toggle_pin.call(id.clone())
+                                    },
+                                    if selection.pinned { "Unpin" } else { "Pin" }
+                                }
                             }
                         }
                         p { class: "m-0 text-xs text-muted-foreground", "{KEYBOARD_HINT}" }
@@ -658,7 +520,7 @@ pub fn HardwarePlacementPanel(
                 p { "data-testid": "placement-diff-summary", class: "m-0 text-xs text-muted-foreground",
                     "aria-live": "polite",
                     "{diff_text}"
-                    if diff.removed > 0 { "{removed_text}" }
+                    if !diff.removed.is_empty() { "{removed_text}" }
                 }
                 div { class: "flex min-w-0 flex-wrap items-center gap-1.5",
                     Button { variant: ButtonVariant::Secondary, size: ButtonSize::Sm,
@@ -772,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn diff_counts_added_moved_kept_and_removed_items() {
+    fn diff_names_added_moved_kept_and_removed_items() {
         let base = draft(vec![
             mount("a", 0.0, 0.0),
             mount("b", 1.0, 1.0),
@@ -787,14 +649,14 @@ mod tests {
         assert_eq!(
             diff,
             PlacementDiffSummary {
-                added: 1,
-                moved: 1,
-                kept: 1,
-                removed: 1
+                added: vec!["new".into()],
+                moved: vec!["b".into()],
+                kept: vec!["a".into()],
+                removed: vec!["gone".into()],
             }
         );
-        assert!(!diff.is_empty());
-        assert!(PlacementDiffSummary::between(&base, &base).is_empty());
+        assert!(diff.has_changes());
+        assert!(!PlacementDiffSummary::between(&base, &base).has_changes());
     }
 
     #[test]
@@ -823,15 +685,26 @@ mod tests {
         assert_eq!(near[0].half.attr(), "left");
     }
 
+    fn stale_reason(construction_changed: bool) -> PlacementStaleReason {
+        PlacementStaleReason {
+            message: "changed externally".into(),
+            base_revision: 1,
+            current_revision: 2,
+            construction_changed,
+        }
+    }
+
     #[test]
     fn apply_requires_a_fresh_unblocked_draft() {
         let row = PlacementBlockerRow {
             item_id: "a".into(),
             half: PlacementHalf::Left,
+            at: Vec2::default(),
+            near: false,
             kind: PlacementObstacleKind::Switch,
             blocker_id: "sw1".into(),
             location: "Closure screw at 0.0, 0.0".into(),
-            obstacle: "Switch".into(),
+            label: "Switch".into(),
             deficit_mm: 0.2,
             blocked: false,
         };
@@ -840,7 +713,7 @@ mod tests {
             ..Default::default()
         };
         assert!(view.can_apply());
-        view.stale = Some(PlacementStaleReason::ExternalUndo);
+        view.stale = Some(stale_reason(false));
         assert!(!view.can_apply());
         view.stale = None;
         view.blockers = Rc::from([PlacementBlockerRow {
@@ -871,10 +744,12 @@ mod tests {
             blockers: Rc::from([PlacementBlockerRow {
                 item_id: "m1".into(),
                 half: PlacementHalf::Left,
+                at: Vec2::default(),
+                near: false,
                 kind: PlacementObstacleKind::PortOpening,
                 blocker_id: "usb".into(),
                 location: "Closure screw at 1.0, 2.0".into(),
-                obstacle: "USB-C opening".into(),
+                label: "USB-C opening".into(),
                 deficit_mm: 0.4,
                 blocked: true,
             }]),
@@ -886,12 +761,12 @@ mod tests {
                 gasket: None,
             }),
             diff: PlacementDiffSummary {
-                added: 1,
-                moved: 2,
-                kept: 3,
-                removed: 0,
+                added: vec!["a".into()],
+                moved: vec!["b".into(), "c".into()],
+                kept: vec!["d".into(), "e".into(), "f".into()],
+                removed: Vec::new(),
             },
-            stale: Some(PlacementStaleReason::ConstructionChanged),
+            stale: Some(stale_reason(true)),
             error: None,
         };
         rsx! {
@@ -967,8 +842,8 @@ mod tests {
     fn rail_length_edits_count_as_moved() {
         let base = draft(vec![rail("r1", 10.0, 30.0)]);
         let longer = draft(vec![rail("r1", 10.0, 36.0)]);
-        assert_eq!(PlacementDiffSummary::between(&base, &longer).moved, 1);
-        assert_eq!(PlacementDiffSummary::between(&base, &base).kept, 1);
+        assert_eq!(PlacementDiffSummary::between(&base, &longer).moved.len(), 1);
+        assert_eq!(PlacementDiffSummary::between(&base, &base).kept.len(), 1);
     }
 
     #[test]
@@ -1069,9 +944,15 @@ mod tests {
         let base = draft(vec![gasket_support("g1", 30.0, false)]);
         let resized = draft(vec![gasket_support("g1", 40.0, false)]);
         let unlinked = draft(vec![gasket_support("g1", 30.0, true)]);
-        assert_eq!(PlacementDiffSummary::between(&base, &resized).moved, 1);
-        assert_eq!(PlacementDiffSummary::between(&base, &unlinked).moved, 1);
-        assert_eq!(PlacementDiffSummary::between(&base, &base).kept, 1);
+        assert_eq!(
+            PlacementDiffSummary::between(&base, &resized).moved.len(),
+            1
+        );
+        assert_eq!(
+            PlacementDiffSummary::between(&base, &unlinked).moved.len(),
+            1
+        );
+        assert_eq!(PlacementDiffSummary::between(&base, &base).kept.len(), 1);
     }
 
     #[test]
@@ -1180,10 +1061,12 @@ mod tests {
         let make_row = |kind, blocker_id: &str, blocked| PlacementBlockerRow {
             item_id: "item-1".into(),
             half: PlacementHalf::Left,
+            at: Vec2::default(),
+            near: false,
             kind,
             blocker_id: blocker_id.into(),
             location: "Magnetic rail at 10.0, 0.0".into(),
-            obstacle: "obstacle".into(),
+            label: "obstacle".into(),
             deficit_mm: 1.5,
             blocked,
         };
@@ -1245,79 +1128,6 @@ mod tests {
             ) {
                 assert!(!detail.contains("Overlaps"), "{detail}");
             }
-        }
-    }
-
-    #[test]
-    fn guidance_text_matches_blocker_row_detail_for_shared_kinds() {
-        use crate::case_live_preview::guidance_text;
-        use boardstudio_core_mechanical::mechanical::{LiveBlockerKind, LiveInterference};
-        for (kind, live_kind, blocker_id) in [
-            (
-                PlacementObstacleKind::CaseExterior,
-                LiveBlockerKind::CaseExterior,
-                "case-exterior",
-            ),
-            (
-                PlacementObstacleKind::MagneticFit,
-                LiveBlockerKind::MagneticFit,
-                "rail-length",
-            ),
-            (
-                PlacementObstacleKind::MagneticFit,
-                LiveBlockerKind::MagneticFit,
-                "rail-run",
-            ),
-            (
-                PlacementObstacleKind::MagneticFit,
-                LiveBlockerKind::MagneticFit,
-                "rail-discs",
-            ),
-            (
-                PlacementObstacleKind::MagneticFit,
-                LiveBlockerKind::MagneticFit,
-                "pocket-floor",
-            ),
-            (
-                PlacementObstacleKind::MagneticFit,
-                LiveBlockerKind::MagneticFit,
-                "pocket-roof",
-            ),
-            (
-                PlacementObstacleKind::CaseWall,
-                LiveBlockerKind::CaseWall,
-                "closure-site",
-            ),
-        ] {
-            let row = PlacementBlockerRow {
-                item_id: "item-1".into(),
-                half: PlacementHalf::Left,
-                kind,
-                blocker_id: blocker_id.into(),
-                location: "Magnetic rail at 10.0, 0.0".into(),
-                obstacle: "obstacle".into(),
-                deficit_mm: 1.5,
-                blocked: true,
-            };
-            let hit = LiveInterference {
-                target_id: "item-1".into(),
-                blocker_id: blocker_id.into(),
-                kind: live_kind,
-                deficit_mm: 1.5,
-                near: false,
-                marker_pose: MarkerPose {
-                    at: Vec2 { x: 0.0, y: 0.0 },
-                    z: 0.0,
-                },
-            };
-            assert_eq!(
-                guidance_text(None, &[hit]),
-                format!(
-                    "{} \u{2014} release to place anyway, or keep dragging.",
-                    row.detail()
-                ),
-                "{kind:?}/{blocker_id}"
-            );
         }
     }
 }

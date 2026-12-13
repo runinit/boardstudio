@@ -2505,9 +2505,7 @@ mod placement_draft_case {
 // Wave CMR-2: magnetic rail and discrete-magnet placement contracts, plus
 // end-to-end controller + HardwarePlacementPanel bindings verified in Pass XD.
 mod magnetic_rail_placement_case {
-    use super::sections::hardware_placement::{
-        PlacementDiffSummary, PlacementHalf, placement_blocker_rows,
-    };
+    use super::sections::hardware_placement::placement_blocker_rows;
     use super::*;
     use boardstudio_application::{EditResolver, Resolution};
     use boardstudio_core_mechanical::mechanical::change::{
@@ -2633,7 +2631,11 @@ mod magnetic_rail_placement_case {
         };
         assert_eq!(rail.at.x, seed.at.x + seed.tangent.x * 2.0);
         let diff = PlacementDiffSummary::between(&base, &draft);
-        assert_eq!(diff.moved, 1, "the slide counts as one move: {diff:?}");
+        assert_eq!(
+            diff.moved.len(),
+            1,
+            "the slide counts as one move: {diff:?}"
+        );
         assert_eq!(
             runtime.model().accepted.unwrap().document.revision,
             revision,

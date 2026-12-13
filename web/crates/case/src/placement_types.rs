@@ -1,12 +1,6 @@
-//! Canonical hardware-placement review types shared by the scoped draft
-//! controller (`case_viewport::placement_draft`) and the right-dock Hardware
-//! Placement panel (`mechanical_settings::hardware_placement`).
-//!
-//! Each type is the union of the two former copies, so both owners can adopt
-//! it without the conversion glue between them.
-
-// Adopted by Wave 3B-2, which deletes the per-owner duplicates.
-#![allow(dead_code)]
+//! Hardware-placement review types shared by the scoped draft controller
+//! (`case_viewport::placement_draft`) and the right-dock Hardware Placement
+//! panel (`mechanical_settings::hardware_placement`).
 
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
     PlacementDraft, PlacementObstacleKind,
