@@ -5,7 +5,7 @@
 | **Campaign** | Case Simplification Campaign (Track 3 of 4) |
 | **Base Commit** | `c52789b3c` |
 | **Branch** | `dev` |
-| **Status** | In progress — Waves 3A–3C done on `dev` (see Wave Tracker) |
+| **Status** | Done — Waves 3A–3E complete and verified on `dev` (see Wave Tracker) |
 | **Primary Outcome** | Single `PlacementDraft` hardware-drag pipeline + first-class live battery preview & incremental `BodyPatch` + compiler-emitted `LivePlacementContext` + 4→2 Case mesher consolidation unlocking smooth continuous parametric slider live preview |
 | **Execution Structure** | 5 sequential waves (`3A` → `3B` → `3C` → `3D` → `3E`), 2 strictly file-disjoint worktree lanes per wave, Codex Sol read-only validation after each wave |
 
@@ -19,7 +19,7 @@ Execution base `a2ed567b3` (after Tracks 2 and 1).
 | 3B | Done | `ed27b6490` prep, `81964a903` 3B-1, `7636f916c` 3B-2 merge, `600a2bdcc` review fixes | M1/M2/L2 fixed | L1: gasket-pad / mount drag proxies use proxy ids, not compiled layer ids, so exploded rank falls back to the group rank (identical in the canonical 6-layer stack). L3: battery is one vertex-coloured body (single material). |
 | 3C | Done | `83fcf7a5d` prep, `a9bc22866` 3C-1, `f5f2d633f` 3C-2 merge, `d6e8733ef`, `c0bdf1bd8` review fixes | H1/M1/M2 fixed | Design: `ClipPlane`/`CrossBore` are mesh-level cuts after the band sweep; `PerimeterChamfer`/`SubtractSlopedPocket` are band-level. `mesh_body` returns `Err` (caller must fall back to the exact Tier 2 mesh, never a coarser geometry) for an additive op or a `PerimeterChamfer` after a cut, i.e. typing wedge + bottom chamfer; an ordered mesh-level chamfer is the follow-up. L1 shared vec/weld helpers and L2 compact digest fixture are open (advisory). |
 | 3D | Done | `aa47318d0` prep, `f9b960ca8` 3D-1, `fdaa48568` 3D-2 merge, `8a2239ea3`, review fixes | M1 resolved as a seam record; L3 fixed | Any `mesh_body` `Err` withholds the whole FastPreview (retained exact scene / loading state stays). **Track 1 seam:** `CaseBody::{wall_height, wall_thickness}` have no production readers left and can go; `CaseBody::{z, thickness}` must stay because `cad/core/src/layered/pcb.rs` (exact) reads them for `pcb_source` bodies; `CaseIR::contours` keeps one reader, the `pcb_source` slab in `worker-host/src/accepted_mechanical.rs::mesh_case_body` (switch it to `CasePcbSource` contours before deleting). Open Lows: L1 no `board_contours` fallback for a `pcb_source` body without an outer contour; L2 `BodyTiming::{fast_ms, fast_preview}` are always 0/false (kept for wire skew). |
-| 3E | Pending | | | |
+| 3E | Done | `d7197a49d` prep, `c5e3fe9d8` 3E-1, `d84255417` 3E-2 merge, `a6f4ac7a8` Lane A (warm-scrub fix + web gates), `887a44f4a` Lane B (`body-preview` & `preview.rs` simplification + compact digest), `d120b720b`, `8e39e9550` gasket live-output unification, `064675052`, final closeout review fixes | Crux Alpha read-only closeout review: 0 Blocker/High; M1 (`ScrubSession` armed release/Escape after drag-back-to-baseline) & L1 (`lib.rs` `unreachable!` → `Err`) fixed | Release `cad-wasm` `8.24 MB` (`7.9 MiB`); native release medians `macro-12` `0.379 ms`, `studio-60` `1.114 ms`, `split-42` `8.925 ms`; `check_reduction.py --relocation-mode same-dir --advisory-test --check-formatted` PASS (`Production Rust -613`, same-dir relocation `15% <= 55%`). **Track 4 seam:** `gasket/**` (including new `shared.rs` exporting `build_live_gasket_outputs`), `modules/**`, and `cad/core::layered::build::validate_blind_ops_stock` remain intact for Track 4. |
 
 ### Prerequisites & Cross-Track Seams
 

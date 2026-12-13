@@ -487,9 +487,13 @@ pub fn clamp_slider_value(raw: f64, min: f64, max: f64, step: f64) -> f64 {
 
 /// One continuous slider scrub: `None` while the field matches the committed
 /// value, `Some(draft)` from the first previewed move until commit/cancel.
+/// `armed` stays true even if the drag returns to the committed baseline so
+/// release or Escape still notifies the controller to clear `scrub_active` and
+/// restore renderer supersampling.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrubSession {
     draft: Option<f64>,
+    armed: bool,
 }
 
 impl ScrubSession {
@@ -499,18 +503,30 @@ impl ScrubSession {
         let next = (value != committed).then_some(value);
         let changed = self.draft != next;
         self.draft = next;
+        if changed {
+            self.armed = true;
+        }
         changed
+    }
+
+    /// Whether a scrub has dispatched at least one preview since the last
+    /// commit or cancel (including when dragged back onto the baseline).
+    pub fn is_armed(&self) -> bool {
+        self.armed
     }
 
     /// Take the scrub value for a single commit; `None` commits nothing.
     pub fn commit(&mut self) -> Option<f64> {
+        self.armed = false;
         self.draft.take()
     }
 
-    /// Drop the scrub; returns true when a preview was active and the caller
-    /// must revert it.
+    /// Drop the scrub; returns true when a preview was active (even if
+    /// returned to baseline) and the caller must disarm/revert it.
     pub fn cancel(&mut self) -> bool {
-        self.draft.take().is_some()
+        let had_draft = self.draft.take().is_some();
+        let was_armed = std::mem::replace(&mut self.armed, false);
+        had_draft || was_armed
     }
 
     /// The value the controls display: the scrub draft over the committed one.
@@ -554,8 +570,15 @@ pub fn ParametricSliderField(
         .clone()
         .unwrap_or_else(|| format!("{label} slider"));
     let do_commit = use_callback(move |_| {
-        if let Some(next) = session.with_mut(|session| session.commit()) {
+        let (next, was_armed) = session.with_mut(|session| {
+            let armed = session.is_armed();
+            (session.commit(), armed)
+        });
+        if let Some(next) = next {
             on_commit.call(next);
+        } else if was_armed {
+            // Dragged back to baseline: disarm controller & restore SSAA without committing.
+            on_cancel.call(());
         }
     });
     let do_cancel = use_callback(move |_| {
@@ -563,7 +586,7 @@ pub fn ParametricSliderField(
             on_cancel.call(());
         }
     });
-    let dirty = session().display(value) != value;
+    let dirty = session().is_armed();
     use_effect(use_reactive((&dirty,), move |(dirty,)| {
         escape_guard.set(
             dirty
@@ -1982,10 +2005,14 @@ mod parametric_slider_tests {
         assert_eq!(session.display(5.0), 5.5);
         // Repeating the same position reports no change (no extra frame).
         assert!(!session.preview(5.5, 5.0));
-        // Dragging back onto the committed value clears the draft silently.
+        // Dragging back onto the committed value clears the draft but keeps the
+        // session armed so release or Escape still disarms the preview controller.
         assert!(session.preview(5.0, 5.0));
         assert_eq!(session.display(5.0), 5.0);
-        // Escape on a clean field cancels nothing.
+        assert!(session.is_armed());
+        assert!(session.cancel());
+        assert!(!session.is_armed());
+        // Escape on a clean, disarmed field cancels nothing.
         assert!(!session.cancel());
         // A fresh scrub commits exactly once, then commits nothing.
         assert!(session.preview(6.0, 5.0));

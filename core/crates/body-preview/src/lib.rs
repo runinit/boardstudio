@@ -88,7 +88,7 @@ pub fn mesh_body(body: &CaseBody, options: &PreviewOptions) -> Result<PreviewMes
                 depth,
                 options,
             ),
-            _ => unreachable!(),
+            _ => Err("unsupported cut op".into()),
         }
         .map_err(|e| format!("body {}: {e}", body.id))?;
     }
