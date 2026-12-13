@@ -256,8 +256,6 @@ pub struct CadResult {
     pub stl_report: Option<StlVerificationReport>,
     pub mesh: Option<CadMesh>,
     pub bodies: Vec<CadBodyMesh>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub preview_body_ids: Vec<String>,
     pub bounds: Option<CadBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor_step: Option<CadVendorStep>,

@@ -72,13 +72,6 @@ fn validate_preview(request: &CadRequest, result: &CadResult) -> Result<(), CadJ
             "preview body meshes are missing, malformed, or out of order",
         ));
     }
-    if result
-        .preview_body_ids
-        .iter()
-        .any(|id| !result.bodies.iter().any(|body| &body.id == id))
-    {
-        return Err(invalid_result("preview metadata names an unknown body"));
-    }
     Ok(())
 }
 
