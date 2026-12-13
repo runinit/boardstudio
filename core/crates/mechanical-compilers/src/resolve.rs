@@ -413,6 +413,9 @@ struct CompiledPhase {
     joints: Vec<joints::JointSpec>,
     extra_ports: Vec<ports::AutoPort>,
     all_auto_ports: Vec<ports::AutoPort>,
+    outer_shell_contours: Vec<Contour>,
+    live_gasket: Option<LiveGasketContext>,
+    live_magnetic_shell: Option<LiveMagneticShell>,
 }
 
 /// Architecture-compilation phase: run the selected compiler plus
@@ -455,17 +458,20 @@ fn compile_architecture(
         joints: compiled.joints,
         extra_ports,
         all_auto_ports,
+        outer_shell_contours: compiled.outer_shell_contours,
+        live_gasket: compiled.live_gasket,
+        live_magnetic_shell: compiled.live_magnetic_shell,
     }
 }
 
 /// Joint, port, module-geometry, exact-shell, and sculpting phase. Returns
-/// the compiled PCB requirements that finalization consumes.
+/// the compiled PCB requirements and optional sloped underside plane.
 fn compile_joints_ports_and_modules(
     resolver: &mut MechanicalResolver<'_>,
     ctx: &compilers::CompileContext<'_>,
     compiled_phase: &mut CompiledPhase,
     modules: Vec<crate::model::ResolvedModule>,
-) -> Vec<joints::CompiledPcbRequirement> {
+) -> (Vec<joints::CompiledPcbRequirement>, Option<SlopedPlaneSpec>) {
     let mut compiled_joints = joints::compile_joints(
         &compiled_phase.joints,
         &resolver.result.case.bodies,
@@ -502,12 +508,13 @@ fn compile_joints_ports_and_modules(
     resolver.sync_plate_contours_from_openings();
     resolver.attach_module_case_geometry(modules);
     compilers::two_piece::relieve_alignment_lips(&mut resolver.result.case.bodies);
-    resolver.result.battery_pose = compilers::sculpting::compile_sculpting(
+    let (battery_pose, battery_underside_plane) = compilers::sculpting::compile_sculpting(
         ctx,
         &mut resolver.result.case.bodies,
         &mut resolver.result.diagnostics,
     );
-    compiled_joints.pcb_requirements
+    resolver.result.battery_pose = battery_pose;
+    (compiled_joints.pcb_requirements, battery_underside_plane)
 }
 
 /// Finalization phase: assembly preparation/DFM/descriptors, then plate
@@ -543,6 +550,201 @@ fn finalize_and_publish_plate(
     timings.finalize_plate_ms = (finalize_end - plate_start).max(0.0);
     timings.finalize_ms = (finalize_end - stage4_start).max(0.0);
     prepared
+}
+
+fn sanitized_nonneg(value: f64) -> f64 {
+    if value.is_finite() && value >= 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn populate_live_placement(
+    resolver: &mut MechanicalResolver<'_>,
+    effective_contours: &[Contour],
+    frame_contours: &[Contour],
+    keepouts: &KeepoutMap,
+    datums: Option<&datums::EnclosureDatums>,
+    compiled_outer: Vec<Contour>,
+    gasket: Option<LiveGasketContext>,
+    magnetic_shell: Option<LiveMagneticShell>,
+    battery_underside_plane: Option<SlopedPlaneSpec>,
+) {
+    let config = resolver.config;
+    let gasket_spec = crate::mechanical::gasket::shared::GasketSpec::of(&config.architecture);
+    let closure_spec = gasket_spec.map(|spec| spec.closure.clone());
+
+    let bottom_contours = resolver
+        .result
+        .case
+        .bodies
+        .iter()
+        .find(|entry| entry.body.id == "bottom")
+        .filter(|entry| {
+            entry
+                .contours
+                .iter()
+                .any(|contour| !contour.hole && contour.points.len() >= 3)
+        })
+        .map(|entry| entry.contours.clone());
+
+    let (fallback_outer, fallback_gasket, fallback_shell) = match gasket_spec {
+        Some(spec) if gasket.is_none() || compiled_outer.is_empty() => {
+            let (outer, live_gasket, live_shell) = compilers::gasket::fallback_gasket_live_outputs(
+                resolver.document,
+                config,
+                effective_contours,
+                frame_contours,
+                &resolver.result.stack,
+                bottom_contours.as_deref(),
+                spec,
+            );
+            (Some(outer), Some(live_gasket), live_shell)
+        }
+        _ => (None, None, None),
+    };
+
+    let outer_shell_contours = if !compiled_outer.is_empty() {
+        compiled_outer
+    } else if let Some(bottom) = bottom_contours {
+        bottom
+    } else if let Some(fallback) = fallback_outer {
+        fallback
+    } else if !frame_contours.is_empty() {
+        frame_contours.to_vec()
+    } else {
+        effective_contours.to_vec()
+    };
+    let gasket = gasket.or(fallback_gasket);
+    let magnetic_shell = magnetic_shell.or(fallback_shell);
+
+    let stack_bottom = resolver
+        .result
+        .stack
+        .iter()
+        .map(|layer| layer.z)
+        .filter(|z| z.is_finite())
+        .reduce(f64::min);
+    let (pcb_bottom, plate_bottom, suspension_top, stack_range, battery_z_band) = match datums {
+        Some(d) => {
+            let bottom = stack_bottom.map_or(d.bottom_z, |z| z.min(d.bottom_z));
+            let top = d.enclosure_top_for_config(config);
+            let range = if bottom.is_finite() && top.is_finite() {
+                (bottom, top)
+            } else {
+                keepouts.stack_range()
+            };
+            let battery_z_band =
+                (d.battery_height.is_finite() && d.battery_height > 0.0 && d.battery_z.is_finite())
+                    .then_some((d.battery_z, d.battery_z + d.battery_height));
+            (
+                d.pcb_bottom,
+                d.plate_bottom,
+                keepouts.suspension_top(),
+                range,
+                battery_z_band,
+            )
+        }
+        None => (
+            keepouts.pcb_bottom(),
+            keepouts.plate_bottom(),
+            keepouts.suspension_top(),
+            keepouts.stack_range(),
+            None,
+        ),
+    };
+    let tray_driver_radius = if config.architecture.is_tray() {
+        let radius = crate::mechanical::types::TRAY_PLATE_DRIVER_HOLE_MM / 2.0
+            + crate::mechanical::dfm::minimum_web(config);
+        (radius.is_finite() && radius > 0.0).then_some(radius)
+    } else {
+        None
+    };
+    let (travel_down, travel_up, travel_tolerance) = gasket_spec.map_or((0.0, 0.0, 0.0), |spec| {
+        let compression = spec.compression;
+        (
+            sanitized_nonneg(compression.downward_travel_mm),
+            sanitized_nonneg(compression.upward_travel_mm),
+            sanitized_nonneg(compression.tolerance_mm),
+        )
+    });
+    let (minimum_wall, settings_tolerance) = gasket_spec.map_or(
+        (
+            GasketTuningSpec::default().minimum_wall_mm,
+            GasketCompressionSpec::poron_default().tolerance_mm,
+        ),
+        |spec| (spec.tuning.minimum_wall_mm, spec.compression.tolerance_mm),
+    );
+    let settings_tolerance = sanitized_nonneg(settings_tolerance);
+    let minimum_wall = sanitized_nonneg(minimum_wall) + settings_tolerance;
+
+    let battery_underside_plane = battery_underside_plane.or_else(|| {
+        if !SlopedUnderside::supports_wedge_recess(config) {
+            return None;
+        }
+        let wedge_contours = if outer_shell_contours.is_empty() {
+            effective_contours
+        } else {
+            &outer_shell_contours
+        };
+        let min_floor = crate::mechanical::dfm::bottom_rules(config)
+            .map_or(1.0, |rules| rules.min_pocket_floor.0)
+            .max(1.0);
+        let floor_offset_mm = config.bottom_thickness.max(min_floor);
+        let plane = if let Some(d) = datums {
+            crate::mechanical::tilt::ResolvedUnderside::resolve(
+                config,
+                d,
+                wedge_contours,
+                d.bottom_z,
+                d.floor_z,
+                None,
+                "bottom",
+                &mut Vec::new(),
+            )
+            .map(|resolved| resolved.plane)
+        } else {
+            let (lo, hi) = crate::geometry2d::contour_bounds(wedge_contours);
+            SlopedUnderside::from_tilt_angles(
+                config.exterior_profile.typing_angle_deg,
+                config.exterior_profile.tenting_angle_deg,
+                lo,
+                hi,
+                keepouts.stack_range().0,
+            )
+        }?;
+        Some(SlopedPlaneSpec {
+            origin: plane.origin,
+            normal: plane.normal,
+            floor_offset_mm,
+        })
+    });
+
+    resolver.result.live_placement = Some(LivePlacementContext {
+        effective_board_contours: effective_contours.to_vec(),
+        outer_shell_contours,
+        keepouts: keepouts.to_live_keepouts(),
+        datums: LiveStackDatums {
+            pcb_bottom,
+            plate_bottom,
+            suspension_top,
+            stack_range,
+            battery_z_band,
+            tray_driver_radius,
+            clearance: sanitized_nonneg(config.clearance),
+            minimum_wall,
+            settings_tolerance,
+            travel_down,
+            travel_up,
+            travel_tolerance,
+        },
+        closure_spec,
+        gasket,
+        magnetic_shell,
+        battery_underside_plane,
+    });
 }
 
 fn resolve_inner(
@@ -591,6 +793,29 @@ fn resolve_inner(
         incompatible_switches,
     )
     else {
+        let keepouts = KeepoutMap::from_configuration(resolver.config);
+        let fallback_frame =
+            if crate::mechanical::stack::frame_dimensions_are_valid(resolver.config) {
+                crate::mechanical::types::expanded_outline(
+                    contours,
+                    resolver.config.wall_thickness + resolver.config.clearance,
+                    resolver.document.revision,
+                )
+                .unwrap_or_else(|_| contours.to_vec())
+            } else {
+                contours.to_vec()
+            };
+        populate_live_placement(
+            &mut resolver,
+            contours,
+            &fallback_frame,
+            &keepouts,
+            None,
+            Vec::new(),
+            None,
+            None,
+            None,
+        );
         return (resolver.result, None, stage1_only());
     };
     let contours = resolved_outline.contours();
@@ -645,6 +870,17 @@ fn resolve_inner(
         contours,
         &frame_contours,
     ) else {
+        populate_live_placement(
+            &mut resolver,
+            contours,
+            &frame_contours,
+            &keepouts,
+            None,
+            Vec::new(),
+            None,
+            None,
+            None,
+        );
         return (resolver.result, None, stage1_only());
     };
     let mut result = resolver.result;
@@ -723,7 +959,7 @@ fn resolve_inner(
     // Stage 3: Joint Compilation, Ports, and Module Case Geometry.
     let stage3_start = now_ms();
     let compile_ms = (stage3_start - stage2_start).max(0.0);
-    let pcb_requirements =
+    let (pcb_requirements, battery_underside_plane) =
         compile_joints_ports_and_modules(&mut resolver, &ctx, &mut compiled_phase, modules.modules);
 
     // Stage 4 & 5: Preparation, DFM, Descriptors, and Requirements.
@@ -745,7 +981,204 @@ fn resolve_inner(
         stage4_start,
         &mut timings,
     );
+    populate_live_placement(
+        &mut resolver,
+        contours,
+        &frame_contours,
+        &keepouts,
+        Some(&datums),
+        compiled_phase.outer_shell_contours,
+        compiled_phase.live_gasket,
+        compiled_phase.live_magnetic_shell,
+        battery_underside_plane,
+    );
     // Plate finalization updates separate contours and findings. The case IR
     // that finalization prepared is the one returned with the assembly.
     (resolver.result, prepared, timings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    #[test]
+    fn live_placement_emits_gasket_and_magnetic_shell_across_styles_and_blocked_builds() {
+        // 1. Plated Poron strip + Magnets (normal + early-blocked pocket depth).
+        let (mut doc, contours) = rectangle_gasket_fixture();
+        let mut cfg = doc.mechanical.clone().expect("mechanical config");
+        cfg.architecture = EnclosureArchitecture::Gasket {
+            style: GasketStyle::PoronStrip,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::Magnets {
+                diameter_mm: 3.0,
+                depth_mm: 2.0,
+                step_height_mm: 3.0,
+                radial_clearance_mm: 0.15,
+                min_per_half: 2,
+            },
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: None,
+        };
+        doc.mechanical = Some(cfg.clone());
+        let ok = resolve(&doc, &contours);
+        assert!(!ok.generation_blocked, "{:?}", ok.diagnostics);
+        let lp = ok.live_placement.as_ref().expect("live_placement emitted");
+        assert!(!lp.outer_shell_contours.is_empty());
+        assert!(!lp.effective_board_contours.is_empty());
+        assert!(matches!(
+            lp.closure_spec,
+            Some(CaseClosureSpec::Magnets { .. })
+        ));
+        let gasket = lp.gasket.as_ref().expect("gasket context");
+        assert_eq!(gasket.style, GasketStyle::PoronStrip);
+        assert!(gasket.upper_z_band.is_some());
+        assert!(gasket.tadpole_stem.is_none());
+        assert!(gasket.tower.is_some());
+        let shell = lp.magnetic_shell.as_ref().expect("magnetic shell");
+        assert!(shell.floor < shell.seam && shell.seam < shell.roof);
+        assert!(!shell.step_interior.is_empty());
+        assert!(!shell.top_cutouts.is_empty());
+        assert_close(shell.magnet_pocket_radius.expect("pocket radius"), 1.55);
+        assert!(shell.lower_pocket.is_some() && shell.upper_pocket.is_some());
+        assert!(!shell.lower_bar_rounded && !shell.upper_bar_rounded);
+
+        // Early block during build_case (excessive magnet depth) still emits full magnetic shell.
+        if let EnclosureArchitecture::Gasket {
+            closure: CaseClosureSpec::Magnets { depth_mm, .. },
+            ..
+        } = &mut cfg.architecture
+        {
+            *depth_mm = 50.0;
+        }
+        doc.mechanical = Some(cfg.clone());
+        let blocked = resolve(&doc, &contours);
+        assert!(blocked.generation_blocked);
+        let blocked_lp = blocked
+            .live_placement
+            .as_ref()
+            .expect("blocked build still emits live_placement");
+        let blocked_shell = blocked_lp
+            .magnetic_shell
+            .as_ref()
+            .expect("blocked magnetic shell");
+        assert!(
+            blocked_shell.floor < blocked_shell.seam && blocked_shell.seam < blocked_shell.roof
+        );
+        assert!(!blocked_shell.step_interior.is_empty());
+        assert!(blocked_shell.magnet_pocket_radius.is_some());
+        assert!(blocked_shell.lower_pocket.is_some() && blocked_shell.upper_pocket.is_some());
+
+        // 2. O-ring + MagneticRails (Auto CNC rounded) exposes gasket_grooves and no tower/upper pad.
+        cfg.method = PlateMethod::Cnc;
+        cfg.architecture = EnclosureArchitecture::Gasket {
+            style: GasketStyle::ORing,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_magnetic_rails(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: None,
+        };
+        doc.mechanical = Some(cfg.clone());
+        let oring = resolve(&doc, &contours);
+        let oring_lp = oring.live_placement.as_ref().expect("oring live_placement");
+        let oring_gasket = oring_lp.gasket.as_ref().expect("oring gasket");
+        assert_eq!(oring_gasket.style, GasketStyle::ORing);
+        assert!(oring_gasket.upper_z_band.is_none());
+        assert!(oring_gasket.tower.is_none());
+        let oring_shell = oring_lp.magnetic_shell.as_ref().expect("oring shell");
+        assert!(!oring_shell.gasket_grooves.is_empty());
+        assert!(oring_shell.lower_bar_rounded && oring_shell.upper_bar_rounded);
+
+        // 3. Tadpole emits tadpole_stem explosion group and band.
+        cfg.architecture = EnclosureArchitecture::Gasket {
+            style: GasketStyle::Tadpole,
+            carrier: GasketCarrier::Plate,
+            plate_mode: PlateMode::Plated,
+            compression: GasketCompressionSpec::poron_default(),
+            closure: CaseClosureSpec::default_screws(),
+            tuning: GasketTuningSpec::default(),
+            pad: GasketPadSpec::default(),
+            two_piece: None,
+        };
+        doc.mechanical = Some(cfg);
+        let tadpole = resolve(&doc, &contours);
+        let tadpole_gasket = tadpole
+            .live_placement
+            .as_ref()
+            .and_then(|ctx| ctx.gasket.as_ref())
+            .expect("tadpole gasket");
+        let (stem_band, stem_group) = tadpole_gasket.tadpole_stem.expect("tadpole stem");
+        assert!(stem_band.1 > stem_band.0);
+        assert_eq!(stem_group, ExplosionGroup::Plate);
+
+        // 4. Early-return blocked exit (resolve_outline failure with invalid wall thickness).
+        let mut invalid_doc = doc.clone();
+        invalid_doc
+            .mechanical
+            .as_mut()
+            .expect("config")
+            .wall_thickness = 0.0;
+        let early_blocked = resolve(&invalid_doc, &contours);
+        assert!(early_blocked.generation_blocked);
+        assert!(early_blocked.live_placement.is_some());
+    }
+
+    #[test]
+    fn live_placement_publishes_exact_battery_underside_plane_and_tray_datums() {
+        let contours = vec![rectangle(0.0, 0.0, 100.0, 60.0)];
+        let mut doc = switch_document(Vec::new(), Vec::new());
+        let mut cfg = configuration("board");
+        cfg.method = PlateMethod::Cnc;
+        cfg.bottom_thickness = 2.0;
+        cfg.exterior_profile = ExteriorProfileSpec {
+            typing_angle_deg: 6.0,
+            tenting_angle_deg: 3.0,
+            ..ExteriorProfileSpec::default()
+        };
+        let mut cell = battery();
+        cell.at = Vec2 { x: 50.0, y: 35.0 };
+        cell.cable_exit = Vec2 { x: 65.0, y: 35.0 };
+        cell.recess_in_wedge = true;
+        cell.follow_underside = true;
+        cfg.battery = Some(cell.clone());
+        doc.mechanical = Some(cfg.clone());
+
+        let tray = resolve(&doc, &contours);
+        assert!(!tray.generation_blocked, "{:?}", tray.diagnostics);
+        let lp = tray.live_placement.as_ref().expect("live_placement");
+        assert!(lp.gasket.is_none());
+        assert!(lp.magnetic_shell.is_none());
+        assert!(lp.closure_spec.is_none());
+        assert!(lp.datums.tray_driver_radius.is_some());
+        assert!(lp.datums.battery_z_band.is_some());
+        let spec = lp
+            .battery_underside_plane
+            .expect("sloped underside plane published");
+        let plane = SlopedUnderside::from_plane(spec.origin, spec.normal).expect("valid plane");
+        let floor_z = plane.height_at(cell.at) + spec.floor_offset_mm / plane.cos;
+        let derived_pose = plane.battery_pose_on_floor(&cell, floor_z);
+        let actual_pose = tray.battery_pose.expect("sloped battery_pose");
+        assert_close(derived_pose.origin.x, actual_pose.origin.x);
+        assert_close(derived_pose.origin.y, actual_pose.origin.y);
+        assert_close(derived_pose.origin.z, actual_pose.origin.z);
+        assert_close(derived_pose.z_axis.z, actual_pose.z_axis.z);
+
+        // Sandwich cannot carry a sculpted wedge recess pocket -> battery_underside_plane is None.
+        cfg.architecture = EnclosureArchitecture::Sandwich {
+            layers: framed_sandwich_layers(),
+        };
+        doc.mechanical = Some(cfg);
+        let sandwich = resolve(&doc, &contours);
+        let sandwich_lp = sandwich
+            .live_placement
+            .as_ref()
+            .expect("sandwich live_placement");
+        assert!(sandwich_lp.battery_underside_plane.is_none());
+    }
 }

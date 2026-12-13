@@ -187,6 +187,27 @@ impl InternalGasket<'_> {
         openings: Vec<CaseOpening>,
         result: &mut MechanicalAssembly,
     ) -> Result<(), String> {
+        let mut live_grooves: Option<Vec<CaseOpening>> = None;
+        let mut live_step_interior: Option<Vec<Contour>> = None;
+        let res = self.build_case_inner(
+            chosen,
+            openings,
+            result,
+            &mut live_grooves,
+            &mut live_step_interior,
+        );
+        self.publish_live_outputs(live_step_interior, live_grooves, result);
+        res
+    }
+
+    fn build_case_inner(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        openings: Vec<CaseOpening>,
+        result: &mut MechanicalAssembly,
+        live_grooves: &mut Option<Vec<CaseOpening>>,
+        live_step_interior: &mut Option<Vec<Contour>>,
+    ) -> Result<(), String> {
         self.prepare_plate_for_gasket(chosen, result)?;
 
         let bottom_semantics: BTreeMap<String, FeatureSemantic> = BTreeMap::new();
@@ -203,11 +224,11 @@ impl InternalGasket<'_> {
         let o_ring_cs = self.compression.free_thickness_mm.clamp(1.5, 4.0);
 
         if self.style == GasketStyle::ORing {
-            self.build_o_ring_pockets(chosen, o_ring_cs, &mut shells)?;
+            *live_grooves = Some(self.build_o_ring_pockets(chosen, o_ring_cs, &mut shells)?);
         } else {
             self.build_pad_pockets(chosen, &mut shells);
         }
-        self.assemble_case_shells(shells, result)?;
+        self.assemble_case_shells(shells, result, live_step_interior)?;
         self.build_gasket_elements(chosen, o_ring_cs, result)?;
         self.finalize_case_stack(chosen, result);
         Ok(())
@@ -329,12 +350,10 @@ impl InternalGasket<'_> {
         Ok(())
     }
 
-    fn build_o_ring_pockets(
+    fn o_ring_seat_grooves(
         &self,
-        chosen: &[(String, Candidate, f64, f64)],
         o_ring_cs: f64,
-        shells: &mut ShellAssemblyState,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(CaseOpening, CaseOpening)>, String> {
         let env = self.env;
         let channel_height = env.parting - env.contact;
         let top_relief_height =
@@ -343,6 +362,7 @@ impl InternalGasket<'_> {
         // bosses remain intact all the way up to the parting (B4), and
         // around every shell port opening so the groove never breaks a
         // port wall.
+        let mut pairs = Vec::new();
         for ring in self.rings {
             let mut channel = expanded_outline(
                 std::slice::from_ref(ring),
@@ -357,26 +377,62 @@ impl InternalGasket<'_> {
                 channel = crate::geometry2d::subtract_polygon(&channel, &opening.points);
             }
             for contour in channel.into_iter().filter(|c| !c.hole) {
-                let bottom_idx = shells.openings.len();
-                shells.openings.push(CaseOpening {
-                    points: contour.points.clone(),
-                    z: env.contact,
-                    height: channel_height,
-                });
-                shells
-                    .bottom_semantics
-                    .insert(format!("opening:{bottom_idx}"), FeatureSemantic::GasketSeat);
-                let top_idx = shells.top_openings.len();
-                shells.top_openings.push(CaseOpening {
-                    points: contour.points,
-                    z: env.parting,
-                    height: top_relief_height,
-                });
-                shells
-                    .top_semantics
-                    .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
+                pairs.push((
+                    CaseOpening {
+                        points: contour.points.clone(),
+                        z: env.contact,
+                        height: channel_height,
+                    },
+                    CaseOpening {
+                        points: contour.points,
+                        z: env.parting,
+                        height: top_relief_height,
+                    },
+                ));
             }
         }
+        Ok(pairs)
+    }
+
+    fn collect_o_ring_grooves(&self, o_ring_cs: f64) -> Vec<CaseOpening> {
+        let Ok(pairs) = self.o_ring_seat_grooves(o_ring_cs) else {
+            return Vec::new();
+        };
+        let mut bottom = Vec::with_capacity(pairs.len());
+        let mut top = Vec::with_capacity(pairs.len());
+        for (lower, upper) in pairs {
+            bottom.push(lower);
+            top.push(upper);
+        }
+        bottom.extend(top);
+        bottom
+    }
+
+    fn build_o_ring_pockets(
+        &self,
+        chosen: &[(String, Candidate, f64, f64)],
+        o_ring_cs: f64,
+        shells: &mut ShellAssemblyState,
+    ) -> Result<Vec<CaseOpening>, String> {
+        let env = self.env;
+        let pairs = self.o_ring_seat_grooves(o_ring_cs)?;
+        let mut bottom_grooves = Vec::with_capacity(pairs.len());
+        let mut top_grooves = Vec::with_capacity(pairs.len());
+        for (bottom, top) in pairs {
+            let bottom_idx = shells.openings.len();
+            bottom_grooves.push(bottom.clone());
+            shells.openings.push(bottom);
+            shells
+                .bottom_semantics
+                .insert(format!("opening:{bottom_idx}"), FeatureSemantic::GasketSeat);
+            let top_idx = shells.top_openings.len();
+            top_grooves.push(top.clone());
+            shells.top_openings.push(top);
+            shells
+                .top_semantics
+                .insert(format!("opening:{top_idx}"), FeatureSemantic::GasketSeat);
+        }
+        bottom_grooves.extend(top_grooves);
         // Retainer shelves terminate at `env.contact` so they support the O-ring
         // from underneath without being sliced by the O-ring channel above them.
         // A retainer landing in a port cutout is skipped instead of floating.
@@ -404,7 +460,7 @@ impl InternalGasket<'_> {
                 None,
             );
         }
-        Ok(())
+        Ok(bottom_grooves)
     }
 
     fn build_pad_pockets(
@@ -624,6 +680,7 @@ impl InternalGasket<'_> {
         &self,
         mut shells: ShellAssemblyState,
         result: &mut MechanicalAssembly,
+        live_step_interior: &mut Option<Vec<Contour>>,
     ) -> Result<(), String> {
         let env = self.env;
         if self.is_magnetic_rails() {
@@ -649,7 +706,9 @@ impl InternalGasket<'_> {
         self.emit_closure_warnings(result);
         let step = self.lip_step_spec()?;
         let (bottom, top) = if let Some(step) = step {
-            self.assemble_stepped_shells(shells, step)?
+            let (bottom, top, interior) = self.assemble_stepped_shells(shells, step)?;
+            *live_step_interior = Some(interior);
+            (bottom, top)
         } else {
             self.assemble_plain_shells(shells)?
         };
@@ -829,11 +888,176 @@ impl InternalGasket<'_> {
         Ok(())
     }
 
+    fn compute_step_interior(
+        &self,
+        rabbet_rings: &[Contour],
+        groove_inner_offset: f64,
+    ) -> Vec<(usize, usize, Vec<Vec2>)> {
+        let mut out = Vec::new();
+        for (index, ring) in rabbet_rings.iter().enumerate() {
+            if let Ok(interior) = crate::case::offset_polygon(
+                &ring.points,
+                -groove_inner_offset,
+                "gasket-alignment-interior",
+            ) {
+                for (sub, points) in interior.into_iter().enumerate() {
+                    out.push((index, sub, points));
+                }
+            }
+        }
+        out
+    }
+
+    fn fallback_step_interior(&self) -> Vec<Contour> {
+        if let Ok(Some(step)) = self.lip_step_spec() {
+            let rabbet_rings = if step.radial_clearance == 0.0 {
+                self.outer.to_vec()
+            } else {
+                expanded_outline(
+                    self.outer,
+                    2.0 * step.radial_clearance,
+                    self.document.revision,
+                )
+                .unwrap_or_else(|_| self.outer.to_vec())
+            };
+            let groove_inner_offset = (self.env.wall + step.radial_clearance)
+                .max(step.width + step.radial_clearance + 0.4);
+            return self
+                .compute_step_interior(&rabbet_rings, groove_inner_offset)
+                .into_iter()
+                .map(|(_, _, points)| Contour {
+                    points,
+                    hole: false,
+                })
+                .collect();
+        }
+        if self.env.groove_inner_offset > 0.0 {
+            return self
+                .compute_step_interior(self.outer, self.env.groove_inner_offset)
+                .into_iter()
+                .map(|(_, _, points)| Contour {
+                    points,
+                    hole: false,
+                })
+                .collect();
+        }
+        Vec::new()
+    }
+
+    pub(super) fn publish_live_outputs(
+        &self,
+        step_interior_override: Option<Vec<Contour>>,
+        gasket_grooves_override: Option<Vec<CaseOpening>>,
+        result: &mut MechanicalAssembly,
+    ) {
+        let env = self.env;
+        let sock_extra = if self.style == GasketStyle::GasketSock {
+            SOCK_WALL
+        } else {
+            0.0
+        };
+        let tower = (self.style != GasketStyle::ORing)
+            .then(|| {
+                let inner = env.front;
+                let width = env.outer_offset - self.settings.tolerance - env.front;
+                let extra_length = 2.0 * (TAB_MARGIN + sock_extra);
+                let z_band = (env.floor_z, env.contact);
+                (width.is_finite()
+                    && width > 0.0
+                    && inner.is_finite()
+                    && z_band.0.is_finite()
+                    && z_band.1.is_finite()
+                    && z_band.1 > z_band.0)
+                    .then_some(LiveGasketTower {
+                        inner,
+                        width,
+                        extra_length,
+                        z_band,
+                    })
+            })
+            .flatten();
+        let upper_z_band = (self.style != GasketStyle::ORing
+            && env.compressed.is_finite()
+            && env.compressed > 0.0
+            && env.carrier_top.is_finite())
+        .then_some((env.carrier_top, env.carrier_top + env.compressed));
+        let tadpole_stem = (self.style == GasketStyle::Tadpole
+            && env.carrier_top > env.carrier_bottom)
+            .then(|| {
+                let carrier_group = match self.carrier {
+                    GasketCarrier::Plate => ExplosionGroup::Plate,
+                    GasketCarrier::Pcb => ExplosionGroup::Pcb,
+                };
+                ((env.carrier_bottom, env.carrier_top), carrier_group)
+            });
+        let live_gasket = LiveGasketContext {
+            style: self.style,
+            pad_inner: env.pad_inner,
+            upper_z_band,
+            tadpole_stem,
+            tower,
+        };
+        let live_magnetic_shell = (self.is_magnets() || self.is_magnetic_rails()).then(|| {
+            let o_ring_cs = self.compression.free_thickness_mm.clamp(1.5, 4.0);
+            let step_interior =
+                step_interior_override.unwrap_or_else(|| self.fallback_step_interior());
+            let top_cutouts = self
+                .top_opening
+                .iter()
+                .filter(|c| !c.hole)
+                .map(|c| c.points.clone())
+                .collect();
+            let gasket_grooves = if self.style == GasketStyle::ORing {
+                gasket_grooves_override.unwrap_or_else(|| self.collect_o_ring_grooves(o_ring_cs))
+            } else {
+                Vec::new()
+            };
+            let pockets = self.magnet_pocket_bands();
+            let (lower_bar_rounded, upper_bar_rounded) = self.bar_end_caps_rounded();
+            LiveMagneticShell {
+                floor: env.floor_z,
+                seam: env.parting,
+                roof: env.parting + env.top_height,
+                step_interior,
+                top_cutouts,
+                gasket_grooves,
+                magnet_pocket_radius: pockets.as_ref().map(|p| p.radius),
+                lower_pocket: pockets.as_ref().map(|p| p.lower),
+                upper_pocket: pockets.as_ref().map(|p| p.upper),
+                lower_bar_rounded,
+                upper_bar_rounded,
+            }
+        });
+        result.live_placement = Some(LivePlacementContext {
+            effective_board_contours: Vec::new(),
+            outer_shell_contours: self.outer.to_vec(),
+            keepouts: Vec::new(),
+            datums: LiveStackDatums {
+                pcb_bottom: 0.0,
+                plate_bottom: 0.0,
+                suspension_top: 0.0,
+                stack_range: (0.0, 0.0),
+                battery_z_band: None,
+                tray_driver_radius: None,
+                clearance: 0.0,
+                minimum_wall: 0.0,
+                settings_tolerance: 0.0,
+                travel_down: 0.0,
+                travel_up: 0.0,
+                travel_tolerance: 0.0,
+            },
+            closure_spec: None,
+            gasket: Some(live_gasket),
+            magnetic_shell: live_magnetic_shell,
+            battery_underside_plane: None,
+        });
+    }
+
     fn assemble_stepped_shells(
         &self,
         mut shells: ShellAssemblyState,
         step: LipStepSpec,
-    ) -> Result<(CaseIR, CaseIR), String> {
+    ) -> Result<(CaseIR, CaseIR, Vec<Contour>), String> {
         let env = self.env;
         let lip_top = env.parting + step.height;
         let mut bottom = ShellBuilder::walled_tub(
@@ -893,27 +1117,25 @@ impl InternalGasket<'_> {
             .collect();
         let groove_inner_offset =
             (env.wall + step.radial_clearance).max(step.width + step.radial_clearance + 0.4);
-        for (index, ring) in rabbet_rings.iter().enumerate() {
-            if let Ok(interior) = crate::case::offset_polygon(
-                &ring.points,
-                -groove_inner_offset,
-                "gasket-alignment-interior",
-            ) {
-                for (sub, points) in interior.into_iter().enumerate() {
-                    let holes = top_holes
-                        .iter()
-                        .filter(|hole| boardstudio_contracts::polygon_contains(&points, hole.start))
-                        .cloned()
-                        .collect();
-                    top.extrude_ring(
-                        format!("alignment-interior:{index}:{sub}"),
-                        ExactRing::from_polygon(&points),
-                        holes,
-                        env.parting,
-                        env.parting + step.height + step.vertical_clearance,
-                    );
-                }
-            }
+        let interior_pieces = self.compute_step_interior(&rabbet_rings, groove_inner_offset);
+        let mut step_interior = Vec::with_capacity(interior_pieces.len());
+        for (index, sub, points) in interior_pieces {
+            let holes = top_holes
+                .iter()
+                .filter(|hole| boardstudio_contracts::polygon_contains(&points, hole.start))
+                .cloned()
+                .collect();
+            top.extrude_ring(
+                format!("alignment-interior:{index}:{sub}"),
+                ExactRing::from_polygon(&points),
+                holes,
+                env.parting,
+                env.parting + step.height + step.vertical_clearance,
+            );
+            step_interior.push(Contour {
+                points,
+                hole: false,
+            });
         }
         let mut bottom_ops: Vec<BodyOp> = Vec::new();
         let mut top_ops: Vec<BodyOp> = Vec::new();
@@ -927,7 +1149,7 @@ impl InternalGasket<'_> {
         Self::lower_openings_into(shells.top_openings, &mut shells.top_semantics, &mut top_ops);
         Self::apply_ops(&mut bottom, bottom_ops)?;
         Self::apply_ops(&mut top, top_ops)?;
-        Ok((bottom.build(), top.build()))
+        Ok((bottom.build(), top.build(), step_interior))
     }
 
     fn build_gasket_elements(

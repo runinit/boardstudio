@@ -3,7 +3,7 @@ use crate::model::*;
 use two_piece::build_two_piece;
 
 pub mod attachments;
-mod gasket;
+pub(crate) mod gasket;
 mod mounts;
 mod rigid;
 mod sandwich;

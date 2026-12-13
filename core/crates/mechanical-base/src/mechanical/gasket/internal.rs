@@ -264,6 +264,7 @@ pub(super) fn generate(
         two_piece: spec.two_piece,
         env: &env,
     };
+    gasket.publish_live_outputs(None, None, result);
     gasket.resolve_closures(&caps, &|_| 0., result)?;
     let pair_features = pair_gasket_features(document, config, accepted_contours, resolve_author)?;
     gasket.plan_user_magnetic_rails(

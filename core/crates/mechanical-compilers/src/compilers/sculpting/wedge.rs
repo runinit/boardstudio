@@ -85,33 +85,37 @@ pub(super) fn apply_typing_wedge(
     ctx: &CompileContext<'_>,
     bodies: &mut [CaseIR],
     diagnostics: &mut Vec<Finding>,
-) -> Option<Pose3> {
+) -> (Option<Pose3>, Option<SlopedPlaneSpec>) {
     let profile = &ctx.config.exterior_profile;
     if !SlopedUnderside::has_underside_tilt(profile) {
-        return None;
+        return (None, None);
     }
-    let index = shell_index(bodies, BodyRole::BottomCase)?;
+    let Some(index) = shell_index(bodies, BodyRole::BottomCase) else {
+        return (None, None);
+    };
     let (lo, hi) = contour_bounds(&bodies[index].contours);
     let span_y = hi.y - lo.y;
     if profile.typing_angle_deg > 0.0 && (!span_y.is_finite() || span_y <= 1e-6) {
-        return None;
+        return (None, None);
     }
     let span_x = hi.x - lo.x;
     if profile.tenting_angle_deg.abs() > 1e-9 && (!span_x.is_finite() || span_x <= 1e-6) {
-        return None;
+        return (None, None);
     }
     // The nominal (pre-wedge) base and floor come from the solved datums, not
     // the shell scalars: the shell builder already tilted `body.z` down to
     // `z_deepest`, so reading the base from the body would apply the tilt twice.
     let old_base = ctx.datums.bottom_z;
     let floor_top = ctx.datums.floor_z;
-    let sloped_zero = SlopedUnderside::from_tilt_angles(
+    let Some(sloped_zero) = SlopedUnderside::from_tilt_angles(
         profile.typing_angle_deg,
         profile.tenting_angle_deg,
         lo,
         hi,
         0.0,
-    )?;
+    ) else {
+        return (None, None);
+    };
     // BottomEntry holes, seats, and countersinks arrive pre-extended to the
     // tilt stock floor (`z_deepest - 1.0`) from joint lowering; sculpting only
     // clips and pockets.
@@ -197,7 +201,7 @@ pub(super) fn apply_typing_wedge(
     // Resolve the final wedge plane through the shared underside helper so
     // the clip matches the pre-extended shell stock exactly (same chin clamp,
     // same battery front limit, same `z_deepest`).
-    let resolved = ResolvedUnderside::resolve(
+    let Some(resolved) = ResolvedUnderside::resolve(
         ctx.config,
         ctx.datums,
         &bodies[index].contours,
@@ -206,7 +210,9 @@ pub(super) fn apply_typing_wedge(
         max_front_for_battery,
         &body_id,
         diagnostics,
-    )?;
+    ) else {
+        return (None, None);
+    };
     let sloped = resolved.plane;
     let z_front = resolved.z_front;
     let z_deepest = resolved.z_deepest;
@@ -214,6 +220,7 @@ pub(super) fn apply_typing_wedge(
     let (plane_x, plane_y, up) = sloped.sloped_frame();
 
     let mut battery_pose = None;
+    let mut underside_floor_offset = ctx.config.bottom_thickness.max(min_floor);
     let mut pocket_to_cut: Option<BatteryPocketCut> = None;
     if let (Some(battery), Some((ring, points))) = (battery_recess, pocket) {
         let center = Vec2 {
@@ -259,6 +266,7 @@ pub(super) fn apply_typing_wedge(
                 z_max: floor_top,
             });
         } else if !check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Error) {
+            underside_floor_offset = floor_stock;
             let floor_origin = Vec3 {
                 x: sloped.origin.x + up.x * floor_stock,
                 y: sloped.origin.y + up.y * floor_stock,
@@ -409,5 +417,11 @@ pub(super) fn apply_typing_wedge(
             weight.body.pose = pose;
         }
     }
-    battery_pose
+    let underside_plane =
+        SlopedUnderside::supports_wedge_recess(ctx.config).then_some(SlopedPlaneSpec {
+            origin: sloped.origin,
+            normal: sloped.normal,
+            floor_offset_mm: underside_floor_offset,
+        });
+    (battery_pose, underside_plane)
 }

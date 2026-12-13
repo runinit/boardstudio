@@ -35,6 +35,22 @@ impl KeepoutKind {
     pub fn is_switch_underside(self) -> bool {
         matches!(self, Self::HotswapSocket | Self::SwitchPin)
     }
+
+    pub fn to_live_kind(self) -> LiveKeepoutKind {
+        match self {
+            Self::SwitchCutout | Self::SwitchHousing | Self::SwitchPin => {
+                LiveKeepoutKind::SwitchHousing
+            }
+            Self::HotswapSocket => LiveKeepoutKind::HotswapSocket,
+            Self::KeycapEnvelope => LiveKeepoutKind::KeycapEnvelope,
+            Self::Stabilizer => LiveKeepoutKind::Stabilizer,
+            Self::ComponentBody => LiveKeepoutKind::Component,
+            Self::ModuleVolume => LiveKeepoutKind::Module,
+            Self::BatteryAndCable => LiveKeepoutKind::BatteryAndCable,
+            Self::PortAccessCorridor => LiveKeepoutKind::PortCorridor,
+            Self::ExistingHardware => LiveKeepoutKind::Mount,
+        }
+    }
 }
 
 pub struct Keepout {
@@ -152,6 +168,21 @@ impl KeepoutGrid {
 impl KeepoutMap {
     pub fn entries(&self) -> &[Keepout] {
         &self.entries
+    }
+
+    pub fn to_live_keepouts(&self) -> Vec<LiveKeepout> {
+        self.entries
+            .iter()
+            .map(|entry| LiveKeepout {
+                owner: entry.owner.clone(),
+                kind: entry.kind.to_live_kind(),
+                points: entry.points.clone(),
+                bounds: entry.bounds,
+                circle: entry.circle,
+                z_range: entry.z_range,
+                courtyard_only: entry.courtyard_only,
+            })
+            .collect()
     }
 
     pub fn controllers(&self) -> &[Vec2] {
@@ -1004,5 +1035,111 @@ mod tests {
             map.battery_ceiling_z(&points, bad, 0.2),
             linear_ceiling(&map, &points, bad, 0.2)
         );
+    }
+
+    #[test]
+    fn to_live_keepouts_maps_all_variants_and_fields() {
+        let config = rigid_configuration("board");
+        let mut map = KeepoutMap::from_configuration(&config);
+        let pts = rectangle(1.0, 2.0, 5.0, 6.0).points;
+        let expected_bounds = points_bounds(&pts);
+        let cases = [
+            (
+                "cut",
+                KeepoutKind::SwitchCutout,
+                LiveKeepoutKind::SwitchHousing,
+                false,
+            ),
+            (
+                "sw",
+                KeepoutKind::SwitchHousing,
+                LiveKeepoutKind::SwitchHousing,
+                false,
+            ),
+            (
+                "pin",
+                KeepoutKind::SwitchPin,
+                LiveKeepoutKind::SwitchHousing,
+                false,
+            ),
+            (
+                "sock",
+                KeepoutKind::HotswapSocket,
+                LiveKeepoutKind::HotswapSocket,
+                false,
+            ),
+            (
+                "cap",
+                KeepoutKind::KeycapEnvelope,
+                LiveKeepoutKind::KeycapEnvelope,
+                false,
+            ),
+            (
+                "stab",
+                KeepoutKind::Stabilizer,
+                LiveKeepoutKind::Stabilizer,
+                false,
+            ),
+            (
+                "comp",
+                KeepoutKind::ComponentBody,
+                LiveKeepoutKind::Component,
+                true,
+            ),
+            (
+                "mod",
+                KeepoutKind::ModuleVolume,
+                LiveKeepoutKind::Module,
+                false,
+            ),
+            (
+                "bat",
+                KeepoutKind::BatteryAndCable,
+                LiveKeepoutKind::BatteryAndCable,
+                false,
+            ),
+            (
+                "port",
+                KeepoutKind::PortAccessCorridor,
+                LiveKeepoutKind::PortCorridor,
+                false,
+            ),
+        ];
+        for (owner, kind, _, courtyard) in cases {
+            if courtyard {
+                map.add_courtyard_with_z(owner, kind, pts.clone(), (-3.0, -1.6));
+            } else {
+                map.add_with_z(owner, kind, pts.clone(), (-3.0, 4.0));
+            }
+        }
+        map.add_mount(&Mount {
+            id: "m1".into(),
+            at: Vec2 { x: 10.0, y: 12.0 },
+            kind: MountKind::Boss,
+            hole_diameter: 2.2,
+            boss_diameter: Some(5.0),
+            height: Some(3.0),
+        });
+
+        let live = map.to_live_keepouts();
+        assert_eq!(live.len(), map.entries().len());
+        for (owner, _, expected_kind, expected_courtyard) in cases {
+            let entry = live
+                .iter()
+                .find(|k| k.owner == owner)
+                .unwrap_or_else(|| panic!("missing live keepout for {owner}"));
+            assert_eq!(entry.kind, expected_kind);
+            assert_eq!(entry.points, pts);
+            assert_eq!(entry.bounds, expected_bounds);
+            assert_eq!(entry.circle, None);
+            assert_eq!(entry.courtyard_only, expected_courtyard);
+        }
+        let m1 = live
+            .iter()
+            .find(|k| k.owner == "m1")
+            .expect("mount live keepout");
+        assert_eq!(m1.kind, LiveKeepoutKind::Mount);
+        assert_eq!(m1.circle, Some((Vec2 { x: 10.0, y: 12.0 }, 2.5)));
+        assert!(!m1.courtyard_only);
     }
 }
