@@ -206,15 +206,20 @@ fn top_and_bottom_chamfers_emit_continuous_perimeter_bevels() {
                 id,
                 size,
                 top,
+                target_normal,
                 semantic,
-                ..
-            } if id == op_id => Some((*size, *top, *semantic)),
+            } if id == op_id => Some((*size, *top, *target_normal, *semantic)),
             _ => None,
         });
         assert_eq!(
             found,
-            Some((1.0, expected_top, Some(FeatureSemantic::ExteriorChamfer))),
-            "{body_id} missing expected PerimeterChamfer {op_id}"
+            Some((
+                1.0,
+                expected_top,
+                None,
+                Some(FeatureSemantic::ExteriorChamfer)
+            )),
+            "{body_id} missing expected flat PerimeterChamfer {op_id}"
         );
     }
     // An oversized chamfer clamps to the wall instead of piercing it.
@@ -296,14 +301,14 @@ fn integrated_plate_routes_top_chamfer_onto_the_plate_lid() {
             id,
             size,
             top,
+            target_normal,
             semantic,
-            ..
-        } if id == "chamfer:top" => Some((*size, *top, *semantic)),
+        } if id == "chamfer:top" => Some((*size, *top, *target_normal, *semantic)),
         _ => None,
     });
     assert_eq!(
         found,
-        Some((1.0, true, Some(FeatureSemantic::ExteriorChamfer))),
+        Some((1.0, true, None, Some(FeatureSemantic::ExteriorChamfer))),
         "{:?}",
         bodies[0].body.ops
     );
@@ -365,6 +370,28 @@ fn sloped_bottoms_apply_continuous_perimeter_chamfer_after_wedge() {
         chamfer_pos > wedge_pos,
         "PerimeterChamfer must run after typing-wedge clip so the full sloped underside bevels"
     );
+    let (_, wedge_normal, _) = clip_plane(bottom, "typing-wedge");
+    let chamfer_normal = bottom
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::PerimeterChamfer {
+                id,
+                top: false,
+                target_normal,
+                ..
+            } if id == "chamfer:bottom" => *target_normal,
+            _ => None,
+        })
+        .expect("wedged bottom chamfer must emit target_normal");
+    let wedge_len = (wedge_normal.x * wedge_normal.x
+        + wedge_normal.y * wedge_normal.y
+        + wedge_normal.z * wedge_normal.z)
+        .sqrt();
+    assert_close(chamfer_normal.x, wedge_normal.x / wedge_len);
+    assert_close(chamfer_normal.y, wedge_normal.y / wedge_len);
+    assert_close(chamfer_normal.z, wedge_normal.z / wedge_len);
     assert_prepares(&assembly);
 }
 
@@ -640,31 +667,49 @@ fn typing_wedge_seats_exposed_weight_without_a_buried_pocket() {
 
 #[test]
 fn wedged_bottom_chamfers_follow_sloped_underside_plane() {
-    let doc = tray_doc(
-        ExteriorProfileSpec {
-            typing_angle_deg: 7.0,
-            bottom_chamfer_mm: 1.0,
-            ..ExteriorProfileSpec::default()
-        },
-        vec![],
-    );
+    let doc = two_piece_doc(ExteriorProfileSpec {
+        typing_angle_deg: 7.0,
+        top_chamfer_mm: 1.0,
+        bottom_chamfer_mm: 1.0,
+        ..ExteriorProfileSpec::default()
+    });
     let assembly = resolve(&doc, &pcb());
     assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
     let bottom = body(&assembly, "bottom");
-    let _ = clip_plane(bottom, "typing-wedge");
+    let (_, wedge_normal, _) = clip_plane(bottom, "typing-wedge");
     let chamfer = bottom.body.ops.iter().find_map(|op| match op {
         BodyOp::PerimeterChamfer {
             id,
             size,
             top,
+            target_normal,
             semantic,
+        } if id == "chamfer:bottom" => Some((*size, *top, *target_normal, *semantic)),
+        _ => None,
+    });
+    let (size, top, target_normal, semantic) = chamfer.expect("chamfer:bottom PerimeterChamfer");
+    assert_close(size, 1.0);
+    assert!(!top);
+    assert_eq!(semantic, Some(FeatureSemantic::ExteriorChamfer));
+    let target_normal = target_normal.expect("wedged bottom chamfer must carry target_normal");
+    assert_close(target_normal.x, wedge_normal.x);
+    assert_close(target_normal.y, wedge_normal.y);
+    assert_close(target_normal.z, wedge_normal.z);
+
+    let top_case = body(&assembly, "top-case");
+    let top_chamfer_normal = top_case.body.ops.iter().find_map(|op| match op {
+        BodyOp::PerimeterChamfer {
+            id,
+            top: true,
+            target_normal,
             ..
-        } if id == "chamfer:bottom" => Some((*size, *top, *semantic)),
+        } if id == "chamfer:top" => Some(*target_normal),
         _ => None,
     });
     assert_eq!(
-        chamfer,
-        Some((1.0, false, Some(FeatureSemantic::ExteriorChamfer)))
+        top_chamfer_normal,
+        Some(None),
+        "top chamfer must keep target_normal: None even on a wedged board"
     );
     assert_prepares(&assembly);
 }

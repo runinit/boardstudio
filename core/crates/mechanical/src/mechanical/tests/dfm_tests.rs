@@ -887,3 +887,299 @@ fn sloped_battery_pocket_floor_passes_at_minimum_and_errors_below() {
     assert_eq!(finding.severity, Severity::Error);
     assert!(finding.message.contains("0.500 mm"), "{}", finding.message);
 }
+
+#[test]
+fn blind_magnet_and_receiver_dfm_enforces_directional_roof_and_stock_containment() {
+    use boardstudio_core_mechanical_base::mechanical::joints::MIN_BLIND_ROOF_MM;
+
+    fn stadium_ring(cx: f64, cy: f64, length: f64, width: f64, rounded: bool) -> ExactRing {
+        let hx = length / 2.0;
+        let hy = width / 2.0;
+        if !rounded {
+            return ExactRing::from_polygon(&crate::test_support::rect_points(
+                cx - hx,
+                cy - hy,
+                cx + hx,
+                cy + hy,
+            ));
+        }
+        let r = hy;
+        let ix = hx - r;
+        ExactRing {
+            start: Vec2 {
+                x: cx - ix,
+                y: cy - r,
+            },
+            segments: vec![
+                RingSegment::Line {
+                    end: Vec2 {
+                        x: cx + ix,
+                        y: cy - r,
+                    },
+                },
+                RingSegment::Arc {
+                    end: Vec2 {
+                        x: cx + ix,
+                        y: cy + r,
+                    },
+                    center: Vec2 { x: cx + ix, y: cy },
+                    ccw: true,
+                },
+                RingSegment::Line {
+                    end: Vec2 {
+                        x: cx - ix,
+                        y: cy + r,
+                    },
+                },
+                RingSegment::Arc {
+                    end: Vec2 {
+                        x: cx - ix,
+                        y: cy - r,
+                    },
+                    center: Vec2 { x: cx - ix, y: cy },
+                    ccw: true,
+                },
+            ],
+        }
+    }
+
+    fn check_ops_case(role: BodyRole, ops: Vec<BodyOp>) -> Vec<Finding> {
+        let (config, mut body) = fixture(ManufacturingProcessProfile::Jlc3dpFdm);
+        body.body.role = role;
+        body.body.allow_multi_shell = true;
+        body.body.ops = ops;
+        check_part(&config, &body)
+    }
+
+    let rect_ring =
+        |x0, y0, x1, y1| ExactRing::from_polygon(&crate::test_support::rect_points(x0, y0, x1, y1));
+
+    // 1. Bottom MagnetRail with < 1.0 mm floor is rejected.
+    let bad_floor = check_ops_case(
+        BodyRole::BottomCase,
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect_ring(0.0, 0.0, 40.0, 24.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "cavity-0".into(),
+                ring: rect_ring(2.0, 2.0, 18.0, 14.0),
+                z_min: 2.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:thin".into(),
+                ring: stadium_ring(20.0, 6.0, 20.0, 3.2, true),
+                z_min: 0.5,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    assert_eq!(
+        diagnostic(&bad_floor, "blind-roof", "magnet-rail-lower:thin"),
+        Some(Severity::Error),
+        "bottom magnet rail must preserve 1.0 mm floor: {bad_floor:?}"
+    );
+
+    // 2. Top MagnetPocket with < 1.0 mm roof is rejected.
+    let bad_top_roof = check_ops_case(
+        BodyRole::TopCase,
+        vec![
+            BodyOp::Extrude {
+                id: "plate".into(),
+                outer: rect_ring(0.0, 0.0, 20.0, 16.0),
+                holes: vec![],
+                z_min: 2.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "magnet-pocket-upper:0".into(),
+                at: Vec2 { x: 10.0, y: 8.0 },
+                radius: 1.55,
+                z_min: 2.0,
+                z_max: 5.2,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+            },
+        ],
+    );
+    assert_eq!(
+        diagnostic(&bad_top_roof, "blind-roof", "magnet-pocket-upper:0"),
+        Some(Severity::Error),
+        "top magnet pocket must preserve 1.0 mm roof: {bad_top_roof:?}"
+    );
+
+    // 3. Out-of-stock and multi-region shorter-region blind magnet pockets are rejected.
+    let out_of_stock = check_ops_case(
+        BodyRole::BottomCase,
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect_ring(0.0, 0.0, 40.0, 24.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:oob".into(),
+                ring: stadium_ring(20.0, 6.0, 20.0, 3.2, false),
+                z_min: 4.0,
+                z_max: 7.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    assert_eq!(
+        diagnostic(&out_of_stock, "blind-containment", "magnet-rail-lower:oob"),
+        Some(Severity::Error),
+        "magnet rail extending above stock must fail containment: {out_of_stock:?}"
+    );
+
+    let disjoint_short_oob = check_ops_case(
+        BodyRole::BottomCase,
+        vec![
+            BodyOp::Extrude {
+                id: "tall".into(),
+                outer: rect_ring(0.0, 0.0, 40.0, 40.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 10.0,
+                semantic: None,
+            },
+            BodyOp::Extrude {
+                id: "short".into(),
+                outer: rect_ring(60.0, 0.0, 100.0, 40.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 4.0,
+                semantic: None,
+            },
+            BodyOp::SubtractPrism {
+                id: "magnet-rail-lower:disjoint-oob".into(),
+                ring: stadium_ring(80.0, 20.0, 20.0, 3.2, false),
+                z_min: 2.0,
+                z_max: 5.0,
+                semantic: Some(FeatureSemantic::MagnetRail),
+            },
+        ],
+    );
+    assert_eq!(
+        diagnostic(
+            &disjoint_short_oob,
+            "blind-containment",
+            "magnet-rail-lower:disjoint-oob"
+        ),
+        Some(Severity::Error),
+        "disjoint shorter-region magnet rail must fail containment: {disjoint_short_oob:?}"
+    );
+
+    // 4. Blind HeatSetInsert / TappedHole with < 1.5 mm roof is rejected.
+    let bad_insert = check_ops_case(
+        BodyRole::BottomCase,
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect_ring(0.0, 0.0, 30.0, 30.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "insert:thin".into(),
+                at: Vec2 { x: 15.0, y: 15.0 },
+                radius: 1.6,
+                z_min: MIN_BLIND_ROOF_MM - 0.2,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::HeatSetInsert),
+            },
+        ],
+    );
+    assert_eq!(
+        diagnostic(&bad_insert, "blind-roof", "insert:thin"),
+        Some(Severity::Error),
+        "blind insert with < 1.5 mm floor must fail: {bad_insert:?}"
+    );
+
+    let bad_tap = check_ops_case(
+        BodyRole::TopCase,
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect_ring(0.0, 0.0, 30.0, 30.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "tap:thin".into(),
+                at: Vec2 { x: 15.0, y: 15.0 },
+                radius: 1.0,
+                z_min: 0.0,
+                z_max: 6.0 - (MIN_BLIND_ROOF_MM - 0.2),
+                semantic: Some(FeatureSemantic::TappedHole),
+            },
+        ],
+    );
+    assert_eq!(
+        diagnostic(&bad_tap, "blind-roof", "tap:thin"),
+        Some(Severity::Error),
+        "blind top tap with < 1.5 mm roof must fail: {bad_tap:?}"
+    );
+
+    // 5. Valid blind magnet pocket (>= 1.0 mm) and valid blind insert + lead-in cone (>= 1.5 mm) pass.
+    let valid_bottom = check_ops_case(
+        BodyRole::BottomCase,
+        vec![
+            BodyOp::Extrude {
+                id: "stock".into(),
+                outer: rect_ring(0.0, 0.0, 50.0, 30.0),
+                holes: vec![],
+                z_min: 0.0,
+                z_max: 6.0,
+                semantic: None,
+            },
+            BodyOp::SubtractCylinder {
+                id: "magnet-pocket-lower:ok".into(),
+                at: Vec2 { x: 12.0, y: 15.0 },
+                radius: 1.6,
+                z_min: 1.0,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::MagnetPocket),
+            },
+            BodyOp::SubtractCylinder {
+                id: "insert:ok".into(),
+                at: Vec2 { x: 35.0, y: 15.0 },
+                radius: 1.4,
+                z_min: 1.5,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::HeatSetInsert),
+            },
+            BodyOp::SubtractCone {
+                id: "insert-lead:ok".into(),
+                at: Vec2 { x: 35.0, y: 15.0 },
+                r_bottom: 1.4,
+                r_top: 1.5,
+                z_min: 5.75,
+                z_max: 6.0,
+                semantic: Some(FeatureSemantic::HeatSetInsertLead),
+            },
+        ],
+    );
+    assert!(
+        valid_bottom.iter().all(|finding| {
+            !finding.id.starts_with("mechanical:dfm:blind-roof")
+                && !finding.id.starts_with("mechanical:dfm:blind-containment")
+        }),
+        "valid blind magnet pocket and insert+lead must pass: {valid_bottom:?}"
+    );
+}

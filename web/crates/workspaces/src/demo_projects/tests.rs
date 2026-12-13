@@ -1622,33 +1622,119 @@ fn demo_projects_resolve_top_and_bottom_perimeter_chamfers_cleanly() {
             .unwrap_or_else(|error| panic!("{name} failed case preparation: {error}"));
         assert!(!prepared.bodies.is_empty());
 
-        let has_top = assembly.case.bodies.iter().any(|body| {
-            body.body.ops.iter().any(|op| {
-                matches!(
-                    op,
-                    BodyOp::PerimeterChamfer {
-                        top: true,
-                        semantic: Some(FeatureSemantic::ExteriorChamfer),
-                        ..
-                    }
-                )
+        let top_chamfers: Vec<_> = assembly
+            .case
+            .bodies
+            .iter()
+            .flat_map(|body| &body.body.ops)
+            .filter_map(|op| match op {
+                BodyOp::PerimeterChamfer {
+                    top: true,
+                    target_normal,
+                    semantic: Some(FeatureSemantic::ExteriorChamfer),
+                    ..
+                } => Some(*target_normal),
+                _ => None,
             })
-        });
-        let has_bottom = assembly.case.bodies.iter().any(|body| {
-            body.body.ops.iter().any(|op| {
-                matches!(
-                    op,
-                    BodyOp::PerimeterChamfer {
-                        top: false,
-                        semantic: Some(FeatureSemantic::ExteriorChamfer),
-                        ..
-                    }
-                )
+            .collect();
+        let bottom_chamfers: Vec<_> = assembly
+            .case
+            .bodies
+            .iter()
+            .flat_map(|body| &body.body.ops)
+            .filter_map(|op| match op {
+                BodyOp::PerimeterChamfer {
+                    top: false,
+                    target_normal,
+                    semantic: Some(FeatureSemantic::ExteriorChamfer),
+                    ..
+                } => Some(*target_normal),
+                _ => None,
             })
-        });
-        assert!(has_top, "{name} missing top PerimeterChamfer");
-        assert!(has_bottom, "{name} missing bottom PerimeterChamfer");
+            .collect();
+        assert!(
+            !top_chamfers.is_empty(),
+            "{name} missing top PerimeterChamfer"
+        );
+        assert!(
+            !bottom_chamfers.is_empty(),
+            "{name} missing bottom PerimeterChamfer"
+        );
+        assert!(
+            top_chamfers.iter().all(Option::is_none),
+            "{name} top chamfer on flat board must have target_normal: None: {top_chamfers:?}"
+        );
+        assert!(
+            bottom_chamfers.iter().all(Option::is_none),
+            "{name} bottom chamfer on flat board must have target_normal: None: {bottom_chamfers:?}"
+        );
     }
+
+    // Wedged demo board emits target_normal on the sloped bottom chamfer while keeping top None.
+    let doc_base = build_demo("Studio 60");
+    let accepted = CoreEngine::new()
+        .open(doc_base.clone())
+        .expect("open demo")
+        .scene
+        .board_contours;
+    let target = MechanicalTarget::Board {
+        board_id: doc_base.boards[0].id.clone(),
+    };
+    let mut builder = DemoBuilder::open(doc_base).expect("open builder");
+    let (doc, _) = builder
+        .commit(EditOperation::ApplyMechanicalEdit {
+            edit: Box::new(MechanicalEdit {
+                target: target.clone(),
+                change: MechanicalChange::SetExteriorProfile(ExteriorProfileSpec {
+                    typing_angle_deg: 6.0,
+                    top_chamfer_mm: 1.0,
+                    bottom_chamfer_mm: 1.0,
+                    ..ExteriorProfileSpec::default()
+                }),
+                mounting_hole: None,
+            }),
+        })
+        .expect("apply wedged chamfers");
+    let (effective, contours) =
+        effective_document_with_contours(&doc, &target, &accepted).expect("effective contours");
+    let assembly = CoreEngine::resolve_mechanical(&effective, &contours);
+    assert!(
+        !assembly.generation_blocked,
+        "Studio 60 blocked with wedged chamfers: {:?}",
+        assembly.diagnostics
+    );
+    let top_chamfer_normal = assembly
+        .case
+        .bodies
+        .iter()
+        .flat_map(|body| &body.body.ops)
+        .find_map(|op| match op {
+            BodyOp::PerimeterChamfer {
+                top: true,
+                target_normal,
+                semantic: Some(FeatureSemantic::ExteriorChamfer),
+                ..
+            } => Some(*target_normal),
+            _ => None,
+        })
+        .expect("Studio 60 wedged top PerimeterChamfer");
+    let bottom_chamfer_normal = assembly
+        .case
+        .bodies
+        .iter()
+        .flat_map(|body| &body.body.ops)
+        .find_map(|op| match op {
+            BodyOp::PerimeterChamfer {
+                top: false,
+                target_normal,
+                semantic: Some(FeatureSemantic::ExteriorChamfer),
+                ..
+            } => Some(*target_normal),
+            _ => None,
+        })
+        .expect("Studio 60 wedged bottom PerimeterChamfer");
+    assert!(top_chamfer_normal.is_none());
+    assert!(bottom_chamfer_normal.is_some());
 }
 
 #[test]

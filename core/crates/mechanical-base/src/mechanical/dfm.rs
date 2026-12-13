@@ -5,9 +5,13 @@ use super::rules::{JLC_DFM_VERSION, LEGACY_DFM_VERSION, body_process_record};
 use crate::case::readers::{
     BodyDetails, OpFeatureDetail as FeatureDetail, OpFeatureKind, RegionDetails,
 };
+use crate::geometry::{
+    ensure_ccw, ensure_cw, miter_offset_path, overlay_non_zero, tessellate_exact_ring,
+};
 use crate::geometry2d::{
-    bounds_min_distance, cross, distance, point_ring_distance, point_segment_distance,
-    points_bounds, ring_distance,
+    BooleanOverlayRule, FloatPath, aabbs_overlap, as_ccw, bounds_min_distance, cross, distance,
+    non_zero_difference, point_ring_distance, point_segment_distance, points_bounds, polygon_path,
+    polygon_within_contours, regular_polygon, ring_distance, shapes_ref_to_contours,
 };
 use crate::model::*;
 use boardstudio_contracts::{polygon_contains, polygon_signed_area};
@@ -15,6 +19,8 @@ use boardstudio_contracts::{polygon_contains, polygon_signed_area};
 pub const LEGACY_VERSION: &str = LEGACY_DFM_VERSION;
 pub const JLC_VERSION: &str = JLC_DFM_VERSION;
 const EPSILON: f64 = 1e-7;
+/// Minimum solid wall/floor/roof for blind magnet rails and pockets (mm).
+const MIN_MAGNET_BLIND_WALL_MM: f64 = 1.0;
 
 mod rules;
 pub use rules::DfmRuleSet;
@@ -96,22 +102,39 @@ fn bounds_can_narrow_web(a: (Vec2, Vec2), b: (Vec2, Vec2), web: f64) -> bool {
         || bounds_min_distance(a, b) >= web)
 }
 
+fn emit_case_finding(
+    findings: &mut Vec<Finding>,
+    part_id: &str,
+    code: &str,
+    feature: Option<&str>,
+    severity: Severity,
+    message: String,
+) {
+    let mut target_ids = vec![part_id.to_owned()];
+    let mut id = format!("mechanical:dfm:{code}:{part_id}");
+    if let Some(feature) = feature {
+        target_ids.push(feature.into());
+        id = format!("{id}:{feature}");
+    }
+    findings.push(Finding {
+        id,
+        severity,
+        scope: Scope::Case,
+        message,
+        target_ids,
+    });
+}
+
 impl BodyCheck<'_> {
     fn emit(&mut self, code: &str, feature: Option<&str>, severity: Severity, message: String) {
-        let part_id = &self.body.id;
-        let mut target_ids = vec![part_id.clone()];
-        let mut id = format!("mechanical:dfm:{code}:{part_id}");
-        if let Some(feature) = feature {
-            target_ids.push(feature.into());
-            id = format!("{id}:{feature}");
-        }
-        self.findings.push(Finding {
-            id,
+        emit_case_finding(
+            self.findings,
+            &self.body.id,
+            code,
+            feature,
             severity,
-            scope: Scope::Case,
             message,
-            target_ids,
-        });
+        );
     }
 
     fn minimum(
@@ -810,6 +833,7 @@ pub fn check_with_fixes(
         if body.role.is_soft_element() {
             continue;
         }
+        check_blind_ops_and_seats(body, &mut findings);
         let Some(process) = process(config, &body.id) else {
             continue;
         };
@@ -927,6 +951,567 @@ pub fn check_with_fixes(
         }
     }
     (findings, quick_fixes)
+}
+
+#[derive(Clone)]
+enum BlindOpShape {
+    Contours(Vec<Contour>),
+    Cone {
+        at: Vec2,
+        r_bottom: f64,
+        r_top: f64,
+        z_min: f64,
+        z_max: f64,
+    },
+}
+
+struct BlindLayeredOp<'a> {
+    id: &'a str,
+    z_min: f64,
+    z_max: f64,
+    min: Vec2,
+    max: Vec2,
+    add: bool,
+    shape: BlindOpShape,
+    blind: Option<(f64, bool)>,
+    is_receiver: bool,
+}
+
+fn blind_op_min_roof(op: &BodyOp) -> Option<(f64, bool)> {
+    let (semantic, is_cone) = match op {
+        BodyOp::SubtractPrism { semantic, .. } | BodyOp::SubtractCylinder { semantic, .. } => {
+            ((*semantic)?, false)
+        }
+        BodyOp::SubtractCone { semantic, .. } => ((*semantic)?, true),
+        _ => return None,
+    };
+    match semantic {
+        FeatureSemantic::MagnetRail | FeatureSemantic::MagnetPocket => {
+            Some((MIN_MAGNET_BLIND_WALL_MM, false))
+        }
+        FeatureSemantic::HeatSetInsert | FeatureSemantic::TappedHole => {
+            Some((super::joints::MIN_BLIND_ROOF_MM, is_cone))
+        }
+        FeatureSemantic::HeatSetInsertLead => Some((super::joints::MIN_BLIND_ROOF_MM, true)),
+        _ => None,
+    }
+}
+
+fn sample_exact_ring(ring: &ExactRing) -> Vec<Vec2> {
+    if let [RingSegment::Arc { center, ccw, .. }] = ring.segments.as_slice() {
+        return tessellate_exact_ring(
+            &ExactRing {
+                start: ring.start,
+                segments: vec![
+                    RingSegment::Arc {
+                        end: Vec2 {
+                            x: 2.0 * center.x - ring.start.x,
+                            y: 2.0 * center.y - ring.start.y,
+                        },
+                        center: *center,
+                        ccw: *ccw,
+                    },
+                    RingSegment::Arc {
+                        end: ring.start,
+                        center: *center,
+                        ccw: *ccw,
+                    },
+                ],
+            },
+            0.005,
+        );
+    }
+    tessellate_exact_ring(ring, 0.005)
+}
+
+fn circle_polygon(at: Vec2, radius: f64) -> Vec<Vec2> {
+    regular_polygon(at, radius, radius, 48, true)
+}
+
+fn as_cw(mut points: Vec<Vec2>) -> Vec<Vec2> {
+    if polygon_signed_area(&points) > 0.0 {
+        points.reverse();
+    }
+    points
+}
+
+fn orient_contours_near(contours: &[Contour], p_min: Vec2, p_max: Vec2) -> Vec<FloatPath> {
+    contours
+        .iter()
+        .filter(|c| {
+            !c.hole || {
+                let (h_min, h_max) = points_bounds(&c.points);
+                aabbs_overlap(h_min, h_max, p_min, p_max, 1e-3)
+            }
+        })
+        .map(|c| {
+            let path = polygon_path(&c.points);
+            if c.hole {
+                ensure_cw(&path)
+            } else {
+                ensure_ccw(&path)
+            }
+        })
+        .collect()
+}
+
+fn filter_contours_near(contours: &[Contour], p_min: Vec2, p_max: Vec2) -> Vec<Contour> {
+    contours
+        .iter()
+        .filter(|c| {
+            !c.hole || {
+                let (h_min, h_max) = points_bounds(&c.points);
+                aabbs_overlap(h_min, h_max, p_min, p_max, 1e-3)
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+fn contours_bounds(contours: &[Contour]) -> (Vec2, Vec2) {
+    crate::geometry2d::iter_bounds(
+        contours
+            .iter()
+            .filter(|c| !c.hole)
+            .flat_map(|c| c.points.iter().copied()),
+    )
+}
+
+fn lower_blind_layered_op(op: &BodyOp) -> Option<BlindLayeredOp<'_>> {
+    let blind = blind_op_min_roof(op);
+    let is_receiver = matches!(
+        op,
+        BodyOp::SubtractCylinder {
+            semantic: Some(
+                FeatureSemantic::HeatSetInsert
+                    | FeatureSemantic::HeatSetInsertLead
+                    | FeatureSemantic::TappedHole
+            ),
+            ..
+        } | BodyOp::SubtractCone {
+            semantic: Some(
+                FeatureSemantic::HeatSetInsert
+                    | FeatureSemantic::HeatSetInsertLead
+                    | FeatureSemantic::TappedHole
+            ),
+            ..
+        } | BodyOp::SubtractPrism {
+            semantic: Some(
+                FeatureSemantic::HeatSetInsert
+                    | FeatureSemantic::HeatSetInsertLead
+                    | FeatureSemantic::TappedHole
+            ),
+            ..
+        }
+    );
+    match op {
+        BodyOp::Extrude {
+            id,
+            outer,
+            holes,
+            z_min,
+            z_max,
+            ..
+        } => {
+            let outer_pts = as_ccw(sample_exact_ring(outer));
+            if outer_pts.len() < 3 {
+                return None;
+            }
+            let (min, max) = points_bounds(&outer_pts);
+            let mut contours = Vec::with_capacity(1 + holes.len());
+            contours.push(Contour {
+                points: outer_pts,
+                hole: false,
+            });
+            for hole in holes {
+                let pts = as_cw(sample_exact_ring(hole));
+                if pts.len() >= 3 {
+                    contours.push(Contour {
+                        points: pts,
+                        hole: true,
+                    });
+                }
+            }
+            Some(BlindLayeredOp {
+                id,
+                z_min: *z_min,
+                z_max: *z_max,
+                min,
+                max,
+                add: true,
+                shape: BlindOpShape::Contours(contours),
+                blind,
+                is_receiver,
+            })
+        }
+        BodyOp::UnionPrism {
+            id,
+            ring,
+            z_min,
+            z_max,
+            ..
+        }
+        | BodyOp::SubtractPrism {
+            id,
+            ring,
+            z_min,
+            z_max,
+            ..
+        } => {
+            let pts = as_ccw(sample_exact_ring(ring));
+            if pts.len() < 3 {
+                return None;
+            }
+            let (min, max) = points_bounds(&pts);
+            Some(BlindLayeredOp {
+                id,
+                z_min: *z_min,
+                z_max: *z_max,
+                min,
+                max,
+                add: matches!(op, BodyOp::UnionPrism { .. }),
+                shape: BlindOpShape::Contours(vec![Contour {
+                    points: pts,
+                    hole: false,
+                }]),
+                blind,
+                is_receiver,
+            })
+        }
+        BodyOp::UnionCylinder {
+            id,
+            at,
+            radius,
+            z_min,
+            z_max,
+            ..
+        }
+        | BodyOp::SubtractCylinder {
+            id,
+            at,
+            radius,
+            z_min,
+            z_max,
+            ..
+        } => {
+            if !radius.is_finite() || *radius <= 0.0 {
+                return None;
+            }
+            let pts = circle_polygon(*at, *radius);
+            let min = Vec2 {
+                x: at.x - radius,
+                y: at.y - radius,
+            };
+            let max = Vec2 {
+                x: at.x + radius,
+                y: at.y + radius,
+            };
+            Some(BlindLayeredOp {
+                id,
+                z_min: *z_min,
+                z_max: *z_max,
+                min,
+                max,
+                add: matches!(op, BodyOp::UnionCylinder { .. }),
+                shape: BlindOpShape::Contours(vec![Contour {
+                    points: pts,
+                    hole: false,
+                }]),
+                blind,
+                is_receiver,
+            })
+        }
+        BodyOp::SubtractCone {
+            id,
+            at,
+            r_bottom,
+            r_top,
+            z_min,
+            z_max,
+            ..
+        } => {
+            let r_max = r_bottom.max(*r_top);
+            if !r_max.is_finite() || r_max <= 0.0 {
+                return None;
+            }
+            Some(BlindLayeredOp {
+                id,
+                z_min: *z_min,
+                z_max: *z_max,
+                min: Vec2 {
+                    x: at.x - r_max,
+                    y: at.y - r_max,
+                },
+                max: Vec2 {
+                    x: at.x + r_max,
+                    y: at.y + r_max,
+                },
+                add: false,
+                shape: BlindOpShape::Cone {
+                    at: *at,
+                    r_bottom: *r_bottom,
+                    r_top: *r_top,
+                    z_min: *z_min,
+                    z_max: *z_max,
+                },
+                blind,
+                is_receiver,
+            })
+        }
+        BodyOp::StepRabbet {
+            id,
+            ring,
+            z_min,
+            z_max,
+            inset,
+            ..
+        } => {
+            let outer_pts = as_ccw(sample_exact_ring(ring));
+            if outer_pts.len() < 3 {
+                return None;
+            }
+            let outer_path = polygon_path(&outer_pts);
+            let inner_shapes = miter_offset_path(&outer_path, -inset.abs()).unwrap_or_default();
+            let cutter = if *inset > 0.0 {
+                if inner_shapes.is_empty() {
+                    vec![Contour {
+                        points: outer_pts,
+                        hole: false,
+                    }]
+                } else {
+                    let inner_paths: Vec<FloatPath> = inner_shapes.into_iter().flatten().collect();
+                    shapes_ref_to_contours(&overlay_non_zero(
+                        &vec![outer_path],
+                        &inner_paths,
+                        BooleanOverlayRule::Difference,
+                    ))
+                }
+            } else {
+                shapes_ref_to_contours(&inner_shapes)
+            };
+            if cutter.is_empty() {
+                return None;
+            }
+            let (min, max) = contours_bounds(&cutter);
+            Some(BlindLayeredOp {
+                id,
+                z_min: *z_min,
+                z_max: *z_max,
+                min,
+                max,
+                add: false,
+                shape: BlindOpShape::Contours(cutter),
+                blind,
+                is_receiver,
+            })
+        }
+        BodyOp::ClipPlane { .. }
+        | BodyOp::CrossBore { .. }
+        | BodyOp::PerimeterChamfer { .. }
+        | BodyOp::SubtractSlopedPocket { .. } => None,
+    }
+}
+
+fn bands_cover_footprint(
+    ops: &[BlindLayeredOp<'_>],
+    pocket: &[Vec2],
+    p_min: Vec2,
+    p_max: Vec2,
+    req_lo: f64,
+    req_hi: f64,
+    include_op: impl Fn(&BlindLayeredOp<'_>) -> bool,
+) -> bool {
+    let required = req_hi - req_lo;
+    if !required.is_finite() || required <= 0.0 {
+        return false;
+    }
+    let relevant: Vec<&BlindLayeredOp<'_>> = ops
+        .iter()
+        .filter(|op| {
+            include_op(op)
+                && op.z_max > req_lo + 1e-9
+                && op.z_min < req_hi - 1e-9
+                && aabbs_overlap(op.min, op.max, p_min, p_max, 1e-3)
+        })
+        .collect();
+    if !relevant.iter().any(|op| op.add) {
+        return false;
+    }
+    let mut zs = Vec::with_capacity(2 + relevant.len() * 2);
+    zs.push(req_lo);
+    zs.push(req_hi);
+    for op in &relevant {
+        zs.push(op.z_min.clamp(req_lo, req_hi));
+        zs.push(op.z_max.clamp(req_lo, req_hi));
+    }
+    zs.sort_by(f64::total_cmp);
+    let mut breakpoints = Vec::with_capacity(zs.len());
+    for z in zs {
+        if breakpoints.last().is_none_or(|&prev| z - prev > 1e-9) {
+            breakpoints.push(z);
+        }
+    }
+    let mut covered = 0.0;
+    for window in breakpoints.windows(2) {
+        let [b_lo, b_hi] = [window[0], window[1]];
+        let span = b_hi - b_lo;
+        if span <= 1e-9 {
+            continue;
+        }
+        let mid = 0.5 * (b_lo + b_hi);
+        let mut solid: Vec<Contour> = Vec::new();
+        for op in &relevant {
+            if op.z_min > mid || op.z_max < mid {
+                continue;
+            }
+            if op.add {
+                if let BlindOpShape::Contours(contours) = &op.shape {
+                    if solid.is_empty() {
+                        solid = filter_contours_near(contours, p_min, p_max);
+                    } else {
+                        let subj = orient_contours_near(&solid, p_min, p_max);
+                        let clip = orient_contours_near(contours, p_min, p_max);
+                        solid = shapes_ref_to_contours(&overlay_non_zero(
+                            &subj,
+                            &clip,
+                            BooleanOverlayRule::Union,
+                        ));
+                    }
+                }
+            } else if !solid.is_empty() {
+                match &op.shape {
+                    BlindOpShape::Contours(contours) => {
+                        solid = non_zero_difference(&solid, contours);
+                    }
+                    BlindOpShape::Cone {
+                        at,
+                        r_bottom,
+                        r_top,
+                        z_min,
+                        z_max,
+                    } => {
+                        let dz = z_max - z_min;
+                        if dz > 1e-9 {
+                            let r_at = |z: f64| {
+                                let t = ((z - z_min) / dz).clamp(0.0, 1.0);
+                                r_bottom + t * (r_top - r_bottom)
+                            };
+                            let r = r_at(b_lo.max(*z_min)).max(r_at(b_hi.min(*z_max)));
+                            if r > 1e-9 {
+                                let cone_poly = circle_polygon(*at, r);
+                                solid = non_zero_difference(
+                                    &solid,
+                                    &[Contour {
+                                        points: cone_poly,
+                                        hole: false,
+                                    }],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ok = !solid.is_empty() && polygon_within_contours(pocket, &solid);
+        if ok {
+            covered += span;
+        } else if span > 1e-6 {
+            return false;
+        }
+    }
+    covered + 1e-6 >= required
+}
+
+fn check_blind_ops_and_seats(body: &CaseBody, findings: &mut Vec<Finding>) {
+    if !body.ops.iter().any(|op| blind_op_min_roof(op).is_some()) {
+        return;
+    }
+    let mut layered = Vec::new();
+    for op in &body.ops {
+        if matches!(
+            op,
+            BodyOp::ClipPlane { .. }
+                | BodyOp::CrossBore { .. }
+                | BodyOp::PerimeterChamfer { .. }
+                | BodyOp::SubtractSlopedPocket { .. }
+        ) {
+            break;
+        }
+        if let Some(entry) = lower_blind_layered_op(op) {
+            layered.push(entry);
+        }
+    }
+    for op in &layered {
+        let Some((min_roof, is_lead)) = op.blind else {
+            continue;
+        };
+        let pocket_poly;
+        let pocket: &[Vec2] = match &op.shape {
+            BlindOpShape::Contours(contours) => &contours[0].points,
+            BlindOpShape::Cone {
+                at,
+                r_bottom,
+                r_top,
+                ..
+            } => {
+                pocket_poly = circle_polygon(*at, r_bottom.max(*r_top));
+                &pocket_poly
+            }
+        };
+        let (lo, hi) = (op.z_min, op.z_max);
+        let include_backing = |other: &BlindLayeredOp<'_>| !is_lead || !other.is_receiver;
+        let has_floor = bands_cover_footprint(
+            &layered,
+            pocket,
+            op.min,
+            op.max,
+            lo - min_roof,
+            lo,
+            include_backing,
+        );
+        let has_roof = bands_cover_footprint(
+            &layered,
+            pocket,
+            op.min,
+            op.max,
+            hi,
+            hi + min_roof,
+            include_backing,
+        );
+        let backing_ok = match body.role {
+            BodyRole::BottomCase => has_floor,
+            BodyRole::TopCase => has_roof,
+            _ => has_floor || has_roof,
+        };
+        if !backing_ok {
+            emit_case_finding(
+                findings,
+                &body.id,
+                "blind-roof",
+                Some(op.id),
+                Severity::Error,
+                format!(
+                    "Blind seat '{}' leaves insufficient solid roof (< {min_roof:.2} mm) across its footprint.",
+                    op.id
+                ),
+            );
+        }
+        if !bands_cover_footprint(&layered, pocket, op.min, op.max, lo, hi, |other| {
+            other.blind.is_none()
+        }) {
+            emit_case_finding(
+                findings,
+                &body.id,
+                "blind-containment",
+                Some(op.id),
+                Severity::Error,
+                format!(
+                    "Blind pocket '{}' ({lo:.2}..{hi:.2} mm) extends outside body stock without solid roof/floor containment.",
+                    op.id
+                ),
+            );
+        }
+    }
 }
 
 fn floor_dimension_for_part(

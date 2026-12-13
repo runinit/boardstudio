@@ -103,12 +103,27 @@ fn chamfer_shell_perimeter(
     }
     let op_base = if top { "chamfer:top" } else { "chamfer:bottom" };
     let body = &mut shell.body;
+    let target_normal = (!top).then_some(()).and_then(|_| {
+        body.ops.iter().rev().find_map(|op| match op {
+            BodyOp::ClipPlane { normal, .. }
+                if normal.z < -0.5 && normal.x.hypot(normal.y) > 1e-4 =>
+            {
+                let len = (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z).sqrt();
+                (len.is_finite() && len > 1e-9).then_some(Vec3 {
+                    x: normal.x / len,
+                    y: normal.y / len,
+                    z: normal.z / len,
+                })
+            }
+            _ => None,
+        })
+    });
     let id = unique_op_id_in_ops(&body.ops, op_base);
     body.ops.push(BodyOp::PerimeterChamfer {
         id,
         size,
         top,
-        target_normal: None,
+        target_normal,
         semantic: Some(FeatureSemantic::ExteriorChamfer),
     });
 }
