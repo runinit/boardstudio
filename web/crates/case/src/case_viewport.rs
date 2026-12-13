@@ -431,12 +431,30 @@ fn CaseViewportStage(
         },
     ));
 
+    // Interactive quality during an active scrub: skip the 2x2 supersample
+    // pass from the first preview tick until commit/cancel/settle returns it.
+    let scrub_active = preview_ctl
+        .map(|controller| controller.scrub_active())
+        .unwrap_or(false);
+    let interactive_bridge = bridge.clone();
+    use_effect(use_reactive((&scrub_active,), move |(scrub_active,)| {
+        if let Some(bridge) = interactive_bridge.as_ref() {
+            bridge.set_interactive(scrub_active);
+        }
+    }));
+
     // Clear any router-owned placement draft when Case unmounts so stale drafts
     // never survive teardown into another workspace or scope.
+    let drop_bridge = bridge.clone();
     use_drop(move || {
         placement.clear_silent();
         if let Some(preview) = preview_ctl {
             preview.cancel();
+        }
+        // Effects do not re-run after unmount, so clear the quality toggle
+        // explicitly; the renderer would otherwise keep skipping supersample.
+        if let Some(bridge) = drop_bridge.as_ref() {
+            bridge.set_interactive(false);
         }
     });
 

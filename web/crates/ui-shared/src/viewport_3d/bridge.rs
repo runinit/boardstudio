@@ -93,6 +93,10 @@ pub enum Viewport3dCommand {
     OrbitRight,
     View(CameraViewPreset),
     SetPose([f32; 7]),
+    /// Renderer quality toggle, not a camera move: while true the renderer
+    /// skips the 2x2 supersample pass (parametric slider scrubs), returning
+    /// to crisp frames when cleared.
+    SetInteractive(bool),
 }
 
 pub type Viewport3dDispatch = Rc<dyn Fn(Viewport3dCommand)>;
@@ -315,6 +319,12 @@ impl Viewport3dControlBridge {
 
     pub fn view(&self, preset: CameraViewPreset) -> bool {
         self.dispatch(Viewport3dCommand::View(preset))
+    }
+
+    /// Toggle the renderer's interactive-quality mode (no supersample pass
+    /// while true). Returns `false` when no viewport is mounted.
+    pub fn set_interactive(&self, interactive: bool) -> bool {
+        self.dispatch(Viewport3dCommand::SetInteractive(interactive))
     }
 
     /// Snapshot the active 3D viewport's live camera pose `[tx, ty, tz, yaw, pitch, distance, fov]`,

@@ -225,6 +225,12 @@ fn run_camera_command(
     if let Some(host) = host.borrow().as_ref() {
         match command {
             Viewport3dCommand::SetPose(pose) => host.restore_camera_pose(pose)?,
+            Viewport3dCommand::SetInteractive(interactive) => {
+                // Quality toggle, not a camera move: leave the morph and
+                // camera revisions untouched.
+                host.set_interactive(interactive)?;
+                return Ok(());
+            }
             other => viewport_command_action(other)(host)?,
         }
         morph_token.set(morph_token.get().wrapping_add(1));

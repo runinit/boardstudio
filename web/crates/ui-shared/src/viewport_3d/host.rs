@@ -1207,6 +1207,30 @@ mod host_tests {
     }
 
     #[test]
+    fn control_bridge_dispatches_interactive_quality_toggle() {
+        let bridge = Viewport3dControlBridge::new();
+        assert!(!bridge.set_interactive(true));
+
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let token = bridge.register({
+            let log = log.clone();
+            Rc::new(move |cmd| log.borrow_mut().push(cmd))
+        });
+        assert!(bridge.set_interactive(true));
+        assert!(bridge.set_interactive(false));
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                Viewport3dCommand::SetInteractive(true),
+                Viewport3dCommand::SetInteractive(false),
+            ]
+        );
+
+        bridge.unregister(token);
+        assert!(!bridge.set_interactive(true));
+    }
+
+    #[test]
     fn control_bridge_delegates_projection_pick_plane_and_camera_revision() {
         let bridge = Viewport3dControlBridge::new();
         assert_eq!(bridge.camera_revision(), 0);
