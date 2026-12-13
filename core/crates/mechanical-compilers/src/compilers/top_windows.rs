@@ -13,6 +13,7 @@
 //! Every cut lands as a tagged [`BodyOp::SubtractPrism`]; a bridged display
 //! roof over a framed bezel lands as a [`BodyOp::UnionPrism`].
 
+use crate::geometry2d::{as_ccw, outer_rings};
 use crate::mechanical::clearance::resolve_top_interfaces;
 use crate::mechanical::datums::{body_ops_z_span, body_z_span};
 use crate::mechanical::keepouts::edge_distance;
@@ -405,12 +406,7 @@ fn bridge_frame_holes(body_ir: &mut CaseIR, cover: &[Vec<Vec2>]) -> Option<Vec<V
     if cover.is_empty() {
         return None;
     }
-    let outers: Vec<Contour> = body_ir
-        .contours
-        .iter()
-        .filter(|c| !c.hole)
-        .cloned()
-        .collect();
+    let outers = outer_rings(&body_ir.contours);
     let hole_as_solids: Vec<Contour> = body_ir
         .contours
         .iter()
@@ -614,17 +610,6 @@ fn valid_interface(iface: &TopInterface) -> bool {
 
 fn cut_id(part: &Part, iface: &TopInterface, kind: &str) -> String {
     format!("top-{kind}:{}:{}", part.id, iface.id)
-}
-
-/// Normalize a board-space ring to counter-clockwise winding. Back-face parts
-/// mirror X through [`transform_part_points`], which flips the authored
-/// winding; [`crate::case::offset_polygon`] only dilates CCW rings, so an
-/// unnormalized mirror silently offsets to nothing.
-fn as_ccw(mut points: Vec<Vec2>) -> Vec<Vec2> {
-    if crate::model::polygon_signed_area(&points) < 0.0 {
-        points.reverse();
-    }
-    points
 }
 
 #[cfg(test)]

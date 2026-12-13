@@ -11,9 +11,8 @@ use crate::construction;
 use crate::mechanical::datums;
 use crate::mechanical::inputs;
 use crate::mechanical::keepouts::{KeepoutKind, KeepoutMap};
-use crate::mechanical::outline_prep::PlacementGeometry;
+use crate::mechanical::outline_prep::{self, BaseKeepouts, PlacementGeometry};
 use crate::mechanical::placement;
-use crate::mechanical::profiles::empty_assembly;
 use crate::mechanical::stack::{frame_dimensions_are_valid, resolve_profiles};
 use crate::mechanical::types::MechanicalResolver;
 use crate::model::*;
@@ -42,10 +41,10 @@ pub(super) fn select_effective_config(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_bezel_probe(
     resolver: &mut MechanicalResolver<'_>,
-    board: &Board,
     contours: &[Contour],
     frame_contours: Vec<Contour>,
     mut placement: PlacementGeometry,
+    base_keepouts: &BaseKeepouts,
     base_board_contours: Option<&[Contour]>,
     base_diagnostics: Vec<Finding>,
     mut proposals: Option<&mut placement::ClosureProposalCache>,
@@ -88,46 +87,54 @@ pub(super) fn run_bezel_probe(
             // without slicing into PCB corners.
             let closure_boss_r = 2.7 / 2.0 + placement::radial_wall(resolver.config);
             let extra = 2.0 * closure_boss_r + resolver.config.clearance.max(0.2) + 0.6;
-            // The speculative probe below resets the plate outline; keep the
-            // resolved plate (with switch cutouts) so a rejected expansion
-            // leaves no side effects.
-            let pre_probe_plate = resolver.result.plate_contours.clone();
-            let expanded_frame = resolver.resolve_frame_contours_with_offset(contours, extra);
-            // A recessed tray keeps its captive PCB-outline plate even when the
-            // bezel grows; every other architecture plates the expanded frame.
-            let expanded_plate = if let Some(base) = base_board_contours {
-                base.to_vec()
-            } else if compilers::is_monolithic_tray(resolver.config) {
-                contours.to_vec()
-            } else {
-                expanded_frame.clone()
-            };
-            let mut expanded_resolver = MechanicalResolver {
-                document: resolver.document,
-                config: resolver.config,
-                result: MechanicalAssembly {
-                    diagnostics: base_diagnostics,
-                    plate_contours: expanded_plate,
-                    ..empty_assembly(resolver.document.revision, contours)
-                },
-            };
-            let expanded_placement =
-                expanded_resolver.prepare_placement(board, contours, &expanded_frame);
-            let expanded_closures = placement::closures_with_cache(
-                expanded_resolver.config,
+            let mut expanded_diagnostics = base_diagnostics;
+            let mut expanded_blocked = resolver.result.generation_blocked;
+            let (expanded_frame, expanded_ok) = crate::mechanical::types::expand_frame_contours(
+                resolver.document,
+                resolver.config,
                 contours,
-                &expanded_resolver.result.plate_contours,
-                &expanded_placement.keepouts,
-                expanded_resolver.config.plate_to_pcb - expanded_placement.floor_z,
-                proposals,
+                extra,
+                &mut expanded_diagnostics,
+                &mut expanded_blocked,
             );
-            if expanded_closures.len() > initial.len() {
-                frame_contours = expanded_frame;
-                placement = expanded_placement;
-                floor_z = placement.floor_z;
-                resolver.result = expanded_resolver.result;
-            } else {
-                resolver.result.plate_contours = pre_probe_plate;
+            if expanded_ok {
+                // Keep the resolved switch cutouts on the probed plate so
+                // closure search and winning `plate_contours` match.
+                let mut expanded_plate = if let Some(base) = base_board_contours {
+                    base.to_vec()
+                } else {
+                    expanded_frame.clone()
+                };
+                expanded_plate.extend(
+                    resolver
+                        .result
+                        .plate_contours
+                        .iter()
+                        .filter(|contour| contour.hole)
+                        .cloned(),
+                );
+                let expanded_placement = outline_prep::apply_frame_ports(
+                    resolver.document,
+                    resolver.config,
+                    base_keepouts.clone(),
+                    &expanded_frame,
+                    &mut expanded_diagnostics,
+                );
+                let expanded_closures = placement::closures_with_cache(
+                    resolver.config,
+                    contours,
+                    &expanded_plate,
+                    &expanded_placement.keepouts,
+                    resolver.config.plate_to_pcb - expanded_placement.floor_z,
+                    proposals,
+                );
+                if expanded_closures.len() > initial.len() {
+                    frame_contours = expanded_frame;
+                    placement = expanded_placement;
+                    floor_z = placement.floor_z;
+                    resolver.result.diagnostics = expanded_diagnostics;
+                    resolver.result.plate_contours = expanded_plate;
+                }
             }
         }
     }
@@ -180,12 +187,12 @@ pub(super) fn seed_closure_and_suspension_mounts(
 ) -> ClosureSeedFlags {
     let gasket = effective_config.architecture.is_gasket();
     let sheet = construction::uses_sheet_bottom(effective_config);
-    let monolithic_tray = compilers::is_monolithic_tray(effective_config);
+    let tray = effective_config.architecture.is_tray();
     let precision_plate_mount = matches!(
         effective_config.architecture,
         EnclosureArchitecture::TopMount { .. } | EnclosureArchitecture::BottomMount { .. }
     );
-    if !gasket && !monolithic_tray && !precision_plate_mount {
+    if !gasket && !tray && !precision_plate_mount {
         result.suggested_mounts = placement::closures_with_cache(
             effective_config,
             contours,
@@ -217,7 +224,7 @@ pub(super) fn seed_closure_and_suspension_mounts(
     if effective_config.effective_closure_mounts().is_none()
         && !gasket
         && !sheet
-        && !monolithic_tray
+        && !tray
         && !precision_plate_mount
     {
         for closure in &result.suggested_mounts {
@@ -236,7 +243,6 @@ pub(super) fn seed_closure_and_suspension_mounts(
             .iter()
             .any(|entry| entry.kind == KeepoutKind::SwitchHousing)
     {
-        let tray = effective_config.architecture.is_tray();
         if tray {
             effective_config.mounts =
                 placement::tray_suspension_mounts(effective_config, contours, keepouts);

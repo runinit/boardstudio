@@ -789,12 +789,7 @@ pub(super) fn build_middle_frame(ctx: &CompileContext<'_>, out: &mut CompiledEnc
     let frame_z = ctx.datums.floor_z;
     let frame_thickness = config.plate_to_pcb - frame_z;
     let cavity_corner_radius = dfm::cavity_corner_radius(config, "middle-frame", frame_thickness);
-    let outer_only_raw: Vec<Contour> = ctx
-        .frame_contours
-        .iter()
-        .filter(|contour| !contour.hole)
-        .cloned()
-        .collect();
+    let outer_only_raw = outer_rings(ctx.frame_contours);
     let outer_contours =
         cnc_body_contours(config, revision, outer_only_raw, cavity_corner_radius, out);
     let mut holes = Vec::new();
@@ -1164,8 +1159,7 @@ pub(super) fn apply_opening_allowance(ctx: &CompileContext<'_>, out: &mut Compil
     out.generation_blocked |= staging.generation_blocked;
 }
 
-use crate::geometry::{BooleanOverlayRule, overlay_fixed_scale};
-use crate::geometry2d::{paths, shapes_ref_to_contours};
+use crate::geometry::BooleanOverlayRule;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlateMount {
@@ -1175,14 +1169,7 @@ pub(super) enum PlateMount {
     Integrated,
 }
 
-pub(super) fn profile_overlay(
-    subject: &[Contour],
-    clip: &[Contour],
-    rule: BooleanOverlayRule,
-) -> Result<Vec<Contour>, String> {
-    let shapes = overlay_fixed_scale(&paths(subject), &paths(clip), rule)?;
-    Ok(shapes_ref_to_contours(&shapes))
-}
+pub(super) use crate::geometry2d::overlay_contours as profile_overlay;
 
 pub(super) fn intersection(subject: &[Contour], clip: &[Contour]) -> Result<Vec<Contour>, String> {
     profile_overlay(subject, clip, BooleanOverlayRule::Intersect)
@@ -1198,9 +1185,7 @@ pub(super) fn clip_z(opening: &CaseOpening, lo: f64, hi: f64) -> Option<(f64, f6
     (hi > lo).then_some((lo, hi))
 }
 
-pub fn outer_rings(contours: &[Contour]) -> Vec<Contour> {
-    contours.iter().filter(|ring| !ring.hole).cloned().collect()
-}
+pub use crate::geometry2d::outer_rings;
 
 pub fn inset_windows(outer: &[Contour], inset: f64, id: &str) -> Result<Vec<Contour>, String> {
     let mut windows = Vec::new();

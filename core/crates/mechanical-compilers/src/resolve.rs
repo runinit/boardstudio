@@ -422,7 +422,6 @@ fn check_mounts_clearances_and_bosses(
 struct CompiledPhase {
     joints: Vec<joints::JointSpec>,
     extra_ports: Vec<ports::AutoPort>,
-    all_auto_ports: Vec<ports::AutoPort>,
     outer_shell_contours: Vec<Contour>,
     live_gasket: Option<LiveGasketContext>,
     live_magnetic_shell: Option<LiveMagneticShell>,
@@ -437,8 +436,6 @@ fn compile_architecture(
     let mut compiled = compilers::select_compiler(resolver.config).compile(ctx);
     compilers::attachments::compile_attachments(ctx, &mut compiled);
     let extra_ports = std::mem::take(&mut compiled.extra_ports);
-    let mut all_auto_ports = ctx.auto_openings.to_vec();
-    all_auto_ports.extend(extra_ports.iter().cloned());
     resolver.result.case.bodies = compiled.bodies;
     resolver.result.stack.extend(compiled.stack);
     resolver.result.diagnostics.extend(compiled.diagnostics);
@@ -469,7 +466,6 @@ fn compile_architecture(
     CompiledPhase {
         joints: compiled.joints,
         extra_ports,
-        all_auto_ports,
         outer_shell_contours: compiled.outer_shell_contours,
         live_gasket: compiled.live_gasket,
         live_magnetic_shell: compiled.live_magnetic_shell,
@@ -503,7 +499,7 @@ fn compile_joints_ports_and_modules(
     if !resolver.result.generation_blocked {
         ports::apply_ports(
             &mut resolver.result.case.bodies,
-            &compiled_phase.all_auto_ports,
+            ctx.auto_openings,
             &compiled_phase.extra_ports,
             &resolver.config.attachments.port_inserts,
             resolver.config,
@@ -871,14 +867,21 @@ fn resolve_pipeline(
     };
     let contours = resolved_outline.contours();
     let base_board_contours = resolved_outline.base_board_contours();
+    let base_keepouts = outline_prep::build_base_keepouts(&mut resolver, board, contours);
     let base_diagnostics = resolver.result.diagnostics.clone();
-    let placement = resolver.prepare_placement(board, contours, &frame_contours);
+    let placement = outline_prep::apply_frame_ports(
+        resolver.document,
+        resolver.config,
+        base_keepouts.clone(),
+        &frame_contours,
+        &mut resolver.result.diagnostics,
+    );
     let (frame_contours, placement, floor_z) = stages::run_bezel_probe(
         &mut resolver,
-        board,
         contours,
         frame_contours,
         placement,
+        &base_keepouts,
         base_board_contours,
         base_diagnostics,
         proposals.as_deref_mut(),

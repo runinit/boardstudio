@@ -138,8 +138,13 @@ pub(super) fn add_blind_closure_seats(
         || "Select a solid upper-shell process for the blind closure receivers.",
     )?;
     for mount in closures {
-        let (semantic, hardware) =
-            mounts::receiver_hardware(ctx.config, "top-case", mount.hole_diameter, 0.0, seat_depth);
+        let (semantic, hardware) = crate::mechanical::joints::receiver_hardware(
+            ctx.config,
+            "top-case",
+            mount.hole_diameter,
+            0.0,
+            seat_depth,
+        );
         if seat_depth < hardware.thread_diameter * 0.75 {
             return Err((
                 "blind-receiver",

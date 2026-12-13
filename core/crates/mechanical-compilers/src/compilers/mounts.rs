@@ -2,7 +2,7 @@
 use super::shared::{CompileContext, CompiledEnclosure, PlateMount, difference, intersection};
 use crate::mechanical::{
     clearance::overlaps_pcb,
-    joints::{JointHardwareSpec, JointKind, JointSpec},
+    joints::{JointKind, JointSpec, receiver_hardware},
     placement, rules,
 };
 use crate::model::*;
@@ -56,51 +56,6 @@ pub(super) fn outboard_mounts(
         }
     }
     Ok(mounts)
-}
-
-pub(super) fn receiver_hardware(
-    config: &MechanicalConfiguration,
-    body: &str,
-    hole: f64,
-    pass_thickness: f64,
-    seat_depth: f64,
-) -> (FeatureSemantic, JointHardwareSpec) {
-    let insert = &rules::CLOSURE_INSERT_PRESETS[if hole <= 2.4 {
-        0
-    } else if hole <= 2.8 {
-        2
-    } else {
-        5
-    }];
-    let thread = format!("M{} × {}", insert.thread_diameter, insert.pitch);
-    let heat_set = seat_depth >= INSERT_SEAT_DEPTH
-        && *rules::body_process_method(config, body) == PlateMethod::Printed
-        && crate::mechanical::dfm::process_profile(config, body)
-            != Some(ManufacturingProcessProfile::Jlc3dpSla);
-    let (semantic, pilot_diameter) = if heat_set {
-        (FeatureSemantic::HeatSetInsert, insert.insert_diameter)
-    } else {
-        (FeatureSemantic::TappedHole, insert.thread_diameter * 0.85)
-    };
-    (
-        semantic,
-        JointHardwareSpec {
-            designation: format!("{thread} socket head screw"),
-            thread,
-            thread_diameter: insert.thread_diameter,
-            pilot_diameter,
-            seat_depth,
-            head_diameter: hole * HEAD_DIAMETER_FACTOR,
-            head_height: HEAD_HEIGHT,
-            head_profile: ScrewHeadProfile::Flat,
-            screw_length: (pass_thickness + seat_depth - 0.5).floor(),
-            seat_lead: None,
-            seat_entry_z: None,
-            seat_semantic: None,
-            insert_length: None,
-            hardware_notes: None,
-        },
-    )
 }
 
 pub(super) fn default_plate_mount_diameter(
