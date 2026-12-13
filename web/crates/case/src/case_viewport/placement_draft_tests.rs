@@ -1,4 +1,4 @@
-use super::super::placement_session::build_regeneration_suggestions;
+use super::super::placement_session::{ConstructionFingerprint, build_regeneration_suggestions};
 use super::*;
 use crate::shared_viewer::{Viewport3dCommand, Viewport3dQueries};
 use boardstudio_application::Resolution;

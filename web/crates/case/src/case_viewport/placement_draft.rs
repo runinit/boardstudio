@@ -12,10 +12,9 @@
 //!   mode edits a second, ephemeral draft and commits it on pointer release.
 //! - `TransientViewSnapshot` camera + transient visibility capture & restore.
 
-#[allow(unused_imports)]
 pub(crate) use super::placement_session::{
-    ConstructionFingerprint, DraftCommitMode, PLACEMENT_COARSE_NUDGE_MM, PLACEMENT_FINE_NUDGE_MM,
-    PlacementApplyOutcome, PlacementDraftSession,
+    DraftCommitMode, PLACEMENT_COARSE_NUDGE_MM, PLACEMENT_FINE_NUDGE_MM, PlacementApplyOutcome,
+    PlacementDraftSession,
 };
 use super::placement_session::{commit_session, evaluate_freshness, open_session};
 use crate::case_gesture_math::validate_gasket_support_length;

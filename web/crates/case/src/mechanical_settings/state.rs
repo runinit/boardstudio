@@ -261,6 +261,7 @@ pub fn use_mechanical_settings(
     let request_sequence = case_state.request_sequence();
     let mut feedback = case_state.feedback();
     let hole = use_mounting_hole();
+    // Production mounts PlacementDraftController at the router (web/src/shell/router.rs), so this hook forwards the single loaded mounting-hole definition to it.
     let placement = try_use_context::<crate::case_viewport::PlacementDraftController>();
     use_effect(move || {
         if let (Some(placement), Some(definition)) = (placement, (hole.definition)()) {

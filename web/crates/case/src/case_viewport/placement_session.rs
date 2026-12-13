@@ -1,21 +1,37 @@
 //! Pure, non-Dioxus hardware placement draft session state and operations.
 
-use crate::case_gesture_math::*;
+use crate::case_gesture_math::{
+    move_gasket_support, move_magnetic_rail, rail_length_bounds, resize_gasket_support,
+    resize_magnetic_rail,
+};
 use crate::mechanical_settings::MountCollection as Collection;
 use crate::placement_types::PlacementStaleReason;
 use crate::runtime::Runtime;
 use crate::shared_viewer::TransientViewSnapshot;
 use boardstudio_application::{AcceptedSnapshot, EditResolver, Resolution, Scope, SnapshotToken};
-use boardstudio_core_mechanical::mechanical::gasket::*;
-use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::*;
+use boardstudio_core_mechanical::mechanical::gasket::{
+    current_straight_rail_run, straight_rail_runs,
+};
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+    MirrorPartner, PlacementDraft, PlacementEvaluation, PlacementEvaluator, PlacementItem,
+    PlacementObstacleKind,
+};
 use boardstudio_core_mechanical::mechanical::{
     MechanicalInputs,
     change::MechanicalTarget,
     edit::{MechanicalEditDisposition, preview_edits},
     resolve,
 };
-use boardstudio_model::model::*;
-use boardstudio_web_runtime::captured_case::*;
+use boardstudio_model::model::{
+    BoardContours, CaseClosureSpec, ClosureMount, Contour, EditOperation, EnclosureArchitecture,
+    ExteriorProfileSpec, MagneticRailAnchor, MechanicalAssembly, MechanicalBattery,
+    MechanicalConfiguration, MechanicalGasketSupport, MechanicalGasketTrack, ModularAttachments,
+    PartDefinition, PlateMethod, ProjectDoc, ResolvedMagneticRail, SceneDelta, Vec2,
+};
+use boardstudio_web_runtime::captured_case::{
+    captured_case_inputs_cached, effective_inputs_cached, live_clearance_snapshot_cached,
+    resolved_mechanical_cached,
+};
 use boardstudio_web_ui_shared::viewport_3d::HalfSceneIdentity;
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
@@ -89,7 +105,6 @@ pub(super) struct ResolvedSessionInputs {
     pub captured: Rc<(ProjectDoc, Arc<SceneDelta>)>,
     pub effective_inputs: Rc<MechanicalInputs>,
     pub evaluator: PlacementEvaluator,
-    pub mirror: Option<MirrorPartner>,
     pub companion_identity: Option<HalfSceneIdentity>,
 }
 
@@ -131,14 +146,13 @@ impl ResolvedSessionInputs {
             &captured.0,
             &effective_inputs.configuration,
         )
-        .with_mirror(mirror.clone())
+        .with_mirror(mirror)
         .with_mirror_snapshot(mirror_snapshot);
         Ok(Self {
             assembly,
             captured,
             effective_inputs,
             evaluator,
-            mirror,
             companion_identity,
         })
     }
@@ -165,8 +179,6 @@ pub(crate) struct PlacementDraftSession {
     pub tracks: Vec<MechanicalGasketTrack>,
     pub config: MechanicalConfiguration,
     pub part_references: BTreeMap<String, String>,
-    #[allow(dead_code)]
-    pub mirror: Option<MirrorPartner>,
     pub mirror_transform: Option<[f64; 16]>,
     pub companion_identity: Option<HalfSceneIdentity>,
     pub selected_id: Option<String>,
@@ -195,12 +207,8 @@ fn place_updated_gasket_supports(
     let current = current_gasket_supports(draft);
     for next in op(&current)? {
         let old = current.iter().find(|old| old.id == next.id);
-        if old.is_none_or(|old| changed(old, &next)) {
+        if next.id == item_id || old.is_none_or(|old| changed(old, &next)) {
             draft.place(PlacementItem::GasketSupport { support: next });
-        } else if next.id == item_id {
-            draft.place(PlacementItem::GasketSupport {
-                support: old.cloned().unwrap_or(next),
-            });
         }
     }
     Ok(())
@@ -243,7 +251,6 @@ impl PlacementDraftSession {
                 .filter(|part| !part.reference.trim().is_empty())
                 .map(|part| (part.id.clone(), part.reference.clone()))
                 .collect(),
-            mirror: inputs.mirror,
             mirror_transform: inputs.companion_identity.as_ref().map(|id| id.transform),
             companion_identity: inputs.companion_identity,
             selected_id: None,
