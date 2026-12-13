@@ -172,8 +172,62 @@ pub fn describe(document: &ProjectDoc, board_id: &str) -> Vec<PeripheralRequirem
 mod tests {
     use super::*;
     use crate::model::*;
-    use crate::test_support::*;
     use std::collections::BTreeMap;
+
+    fn board(id: &str, part_ids: Vec<String>, thickness: f64) -> Board {
+        Board {
+            id: id.into(),
+            name: id.into(),
+            outline_ids: vec![],
+            part_ids,
+            net_ids: vec![],
+            thickness,
+            traces: vec![],
+            vias: vec![],
+        }
+    }
+
+    fn part_full(
+        id: &str,
+        definition_id: &str,
+        reference: &str,
+        x: f64,
+        y: f64,
+        rotation: f64,
+        side: Side,
+    ) -> Part {
+        Part {
+            anchor: None,
+            id: id.into(),
+            definition_id: definition_id.into(),
+            reference: reference.into(),
+            pose: Pose2 {
+                at: Vec2 { x, y },
+                rotation,
+            },
+            side,
+            locked: None,
+            keycap: None,
+            outline: None,
+            properties: None,
+            generator_parameters: None,
+        }
+    }
+
+    fn definition(
+        id: &str,
+        kind: &str,
+        generator: Option<(&str, serde_json::Value)>,
+    ) -> PartDefinition {
+        let mut definition = serde_json::json!({
+            "id": id, "name": id, "kind": kind, "courtyard": [], "pads": []
+        });
+        if let Some((source, parameters)) = generator {
+            definition["generator"] =
+                serde_json::json!({ "source": source, "version": "1", "parameters": parameters });
+        }
+        serde_json::from_value(definition).unwrap()
+    }
     fn doc(source: &str, params: BTreeMap<String, serde_json::Value>) -> ProjectDoc {
         let mut d = ProjectDoc::empty("p", "p");
         d.definitions.push(definition(
