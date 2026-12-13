@@ -6,65 +6,6 @@
 //! buffers matching the `BodyInput.edgeStarts`/`edgeEnds` wire contract, so
 //! the renderer never runs extraction on the main thread for exact bodies.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
-
-/// Inline 64-bit Fx/SplitMix64 `BuildHasher` so the edge map needs zero new
-/// Cargo crates. The fixed seed keeps iteration deterministic for a given mesh.
-#[derive(Clone, Default)]
-struct FxBuildHasher;
-
-#[derive(Clone)]
-struct FxHasher(u64);
-
-impl BuildHasher for FxBuildHasher {
-    type Hasher = FxHasher;
-    fn build_hasher(&self) -> FxHasher {
-        FxHasher(0x51_7c_c1_b7_27_22_0a_95)
-    }
-}
-
-impl FxHasher {
-    fn add_word(&mut self, word: u64) {
-        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
-    }
-}
-
-impl Hasher for FxHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
-        for chunk in bytes.chunks(8) {
-            let mut word = 0u64;
-            for (i, &b) in chunk.iter().enumerate() {
-                word |= (b as u64) << (8 * i);
-            }
-            self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(K);
-        }
-        self.0 ^= bytes.len() as u64;
-    }
-    fn write_i32(&mut self, value: i32) {
-        self.add_word(value as u32 as u64);
-    }
-    fn write_u32(&mut self, value: u32) {
-        self.add_word(value as u64);
-    }
-    fn write_u64(&mut self, value: u64) {
-        self.add_word(value);
-    }
-    fn write_usize(&mut self, value: usize) {
-        self.add_word(value as u64);
-    }
-    fn finish(&self) -> u64 {
-        let mut z = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-}
-
-/// Quantize one coordinate to 0.1 µm. Covers ±214 m in `i32`; out-of-range
-/// CAD coordinates clamp to the extremes instead of wrapping.
 fn quantize_coord(value: f32) -> i32 {
     (value as f64 * 10000.0)
         .round()
@@ -100,8 +41,8 @@ pub(crate) fn extract_split(positions: &[f32]) -> (Vec<f32>, Vec<f32>) {
             [flat[6], flat[7], flat[8]],
         ]
     });
-    let mut edges: HashMap<([i32; 3], [i32; 3]), EdgeEntry, FxBuildHasher> =
-        HashMap::with_capacity_and_hasher(positions.len() / 6, FxBuildHasher);
+    let mut edges: boardstudio_cad::fx_hash::FxHashMap<([i32; 3], [i32; 3]), EdgeEntry> =
+        boardstudio_cad::fx_hash::fx_map_with_capacity(positions.len() / 6);
     for p in triangles {
         let a = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
         let b = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];

@@ -1,8 +1,8 @@
 //! Exact planar-wall cylindrical cross-bore subtraction (`BodyOp::CrossBore`).
 
 use super::geom::{
-    B_REP_EPS, eval_edge_use_point, orthonormal_frame, plane_basis, point_in_poly_2d, project_2d,
-    sample_ring_2d,
+    B_REP_EPS, eval_edge_use_point, orthonormal_frame, parity_inside, plane_basis, project_2d,
+    sample_ring_2d, segment_dist_2d,
 };
 use crate::layered::brep::{
     self, Edge, EdgeCurve, EdgeUse, Face, Point3, Region, Strip, Support, Topology, Vector3,
@@ -471,16 +471,6 @@ fn push_circle_edge(
     idx
 }
 
-fn parity_inside(p: [f64; 2], polys: &[Vec<[f64; 2]>]) -> bool {
-    let mut inside = false;
-    for poly in polys {
-        if point_in_poly_2d(p, poly) {
-            inside = !inside;
-        }
-    }
-    inside
-}
-
 /// Closed-form O(1) distance from `q` to a directed circle arc.
 ///
 /// `min_dist_to_face_2d` projects a planar face into its own orthonormal
@@ -652,19 +642,6 @@ fn min_dist_to_face_2d(
         }
     }
     best
-}
-
-fn segment_dist_2d(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let dx = b[0] - a[0];
-    let dy = b[1] - a[1];
-    let len2 = dx * dx + dy * dy;
-    if len2 == 0. {
-        return (q[0] - a[0]).hypot(q[1] - a[1]);
-    }
-    let t = (((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
-    let px = a[0] + t * dx;
-    let py = a[1] + t * dy;
-    (q[0] - px).hypot(q[1] - py)
 }
 
 fn bore_hits_round_face(
