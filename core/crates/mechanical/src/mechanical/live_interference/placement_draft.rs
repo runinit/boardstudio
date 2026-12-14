@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::battery_section::{BatteryVerticalSection, project_battery_section};
 use super::geometry::{evaluate, lower_peer, magnetic_target, peer_gaps, signed_gap};
 use super::lowering::{
     battery_keepout_and_band, magnet_pocket_geometry, magnetic_rail_geometry, support_points,
@@ -28,7 +29,15 @@ use super::types::{
 };
 use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds, scale};
 use crate::mechanical::battery_fit::{
-    BatteryBlockReason, BatteryFitResult, format_mm_for_violation,
+    BatteryBlockReason, BatteryFitContext, BatteryFitResult, BatteryObstacleQuery,
+    ObstaclePurposeVisitor, ObstacleVisitor, format_mm_for_violation,
+    obstacle_horizontal_clearance_mm, solve_battery_fit,
+};
+use crate::mechanical::battery_height_map::{
+    BatteryHeightMapJob, HeightMapResolution, HeightMapSampleKind, classify_fit,
+};
+use crate::mechanical::battery_search::{
+    BatterySearchOptions, BatterySearchOutcome, search_best_battery_placement,
 };
 use crate::mechanical::edit::{MechanicalIdentityLedger, apply_batch_with_ledger};
 use crate::mechanical::features;
@@ -896,7 +905,7 @@ impl PlacementDraft {
         }
     }
 
-    fn mount_collections(&self) -> Vec<MountCollection> {
+    pub(super) fn mount_collections(&self) -> Vec<MountCollection> {
         let mut collections = Vec::new();
         for candidate in &self.candidates {
             if let PlacementItem::Mount { collection, .. } = &candidate.item
@@ -908,7 +917,7 @@ impl PlacementDraft {
         collections
     }
 
-    fn mounts(&self, collection: MountCollection) -> Vec<Mount> {
+    pub(super) fn mounts(&self, collection: MountCollection) -> Vec<Mount> {
         self.candidates
             .iter()
             .filter_map(|candidate| match &candidate.item {
@@ -1603,6 +1612,103 @@ pub fn partner_unavailable_label(reason: &str) -> String {
     }
 }
 
+struct SavedDraftPeerSwap {
+    mounts: Vec<(Mount, MountCollection)>,
+    supports: Option<Vec<MechanicalGasketSupport>>,
+    magnetic_rails: Vec<ResolvedMagneticRail>,
+    retired_mounts: Vec<String>,
+}
+
+struct SnapshotQueryIgnoringRetired<'a> {
+    snapshot: &'a LiveClearanceSnapshot,
+    retired: &'a [String],
+}
+
+impl BatteryObstacleQuery for SnapshotQueryIgnoringRetired<'_> {
+    fn pcb_bottom(&self) -> f64 {
+        self.snapshot.pcb_bottom()
+    }
+
+    fn visit_overlaps(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstacleVisitor<'_>,
+    ) {
+        self.snapshot.visit_overlaps_with_purpose(
+            points,
+            bounds,
+            &mut |owner, kind, _, z_range| {
+                if !self.retired.iter().any(|id| id == owner) {
+                    visit(owner, kind, z_range);
+                }
+            },
+        );
+    }
+
+    fn visit_overlaps_with_purpose(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        visit: &mut ObstaclePurposeVisitor<'_>,
+    ) {
+        self.snapshot.visit_overlaps_with_purpose(
+            points,
+            bounds,
+            &mut |owner, kind, purpose, z_range| {
+                if !self.retired.iter().any(|id| id == owner) {
+                    visit(owner, kind, purpose, z_range);
+                }
+            },
+        );
+    }
+
+    fn min_obstacle_clearance_mm(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_range: (f64, f64),
+    ) -> f64 {
+        let mut best = f64::INFINITY;
+        for entry in &self.snapshot.keepouts {
+            if self.retired.iter().any(|id| id == &entry.owner) {
+                continue;
+            }
+            if let Some(d) = obstacle_horizontal_clearance_mm(
+                entry.kind,
+                entry.purpose,
+                &entry.points,
+                entry.bounds,
+                entry.circle,
+                entry.z_range,
+                points,
+                bounds,
+                self.snapshot.pcb_bottom,
+                z_range,
+                best,
+            ) {
+                best = best.min(d);
+                if best <= 0.0 {
+                    return 0.0;
+                }
+            }
+        }
+        best
+    }
+}
+
+fn split_mounts_by_collection(mounts: &[(Mount, MountCollection)]) -> (Vec<Mount>, Vec<Mount>) {
+    let mut suspension = Vec::new();
+    let mut closure = Vec::new();
+    for (mount, collection) in mounts {
+        match collection {
+            MountCollection::Suspension => suspension.push(mount.clone()),
+            MountCollection::Closure => closure.push(mount.clone()),
+        }
+    }
+    (suspension, closure)
+}
+
 /// Real-time evaluator for one accepted `(scope, revision)`.
 #[derive(Clone, Debug)]
 pub struct PlacementEvaluator {
@@ -2230,6 +2336,364 @@ impl PlacementEvaluator {
             )
     }
 
+    fn swap_draft_peers(&mut self, draft: &PlacementDraft) -> SavedDraftPeerSwap {
+        let collections = draft.mount_collections();
+        let mut mounts: Vec<(Mount, MountCollection)> = self
+            .snapshot
+            .mounts
+            .iter()
+            .filter(|(_, collection)| !collections.contains(collection))
+            .cloned()
+            .collect();
+        for collection in &collections {
+            mounts.extend(
+                draft
+                    .mounts(*collection)
+                    .into_iter()
+                    .map(|mount| (mount, *collection)),
+            );
+        }
+        let draft_supports: Vec<MechanicalGasketSupport> = draft.supports().cloned().collect();
+        // Mounts the draft removed or re-collected keep their old
+        // `ExistingHardware` keepouts; those are no longer obstacles.
+        let retired_mounts: Vec<String> = self
+            .snapshot
+            .mounts
+            .iter()
+            .map(|(mount, _)| mount.id.clone())
+            .filter(|id| !mounts.iter().any(|(mount, _)| mount.id == *id))
+            .collect();
+        let saved_mounts = std::mem::replace(&mut self.snapshot.mounts, mounts);
+        let saved_supports = (!draft_supports.is_empty())
+            .then(|| std::mem::replace(&mut self.snapshot.supports, draft_supports));
+        let draft_rails: Vec<ResolvedMagneticRail> =
+            draft.rails().map(|(rail, _)| rail.clone()).collect();
+        let saved_rails = std::mem::replace(&mut self.snapshot.magnetic_rails, draft_rails);
+        SavedDraftPeerSwap {
+            mounts: saved_mounts,
+            supports: saved_supports,
+            magnetic_rails: saved_rails,
+            retired_mounts,
+        }
+    }
+
+    fn restore_draft_peers(&mut self, saved: SavedDraftPeerSwap) {
+        self.snapshot.mounts = saved.mounts;
+        self.snapshot.magnetic_rails = saved.magnetic_rails;
+        if let Some(supports) = saved.supports {
+            self.snapshot.supports = supports;
+        }
+    }
+
+    fn controller_centroids(&self) -> Vec<Vec2> {
+        let mut seen = BTreeSet::new();
+        let mut centers = Vec::new();
+        for entry in &self.snapshot.keepouts {
+            if self
+                .labels
+                .owner(&entry.owner)
+                .is_some_and(|owner| owner.controller)
+                && !entry.points.is_empty()
+                && seen.insert(entry.owner.clone())
+            {
+                let inv = 1.0 / entry.points.len() as f64;
+                centers.push(Vec2 {
+                    x: entry.points.iter().map(|p| p.x).sum::<f64>() * inv,
+                    y: entry.points.iter().map(|p| p.y).sum::<f64>() * inv,
+                });
+            }
+        }
+        centers
+    }
+
+    /// Evaluates feasible candidate placements against draft peers and full
+    /// draft validation (Plan 09 Phase 3A/3B), returning ranked candidates only
+    /// when both the battery and all previously clear draft/partner items remain valid.
+    pub fn find_best_battery_placement(
+        &mut self,
+        draft: &PlacementDraft,
+        options: &BatterySearchOptions,
+        known_cable_route: Option<&dyn Fn(&MechanicalBattery) -> Option<f64>>,
+    ) -> BatterySearchOutcome {
+        let baseline_blocked_peers: BTreeSet<String> = self
+            .evaluate_draft(draft)
+            .into_iter()
+            .filter(|eval| eval.item_id != BATTERY_ITEM_ID && !eval.is_clear())
+            .map(|eval| eval.item_id)
+            .collect();
+
+        let peer_swap = self.swap_draft_peers(draft);
+        let outcome = match (
+            self.snapshot.config.as_ref(),
+            self.snapshot.battery_fit_context.as_ref(),
+        ) {
+            (Some(config), Some(fit_ctx)) => {
+                let outer_contours = if self.snapshot.outer.is_empty() {
+                    &self.snapshot.base_rings
+                } else {
+                    &self.snapshot.outer
+                };
+                let (mounts, closure_mounts) = split_mounts_by_collection(&self.snapshot.mounts);
+                let controllers = self.controller_centroids();
+                let ctx = BatteryFitContext {
+                    config,
+                    nominal_floor_z: fit_ctx.nominal_floor_z,
+                    occupied_floor_z: fit_ctx.occupied_floor_z,
+                    min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
+                    board_contours: &self.snapshot.base_rings,
+                    base_board_contours: fit_ctx.base_board_contours.as_deref(),
+                    frame_bounds: fit_ctx.frame_bounds,
+                    outer_contours,
+                    mounts: &mounts,
+                    closure_mounts: &closure_mounts,
+                    gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture)
+                        .is_some(),
+                    occupied_bands: &fit_ctx.occupied_bands,
+                };
+                let query = SnapshotQueryIgnoringRetired {
+                    snapshot: &self.snapshot,
+                    retired: &peer_swap.retired_mounts,
+                };
+                search_best_battery_placement(
+                    &ctx,
+                    &query,
+                    options,
+                    &controllers,
+                    known_cable_route,
+                )
+            }
+            _ => BatterySearchOutcome {
+                best: None,
+                finalists: Vec::new(),
+                stats: Default::default(),
+            },
+        };
+        self.restore_draft_peers(peer_swap);
+
+        let mut validated = Vec::with_capacity(outcome.finalists.len());
+        for cand in outcome.finalists {
+            let mut candidate_draft = draft.clone();
+            candidate_draft.place(PlacementItem::Battery {
+                battery: cand.battery.clone(),
+            });
+            let evals = self.evaluate_draft(&candidate_draft);
+            let battery_clear = evals
+                .iter()
+                .find(|eval| eval.item_id == BATTERY_ITEM_ID)
+                .is_some_and(PlacementEvaluation::is_clear);
+            let peers_clear = evals.iter().all(|eval| {
+                eval.item_id == BATTERY_ITEM_ID
+                    || eval.is_clear()
+                    || baseline_blocked_peers.contains(&eval.item_id)
+            });
+            if battery_clear && peers_clear {
+                validated.push(cand);
+            }
+        }
+        let best = validated.first().cloned();
+        BatterySearchOutcome {
+            best,
+            finalists: validated,
+            stats: outcome.stats,
+        }
+    }
+
+    /// Starts an incremental off-pointer height-map job at the active battery's
+    /// locked yaw and local exit across `snapshot.base_rings`.
+    pub fn start_battery_height_map(
+        &self,
+        draft: &PlacementDraft,
+        resolution: HeightMapResolution,
+    ) -> Option<BatteryHeightMapJob> {
+        let battery = draft.battery()?;
+        let accepted_height_mm = self.snapshot.accepted_enclosure_height_mm()?;
+        Some(BatteryHeightMapJob::new(
+            &self.snapshot.base_rings,
+            battery.clone(),
+            accepted_height_mm,
+            resolution,
+        ))
+    }
+
+    /// Advances `job` by up to `max_samples` centers against the draft's current
+    /// peer mounts/supports/rails and returns `true` while batches remain.
+    pub fn step_battery_height_map(
+        &mut self,
+        draft: &PlacementDraft,
+        job: &mut BatteryHeightMapJob,
+        max_samples: usize,
+    ) -> bool {
+        let accepted_height_mm = job.accepted_height_mm();
+        let peer_swap = self.swap_draft_peers(draft);
+        let base_swapped_mounts = self.snapshot.mounts.clone();
+        let orig_stack_range = self.snapshot.stack_range;
+        let orig_active_floor_z = self.snapshot.active_floor_z;
+        let orig_shell_floor = self.snapshot.magnetic_shell.as_ref().map(|s| s.floor);
+        let orig_shell_roof = self.snapshot.magnetic_shell.as_ref().map(|s| s.roof);
+        let orig_tower_floor = self
+            .snapshot
+            .magnetic_shell
+            .as_ref()
+            .and_then(|s| s.gasket_tower.as_ref().map(|t| t.z_band.0));
+        let (mounts, closure_mounts) = split_mounts_by_collection(&base_swapped_mounts);
+        let retired = &peer_swap.retired_mounts;
+        let more = if self.snapshot.config.is_some() && self.snapshot.battery_fit_context.is_some()
+        {
+            job.step_batch(max_samples, |cand| {
+                let (config, fit_ctx) = match (
+                    self.snapshot.config.as_ref(),
+                    self.snapshot.battery_fit_context.as_ref(),
+                ) {
+                    (Some(c), Some(f)) => (c, f),
+                    _ => return HeightMapSampleKind::Blocked,
+                };
+                let outer_contours = if self.snapshot.outer.is_empty() {
+                    &self.snapshot.base_rings
+                } else {
+                    &self.snapshot.outer
+                };
+                let ctx = BatteryFitContext {
+                    config,
+                    nominal_floor_z: fit_ctx.nominal_floor_z,
+                    occupied_floor_z: fit_ctx.occupied_floor_z,
+                    min_pocket_floor_mm: fit_ctx.min_pocket_floor_mm,
+                    board_contours: &self.snapshot.base_rings,
+                    base_board_contours: fit_ctx.base_board_contours.as_deref(),
+                    frame_bounds: fit_ctx.frame_bounds,
+                    outer_contours,
+                    mounts: &mounts,
+                    closure_mounts: &closure_mounts,
+                    gasket_mode: crate::mechanical::gasket::GasketSpec::of(&config.architecture)
+                        .is_some(),
+                    occupied_bands: &fit_ctx.occupied_bands,
+                };
+                let fit = {
+                    let query = SnapshotQueryIgnoringRetired {
+                        snapshot: &self.snapshot,
+                        retired,
+                    };
+                    solve_battery_fit(&ctx, Some(cand), &query)
+                };
+                let has_extra_blocker = {
+                    if let Some(config) = self.snapshot.config.as_ref() {
+                        let pcb_bottom = self.snapshot.pcb_bottom;
+                        if fit.floor_z.is_finite() {
+                            self.snapshot.active_floor_z = Some(fit.floor_z);
+                            for (mount, collection) in &mut self.snapshot.mounts {
+                                adjust_mount_for_floor(
+                                    mount,
+                                    *collection,
+                                    config,
+                                    pcb_bottom,
+                                    fit.floor_z,
+                                );
+                            }
+                        }
+                        if fit.deepest_bottom_z.is_finite()
+                            && fit.enclosure_top_z.is_finite()
+                            && fit.enclosure_top_z > fit.deepest_bottom_z
+                        {
+                            self.snapshot.stack_range = (fit.deepest_bottom_z, fit.enclosure_top_z);
+                        }
+                        if let Some(shell) = self.snapshot.magnetic_shell.as_mut() {
+                            if fit.floor_z.is_finite() && fit.floor_z < shell.seam {
+                                shell.floor = fit.floor_z;
+                            }
+                            if fit.enclosure_top_z.is_finite() && fit.enclosure_top_z > shell.seam {
+                                shell.roof = fit.enclosure_top_z;
+                            }
+                            if let Some(tower) = shell.gasket_tower.as_mut()
+                                && fit.floor_z.is_finite()
+                                && fit.floor_z < tower.z_band.1
+                            {
+                                tower.z_band.0 = fit.floor_z;
+                            }
+                        }
+                    }
+                    let hits = evaluate(
+                        &self.snapshot,
+                        &DragTarget::Battery {
+                            battery: cand.clone(),
+                        },
+                        &[],
+                    );
+                    self.snapshot.mounts.clone_from(&base_swapped_mounts);
+                    self.snapshot.stack_range = orig_stack_range;
+                    self.snapshot.active_floor_z = orig_active_floor_z;
+                    if let Some(shell) = self.snapshot.magnetic_shell.as_mut() {
+                        if let Some(floor) = orig_shell_floor {
+                            shell.floor = floor;
+                        }
+                        if let Some(roof) = orig_shell_roof {
+                            shell.roof = roof;
+                        }
+                        if let (Some(floor), Some(tower)) =
+                            (orig_tower_floor, shell.gasket_tower.as_mut())
+                        {
+                            tower.z_band.0 = floor;
+                        }
+                    }
+                    hits.iter().any(|hit| {
+                        !hit.near
+                            && !(hit.kind == LiveBlockerKind::Component
+                                && retired.contains(&hit.blocker_id))
+                    })
+                };
+                classify_fit(&fit, has_extra_blocker, accepted_height_mm)
+            })
+        } else {
+            false
+        };
+        self.restore_draft_peers(peer_swap);
+        more
+    }
+
+    /// Projects the contextual vertical cross section for the active battery item.
+    pub fn project_battery_section(
+        &self,
+        draft: &PlacementDraft,
+        evaluation: &PlacementEvaluation,
+    ) -> Option<BatteryVerticalSection> {
+        project_battery_section(
+            &self.snapshot,
+            draft,
+            evaluation,
+            evaluation.battery_fit.as_ref(),
+            &|owner_id, kind| {
+                let label = self.labels.owner(owner_id);
+                match kind {
+                    KeepoutKind::HotswapSocket => {
+                        label.and_then(|o| o.name.as_deref()).map_or_else(
+                            || format!("hotswap socket ({owner_id})"),
+                            |n| format!("{n} ({owner_id})"),
+                        )
+                    }
+                    KeepoutKind::SwitchPin
+                    | KeepoutKind::SwitchHousing
+                    | KeepoutKind::SwitchCutout => {
+                        format!("switch ({owner_id})")
+                    }
+                    KeepoutKind::PortAccessCorridor => label
+                        .and_then(|o| o.port.clone())
+                        .unwrap_or_else(|| "port opening".to_owned()),
+                    KeepoutKind::Stabilizer => format!("stabilizer ({owner_id})"),
+                    KeepoutKind::ComponentBody | KeepoutKind::ModuleVolume => {
+                        if label.is_some_and(|o| o.controller) {
+                            format!("controller ({owner_id})")
+                        } else {
+                            label
+                                .and_then(|o| o.name.clone())
+                                .unwrap_or_else(|| owner_id.to_owned())
+                        }
+                    }
+                    KeepoutKind::ExistingHardware => format!("hardware ({owner_id})"),
+                    KeepoutKind::KeycapEnvelope => format!("keycap ({owner_id})"),
+                    KeepoutKind::BatteryAndCable => "battery".to_owned(),
+                }
+            },
+        )
+    }
+
     /// Evaluates every draft item against the snapshot and its draft siblings.
     pub fn evaluate_draft(&mut self, draft: &PlacementDraft) -> Vec<PlacementEvaluation> {
         let closures_materializing = self.draft_materializes_unauthored_closures(draft, None);
@@ -2268,38 +2732,7 @@ impl PlacementEvaluator {
                     ..
                 }
             );
-        let collections = draft.mount_collections();
-        let mut mounts: Vec<(Mount, MountCollection)> = self
-            .snapshot
-            .mounts
-            .iter()
-            .filter(|(_, collection)| !collections.contains(collection))
-            .cloned()
-            .collect();
-        for collection in &collections {
-            mounts.extend(
-                draft
-                    .mounts(*collection)
-                    .into_iter()
-                    .map(|mount| (mount, *collection)),
-            );
-        }
-        let draft_supports: Vec<MechanicalGasketSupport> = draft.supports().cloned().collect();
-        // Mounts the draft removed or re-collected keep their old
-        // `ExistingHardware` keepouts; those are no longer obstacles.
-        let retired: Vec<String> = self
-            .snapshot
-            .mounts
-            .iter()
-            .map(|(mount, _)| mount.id.clone())
-            .filter(|id| !mounts.iter().any(|(mount, _)| mount.id == *id))
-            .collect();
-        let saved_mounts = std::mem::replace(&mut self.snapshot.mounts, mounts);
-        let saved_supports = (!draft_supports.is_empty())
-            .then(|| std::mem::replace(&mut self.snapshot.supports, draft_supports));
-        let draft_rails: Vec<ResolvedMagneticRail> =
-            draft.rails().map(|(rail, _)| rail.clone()).collect();
-        let saved_rails = std::mem::replace(&mut self.snapshot.magnetic_rails, draft_rails);
+        let peer_swap = self.swap_draft_peers(draft);
         let swapped = draft
             .battery()
             .filter(|battery| self.snapshot.battery.as_ref() != Some(*battery))
@@ -2345,7 +2778,8 @@ impl PlacementEvaluator {
         let mut obstacles: Vec<PlacementObstacle> = hits
             .into_iter()
             .filter(|hit| {
-                !(hit.kind == LiveBlockerKind::Component && retired.contains(&hit.blocker_id))
+                !(hit.kind == LiveBlockerKind::Component
+                    && peer_swap.retired_mounts.contains(&hit.blocker_id))
             })
             .map(|hit| {
                 Self::attribute_on(&self.labels, &self.snapshot, &self.board_id, eval_item, hit)
@@ -2399,14 +2833,10 @@ impl PlacementEvaluator {
         {
             obstacles.push(hit);
         }
-        self.snapshot.mounts = saved_mounts;
-        self.snapshot.magnetic_rails = saved_rails;
         if let Some(saved) = saved_battery {
             self.restore_battery(saved);
         }
-        if let Some(supports) = saved_supports {
-            self.snapshot.supports = supports;
-        }
+        self.restore_draft_peers(peer_swap);
         let partner_source = if materializing_linked_rigid_closure {
             eval_item
         } else {

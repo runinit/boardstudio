@@ -9,8 +9,8 @@ pub use boardstudio_core_mechanical_base::mechanical::{
     sloped_plane_for_battery,
 };
 pub use boardstudio_core_mechanical_base::mechanical::{
-    battery_fit, datums, dfm, foam, joints, keepouts, outline_prep, part_geometry, placement,
-    ports, profiles, stack, tilt, types,
+    battery_fit, battery_height_map, battery_search, datums, dfm, foam, joints, keepouts,
+    outline_prep, part_geometry, placement, ports, profiles, stack, tilt, types,
 };
 pub use boardstudio_core_mechanical_compilers::gasket::magnetic_rail_disc_centers;
 pub use boardstudio_core_mechanical_compilers::{

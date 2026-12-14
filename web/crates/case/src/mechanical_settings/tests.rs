@@ -3838,6 +3838,8 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
         gasket_clearance_mm: 0.3,
         limiting_obstacles: Vec::new(),
         findings: Vec::new(),
+        pocket_floor_stock_mm: None,
+        resolved_underside_plane: None,
     };
     let eval_with = |fit: Option<BatteryFitResult>, obstacles: Vec<PlacementObstacle>| {
         vec![PlacementEvaluation {
@@ -4175,6 +4177,8 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
                     additional_mm: raw_add,
                 }),
             }],
+            pocket_floor_stock_mm: None,
+            resolved_underside_plane: None,
         };
         let evals = vec![PlacementEvaluation {
             item_id: BATTERY_ITEM_ID.into(),
@@ -4227,6 +4231,8 @@ fn sandwich_spacer_summary_rounds_up_to_nearest_tenth_mm() {
                 additional_mm: 0.1,
             }),
         }],
+        pocket_floor_stock_mm: None,
+        resolved_underside_plane: None,
     };
     let occ_evals = vec![PlacementEvaluation {
         item_id: BATTERY_ITEM_ID.into(),

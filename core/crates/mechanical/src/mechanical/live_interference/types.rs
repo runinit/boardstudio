@@ -1,6 +1,6 @@
 use super::super::battery_fit::{
     BatteryFitContext, BatteryFitResult, BatteryObstacleQuery, ObstaclePurposeVisitor,
-    ObstacleVisitor, solve_battery_fit,
+    ObstacleVisitor, obstacle_horizontal_clearance_mm, solve_battery_fit,
 };
 use super::super::keepouts::{KeepoutKind, compiled_mount_z_band_with_closure_mode, mount_z_band};
 use crate::mechanical::tilt::SlopedUnderside;
@@ -147,6 +147,36 @@ impl BatteryObstacleQuery for LiveClearanceSnapshot {
                 visit(&entry.owner, entry.kind, entry.purpose, entry.z_range);
             }
         }
+    }
+
+    fn min_obstacle_clearance_mm(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_range: (f64, f64),
+    ) -> f64 {
+        let mut best = f64::INFINITY;
+        for entry in &self.keepouts {
+            if let Some(d) = obstacle_horizontal_clearance_mm(
+                entry.kind,
+                entry.purpose,
+                &entry.points,
+                entry.bounds,
+                entry.circle,
+                entry.z_range,
+                points,
+                bounds,
+                self.pcb_bottom,
+                z_range,
+                best,
+            ) {
+                best = best.min(d);
+                if best <= 0.0 {
+                    return 0.0;
+                }
+            }
+        }
+        best
     }
 }
 

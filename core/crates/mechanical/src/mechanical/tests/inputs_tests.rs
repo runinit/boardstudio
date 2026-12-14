@@ -899,9 +899,20 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
         },
     )
     .unwrap();
-    let stored = doc.mechanical.as_ref().unwrap();
+    let before_move = effective_inputs(&doc, &[], &target)
+        .unwrap()
+        .configuration
+        .battery
+        .unwrap();
+    let stored = doc.mechanical.as_mut().unwrap();
     assert!(stored.battery.is_none());
     assert_eq!(stored.battery_height(), 0.0);
+    // `SetDimension` materializes Tray suspension standoffs at the board's current
+    // position when leaving Auto; shifting parts in tests must also translate those
+    // stored mounts so max-clearance ranking sees the same board-relative layout.
+    for mount in &mut stored.mounts {
+        mount.at.x += 20.;
+    }
     for part in &mut doc.parts {
         part.pose.at.x += 20.;
     }
@@ -910,7 +921,15 @@ fn unrelated_edits_leave_wireless_battery_placement_derived() {
         .configuration
         .battery
         .unwrap();
-    assert!((moved.at.x - first.at.x - 20.).abs() < 0.001);
+    assert!(
+        (moved.at.x - before_move.at.x - 20.).abs() < 0.001,
+        "before_move={before_move:?}, moved={moved:?}"
+    );
+    assert!(
+        (moved.at.y - before_move.at.y).abs() < 0.001,
+        "before_move={before_move:?}, moved={moved:?}"
+    );
+    assert!(first.size.z > 0.0 && moved.at.x > first.at.x + 10.0);
 }
 
 #[test]

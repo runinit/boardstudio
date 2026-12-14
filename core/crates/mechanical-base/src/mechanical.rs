@@ -6,6 +6,8 @@ pub use change::{MechanicalChange, MechanicalEdit, MechanicalTarget};
 
 pub mod battery;
 pub mod battery_fit;
+pub mod battery_height_map;
+pub mod battery_search;
 pub mod clearance;
 pub mod datums;
 pub mod dfm;

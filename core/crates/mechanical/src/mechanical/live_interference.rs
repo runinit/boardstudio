@@ -11,6 +11,7 @@
 use crate::mechanical::inputs::MechanicalInputs;
 use crate::model::*;
 
+pub mod battery_section;
 mod geometry;
 mod lowering;
 pub mod placement_draft;
@@ -18,6 +19,11 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 mod types;
+
+pub use battery_section::{
+    BatteryVerticalSection, OffCutObstacle, SectionCutLine, SectionObstacle, SectionObstacleRole,
+    SectionSandwichLayer, clip_polygon_to_line, project_battery_section,
+};
 
 #[cfg(test)]
 use boardstudio_model::mechanical::change::MountCollection;

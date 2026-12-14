@@ -8,7 +8,10 @@ use super::{
     tilt::{ResolvedUnderside, SlopedUnderside},
 };
 use crate::{
-    geometry2d::{contour_bounds, inside_outline, points_bounds, polygon_within_contours},
+    geometry2d::{
+        bounds_min_distance, contour_bounds, inside_outline, point_ring_distance, points_bounds,
+        polygon_distance, polygon_within_contours,
+    },
     model::*,
 };
 use boardstudio_contracts::polygon_contains;
@@ -164,6 +167,62 @@ pub trait BatteryObstacleQuery {
             .into_iter()
             .next()
     }
+
+    /// Minimum horizontal clearance (mm) from `points` to the nearest non-battery
+    /// obstacle intersecting `z_range` (or protected underside obstacle), or
+    /// `f64::INFINITY` when none applies. Returns `0.0` on overlap.
+    fn min_obstacle_clearance_mm(
+        &self,
+        _points: &[Vec2],
+        _bounds: (Vec2, Vec2),
+        _z_range: (f64, f64),
+    ) -> f64 {
+        f64::INFINITY
+    }
+}
+
+/// Shared single-obstacle horizontal clearance helper used by [`KeepoutMap`]
+/// and `LiveClearanceSnapshot`. Returns `None` when the entry is excluded,
+/// Z-disjoint, or already beyond `best_so_far`.
+#[allow(clippy::too_many_arguments)]
+pub fn obstacle_horizontal_clearance_mm(
+    kind: KeepoutKind,
+    purpose: ObstaclePurpose,
+    entry_points: &[Vec2],
+    entry_bounds: (Vec2, Vec2),
+    entry_circle: Option<(Vec2, f64)>,
+    entry_z_range: (f64, f64),
+    points: &[Vec2],
+    bounds: (Vec2, Vec2),
+    pcb_bottom: f64,
+    z_range: (f64, f64),
+    best_so_far: f64,
+) -> Option<f64> {
+    if kind == KeepoutKind::BatteryAndCable
+        || (kind == KeepoutKind::ExistingHardware && entry_circle.is_some())
+        || points.is_empty()
+    {
+        return None;
+    }
+    let relevant = (entry_z_range.0 < z_range.1 - 1e-6 && entry_z_range.1 > z_range.0 + 1e-6)
+        || is_protected_underside_access(kind, purpose, entry_z_range, pcb_bottom, z_range.0);
+    if !relevant {
+        return None;
+    }
+    if best_so_far.is_finite() && bounds_min_distance(bounds, entry_bounds) >= best_so_far {
+        return None;
+    }
+    if let Some((at, radius)) = entry_circle {
+        if polygon_contains(points, at) {
+            Some(0.0)
+        } else {
+            Some((point_ring_distance(at, points) - radius).max(0.0))
+        }
+    } else if entry_points.is_empty() {
+        None
+    } else {
+        Some(polygon_distance(points, entry_points))
+    }
 }
 
 /// Returns true when a protected underside obstacle or access corridor lies
@@ -285,6 +344,36 @@ impl BatteryObstacleQuery for KeepoutMap {
             true
         });
     }
+    fn min_obstacle_clearance_mm(
+        &self,
+        points: &[Vec2],
+        bounds: (Vec2, Vec2),
+        z_range: (f64, f64),
+    ) -> f64 {
+        let pcb_bottom = self.pcb_bottom();
+        let mut best = f64::INFINITY;
+        for entry in self.entries() {
+            if let Some(d) = obstacle_horizontal_clearance_mm(
+                entry.kind,
+                entry.purpose,
+                &entry.points,
+                entry.bounds,
+                entry.circle,
+                entry.z_range,
+                points,
+                bounds,
+                pcb_bottom,
+                z_range,
+                best,
+            ) {
+                best = best.min(d);
+                if best == 0.0 {
+                    return 0.0;
+                }
+            }
+        }
+        best
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -356,6 +445,8 @@ pub struct BatteryFitResult {
     pub gasket_clearance_mm: f64,
     pub limiting_obstacles: Vec<LimitingObstacle>,
     pub findings: Vec<BatteryFitFinding>,
+    pub pocket_floor_stock_mm: Option<f64>,
+    pub resolved_underside_plane: Option<SlopedUnderside>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -594,13 +685,20 @@ fn pocket_points(
     points
 }
 
+struct WedgeSolve {
+    z_deepest: f64,
+    pose: Option<Pose3>,
+    pocket_floor_stock_mm: Option<f64>,
+    plane: SlopedUnderside,
+}
+
 fn wedge(
     ctx: &BatteryFitContext<'_>,
     d: &EnclosureDatums,
     zero: SlopedUnderside,
     cell: Option<&MechanicalBattery>,
     findings: &mut Vec<BatteryFitFinding>,
-) -> Option<(f64, Option<Pose3>)> {
+) -> Option<WedgeSolve> {
     let pocket = cell
         .filter(|_| d.battery_recessed && d.floor_z > d.battery_z + 1e-6)
         .map(|b| (b, pocket_points(ctx, b, d, &zero)));
@@ -625,6 +723,7 @@ fn wedge(
     )?;
     let plane = r.plane;
     let mut pose = None;
+    let mut pocket_floor_stock_mm = None;
     if let Some((b, p)) = pocket {
         let stock = if d.battery_sloped {
             let cap =
@@ -634,6 +733,9 @@ fn wedge(
         } else {
             plane.perpendicular_thickness(&p, d.battery_z)
         };
+        if stock.is_finite() {
+            pocket_floor_stock_mm = Some(stock);
+        }
         if !stock.is_finite() || stock < min - 1e-6 {
             findings.push(
                 BatteryBlockReason::PocketFloor {
@@ -646,7 +748,12 @@ fn wedge(
             pose = Some(plane.battery_pose_on_floor(b, plane.height_at(b.at) + stock / plane.cos));
         }
     }
-    Some((r.z_deepest, pose))
+    Some(WedgeSolve {
+        z_deepest: r.z_deepest,
+        pose,
+        pocket_floor_stock_mm,
+        plane,
+    })
 }
 
 fn check_access(
@@ -692,7 +799,7 @@ fn check_access(
 pub fn solve_battery_fit(
     ctx: &BatteryFitContext<'_>,
     cell: Option<&MechanicalBattery>,
-    query: &impl BatteryObstacleQuery,
+    query: &(impl BatteryObstacleQuery + ?Sized),
 ) -> BatteryFitResult {
     let c = ctx.config;
     let profile = &c.exterior_profile;
@@ -826,12 +933,16 @@ pub fn solve_battery_fit(
         }
     }
     let mut pose = None;
+    let mut pocket_floor_stock_mm = None;
+    let mut resolved_underside_plane = None;
     if can_wedge
         && let Some(plane) = shell_tilt
-        && let Some((deep, p)) = wedge(ctx, &d, plane, cell, &mut findings)
+        && let Some(solved) = wedge(ctx, &d, plane, cell, &mut findings)
     {
-        bottom = deep;
-        pose = p;
+        bottom = solved.z_deepest;
+        pose = solved.pose;
+        pocket_floor_stock_mm = solved.pocket_floor_stock_mm;
+        resolved_underside_plane = Some(solved.plane);
     }
     let mut physical_z_band = (d.battery_z, d.battery_z + d.battery_height);
     if let Some(b) = cell
@@ -911,13 +1022,15 @@ pub fn solve_battery_fit(
         findings,
         datums: d,
         underside_tilt,
+        pocket_floor_stock_mm,
+        resolved_underside_plane,
     }
 }
 
 /// Solves the battery-free enclosure height for `ctx` without duplicating solver logic.
 pub fn solve_battery_free_height_mm(
     ctx: &BatteryFitContext<'_>,
-    obstacles: &impl BatteryObstacleQuery,
+    obstacles: &(impl BatteryObstacleQuery + ?Sized),
 ) -> Option<f64> {
     let height = solve_battery_fit(ctx, None, obstacles).enclosure_height_mm;
     height.is_finite().then_some(height)

@@ -6466,3 +6466,198 @@ fn live_battery_evaluator_enforces_battery_named_opening_and_dedups_anonymous_po
     );
     assert_eq!(port_hits[0].blocker_id, "port");
 }
+
+#[test]
+fn find_best_battery_placement_validates_against_draft_peers_and_respects_locked_constraints() {
+    use crate::mechanical::battery_search::{BatteryReferencePose, BatterySearchOptions};
+    use crate::test_support::battery;
+
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 90.0)];
+    let mut cfg = rigid_configuration("board");
+    cfg.exterior_profile.typing_angle_deg = 8.0;
+    let mut front_bat = battery();
+    front_bat.size = Vec3 {
+        x: 32.0,
+        y: 20.0,
+        z: 6.0,
+    };
+    front_bat.at = Vec2 { x: 70.0, y: 18.0 };
+    front_bat.cable_exit = Vec2 { x: 88.0, y: 18.0 };
+    front_bat.recess_in_wedge = true;
+    cfg.battery = Some(front_bat.clone());
+    // Add an initial suspension mount at the far bottom-left corner so draft mounts exist.
+    cfg.mounts = vec![mount("sus-1", Vec2 { x: 10.0, y: 10.0 }, 2.2, 4.0, None)];
+
+    let doc = switch_document(
+        vec![part_at("sw-rear-1", "mx", 110.0, 72.0)],
+        vec![generator_definition("mx", "ceoloide/switch_mx", json!({}))],
+    );
+    let mut doc = doc;
+    doc.mechanical = Some(cfg.clone());
+    let asm = crate::mechanical::resolve(&doc, &contours);
+    let mut ev = PlacementEvaluator::new(&doc, &inputs_for_doc(&doc, &cfg, &contours), &asm);
+    let mut draft = PlacementDraft::from_resolved(&cfg, &asm);
+
+    let options = BatterySearchOptions {
+        size: front_bat.size,
+        cable_width: front_bat.cable_width,
+        reference_pose: Some(BatteryReferencePose {
+            at: front_bat.at,
+            angle_deg: 0.0,
+            cable_exit: front_bat.cable_exit,
+        }),
+        allowed_angles_deg: Some(vec![0.0]),
+        locked_local_exit: Some(Vec2 { x: 18.0, y: 0.0 }),
+        recess_in_wedge: true,
+        follow_underside: false,
+        search_margin_mm: cfg.clearance,
+        preset: None,
+        allow_dimension_swap: false,
+    };
+    let clean = ev.find_best_battery_placement(&draft, &options, None);
+    let top_spot = clean.best.expect("finds rear wedge spot").battery;
+    assert!(
+        top_spot.at.y > 45.0,
+        "moved toward deep wedge: {:?}",
+        top_spot.at
+    );
+    assert_eq!(top_spot.size.x, 32.0, "dimension swap disallowed");
+    assert_eq!(top_spot.angle_deg, 0.0);
+    assert!((top_spot.cable_exit.x - (top_spot.at.x + 18.0)).abs() < 1e-6);
+
+    // Move a draft suspension mount onto the winning spot so the mount itself is clear
+    // (not pre-blocked) while blocking finalist #1; full-draft validation must promote #2.
+    assert!(
+        ev.evaluate_item(&draft, &suspension("sus-1", top_spot.at))
+            .is_clear()
+    );
+    draft.place(suspension("sus-1", top_spot.at));
+    let baseline_blocked: BTreeSet<String> = ev
+        .evaluate_draft(&draft)
+        .into_iter()
+        .filter(|e| e.item_id != BATTERY_ITEM_ID && !e.is_clear())
+        .map(|e| e.item_id)
+        .collect();
+    let shifted = ev.find_best_battery_placement(&draft, &options, None);
+    let alt = shifted
+        .best
+        .expect("promotes clear finalist avoiding draft mount")
+        .battery;
+    assert!(
+        (alt.at.x - top_spot.at.x).hypot(alt.at.y - top_spot.at.y) >= 1.5,
+        "must avoid moved draft mount: alt={:?}, blocked={:?}",
+        alt.at,
+        top_spot.at
+    );
+    let mut check_draft = draft.clone();
+    check_draft.place(PlacementItem::Battery { battery: alt });
+    let evals = ev.evaluate_draft(&check_draft);
+    assert!(
+        evals
+            .iter()
+            .find(|e| e.item_id == BATTERY_ITEM_ID)
+            .is_some_and(PlacementEvaluation::is_clear),
+        "battery must be clear: {:?}",
+        evals
+    );
+    assert!(
+        evals.iter().all(|e| e.item_id == BATTERY_ITEM_ID
+            || e.is_clear()
+            || baseline_blocked.contains(&e.item_id)),
+        "no previously clear peer may become blocked: {:?}",
+        evals
+    );
+}
+
+#[test]
+fn battery_height_map_matches_exact_evaluate_item_across_holes_unknowns_and_draft_mounts() {
+    use crate::mechanical::battery_height_map::{
+        HeightMapResolution, HeightMapSampleKind, classify_fit,
+    };
+    use crate::test_support::{battery, definition, part_full};
+
+    let mut hole = rectangle(42.0, 22.0, 58.0, 38.0);
+    hole.hole = true;
+    let contours = vec![rectangle(0.0, 0.0, 120.0, 65.0), hole];
+
+    let mut cfg = rigid_configuration("board");
+    cfg.exterior_profile.typing_angle_deg = 6.0;
+    cfg.exterior_profile.max_height_mm = Some(21.0);
+    cfg.mounts = vec![mount(
+        "retired-mnt",
+        Vec2 { x: 24.0, y: 20.0 },
+        2.2,
+        4.0,
+        None,
+    )];
+    let mut cell = battery();
+    cell.at = Vec2 { x: 80.0, y: 45.0 };
+    cell.cable_exit = Vec2 { x: 97.0, y: 45.0 };
+    cfg.battery = Some(cell.clone());
+
+    let mut unk_def = definition("unk", "custom", None);
+    unk_def.courtyard = rectangle(-5.0, -5.0, 5.0, 5.0).points;
+    let mut doc = switch_document(
+        vec![part_full(
+            "unk-part",
+            "unk",
+            "U1",
+            96.0,
+            30.0,
+            0.0,
+            Side::Back,
+        )],
+        vec![unk_def],
+    );
+    doc.mechanical = Some(cfg.clone());
+    let asm = crate::mechanical::resolve(&doc, &contours);
+    let mut ev = PlacementEvaluator::new(&doc, &inputs_for_doc(&doc, &cfg, &contours), &asm);
+    let mut draft = PlacementDraft::from_resolved(&cfg, &asm);
+    // Remove retired mount from draft so its old snapshot keepout must NOT block cells, and add a new draft mount.
+    draft.remove("retired-mnt");
+    draft.place(suspension("draft-mnt", Vec2 { x: 25.0, y: 45.0 }));
+
+    let mut job = ev
+        .start_battery_height_map(&draft, HeightMapResolution::Standard)
+        .expect("height map job starts");
+    while ev.step_battery_height_map(&draft, &mut job, 16) {}
+    assert!(job.is_complete());
+
+    let cells = job.cells();
+    assert!(!cells.is_empty());
+    assert!(
+        !cells.iter().any(|c| c.center.x > 42.0
+            && c.center.x < 58.0
+            && c.center.y > 22.0
+            && c.center.y < 38.0),
+        "interior hole must emit zero interpolated cells"
+    );
+    assert!(
+        cells
+            .iter()
+            .any(|c| matches!(c.kind, HeightMapSampleKind::Unknown { .. })),
+        "missing-geometry custom part must yield Unknown cells"
+    );
+
+    let accepted = job.accepted_height_mm();
+    for cell_sample in &cells {
+        let cand = job.battery_at(cell_sample.center);
+        let mut exact_draft = draft.clone();
+        exact_draft.place(PlacementItem::Battery {
+            battery: cand.clone(),
+        });
+        let exact_eval = ev.evaluate_item(&exact_draft, &PlacementItem::Battery { battery: cand });
+        let exact_fit = exact_eval.battery_fit.as_ref().expect("fit present");
+        let has_extra_blocker = exact_eval
+            .obstacles
+            .iter()
+            .any(|o| !o.near && o.blocker_id != "max-height");
+        assert_eq!(
+            cell_sample.kind,
+            classify_fit(exact_fit, has_extra_blocker, accepted),
+            "height map sample at {:?} drifted from exact evaluate_item: obstacles={:?}",
+            cell_sample.center,
+            exact_eval.obstacles
+        );
+    }
+}
