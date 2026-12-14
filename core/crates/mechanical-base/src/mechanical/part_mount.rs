@@ -18,32 +18,7 @@
 //! part `properties["socket"]` wins, else the definition default, else `Direct`
 //! (0.0 mm, no hardware). Explicit `Direct` overrides a socketed definition to
 //! zero without hardware; legacy `MillMaxLow`/`PinHeader`/`Custom` keep exact Z
-//! datums with conservative occupancy (housing fills the standoff) but no new
-//! BOM entries in Wave 1A (Wave 3 owns BOM/export/UI).
-//!
-//! # Coordinator wiring (merge with Lane B)
-//!
-//! Lane B owns `ports.rs`/`datums.rs` and must not be edited in Wave 1A. At
-//! merge, replace the `part_z_offset_mm` call in `ports::openings` with:
-//!
-//! ```ignore
-//! let evaluated = crate::matrix::layout::evaluated_part(document, part);
-//! let mount = super::part_mount::resolve_part_mount(
-//!     document,
-//!     &config.board_id,
-//!     &evaluated,
-//!     definition,
-//!     &definitions,
-//!     config.pcb_thickness,
-//! )?; // or `let Ok(mount) = ... else { continue; }` to skip invalid mounts
-//! let z_offset = mount.board_offset_mm();
-//! // Lane B USB sweep reads the unified datum:
-//! // `mount.usb_center_z()` -> Option<f64> absolute board-frame Z.
-//! ```
-//!
-//! `part_geometry` already consumes this resolver for separate per-group
-//! occupancy and authored-clearance stack offsets; `ports.rs` is the remaining
-//! consumer.
+//! datums without inventing hardware for existing projects.
 //!
 //! # Geometry nominals
 //!
@@ -83,6 +58,8 @@ pub struct ResolvedSocketGroup {
     pub id: String,
     /// Populated footprint-local positions in footprint order.
     pub positions_footprint: Vec<Vec2>,
+    /// Populated pad identities in contact order, empty for coordinate-only layouts.
+    pub pad_ids: Vec<String>,
     /// Same positions in board frame (evaluated pose + side mirror).
     pub positions_board: Vec<Vec2>,
     pub construction: SocketConstruction,
@@ -163,20 +140,19 @@ impl ResolvedPartMount {
     pub fn usb_interface_id(&self) -> Option<&str> {
         self.usb_interface_id.as_deref()
     }
-    /// Whether socket hardware exists (standoff above zero).
+    /// Only paired assemblies explicitly request physical mounting hardware.
     pub fn has_hardware(&self) -> bool {
-        self.standoff_mm > 1e-9
+        matches!(self.socket, SocketKind::Assembly { .. }) && self.standoff_mm > 1e-9
     }
 }
 
-/// PCB housing height (mm) for occupancy. Legacy standoffs fill conservatively;
-/// paired assemblies use their insulator/preset heights.
+/// Nominal PCB housing height (mm) before accounting for a retained carrier.
 pub fn housing_height_mm(socket: SocketKind) -> f64 {
     match socket {
-        SocketKind::Direct => 0.0,
-        SocketKind::MillMaxLow => 2.5,
-        SocketKind::PinHeader => 5.0,
-        SocketKind::Custom { height_mm } => height_mm.max(0.0),
+        SocketKind::Direct
+        | SocketKind::MillMaxLow
+        | SocketKind::PinHeader
+        | SocketKind::Custom { .. } => 0.0,
         SocketKind::Assembly { pcb, .. } => match pcb {
             PcbSocketPreset::MillMax315 => HOUSING_MILLMAX315_MM,
             PcbSocketPreset::LowProfile45 => 4.5,
@@ -191,10 +167,10 @@ pub fn housing_height_mm(socket: SocketKind) -> f64 {
 /// Solder protrusion above/below the MCU board (mm) by mating pin preset.
 pub fn pin_protrusion_mm(socket: SocketKind) -> f64 {
     match socket {
-        SocketKind::Direct => 0.0,
-        SocketKind::MillMaxLow => 1.0,
-        SocketKind::PinHeader => 1.5,
-        SocketKind::Custom { .. } => 1.0,
+        SocketKind::Direct
+        | SocketKind::MillMaxLow
+        | SocketKind::PinHeader
+        | SocketKind::Custom { .. } => 0.0,
         SocketKind::Assembly { mcu_pin, .. } => match mcu_pin {
             McuPinPreset::MachinedRoundPin => 1.0,
             McuPinPreset::BarePin => 0.8,
@@ -208,7 +184,6 @@ pub fn pin_protrusion_mm(socket: SocketKind) -> f64 {
 /// Whether the assembly retains a square-header plastic carrier on the MCU.
 pub fn has_carrier(socket: SocketKind) -> bool {
     match socket {
-        SocketKind::PinHeader => true,
         SocketKind::Assembly { mcu_pin, .. } => mcu_pin == McuPinPreset::SquareHeaderPin,
         _ => false,
     }
@@ -220,9 +195,8 @@ pub fn has_pins(socket: SocketKind) -> bool {
         return false;
     }
     match socket {
-        SocketKind::Direct => false,
         SocketKind::Assembly { mcu_pin, .. } => mcu_pin != McuPinPreset::DirectSolder,
-        _ => true,
+        _ => false,
     }
 }
 
@@ -463,6 +437,7 @@ fn resolve_group(part: &Part, group: &SocketContactGroup) -> Option<ResolvedSock
         .collect();
     Some(ResolvedSocketGroup {
         id: group.id.clone(),
+        pad_ids: group.pad_ids.iter().take(populated).cloned().collect(),
         positions_footprint,
         positions_board,
         construction: group.construction,

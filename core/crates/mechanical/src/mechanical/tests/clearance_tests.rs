@@ -872,6 +872,8 @@ fn wave1a_mount_faces_cover_back_reverse_mirror_and_stack() {
             20.0 - 7.62
         };
         assert_close(left.positions_board[0].x, expected_x);
+        assert_eq!(left.pad_ids.len(), left.positions_board.len());
+        assert_eq!(left.pad_ids[0], "pad-0");
     }
 
     // Mirrored split halves resolve the parent in the child's namespace.
@@ -915,9 +917,15 @@ fn wave1a_legacy_sockets_keep_exact_datums_without_new_hardware() {
     let nano = catalogue_part("ceoloide/mcu_nice_nano");
     for (socket, standoff, housing, carrier, pins) in [
         (SocketKind::Direct, 0.0, 0.0, false, false),
-        (SocketKind::MillMaxLow, 2.5, 2.5, false, true),
-        (SocketKind::PinHeader, 5.0, 5.0, true, true),
-        (SocketKind::Custom { height_mm: 3.5 }, 3.5, 3.5, false, true),
+        (SocketKind::MillMaxLow, 2.5, 0.0, false, false),
+        (SocketKind::PinHeader, 5.0, 0.0, false, false),
+        (
+            SocketKind::Custom { height_mm: 3.5 },
+            3.5,
+            0.0,
+            false,
+            false,
+        ),
         (
             SocketKind::Assembly {
                 pcb: PcbSocketPreset::MillMax315,
@@ -949,10 +957,13 @@ fn wave1a_legacy_sockets_keep_exact_datums_without_new_hardware() {
         let document = switch_document(vec![part], vec![nano.clone()]);
         let mount = mount_for(&document, &document.parts[0], &nano).unwrap();
         assert_close(mount.standoff_mm(), standoff);
-        assert_eq!(mount.has_hardware(), standoff > 1e-9);
+        assert_eq!(
+            mount.has_hardware(),
+            matches!(socket, SocketKind::Assembly { .. })
+        );
         assert_eq!(
             part_mount::occupancy_volumes(&mount).is_empty(),
-            standoff <= 1e-9
+            !matches!(socket, SocketKind::Assembly { .. })
         );
     }
     // Explicit Direct overrides a socketed definition to zero without hardware;
@@ -972,6 +983,7 @@ fn wave1a_legacy_sockets_keep_exact_datums_without_new_hardware() {
     let doc = switch_document(vec![inherited], vec![socketed]);
     let mount = mount_for(&doc, &doc.parts[0], &doc.definitions[0]).unwrap();
     assert_close(mount.standoff_mm(), 5.0);
+    assert!(part_mount::occupancy_volumes(&mount).is_empty());
     // Oversize custom housings clamp to the seating plane for occupancy.
     let custom = SocketKind::Assembly {
         pcb: PcbSocketPreset::Custom {
@@ -1088,11 +1100,16 @@ fn wave1a_invalid_mounts_fail_before_geometry() {
     );
 }
 
+const PAIRED_HEADER: SocketKind = SocketKind::Assembly {
+    pcb: PcbSocketPreset::FemaleHeader254,
+    mcu_pin: McuPinPreset::SquareHeaderPin,
+};
+
 #[test]
 fn wave1a_separate_occupancy_keeps_the_under_mcu_corridor_free() {
     let nano = catalogue_part("ceoloide/mcu_nice_nano");
     let mut part = part_at("mcu", &nano.id, 20.0, 30.0);
-    part.set_socket_kind(Some(SocketKind::PinHeader));
+    part.set_socket_kind(Some(PAIRED_HEADER));
     let document = switch_document(vec![part], vec![nano]);
     let mount = mount_for(&document, &document.parts[0], &document.definitions[0]).unwrap();
     // Two strips × (housing + carrier) plus discrete pins + tails per
@@ -1125,7 +1142,10 @@ fn wave1a_separate_occupancy_keeps_the_under_mcu_corridor_free() {
     assert_close(corridor.height_mm, 5.0);
     assert_eq!(corridor.z_range, (0.0, 5.0));
     for (actual, expected) in corridor.polygon_footprint.iter().zip([
-        Vec2 { x: -6.35, y: -15.24 },
+        Vec2 {
+            x: -6.35,
+            y: -15.24,
+        },
         Vec2 { x: 6.35, y: -15.24 },
         Vec2 { x: 6.35, y: 12.7 },
         Vec2 { x: -6.35, y: 12.7 },
@@ -1313,7 +1333,7 @@ fn wave1a_gaps_optionals_and_individual_builds_split_correctly() {
     layout.validate().unwrap();
     let definition = controller_with_layout("mcu", layout);
     let mut part = part_at("mcu", "mcu", 0.0, 0.0);
-    part.set_socket_kind(Some(SocketKind::PinHeader));
+    part.set_socket_kind(Some(PAIRED_HEADER));
     let document = switch_document(vec![part], vec![definition.clone()]);
     let mount = mount_for(&document, &document.parts[0], &definition).unwrap();
     assert_eq!(
@@ -1349,7 +1369,7 @@ fn wave1a_gaps_optionals_and_individual_builds_split_correctly() {
 fn wave1a_stacked_child_occupancy_anchors_to_the_elevated_support_face() {
     let nano = catalogue_part("ceoloide/mcu_nice_nano");
     // Parent: MillMaxLow socket (2.5) + 4.8 controller + 0.5 gap = 7.8.
-    // Child: PinHeader socket (5.0) with two 2-contact groups.
+    // Child: paired header socket (5.0) with two 2-contact groups.
     let layout = SocketLayout {
         groups: vec![
             vgroup("left", -7.62, -12.7, 2),
@@ -1364,7 +1384,7 @@ fn wave1a_stacked_child_occupancy_anchors_to_the_elevated_support_face() {
         parent.set_socket_kind(Some(SocketKind::MillMaxLow));
         let mut child = part_at("child", "child-mcu", 20.0, 30.0);
         child.side = side;
-        child.set_socket_kind(Some(SocketKind::PinHeader));
+        child.set_socket_kind(Some(PAIRED_HEADER));
         child.set_stacked_on(Some(PartStackSpec {
             parent_part_id: "parent".into(),
             clearance_z_mm: 0.5,
@@ -1402,7 +1422,7 @@ fn wave1a_stacked_child_occupancy_anchors_to_the_elevated_support_face() {
             );
             assert_close(volume.opening.height, part_mount::CARRIER_HEIGHT_MM);
         }
-        let protrusion = part_mount::pin_protrusion_mm(SocketKind::PinHeader);
+        let protrusion = part_mount::pin_protrusion_mm(PAIRED_HEADER);
         let pin_top = seating + part_mount::MCU_BOARD_THICKNESS_MM + protrusion;
         let pin_bottom = seating - part_mount::MCU_BOARD_THICKNESS_MM - protrusion;
         for volume in occupancy.iter().filter(|v| v.id.contains(":pins:")) {
