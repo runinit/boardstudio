@@ -97,6 +97,10 @@ pub struct LiveClearanceSnapshot {
     pub(super) battery_fit_context: Option<LiveBatteryFitContext>,
     /// Candidate floor during an active battery swap (`None` when using accepted floor).
     pub(super) active_floor_z: Option<f64>,
+    /// Evaluate `Rigid`/`Tray` closure mounts using their explicit `mount.height`
+    /// (`closure_boss_span`) even before `closure_mounts` is authored in `config`,
+    /// matching persisted `SetClosureMounts` behavior.
+    pub(super) materialize_closure_span: bool,
     pub(super) config: Option<MechanicalConfiguration>,
 }
 
@@ -500,6 +504,23 @@ pub(super) fn mount_z_band_for_snapshot(
             .active_floor_z
             .or_else(|| snapshot.accepted_floor_z()),
     ) {
+        if snapshot.materialize_closure_span
+            && collection == MountCollection::Closure
+            && matches!(
+                config.architecture,
+                EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
+            )
+        {
+            if mount.kind != MountKind::Boss {
+                return snapshot.stack_range;
+            }
+            let (z_from, z_to) = crate::mechanical::keepouts::closure_boss_span(mount, floor_z);
+            return if z_from.is_finite() && z_to.is_finite() && z_to > z_from {
+                (z_from, z_to)
+            } else {
+                snapshot.stack_range
+            };
+        }
         return compiled_mount_z_band(
             mount,
             collection == MountCollection::Closure,

@@ -48,12 +48,28 @@ fn change_metadata_classifies_every_domain() {
             MechanicalChange::Battery(BatteryChange::SetPreset(None)),
             ChangeMetadata {
                 configures_battery: true,
+                initializes_closures: false,
                 ..LOCAL
             },
         ),
         (
             MechanicalChange::Battery(BatteryChange::SetEnabled(true)),
-            LOCAL,
+            ChangeMetadata {
+                initializes_closures: false,
+                ..LOCAL
+            },
+        ),
+        (
+            MechanicalChange::Battery(BatteryChange::SetPlacement {
+                at: Vec2 { x: 0.0, y: 0.0 },
+                cable_exit: Vec2 { x: 1.0, y: 0.0 },
+                angle_deg: Some(0.0),
+            }),
+            ChangeMetadata {
+                configures_battery: true,
+                initializes_closures: false,
+                ..LOCAL
+            },
         ),
         (
             MechanicalChange::ResetToDefaults,

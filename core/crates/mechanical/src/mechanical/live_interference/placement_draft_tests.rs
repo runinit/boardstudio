@@ -4654,6 +4654,29 @@ fn mirrored_magnet_closure_mount_attributes_partner_battery_overlap() {
     );
 }
 
+fn compiled_closure_boss_span(assembly: &MechanicalAssembly, mount_id: &str) -> (f64, f64) {
+    let bottom = assembly
+        .case
+        .bodies
+        .iter()
+        .find(|b| b.body.role == BodyRole::BottomCase)
+        .expect("compiled bottom body");
+    let boss_prefix = format!("boss:{mount_id}");
+    bottom
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::UnionCylinder {
+                id, z_min, z_max, ..
+            } if id == &boss_prefix || id.starts_with(&format!("{boss_prefix}:")) => {
+                Some((*z_min, *z_max))
+            }
+            _ => None,
+        })
+        .expect("compiled Rigid closure boss op")
+}
+
 #[test]
 fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
     let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
@@ -4695,15 +4718,21 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         .clone();
     let orig_height = orig_closure.height.expect("suggested closure height");
 
-    // Battery-only edit must NOT materialize SetClosureMounts.
+    // Battery-only edit must NOT materialize SetClosureMounts even with a mounting-hole
+    // template, and moving the battery back shallower shrinks compiled closure bosses back.
     let mut battery_only_draft = base.clone();
     assert!(battery_only_draft.set_battery_pose(deeper_pose.0, deeper_pose.1));
+    let battery_only_floor = ev
+        .candidate_floor_z(&battery_only_draft)
+        .expect("battery-only candidate floor");
+    let orig_floor = ev.accepted_floor_z().expect("original floor");
+    assert!(battery_only_floor < orig_floor - 1.0);
     let battery_only_edits = battery_only_draft
         .commit_edits_with_floor(
             &base,
             &board_target(),
-            None,
-            ev.candidate_floor_z(&battery_only_draft),
+            Some(&mounting_hole_template()),
+            Some(battery_only_floor),
         )
         .expect("battery-only edits");
     assert!(
@@ -4713,6 +4742,61 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         )),
         "battery-only edit must not materialize SetClosureMounts: {battery_only_edits:?}"
     );
+    let mut battery_only_doc = unauthored_doc.clone();
+    for edit in &battery_only_edits {
+        crate::mechanical::edit::apply(&mut battery_only_doc, &board_contours, edit)
+            .expect("apply battery-only edit");
+    }
+    assert!(
+        battery_only_doc
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .closure_mounts
+            .is_none(),
+        "battery-only Apply with mounting-hole template must keep closure_mounts absent"
+    );
+    let deeper_resolved = crate::mechanical::resolve(&battery_only_doc, &contours);
+    let (deeper_boss_from, deeper_boss_to) =
+        compiled_closure_boss_span(&deeper_resolved, &orig_closure.id);
+    assert_close(deeper_boss_from, battery_only_floor);
+    assert_close(deeper_boss_to, unauthored_cfg.plate_to_pcb);
+
+    let deeper_cfg = battery_only_doc.mechanical.clone().unwrap();
+    let deeper_ev = PlacementEvaluator::new(
+        &battery_only_doc,
+        &inputs_for_doc(&battery_only_doc, &deeper_cfg, &contours),
+        &deeper_resolved,
+    );
+    let deeper_base = PlacementDraft::from_resolved(&deeper_cfg, &deeper_resolved);
+    let mut restore_draft = deeper_base.clone();
+    assert!(restore_draft.set_battery_pose(flush_cell.at, flush_cell.angle_deg));
+    let restore_edits = restore_draft
+        .commit_edits_with_floor(
+            &deeper_base,
+            &board_target(),
+            Some(&mounting_hole_template()),
+            deeper_ev.candidate_floor_z(&restore_draft),
+        )
+        .expect("restore shallower battery edits");
+    for edit in &restore_edits {
+        crate::mechanical::edit::apply(&mut battery_only_doc, &board_contours, edit)
+            .expect("apply shallow battery restore edit");
+    }
+    assert!(
+        battery_only_doc
+            .mechanical
+            .as_ref()
+            .unwrap()
+            .closure_mounts
+            .is_none(),
+        "returning battery to shallow pose must still keep closure_mounts absent"
+    );
+    let restored_resolved = crate::mechanical::resolve(&battery_only_doc, &contours);
+    let (restored_boss_from, restored_boss_to) =
+        compiled_closure_boss_span(&restored_resolved, &orig_closure.id);
+    assert_close(restored_boss_from, orig_floor);
+    assert_close(restored_boss_to, unauthored_cfg.plate_to_pcb);
 
     // Combined closure + battery edit persists updated deeper height matching compiled joint.
     let mut combined_draft = base.clone();
@@ -4763,26 +4847,8 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
         next_cfg.plate_to_pcb - candidate_floor,
     );
     let resolved_after = crate::mechanical::resolve(&next_doc, &contours);
-    let bottom_after = resolved_after
-        .case
-        .bodies
-        .iter()
-        .find(|b| b.body.role == BodyRole::BottomCase)
-        .expect("compiled bottom body");
-    let boss_prefix = format!("boss:{}", moved_closure.id);
-    let (compiled_z_from, compiled_z_to) = bottom_after
-        .body
-        .ops
-        .iter()
-        .find_map(|op| match op {
-            BodyOp::UnionCylinder {
-                id, z_min, z_max, ..
-            } if id == &boss_prefix || id.starts_with(&format!("{boss_prefix}:")) => {
-                Some((*z_min, *z_max))
-            }
-            _ => None,
-        })
-        .expect("compiled Rigid closure boss op");
+    let (compiled_z_from, compiled_z_to) =
+        compiled_closure_boss_span(&resolved_after, &moved_closure.id);
     assert_close(compiled_z_from, candidate_floor);
     assert_close(compiled_z_to, next_cfg.plate_to_pcb);
     assert_close(preview_bore.z_band.0, compiled_z_from);
@@ -4875,6 +4941,359 @@ fn combined_unauthored_closure_and_battery_edit_persists_deeper_boss_heights() {
     assert_close(authored_z_to, authored_floor + 3.0);
     assert_close(authored_bore.z_band.0, authored_z_from);
     assert_close(authored_bore.z_band.1, authored_z_to);
+}
+
+#[test]
+fn asymmetric_split_unauthored_linked_closure_matches_persisted_span_and_withholds_mismatch() {
+    use crate::mechanical::inputs::effective_document;
+    use boardstudio_model::model::{
+        HardwareTransport, MechanicalConstructionOwnership, Operation, OutlineFeature,
+        PhysicalBoardInstance, SharedEnclosureSpec,
+    };
+
+    let board_contours = [BoardContours {
+        board_id: "board".into(),
+        contours: vec![rectangle(-70.0, -35.0, 70.0, 35.0)],
+    }];
+    let left_shallow_cell = battery_cell(
+        v(-40.0, 0.0),
+        v(-26.0, 0.0),
+        Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        0.0,
+        false,
+        false,
+    );
+    let mut left_deeper_cell = left_shallow_cell.clone();
+    left_deeper_cell.at = v(15.0, 0.0);
+    left_deeper_cell.cable_exit = v(29.0, 0.0);
+    let mut right_shallow_cell = left_shallow_cell.clone();
+    right_shallow_cell.at = v(40.0, 0.0);
+    right_shallow_cell.cable_exit = v(54.0, 0.0);
+    let mut right_deeper_cell = right_shallow_cell.clone();
+    right_deeper_cell.size.z = 10.0;
+
+    let left_target = MechanicalTarget::Instance {
+        instance_id: "left".into(),
+    };
+    let right_target = MechanicalTarget::Instance {
+        instance_id: "right".into(),
+    };
+
+    let split_pair_doc =
+        |left_bat: MechanicalBattery, right_bat: MechanicalBattery, wall_thickness: f64| {
+            let mut left_cfg = rigid_configuration("board");
+            left_cfg.wall_thickness = wall_thickness;
+            left_cfg.closure_mounts = None;
+            left_cfg.battery = Some(left_bat);
+            let mut right_cfg = left_cfg.clone();
+            right_cfg.battery = Some(right_bat);
+
+            let mut sw9 = switch_part("sw9", "sw-def", Some(json!({ "hotswap": true })));
+            sw9.pose.at = v(15.0, 0.0);
+            let mut sw10 = switch_part("sw10", "sw-def", Some(json!({ "hotswap": false })));
+            sw10.pose.at = v(15.0, 20.0);
+            let mut doc = switch_document(
+                vec![sw9, sw10],
+                vec![generator_definition(
+                    "sw-def",
+                    "ceoloide/switch_mx",
+                    json!({}),
+                )],
+            );
+            doc.mechanical = Some(left_cfg.clone());
+            doc.outline = vec![OutlineFeature::Rect {
+                anchor_part_id: None,
+                id: "outline-0".into(),
+                center: v(0.0, 0.0),
+                size: v(140.0, 70.0),
+                radius: 0.0,
+                rotation: None,
+                operation: Operation::Add,
+            }];
+            doc.boards[0].outline_ids = vec!["outline-0".into()];
+
+            let left_inst = PhysicalBoardInstance {
+                id: "left".into(),
+                name: "Left".into(),
+                board_id: "board".into(),
+                half: "left".into(),
+                role: String::new(),
+                flipped: false,
+                controller_part_id: None,
+                mechanical: Some(left_cfg.clone()),
+                mechanical_disabled: false,
+                construction_ownership: MechanicalConstructionOwnership::Pair,
+                mechanical_identity_reservation: None,
+            };
+            let mut right_inst = left_inst.clone();
+            right_inst.id = "right".into();
+            right_inst.name = "Right".into();
+            right_inst.half = "right".into();
+            right_inst.flipped = true;
+            right_inst.mechanical = Some(right_cfg);
+
+            let mut hw = hardware(vec![left_inst, right_inst], HardwareTransport::None);
+            hw.pairs.push(mirror_pair(
+                "pair",
+                ["left", "right"],
+                pose(0.0, 0.0, 0.0),
+                SharedEnclosureSpec::from_configuration(&left_cfg),
+                vec![],
+            ));
+            doc.hardware = Some(hw);
+            doc
+        };
+
+    let build_half_state = |doc: &ProjectDoc, target: &MechanicalTarget| {
+        let (eff_doc, eff_contours) = effective_document(doc, target).expect("effective doc");
+        let cfg = eff_doc.mechanical.clone().expect("effective cfg");
+        let assembly = crate::mechanical::resolve(&eff_doc, &eff_contours);
+        assert!(
+            !assembly.generation_blocked,
+            "{target:?} blocked: {:?}",
+            assembly.diagnostics
+        );
+        let snap = build_live_snapshot(
+            &eff_doc,
+            &inputs_for_doc(&eff_doc, &cfg, &eff_contours),
+            &assembly,
+        );
+        (eff_doc, cfg, assembly, snap)
+    };
+
+    // Sub-case A: Both halves start shallow; left moves battery deeper and moves an unauthored
+    // closure while right stays shallow (active shared boss overshoots partner's plate).
+    let doc_a = split_pair_doc(left_shallow_cell.clone(), right_shallow_cell.clone(), 2.0);
+    let (eff_left_a, cfg_left_a, asm_left_a, snap_left_a) = build_half_state(&doc_a, &left_target);
+    let (_, _, _, snap_right_a) = build_half_state(&doc_a, &right_target);
+    let floor_right_a = snap_right_a.accepted_floor_z().expect("right floor");
+    let left_mirror_a = MirrorPartner::for_instance(&doc_a, "left").expect("left mirror");
+
+    let mut ev_left_a = PlacementEvaluator::from_snapshot(snap_left_a, &eff_left_a, &cfg_left_a)
+        .with_mirror(Some(left_mirror_a))
+        .with_mirror_snapshot(Some(snap_right_a));
+    let base_a = PlacementDraft::from_resolved(&cfg_left_a, &asm_left_a);
+
+    // 1. Battery-only move on an asymmetric split keeps closure_mounts: None on both halves
+    // and emits NO partner-closure-height blocker on battery or untouched closures.
+    let mut bat_only_a = base_a.clone();
+    assert!(bat_only_a.set_battery_pose(left_deeper_cell.at, left_deeper_cell.angle_deg));
+    let bat_eval = ev_left_a.evaluate_item(
+        &bat_only_a,
+        &bat_only_a.get(BATTERY_ITEM_ID).unwrap().item.clone(),
+    );
+    assert!(
+        bat_eval.is_clear(),
+        "battery eval: {:?}",
+        bat_eval.obstacles
+    );
+    let orig_closure = asm_left_a
+        .suggested_mounts
+        .first()
+        .expect("suggested closure")
+        .mount
+        .clone();
+    let untouched_closure_eval = ev_left_a.evaluate_item(
+        &bat_only_a,
+        &bat_only_a.get(&orig_closure.id).unwrap().item.clone(),
+    );
+    assert!(
+        untouched_closure_eval
+            .obstacles
+            .iter()
+            .all(|o| o.blocker_id != "partner-closure-height"),
+        "battery-only draft must not block untouched closures: {:?}",
+        untouched_closure_eval.obstacles
+    );
+    let bat_only_edits = bat_only_a
+        .commit_edits_with_floor(
+            &base_a,
+            &left_target,
+            Some(&mounting_hole_template()),
+            ev_left_a.candidate_floor_z(&bat_only_a),
+        )
+        .expect("battery-only edits");
+    let mut doc_bat_only = doc_a.clone();
+    for edit in &bat_only_edits {
+        crate::mechanical::edit::apply(&mut doc_bat_only, &board_contours, edit)
+            .expect("apply split battery-only edit");
+    }
+    for inst_id in ["left", "right"] {
+        let inst = doc_bat_only
+            .hardware
+            .as_ref()
+            .unwrap()
+            .instances
+            .iter()
+            .find(|i| i.id == inst_id)
+            .unwrap();
+        assert!(
+            inst.mechanical.as_ref().unwrap().closure_mounts.is_none(),
+            "{inst_id} closure_mounts must remain None after battery-only Apply"
+        );
+    }
+
+    // 2. Combined deeper battery + moved closure on left: partner preview uses persisted height,
+    // emits blocking `partner-closure-height` obstacle, and matches post-Apply compiled spans.
+    let mut combined_a = base_a.clone();
+    assert!(combined_a.set_battery_pose(left_deeper_cell.at, left_deeper_cell.angle_deg));
+    let mut moved_closure_a = orig_closure.clone();
+    moved_closure_a.at = v(orig_closure.at.x + 1.0, orig_closure.at.y);
+    let moved_item_a = PlacementItem::Mount {
+        mount: moved_closure_a.clone(),
+        collection: MountCollection::Closure,
+    };
+    combined_a.place(moved_item_a.clone());
+    let floor_left_a = ev_left_a
+        .candidate_floor_z(&combined_a)
+        .expect("deeper candidate floor");
+    assert!(floor_left_a < floor_right_a - 1.0);
+    let eval_a = ev_left_a.evaluate_item(&combined_a, &moved_item_a);
+    let (
+        Some(PlacementGeometry::ScrewBore(bore_left_a)),
+        Some(PlacementGeometry::ScrewBore(bore_right_a)),
+    ) = (&eval_a.geometry, &eval_a.mirrored)
+    else {
+        panic!("expected left and mirrored ScrewBore geometry, got {eval_a:?}");
+    };
+    let shared_height_a = cfg_left_a.plate_to_pcb - floor_left_a;
+    assert_close(bore_left_a.z_band.0, floor_left_a);
+    assert_close(bore_left_a.z_band.1, cfg_left_a.plate_to_pcb);
+    assert_close(bore_right_a.z_band.0, floor_right_a);
+    assert_close(bore_right_a.z_band.1, floor_right_a + shared_height_a);
+    assert!(!eval_a.is_clear());
+    let overshoot_obs = eval_a
+        .obstacles
+        .iter()
+        .find(|o| o.blocker_id == "partner-closure-height")
+        .expect("expected partner-closure-height overshoot obstacle");
+    assert!(!overshoot_obs.near && overshoot_obs.qualitative);
+    assert!(
+        overshoot_obs.label.contains("overshoots plate"),
+        "{}",
+        overshoot_obs.label
+    );
+
+    let edits_a = combined_a
+        .commit_edits_with_floor(
+            &base_a,
+            &left_target,
+            Some(&mounting_hole_template()),
+            Some(floor_left_a),
+        )
+        .expect("combined edits");
+    let mut doc_a_applied = doc_a.clone();
+    for edit in &edits_a {
+        crate::mechanical::edit::apply(&mut doc_a_applied, &board_contours, edit)
+            .expect("apply combined edit on clone");
+    }
+    let (_, _, resolved_left_a, _) = build_half_state(&doc_a_applied, &left_target);
+    let (_, _, resolved_right_a, _) = build_half_state(&doc_a_applied, &right_target);
+    let compiled_left_a = compiled_closure_boss_span(&resolved_left_a, &moved_closure_a.id);
+    let compiled_right_a = compiled_closure_boss_span(&resolved_right_a, &moved_closure_a.id);
+    assert_close(bore_left_a.z_band.0, compiled_left_a.0);
+    assert_close(bore_left_a.z_band.1, compiled_left_a.1);
+    assert_close(bore_right_a.z_band.0, compiled_right_a.0);
+    assert_close(bore_right_a.z_band.1, compiled_right_a.1);
+
+    // Sub-case B: Reverse asymmetry — right starts deeper than left; moving closure on left
+    // projects a shorter boss onto right (falls short of partner's plate) and blocks commit.
+    let doc_b = split_pair_doc(left_shallow_cell.clone(), right_deeper_cell.clone(), 2.0);
+    let (eff_left_b, cfg_left_b, asm_left_b, snap_left_b) = build_half_state(&doc_b, &left_target);
+    let (_, _, _, snap_right_b) = build_half_state(&doc_b, &right_target);
+    let floor_left_b = snap_left_b.accepted_floor_z().expect("left shallow floor");
+    let floor_right_b = snap_right_b.accepted_floor_z().expect("right deeper floor");
+    assert!(floor_right_b < floor_left_b - 1.0);
+    let left_mirror_b = MirrorPartner::for_instance(&doc_b, "left").expect("left mirror B");
+    let mut ev_left_b = PlacementEvaluator::from_snapshot(snap_left_b, &eff_left_b, &cfg_left_b)
+        .with_mirror(Some(left_mirror_b))
+        .with_mirror_snapshot(Some(snap_right_b));
+    let mut draft_b = PlacementDraft::from_resolved(&cfg_left_b, &asm_left_b);
+    let mut moved_closure_b = asm_left_b.suggested_mounts[0].mount.clone();
+    moved_closure_b.at = v(moved_closure_b.at.x + 1.0, moved_closure_b.at.y);
+    let moved_item_b = PlacementItem::Mount {
+        mount: moved_closure_b,
+        collection: MountCollection::Closure,
+    };
+    draft_b.place(moved_item_b.clone());
+    let eval_b = ev_left_b.evaluate_item(&draft_b, &moved_item_b);
+    let Some(PlacementGeometry::ScrewBore(bore_right_b)) = &eval_b.mirrored else {
+        panic!("expected partner ScrewBore geometry, got {eval_b:?}");
+    };
+    let shared_height_b = cfg_left_b.plate_to_pcb - floor_left_b;
+    assert_close(bore_right_b.z_band.0, floor_right_b);
+    assert_close(bore_right_b.z_band.1, floor_right_b + shared_height_b);
+    let short_obs = eval_b
+        .obstacles
+        .iter()
+        .find(|o| o.blocker_id == "partner-closure-height")
+        .expect("expected partner-closure-height shortfall obstacle");
+    assert!(!short_obs.near && short_obs.qualitative);
+    assert!(
+        short_obs.label.contains("short of plate"),
+        "{}",
+        short_obs.label
+    );
+
+    // Sub-case C: Equal deeper floors on both halves — moving closure is clear and both halves'
+    // post-Apply compiled closure bosses match preview spans identically.
+    let mut left_equal_deeper = left_shallow_cell;
+    left_equal_deeper.size.z = 10.0;
+    let mut doc_c = split_pair_doc(left_equal_deeper, right_deeper_cell, 10.0);
+    let (eff_left_c, cfg_left_c, asm_left_c, snap_left_c) = build_half_state(&doc_c, &left_target);
+    let (_, _, _, snap_right_c) = build_half_state(&doc_c, &right_target);
+    let left_mirror_c = MirrorPartner::for_instance(&doc_c, "left").expect("left mirror C");
+    let mut ev_left_c = PlacementEvaluator::from_snapshot(snap_left_c, &eff_left_c, &cfg_left_c)
+        .with_mirror(Some(left_mirror_c))
+        .with_mirror_snapshot(Some(snap_right_c));
+    let base_c = PlacementDraft::from_resolved(&cfg_left_c, &asm_left_c);
+    let mut draft_c = base_c.clone();
+    let mut moved_closure_c = asm_left_c.suggested_mounts[0].mount.clone();
+    moved_closure_c.at = v(73.8, 0.0);
+    let moved_item_c = PlacementItem::Mount {
+        mount: moved_closure_c.clone(),
+        collection: MountCollection::Closure,
+    };
+    draft_c.place(moved_item_c.clone());
+    let floor_c = ev_left_c.candidate_floor_z(&draft_c).expect("equal floor");
+    let eval_c = ev_left_c.evaluate_item(&draft_c, &moved_item_c);
+    assert!(
+        eval_c.is_clear(),
+        "equal-floor linked closure move must be clear, got {:?}",
+        eval_c.obstacles
+    );
+    let (
+        Some(PlacementGeometry::ScrewBore(bore_left_c)),
+        Some(PlacementGeometry::ScrewBore(bore_right_c)),
+    ) = (&eval_c.geometry, &eval_c.mirrored)
+    else {
+        panic!("expected left and mirrored ScrewBore geometry");
+    };
+    let edits_c = draft_c
+        .commit_edits_with_floor(
+            &base_c,
+            &left_target,
+            Some(&mounting_hole_template()),
+            Some(floor_c),
+        )
+        .expect("equal-floor edits");
+    for edit in &edits_c {
+        crate::mechanical::edit::apply(&mut doc_c, &board_contours, edit)
+            .expect("apply equal-floor edit");
+    }
+    let (_, _, resolved_left_c, _) = build_half_state(&doc_c, &left_target);
+    let (_, _, resolved_right_c, _) = build_half_state(&doc_c, &right_target);
+    let compiled_left_c = compiled_closure_boss_span(&resolved_left_c, &moved_closure_c.id);
+    let compiled_right_c = compiled_closure_boss_span(&resolved_right_c, &moved_closure_c.id);
+    assert_close(bore_left_c.z_band.0, compiled_left_c.0);
+    assert_close(bore_left_c.z_band.1, compiled_left_c.1);
+    assert_close(bore_right_c.z_band.0, compiled_right_c.0);
+    assert_close(bore_right_c.z_band.1, compiled_right_c.1);
+    assert_close(compiled_right_c.1, cfg_left_c.plate_to_pcb);
 }
 
 #[test]

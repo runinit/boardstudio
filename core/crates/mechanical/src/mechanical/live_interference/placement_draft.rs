@@ -1352,11 +1352,30 @@ struct SavedBatterySwap {
     tower_floor: Option<f64>,
 }
 
+#[derive(Clone, Debug, Default)]
+enum MirrorSnapshotState {
+    #[default]
+    Unset,
+    Loaded(Box<LiveClearanceSnapshot>),
+    Unavailable(String),
+}
+
+/// Formats the blocking label shown when a mirrored split partner fails
+/// live clearance resolution.
+pub fn partner_unavailable_label(reason: &str) -> String {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        "Partner half · clearance validation unavailable".into()
+    } else {
+        format!("Partner half · clearance validation unavailable ({trimmed})")
+    }
+}
+
 /// Real-time evaluator for one accepted `(scope, revision)`.
 #[derive(Clone, Debug)]
 pub struct PlacementEvaluator {
     snapshot: LiveClearanceSnapshot,
-    mirror_snapshot: Option<LiveClearanceSnapshot>,
+    mirror_snapshot: MirrorSnapshotState,
     labels: ObstacleLabels,
     board_id: String,
     mirror: Option<MirrorPartner>,
@@ -1380,7 +1399,7 @@ impl PlacementEvaluator {
     ) -> Self {
         Self {
             snapshot,
-            mirror_snapshot: None,
+            mirror_snapshot: MirrorSnapshotState::Unset,
             labels: ObstacleLabels::from_document(document, config),
             board_id: config.board_id.clone(),
             mirror: None,
@@ -1395,8 +1414,34 @@ impl PlacementEvaluator {
 
     /// Uses the companion half's clearance snapshot for mirrored preview geometry.
     pub fn with_mirror_snapshot(mut self, snapshot: Option<LiveClearanceSnapshot>) -> Self {
-        self.mirror_snapshot = snapshot;
+        self.mirror_snapshot = match snapshot {
+            Some(snapshot) => MirrorSnapshotState::Loaded(Box::new(snapshot)),
+            None => MirrorSnapshotState::Unset,
+        };
         self
+    }
+
+    /// Retains either the companion half's resolved clearance snapshot or the
+    /// explicit failure reason so linked edits block cleanly when partner
+    /// validation cannot complete.
+    pub fn with_mirror_snapshot_result(
+        mut self,
+        result: Result<LiveClearanceSnapshot, String>,
+    ) -> Self {
+        self.mirror_snapshot = match result {
+            Ok(snapshot) => MirrorSnapshotState::Loaded(Box::new(snapshot)),
+            Err(err) => MirrorSnapshotState::Unavailable(err),
+        };
+        self
+    }
+
+    /// Returns the partner clearance error message when loading the partner
+    /// snapshot failed, or `None` otherwise.
+    pub fn partner_validation_error(&self) -> Option<&str> {
+        match &self.mirror_snapshot {
+            MirrorSnapshotState::Unavailable(err) => Some(err.as_str()),
+            MirrorSnapshotState::Unset | MirrorSnapshotState::Loaded(_) => None,
+        }
     }
 
     pub fn mirror(&self) -> Option<&MirrorPartner> {
@@ -1906,6 +1951,42 @@ impl PlacementEvaluator {
         draft: &PlacementDraft,
         item: &PlacementItem,
     ) -> PlacementEvaluation {
+        let draft_closures = draft.mounts(MountCollection::Closure);
+        let closures_differ_from_accepted = {
+            let accepted_closures: Vec<&Mount> = self
+                .snapshot
+                .mounts
+                .iter()
+                .filter_map(|(mount, collection)| {
+                    (*collection == MountCollection::Closure).then_some(mount)
+                })
+                .collect();
+            draft_closures.len() != accepted_closures.len()
+                || draft_closures
+                    .iter()
+                    .any(|mount| !accepted_closures.contains(&mount))
+                || matches!(
+                    item,
+                    PlacementItem::Mount {
+                        mount,
+                        collection: MountCollection::Closure,
+                    } if !accepted_closures.contains(&mount)
+                )
+        };
+        let materializing_linked_rigid_closure = self.snapshot.config.as_ref().is_some_and(|cfg| {
+            !cfg.has_authored_closure_mounts()
+                && matches!(
+                    cfg.architecture,
+                    EnclosureArchitecture::Rigid { .. } | EnclosureArchitecture::Tray { .. }
+                )
+        }) && closures_differ_from_accepted
+            && matches!(
+                item,
+                PlacementItem::Mount {
+                    collection: MountCollection::Closure,
+                    ..
+                }
+            );
         let collections = draft.mount_collections();
         let mut mounts: Vec<(Mount, MountCollection)> = self
             .snapshot
@@ -2045,62 +2126,149 @@ impl PlacementEvaluator {
         if let Some(supports) = saved_supports {
             self.snapshot.supports = supports;
         }
-        let mirrored = self.mirror.as_ref().and_then(|mirror| {
-            let mut mirrored_item = mirror.project_for_partner(item)?;
-            if let Some(partner_snapshot) = self.mirror_snapshot.as_ref() {
-                align_mirrored_item_to_snapshot(partner_snapshot, &mut mirrored_item);
-                let partner_hits = evaluate(partner_snapshot, &mirrored_item.drag_target(), &[]);
-                let mut partner_obstacles = Vec::new();
-                for hit in partner_hits {
-                    let mut obstacle = Self::attribute_on(
-                        &self.labels,
-                        partner_snapshot,
-                        &mirror.instance_id,
-                        &mirrored_item,
-                        hit,
-                    );
-                    obstacle.label = format!("Partner half · {}", obstacle.label);
-                    partner_obstacles.push(obstacle);
-                }
-                let partner_geometry = Self::geometry_for_snapshot(
-                    partner_snapshot,
-                    &mirrored_item,
-                    &mirror.instance_id,
-                );
-                if let (
-                    PlacementItem::Mount { mount, collection },
-                    Some(PlacementGeometry::ScrewBore(bore)),
-                ) = (&mirrored_item, &partner_geometry)
-                {
-                    let mut partner_extra = Vec::new();
-                    if *collection == MountCollection::Closure
-                        && let Some(hit) = Self::pcb_hit_on(partner_snapshot, mount, bore)
-                    {
-                        partner_extra.push(hit);
+        let partner_source = if materializing_linked_rigid_closure {
+            eval_item
+        } else {
+            item
+        };
+        let mut partner_geometry = None;
+        if let Some(mirror) = self.mirror.as_ref()
+            && let Some(mut mirrored_item) = mirror.project_for_partner(partner_source)
+        {
+            match &mut self.mirror_snapshot {
+                MirrorSnapshotState::Loaded(partner_snapshot) => {
+                    if !materializing_linked_rigid_closure {
+                        align_mirrored_item_to_snapshot(partner_snapshot, &mut mirrored_item);
                     }
-                    Self::kernel_center_checks_on(partner_snapshot, mount, &mut partner_extra);
-                    for mut obstacle in partner_extra {
+                    let prev_materialize = partner_snapshot.materialize_closure_span;
+                    if materializing_linked_rigid_closure {
+                        partner_snapshot.materialize_closure_span = true;
+                    }
+                    let partner_hits =
+                        evaluate(partner_snapshot, &mirrored_item.drag_target(), &[]);
+                    let mut partner_obstacles = Vec::new();
+                    for hit in partner_hits {
+                        let mut obstacle = Self::attribute_on(
+                            &self.labels,
+                            partner_snapshot,
+                            &mirror.instance_id,
+                            &mirrored_item,
+                            hit,
+                        );
                         obstacle.label = format!("Partner half · {}", obstacle.label);
                         partner_obstacles.push(obstacle);
                     }
-                }
-                if let PlacementItem::Mount { mount, .. } = &mirrored_item
-                    && let Some(mut battery_hit) = Self::mount_battery_access_obstacle(
+                    let geometry = Self::geometry_for_snapshot(
                         partner_snapshot,
-                        mount,
-                        &partner_obstacles,
-                    )
-                {
-                    battery_hit.label = format!("Partner half · {}", battery_hit.label);
-                    partner_obstacles.push(battery_hit);
+                        &mirrored_item,
+                        &mirror.instance_id,
+                    );
+                    if let (
+                        PlacementItem::Mount { mount, collection },
+                        Some(PlacementGeometry::ScrewBore(bore)),
+                    ) = (&mirrored_item, &geometry)
+                    {
+                        let mut partner_extra = Vec::new();
+                        if *collection == MountCollection::Closure
+                            && let Some(hit) = Self::pcb_hit_on(partner_snapshot, mount, bore)
+                        {
+                            partner_extra.push(hit);
+                        }
+                        Self::kernel_center_checks_on(partner_snapshot, mount, &mut partner_extra);
+                        for mut obstacle in partner_extra {
+                            obstacle.label = format!("Partner half · {}", obstacle.label);
+                            partner_obstacles.push(obstacle);
+                        }
+                    }
+                    if let PlacementItem::Mount { mount, .. } = &mirrored_item
+                        && let Some(mut battery_hit) = Self::mount_battery_access_obstacle(
+                            partner_snapshot,
+                            mount,
+                            &partner_obstacles,
+                        )
+                    {
+                        battery_hit.label = format!("Partner half · {}", battery_hit.label);
+                        partner_obstacles.push(battery_hit);
+                    }
+                    if materializing_linked_rigid_closure
+                        && let (
+                            PlacementItem::Mount {
+                                mount: mirrored_mount,
+                                collection: MountCollection::Closure,
+                            },
+                            Some(partner_floor_z),
+                        ) = (&mirrored_item, partner_snapshot.accepted_floor_z())
+                        && (mirrored_mount.kind == MountKind::Boss
+                            || matches!(
+                                item,
+                                PlacementItem::Mount { mount, .. }
+                                    if mount.kind == MountKind::Boss
+                            ))
+                    {
+                        let (_, partner_top) = crate::mechanical::keepouts::closure_boss_span(
+                            mirrored_mount,
+                            partner_floor_z,
+                        );
+                        let mismatch = partner_top - partner_snapshot.plate_bottom;
+                        if mismatch.is_finite() && mismatch.abs() > 1e-4 {
+                            let delta = mismatch.abs();
+                            let formatted = if delta < 0.1 {
+                                format!("{delta:.2}")
+                            } else {
+                                format!("{delta:.1}")
+                            };
+                            let label = if mismatch > 0.0 {
+                                format!(
+                                    "Partner half · shared closure boss overshoots plate by {formatted} mm"
+                                )
+                            } else {
+                                format!(
+                                    "Partner half · shared closure boss falls {formatted} mm short of plate"
+                                )
+                            };
+                            partner_obstacles.push(PlacementObstacle {
+                                blocker_id: "partner-closure-height".into(),
+                                kind: PlacementObstacleKind::CaseWall,
+                                label,
+                                deficit_mm: delta.max(1e-3),
+                                near: false,
+                                qualitative: true,
+                                marker_pose: MarkerPose {
+                                    at: mirrored_mount.at,
+                                    z: partner_top,
+                                },
+                            });
+                        }
+                    }
+                    partner_snapshot.materialize_closure_span = prev_materialize;
+                    obstacles.extend(partner_obstacles);
+                    partner_geometry = geometry;
                 }
-                obstacles.extend(partner_obstacles);
-                partner_geometry
-            } else {
-                align_mirrored_item_to_snapshot(&self.snapshot, &mut mirrored_item);
-                Self::geometry_for_snapshot(&self.snapshot, &mirrored_item, &mirror.instance_id)
+                MirrorSnapshotState::Unavailable(reason) => {
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: "partner-clearance-unavailable".into(),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label: partner_unavailable_label(reason),
+                        deficit_mm: 1.0,
+                        near: false,
+                        qualitative: true,
+                        marker_pose: MarkerPose {
+                            at: item.at(),
+                            z: self.snapshot.pcb_bottom,
+                        },
+                    });
+                }
+                MirrorSnapshotState::Unset => {
+                    align_mirrored_item_to_snapshot(&self.snapshot, &mut mirrored_item);
+                    partner_geometry = Self::geometry_for_snapshot(
+                        &self.snapshot,
+                        &mirrored_item,
+                        &mirror.instance_id,
+                    );
+                }
             }
-        });
+        }
+        let mirrored = partner_geometry;
         obstacles.sort_by(|a, b| {
             b.deficit_mm
                 .total_cmp(&a.deficit_mm)

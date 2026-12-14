@@ -178,6 +178,7 @@ pub(super) fn change_metadata(change: &MechanicalChange) -> ChangeMetadata {
                 | BatteryChange::SetAngle(_)
                 | BatteryChange::SetPlacement { .. } => true,
             },
+            initializes_closures: false,
             ..BASE
         },
         MechanicalChange::Mount(mount) => mount_metadata(mount),

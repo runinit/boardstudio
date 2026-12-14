@@ -129,6 +129,7 @@ pub(super) fn build_live_snapshot_impl(
         battery_sloped_plane,
         battery_fit_context,
         active_floor_z: None,
+        materialize_closure_span: false,
         config: Some(config.clone()),
     }
 }
