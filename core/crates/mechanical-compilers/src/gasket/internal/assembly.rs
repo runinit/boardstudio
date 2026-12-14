@@ -2,6 +2,7 @@ use super::super::shared::*;
 use super::constants::*;
 use super::envelope::InternalEnvelope;
 use super::envelope::{inset_plate_contours, tag_last_gasket_body};
+use super::overlap::GasketOverlapPlan;
 use super::state::InternalGasket;
 use crate::compilers::shared::CompiledEnclosure;
 use crate::geometry2d::{add, inside_outline, overlaps, points_bounds, scale};
@@ -237,6 +238,7 @@ impl InternalGasket<'_> {
         }
         self.assemble_case_shells(shells, out, live_step_interior)?;
         self.build_gasket_elements(chosen, o_ring_cs, out)?;
+        self.build_seam_gasket_elements(out)?;
         self.finalize_case_stack(chosen, out);
         Ok(())
     }
@@ -562,8 +564,12 @@ impl InternalGasket<'_> {
 
     /// Resolve the alignment tongue/rabbet spec: an authored `TwoPieceSpec` lip
     /// wins; otherwise magnetic closure brings its own interlocking step
-    /// (Cherish-75: 3.0 mm tall). Returns `Ok(None)` when no step applies.
+    /// (Cherish-75: 3.0 mm tall). Under an overlapping skirt the telescoping
+    /// walls register the shells, so the automatic magnetic step is redundant
+    /// and suppressed (an authored lip still wins). Returns `Ok(None)` when no
+    /// step applies.
     fn lip_step_spec(&self) -> Result<Option<LipStepSpec>, String> {
+        let overlapping = self.two_piece.is_some_and(|spec| spec.is_overlapping());
         let step = self
             .two_piece
             .and_then(|spec| spec.lip.clone())
@@ -574,24 +580,28 @@ impl InternalGasket<'_> {
                 radial_clearance: lip.radial_clearance,
                 vertical_clearance: lip.vertical_clearance,
             })
-            .or(match self.closure {
-                CaseClosureSpec::Magnets {
-                    step_height_mm,
-                    radial_clearance_mm,
-                    ..
+            .or(if overlapping {
+                None
+            } else {
+                match self.closure {
+                    CaseClosureSpec::Magnets {
+                        step_height_mm,
+                        radial_clearance_mm,
+                        ..
+                    }
+                    | CaseClosureSpec::MagneticRails {
+                        step_height_mm,
+                        radial_clearance_mm,
+                        ..
+                    } => Some(LipStepSpec {
+                        seam_z: self.env.parting,
+                        width: 1.0,
+                        height: *step_height_mm,
+                        radial_clearance: *radial_clearance_mm,
+                        vertical_clearance: 0.15,
+                    }),
+                    _ => None,
                 }
-                | CaseClosureSpec::MagneticRails {
-                    step_height_mm,
-                    radial_clearance_mm,
-                    ..
-                } => Some(LipStepSpec {
-                    seam_z: self.env.parting,
-                    width: 1.0,
-                    height: *step_height_mm,
-                    radial_clearance: *radial_clearance_mm,
-                    vertical_clearance: 0.15,
-                }),
-                _ => None,
             });
         let Some(step) = step else {
             return Ok(None);
@@ -688,6 +698,22 @@ impl InternalGasket<'_> {
         }
         self.emit_closure_warnings(out);
         let step = self.lip_step_spec()?;
+        if step.is_none()
+            && self
+                .two_piece
+                .is_some_and(|spec| spec.is_overlapping() && spec.lip.is_none())
+            && matches!(
+                self.closure,
+                CaseClosureSpec::Magnets { .. } | CaseClosureSpec::MagneticRails { .. }
+            )
+        {
+            out.diagnostics.push(case_finding(
+                "gasket-overlap-step-suppressed",
+                Severity::Info,
+                "The overlapping skirt registers the shells, so the automatic magnetic alignment step is suppressed.",
+                vec!["top-case".into()],
+            ));
+        }
         let (bottom, top, interior) = self.assemble_shells(shells, step)?;
         *live_step_interior = interior;
         // Overlay the bottom body's data; keep its position so gasket elements
@@ -769,6 +795,9 @@ impl InternalGasket<'_> {
         )?;
         let radius = dfm::cavity_corner_radius(self.config, "top-case", env.top_height);
         self.subtract_key_window(&mut top, &outer_contours, radius, env)?;
+        // Lane D/C seam: under overlap, lane C's `compilers/overlap.rs`
+        // extends this top band into the descending exterior skirt (offsets
+        // and Z from `gasket::internal::overlap`); the flush band stays.
         let step_interior = if let Some(step) = step {
             bottom.add_alignment_tongue(self.outer, step);
             let (rabbet_rings, groove_inner) = self.step_rabbet_rings(&step)?;
@@ -1297,6 +1326,115 @@ impl InternalGasket<'_> {
                         "Round-cord silicone O-ring friction mount: Ø{o_ring_cs:.2} mm free cord, {O_RING_INTERFERENCE_MM:.2} mm/side radial interference, groove seat at {seat:.2} mm.",
                         seat = env.contact,
                     ),
+                });
+        }
+        Ok(())
+    }
+
+    /// Emit the optional silicone seam gasket at the outer step seam: one
+    /// annular band per structural outer region plus a BOM material entry. The
+    /// seal is NOT suspension: it carries `gasket:seam` / `seam-gasket:` IDs,
+    /// no suspension explosion group, and no support record, and it never
+    /// feeds back into compression, travel, or preload. The matching groove
+    /// void in the bottom shell lands with lane C (see `overlap.rs`).
+    fn build_seam_gasket_elements(&self, out: &mut CompiledEnclosure) -> Result<(), String> {
+        let Some(overlap) = self
+            .two_piece
+            .and_then(|two_piece| two_piece.overlap.as_ref())
+        else {
+            return Ok(());
+        };
+        let plan = GasketOverlapPlan::resolve(overlap, self.env, self.settings)?;
+        let (Some(groove), Some(gasket)) = (plan.seam_groove, plan.spec.seam_gasket) else {
+            return Ok(());
+        };
+        let multi = self.outer.len() > 1;
+        let region_ids = region_ids_for_rings(self.document, &self.config.board_id, self.rings);
+        for (outer, region) in self.outer.iter().zip(region_ids.iter()) {
+            let bands =
+                crate::case::offset_polygon(&outer.points, groove.outer_offset, "seam-gasket")?;
+            if bands.is_empty() {
+                return Err(
+                    "The seam gasket offset vanished; narrow the gasket or check the case outline."
+                        .into(),
+                );
+            }
+            let mut contours: Vec<Contour> = bands
+                .into_iter()
+                .map(|points| Contour {
+                    hole: false,
+                    points,
+                })
+                .collect();
+            let inners =
+                crate::case::offset_polygon(&outer.points, groove.inner_offset, "seam-gasket")?;
+            if inners.is_empty() {
+                return Err(format!(
+                    "Case region {region} is too small for the {depth:.2} mm seam gasket groove; narrow the gasket or add radial clearance.",
+                    depth = groove.groove_depth,
+                ));
+            }
+            for mut inner in inners {
+                inner.reverse();
+                contours.push(Contour {
+                    hole: true,
+                    points: inner,
+                });
+            }
+            let center = (groove.outer_offset + groove.inner_offset) / 2.;
+            let centerline = crate::case::offset_polygon(&outer.points, center, "seam-gasket")?;
+            let measured = if centerline.is_empty() {
+                crate::case::offset_polygon(&outer.points, groove.outer_offset, "seam-gasket")?
+            } else {
+                centerline
+            };
+            let perimeter: f64 = measured
+                .iter()
+                .filter(|points| points.len() >= 2)
+                .map(|points| {
+                    points
+                        .iter()
+                        .enumerate()
+                        .map(|(index, point)| {
+                            crate::geometry2d::distance(*point, points[(index + 1) % points.len()])
+                        })
+                        .sum::<f64>()
+                })
+                .sum();
+            let body_id = if multi {
+                format!("gasket:seam:{region}")
+            } else {
+                "gasket:seam".into()
+            };
+            push_gasket_element_body(
+                self.config,
+                self.document.revision,
+                out,
+                body_id.clone(),
+                groove.z,
+                groove.thickness,
+                contours,
+            );
+            // Deliberately no explosion-group tag: the step seal carries no
+            // suspension load and must never read as an upper/lower gasket.
+            out.generated_materials
+                .push(MechanicalMaterialSpecification {
+                    adhesive_thickness: 0.,
+                    id: if multi {
+                        format!("seam-gasket:{region}")
+                    } else {
+                        "seam-gasket:perimeter".into()
+                    },
+                    feature_id: body_id,
+                    quantity: 1,
+                    size: Vec3 {
+                        x: perimeter,
+                        y: gasket.width_mm,
+                        z: gasket.thickness_mm,
+                    },
+                    preset_id: None,
+                    material: Some("Silicone seam gasket".into()),
+                    notes: "Step-seam dust seal; carries no suspension load.".into(),
                 });
         }
         Ok(())

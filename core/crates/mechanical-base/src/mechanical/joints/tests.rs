@@ -889,3 +889,42 @@ fn integrated_lid_plate_hangs_closure_boss_from_roof_and_drills_full_stock() {
     assert!((z_min - -4.6).abs() < 1e-9);
     assert!((z_max - 5.0).abs() < 1e-9);
 }
+
+#[test]
+fn bottom_driver_clearance_reports_margin_and_names_each_violation() {
+    assert_eq!(bottom_driver_radius(2.0), 2.0);
+    assert_eq!(bottom_driver_radius(3.0), 2.5);
+    let ring = rect_points(0.0, 0.0, 60.0, 40.0);
+    // M2 driver (2.0 mm) + 0.25 clearance needs 2.25 mm to the shroud wall.
+    let margin =
+        check_bottom_driver_clearance("closure:0", Vec2 { x: 30.0, y: 20.0 }, &ring, 2.0, 0.25)
+            .unwrap();
+    assert_eq!(margin, 17.75);
+    // Exact boundary passes with zero margin.
+    let margin =
+        check_bottom_driver_clearance("closure:0", Vec2 { x: 30.0, y: 2.25 }, &ring, 2.0, 0.25)
+            .unwrap();
+    assert_eq!(margin, 0.0);
+    for (at, fragment) in [
+        (
+            Vec2 { x: 30.0, y: 2.0 },
+            "needs 2.25 mm; move the closure inboard",
+        ),
+        (
+            Vec2 { x: 70.0, y: 20.0 },
+            "lies outside the overlap skirt inner wall",
+        ),
+    ] {
+        let err = check_bottom_driver_clearance("closure:0", at, &ring, 2.0, 0.25).unwrap_err();
+        assert!(err.contains(fragment), "{err}");
+    }
+    let err = check_bottom_driver_clearance(
+        "closure:0",
+        Vec2 { x: 30.0, y: 20.0 },
+        &ring[..2],
+        2.0,
+        0.25,
+    )
+    .unwrap_err();
+    assert!(err.contains("degenerate shroud ring"), "{err}");
+}

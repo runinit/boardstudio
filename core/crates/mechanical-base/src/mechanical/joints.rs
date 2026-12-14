@@ -312,6 +312,43 @@ pub fn bottom_receiver_diameter(config: &MechanicalConfiguration, hole_diameter:
     )
 }
 
+/// Driver bit radius for a bottom-up closure screw: the bit (~half the thread
+/// diameter, conservative for hex bits) plus 1.0 mm of tilt/wobble/tool-wall
+/// allowance inside a descending overlap shroud.
+pub fn bottom_driver_radius(thread_diameter: f64) -> f64 {
+    thread_diameter * 0.5 + 1.0
+}
+
+/// Verify a bottom-up closure screw's driver clears the descending overlap
+/// skirt: the screw center must sit inside the shroud inner ring with at least
+/// driver radius + clearance to spare. Returns the spare margin on success.
+pub fn check_bottom_driver_clearance(
+    joint_id: &str,
+    at: Vec2,
+    shroud_inner_ring: &[Vec2],
+    thread_diameter: f64,
+    clearance: f64,
+) -> Result<f64, String> {
+    if shroud_inner_ring.len() < 3 {
+        return Err(format!(
+            "Closure {joint_id} cannot verify driver clearance against a degenerate shroud ring."
+        ));
+    }
+    if !boardstudio_contracts::polygon_contains(shroud_inner_ring, at) {
+        return Err(format!(
+            "Closure {joint_id} lies outside the overlap skirt inner wall; move it inboard of the sliding gap."
+        ));
+    }
+    let required = bottom_driver_radius(thread_diameter) + clearance;
+    let distance = crate::geometry2d::point_ring_distance(at, shroud_inner_ring);
+    if distance < required {
+        return Err(format!(
+            "Closure {joint_id} leaves {distance:.2} mm to the overlap skirt inner wall but the bottom-entry driver needs {required:.2} mm; move the closure inboard, slim the hardware, or add radial clearance."
+        ));
+    }
+    Ok(distance - required)
+}
+
 fn emits_seat_features(kind: JointKind) -> bool {
     matches!(
         kind,

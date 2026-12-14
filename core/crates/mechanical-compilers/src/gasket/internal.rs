@@ -12,6 +12,7 @@ mod constants;
 mod envelope;
 mod magnetic_rails;
 pub mod motion;
+mod overlap;
 mod perimeter_fit;
 mod placement;
 mod planning;

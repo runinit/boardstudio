@@ -592,6 +592,7 @@ impl InternalGasket<'_> {
                 return Err(format!("Closure {id} conflicts with another closure land."));
             }
         }
+        self.check_overlap_driver_clearances(&closures, &closure_regions, &region_ids, policy)?;
         out.suggested_mounts = Some(
             closures
                 .iter()
@@ -623,6 +624,65 @@ impl InternalGasket<'_> {
                 .collect(),
         );
         Ok(closures)
+    }
+
+    /// Bottom-up screw driver check under deep overlap: once the skirt drops
+    /// past the screw-head plane, every screw center must sit inside the
+    /// shroud inner wall with driver radius + clearance to spare. Shallow
+    /// drops and driverless (magnetic) closures skip this entirely.
+    fn check_overlap_driver_clearances(
+        &self,
+        closures: &[(String, Candidate)],
+        closure_regions: &[String],
+        region_ids: &[String],
+        policy: &ClosureSitePolicy<'_>,
+    ) -> Result<(), String> {
+        if policy.kind != ClosureMountKind::GasketScrew {
+            return Ok(());
+        }
+        let Some(overlap) = self
+            .two_piece
+            .and_then(|two_piece| two_piece.overlap.as_ref())
+        else {
+            return Ok(());
+        };
+        let plan = super::overlap::GasketOverlapPlan::resolve(overlap, self.env, self.settings)?;
+        let hardware = &self.settings.hardware;
+        if !super::overlap::driver_interacts_with_skirt(
+            plan.skirt_lower_z,
+            self.env.bottom_z,
+            hardware.head_height,
+        ) {
+            return Ok(());
+        }
+        for ((id, candidate), region) in closures.iter().zip(closure_regions.iter()) {
+            let Some(index) = region_ids.iter().position(|known| known == region) else {
+                continue;
+            };
+            let Some(outer_half) = self.outer.get(index) else {
+                continue;
+            };
+            let skirt = crate::mechanical::types::expanded_outline(
+                std::slice::from_ref(outer_half),
+                plan.skirt_inner_offset,
+                self.document.revision,
+            )?;
+            // Expansion cannot vanish; if it ever did, the structural outer
+            // is a strictly conservative stand-in for the shroud inner wall.
+            let ring = skirt
+                .iter()
+                .find(|ring| !ring.hole)
+                .map(|ring| ring.points.as_slice())
+                .unwrap_or(outer_half.points.as_slice());
+            crate::mechanical::joints::check_bottom_driver_clearance(
+                id,
+                (policy.center)(candidate),
+                ring,
+                hardware.thread_diameter,
+                self.env.clearance,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn resolve_closures(
@@ -703,6 +763,140 @@ mod tests {
     use super::super::planning::tests::FitHarness;
     use super::*;
     use crate::test_support::{self, rect_points};
+
+    #[test]
+    fn overlap_driver_check_runs_only_past_the_head_plane() {
+        use super::super::super::shared::GasketSettings;
+        use super::super::envelope::InternalEnvelope;
+        use crate::mechanical::keepouts::KeepoutMap;
+        let document = ProjectDoc::empty("doc", "Fixture");
+        let config = test_support::configuration("board");
+        let keepouts = KeepoutMap::from_configuration(&config);
+        let compression = GasketCompressionSpec::poron_default();
+        let foam = GasketFoam {
+            auto_size: false,
+            adhesive_thickness: None,
+            minimum_foam_thickness: None,
+            preset_id: None,
+            material: None,
+            length: 8.0,
+            width: 6.0,
+            thickness: 2.0,
+            compression: 0.15,
+            supports: Vec::new(),
+        };
+        let settings = GasketSettings {
+            minimum_wall: 2.0,
+            support_clearance: None,
+            tolerance: 0.25,
+            support_count: 4,
+            auto_count: true,
+            hardware: InternalClosureHardware::default_m2(),
+        };
+        let closure_spec = CaseClosureSpec::default_screws();
+        let outer = vec![test_support::rectangle(-8.0, -8.0, 108.0, 68.0)];
+        let env = InternalEnvelope {
+            compressed: 1.7,
+            front: 0.5,
+            o_ring_channel_offset: 0.0,
+            rail_inner: 0.5,
+            groove_inner_offset: 0.0,
+            seam: 8.0,
+            pad_inner: 1.0,
+            contact: 3.0,
+            floor_z: -6.0,
+            bottom_z: -8.0,
+            length: 4.0,
+            boss_depth: 0.0,
+            top_height: 4.0,
+            boss_radius: 2.0,
+            closure_radius: 3.5,
+            cavity_offset: 6.0,
+            outer_offset: 10.0,
+            clearance: 0.25,
+            carrier_bottom: 5.0,
+            carrier_top: 6.5,
+            parting: 8.0,
+            wall: 4.0,
+            travel_down: 0.25,
+        };
+        let nominal: Vec<Contour> = Vec::new();
+        let rings: Vec<Contour> = Vec::new();
+        let tabs: Vec<super::super::tabs::PcbTab> = Vec::new();
+        let shell_openings: Vec<CaseOpening> = Vec::new();
+        let two_piece = |drop: f64| TwoPieceSpec {
+            bezel_top_height: 8.0,
+            bezel_margin: 2.0,
+            bezel_overhang: 0.0,
+            parting_seam_z: None,
+            lip: None,
+            blocker: None,
+            overlap: Some(ShellOverlapSpec {
+                drop_mm: drop,
+                skirt_thickness_mm: 2.0,
+                radial_clearance_mm: 0.25,
+                edge_clearance_mm: 0.5,
+                seam_gasket: None,
+            }),
+        };
+        let deep = two_piece(20.0);
+        let shallow = two_piece(6.0);
+        let candidate = Candidate {
+            at: Vec2 { x: 50.0, y: -8.0 },
+            tangent: Vec2 { x: 1.0, y: 0.0 },
+            normal: Vec2 { x: 0.0, y: -1.0 },
+            anchor: 0.15,
+        };
+        let land_poly = |c: &Candidate, _: f64, _: f64| rectangle(c, 4.0, 2.0, 2.0);
+        let wall_ok = |_: &Candidate| true;
+        let slot_offset = |_: &str| 0.0;
+        let check = |two_piece: Option<&TwoPieceSpec>, center: Vec2| {
+            let gasket = InternalGasket {
+                document: &document,
+                config: &config,
+                settings: &settings,
+                style: GasketStyle::PoronStrip,
+                carrier: GasketCarrier::Plate,
+                plate_mode: PlateMode::Plated,
+                closure: &closure_spec,
+                compression: &compression,
+                foam: &foam,
+                nominal: &nominal,
+                rings: &rings,
+                base_rings: &rings,
+                outer: &outer,
+                top_opening: &rings,
+                keepouts: &keepouts,
+                closures: Vec::new(),
+                user_rail_exclusions: Vec::new(),
+                suppressed_rail_ids: Vec::new(),
+                suppressed_rail_zones: Vec::new(),
+                pcb_tabs: &tabs,
+                shell_openings: &shell_openings,
+                accepted_contours: &rings,
+                two_piece,
+                env: &env,
+            };
+            let center_fn = |_: &Candidate| center;
+            let policy = closure_policy(false, &land_poly, &center_fn, &wall_ok, &slot_offset);
+            gasket.check_overlap_driver_clearances(
+                &[("closure:x".into(), candidate.clone())],
+                &["board".into()],
+                &["board".into()],
+                &policy,
+            )
+        };
+        // Deep skirt + screw hugging the wall: the M2 driver (2.0 mm) plus
+        // 0.25 clearance needs 2.25 mm but finds 0.75 mm.
+        let err = check(Some(&deep), Vec2 { x: 50.0, y: -7.5 }).unwrap_err();
+        assert!(err.contains("driver needs 2.25 mm"), "{err}");
+        // Clear centers pass under the same deep skirt.
+        check(Some(&deep), Vec2 { x: 50.0, y: 30.0 }).unwrap();
+        // Shallow skirts (lower edge above the head plane) and flush seams
+        // skip the check even for wall-hugging screws.
+        check(Some(&shallow), Vec2 { x: 50.0, y: -7.5 }).unwrap();
+        check(None, Vec2 { x: 50.0, y: -7.5 }).unwrap();
+    }
 
     fn closure_policy<'a>(
         magnet: bool,

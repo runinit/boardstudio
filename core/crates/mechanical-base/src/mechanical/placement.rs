@@ -1044,6 +1044,62 @@ pub fn tray_suspension_mounts(
     mounts
 }
 
+/// Recover the structural planning basis from exterior shroud dimensions by
+/// insetting each exterior outer ring by `radial_clearance_mm +
+/// skirt_thickness_mm`, so mount/land/battery planning excludes the sliding
+/// gap and skirt wall (Wave 2 lane D; enabler for the Wave 3
+/// `LivePlacementContext` structural/exterior split).
+///
+/// Cutouts that stay strictly inside the inset basis survive; cutouts breaking
+/// out (intentional open USB notches, windows) are exterior features and drop.
+/// Errors when an outer vanishes or splits, which would change region identity.
+pub fn structural_contours_from_exterior(
+    exterior: &[Contour],
+    radial_clearance_mm: f64,
+    skirt_thickness_mm: f64,
+) -> Result<Vec<Contour>, String> {
+    if !radial_clearance_mm.is_finite()
+        || !skirt_thickness_mm.is_finite()
+        || radial_clearance_mm < 0.0
+        || skirt_thickness_mm < 0.0
+    {
+        return Err(
+            "The shroud inset needs finite nonnegative radial clearance and skirt thickness."
+                .into(),
+        );
+    }
+    let inset = radial_clearance_mm + skirt_thickness_mm;
+    if inset == 0.0 {
+        return Ok(exterior.to_vec());
+    }
+    let mut structural = Vec::new();
+    for ring in exterior.iter().filter(|ring| !ring.hole) {
+        let shrunk = crate::case::offset_polygon(&ring.points, -inset, "structural-contours")?
+            .into_iter()
+            .filter(|points| points.len() >= 3)
+            .map(|points| Contour {
+                hole: false,
+                points,
+            })
+            .collect::<Vec<_>>();
+        if shrunk.len() != 1 {
+            return Err(format!(
+                "The shroud inset (radial clearance {radial_clearance_mm:.2} mm + skirt {skirt_thickness_mm:.2} mm) removes or splits an exterior region; the structural planning basis keeps region identity."
+            ));
+        }
+        structural.extend(shrunk);
+    }
+    if structural.is_empty() {
+        return Err("The shroud inset needs at least one exterior region.".into());
+    }
+    for hole in exterior.iter().filter(|ring| ring.hole) {
+        if crate::geometry2d::polygon_within_contours(&hole.points, &structural) {
+            structural.push(hole.clone());
+        }
+    }
+    Ok(structural)
+}
+
 pub fn closures(
     config: &MechanicalConfiguration,
     pcb: &[Contour],
@@ -1644,5 +1700,42 @@ mod tests {
             .expect("in-place refit succeeds");
         assert_eq!(kept.at, Vec2 { x: 60.0, y: 40.0 });
         assert_eq!(kept.angle_deg, 30.0);
+    }
+
+    #[test]
+    fn structural_contours_from_exterior_exclude_the_shroud_gap() {
+        let exterior = vec![rectangle(0., 0., 100., 60.)];
+        let structural = structural_contours_from_exterior(&exterior, 0.5, 2.0).unwrap();
+        assert_eq!(structural.len(), 1);
+        let (min, max) = points_bounds(&structural[0].points);
+        for (actual, expected) in [(min.x, 2.5), (min.y, 2.5), (max.x, 97.5), (max.y, 57.5)] {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "expected {expected}, got {actual}"
+            );
+        }
+        // Cutouts strictly inside survive; cutouts breaking out are exterior
+        // features (open USB notches, windows) and drop.
+        let mut inside = rectangle(40., 20., 60., 40.);
+        inside.hole = true;
+        let mut breakout = rectangle(90., 20., 99., 40.);
+        breakout.hole = true;
+        let exterior = vec![rectangle(0., 0., 100., 60.), inside, breakout];
+        let structural = structural_contours_from_exterior(&exterior, 0.5, 2.0).unwrap();
+        assert_eq!(structural.len(), 2);
+        assert!(structural[1].hole);
+        // Zero inset is the identity; vanishing regions and bad inputs fail.
+        assert_eq!(
+            structural_contours_from_exterior(&exterior, 0.0, 0.0).unwrap(),
+            exterior
+        );
+        assert!(structural_contours_from_exterior(&[rectangle(0., 0., 4., 4.)], 0.5, 2.0).is_err());
+        assert!(structural_contours_from_exterior(&exterior, -0.5, 2.0).is_err());
+        assert!(structural_contours_from_exterior(&[], 0.5, 2.0).is_err());
+        // Multi-region exteriors keep every region.
+        let exterior = vec![rectangle(0., 0., 45., 32.), rectangle(60., 0., 100., 35.)];
+        let structural = structural_contours_from_exterior(&exterior, 0.5, 2.0).unwrap();
+        assert_eq!(structural.len(), 2);
+        assert!(structural.iter().all(|ring| !ring.hole));
     }
 }
