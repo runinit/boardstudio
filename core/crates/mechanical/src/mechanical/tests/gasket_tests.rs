@@ -2758,21 +2758,31 @@ fn seam_gasket_emits_non_suspension_seal_and_bom_without_moving_seats() {
                 .all(|support| !support.id.contains("seam")),
             "{style:?}: seal must not read as a support"
         );
-        // The seal coexists with the real skirt band, and neither shell
-        // carries buggy disc-restore seat ops (the bottom groove lands via
-        // the shared `apply_seam_seat` after merge).
         let parting = parting_of(&assembly);
         assert_eq!(skirt_band_of(&assembly), (parting - 6.0, parting));
+        let mut pieces = 0;
         for id in ["bottom", "top-case"] {
-            assert!(
-                !body(&assembly, id)
-                    .body
-                    .ops
-                    .iter()
-                    .any(|op| op.id().starts_with("seam-gasket-seat")),
-                "{style:?} / {id}: no disc-restore seat ops"
-            );
+            for op in &body(&assembly, id).body.ops {
+                if !op.id().starts_with("seam-gasket-seat") {
+                    continue;
+                }
+                assert_eq!(id, "bottom");
+                let BodyOp::SubtractPrism {
+                    z_min,
+                    z_max,
+                    semantic: Some(FeatureSemantic::GasketSeat),
+                    ..
+                } = op
+                else {
+                    panic!("unexpected seat operation {op:?}");
+                };
+                assert_close(*z_min, seal.body.z.unwrap());
+                assert_close(*z_max, parting);
+                assert_close(z_max - z_min, seal.body.thickness);
+                pieces += 1;
+            }
         }
+        assert!(pieces > 0, "{style:?}: missing bottom seam groove");
         // Suspension seats and parting match the matching seamless run.
         let mut plain_doc = document.clone();
         if let EnclosureArchitecture::Gasket {

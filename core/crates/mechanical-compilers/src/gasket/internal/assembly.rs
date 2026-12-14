@@ -892,27 +892,16 @@ impl InternalGasket<'_> {
         // over the extruded stock.
         Self::apply_ops(&mut bottom, bottom_ops)?;
         Self::apply_ops(&mut top, top_ops)?;
-        let bottom_ir = bottom.build();
+        let mut bottom_ir = bottom.build();
         let top_ir = top.build();
-        // COORDINATOR (Wave 2 Lane D/C merge): cut the bottom seam-gasket seat
-        // here, once the parallel lane's shared helper lands:
-        //   if let Some(section) = &overlap_section {
-        //       let mut bottom_ir = bottom_ir;
-        //       crate::compilers::overlap::apply_seam_seat(
-        //           &mut bottom_ir,
-        //           section,
-        //           env.wall,
-        //           self.document.revision,
-        //       )?;
-        //   }
-        // `overlap_section` (shared `ShellSection`) and `env.wall` (structural
-        // bottom wall) are in scope. The helper cuts the bottom groove per
-        // `gasket::internal::overlap::SeamGroovePlan` (band
-        // `[parting - thickness, parting]`, biting `width - radial_clearance`
-        // into the wall face, tagged `FeatureSemantic::GasketSeat`). Do NOT
-        // substitute `seam_gasket_seat_ops`/`apply_overlap_to_top`: their
-        // subtract-then-restore disc pair refills the key window and interior
-        // seats over the seat band.
+        if let Some(section) = &overlap_section {
+            crate::compilers::overlap::apply_seam_seat(
+                &mut bottom_ir,
+                section,
+                env.wall,
+                self.document.revision,
+            )?;
+        }
         Ok((bottom_ir, top_ir, step_interior))
     }
 
