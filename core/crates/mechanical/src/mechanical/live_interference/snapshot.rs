@@ -9,17 +9,54 @@ use boardstudio_model::mechanical::change::MountCollection;
 /// Cached clearance context from the compiler-emitted `LivePlacementContext`
 /// on `assembly`. Bare fixtures without `live_placement` fall back to inputs.
 pub(super) fn build_live_snapshot_impl(
-    _document: &ProjectDoc,
+    document: &ProjectDoc,
     inputs: &MechanicalInputs,
     assembly: &MechanicalAssembly,
 ) -> LiveClearanceSnapshot {
     let config = &inputs.configuration;
+    // Pre-resolve evaluated under-controller mounts once (same `evaluated_part`
+    // contacts as committed resolve) so draft fit filters identically.
+    let mut under_controller_mounts = std::collections::BTreeMap::new();
+    for part in document.parts.iter().filter(|part| {
+        document.definitions.iter().any(|definition| {
+            definition.id == part.definition_id && definition.kind == PartKind::Controller
+        })
+    }) {
+        let Some(definition) = document
+            .definitions
+            .iter()
+            .find(|definition| definition.id == part.definition_id)
+        else {
+            continue;
+        };
+        let resolved =
+            boardstudio_core_mechanical_base::mechanical::battery_under_controller::resolve_under_controller_mount(
+                document,
+                &config.board_id,
+                part,
+                definition,
+                config.pcb_thickness,
+            );
+        under_controller_mounts.insert(part.id.clone(), resolved);
+    }
     let live = assembly.live_placement.as_ref();
     let base_rings = live.map_or_else(
         || inputs.board_contours.clone(),
         |c| c.effective_board_contours.clone(),
     );
     let outer = live.map_or_else(|| base_rings.clone(), |c| c.outer_shell_contours.clone());
+    // Structural skeleton preserved directly by the compiler; bare fixtures
+    // without it fall back to the exterior (flush behavior).
+    let structural = live.map_or_else(
+        || outer.clone(),
+        |c| {
+            if c.structural_shell_contours.is_empty() {
+                outer.clone()
+            } else {
+                c.structural_shell_contours.clone()
+            }
+        },
+    );
     let keepouts: Vec<SnapshotKeepout> = live.map_or_else(
         || {
             crate::mechanical::keepouts::KeepoutMap::from_configuration(config)
@@ -31,7 +68,12 @@ pub(super) fn build_live_snapshot_impl(
         |c| c.keepouts.iter().map(SnapshotKeepout::from_live).collect(),
     );
     let mut holes: Vec<Vec<Vec2>> = Vec::new();
-    for contour in base_rings.iter().chain(outer.iter()).filter(|c| c.hole) {
+    for contour in base_rings
+        .iter()
+        .chain(structural.iter())
+        .chain(outer.iter())
+        .filter(|c| c.hole)
+    {
         if !holes.contains(&contour.points) {
             holes.push(contour.points.clone());
         }
@@ -101,6 +143,7 @@ pub(super) fn build_live_snapshot_impl(
         keepouts,
         base_rings,
         outer,
+        structural,
         holes,
         supports,
         tracks: assembly.gasket_tracks.clone(),
@@ -131,5 +174,6 @@ pub(super) fn build_live_snapshot_impl(
         active_floor_z: None,
         materialize_closure_span: false,
         config: Some(config.clone()),
+        under_controller_mounts,
     }
 }

@@ -7153,3 +7153,93 @@ fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
         pair_clear_eval.obstacles
     );
 }
+
+// Wave 3G: mirror-built snapshots carry the structural split on both halves
+// (flush rigid control: structural equals exterior), and wall checks run on
+// the structural skeleton through the mirrored evaluator wiring.
+#[test]
+fn mirrored_snapshots_carry_the_structural_split_on_both_halves() {
+    use crate::mechanical::{DragTarget, evaluate_drag};
+    use boardstudio_model::mechanical::change::MountCollection;
+
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let mut left_cfg = rigid_configuration("board");
+    left_cfg.battery = Some(battery_cell(
+        v(25.0, 35.0),
+        v(35.0, 35.0),
+        Vec3 {
+            x: 14.0,
+            y: 10.0,
+            z: 2.0,
+        },
+        0.0,
+        false,
+        false,
+    ));
+    let left_doc = switch_under_doc(left_cfg.clone());
+    let left_assembly = crate::mechanical::resolve(&left_doc, &contours);
+    let left_snap = build_live_snapshot(
+        &left_doc,
+        &inputs_for_doc(&left_doc, &left_cfg, &contours),
+        &left_assembly,
+    );
+    let right_cfg = left_cfg.clone();
+    let right_doc = switch_under_doc(right_cfg.clone());
+    let right_assembly = crate::mechanical::resolve(&right_doc, &contours);
+    let right_snap = build_live_snapshot(
+        &right_doc,
+        &inputs_for_doc(&right_doc, &right_cfg, &contours),
+        &right_assembly,
+    );
+    for snap in [&left_snap, &right_snap] {
+        assert!(!snap.structural.is_empty());
+        assert_eq!(snap.structural, snap.outer);
+    }
+    // The partner snapshot evaluates structural wall deficits directly: the
+    // boss edge touches the wall, below the required setback.
+    let wall_mount = Mount {
+        id: "m_wall".into(),
+        at: v(0.0, 10.0),
+        kind: MountKind::Boss,
+        hole_diameter: 2.2,
+        boss_diameter: Some(4.4),
+        height: None,
+    };
+    let hits = evaluate_drag(
+        &right_snap,
+        &DragTarget::Mount {
+            mount: wall_mount.clone(),
+            collection: MountCollection::Suspension,
+        },
+    );
+    assert!(
+        hits.iter().any(|h| h.blocker_id == "case-wall"),
+        "partner wall margin missing: {hits:?}"
+    );
+    // And through the mirrored evaluator wiring on the left half.
+    let mut doc = empty_document();
+    doc.hardware = Some(valid_pair_hardware(
+        &left_cfg,
+        &right_cfg,
+        pose(150.0, 0.0, 0.0),
+        Vec::new(),
+    ));
+    let left_mirror = MirrorPartner::for_instance(&doc, "left").expect("left mirror");
+    let mut ev_left = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
+        .with_mirror(Some(left_mirror))
+        .with_mirror_snapshot(Some(right_snap));
+    let mut draft = PlacementDraft::from_resolved(&left_cfg, &left_assembly);
+    let item = PlacementItem::Mount {
+        mount: wall_mount,
+        collection: MountCollection::Suspension,
+    };
+    draft.place(item.clone());
+    let eval = ev_left.evaluate_item(&draft, &item);
+    assert!(
+        eval.obstacles
+            .iter()
+            .any(|o| o.blocker_id == "case-wall" && o.kind == PlacementObstacleKind::CaseWall),
+        "{:?}",
+        eval.obstacles
+    );
+}

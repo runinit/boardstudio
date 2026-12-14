@@ -546,6 +546,7 @@ struct CompiledPhase {
     joints: Vec<joints::JointSpec>,
     extra_ports: Vec<ports::AutoPort>,
     outer_shell_contours: Vec<Contour>,
+    structural_shell_contours: Vec<Contour>,
     live_gasket: Option<LiveGasketContext>,
     live_magnetic_shell: Option<LiveMagneticShell>,
 }
@@ -590,6 +591,7 @@ fn compile_architecture(
         joints: compiled.joints,
         extra_ports,
         outer_shell_contours: compiled.outer_shell_contours,
+        structural_shell_contours: compiled.structural_shell_contours,
         live_gasket: compiled.live_gasket,
         live_magnetic_shell: compiled.live_magnetic_shell,
     }
@@ -691,6 +693,7 @@ fn populate_live_placement(
     keepouts: &mut KeepoutMap,
     datums: Option<&datums::EnclosureDatums>,
     compiled_outer: Vec<Contour>,
+    compiled_structural: Vec<Contour>,
     gasket: Option<LiveGasketContext>,
     magnetic_shell: Option<LiveMagneticShell>,
     battery_underside_plane: Option<SlopedPlaneSpec>,
@@ -729,14 +732,29 @@ fn populate_live_placement(
     let outer_shell_contours = if !compiled_outer.is_empty() {
         compiled_outer
     } else {
-        bottom_contours.or(fallback_outer).unwrap_or_else(|| {
-            if !frame_contours.is_empty() {
-                frame_contours
-            } else {
-                effective_contours
-            }
-            .to_vec()
-        })
+        bottom_contours
+            .clone()
+            .or(fallback_outer)
+            .unwrap_or_else(|| {
+                if !frame_contours.is_empty() {
+                    frame_contours
+                } else {
+                    effective_contours
+                }
+                .to_vec()
+            })
+    };
+    // Wave 3G: preserve the structural skeleton directly from the compiler's
+    // own outer (two-piece/gasket) or the frame (other arches). Never a lossy
+    // inset of the shroud; empty only when no contours exist at all.
+    let structural_shell_contours = if !compiled_structural.is_empty() {
+        compiled_structural
+    } else if !frame_contours.is_empty() {
+        frame_contours.to_vec()
+    } else if !outer_shell_contours.is_empty() {
+        outer_shell_contours.clone()
+    } else {
+        effective_contours.to_vec()
     };
     let stack_bottom = resolver
         .result
@@ -806,10 +824,11 @@ fn populate_live_placement(
         if !SlopedUnderside::supports_wedge_recess(config) {
             return None;
         }
-        let wedge_contours = if outer_shell_contours.is_empty() {
+        // The wedge underside is the structural bottom tub, never the shroud.
+        let wedge_contours = if structural_shell_contours.is_empty() {
             effective_contours
         } else {
-            &outer_shell_contours
+            &structural_shell_contours
         };
         let floor_offset_mm = config.bottom_thickness.max(
             crate::mechanical::dfm::bottom_rules(config)
@@ -907,7 +926,7 @@ fn populate_live_placement(
                     board_contours: effective_contours,
                     frame_bounds: live_fit.frame_bounds,
                     base_board_contours: live_fit.base_board_contours.as_deref(),
-                    outer_contours: &outer_shell_contours,
+                    outer_contours: &structural_shell_contours,
                     mounts: &config.mounts,
                     closure_mounts: &closures,
                     gasket_mode: gasket_spec.is_some(),
@@ -926,6 +945,7 @@ fn populate_live_placement(
         battery_fit,
         effective_board_contours: effective_contours.to_vec(),
         outer_shell_contours,
+        structural_shell_contours,
         keepouts: keepouts.to_live_keepouts(),
         datums: LiveStackDatums {
             pcb_bottom,
@@ -1059,6 +1079,7 @@ fn resolve_pipeline(
                 &mut keepouts,
                 None,
                 Vec::new(),
+                Vec::new(),
                 None,
                 None,
                 None,
@@ -1146,6 +1167,7 @@ fn resolve_pipeline(
                 &frame_contours,
                 &mut keepouts,
                 None,
+                Vec::new(),
                 Vec::new(),
                 None,
                 None,
@@ -1266,6 +1288,7 @@ fn resolve_pipeline(
         &mut keepouts,
         Some(&datums),
         compiled_phase.outer_shell_contours,
+        compiled_phase.structural_shell_contours,
         compiled_phase.live_gasket,
         compiled_phase.live_magnetic_shell,
         battery_underside_plane,

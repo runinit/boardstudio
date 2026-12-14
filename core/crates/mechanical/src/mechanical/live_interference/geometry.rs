@@ -367,9 +367,21 @@ fn wall_margin(shape: &LoweredShape, outer: &[Contour]) -> (f64, Vec2) {
     (margin, marker)
 }
 
-/// Group 2: outer walls/corners, interior holes, and (for batteries, whose
-/// compiler check requires containment) the base PCB rings. Walls span the
-/// full stack, so this group applies no Z band.
+/// Structural wall boundary for mounts/lands/battery: the preserved
+/// skeleton, excluding the overlap sliding gap. Bare fixtures fall back to
+/// the exterior (flush behavior).
+fn wall_contours(snapshot: &LiveClearanceSnapshot) -> &[Contour] {
+    if snapshot.structural.is_empty() {
+        &snapshot.outer
+    } else {
+        &snapshot.structural
+    }
+}
+
+/// Group 2: structural walls/corners, interior holes, and (for batteries,
+/// whose compiler check requires containment) the base PCB rings. Walls span
+/// the full stack, so this group applies no Z band. The exterior shroud feeds
+/// only the `CaseExterior` overall-dimensions flag, never the wall boundary.
 fn check_walls(
     snapshot: &LiveClearanceSnapshot,
     lowered: &Lowered,
@@ -406,11 +418,12 @@ fn check_walls(
                     });
                 }
             };
-        if !snapshot.outer.is_empty() {
-            if let Some((penetration, marker)) = wall_crossing(shape, &snapshot.outer) {
+        let walls = wall_contours(snapshot);
+        if !walls.is_empty() {
+            if let Some((penetration, marker)) = wall_crossing(shape, walls) {
                 push_wall("case-wall", -penetration, marker, hits);
             } else {
-                let (margin, marker) = wall_margin(shape, &snapshot.outer);
+                let (margin, marker) = wall_margin(shape, walls);
                 if margin.is_finite() {
                     push_wall("case-wall", margin, marker, hits);
                 }

@@ -501,9 +501,9 @@ pub(super) fn lower(snapshot: &LiveClearanceSnapshot, target: &DragTarget) -> Op
                 shapes.push(upper);
             }
             // The boss radius already carries the radial wall around the hole
-            // (`hole/2 + radial_wall`) and `outer` is the shell exterior, so
-            // the wall only owes the placement setback beyond the boss edge —
-            // requiring a further `radial_wall` double-counts it.
+            // (`hole/2 + radial_wall`) and the wall boundary is the structural
+            // skeleton, so the wall only owes the placement setback beyond the
+            // boss edge — requiring a further `radial_wall` double-counts it.
             Some(Lowered {
                 target_id: mount.id.clone(),
                 shapes,
