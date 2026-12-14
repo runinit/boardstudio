@@ -566,6 +566,17 @@ fn fit_port_to_contours(points: &mut [Vec2], contours: &[Contour], max_reach: f6
 /// legacy walled-only set. Returns body indices with their exact
 /// `[overlap_lo, overlap_hi]`.
 pub fn straddled_bodies(bodies: &[CaseIR], port: &AutoPort) -> Vec<(usize, f64, f64)> {
+    intersected_bands(bodies, port, |body| {
+        is_walled_enclosure_body(body)
+            || (body.body.role == BodyRole::SidePanel && port.cable.is_some())
+    })
+}
+
+fn intersected_bands(
+    bodies: &[CaseIR],
+    port: &AutoPort,
+    eligible: impl Fn(&CaseIR) -> bool,
+) -> Vec<(usize, f64, f64)> {
     let opening = &port.opening;
     if !opening.z.is_finite() || !opening.height.is_finite() || opening.height <= 0.0 {
         return Vec::new();
@@ -578,8 +589,7 @@ pub fn straddled_bodies(bodies: &[CaseIR], port: &AutoPort) -> Vec<(usize, f64, 
         .iter()
         .enumerate()
         .filter_map(|(index, body)| {
-            let side_panel_usb = body.body.role == BodyRole::SidePanel && port.cable.is_some();
-            if !is_walled_enclosure_body(body) && !side_panel_usb {
+            if !eligible(body) {
                 return None;
             }
             let (body_lo, body_hi) = body_z_span(body)?;
@@ -701,6 +711,22 @@ fn split_port_across_bodies_with_radius(
     let straddled = straddled_bodies(bodies, port);
     if straddled.is_empty() {
         return;
+    }
+    // Interrupt the seal through its full thickness to avoid a loose flap.
+    // A soft seal alone cannot establish wall reach or support a port insert.
+    if port.cable.is_some() {
+        let seals = intersected_bands(bodies, port, |ir| {
+            ir.body.role == BodyRole::GasketElement
+                && (ir.body.id == "gasket:seam" || ir.body.id.starts_with("gasket:seam:"))
+        });
+        for (index, _, _) in seals {
+            let seal = &mut bodies[index];
+            if let Some((lo, hi)) = body_z_span(seal) {
+                let mut points = port.opening.points.clone();
+                fit_port_to_contours(&mut points, &seal.contours, port.max_reach);
+                push_port_cut(&mut seal.body, ExactRing::from_polygon(&points), lo, hi);
+            }
+        }
     }
     let mut fitted_reference: Option<CaseOpening> = None;
     for &(index, overlap_lo, overlap_hi) in &straddled {

@@ -1543,6 +1543,10 @@ fn usb_cuts_side_panels_while_non_usb_skips_them() {
             walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
             walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
             walled_body("side", BodyRole::SidePanel, 0.0, None, 6.0),
+            walled_body("gasket:seam", BodyRole::GasketElement, 1.0, None, 1.0),
+            walled_body("gasket:seam:left", BodyRole::GasketElement, 3.0, None, 1.0),
+            walled_body("gasket:upper", BodyRole::GasketElement, 3.0, None, 1.0),
+            walled_body("gasket:seam:high", BodyRole::GasketElement, 7.0, None, 1.0),
         ]
     }
     // Roomy recess (fitted reach ~14.95 mm) so the side-panel cut proves
@@ -1571,6 +1575,16 @@ fn usb_cuts_side_panels_while_non_usb_skips_them() {
     assert_eq!(cuts(&bodies[0]).len(), 1);
     assert_eq!(cuts(&bodies[1]).len(), 1);
     assert_eq!(cuts(&bodies[2]).len(), 1, "USB must cut the side panel");
+    for (index, lo) in [(3, 1.0), (4, 3.0)] {
+        let relief = cuts(&bodies[index]);
+        assert_eq!(relief.len(), 1);
+        assert_eq!((relief[0].1, relief[0].2), (lo, lo + 1.0));
+    }
+    assert!(cuts(&bodies[5]).is_empty(), "preserve suspension");
+    assert!(
+        cuts(&bodies[6]).is_empty(),
+        "preserve seals above the cable"
+    );
 
     let mut bodies = panel_housing();
     let mut findings = Vec::new();
@@ -1584,6 +1598,7 @@ fn usb_cuts_side_panels_while_non_usb_skips_them() {
     );
     assert!(findings.is_empty(), "{findings:?}");
     assert!(cuts(&bodies[2]).is_empty(), "non-USB must skip side panels");
+    assert!(bodies[3..].iter().all(|body| cuts(body).is_empty()));
 }
 
 // Lane B B3: a USB corridor reaching no wall stock blocks (structural miss);
