@@ -275,8 +275,8 @@ pub(crate) const MCU_EXPLODE_LIFT_MM: f32 = 12.0;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn mcu_model_lift_dir(explosion_group: Option<&str>, back: bool) -> i8 {
     match explosion_group {
-        Some(group) if group.starts_with("mcu:") => {
-            if back {
+        Some(group) if group.starts_with("mcu:") || group.starts_with("mcu-reversed:") => {
+            if back ^ group.starts_with("mcu-reversed:") {
                 -1
             } else {
                 1
@@ -802,7 +802,9 @@ mod socket_explode_tests {
         // Representative PCB ranks: stacked rank 2 (-24) and unstacked (0).
         // Front MCUs (source + pins) lift +12 above the PCB; backside MCUs
         // drop -12 below it; strips and every other row ride the PCB rank.
-        let cases: [(Option<&str>, bool, f32, f32); 12] = [
+        let cases: [(Option<&str>, bool, f32, f32); 14] = [
+            (Some("mcu-reversed:left/U1"), false, 0.0, -12.0),
+            (Some("mcu-reversed:left/U1"), true, 0.0, 12.0),
             (Some("mcu:left/U1"), false, -24.0, -12.0),
             (Some("mcu:left/U1"), true, -24.0, -36.0),
             (Some("mcu:mirror/left/U1"), true, -24.0, -36.0),

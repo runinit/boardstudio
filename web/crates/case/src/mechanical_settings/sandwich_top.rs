@@ -285,16 +285,18 @@ pub(crate) mod ui {
                 label: "Top case wall thickness".to_owned(),
                 value: format!("{:.1} mm", config.wall_thickness),
             }
-            if let Some((low, high)) = fit.bolt_span {
-                KeyValueRow {
-                    label: "Through-bolt span".to_owned(),
-                    value: format!("{:.2} mm", high - low),
+            if !config.closure_mounts.as_ref().is_some_and(Vec::is_empty) {
+                if let Some((low, high)) = fit.bolt_span {
+                    KeyValueRow {
+                        label: "Through-bolt span".to_owned(),
+                        value: format!("{:.2} mm", high - low),
+                    }
                 }
-            }
-            if let Err(message) = &fit.bolt_validation {
-                Callout {
-                    variant: CalloutVariant::Warning,
-                    "{message}"
+                if let Err(message) = &fit.bolt_validation {
+                    Callout {
+                        variant: CalloutVariant::Warning,
+                        "{message}"
+                    }
                 }
             }
             if let Some(SandwichUsbView::FitsEnclosed { headroom_mm }) = usb_view.clone() {

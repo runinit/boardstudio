@@ -1,11 +1,10 @@
 //! Pure projections for Case assembly layer controls.
 
 use boardstudio_model::model::{
-    BodyRole, PcbModel, SocketHardwareOwner, decode_socket_spec, is_parametric_socket_path,
-    parametric_socket_spec_from_path,
+    BodyRole, PcbModel, SocketHardwareOwner, decode_socket_spec, parametric_socket_spec_from_path,
 };
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayerAvailability {
@@ -117,24 +116,6 @@ pub(crate) fn case_display_selection_id(id: &str, selectable_layers: &[String]) 
 
 pub type CaseComponentLayer = CaseAssemblyLayer;
 
-/// Whether a preview row renders parametric socket hardware (Wave 3F).
-pub fn is_socket_hardware_model(model: &PcbModel) -> bool {
-    is_parametric_socket_path(&model.path)
-}
-
-/// Ownership side of a socket hardware row: PCB strips explode with the PCB,
-/// MCU pins/carriers explode with their part. `None` for foreign rows.
-pub fn socket_hardware_owner(model: &PcbModel) -> Option<SocketHardwareOwner> {
-    let spec = parametric_socket_spec_from_path(&model.path)?;
-    decode_socket_spec(spec).ok().map(|decoded| decoded.owner)
-}
-
-/// Explosion group for a socket row: `pcb`, or `mcu:<part_id>` once the
-/// caller maps the row to its part (see `preview_model_part_ids`).
-pub fn socket_explosion_group(model: &PcbModel, part_id: &str) -> Option<String> {
-    socket_hardware_owner(model).map(|owner| owner.explosion_id(part_id))
-}
-
 /// Explosion groups for delivered socket rows, keyed by preview model ID.
 ///
 /// `parts` maps each preview model ID to its board Part
@@ -152,27 +133,46 @@ pub fn socket_model_explosion_groups(
     models: &[PcbModel],
     parts: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let socketed: BTreeSet<&str> = models
-        .iter()
-        .filter(|model| is_parametric_socket_path(&model.path))
-        .filter_map(|model| parts.get(&model.id).map(String::as_str))
-        .collect();
-    models
-        .iter()
-        .filter_map(|model| {
-            let part_id = parts.get(&model.id)?;
-            if let Some(group) = socket_explosion_group(model, part_id) {
-                Some((model.id.clone(), group))
-            } else if socketed.contains(part_id.as_str()) {
-                Some((
-                    model.id.clone(),
-                    SocketHardwareOwner::Mcu.explosion_id(part_id),
-                ))
-            } else {
-                None
+    // Housing and pin spans are footprint-local. A negative housing base
+    // or pin start means the assembly is on the opposite face of the PCB.
+    // Ignore solder tails, which always extend through the support board.
+    let mut socketed = BTreeMap::<&str, bool>::new();
+    let mut groups = BTreeMap::new();
+    for model in models {
+        let Some(part_id) = parts.get(&model.id) else {
+            continue;
+        };
+        let Some(spec) =
+            parametric_socket_spec_from_path(&model.path).and_then(|s| decode_socket_spec(s).ok())
+        else {
+            continue;
+        };
+        let reversed = socketed.entry(part_id).or_default();
+        match spec.owner {
+            SocketHardwareOwner::Pcb => {
+                *reversed |= spec.quad_spans.iter().any(|(base, _)| *base < -1e-6);
+                groups.insert(model.id.clone(), spec.owner.explosion_id(part_id));
             }
-        })
-        .collect()
+            SocketHardwareOwner::Mcu => {
+                *reversed |= spec.pin_span.is_some_and(|(start, _)| start < -1e-6);
+            }
+        }
+    }
+    for model in models {
+        let Some(part_id) = parts.get(&model.id) else {
+            continue;
+        };
+        if let Some(reversed) = socketed.get(part_id.as_str()) {
+            groups.entry(model.id.clone()).or_insert_with(|| {
+                if *reversed {
+                    format!("mcu-reversed:{part_id}")
+                } else {
+                    SocketHardwareOwner::Mcu.explosion_id(part_id)
+                }
+            });
+        }
+    }
+    groups
 }
 
 /// Socket-aware component layers: parametric rows label with their ownership
@@ -398,26 +398,15 @@ mod tests {
             model("U1:1", "U1", &format!("models/parametric/{mcu_spec}.stl")),
             model("SW1:2", "SW1", "models/switch.step"),
         ];
-        assert!(is_socket_hardware_model(&models[0]));
-        assert!(is_socket_hardware_model(&models[1]));
-        assert!(!is_socket_hardware_model(&models[2]));
-        assert_eq!(
-            socket_hardware_owner(&models[0]),
-            Some(SocketHardwareOwner::Pcb)
-        );
-        assert_eq!(
-            socket_hardware_owner(&models[1]),
-            Some(SocketHardwareOwner::Mcu)
-        );
-        assert_eq!(socket_hardware_owner(&models[2]), None);
-        assert_eq!(
-            socket_explosion_group(&models[0], "left/U1").as_deref(),
-            Some("pcb")
-        );
-        assert_eq!(
-            socket_explosion_group(&models[1], "left/U1").as_deref(),
-            Some("mcu:left/U1")
-        );
+        let parts = BTreeMap::from([
+            ("U1:0".into(), "left/U1".into()),
+            ("U1:1".into(), "left/U1".into()),
+            ("SW1:2".into(), "left/SW1".into()),
+        ]);
+        let groups = socket_model_explosion_groups(&models, &parts);
+        assert_eq!(groups["U1:0"], "pcb");
+        assert_eq!(groups["U1:1"], "mcu:left/U1");
+        assert!(!groups.contains_key("SW1:2"));
 
         let rows = socket_component_layers(&models, None);
         assert_eq!(
@@ -482,6 +471,15 @@ mod tests {
             ("SW1:source".to_owned(), "left/SW1".to_owned()),
         ]);
         let groups = socket_model_explosion_groups(&models, &parts);
+        let mut reversed = models.clone();
+        let spec =
+            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (-6.6, -1.6), &[], &contacts).unwrap();
+        reversed[1].path = format!("models/parametric/{spec}.stl");
+        let reversed = socket_model_explosion_groups(&reversed, &parts);
+        assert_eq!(reversed["U1:source"], "mcu-reversed:left/U1");
+        assert_eq!(reversed["U1:1"], reversed["U1:source"]);
+        assert_eq!(reversed["U1:0"], "pcb");
+        assert_eq!(reversed["mirror-U1:source"], "mcu:mirror/left/U1");
         assert_eq!(
             groups,
             BTreeMap::from([
