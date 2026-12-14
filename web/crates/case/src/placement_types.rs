@@ -2,10 +2,16 @@
 //! (`case_viewport::placement_draft`) and the right-dock Hardware Placement
 //! panel (`mechanical_settings::hardware_placement`).
 
-use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
-    PlacementDraft, PlacementObstacleKind,
+use boardstudio_core_mechanical::mechanical::battery_fit::{
+    BatteryBlockReason, BatteryFitResult, SandwichSpacerSuggestion,
 };
-use boardstudio_model::model::Vec2;
+use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
+use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+    BATTERY_ITEM_ID, PlacementDraft, PlacementEvaluation, PlacementObstacle, PlacementObstacleKind,
+};
+use boardstudio_model::model::{EnclosureArchitecture, Vec2};
+use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Split-keyboard half that owns a placement item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,4 +149,518 @@ impl PlacementStaleReason {
             "The saved keyboard changed outside this draft, so these positions no longer match the case."
         }
     }
+}
+
+/// Shared battery fit and enclosure height summary for the inspector, callout, and toolbar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatteryPlacementSummary {
+    pub status_label: String,
+    pub detail_lines: Vec<String>,
+    pub tone: StatusBadgeTone,
+    pub blocked: bool,
+    pub incomplete: bool,
+}
+
+const ZERO_DELTA_EPS_MM: f64 = 0.005;
+const EXTRA_PRECISION_THRESHOLD_MM: f64 = 0.05;
+
+impl BatteryPlacementSummary {
+    /// Projects battery placement fit, conflicts, and height change from the draft session.
+    pub(crate) fn project(
+        draft: &PlacementDraft,
+        evaluations: &[PlacementEvaluation],
+        accepted_height_mm: Option<f64>,
+        part_references: &BTreeMap<String, String>,
+        architecture: &EnclosureArchitecture,
+        stale: Option<&PlacementStaleReason>,
+    ) -> Option<Self> {
+        draft.battery()?;
+        if stale.is_some() {
+            return Some(Self {
+                status_label: "Reopen placement".to_owned(),
+                detail_lines: vec![
+                    "Checking fit requires reopening placement after external changes.".to_owned(),
+                ],
+                tone: StatusBadgeTone::Warn,
+                blocked: false,
+                incomplete: true,
+            });
+        }
+        let Some(evaluation) = evaluations.iter().find(|e| e.item_id == BATTERY_ITEM_ID) else {
+            return Some(Self::checking_fit());
+        };
+        let Some(fit) = evaluation.battery_fit.as_ref() else {
+            return Some(Self::checking_fit());
+        };
+
+        if let Some(conflict) =
+            project_battery_conflict(evaluation, fit, part_references, architecture)
+        {
+            return Some(conflict);
+        }
+
+        let Some(accepted) = accepted_height_mm.filter(|h| h.is_finite()) else {
+            return Some(Self::checking_fit());
+        };
+        if !fit.enclosure_height_mm.is_finite() {
+            return Some(Self::checking_fit());
+        }
+
+        let total = fit.enclosure_height_mm;
+        let delta = total - accepted;
+        let limiting_refs = sorted_limiting_refs(fit, part_references);
+        let below_prefix = below_label(&limiting_refs);
+        let all_refs = limiting_refs.join(", ");
+
+        if delta.abs() < ZERO_DELTA_EPS_MM {
+            if fit.recessed_in_wedge && !limiting_refs.is_empty() {
+                let prefix = below_prefix.as_deref().unwrap_or("Fits");
+                return Some(Self {
+                    status_label: format!("{prefix} · fits in wedge · {total:.1} mm"),
+                    detail_lines: vec![
+                        format!("Recessed in underside wedge below {all_refs}."),
+                        format!("Resulting case height: {total:.1} mm (unchanged)."),
+                    ],
+                    tone: StatusBadgeTone::Ready,
+                    blocked: false,
+                    incomplete: false,
+                });
+            }
+            let mut detail_lines = Vec::new();
+            if !all_refs.is_empty() {
+                detail_lines.push(format!(
+                    "Clears {all_refs} within existing {total:.1} mm case."
+                ));
+            } else {
+                detail_lines.push(format!("Resulting case height: {total:.1} mm (unchanged)."));
+            }
+            return Some(Self {
+                status_label: format!("Fits · {total:.1} mm case"),
+                detail_lines,
+                tone: StatusBadgeTone::Ready,
+                blocked: false,
+                incomplete: false,
+            });
+        }
+
+        let two_decimals = delta.abs() < EXTRA_PRECISION_THRESHOLD_MM
+            || format!("{total:.1}") == format!("{accepted:.1}");
+        let delta_text = format_signed_mm(delta, two_decimals);
+        let total_text = format_mm(total, two_decimals);
+        let accepted_text = format_mm(accepted, two_decimals);
+        let status_label = match below_prefix {
+            Some(prefix) => format!("{prefix} · {delta_text} · {total_text} case"),
+            None => format!("{delta_text} · {total_text} case"),
+        };
+        let mut detail_lines = Vec::new();
+        if !all_refs.is_empty() {
+            detail_lines.push(format!("Limited by {all_refs}."));
+        }
+        if fit.recessed_in_wedge {
+            detail_lines.push("Partially recessed in underside wedge.".to_owned());
+        }
+        detail_lines.push(format!(
+            "Resulting case height: {total_text} (was {accepted_text}, {delta_text})."
+        ));
+        let tone = if delta > 0.0 {
+            StatusBadgeTone::Warn
+        } else {
+            StatusBadgeTone::Ready
+        };
+        Some(Self {
+            status_label,
+            detail_lines,
+            tone,
+            blocked: false,
+            incomplete: false,
+        })
+    }
+
+    fn checking_fit() -> Self {
+        Self {
+            status_label: "Checking fit".to_owned(),
+            detail_lines: vec![
+                "Battery fit evaluation is incomplete; wait or reopen placement before applying."
+                    .to_owned(),
+            ],
+            tone: StatusBadgeTone::Warn,
+            blocked: false,
+            incomplete: true,
+        }
+    }
+}
+
+fn format_mm(value: f64, two_decimals: bool) -> String {
+    if two_decimals {
+        format!("{value:.2} mm")
+    } else {
+        format!("{value:.1} mm")
+    }
+}
+
+fn format_signed_mm(value: f64, two_decimals: bool) -> String {
+    if two_decimals {
+        format!("{value:+.2} mm")
+    } else {
+        format!("{value:+.1} mm")
+    }
+}
+
+fn sorted_limiting_refs(
+    fit: &BatteryFitResult,
+    part_references: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut refs: Vec<String> = fit
+        .limiting_obstacles
+        .iter()
+        .map(|obstacle| {
+            part_references
+                .get(&obstacle.owner_id)
+                .cloned()
+                .unwrap_or_else(|| obstacle.owner_id.clone())
+        })
+        .collect();
+    refs.sort();
+    refs.dedup();
+    refs
+}
+
+fn below_label(limiting_refs: &[String]) -> Option<String> {
+    match limiting_refs {
+        [] => None,
+        [one] => Some(format!("Below {one}")),
+        [first, second] => Some(format!("Below {first}, {second}")),
+        [first, rest @ ..] => Some(format!("Below {first} +{} more", rest.len())),
+    }
+}
+
+fn sandwich_layer_info<'a>(
+    architecture: &'a EnclosureArchitecture,
+    layer_id: &str,
+) -> Option<(&'a str, f64)> {
+    let EnclosureArchitecture::Sandwich { layers } = architecture else {
+        return None;
+    };
+    layers
+        .iter()
+        .find(|layer| layer.id == layer_id)
+        .map(|layer| {
+            let name = if layer.name.trim().is_empty() {
+                layer.id.as_str()
+            } else {
+                layer.name.as_str()
+            };
+            (name, layer.thickness)
+        })
+}
+
+fn format_spacer_suggestion(
+    architecture: &EnclosureArchitecture,
+    suggestion: &SandwichSpacerSuggestion,
+) -> String {
+    let add_two_decimals = suggestion.additional_mm.abs() >= ZERO_DELTA_EPS_MM
+        && suggestion.additional_mm.abs() < EXTRA_PRECISION_THRESHOLD_MM;
+    let add_str = if add_two_decimals {
+        format!("{:.2}", suggestion.additional_mm)
+    } else {
+        format!("{:.1}", suggestion.additional_mm)
+    };
+    if let Some((name, current)) = sandwich_layer_info(architecture, &suggestion.layer_id) {
+        let new_mm = current + suggestion.additional_mm;
+        let new_two_decimals =
+            add_two_decimals || format!("{new_mm:.1}") == format!("{current:.1}");
+        let new_str = if new_two_decimals {
+            format!("{new_mm:.2}")
+        } else {
+            format!("{new_mm:.1}")
+        };
+        format!("Increase spacer '{name}' by +{add_str} mm (to {new_str} mm)")
+    } else {
+        format!("Increase spacer '{}' by +{add_str} mm", suggestion.layer_id)
+    }
+}
+
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn push_unique(lines: &mut Vec<String>, line: String) {
+    if !line.is_empty() && !lines.iter().any(|existing| existing == &line) {
+        lines.push(line);
+    }
+}
+
+fn obstacle_headline(
+    obstacle: &PlacementObstacle,
+    part_references: &BTreeMap<String, String>,
+) -> String {
+    let part_ref = part_references
+        .get(obstacle.blocker_id.trim())
+        .map(String::as_str);
+    match obstacle.kind {
+        PlacementObstacleKind::SiblingMount => {
+            let name = part_ref.unwrap_or_else(|| obstacle.blocker_id.trim());
+            if name.is_empty() {
+                "Mount blocks cell · move battery".to_owned()
+            } else {
+                format!("Mount {name} blocks cell · move battery")
+            }
+        }
+        PlacementObstacleKind::PortOpening => "Cable corridor blocked".to_owned(),
+        PlacementObstacleKind::Component | PlacementObstacleKind::Controller => {
+            let name = part_ref
+                .map(str::to_owned)
+                .unwrap_or_else(|| capitalize_first(&obstacle.label));
+            if name.is_empty() {
+                "Component intersects cell".to_owned()
+            } else {
+                format!("{name} intersects cell")
+            }
+        }
+        PlacementObstacleKind::Switch
+        | PlacementObstacleKind::HotswapSocket
+        | PlacementObstacleKind::Stabilizer
+        | PlacementObstacleKind::PlateCutout
+        | PlacementObstacleKind::KeycapEnvelope => {
+            let name = part_ref
+                .map(str::to_owned)
+                .unwrap_or_else(|| capitalize_first(&obstacle.label));
+            format!("{name} intersects cell")
+        }
+        PlacementObstacleKind::CaseExterior
+        | PlacementObstacleKind::CutoutHole
+        | PlacementObstacleKind::CaseWall
+        | PlacementObstacleKind::Pcb => crate::case_live_preview::format_blocked_obstacle(
+            obstacle.kind,
+            &obstacle.blocker_id,
+            Some(&obstacle.label),
+            obstacle.deficit_mm,
+        ),
+        PlacementObstacleKind::SiblingGasket
+        | PlacementObstacleKind::SiblingMagneticRail
+        | PlacementObstacleKind::StepLip
+        | PlacementObstacleKind::MagneticFit
+        | PlacementObstacleKind::Battery => {
+            format!(
+                "{} blocks cell · move battery",
+                capitalize_first(&obstacle.label)
+            )
+        }
+    }
+}
+
+fn project_battery_conflict(
+    evaluation: &PlacementEvaluation,
+    fit: &BatteryFitResult,
+    part_references: &BTreeMap<String, String>,
+    architecture: &EnclosureArchitecture,
+) -> Option<BatteryPlacementSummary> {
+    let mut headlines: Vec<String> = Vec::new();
+    let mut detail_lines: Vec<String> = Vec::new();
+    let mut covered_blockers: BTreeSet<String> = BTreeSet::new();
+
+    for finding in &fit.findings {
+        match &finding.reason {
+            BatteryBlockReason::SandwichLayer(layer_id) => {
+                covered_blockers.insert(format!("sandwich-layer:{layer_id}"));
+                let layer_name = sandwich_layer_info(architecture, layer_id)
+                    .map(|(name, _)| name)
+                    .unwrap_or(layer_id.as_str());
+                let headline = if finding.suggestion.is_some() {
+                    format!("{layer_name} intersects cell · review spacer")
+                } else {
+                    format!("{layer_name} intersects cell · adjust stack")
+                };
+                push_unique(&mut headlines, headline);
+                push_unique(
+                    &mut detail_lines,
+                    format!("Solid layer '{layer_name}' intersects the battery cell."),
+                );
+                if let Some(suggestion) = &finding.suggestion {
+                    push_unique(
+                        &mut detail_lines,
+                        format_spacer_suggestion(architecture, suggestion),
+                    );
+                }
+            }
+            BatteryBlockReason::BelowBottom => {
+                covered_blockers.insert("sandwich-bottom".to_owned());
+                let headline = if finding.suggestion.is_some() {
+                    "Bottom plate intersects cell · review spacer".to_owned()
+                } else {
+                    "Cell extends below bottom · adjust stack".to_owned()
+                };
+                push_unique(&mut headlines, headline);
+                push_unique(
+                    &mut detail_lines,
+                    "Battery extends below the current sandwich bottom.".to_owned(),
+                );
+                if let Some(suggestion) = &finding.suggestion {
+                    push_unique(
+                        &mut detail_lines,
+                        format_spacer_suggestion(architecture, suggestion),
+                    );
+                }
+            }
+            BatteryBlockReason::MountOverlap(mount_id) => {
+                covered_blockers.insert(mount_id.clone());
+                let name = part_references
+                    .get(mount_id)
+                    .map(String::as_str)
+                    .unwrap_or(mount_id.as_str());
+                let headline = if name.is_empty() {
+                    "Mount blocks cell · move battery".to_owned()
+                } else {
+                    format!("Mount {name} blocks cell · move battery")
+                };
+                push_unique(&mut headlines, headline);
+                push_unique(
+                    &mut detail_lines,
+                    if name.is_empty() {
+                        "Mount overlaps battery or cable corridor.".to_owned()
+                    } else {
+                        format!("Mount {name} overlaps battery or cable corridor.")
+                    },
+                );
+            }
+            BatteryBlockReason::ObstacleIntersection(hit) => {
+                covered_blockers.insert(hit.owner_id.clone());
+                let part_ref = part_references.get(&hit.owner_id).map(String::as_str);
+                let eval_label = evaluation
+                    .obstacles
+                    .iter()
+                    .find(|o| !o.near && o.blocker_id == hit.owner_id)
+                    .map(|o| o.label.as_str());
+                let headline = if hit.kind == KeepoutKind::PortAccessCorridor {
+                    "Cable corridor blocked".to_owned()
+                } else if let Some(reference) = part_ref {
+                    format!("{reference} intersects cell")
+                } else {
+                    let kind_label = match hit.kind {
+                        KeepoutKind::ComponentBody
+                        | KeepoutKind::ModuleVolume
+                        | KeepoutKind::ExistingHardware => eval_label
+                            .filter(|l| *l != "component")
+                            .map(capitalize_first)
+                            .unwrap_or_else(|| "Component".to_owned()),
+                        KeepoutKind::HotswapSocket => "Hotswap socket".to_owned(),
+                        KeepoutKind::SwitchCutout
+                        | KeepoutKind::SwitchHousing
+                        | KeepoutKind::SwitchPin => "Switch".to_owned(),
+                        KeepoutKind::Stabilizer => "Stabilizer".to_owned(),
+                        KeepoutKind::KeycapEnvelope => "Keycap".to_owned(),
+                        KeepoutKind::BatteryAndCable => "Battery".to_owned(),
+                        KeepoutKind::PortAccessCorridor => "Port corridor".to_owned(),
+                    };
+                    format!("{kind_label} intersects cell")
+                };
+                push_unique(&mut headlines, headline);
+                let detail_target = part_ref.or(eval_label).unwrap_or(hit.owner_id.as_str());
+                push_unique(
+                    &mut detail_lines,
+                    format!(
+                        "{detail_target} intersects cell ({:.1}..{:.1} mm).",
+                        hit.z_range.0, hit.z_range.1
+                    ),
+                );
+            }
+            BatteryBlockReason::PocketFloor {
+                stock_mm,
+                required_mm,
+            } => {
+                covered_blockers.insert("pocket-floor".to_owned());
+                push_unique(&mut headlines, "Pocket floor too thin".to_owned());
+                let detail = if stock_mm.is_finite() {
+                    format!(
+                        "Remaining pocket floor is {stock_mm:.2} mm (needs {required_mm:.1} mm)."
+                    )
+                } else {
+                    format!("Pocket floor falls below {required_mm:.1} mm minimum.")
+                };
+                push_unique(&mut detail_lines, detail);
+            }
+            BatteryBlockReason::ClosureReach(message) => {
+                covered_blockers.insert("closure-reach".to_owned());
+                push_unique(&mut headlines, "Closure screws cannot reach".to_owned());
+                push_unique(&mut detail_lines, message.clone());
+            }
+            BatteryBlockReason::Containment => {
+                covered_blockers.insert("case-wall".to_owned());
+                push_unique(
+                    &mut headlines,
+                    "Battery outside board · move battery".to_owned(),
+                );
+                push_unique(
+                    &mut detail_lines,
+                    "Battery body extends outside the board outline.".to_owned(),
+                );
+            }
+            BatteryBlockReason::ExitContainment => {
+                covered_blockers.insert("case-wall".to_owned());
+                push_unique(
+                    &mut headlines,
+                    "Cable exit outside board · move battery".to_owned(),
+                );
+                push_unique(
+                    &mut detail_lines,
+                    "Battery cable exit lies outside the board outline.".to_owned(),
+                );
+            }
+            BatteryBlockReason::CableContainment => {
+                covered_blockers.insert("case-wall".to_owned());
+                push_unique(&mut headlines, "Cable corridor blocked".to_owned());
+                push_unique(
+                    &mut detail_lines,
+                    "Battery cable corridor extends outside the allowed cavity.".to_owned(),
+                );
+            }
+            BatteryBlockReason::InvalidDimensions => {
+                covered_blockers.insert("battery-dimensions".to_owned());
+                push_unique(&mut headlines, "Invalid battery dimensions".to_owned());
+                push_unique(
+                    &mut detail_lines,
+                    "Battery dimensions, coordinates, and angle must be finite and positive."
+                        .to_owned(),
+                );
+            }
+            BatteryBlockReason::InvalidDatums => {
+                covered_blockers.insert("datums".to_owned());
+                push_unique(&mut headlines, "Invalid enclosure stack datums".to_owned());
+                push_unique(
+                    &mut detail_lines,
+                    "Enclosure stack datums are invalid for battery placement.".to_owned(),
+                );
+            }
+        }
+    }
+
+    for obstacle in evaluation.obstacles.iter().filter(|o| !o.near) {
+        if covered_blockers.contains(&obstacle.blocker_id) {
+            continue;
+        }
+        let headline = obstacle_headline(obstacle, part_references);
+        push_unique(&mut headlines, headline);
+        push_unique(
+            &mut detail_lines,
+            crate::case_live_preview::format_blocked_obstacle(
+                obstacle.kind,
+                &obstacle.blocker_id,
+                Some(&obstacle.label),
+                obstacle.deficit_mm,
+            ),
+        );
+    }
+
+    let status_label = headlines.into_iter().next()?;
+    Some(BatteryPlacementSummary {
+        status_label,
+        detail_lines,
+        tone: StatusBadgeTone::Blocked,
+        blocked: true,
+        incomplete: false,
+    })
 }

@@ -3461,3 +3461,697 @@ fn default_sandwich_clears_pcb_and_has_upper_bezel() {
     assert_eq!(layers[2].thickness, 1.5);
     assert_eq!(layers[3].thickness, 3.0);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn inspector_height_uses_enclosure_height_mm_and_labels_divergent_stack_thickness() {
+    use crate::cad_presentation::test_support::contains_rendered_text;
+    use boardstudio_model::model::{BodyRole, HardwareConfiguration, ProjectDoc, Vec2};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config};
+    use boardstudio_web_ui_model::{state::use_reactive_slot, store::use_app_store_test_provider};
+
+    fn render_with_height(enclosure_height_mm: Option<f64>) -> VirtualDom {
+        let mech = default_mech_config("board");
+        let doc: ProjectDoc = TestDoc::new("height-divergence")
+            .board("board", &[])
+            .rect_outline("board", Vec2::default(), Vec2 { x: 80.0, y: 60.0 })
+            .with(|d| {
+                d.hardware = Some(HardwareConfiguration::default());
+                d.mechanical = Some(mech.clone());
+            })
+            .build();
+        let runtime = Runtime::new().unwrap();
+        runtime.open_project(doc).unwrap();
+        let scope = runtime.scope().unwrap();
+        let accepted = runtime.model().accepted.unwrap();
+        let (base_assembly, _) = runtime
+            .resolve_accepted_mechanical_settings(accepted, scope.clone())
+            .unwrap();
+        let mut patched = (*base_assembly).clone();
+        patched.enclosure_height_mm = enclosure_height_mm;
+
+        #[derive(Clone)]
+        struct BaseAssembly(Rc<boardstudio_model::model::MechanicalAssembly>);
+
+        fn host() -> Element {
+            let mut store = use_app_store_test_provider(use_context::<Rc<Runtime>>());
+            use_hook(move || store.workspace.set(Workspace::Case));
+            let runtime = use_context::<Rc<Runtime>>();
+            let scope = runtime.scope().unwrap();
+            let accepted = runtime.model().accepted.unwrap();
+            let assembly = use_context::<BaseAssembly>().0;
+            let config = Rc::new(default_mech_config("board"));
+            let layers: Rc<[MechanicalLayerRow]> = Rc::from([
+                MechanicalLayerRow {
+                    id: "bottom".into(),
+                    label: "Bottom".into(),
+                    z: -8.0,
+                    thickness: 8.0,
+                    resolved_body_thickness: None,
+                    is_previous: false,
+                    role: Some(BodyRole::BottomCase),
+                    editable_fields: Vec::new(),
+                    process_configurable: false,
+                    preset_configurable: false,
+                    thickness_configurable: false,
+                },
+                MechanicalLayerRow {
+                    id: "top".into(),
+                    label: "Top".into(),
+                    z: 0.0,
+                    thickness: 10.0,
+                    resolved_body_thickness: None,
+                    is_previous: false,
+                    role: Some(BodyRole::TopCase),
+                    editable_fields: Vec::new(),
+                    process_configurable: false,
+                    preset_configurable: false,
+                    thickness_configurable: false,
+                },
+            ]);
+            let status = MechanicalEditStatus {
+                identity: ScopedOwner::new(scope, accepted.token, accepted.document.revision),
+                editable: true,
+                disabled_reason: None,
+                mismatch: None,
+                transport: HardwareTransport::Wired,
+                request_sequence: use_hook(|| CopyValue::new(0u64)),
+                on_request: use_callback(|_| {}),
+            };
+            let source = Source {
+                configuration: Some(config),
+                preview: None,
+                mechanical_state: MechanicalState::Authored,
+                hole_loaded: true,
+                auto_ports: Rc::from([]),
+                part_mounting: Rc::from([]),
+            };
+            let scene = MechanicalSceneData {
+                layers,
+                gasket_supports: Rc::from([]),
+                fit_parts: Rc::from([]),
+                fit_parts_resolved: true,
+                hardware_mounts: Rc::from([]),
+                suggested_mounts: Rc::from([]),
+                suggested_suspension_mounts: Rc::from([]),
+                findings: Rc::from([]),
+                assembly: Some(assembly),
+                quick_fixes: Rc::from([]),
+            };
+            let state = MechanicalSettingsState {
+                generation_ready: true,
+                status: Some(status),
+                source: Some(source),
+                extract_profile: None,
+                scene: Some(scene),
+                feedback: use_signal(|| Rc::from([])),
+                hole_error: None,
+                retry_hole: use_callback(|()| {}),
+                resolution_settled: true,
+                hole: None,
+                on_select_layer: use_callback(|_| {}),
+                on_show_finding: use_callback(|_| {}),
+            };
+            let slot = use_reactive_slot(state);
+            use_context_provider(|| MechanicalSettingsSlot(slot));
+            use_context_provider(|| store.instance_selection);
+            rsx! { MechanicalSettings { basics_only: false } }
+        }
+
+        let mut dom = VirtualDom::new(host);
+        dom.provide_root_context(runtime);
+        dom.provide_root_context(BaseAssembly(Rc::new(patched)));
+        dom.rebuild_to_vec();
+        dom
+    }
+
+    // Divergent tilted/wedged enclosure height vs stack layer sum (> 0.05 mm difference).
+    let divergent = render_with_height(Some(21.4));
+    assert!(contains_rendered_text(&divergent, "Case height 21.4 mm"));
+    assert!(contains_rendered_text(
+        &divergent,
+        "Stack thickness 18.0 mm"
+    ));
+    assert!(!contains_rendered_text(&divergent, "Total 18.0 mm"));
+
+    // Matching height within 0.05 mm keeps "Total" label and canonical enclosure height.
+    let matching = render_with_height(Some(18.03));
+    assert!(contains_rendered_text(&matching, "Case height 18.0 mm"));
+    assert!(contains_rendered_text(&matching, "Total 18.0 mm"));
+    assert!(!contains_rendered_text(
+        &matching,
+        "Stack thickness 18.0 mm"
+    ));
+
+    // Fallback when assembly lacks enclosure_height_mm.
+    let fallback = render_with_height(None);
+    assert!(contains_rendered_text(&fallback, "Case height 18.0 mm"));
+    assert!(contains_rendered_text(&fallback, "Total 18.0 mm"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich_layers() {
+    use super::architecture::{ArchitectureKind, default_architecture};
+    use crate::placement_types::{
+        BatteryPlacementSummary, PlacementDiffSummary, PlacementStaleReason,
+    };
+    use boardstudio_core_mechanical::mechanical::battery_fit::{
+        BatteryBlockReason, BatteryFitFinding, BatteryFitResult, BatteryObstacleHit,
+        LimitingObstacle, SandwichSpacerSuggestion,
+    };
+    use boardstudio_core_mechanical::mechanical::datums::{DatumSolveInput, EnclosureDatums};
+    use boardstudio_core_mechanical::mechanical::keepouts::KeepoutKind;
+    use boardstudio_core_mechanical::mechanical::live_interference::MarkerPose;
+    use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
+        BATTERY_ITEM_ID, PlacementCandidate, PlacementDraft, PlacementEvaluation, PlacementItem,
+        PlacementObstacle, PlacementObstacleKind,
+    };
+    use boardstudio_model::model::{EnclosureArchitecture, MechanicalBattery, Vec2, Vec3};
+    use boardstudio_web_runtime::test_support::default_mech_config;
+    use boardstudio_web_ui_shared::inspector_primitives::StatusBadgeTone;
+    use std::collections::BTreeMap;
+
+    let battery = MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 40.0, y: 30.0 },
+        cable_exit: Vec2 { x: 52.0, y: 30.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    };
+    let draft = PlacementDraft::from_candidates(vec![PlacementCandidate {
+        item: PlacementItem::Battery { battery },
+        pinned: false,
+    }]);
+    let base_config = default_mech_config("board");
+    let base_fit = BatteryFitResult {
+        datums: EnclosureDatums::solve(DatumSolveInput::new(&base_config, -2.0)),
+        underside_tilt: None,
+        pose: None,
+        physical_z_band: (-7.6, -1.6),
+        envelope_polygon: Vec::new(),
+        keepout_polygon: Vec::new(),
+        battery_ceiling_z: -1.6,
+        floor_z: -8.0,
+        bottom_z: -9.5,
+        deepest_bottom_z: -9.5,
+        enclosure_top_z: 8.9,
+        enclosure_height_mm: 18.4,
+        recessed_in_wedge: false,
+        sloped: false,
+        gasket_clearance_mm: 0.3,
+        limiting_obstacles: Vec::new(),
+        findings: Vec::new(),
+    };
+    let eval_with = |fit: Option<BatteryFitResult>, obstacles: Vec<PlacementObstacle>| {
+        vec![PlacementEvaluation {
+            item_id: BATTERY_ITEM_ID.into(),
+            geometry: None,
+            obstacles,
+            mirrored: None,
+            battery_fit: fit,
+        }]
+    };
+    let refs = BTreeMap::from([
+        ("sw9".into(), "SW9".into()),
+        ("sw2".into(), "SW2".into()),
+        ("u1".into(), "U1".into()),
+    ]);
+    let rigid = default_architecture(ArchitectureKind::Rigid);
+    let sw9_limit = LimitingObstacle {
+        owner_id: "sw9".into(),
+        kind: KeepoutKind::HotswapSocket,
+        z_bottom_mm: -4.0,
+    };
+
+    // 1. Fits without growth
+    let fits = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(base_fit.clone()), vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(fits.status_label, "Fits · 18.4 mm case");
+    assert_eq!(fits.tone, StatusBadgeTone::Ready);
+    assert!(!fits.blocked && !fits.incomplete);
+
+    // 2. Fits using wedge recess (with deterministic multi-obstacle sorting)
+    let mut wedge_fit = base_fit.clone();
+    wedge_fit.recessed_in_wedge = true;
+    wedge_fit.limiting_obstacles = vec![
+        sw9_limit.clone(),
+        LimitingObstacle {
+            owner_id: "sw2".into(),
+            kind: KeepoutKind::SwitchPin,
+            z_bottom_mm: -4.0,
+        },
+    ];
+    let wedge = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(wedge_fit), vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        wedge.status_label,
+        "Below SW2, SW9 · fits in wedge · 18.4 mm"
+    );
+    assert_eq!(wedge.tone, StatusBadgeTone::Ready);
+
+    // 3. Taller, thinner, and sub-0.05 mm extra-precision delta
+    let mut taller_fit = base_fit.clone();
+    taller_fit.enclosure_height_mm = 20.9;
+    taller_fit.limiting_obstacles = vec![sw9_limit.clone()];
+    let taller = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(taller_fit), vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(taller.status_label, "Below SW9 · +2.5 mm · 20.9 mm case");
+    assert_eq!(taller.tone, StatusBadgeTone::Warn);
+
+    let mut thinner_fit = base_fit.clone();
+    thinner_fit.enclosure_height_mm = 17.2;
+    let thinner = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(thinner_fit), vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(thinner.status_label, "-1.2 mm · 17.2 mm case");
+    assert_eq!(thinner.tone, StatusBadgeTone::Ready);
+
+    let mut fine_fit = base_fit.clone();
+    fine_fit.enclosure_height_mm = 18.43;
+    let fine = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(fine_fit), vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(fine.status_label, "+0.03 mm · 18.43 mm case");
+
+    let mut boundary_fit = base_fit.clone();
+    boundary_fit.enclosure_height_mm = 18.399;
+    let boundary = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(boundary_fit), vec![]),
+        Some(18.449),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(boundary.status_label, "-0.05 mm · 18.40 mm case");
+
+    // 4. Structural conflicts
+    for (reason, expected_label) in [
+        (
+            BatteryBlockReason::MountOverlap("M3".into()),
+            "Mount M3 blocks cell · move battery",
+        ),
+        (
+            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
+                owner_id: "part-x".into(),
+                kind: KeepoutKind::ComponentBody,
+                z_range: (-5.0, -2.0),
+            }),
+            "Component intersects cell",
+        ),
+        (
+            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
+                owner_id: "u1".into(),
+                kind: KeepoutKind::ComponentBody,
+                z_range: (-5.0, -2.0),
+            }),
+            "U1 intersects cell",
+        ),
+        (
+            BatteryBlockReason::ObstacleIntersection(BatteryObstacleHit {
+                owner_id: "usb".into(),
+                kind: KeepoutKind::PortAccessCorridor,
+                z_range: (-5.0, -2.0),
+            }),
+            "Cable corridor blocked",
+        ),
+        (
+            BatteryBlockReason::PocketFloor {
+                stock_mm: 0.4,
+                required_mm: 1.0,
+            },
+            "Pocket floor too thin",
+        ),
+        (
+            BatteryBlockReason::ClosureReach("screws too short".into()),
+            "Closure screws cannot reach",
+        ),
+    ] {
+        let mut fit = base_fit.clone();
+        fit.findings = vec![reason.into()];
+        let summary = BatteryPlacementSummary::project(
+            &draft,
+            &eval_with(Some(fit), vec![]),
+            Some(18.4),
+            &refs,
+            &rigid,
+            None,
+        )
+        .unwrap();
+        assert_eq!(summary.status_label, expected_label);
+        assert!(summary.blocked);
+        assert_eq!(summary.tone, StatusBadgeTone::Blocked);
+    }
+
+    // 5. Sandwich fixed-stack conflict with verified spacer suggestion (never mutates layers)
+    let sandwich = default_architecture(ArchitectureKind::Sandwich);
+    let sandwich_before = sandwich.clone();
+    let mut sandwich_fit = base_fit.clone();
+    sandwich_fit.findings = vec![BatteryFitFinding {
+        reason: BatteryBlockReason::SandwichLayer("bottom".into()),
+        suggestion: Some(SandwichSpacerSuggestion {
+            layer_id: "mid".into(),
+            additional_mm: 2.0,
+        }),
+    }];
+    let sandwich_summary = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(sandwich_fit), vec![]),
+        Some(15.6),
+        &refs,
+        &sandwich,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        sandwich_summary.status_label,
+        "Bottom plate intersects cell · review spacer"
+    );
+    assert!(
+        sandwich_summary
+            .detail_lines
+            .iter()
+            .any(|l| { l == "Increase spacer 'Mid frame' by +2.0 mm (to 10.1 mm)" })
+    );
+    assert!(sandwich_summary.blocked);
+    assert_eq!(sandwich, sandwich_before);
+    let EnclosureArchitecture::Sandwich { layers } = &sandwich else {
+        panic!("expected sandwich");
+    };
+    assert_eq!(layers[1].thickness, 8.1);
+
+    // 6. Incomplete (`battery_fit == None`) and stale states withhold Apply when battery is touched
+    let checking = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(None, vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        None,
+    )
+    .unwrap();
+    assert_eq!(checking.status_label, "Checking fit");
+    assert!(checking.incomplete);
+
+    let stale = PlacementStaleReason {
+        message: "stale".into(),
+        base_revision: 1,
+        current_revision: 2,
+        construction_changed: true,
+    };
+    let reopen = BatteryPlacementSummary::project(
+        &draft,
+        &eval_with(Some(base_fit), vec![]),
+        Some(18.4),
+        &refs,
+        &rigid,
+        Some(&stale),
+    )
+    .unwrap();
+    assert_eq!(reopen.status_label, "Reopen placement");
+    assert!(reopen.incomplete);
+
+    // Unrelated blocked row + untouched blocked battery still allows Apply for mount edit `m1`
+    let view_unrelated = super::sections::hardware_placement::HardwarePlacementView {
+        battery_summary: Some(sandwich_summary),
+        diff: PlacementDiffSummary {
+            moved: vec!["m1".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(view_unrelated.can_apply());
+    let _ = MarkerPose {
+        at: Vec2::default(),
+        z: 0.0,
+    };
+    let _ = PlacementObstacle {
+        blocker_id: String::new(),
+        kind: PlacementObstacleKind::Switch,
+        label: String::new(),
+        deficit_mm: 0.0,
+        near: false,
+        marker_pose: MarkerPose {
+            at: Vec2::default(),
+            z: 0.0,
+        },
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn live_battery_placement_session_updates_panel_and_toolbar_together() {
+    use crate::cad_presentation::{
+        CasePlacementToolbarControls, CaseTransientView,
+        test_support::{attribute_values, contains_rendered_text},
+    };
+    use crate::case_viewport::{PlacementDraftController, use_placement_draft_controller};
+    use crate::shared_viewer::TransientView;
+    use boardstudio_model::model::{MechanicalBattery, PartGenerator, PartKind, Vec2, Vec3};
+    use boardstudio_web_runtime::test_support::{TestDoc, default_mech_config, new_native_runtime};
+    use boardstudio_web_ui_shared::tool_dock::ToolDock;
+    use dioxus::core::AttributeValue;
+    use std::cell::RefCell;
+
+    let mut mech = default_mech_config("board");
+    mech.mounts = vec![Mount {
+        id: "M3".into(),
+        at: Vec2 { x: 20.0, y: 50.0 },
+        kind: MountKind::Hole,
+        hole_diameter: 2.2,
+        boss_diameter: None,
+        height: None,
+    }];
+    mech.battery = Some(MechanicalBattery {
+        cable_width: Some(2.0),
+        size: Vec3 {
+            x: 24.0,
+            y: 12.0,
+            z: 6.0,
+        },
+        at: Vec2 { x: 30.0, y: 20.0 },
+        cable_exit: Vec2 { x: 45.0, y: 20.0 },
+        angle_deg: 0.0,
+        recess_in_wedge: false,
+        follow_underside: false,
+        preset: None,
+    });
+
+    let doc = TestDoc::new("live-battery-ui")
+        .board("board", &["sw9"])
+        .rect_outline(
+            "board",
+            Vec2 { x: 70.0, y: 35.0 },
+            Vec2 { x: 140.0, y: 70.0 },
+        )
+        .part("sw9", 95.0, 35.0)
+        .with(|d| {
+            d.definitions[0].kind = PartKind::Switch;
+            d.definitions[0].generator = Some(PartGenerator {
+                source: "ceoloide/switch_mx".into(),
+                version: "1".into(),
+                parameters: Default::default(),
+            });
+            d.parts[0].generator_parameters = Some(std::collections::BTreeMap::from([(
+                "hotswap".to_owned(),
+                serde_json::json!(true),
+            )]));
+            d.mechanical = Some(mech);
+        })
+        .build();
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+
+    fn app() -> Element {
+        let slot = use_context::<Rc<RefCell<Option<PlacementDraftController>>>>();
+        let placement = use_placement_draft_controller();
+        use_context_provider(|| placement);
+        use_placement_view_provider(placement);
+        let transient = use_signal(TransientView::default);
+        use_context_provider(|| CaseTransientView(transient));
+        *slot.borrow_mut() = Some(placement);
+        rsx! {
+            ToolDock { CasePlacementToolbarControls {} }
+            HardwarePlacementDockPanel {}
+        }
+    }
+
+    let slot: Rc<RefCell<Option<PlacementDraftController>>> = Rc::new(RefCell::new(None));
+    let mut dom = VirtualDom::new(app);
+    dom.provide_root_context(runtime.clone());
+    dom.provide_root_context(slot.clone());
+    dom.rebuild_to_vec();
+
+    let controller = slot.borrow().unwrap();
+    controller
+        .enter(&runtime, &scope, 2, None, None, None)
+        .expect("enter battery placement");
+    dom.render_immediate_to_vec();
+
+    fn find_attr_in_tree<T>(
+        dom: &VirtualDom,
+        visit: &mut impl FnMut(&dioxus::core::VNode, &[dioxus::core::TemplateAttribute]) -> Option<T>,
+    ) -> Option<T> {
+        use dioxus::core::{DynamicNode, TemplateNode, VNode};
+        fn walk<T>(
+            dom: &VirtualDom,
+            node: &VNode,
+            roots: &[TemplateNode],
+            visit: &mut impl FnMut(&VNode, &[dioxus::core::TemplateAttribute]) -> Option<T>,
+        ) -> Option<T> {
+            for root in roots {
+                let found = match root {
+                    TemplateNode::Element {
+                        attrs, children, ..
+                    } => visit(node, attrs).or_else(|| walk(dom, node, children, visit)),
+                    TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                        DynamicNode::Component(child) => {
+                            child.mounted_scope(*id, node, dom).and_then(|scope| {
+                                let root = scope.root_node();
+                                walk(dom, root, root.template.roots, visit)
+                            })
+                        }
+                        DynamicNode::Fragment(nodes) => nodes
+                            .iter()
+                            .find_map(|n| walk(dom, n, n.template.roots, visit)),
+                        _ => None,
+                    },
+                    TemplateNode::Text { .. } => None,
+                };
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        let root = dom.base_scope().root_node();
+        walk(dom, root, root.template.roots, visit)
+    }
+
+    let has_attr = |dom: &VirtualDom, name: &str, expected: &str| {
+        use crate::cad_presentation::test_support::element_attr;
+        find_attr_in_tree(dom, &mut |node, attrs| {
+            (element_attr(node, attrs, name).as_deref() == Some(expected)).then_some(())
+        })
+        .is_some()
+    };
+    let apply_disabled = |dom: &VirtualDom| {
+        use crate::cad_presentation::test_support::element_attr;
+        use dioxus::core::TemplateAttribute;
+        find_attr_in_tree(dom, &mut |node, attrs| {
+            (element_attr(node, attrs, "data-testid").as_deref() == Some("placement-apply")).then(
+                || {
+                    attrs.iter().any(|attr| match attr {
+                        TemplateAttribute::Static { name, .. } => *name == "disabled",
+                        TemplateAttribute::Dynamic { id } => {
+                            node.dynamic_attrs.get(*id).is_some_and(|list| {
+                                list.iter().any(|a| {
+                                    a.name == "disabled"
+                                        && matches!(a.value, AttributeValue::Bool(true))
+                                })
+                            })
+                        }
+                    })
+                },
+            )
+        })
+        .expect("placement-apply button rendered")
+    };
+
+    let rendered_texts = |dom: &VirtualDom| {
+        let mut texts = Vec::new();
+        let root = dom.base_scope().root_node();
+        crate::cad_presentation::test_support::collect_texts(
+            dom,
+            root,
+            root.template.roots,
+            &mut texts,
+        );
+        texts
+    };
+
+    let _ = &attribute_values;
+    let initial_texts = rendered_texts(&dom);
+    assert!(
+        initial_texts.iter().any(|t| t.starts_with("Fits · ")),
+        "expected initial 'Fits · ...' in {initial_texts:?}"
+    );
+    assert!(!initial_texts.iter().any(|t| t.contains("Below SW9")));
+    assert!(has_attr(&dom, "data-battery-status", "true"));
+    assert!(has_attr(&dom, "data-testid", "battery-fit-summary"));
+
+    // Move battery under SW9 (95, 35): panel & toolbar update together and Apply stays enabled.
+    controller
+        .set_item_position("battery", Vec2 { x: 95.0, y: 35.0 })
+        .expect("move under sw9");
+    dom.render_immediate_to_vec();
+    let sw9_texts = rendered_texts(&dom);
+    assert!(
+        sw9_texts.iter().any(|t| t.starts_with("Below SW9 · ")),
+        "expected 'Below SW9 · ...' in {sw9_texts:?}"
+    );
+    assert!(
+        !apply_disabled(&dom),
+        "valid under-SW9 move should allow Apply"
+    );
+    assert!(has_attr(&dom, "data-battery-status", "true"));
+    assert!(has_attr(&dom, "data-testid", "battery-fit-summary"));
+
+    // Move battery onto mount M3 at (20, 50): conflict surfaces and Apply is disabled.
+    controller
+        .set_item_position("battery", Vec2 { x: 20.0, y: 50.0 })
+        .expect("move onto mount M3");
+    dom.render_immediate_to_vec();
+    assert!(contains_rendered_text(
+        &dom,
+        "Mount M3 blocks cell · move battery"
+    ));
+    assert!(
+        apply_disabled(&dom),
+        "blocked battery move must disable Apply"
+    );
+}

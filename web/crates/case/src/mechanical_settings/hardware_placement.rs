@@ -4,7 +4,8 @@
 //! the scoped placement draft and reports every intent through callback props, so the single
 //! draft owner (the scoped draft controller) stays the only writer.
 use crate::placement_types::{
-    PlacementBlockerRow, PlacementDiffSummary, PlacementHalf, PlacementStaleReason,
+    BatteryPlacementSummary, PlacementBlockerRow, PlacementDiffSummary, PlacementHalf,
+    PlacementStaleReason,
 };
 use boardstudio_core_mechanical::mechanical::change::MountCollection;
 use boardstudio_core_mechanical::mechanical::live_interference::placement_draft::{
@@ -16,11 +17,14 @@ use boardstudio_core_mechanical::mechanical::rules::{
 use boardstudio_model::model::{MAX_COORDINATE_MM, Vec2};
 use boardstudio_web_ui_shared::dom;
 use boardstudio_web_ui_shared::inspector_fields::NumericField;
-use boardstudio_web_ui_shared::inspector_primitives::{FindingCard, PanelSection, SubSection};
+use boardstudio_web_ui_shared::inspector_primitives::{
+    FindingCard, PanelSection, StatusBadgeTone, SubSection,
+};
 use boardstudio_web_ui_shared::ui::{
     alert::{Alert, AlertVariant},
     button::{Button, ButtonSize, ButtonVariant},
-    callout::Callout,
+    callout::{Callout, CalloutVariant},
+    icons,
 };
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -211,22 +215,76 @@ pub fn nudge_for_key(key: &Key, shift: bool) -> Option<PlacementNudge> {
 pub struct HardwarePlacementView {
     pub blockers: Rc<[PlacementBlockerRow]>,
     pub selected: Option<PlacementSelection>,
+    pub battery_summary: Option<BatteryPlacementSummary>,
     pub diff: PlacementDiffSummary,
     pub stale: Option<PlacementStaleReason>,
     pub error: Option<String>,
 }
 
 impl HardwarePlacementView {
-    /// Only red rows for items this draft added or moved block Apply: an
-    /// obstruction already in the saved design (an always-pinned battery,
-    /// say) must not hold up an unrelated edit. Its row still shows.
+    /// Only red rows (or blocked/incomplete battery states) for items this
+    /// draft added or moved block Apply: an obstruction already in the saved
+    /// design (an always-pinned battery, say) must not hold up an unrelated
+    /// edit. Its row and summary still show.
     pub fn can_apply(&self) -> bool {
+        let battery_touched = self.diff.added.iter().any(|id| id == BATTERY_ITEM_ID)
+            || self.diff.moved.iter().any(|id| id == BATTERY_ITEM_ID);
         self.stale.is_none()
             && !self.blockers.iter().any(|row| {
                 row.blocked
                     && (self.diff.added.contains(&row.item_id)
                         || self.diff.moved.contains(&row.item_id))
             })
+            && !self
+                .battery_summary
+                .as_ref()
+                .is_some_and(|summary| (summary.blocked || summary.incomplete) && battery_touched)
+    }
+}
+
+#[component]
+fn BatteryFitSummaryCard(summary: BatteryPlacementSummary) -> Element {
+    rsx! {
+        div {
+            "data-testid": "battery-fit-summary",
+            class: "min-w-0 rounded-xl focus-visible:outline-2 focus-visible:outline-ring",
+            tabindex: "0",
+            role: "region",
+            "aria-label": "Battery fit summary",
+            "aria-live": "polite",
+            if summary.blocked {
+                Alert { variant: AlertVariant::Destructive,
+                    icons::TriangleAlert {}
+                    div { class: "grid min-w-0 gap-1",
+                        strong { "{summary.status_label}" }
+                        for line in summary.detail_lines.iter() {
+                            p { class: "m-0 text-xs", "{line}" }
+                        }
+                    }
+                }
+            } else {
+                Callout {
+                    variant: if summary.incomplete || summary.tone == StatusBadgeTone::Warn {
+                        CalloutVariant::Warning
+                    } else {
+                        CalloutVariant::Info
+                    },
+                    span { class: "flex items-start gap-2 font-medium text-foreground",
+                        if summary.incomplete {
+                            icons::Loader { class: "mt-0.5 size-4 shrink-0" }
+                        } else if summary.tone == StatusBadgeTone::Warn {
+                            icons::TriangleAlert { class: "mt-0.5 size-4 shrink-0" }
+                        } else {
+                            icons::Check { class: "mt-0.5 size-4 shrink-0" }
+                        }
+                        span { "{summary.status_label}" }
+                    }
+                    for line in summary.detail_lines.iter() {
+                        span { class: "mt-1 block text-xs text-muted-foreground", "{line}" }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -335,9 +393,17 @@ pub fn HardwarePlacementPanel(
             PanelSection {
                 title: "Hardware placement".to_owned(),
                 badge: (blocked > 0).then(|| blocked.to_string()),
-                if view.blockers.is_empty() {
+                if let Some(summary) = view.battery_summary.clone() {
+                    BatteryFitSummaryCard { summary }
+                }
+                if view.blockers.is_empty()
+                    && !view
+                        .battery_summary
+                        .as_ref()
+                        .is_some_and(|summary| summary.blocked || summary.incomplete)
+                {
                     Callout { "All hardware clears the case." }
-                } else {
+                } else if !view.blockers.is_empty() {
                     ul { class: "m-0 grid min-w-0 list-none gap-1.5 p-0", "aria-label": "Placement blockers",
                         for row in view.blockers.iter().cloned() {
                             {
@@ -755,6 +821,7 @@ mod tests {
                 rail: None,
                 gasket: None,
             }),
+            battery_summary: None,
             diff: PlacementDiffSummary {
                 added: vec!["a".into()],
                 moved: vec!["b".into(), "c".into()],
@@ -1110,6 +1177,236 @@ mod tests {
                 PlacementObstacleKind::CaseExterior | PlacementObstacleKind::MagneticFit
             ) {
                 assert!(!detail.contains("Overlaps"), "{detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn apply_withholds_blocked_or_incomplete_moved_battery_without_blocking_unrelated_edits() {
+        let blocked_battery = BatteryPlacementSummary {
+            status_label: "Mount M3 blocks cell · move battery".into(),
+            detail_lines: vec!["Mount M3 overlaps battery or cable corridor.".into()],
+            tone: StatusBadgeTone::Blocked,
+            blocked: true,
+            incomplete: false,
+        };
+        let checking_battery = BatteryPlacementSummary {
+            status_label: "Checking fit".into(),
+            detail_lines: vec!["Checking battery fit.".into()],
+            tone: StatusBadgeTone::Warn,
+            blocked: false,
+            incomplete: true,
+        };
+        let fitting_battery = BatteryPlacementSummary {
+            status_label: "Below SW9 · fits in wedge · 18.4 mm".into(),
+            detail_lines: vec!["Recessed in underside wedge below SW9.".into()],
+            tone: StatusBadgeTone::Ready,
+            blocked: false,
+            incomplete: false,
+        };
+
+        let cases = [
+            // Pre-existing untouched blocked battery does not block unrelated mount edit.
+            (
+                Some(blocked_battery.clone()),
+                vec!["m1"],
+                vec![],
+                None,
+                true,
+            ),
+            // Moving or adding a blocked battery withholds Apply.
+            (Some(blocked_battery), vec!["battery"], vec![], None, false),
+            // Incomplete fit check on a moved/added battery withholds Apply.
+            (
+                Some(checking_battery.clone()),
+                vec!["battery"],
+                vec![],
+                None,
+                false,
+            ),
+            (
+                Some(checking_battery.clone()),
+                vec![],
+                vec!["battery"],
+                None,
+                false,
+            ),
+            // Untouched incomplete battery does not block unrelated mount edit.
+            (Some(checking_battery), vec!["m1"], vec![], None, true),
+            // Valid moved battery allows Apply.
+            (
+                Some(fitting_battery.clone()),
+                vec!["battery"],
+                vec![],
+                None,
+                true,
+            ),
+            // Stale session always withholds Apply.
+            (
+                Some(fitting_battery),
+                vec!["battery"],
+                vec![],
+                Some(stale_reason(true)),
+                false,
+            ),
+        ];
+
+        for (summary, moved, added, stale, expected) in cases {
+            let view = HardwarePlacementView {
+                battery_summary: summary,
+                diff: PlacementDiffSummary {
+                    moved: moved.into_iter().map(str::to_owned).collect(),
+                    added: added.into_iter().map(str::to_owned).collect(),
+                    ..Default::default()
+                },
+                stale,
+                ..Default::default()
+            };
+            assert_eq!(view.can_apply(), expected);
+        }
+    }
+
+    fn has_rendered_attr(dom: &VirtualDom, attr_name: &str, expected: &str) -> bool {
+        use crate::cad_presentation::test_support::element_attr;
+        use dioxus::core::{DynamicNode, TemplateNode, VNode};
+
+        fn visit(
+            dom: &VirtualDom,
+            node: &VNode,
+            roots: &[TemplateNode],
+            attr_name: &str,
+            expected: &str,
+        ) -> bool {
+            for root in roots {
+                let matched = match root {
+                    TemplateNode::Element {
+                        attrs, children, ..
+                    } => {
+                        element_attr(node, attrs, attr_name).as_deref() == Some(expected)
+                            || visit(dom, node, children, attr_name, expected)
+                    }
+                    TemplateNode::Dynamic { id } => match &node.dynamic_nodes[*id] {
+                        DynamicNode::Component(child) => {
+                            child.mounted_scope(*id, node, dom).is_some_and(|scope| {
+                                let root = scope.root_node();
+                                visit(dom, root, root.template.roots, attr_name, expected)
+                            })
+                        }
+                        DynamicNode::Fragment(nodes) => nodes
+                            .iter()
+                            .any(|n| visit(dom, n, n.template.roots, attr_name, expected)),
+                        _ => false,
+                    },
+                    TemplateNode::Text { .. } => false,
+                };
+                if matched {
+                    return true;
+                }
+            }
+            false
+        }
+
+        let root = dom.base_scope().root_node();
+        visit(dom, root, root.template.roots, attr_name, expected)
+    }
+
+    #[test]
+    fn panel_renders_battery_summary_states_with_details_and_keyboard_focus() {
+        let cases = [
+            (
+                BatteryPlacementSummary {
+                    status_label: "Bottom plate intersects cell · review spacer".into(),
+                    detail_lines: vec![
+                        "Solid layer 'Bottom plate' intersects the battery cell.".into(),
+                        "Increase spacer 'Mid frame' by +2.0 mm (to 10.1 mm)".into(),
+                    ],
+                    tone: StatusBadgeTone::Blocked,
+                    blocked: true,
+                    incomplete: false,
+                },
+                false,
+            ),
+            (
+                BatteryPlacementSummary {
+                    status_label: "Below SW9 · +2.5 mm · 20.9 mm case".into(),
+                    detail_lines: vec![
+                        "Limited by SW9.".into(),
+                        "Resulting case height: 20.9 mm (was 18.4 mm, +2.5 mm).".into(),
+                    ],
+                    tone: StatusBadgeTone::Warn,
+                    blocked: false,
+                    incomplete: false,
+                },
+                true,
+            ),
+            (
+                BatteryPlacementSummary {
+                    status_label: "Checking fit".into(),
+                    detail_lines: vec!["Battery fit evaluation is incomplete.".into()],
+                    tone: StatusBadgeTone::Warn,
+                    blocked: false,
+                    incomplete: true,
+                },
+                false,
+            ),
+            (
+                BatteryPlacementSummary {
+                    status_label: "Below SW9 · fits in wedge · 18.4 mm".into(),
+                    detail_lines: vec!["Recessed in underside wedge below SW9.".into()],
+                    tone: StatusBadgeTone::Ready,
+                    blocked: false,
+                    incomplete: false,
+                },
+                true,
+            ),
+        ];
+
+        for (summary, expects_clear_callout) in cases {
+            let expected_status = summary.status_label.clone();
+            let expected_details = summary.detail_lines.clone();
+            let expected_blocked = summary.blocked;
+            let view = HardwarePlacementView {
+                battery_summary: Some(summary),
+                ..Default::default()
+            };
+            let mut dom = VirtualDom::new_with_props(
+                |view: HardwarePlacementView| {
+                    rsx! {
+                        HardwarePlacementPanel {
+                            view,
+                            on_select: |_| {},
+                            on_set_position: |_| {},
+                            on_nudge: |_| {},
+                            on_toggle_pin: |_| {},
+                        }
+                    }
+                },
+                view,
+            );
+            dom.rebuild_to_vec();
+            assert!(
+                contains_rendered_text(&dom, &expected_status),
+                "missing status {expected_status:?}"
+            );
+            for detail in &expected_details {
+                assert!(
+                    contains_rendered_text(&dom, detail),
+                    "missing detail {detail:?}"
+                );
+            }
+            assert_eq!(
+                contains_rendered_text(&dom, "All hardware clears the case."),
+                expects_clear_callout
+            );
+            assert!(has_rendered_attr(
+                &dom,
+                "data-testid",
+                "battery-fit-summary"
+            ));
+            assert!(has_rendered_attr(&dom, "tabindex", "0"));
+            assert!(has_rendered_attr(&dom, "aria-live", "polite"));
+            if expected_blocked {
+                assert!(has_rendered_attr(&dom, "role", "alert"));
             }
         }
     }
