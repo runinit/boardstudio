@@ -1009,3 +1009,192 @@ fn gasket_board_usb_port_sweeps_vertically_preserves_corner_radius_and_allows_up
     assert_eq!(tray_ports.len(), 1);
     assert_close(tray_ports[0].corner_radius, 0.5);
 }
+
+// Wave 0 baseline: unset socket resolves to 0.0 mm while bundled STEP models
+// assume a 5.0 mm socket stack (+1.6 mm PCB origin = 6.6 mm). See
+// `footprints/tests/mcu_socket_baseline.rs` for the footprint side. Wave 1
+// (`ResolvedPartMount`) inverts this to assert one unified board datum.
+#[test]
+fn wave0_unset_socket_resolves_to_zero_while_bundled_models_assume_five_mm() {
+    assert_eq!(SocketKind::Direct.standoff_height_mm(), 0.0);
+    assert_eq!(SocketKind::MillMaxLow.standoff_height_mm(), 2.5);
+    assert_eq!(SocketKind::PinHeader.standoff_height_mm(), 5.0);
+    for source in [
+        "ceoloide/mcu_nice_nano",
+        "ceoloide/mcu_supermini_nrf52840",
+    ] {
+        let def = definition("mcu-def", "controller", Some((source, json!({}))));
+        let part = part_at("mcu", "mcu-def", 36.0, 30.0);
+        let doc = switch_document(vec![part.clone()], vec![def]);
+        let definitions: std::collections::HashMap<&str, &PartDefinition> = doc
+            .definitions
+            .iter()
+            .map(|definition| (definition.id.as_str(), definition))
+            .collect();
+        let offset = crate::mechanical::clearance::part_z_offset_mm(
+            &doc,
+            "board",
+            &part,
+            &definitions,
+        )
+        .unwrap();
+        assert_eq!(offset, 0.0, "{source} unset socket datum");
+        let mut config = configuration("board");
+        config.architecture = EnclosureArchitecture::Tray {
+            profile: TrayProfile::Recessed,
+            rim_height_mm: Some(14.0),
+        };
+        let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
+        let mut floor = -4.1;
+        let mut map = KeepoutMap::from_configuration(&config);
+        let mut findings = Vec::new();
+        let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        assert!(findings.is_empty(), "{source}: {findings:?}");
+        assert_eq!(ports.len(), 1, "{source} one USB-C opening");
+        // Receptacle z_bottom 1.5 mm minus 0.2 mm clearance; height 4.5 + 2*0.2.
+        assert_close(ports[0].opening.z, 1.3);
+        assert_close(ports[0].opening.height, 4.9);
+    }
+}
+
+// Wave 0 baseline: the USB-C corridor is receptacle-only (10 x 4.5 mm,
+// z_bottom 1.5 mm) with no plug boot/overmold envelope. Wave 1
+// (`PortInterface` cable access) inverts this to assert the 13.35 x 7.5 mm
+// practical overmold default (+ gasket travel).
+#[test]
+fn wave0_usb_c_corridor_is_receptacle_only_without_overmold() {
+    for source in [
+        "ceoloide/mcu_nice_nano",
+        "ceoloide/mcu_supermini_nrf52840",
+    ] {
+        let def = definition("mcu-def", "controller", Some((source, json!({}))));
+        let part = part_at("mcu", "mcu-def", 36.0, 30.0);
+        let resolved = spec(&part, &def).unwrap_or_else(|| panic!("missing {source} spec"));
+        assert_close(resolved.width, 10.0);
+        assert_close(resolved.bottom, 1.5);
+        assert_close(resolved.height, 4.5);
+        let doc = switch_document(vec![part], vec![def]);
+        let config = configuration("board");
+        let wall = [rectangle(0.0, 0.0, 73.0, 52.0)];
+        let mut floor = -4.1;
+        let mut map = KeepoutMap::from_configuration(&config);
+        let mut findings = Vec::new();
+        let ports = openings(&doc, &config, &wall, &mut floor, &mut map, &mut findings);
+        assert!(findings.is_empty(), "{source}: {findings:?}");
+        assert_eq!(ports.len(), 1);
+        let opening = &ports[0].opening;
+        let (lo, hi) = crate::geometry2d::points_bounds(&opening.points);
+        let width = hi.x - lo.x;
+        // 10.0 mm receptacle + 2*0.2 mm clearance; 4.5 mm + 2*0.2 mm.
+        assert_close(width, 10.4);
+        assert_close(opening.height, 4.9);
+        assert!(
+            width < 13.35,
+            "{source} width {width} must stay below the 13.35 mm overmold default"
+        );
+        assert!(
+            opening.height < 7.5,
+            "{source} height {} must stay below the 7.5 mm overmold default",
+            opening.height
+        );
+    }
+}
+
+// Wave 0 baseline: thin-film elimination (`snap_span_to_faces`) runs only for
+// single-body cuts. A seam-straddling port ending 0.3 mm below the top face
+// snaps in the single-body case but leaves a 0.3 mm film when split. Wave 1
+// (multi-body USB relief) inverts the multi-body assertions to snapped.
+#[test]
+fn wave0_multibody_seam_split_leaves_thin_film_that_singlebody_snaps() {
+    let mut port = seam_port();
+    port.z = 1.5;
+    port.height = 9.2;
+    let mut two = vec![
+        walled_body("bottom", BodyRole::BottomCase, -4.0, Some(5.5), 2.0),
+        walled_body("top-case", BodyRole::TopCase, 3.5, Some(5.5), 2.0),
+    ];
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut two,
+        &[auto_port("mcu", port.clone())],
+        &[],
+        &[],
+        &configuration("board"),
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    let bottom = cuts(&two[0]);
+    assert_eq!(bottom.len(), 1);
+    assert_eq!((bottom[0].1, bottom[0].2), (1.5, 3.5));
+    let top = cuts(&two[1]);
+    assert_eq!(top.len(), 1);
+    assert_eq!((top[0].1, top[0].2), (3.5, 10.7));
+    assert_close(11.0 - top[0].2, 0.3);
+    let mut one = vec![walled_body(
+        "bottom",
+        BodyRole::BottomCase,
+        -4.0,
+        Some(13.0),
+        2.0,
+    )];
+    let mut findings = Vec::new();
+    apply_ports(
+        &mut one,
+        &[auto_port("mcu", port)],
+        &[],
+        &[],
+        &configuration("board"),
+        &mut findings,
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    let single = cuts(&one[0]);
+    assert_eq!(single.len(), 1);
+    assert_eq!((single[0].1, single[0].2), (1.5, 11.0));
+}
+
+// Wave 0 baseline: the Sandwich upper bezel is a fixed 3.0 mm generic layer
+// with diverging upper elevation paths (`battery_fit` anchored at the switch
+// plate vs `datums::enclosure_top` summing all layers). Wave 2 (adjustable
+// Sandwich top) inverts this to assert one unified elevation + live height.
+#[test]
+fn wave0_sandwich_upper_bezel_is_fixed_at_three_mm_with_diverging_elevation_paths() {
+    let layers = crate::test_support::framed_sandwich_layers();
+    assert_eq!(layers.len(), 4);
+    assert_eq!(layers[3].id, "bezel");
+    assert_eq!(layers[3].thickness, 3.0);
+    let mut config = configuration("board");
+    config.architecture = EnclosureArchitecture::Sandwich {
+        layers: layers.clone(),
+    };
+    let datums = crate::mechanical::datums::EnclosureDatums::solve(
+        crate::mechanical::datums::DatumSolveInput {
+            config: &config,
+            nominal_floor_z: -config.pcb_thickness,
+            occupied_floor_z: -config.pcb_thickness,
+            battery_top_z: -config.pcb_thickness,
+            battery_height: config.battery_height(),
+            wedge_gain_mm: 0.0,
+            battery_sloped: false,
+        },
+    );
+    let elevations =
+        crate::mechanical::battery_fit::sandwich_elevations(&layers, &datums);
+    let sandwich_top = elevations[elevations.len() - 1];
+    let wall_top = crate::mechanical::datums::enclosure_wall_top(&config);
+    let enclosure_top = datums.enclosure_top(&config.architecture);
+    // Anchored stack and wall validation agree above the plate (plate_bottom
+    // 3.5 + plate 1.5 + bezel 3.0 = 8.0); the summed enclosure top diverges
+    // because it adds every layer onto `bottom_z`.
+    assert_close(sandwich_top, 8.0);
+    assert_close(wall_top, 8.0);
+    assert_close(sandwich_top, wall_top);
+    assert!(
+        (enclosure_top - sandwich_top).abs() > 1e-9,
+        "enclosure_top {enclosure_top} must diverge from sandwich_top {sandwich_top}"
+    );
+    // Pin the exact divergent sum for inversion: bottom_z -4.1 + 15.6 stack.
+    assert_close(datums.bottom_z, -4.1);
+    assert_close(enclosure_top, 11.5);
+    assert_close(enclosure_top, datums.bottom_z + 15.6);
+    assert_close(enclosure_top - sandwich_top, 3.5);
+}

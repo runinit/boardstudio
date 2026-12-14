@@ -31,6 +31,9 @@ mod library_assertions;
 #[path = "licenses.rs"]
 mod licenses;
 
+#[path = "mcu_socket_baseline.rs"]
+mod mcu_socket_baseline;
+
 #[path = "mx_socket_qualification.rs"]
 mod mx_socket_qualification;
 

@@ -691,3 +691,53 @@ fn integrated_plate_rejects_seams_above_plate_bottom() {
         finding.message
     );
 }
+
+// Wave 0 baseline: two-piece construction is flush-only with an upward skirt.
+// Both shells share one outer perimeter; the skirt runs upward from the seam
+// to the plate (2.0 mm here), never downward around the bottom skeleton.
+// Wave 2 (`ShellOverlapSpec`) inverts this to assert an expanding shroud.
+#[test]
+fn wave0_two_piece_is_flush_only_with_upward_skirt_and_no_overlap() {
+    let spec = TwoPieceSpec {
+        parting_seam_z: Some(3.0),
+        ..spec()
+    };
+    let value = serde_json::to_value(&spec).unwrap();
+    let object = value.as_object().unwrap();
+    assert!(
+        !object.contains_key("overlap"),
+        "TwoPieceSpec must not carry overlap yet: {object:?}"
+    );
+    let doc = document(EnclosureArchitecture::TwoPiece { spec });
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let assembly = resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let bottom = body(&assembly, "bottom");
+    let top = body(&assembly, "top-case");
+    assert_eq!(
+        crate::geometry2d::contour_bounds(&bottom.contours),
+        crate::geometry2d::contour_bounds(&top.contours),
+        "flush seam shares one outer perimeter"
+    );
+    let config = doc.mechanical.as_ref().unwrap();
+    let plate_top = config.plate_to_pcb + config.plate_thickness;
+    assert!(
+        (plate_top - 5.0).abs() < 1e-9,
+        "expected plate_top 5.0, got {plate_top}"
+    );
+    // Upward skirt: seam 3.0 to plate_top 5.0 = 2.0 mm wall above the seam.
+    assert_eq!(top.body.wall_height_from_ops(), 2.0);
+    assert_eq!(top.body.z, Some(3.0));
+    for op in &top.body.ops {
+        if let BodyOp::Extrude { z_min, .. }
+        | BodyOp::UnionPrism { z_min, .. }
+        | BodyOp::UnionCylinder { z_min, .. }
+        | BodyOp::StepRabbet { z_min, .. } = op
+        {
+            assert!(
+                *z_min >= 3.0 - 1e-9,
+                "top-case stock must not drop below the 3.0 mm seam: {op:?}"
+            );
+        }
+    }
+}
