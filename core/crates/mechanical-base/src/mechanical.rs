@@ -19,6 +19,7 @@ pub mod joints;
 pub mod keepouts;
 pub mod outline_prep;
 pub mod part_geometry;
+pub mod part_mount;
 pub mod placement;
 pub mod ports;
 pub mod profiles;
