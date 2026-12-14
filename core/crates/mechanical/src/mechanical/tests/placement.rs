@@ -38,6 +38,20 @@ fn nano() -> PartDefinition {
     def
 }
 
+// The oblique wall and the outer gasket lobe extend beyond the default
+// cable's 12 mm recess limit. Exercise the full 18 mm reach with a boot
+// qualified for that depth, without changing the connector location.
+fn deep_recess_nano(part: &Part) -> PartDefinition {
+    let mut definition = nano();
+    definition.port_interfaces =
+        crate::mechanical::ports::registry_port_interfaces(part, &definition);
+    definition.port_interfaces[0].cable_access = Some(CableAccessSpec {
+        max_recess_mm: 18.0,
+        ..CableAccessSpec::usb_c_default()
+    });
+    definition
+}
+
 fn stab() -> PartDefinition {
     let mut def = definition("stab", "passive", None);
     def.courtyard = rectangle(-14., -3., 14., 3.).points;
@@ -531,6 +545,15 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     )]));
     let mut doc = configured(vec![part], vec![nano()]);
     let pcb = vec![rectangle(-10., 0., 45., 54.)];
+    let recessed = crate::mechanical::resolve(&doc, &pcb);
+    assert!(
+        recessed
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:usb-recess-blocked:mcu"
+                && finding.severity == Severity::Error)
+    );
+    doc.definitions[0] = deep_recess_nano(&doc.parts[0]);
     let first = crate::mechanical::resolve(&doc, &pcb);
     let opening = &body_openings(body(&first, "bottom"))[0];
     assert!(opening.z < -1.6);
@@ -540,7 +563,8 @@ fn flipped_reverse_mount_nano_reflects_the_port_and_rejects_an_obstructed_exit()
     let pcb = crate::mechanical::inputs::mirror_contours(pcb);
     let second = crate::mechanical::resolve(&doc, &pcb);
     let reflected = &body_openings(body(&second, "bottom"))[0];
-    assert!(reflected.z > 0.);
+    // The boot reaches the PCB face, while its center reflects above it.
+    assert!(reflected.z <= 0. && reflected.z + reflected.height / 2.0 > 0.);
     assert!(opening.points.iter().all(|point| {
         reflected
             .points
@@ -598,8 +622,10 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
             }
         }
     }
-    parts.push(part_at("mcu", "nano", 115., 66.));
-    let mut doc = configured(parts, vec![mx(), nano()]);
+    let controller = part_at("mcu", "nano", 115., 66.);
+    let definition = deep_recess_nano(&controller);
+    parts.push(controller);
+    let mut doc = configured(parts, vec![mx(), definition]);
     let config = doc.mechanical.as_mut().unwrap();
     config.architecture = EnclosureArchitecture::plate_tab_gasket_default();
     config.bottom_thickness = 3.0; // Leave a manufacturable floor under the captive nuts.
@@ -615,7 +641,9 @@ fn outer_gasket_keeps_usb_access_through_the_final_split_shell() {
     let port = openings
         .iter()
         .find(|opening| {
-            opening.z > 0.
+            // Downward gasket travel takes the boot below the PCB top.
+            opening.z < 0.
+                && opening.z + opening.height > 0.
                 && opening
                     .points
                     .iter()
