@@ -105,26 +105,79 @@ pub(crate) fn extra_pins_enabled(parameters: &BTreeMap<String, Value>) -> bool {
     flag_from_parameters(parameters, "include_extra_pins")
 }
 
-/// Exact ProMicro-family mounting rows, excluding jumper vias (±3.4 mm) and
-/// reversible chevron pads (Wave 1A A2). Pad IDs stay empty: catalogue pad IDs
-/// (`pad-{index}`) shift with jumper/extra options, while these footprint-local
-/// positions are stable for geometry.
-pub(crate) fn base_socket_groups() -> Vec<SocketContactGroup> {
-    [(-SOCKET_ROW_X_MM, "left"), (SOCKET_ROW_X_MM, "right")]
-        .map(|(x, id)| {
-            let positions = (0..SOCKET_ROW_COUNT)
-                .map(|row| Vec2 {
+/// Whether the merged parameters enable reversible jumper builds.
+pub(crate) fn reversible_from_parameters(parameters: &BTreeMap<String, Value>) -> bool {
+    flag_from_parameters(parameters, "reversible")
+}
+
+/// Whether the merged parameters restrict jumpers to the required rows.
+pub(crate) fn only_required_from_parameters(parameters: &BTreeMap<String, Value>) -> bool {
+    flag_from_parameters(parameters, "only_required_jumpers")
+}
+
+/// Jumper pads per reversible row: 2 vias plus 8 SMD/chevron pads, matching
+/// `emit_socket_row` (rectangular and chevron builds emit the same count).
+pub(crate) const JUMPER_PADS_PER_ROW: usize = 10;
+/// Socket pads per row (left plus right).
+pub(crate) const SOCKET_PADS_PER_ROW: usize = 2;
+
+/// Whether row `row` emits jumper pads, mirroring `emit_socket_row`.
+pub(crate) fn row_has_jumpers(reversible: bool, only_required: bool, row: usize) -> bool {
+    reversible && (row < 4 || !only_required)
+}
+
+/// Pad index of the left socket pad in `row`; the right pad is `+1`.
+/// Counts prior rows' socket pads plus jumper pads so `pad-{index}` IDs match
+/// `geometry::geometry` emission order without re-rendering.
+pub(crate) fn row_socket_base(reversible: bool, only_required: bool, row: usize) -> usize {
+    let mut base = 0;
+    for prior in 0..row {
+        base += SOCKET_PADS_PER_ROW;
+        if row_has_jumpers(reversible, only_required, prior) {
+            base += JUMPER_PADS_PER_ROW;
+        }
+    }
+    base
+}
+
+/// Total pads emitted by the 12 socket rows, before extras.
+pub(crate) fn total_row_pads(reversible: bool, only_required: bool) -> usize {
+    row_socket_base(reversible, only_required, SOCKET_ROW_COUNT)
+}
+
+/// KiCad Y (down) to footprint-local Y (up), mirroring `geometry::point`.
+pub(crate) fn footprint_y(kicad_y: f64) -> f64 {
+    -kicad_y
+}
+
+/// Exact ProMicro-family mounting rows in footprint-local Y-up, excluding
+/// jumper vias (±3.4 mm) and reversible chevron pads (Wave 1A A2).
+/// Positions follow emission order (row 0 first); in Y-up that runs toward
+/// -Y, so `orientation_deg` is -90. Each position carries its actual
+/// `pad-{index}` ID from the shared emission ordering.
+pub(crate) fn base_socket_groups(reversible: bool, only_required: bool) -> Vec<SocketContactGroup> {
+    [(-SOCKET_ROW_X_MM, "left", 0), (SOCKET_ROW_X_MM, "right", 1)]
+        .map(|(x, id, side_offset)| {
+            let mut positions = Vec::with_capacity(SOCKET_ROW_COUNT);
+            let mut pad_ids = Vec::with_capacity(SOCKET_ROW_COUNT);
+            for row in 0..SOCKET_ROW_COUNT {
+                #[allow(clippy::cast_precision_loss)]
+                let kicad_y = SOCKET_ROW_Y0_MM + (row as f64) * SOCKET_PITCH_MM;
+                positions.push(Vec2 {
                     x,
-                    #[allow(clippy::cast_precision_loss)]
-                    y: SOCKET_ROW_Y0_MM + (row as f64) * SOCKET_PITCH_MM,
-                })
-                .collect::<Vec<_>>();
+                    y: footprint_y(kicad_y),
+                });
+                pad_ids.push(format!(
+                    "pad-{}",
+                    row_socket_base(reversible, only_required, row) + side_offset
+                ));
+            }
             SocketContactGroup {
                 id: id.into(),
-                pad_ids: Vec::new(),
+                pad_ids,
                 positions,
                 pitch_mm: SOCKET_PITCH_MM,
-                orientation_deg: 90.0,
+                orientation_deg: -90.0,
                 spacing_mm: Some(2.0 * SOCKET_ROW_X_MM),
                 #[allow(clippy::cast_possible_truncation)]
                 populated_count: SOCKET_ROW_COUNT as u32,
@@ -137,9 +190,12 @@ pub(crate) fn base_socket_groups() -> Vec<SocketContactGroup> {
 
 /// Socket layout for the legacy shared `ceoloide/mcu_promicro` source: the two
 /// required mounting rows with no extras.
-pub fn socket_layout(_parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
+pub fn socket_layout(parameters: &BTreeMap<String, Value>) -> Option<SocketLayout> {
     Some(SocketLayout {
-        groups: base_socket_groups(),
+        groups: base_socket_groups(
+            reversible_from_parameters(parameters),
+            only_required_from_parameters(parameters),
+        ),
     })
 }
 
