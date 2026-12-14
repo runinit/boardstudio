@@ -14,8 +14,8 @@
 //! unions both travel extremes against every fixed shell. Fixed case-mounted
 //! corridors (daughterboard bays) carry zero travel but `Plate`/`Foam` still move
 //! relative to them, so [`verify_prepared_fixed_corridor_clear`] checks moving
-//! stock against the corridor expanded by the gasket envelope (down + tolerance
-//! below, up + tolerance above) while fixed shells still verify exact — no
+//! stock against the corridor expanded by the inverse motion (up + tolerance
+//! below, down + tolerance above) while fixed shells still verify exact — no
 //! double-counted board travel, no enlarged fixed-shell apertures.
 //!
 //! `ClipPlane` trims (tilted overlapping skirts) apply as retained half-spaces;
@@ -383,7 +383,7 @@ pub fn verify_prepared_corridor_clear(
 /// Verifies a fixed case-mounted (daughterboard) corridor: fixed shells must
 /// clear the exact corridor, while moving `Plate`/`Foam` stock is checked
 /// against the corridor expanded by `travel` (`(down, up, tolerance)` from
-/// `effective_gasket_travel`) — down + tolerance below, up + tolerance above.
+/// `effective_gasket_travel`) — up + tolerance below, down + tolerance above.
 /// The expansion covers the full relative sweep, so an intrusion present only
 /// at a travel extreme still blocks. Board travel is applied exactly once (here,
 /// for moving stock only); fixed-shell apertures stay exact.
@@ -429,11 +429,11 @@ fn verify_corridor_against_roles(
         &mut clipper,
     )?;
     if include_moving {
-        // Moving stock sweeps relative to the fixed corridor: expand the span
-        // by the travel envelope so extreme-only intrusions still block.
+        // In the moving stock's rest frame the fixed corridor moves oppositely.
+        // A downward plate stroke can bring stock above the port into its path.
         let (down, up, tolerance) = travel;
-        let swept_lo = corridor.z - (down.max(0.0) + tolerance.max(0.0));
-        let swept_hi = corridor.z + corridor.height + (up.max(0.0) + tolerance.max(0.0));
+        let swept_lo = corridor.z - (up.max(0.0) + tolerance.max(0.0));
+        let swept_hi = corridor.z + corridor.height + (down.max(0.0) + tolerance.max(0.0));
         check_span(
             prepared,
             &corridor_xy,

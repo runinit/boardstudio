@@ -7,9 +7,7 @@
 //! enclosed DFM roof otherwise.
 
 use crate::case::prepare;
-use crate::case::readers::{
-    verify_prepared_corridor_clear, verify_prepared_fixed_corridor_clear,
-};
+use crate::case::readers::{verify_prepared_corridor_clear, verify_prepared_fixed_corridor_clear};
 use crate::mechanical::dfm;
 use crate::mechanical::ports;
 use crate::mechanical::resolve;
@@ -433,13 +431,7 @@ fn usb_webs_bridges_and_cnc_screen_dfm() {
     );
 }
 
-fn extruded_body(
-    id: &str,
-    role: BodyRole,
-    z0: f64,
-    z1: f64,
-    cuts: Vec<BodyOp>,
-) -> CaseIR {
+fn extruded_body(id: &str, role: BodyRole, z0: f64, z1: f64, cuts: Vec<BodyOp>) -> CaseIR {
     let mut body = plate_case_ir(
         0,
         id,
@@ -513,7 +505,7 @@ fn fixed_moving_stock_blocks_nominal_while_moving_skips() {
 }
 
 // A Plate intrusion present only at a travel extreme (clear of nominal 4..6 by
-// 0.1 mm, inside up + tol = 0.25 mm) still blocks fixed mounts; zero travel
+// 0.1 mm, inside down + tol = 0.25 mm) still blocks fixed mounts; zero travel
 // passes, proving the sweep catches it.
 #[test]
 fn fixed_extreme_only_plate_intrusion_blocks() {
@@ -535,9 +527,10 @@ fn fixed_extreme_only_plate_intrusion_blocks() {
         .expect("moving mounts skip Plate even near the corridor");
     verify_prepared_fixed_corridor_clear(&prepared, &corridor, (0.0, 0.0, 0.0))
         .expect("exact fixed check passes when nominal clears");
-    let block =
-        verify_prepared_fixed_corridor_clear(&prepared, &corridor, (0.2, 0.2, 0.05))
-            .expect_err("extreme-only Plate intrusion must block fixed mounts");
+    verify_prepared_fixed_corridor_clear(&prepared, &corridor, (0.0, 0.2, 0.05))
+        .expect("upward travel moves the plate away from the port");
+    let block = verify_prepared_fixed_corridor_clear(&prepared, &corridor, (0.2, 0.0, 0.05))
+        .expect_err("extreme-only Plate intrusion must block fixed mounts");
     assert_eq!(block.body_id, "plate", "wrong blocking body: {block}");
 }
 
@@ -721,9 +714,9 @@ fn flush_insert_blank_blocks_prepared_passage() {
 }
 
 fn strip_lip_clearance(body: &mut CaseIR) {
-    body.body.ops.retain(|op| {
-        !matches!(op, BodyOp::SubtractPrism { id, .. } if id.starts_with("lip-clearance:"))
-    });
+    body.body.ops.retain(
+        |op| !matches!(op, BodyOp::SubtractPrism { id, .. } if id.starts_with("lip-clearance:")),
+    );
 }
 
 // The alignment tongue stands proud of the seam (3.0..3.8 mm) and its USB
