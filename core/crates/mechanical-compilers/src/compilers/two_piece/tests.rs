@@ -693,10 +693,11 @@ fn integrated_plate_rejects_seams_above_plate_bottom() {
     );
 }
 
-// Wave 0 baseline: two-piece construction is flush-only with an upward skirt.
-// Both shells share one outer perimeter; the skirt runs upward from the seam
-// to the plate (2.0 mm here), never downward around the bottom skeleton.
-// Wave 2 (`ShellOverlapSpec`) inverts this to assert an expanding shroud.
+// Wave 0 baseline, preserved by Wave 2: without `overlap` the construction is
+// flush with an upward skirt. Both shells share one outer perimeter; the skirt
+// runs upward from the seam to the plate (2.0 mm here), never downward around
+// the bottom skeleton. The `wave2_overlap_*` tests below cover the expanding
+// shroud selected by `ShellOverlapSpec`.
 #[test]
 fn wave0_two_piece_is_flush_only_with_upward_skirt_and_no_overlap() {
     let spec = TwoPieceSpec {
@@ -741,4 +742,392 @@ fn wave0_two_piece_is_flush_only_with_upward_skirt_and_no_overlap() {
             );
         }
     }
+}
+
+fn overlap_spec(drop_mm: f64) -> TwoPieceSpec {
+    TwoPieceSpec {
+        parting_seam_z: Some(3.0),
+        overlap: Some(ShellOverlapSpec {
+            drop_mm,
+            skirt_thickness_mm: 2.0,
+            radial_clearance_mm: 0.3,
+            edge_clearance_mm: 0.5,
+            seam_gasket: None,
+        }),
+        ..spec()
+    }
+}
+
+fn cavity_bounds(body: &crate::model::CaseIR) -> (Vec2, Vec2) {
+    let ring = body
+        .body
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            BodyOp::SubtractPrism { id, ring, .. } if id.starts_with("cavity:") => Some(ring),
+            _ => None,
+        })
+        .expect("bottom cavity ring");
+    crate::geometry2d::points_bounds(&crate::geometry::tessellate_exact_ring(ring, 0.005))
+}
+
+// Wave 2 (Lane C): a partial 4.0 mm drop hangs real top stock below the seam
+// on an expanded shroud while the bottom skeleton — contours, cavity, plate,
+// and closure joints — stays bit-identical to the flush build.
+#[test]
+fn wave2_overlap_drops_a_shroud_outside_the_unchanged_skeleton() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let flush = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: TwoPieceSpec {
+                parting_seam_z: Some(3.0),
+                ..spec()
+            },
+        }),
+        &pcb,
+    );
+    assert!(!flush.generation_blocked, "{:?}", flush.diagnostics);
+    let overlapped = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: overlap_spec(4.0),
+        }),
+        &pcb,
+    );
+    assert!(
+        !overlapped.generation_blocked,
+        "{:?}",
+        overlapped.diagnostics
+    );
+    assert!(crate::case::prepare(&overlapped.case).is_ok());
+    let flush_bottom = body(&flush, "bottom");
+    let (bottom, top) = (body(&overlapped, "bottom"), body(&overlapped, "top-case"));
+    assert_eq!(bottom.contours, flush_bottom.contours);
+    assert_eq!(
+        (bottom.body.z, bottom.body.thickness),
+        (flush_bottom.body.z, flush_bottom.body.thickness)
+    );
+    let (lo, hi) = cavity_bounds(bottom);
+    let (flush_lo, flush_hi) = cavity_bounds(flush_bottom);
+    for (actual, expected) in [
+        (lo.x, flush_lo.x),
+        (lo.y, flush_lo.y),
+        (hi.x, flush_hi.x),
+        (hi.y, flush_hi.y),
+    ] {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "cavity drifted: {actual} vs {expected}"
+        );
+    }
+    assert_eq!(
+        body(&overlapped, "plate").body.ops,
+        body(&flush, "plate").body.ops
+    );
+    let compiled_joints = |spec: TwoPieceSpec| {
+        compile(
+            &document(EnclosureArchitecture::TwoPiece { spec: spec.clone() }),
+            &pcb,
+            TwoPieceCompiler { spec },
+        )
+        .joints
+        .into_iter()
+        .map(|joint| (joint.id, joint.z_from, joint.z_to))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        compiled_joints(overlap_spec(4.0)),
+        compiled_joints(TwoPieceSpec {
+            parting_seam_z: Some(3.0),
+            ..spec()
+        })
+    );
+    // The shroud expands the exterior by radial clearance + skirt thickness.
+    let (outer_lo, outer_hi) = crate::geometry2d::contour_bounds(&top.contours);
+    let (struct_lo, struct_hi) = crate::geometry2d::contour_bounds(&bottom.contours);
+    for (actual, expected) in [
+        (outer_lo.x, struct_lo.x - 2.3),
+        (outer_lo.y, struct_lo.y - 2.3),
+        (outer_hi.x, struct_hi.x + 2.3),
+        (outer_hi.y, struct_hi.y + 2.3),
+    ] {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "shroud expansion drifted: {actual} vs {expected}"
+        );
+    }
+    // Real top stock below the seam: the skirt ring band plus the extended span.
+    let skirt = top
+        .body
+        .ops
+        .iter()
+        .find(|op| matches!(op, BodyOp::Extrude { id, .. } if id == "overlap-skirt:0"))
+        .expect("descending skirt band");
+    match skirt {
+        BodyOp::Extrude {
+            holes,
+            z_min,
+            z_max,
+            ..
+        } => {
+            assert_eq!((*z_min, *z_max), (-1.0, 3.0));
+            assert_eq!(holes.len(), 1);
+        }
+        op => panic!("expected a skirt ring extrusion, got {op:?}"),
+    }
+    assert_eq!(top.body.z, Some(-1.0));
+    assert_eq!(top.body.thickness, 9.0);
+    let stack = overlapped
+        .stack
+        .iter()
+        .find(|layer| layer.id == "top-case")
+        .unwrap();
+    assert_eq!((stack.z, stack.thickness), (-1.0, 9.0));
+    assert!(
+        !top.body
+            .ops
+            .iter()
+            .any(|op| matches!(op, BodyOp::StepRabbet { .. })),
+        "overlap carries no alignment lip"
+    );
+    // Live placement reaches USB across the exterior shroud, not the skeleton.
+    let live = overlapped.live_placement.as_ref().unwrap();
+    assert_eq!(
+        crate::geometry2d::contour_bounds(&live.outer_shell_contours),
+        crate::geometry2d::contour_bounds(&top.contours)
+    );
+}
+
+// Wave 2 (Lane C): a deep near-full-coverage drop still compiles with the skirt
+// band extended, while a drop past the edge-clearance limit blocks with the
+// maximum admissible drop.
+#[test]
+fn wave2_overlap_deep_drop_succeeds_and_over_limit_drop_blocks() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let deep = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: overlap_spec(6.0),
+        }),
+        &pcb,
+    );
+    assert!(!deep.generation_blocked, "{:?}", deep.diagnostics);
+    assert!(crate::case::prepare(&deep.case).is_ok());
+    let top = body(&deep, "top-case");
+    assert_eq!(top.body.z, Some(-3.0));
+    assert!(
+        top.body
+            .ops
+            .iter()
+            .any(|op| matches!(op, BodyOp::Extrude { id, z_min, z_max, .. }
+                if id == "overlap-skirt:0" && (*z_min, *z_max) == (-3.0, 3.0))),
+        "deep skirt band must span -3.0..3.0"
+    );
+    let blocked = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: overlap_spec(20.0),
+        }),
+        &pcb,
+    );
+    assert!(blocked.generation_blocked);
+    let finding = blocked
+        .diagnostics
+        .iter()
+        .find(|finding| finding.id == "mechanical:shell-overlap")
+        .unwrap();
+    assert_eq!(finding.severity, Severity::Error);
+    assert!(
+        finding.message.contains("reduce drop_mm"),
+        "{}",
+        finding.message
+    );
+}
+
+// Wave 2 (Lane C): the optional seam gasket cuts its seat into the bezel stock
+// above the seam while plate stock and closure joints stay untouched.
+#[test]
+fn wave2_overlap_seam_gasket_seats_without_touching_suspension() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut gasketed = overlap_spec(4.0);
+    gasketed.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
+        thickness_mm: 0.8,
+        width_mm: 1.0,
+    });
+    let assembly = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: gasketed.clone(),
+        }),
+        &pcb,
+    );
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+    let top = body(&assembly, "top-case");
+    let groove = top
+        .body
+        .ops
+        .iter()
+        .find(|op| matches!(op, BodyOp::SubtractPrism { id, .. } if id == "seam-gasket-seat:0"))
+        .expect("gasket seat groove");
+    match groove {
+        BodyOp::SubtractPrism {
+            z_min,
+            z_max,
+            semantic,
+            ..
+        } => {
+            assert_eq!((*z_min, *z_max), (3.0, 3.8));
+            assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
+        }
+        op => panic!("expected a gasket groove, got {op:?}"),
+    }
+    assert!(
+        top.body.ops.iter().any(
+            |op| matches!(op, BodyOp::UnionPrism { id, z_min, z_max, .. }
+                if id == "seam-gasket-seat-restore:0" && (*z_min, *z_max) == (3.0, 3.8))
+        ),
+        "the groove annulus must restore its inner disc"
+    );
+    let plain = resolve(
+        &document(EnclosureArchitecture::TwoPiece {
+            spec: overlap_spec(4.0),
+        }),
+        &pcb,
+    );
+    assert_eq!(
+        body(&assembly, "plate").body.ops,
+        body(&plain, "plate").body.ops
+    );
+    let compiled_joints = |spec: TwoPieceSpec| {
+        compile(
+            &document(EnclosureArchitecture::TwoPiece { spec: spec.clone() }),
+            &pcb,
+            TwoPieceCompiler { spec },
+        )
+        .joints
+    };
+    assert_eq!(
+        compiled_joints(gasketed),
+        compiled_joints(overlap_spec(4.0))
+    );
+}
+
+// Wave 2 (Lane C): an explicit alignment lip is suppressed loudly under overlap
+// because the telescoping skirt registers the shells.
+#[test]
+fn wave2_overlap_suppresses_explicit_lip_with_warning() {
+    let mut lipped = overlap_spec(4.0);
+    lipped.lip = Some(AlignmentLipSpec {
+        width: 1.0,
+        height: 0.8,
+        radial_clearance: 0.2,
+        vertical_clearance: 0.15,
+    });
+    let assembly = resolve(
+        &document(EnclosureArchitecture::TwoPiece { spec: lipped }),
+        &[rectangle(0.0, 0.0, 60.0, 40.0)],
+    );
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let warning = assembly
+        .diagnostics
+        .iter()
+        .find(|finding| finding.id == "mechanical:overlap-lip-suppressed")
+        .unwrap();
+    assert_eq!(warning.severity, Severity::Warning);
+    for body in &assembly.case.bodies {
+        assert!(
+            !body
+                .body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::StepRabbet { .. })),
+            "no alignment lip stock under overlap: {}",
+            body.body.id
+        );
+    }
+}
+
+// Wave 2 (Lane C): manual openings cut full-depth through the descending skirt,
+// reaching below the seam on the top case while the bottom keeps its share.
+#[test]
+fn wave2_overlap_cuts_manual_openings_through_the_skirt() {
+    let mut doc = document(EnclosureArchitecture::TwoPiece {
+        spec: overlap_spec(4.0),
+    });
+    doc.mechanical.as_mut().unwrap().openings = Some(vec![MechanicalOpening {
+        id: "skirt-slot".into(),
+        vertices: rectangle(10.0, -5.0, 20.0, 5.0)
+            .points
+            .into_iter()
+            .enumerate()
+            .map(|(index, point)| MechanicalOpeningVertex {
+                id: format!("v{index}"),
+                point,
+            })
+            .collect(),
+        z: 0.0,
+        height: 5.0,
+        next_vertex_identity: 4,
+    }]);
+    let assembly = resolve(&doc, &[rectangle(0.0, 0.0, 60.0, 40.0)]);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+    let spans = |id: &str| {
+        body(&assembly, id)
+            .body
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                BodyOp::SubtractPrism {
+                    id, z_min, z_max, ..
+                } if id.starts_with("opening:") => Some((*z_min, *z_max)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(spans("bottom"), [(0.0, 3.0)]);
+    assert_eq!(spans("top-case"), [(0.0, 5.0)]);
+}
+
+// Wave 2 (Lane C): under a typing wedge the skirt clips above the deepest
+// underside corner plus the edge clearance — not the flat bottom.
+#[test]
+fn wave2_overlap_clips_the_skirt_above_the_tilted_wedge() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut doc = document(EnclosureArchitecture::TwoPiece {
+        spec: overlap_spec(4.0),
+    });
+    doc.mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .typing_angle_deg = 5.0;
+    let assembly = resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let deepest = body(&assembly, "bottom").body.z.unwrap();
+    let skirt_lo = body(&assembly, "top-case").body.z.unwrap();
+    assert_eq!(skirt_lo, -1.0);
+    assert!(
+        skirt_lo >= deepest + 0.5 - 1e-9,
+        "skirt {skirt_lo} must clear the wedge corner {deepest} + 0.5 edge"
+    );
+    // One millimetre past the tilted limit blocks with the overlap error.
+    let past_limit = 3.0 - (deepest + 0.5) + 1.0;
+    let mut deep_doc = document(EnclosureArchitecture::TwoPiece {
+        spec: overlap_spec(past_limit),
+    });
+    deep_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .typing_angle_deg = 5.0;
+    let blocked = resolve(&deep_doc, &pcb);
+    assert!(blocked.generation_blocked);
+    assert!(
+        blocked
+            .diagnostics
+            .iter()
+            .any(|finding| finding.id == "mechanical:shell-overlap"
+                && finding.severity == Severity::Error),
+        "{:?}",
+        blocked.diagnostics
+    );
 }

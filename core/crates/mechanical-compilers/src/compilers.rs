@@ -5,6 +5,7 @@ use two_piece::build_two_piece;
 pub mod attachments;
 pub(crate) mod gasket;
 mod mounts;
+pub mod overlap;
 mod rigid;
 mod sandwich;
 pub mod sculpting;

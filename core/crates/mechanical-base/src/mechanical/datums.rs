@@ -157,15 +157,7 @@ pub fn enclosure_wall_top(config: &MechanicalConfiguration) -> f64 {
         } => spec.bezel_top_height.max(plate_top),
         EnclosureArchitecture::Gasket { .. } => (plate_top + 3.5).max(8.0),
         EnclosureArchitecture::Sandwich { layers } => {
-            if let Some(anchor) = layers
-                .iter()
-                .position(|layer| layer.kind == StackLayerKind::SwitchPlate)
-            {
-                let above: f64 = layers[anchor..].iter().map(|layer| layer.thickness).sum();
-                config.plate_to_pcb + above
-            } else {
-                plate_top
-            }
+            sandwich_anchored_top_z(layers, config.plate_to_pcb).unwrap_or(plate_top)
         }
         EnclosureArchitecture::Tray {
             profile,
@@ -623,8 +615,14 @@ impl EnclosureDatums {
             return self.plate_top.max(top);
         }
         if let EnclosureArchitecture::Sandwich { layers } = architecture {
-            let height: f64 = layers.iter().map(|layer| layer.thickness).sum();
-            return self.plate_top.max(self.bottom_z + height);
+            // Wave 2 (Lane C) unification: the Sandwich top is the anchored
+            // stack top (SwitchPlate at `plate_bottom`), identical to
+            // `battery_fit::sandwich_elevations` and `enclosure_wall_top` —
+            // never the legacy bottom-up sum of every layer.
+            if let Some(top) = sandwich_resolved_top_z(layers, self.bottom_z, self.plate_bottom) {
+                return self.plate_top.max(top);
+            }
+            return self.plate_top;
         }
         self.plate_top.max(self.parting_seam_z)
     }
@@ -698,6 +696,300 @@ impl EnclosureDatums {
             && self.floor_z <= self.parting_seam_z
             && (0.0..self.plate_bottom).contains(&self.gasket_travel)
     }
+}
+
+/// Default enclosed roof kept above a USB-C corridor when raising the
+/// Sandwich top to fit (`Raise top case to fit`): 1.5 mm of printable stock
+/// between the corridor ceiling and the bezel top face. Callers with a
+/// process-specific roof pass their own `min_roof_mm` to
+/// [`sandwich_resolve_usb`] instead.
+pub const SANDWICH_USB_MIN_ROOF_MM: f64 = 1.5;
+
+/// Index of the `SwitchPlate` anchor a Sandwich stack elevates from, or `None`
+/// for stacks without one (which start at the bottom instead).
+pub fn sandwich_anchor_index(layers: &[StackLayerSpec]) -> Option<usize> {
+    layers
+        .iter()
+        .position(|layer| layer.kind == StackLayerKind::SwitchPlate)
+}
+
+/// Canonical Sandwich layer-base elevations (`layers.len() + 1` entries).
+///
+/// This is the single unified elevation path shared by `datums`,
+/// `battery_fit`, `sandwich.rs`, and preview (Wave 2 Lane C): the SwitchPlate
+/// anchors at `plate_bottom` and every other layer stacks outward from it;
+/// stacks without a SwitchPlate start at `bottom_z`. `battery_fit` keeps its
+/// thin wrapper until the coordinator merge delegates it here.
+pub fn sandwich_stack_elevations(
+    layers: &[StackLayerSpec],
+    bottom_z: f64,
+    plate_bottom: f64,
+) -> Vec<f64> {
+    let anchor = sandwich_anchor_index(layers);
+    let mut elevations = vec![bottom_z; layers.len() + 1];
+    let start = anchor.unwrap_or(0);
+    if anchor.is_some() {
+        elevations[start] = plate_bottom;
+        for i in (0..start).rev() {
+            elevations[i] = elevations[i + 1] - layers[i].thickness;
+        }
+    }
+    for i in start..layers.len() {
+        elevations[i + 1] = elevations[i] + layers[i].thickness;
+    }
+    elevations
+}
+
+/// Finished Sandwich stack top Z, or `None` for an empty layer list.
+pub fn sandwich_resolved_top_z(
+    layers: &[StackLayerSpec],
+    bottom_z: f64,
+    plate_bottom: f64,
+) -> Option<f64> {
+    if layers.is_empty() {
+        return None;
+    }
+    sandwich_stack_elevations(layers, bottom_z, plate_bottom)
+        .last()
+        .copied()
+}
+
+/// Config-only Sandwich stack top for stacks anchored at a SwitchPlate (`None`
+/// without one): `plate_bottom` plus every layer from the anchor up. This is
+/// the [`enclosure_wall_top`] Sandwich arm, factored out so port validation
+/// and datum-derived tops share one home.
+pub fn sandwich_anchored_top_z(layers: &[StackLayerSpec], plate_bottom: f64) -> Option<f64> {
+    let anchor = sandwich_anchor_index(layers)?;
+    let above: f64 = layers[anchor..].iter().map(|layer| layer.thickness).sum();
+    Some(plate_bottom + above)
+}
+
+/// Designated adjustable upper frame: the topmost open frame above the
+/// SwitchPlate anchor (the standard upper bezel, or the designated upper frame
+/// in custom multilayer stacks). Closed lids above the plate are not bezel
+/// adjustments, so kinds other than open frame/diffuser never match; stacks
+/// without an anchor search the whole list. `None` when no upper frame exists.
+pub fn sandwich_upper_layer_index(layers: &[StackLayerSpec]) -> Option<usize> {
+    let start = sandwich_anchor_index(layers).map_or(0, |anchor| anchor + 1);
+    layers
+        .iter()
+        .enumerate()
+        .skip(start)
+        .rfind(|(_, layer)| {
+            matches!(
+                layer.kind,
+                StackLayerKind::OpenMidFrame | StackLayerKind::Diffuser
+            )
+        })
+        .map(|(index, _)| index)
+}
+
+/// Resolved geometry of the adjustable Sandwich upper frame: the Construction
+/// `Top case height` (above the switch plate), `Top case elevation` (base and
+/// top Z), and backing layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SandwichUpperGeometry {
+    pub layer_index: usize,
+    pub base_z: f64,
+    pub thickness_mm: f64,
+    pub top_z: f64,
+    pub height_above_plate_mm: f64,
+}
+
+/// Resolves [`SandwichUpperGeometry`], or `None` when the stack carries no
+/// adjustable upper frame above the switch plate.
+pub fn sandwich_upper_geometry(
+    layers: &[StackLayerSpec],
+    datums: &EnclosureDatums,
+) -> Option<SandwichUpperGeometry> {
+    let layer_index = sandwich_upper_layer_index(layers)?;
+    let elevations = sandwich_stack_elevations(layers, datums.bottom_z, datums.plate_bottom);
+    let base_z = *elevations.get(layer_index)?;
+    let top_z = *elevations.get(layer_index + 1)?;
+    Some(SandwichUpperGeometry {
+        layer_index,
+        base_z,
+        thickness_mm: layers[layer_index].thickness,
+        top_z,
+        height_above_plate_mm: top_z - datums.plate_top,
+    })
+}
+
+/// Edits the standard Sandwich upper bezel thickness directly (or the
+/// designated upper frame in custom multilayer stacks). Because the stack
+/// anchors at the switch plate, PCB/plate/bottom-plate/battery elevations never
+/// shift; only the upper frame top (and any lid above it) moves.
+pub fn sandwich_set_upper_thickness(
+    layers: &[StackLayerSpec],
+    thickness_mm: f64,
+) -> Result<Vec<StackLayerSpec>, String> {
+    crate::model::require_finite_positive(thickness_mm, "Sandwich upper bezel thickness")?;
+    let index = sandwich_upper_layer_index(layers).ok_or_else(|| {
+        "This Sandwich stack has no adjustable upper frame above the switch plate.".to_string()
+    })?;
+    let mut revised = layers.to_vec();
+    revised[index].thickness = thickness_mm;
+    Ok(revised)
+}
+
+/// Shared compiled Sandwich through-bolt span (`low..high` across all stack
+/// layers), matching the compiler joint span.
+pub fn sandwich_bolt_span_mm(
+    layers: &[StackLayerSpec],
+    datums: &EnclosureDatums,
+) -> Option<(f64, f64)> {
+    if layers.is_empty() {
+        return None;
+    }
+    let elevations = sandwich_stack_elevations(layers, datums.bottom_z, datums.plate_bottom);
+    Some((elevations[0], elevations[layers.len()]))
+}
+
+/// Validates a through-bolt span against the longest available bolt: the span
+/// must be finite, positive, and within `max_bolt_length_mm`.
+pub fn sandwich_validate_bolt_length(
+    span: (f64, f64),
+    max_bolt_length_mm: f64,
+) -> Result<(), String> {
+    crate::model::require_finite_positive(max_bolt_length_mm, "Maximum bolt length")?;
+    let length = span.1 - span.0;
+    if !length.is_finite() || length <= 0.0 {
+        return Err("The Sandwich through-bolt span must be finite and positive.".into());
+    }
+    if length > max_bolt_length_mm {
+        return Err(format!(
+            "The Sandwich stack ({length:.2} mm) exceeds the longest through-bolt ({max_bolt_length_mm:.2} mm)."
+        ));
+    }
+    Ok(())
+}
+
+/// How a USB corridor relates to the current Sandwich top: it already fits
+/// under an enclosed roof, or the caller must choose between raising the top
+/// case and opening the port as a top-edge notch.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SandwichUsbResolution {
+    FitsEnclosed {
+        top_z: f64,
+        headroom_mm: f64,
+    },
+    RaiseTopCase {
+        current_top_z: f64,
+        required_top_z: f64,
+        raise_delta_mm: f64,
+        raised_upper_thickness_mm: f64,
+        /// Whether `Open USB notch to top edge` is structurally available as
+        /// the lower-profile alternative (the corridor overlaps the bezel stock
+        /// so a top-edge notch can release it).
+        notch_feasible: bool,
+    },
+}
+
+/// Resolves USB-C headroom above the switch plate against the current Sandwich
+/// top: enclosed corridors keep a DFM-valid `min_roof_mm` roof above
+/// `usb_top_z`, otherwise the caller chooses `Raise top case to fit` (exact
+/// raised upper thickness included) vs `Open USB notch to top edge` (keeps the
+/// lower profile where `notch_feasible`). Returns `None` when the stack has no
+/// adjustable upper frame.
+pub fn sandwich_resolve_usb(
+    layers: &[StackLayerSpec],
+    datums: &EnclosureDatums,
+    usb_bottom_z: f64,
+    usb_top_z: f64,
+    min_roof_mm: f64,
+) -> Option<SandwichUsbResolution> {
+    if !usb_bottom_z.is_finite()
+        || !usb_top_z.is_finite()
+        || usb_top_z <= usb_bottom_z
+        || !min_roof_mm.is_finite()
+        || min_roof_mm < 0.0
+    {
+        return None;
+    }
+    let upper = sandwich_upper_geometry(layers, datums)?;
+    if !upper.top_z.is_finite() || !upper.thickness_mm.is_finite() {
+        return None;
+    }
+    let required_top_z = usb_top_z + min_roof_mm;
+    if upper.top_z >= required_top_z {
+        return Some(SandwichUsbResolution::FitsEnclosed {
+            top_z: upper.top_z,
+            headroom_mm: upper.top_z - required_top_z,
+        });
+    }
+    let raise_delta_mm = required_top_z - upper.top_z;
+    Some(SandwichUsbResolution::RaiseTopCase {
+        current_top_z: upper.top_z,
+        required_top_z,
+        raise_delta_mm,
+        raised_upper_thickness_mm: upper.thickness_mm + raise_delta_mm,
+        notch_feasible: usb_bottom_z < upper.top_z,
+    })
+}
+
+/// Raises the Sandwich upper frame so the stack top reaches at least
+/// `required_top_z` (`Fit to components` / `Raise top case to fit`). Returns
+/// the layers unchanged when the current top already reaches it, and `None`
+/// when the stack has no adjustable upper frame or the requirement is not finite.
+pub fn sandwich_raise_top_to_fit(
+    layers: &[StackLayerSpec],
+    datums: &EnclosureDatums,
+    required_top_z: f64,
+) -> Option<Vec<StackLayerSpec>> {
+    if !required_top_z.is_finite() {
+        return None;
+    }
+    let upper = sandwich_upper_geometry(layers, datums)?;
+    if upper.top_z >= required_top_z {
+        return Some(layers.to_vec());
+    }
+    sandwich_set_upper_thickness(layers, upper.thickness_mm + (required_top_z - upper.top_z)).ok()
+}
+
+/// Fits the Sandwich top to an occupied component/switch envelope above the
+/// plate: raises the upper frame so the stack top clears `occupied_top_z` by
+/// `clearance_mm`. See [`sandwich_raise_top_to_fit`] for the return contract.
+pub fn sandwich_fit_to_components(
+    layers: &[StackLayerSpec],
+    datums: &EnclosureDatums,
+    occupied_top_z: f64,
+    clearance_mm: f64,
+) -> Option<Vec<StackLayerSpec>> {
+    if !occupied_top_z.is_finite() || !clearance_mm.is_finite() || clearance_mm < 0.0 {
+        return None;
+    }
+    sandwich_raise_top_to_fit(layers, datums, occupied_top_z + clearance_mm)
+}
+
+/// Minimum recommended Sandwich stack top Z: clears switch access above the
+/// plate, an enclosed USB corridor top, and occupied component tops (each with
+/// clearance). Terms that are `None` or non-finite are ignored; `None` only
+/// when `plate_top_z` itself is not finite.
+pub fn sandwich_min_recommended_top_z(
+    plate_top_z: f64,
+    switch_access_above_plate_mm: f64,
+    usb_enclosed_top_z: Option<f64>,
+    component_top_z: Option<f64>,
+    clearance_mm: f64,
+) -> Option<f64> {
+    if !plate_top_z.is_finite() {
+        return None;
+    }
+    let mut top = plate_top_z
+        + if switch_access_above_plate_mm.is_finite() {
+            switch_access_above_plate_mm.max(0.0)
+        } else {
+            0.0
+        };
+    for term in [usb_enclosed_top_z, component_top_z] {
+        if let Some(value) = term.filter(|value| value.is_finite()) {
+            top = top.max(value);
+        }
+    }
+    if clearance_mm.is_finite() && clearance_mm > 0.0 {
+        top += clearance_mm;
+    }
+    Some(top)
 }
 
 fn two_piece_spec(architecture: &EnclosureArchitecture) -> Option<&TwoPieceSpec> {
@@ -893,6 +1185,200 @@ mod tests {
         });
         assert!(datums.battery_recessed);
         assert!(!datums.battery_sloped);
+    }
+
+    // Wave 2 (Lane C): one unified Sandwich top across the anchored stack
+    // elevations, the datum-derived enclosure top, and port validation —
+    // the framed fixture tops out at plate 5.0 + bezel 3.0 = 8.0 on every path.
+    #[test]
+    fn sandwich_top_is_unified_across_datums_wall_and_elevations() {
+        use crate::test_support::framed_sandwich_layers;
+        let layers = framed_sandwich_layers();
+        let mut config = rigid_configuration("board");
+        config.architecture = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        assert!(datums.is_valid());
+        let elevated = sandwich_resolved_top_z(&layers, datums.bottom_z, datums.plate_bottom);
+        assert_eq!(elevated, Some(8.0));
+        assert_eq!(
+            sandwich_anchored_top_z(&layers, datums.plate_bottom),
+            Some(8.0)
+        );
+        assert_eq!(enclosure_wall_top(&config), 8.0);
+        assert_eq!(datums.enclosure_top(&config.architecture), 8.0);
+        assert_eq!(datums.resolved_shell_top_z(&config), 8.0);
+        // The legacy bottom-up sum (bottom_z + 15.6 stack) no longer leaks in.
+        assert!((datums.bottom_z + 15.6 - 8.0).abs() > 1e-9);
+    }
+
+    // Wave 2 (Lane C): the adjustable upper frame is the bezel above the
+    // switch plate, and editing its thickness moves only the stack top —
+    // every elevation at and below the plate anchor is bit-identical.
+    #[test]
+    fn sandwich_upper_geometry_edits_move_only_the_stack_top() {
+        use crate::test_support::framed_sandwich_layers;
+        let layers = framed_sandwich_layers();
+        let mut config = rigid_configuration("board");
+        config.architecture = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        assert_eq!(sandwich_anchor_index(&layers), Some(2));
+        assert_eq!(sandwich_upper_layer_index(&layers), Some(3));
+        assert_eq!(
+            sandwich_upper_geometry(&layers, &datums),
+            Some(SandwichUpperGeometry {
+                layer_index: 3,
+                base_z: 5.0,
+                thickness_mm: 3.0,
+                top_z: 8.0,
+                height_above_plate_mm: 3.0,
+            })
+        );
+        let before = sandwich_stack_elevations(&layers, datums.bottom_z, datums.plate_bottom);
+        let revised = sandwich_set_upper_thickness(&layers, 5.0).unwrap();
+        assert_eq!(revised[3].thickness, 5.0);
+        assert_eq!(&revised[..3], &layers[..3]);
+        let after = sandwich_stack_elevations(&revised, datums.bottom_z, datums.plate_bottom);
+        assert_eq!(&after[..=2], &before[..=2]);
+        assert_eq!(after[3], 5.0);
+        assert_eq!(after[4], 10.0);
+        assert_eq!(
+            sandwich_resolved_top_z(&revised, datums.bottom_z, datums.plate_bottom),
+            Some(10.0)
+        );
+        // Custom multilayer stacks adjust the topmost frame above the plate.
+        let mut custom = layers.clone();
+        custom.push(crate::model::StackLayerSpec {
+            id: "trim".into(),
+            name: "Trim".into(),
+            kind: crate::model::StackLayerKind::OpenMidFrame,
+            thickness: 1.0,
+            inset: None,
+        });
+        assert_eq!(sandwich_upper_layer_index(&custom), Some(4));
+        // A closed lid above the plate is not a bezel adjustment.
+        let mut lidded = layers.clone();
+        lidded[3].kind = crate::model::StackLayerKind::ClosedPlate;
+        assert_eq!(sandwich_upper_layer_index(&lidded), None);
+        assert!(sandwich_upper_geometry(&lidded, &datums).is_none());
+        assert!(sandwich_set_upper_thickness(&lidded, 4.0).is_err());
+        assert!(sandwich_set_upper_thickness(&layers, 0.0).is_err());
+        assert!(sandwich_set_upper_thickness(&layers, f64::NAN).is_err());
+        assert!(sandwich_set_upper_thickness(&[], 3.0).is_err());
+    }
+
+    // Wave 2 (Lane C): USB-C headroom resolves to fits-enclosed, raise-to-fit
+    // with an exact raised thickness, or a feasible top-edge notch.
+    #[test]
+    fn sandwich_usb_resolution_covers_fits_raise_and_notch() {
+        use crate::test_support::framed_sandwich_layers;
+        let layers = framed_sandwich_layers();
+        let mut config = rigid_configuration("board");
+        config.architecture = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        assert_eq!(
+            sandwich_resolve_usb(&layers, &datums, 0.0, 6.0, SANDWICH_USB_MIN_ROOF_MM),
+            Some(SandwichUsbResolution::FitsEnclosed {
+                top_z: 8.0,
+                headroom_mm: 0.5,
+            })
+        );
+        assert_eq!(
+            sandwich_resolve_usb(&layers, &datums, 0.0, 7.5, SANDWICH_USB_MIN_ROOF_MM),
+            Some(SandwichUsbResolution::RaiseTopCase {
+                current_top_z: 8.0,
+                required_top_z: 9.0,
+                raise_delta_mm: 1.0,
+                raised_upper_thickness_mm: 4.0,
+                notch_feasible: true,
+            })
+        );
+        // A corridor floating entirely above the bezel cannot notch open.
+        assert_eq!(
+            sandwich_resolve_usb(&layers, &datums, 9.0, 10.0, SANDWICH_USB_MIN_ROOF_MM),
+            Some(SandwichUsbResolution::RaiseTopCase {
+                current_top_z: 8.0,
+                required_top_z: 11.5,
+                raise_delta_mm: 3.5,
+                raised_upper_thickness_mm: 6.5,
+                notch_feasible: false,
+            })
+        );
+        for (bottom, top, roof) in [
+            (f64::NAN, 6.0, 1.5),
+            (0.0, f64::NAN, 1.5),
+            (6.0, 6.0, 1.5),
+            (7.0, 6.0, 1.5),
+            (0.0, 6.0, f64::NAN),
+            (0.0, 6.0, -0.5),
+        ] {
+            assert_eq!(
+                sandwich_resolve_usb(&layers, &datums, bottom, top, roof),
+                None,
+                "bottom={bottom} top={top} roof={roof}"
+            );
+        }
+    }
+
+    // Wave 2 (Lane C): fit-to-components raises the upper frame to clear the
+    // envelope, leaves fitting stacks untouched, and validates bolt spans.
+    #[test]
+    fn sandwich_fit_raise_and_bolt_span() {
+        use crate::test_support::framed_sandwich_layers;
+        let layers = framed_sandwich_layers();
+        let mut config = rigid_configuration("board");
+        config.architecture = EnclosureArchitecture::Sandwich {
+            layers: layers.clone(),
+        };
+        let datums = EnclosureDatums::solve(DatumSolveInput::new(&config, -8.0));
+        let raised = sandwich_fit_to_components(&layers, &datums, 9.0, 0.5).unwrap();
+        assert_eq!(raised[3].thickness, 4.5);
+        assert_eq!(
+            sandwich_resolved_top_z(&raised, datums.bottom_z, datums.plate_bottom),
+            Some(9.5)
+        );
+        assert_eq!(
+            sandwich_raise_top_to_fit(&layers, &datums, 8.0),
+            Some(layers.clone())
+        );
+        assert_eq!(
+            sandwich_raise_top_to_fit(&layers, &datums, 7.0),
+            Some(layers.clone())
+        );
+        assert_eq!(sandwich_raise_top_to_fit(&layers, &datums, f64::NAN), None);
+        assert_eq!(
+            sandwich_fit_to_components(&layers, &datums, f64::NAN, 0.5),
+            None
+        );
+        assert_eq!(
+            sandwich_fit_to_components(&layers, &datums, 9.0, -0.5),
+            None
+        );
+        assert_eq!(
+            sandwich_min_recommended_top_z(5.0, 2.0, Some(9.0), Some(7.0), 0.5),
+            Some(9.5)
+        );
+        assert_eq!(
+            sandwich_min_recommended_top_z(5.0, f64::NAN, None, None, 0.0),
+            Some(5.0)
+        );
+        assert_eq!(
+            sandwich_min_recommended_top_z(f64::NAN, 2.0, None, None, 0.0),
+            None
+        );
+        let span = sandwich_bolt_span_mm(&layers, &datums).unwrap();
+        let elevations = sandwich_stack_elevations(&layers, datums.bottom_z, datums.plate_bottom);
+        assert_eq!(span, (elevations[0], elevations[4]));
+        assert!(sandwich_validate_bolt_length(span, span.1 - span.0).is_ok());
+        assert!(sandwich_validate_bolt_length(span, span.1 - span.0 - 0.5).is_err());
+        assert!(sandwich_validate_bolt_length((0.0, 0.0), 10.0).is_err());
+        assert!(sandwich_validate_bolt_length(span, 0.0).is_err());
+        assert_eq!(sandwich_bolt_span_mm(&[], &datums), None);
     }
 
     // Lane B B1/B2: moving mounts take the gasket envelope once; fixed mounts

@@ -4,6 +4,7 @@ mod profile;
 mod shells;
 
 use super::mounts;
+use super::overlap;
 use super::shared::*;
 use super::shared::{
     ArchitectureCompiler, CompileContext, CompiledEnclosure, PlateMount, apply_opening_allowance,
@@ -133,6 +134,51 @@ fn build_shells(
         );
     }
     let (outer, core, mut cavity, radius) = rim_and_cavity(ctx, mode, wall, wall_height, &mut out)?;
+    // Wave 2 overlap: the structural perimeter above never shrinks; the shroud
+    // expands outward from it. The skirt clips above the exterior bottom (the
+    // deepest wedge corner under tilt) plus the authored edge clearance.
+    let overlap_section = spec
+        .overlap
+        .as_ref()
+        .map(|overlap_spec| {
+            let floor = d.bottom_z + d.bottom_thickness;
+            // Scratch sink: the shell builders below resolve the same underside
+            // on the same perimeter into the real diagnostics, so reporting
+            // here would duplicate wedge warnings on tilted builds.
+            let mut scratch = Vec::new();
+            let deepest = bottom_underside(ctx, &outer, d.bottom_z, floor, "bottom", &mut scratch)
+                .map_or(d.bottom_z, |underside| underside.z_deepest);
+            overlap::ShellSection::resolve(
+                &outer,
+                seam,
+                overlap_spec,
+                ctx.document.revision,
+                overlap::skirt_lower_limit_z(deepest, overlap_spec.edge_clearance_mm),
+            )
+        })
+        .transpose()
+        .map_err(|message| ("shell-overlap", message))?;
+    // The telescoping skirt registers the shells, so an explicit alignment lip
+    // would be redundant stock inside the shroud: suppress it loudly.
+    if overlap_section.is_some() && spec.lip.is_some() {
+        push_issue(
+            &mut out,
+            "overlap-lip-suppressed",
+            Severity::Warning,
+            "The explicit alignment lip is suppressed: the overlapping skirt registers the shells.",
+            vec!["top-case".into()],
+        );
+    }
+    let lip = if overlap_section.is_some() {
+        None
+    } else {
+        spec.lip.as_ref()
+    };
+    // Top-side bands build on the expanded shroud; every bottom-side profile
+    // (tub, cavity, closures, plate) stays on the structural perimeter.
+    let top_outer: &[Contour] = overlap_section
+        .as_ref()
+        .map_or(&outer, |section| section.skirt_outer.as_slice());
     // The bezel window starts from this clean cavity. Closure pads are cut
     // into `cavity` below for the bottom and skirt, but shaping the window
     // (blocker clip, overhang inset) from the padded cavity would inflate
@@ -301,7 +347,7 @@ fn build_shells(
         .map_err(geometry_error)?;
         out.bodies.push(plate);
     }
-    let top_profile = frame_profile(&outer, &window);
+    let top_profile = frame_profile(top_outer, &window);
     let top_thickness = receiver_top - if lower_skirt { d.plate_top } else { seam };
     let skirt_height = lower_skirt.then_some(d.plate_top - seam);
     let top_radius =
@@ -317,15 +363,19 @@ fn build_shells(
         skirt_height,
         top_radius,
     };
-    let (mut bottom, mut top) = if precise || spec.lip.is_some() {
+    // Overlapping shells always stage: the explicit bands keep the interior
+    // cavity on the structural grid while the bezel widens onto the shroud
+    // (the plain lid path would inset its cavity from the expanded exterior).
+    let (mut bottom, mut top) = if precise || lip.is_some() || overlap_section.is_some() {
         let (mut bottom, mut top) = staged_shells(
             ctx,
             &shells,
             &outer,
+            top_outer,
             &cavity,
             &cutouts,
             &top_profile,
-            spec.lip.as_ref(),
+            lip,
             &mut out.diagnostics,
         )
         .map_err(geometry_error)?;
@@ -361,12 +411,24 @@ fn build_shells(
         simple_shells(ctx, &shells, &outer, top_profile, &mut out.diagnostics)
             .map_err(geometry_error)?
     };
+    // Common overlapping finish (shared with the gasket compiler via
+    // `overlap::apply_overlap_to_top`): real top stock below the seam, the
+    // exterior shroud as the live-placement/USB-reach perimeter, and full-depth
+    // manual cuts through the skirt. Bottom-up closures are untouched.
+    if let Some(section) = &overlap_section {
+        overlap::apply_overlap_to_top(&mut top, section, wall, top_z, ctx.document.revision)
+            .map_err(|message| ("shell-overlap", message))?;
+        out.outer_shell_contours = section.skirt_outer.clone();
+    }
     if precise {
         add_blind_closure_seats(ctx, &mut top, &closures, seam, closure_depth)?;
     }
     let (manual, _) = enclosure_openings(ctx, false);
     push_opening_ops(&mut bottom, &manual, Some((d.bottom_z, seam)));
-    push_opening_ops(&mut top, &manual, Some((seam, top_z)));
+    let top_band_lo = overlap_section
+        .as_ref()
+        .map_or(seam, |section| section.skirt_lower_z);
+    push_opening_ops(&mut top, &manual, Some((top_band_lo, top_z)));
 
     if mode == PlateMount::Separate {
         out.joints.extend(
@@ -387,10 +449,15 @@ fn build_shells(
     if integrated {
         out.stack.retain(|layer| layer.id != "plate");
     }
+    let (top_stack_z, top_stack_thickness) = overlap_section
+        .as_ref()
+        .map_or((seam, receiver_top - seam), |section| {
+            (section.skirt_lower_z, receiver_top - section.skirt_lower_z)
+        });
     out.stack.push(MechanicalStackLayer {
         id: "top-case".into(),
-        z: seam,
-        thickness: receiver_top - seam,
+        z: top_stack_z,
+        thickness: top_stack_thickness,
     });
     for (id, z, thickness, contours) in [
         (
@@ -423,11 +490,15 @@ fn build_shells(
 /// Precision/lip two-piece shells: a bottom tub whose cavity carries the
 /// closure lands, and a top bezel built from skirt/bezel (or integrated
 /// plate) bands. Cavity fillets are emitted as exact arcs on both halves.
+/// `outer` is the structural perimeter (bottom tub, cavity grouping); every
+/// top-side band builds on `top_outer` (the expanded shroud under overlap,
+/// otherwise the same perimeter).
 #[allow(clippy::too_many_arguments)]
 fn staged_shells(
     ctx: &CompileContext<'_>,
     p: &ShellParams,
     outer: &[Contour],
+    top_outer: &[Contour],
     cavity: &[Contour],
     cutouts: &[Contour],
     top_profile: &[Contour],
@@ -495,13 +566,13 @@ fn staged_shells(
 
     let mut top_ops = if mode == PlateMount::Integrated {
         let mut ops = band_extrusions(
-            &difference(outer, &cavity)?,
+            &difference(top_outer, &cavity)?,
             "lower-bezel",
             seam,
             d.plate_bottom,
         )?;
         ops.extend(band_extrusions(
-            &difference(outer, cutouts)?,
+            &difference(top_outer, cutouts)?,
             "integrated-plate",
             d.plate_bottom,
             d.plate_top,
@@ -515,8 +586,12 @@ fn staged_shells(
         ops
     } else {
         let ledge_z = seam + p.skirt_height.unwrap_or(0.0);
-        let mut ops =
-            band_extrusions(&frame_profile(outer, &cavity), "lower-skirt", seam, ledge_z)?;
+        let mut ops = band_extrusions(
+            &frame_profile(top_outer, &cavity),
+            "lower-skirt",
+            seam,
+            ledge_z,
+        )?;
         ops.extend(band_extrusions(top_profile, "top-bezel", ledge_z, top_z)?);
         ops
     };
@@ -567,9 +642,9 @@ fn staged_shells(
             return Err("The alignment lip and its clearance must fit within the mating wall and bezel height.".into());
         }
         let rabbet_rings = if lip.radial_clearance == 0.0 {
-            outer.to_vec()
+            top_outer.to_vec()
         } else {
-            expanded_outline(outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
+            expanded_outline(top_outer, 2.0 * lip.radial_clearance, ctx.document.revision)?
         };
         super::shared::emit_alignment_lip_ops(
             Some(&mut bottom_ops),

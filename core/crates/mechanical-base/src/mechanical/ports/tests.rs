@@ -1206,16 +1206,22 @@ fn wave1_multibody_seam_split_snaps_thin_film_per_body() {
     assert_eq!((single[0].1, single[0].2), (1.5, 11.0));
 }
 
-// Wave 0 baseline: the Sandwich upper bezel is a fixed 3.0 mm generic layer
-// with diverging upper elevation paths (`battery_fit` anchored at the switch
-// plate vs `datums::enclosure_top` summing all layers). Wave 2 (adjustable
-// Sandwich top) inverts this to assert one unified elevation + live height.
+// Wave 2 inversion (Lane C): the Sandwich upper bezel is adjustable with one
+// unified elevation across `battery_fit`, `datums::enclosure_top`, and port
+// validation (plate_bottom 3.5 + plate 1.5 + bezel 3.0 = 8.0 on every path).
+// Editing the bezel moves only the stack top, and USB headroom resolves to an
+// exact raise vs a feasible top-edge notch.
 #[test]
-fn wave0_sandwich_upper_bezel_is_fixed_at_three_mm_with_diverging_elevation_paths() {
+fn wave2_sandwich_upper_bezel_is_adjustable_with_unified_elevation() {
+    use crate::mechanical::datums::{
+        SANDWICH_USB_MIN_ROOF_MM, SandwichUsbResolution, sandwich_resolve_usb,
+        sandwich_set_upper_thickness, sandwich_upper_geometry, sandwich_upper_layer_index,
+    };
     let layers = crate::test_support::framed_sandwich_layers();
     assert_eq!(layers.len(), 4);
     assert_eq!(layers[3].id, "bezel");
     assert_eq!(layers[3].thickness, 3.0);
+    assert_eq!(sandwich_upper_layer_index(&layers), Some(3));
     let mut config = configuration("board");
     config.architecture = EnclosureArchitecture::Sandwich {
         layers: layers.clone(),
@@ -1235,21 +1241,29 @@ fn wave0_sandwich_upper_bezel_is_fixed_at_three_mm_with_diverging_elevation_path
     let sandwich_top = elevations[elevations.len() - 1];
     let wall_top = crate::mechanical::datums::enclosure_wall_top(&config);
     let enclosure_top = datums.enclosure_top(&config.architecture);
-    // Anchored stack and wall validation agree above the plate (plate_bottom
-    // 3.5 + plate 1.5 + bezel 3.0 = 8.0); the summed enclosure top diverges
-    // because it adds every layer onto `bottom_z`.
     assert_close(sandwich_top, 8.0);
     assert_close(wall_top, 8.0);
-    assert_close(sandwich_top, wall_top);
-    assert!(
-        (enclosure_top - sandwich_top).abs() > 1e-9,
-        "enclosure_top {enclosure_top} must diverge from sandwich_top {sandwich_top}"
-    );
-    // Pin the exact divergent sum for inversion: bottom_z -4.1 + 15.6 stack.
+    assert_close(enclosure_top, 8.0);
     assert_close(datums.bottom_z, -4.1);
-    assert_close(enclosure_top, 11.5);
-    assert_close(enclosure_top, datums.bottom_z + 15.6);
-    assert_close(enclosure_top - sandwich_top, 3.5);
+    // Live height: 3.0 -> 5.0 mm bezel lifts only the stack top to 10.0.
+    let upper = sandwich_upper_geometry(&layers, &datums).unwrap();
+    assert_close(upper.height_above_plate_mm, 3.0);
+    let raised = sandwich_set_upper_thickness(&layers, 5.0).unwrap();
+    let raised_elevations = crate::mechanical::battery_fit::sandwich_elevations(&raised, &datums);
+    assert_close(raised_elevations[raised_elevations.len() - 1], 10.0);
+    assert_eq!(&raised_elevations[..=2], &elevations[..=2]);
+    // A 7.5 mm USB corridor top needs a 9.0 mm enclosed top: raise the bezel
+    // to 4.0 mm, or keep the lower profile with a top-edge notch.
+    assert_eq!(
+        sandwich_resolve_usb(&layers, &datums, 0.0, 7.5, SANDWICH_USB_MIN_ROOF_MM),
+        Some(SandwichUsbResolution::RaiseTopCase {
+            current_top_z: 8.0,
+            required_top_z: 9.0,
+            raise_delta_mm: 1.0,
+            raised_upper_thickness_mm: 4.0,
+            notch_feasible: true,
+        })
+    );
 }
 
 // Lane B B1: cable recognition — explicit override wins, bundled MCU USB gets
