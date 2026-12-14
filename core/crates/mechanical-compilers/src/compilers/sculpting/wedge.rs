@@ -485,6 +485,42 @@ pub(super) fn apply_typing_wedge(
         }
         None => body.ops.push(clip),
     }
+    // Overlapping skirts share this resolved underside: trim the descending
+    // top stock to the offset wedge plane so the skirt lower edge is
+    // `max(parting - drop, height_at(xy) + edge_clearance)` at every XY. The
+    // flat band stays as extruded (the deepest corner still reaches the drop
+    // line); the plane only removes stock poking below the offset wedge. This
+    // runs here — not in the shell builders — because CAD requires 3D ops
+    // after every 2.5D cut, and this plane is the final bottom authority (chin
+    // and battery limits included). Bezel, blind receivers, and manual/port
+    // cuts above the plane are untouched, the seam seal lives on other bodies,
+    // and no new stock is emitted.
+    if let Some(overlap) =
+        crate::mechanical::tilt::overlap_spec_for_architecture(&ctx.config.architecture)
+    {
+        let clearance = overlap.edge_clearance_mm.max(0.0);
+        if let Some(top_index) = shell_index(bodies, BodyRole::TopCase) {
+            let has_skirt = bodies[top_index]
+                .body
+                .ops
+                .iter()
+                .any(|op| op.id().starts_with("overlap-skirt:"));
+            if has_skirt {
+                let top = &mut bodies[top_index].body;
+                let id = unique_op_id_in_ops(&top.ops, "overlap-skirt-clip");
+                top.ops.push(BodyOp::ClipPlane {
+                    id,
+                    origin: Vec3 {
+                        x: sloped.origin.x,
+                        y: sloped.origin.y,
+                        z: sloped.origin.z + clearance,
+                    },
+                    normal: sloped.normal,
+                    semantic: None,
+                });
+            }
+        }
+    }
     // A Sandwich bottom starts life as a flat laser-cut `ClosedPlate` sheet;
     // the wedge turns it into a variable-thickness milled/printed foot while
     // its top face (the stack interface) stays flat. Say so instead of

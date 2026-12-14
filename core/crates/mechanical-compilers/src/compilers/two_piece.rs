@@ -14,7 +14,8 @@ use super::shared::{
 use crate::geometry::BooleanOverlayRule;
 use crate::geometry2d::{regular_polygon, same_ring};
 use crate::mechanical::{
-    clearance::overlaps_pcb, dfm, joints, keepouts::KeepoutKind, stack, types::expanded_outline,
+    clearance::overlaps_pcb, dfm, joints, keepouts::KeepoutKind, stack, tilt,
+    types::expanded_outline,
 };
 use crate::model::*;
 use profile::{
@@ -135,19 +136,26 @@ fn build_shells(
     }
     let (outer, core, mut cavity, radius) = rim_and_cavity(ctx, mode, wall, wall_height, &mut out)?;
     // Wave 2 overlap: the structural perimeter above never shrinks; the shroud
-    // expands outward from it. The skirt clips above the exterior bottom (the
-    // deepest wedge corner under tilt) plus the authored edge clearance.
+    // expands outward from it. Drops driving the skirt below the exterior
+    // bottom (the deepest wedge corner under tilt) plus the authored edge
+    // clearance block here; sculpting trims the actual skirt stock XY-varying
+    // to that offset plane after all 2.5D cuts.
     let overlap_section = spec
         .overlap
         .as_ref()
         .map(|overlap_spec| {
+            // Common shell underside shared with the gasket path (silent by
+            // construction: the builders below resolve the same plane into the
+            // real diagnostics, so reporting here would duplicate warnings).
             let floor = d.bottom_z + d.bottom_thickness;
-            // Scratch sink: the shell builders below resolve the same underside
-            // on the same perimeter into the real diagnostics, so reporting
-            // here would duplicate wedge warnings on tilted builds.
-            let mut scratch = Vec::new();
-            let deepest = bottom_underside(ctx, &outer, d.bottom_z, floor, "bottom", &mut scratch)
-                .map_or(d.bottom_z, |underside| underside.z_deepest);
+            let deepest = tilt::resolve_shell_underside(
+                &config.exterior_profile,
+                &outer,
+                d.bottom_z,
+                floor,
+                d.enclosure_top_for_config(config),
+            )
+            .map_or(d.bottom_z, |underside| underside.z_deepest);
             overlap::ShellSection::resolve(
                 &outer,
                 seam,

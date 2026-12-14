@@ -1258,6 +1258,34 @@ fn wave2_overlap_cuts_manual_openings_through_the_skirt() {
     assert_eq!(spans("top-case"), [(0.0, 5.0)]);
 }
 
+// Wave 2 (skirt clipping): shared read-back of the bottom wedge plane and the
+// top skirt trim for the tilted overlap tests below.
+fn wedge_and_trim(
+    assembly: &crate::model::MechanicalAssembly,
+) -> (crate::mechanical::tilt::SlopedUnderside, Vec3, Vec3) {
+    let clip = |id: &str, body_id: &str| {
+        body(assembly, body_id)
+            .body
+            .ops
+            .iter()
+            .find_map(|op| match op {
+                BodyOp::ClipPlane {
+                    id: op_id,
+                    origin,
+                    normal,
+                    ..
+                } if op_id == id => Some((*origin, *normal)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{body_id} must carry {id}"))
+    };
+    let (wedge_origin, wedge_normal) = clip("typing-wedge", "bottom");
+    let wedge = crate::mechanical::tilt::SlopedUnderside::from_plane(wedge_origin, wedge_normal)
+        .expect("wedge plane");
+    let (trim_origin, trim_normal) = clip("overlap-skirt-clip", "top-case");
+    (wedge, trim_origin, trim_normal)
+}
+
 // Wave 2 (Lane C): under a typing wedge the skirt clips above the deepest
 // underside corner plus the edge clearance — not the flat bottom.
 #[test]
@@ -1301,5 +1329,269 @@ fn wave2_overlap_clips_the_skirt_above_the_tilted_wedge() {
                 && finding.severity == Severity::Error),
         "{:?}",
         blocked.diagnostics
+    );
+}
+
+// Wave 2 (skirt clipping): under a typing wedge the actual skirt stock trims
+// XY-varying to max(parting - drop, height_at(xy) + edge_clearance) on both a
+// partial drop (front bites, rear reaches) and a near-limit deep drop. The
+// flat band, the structural bottom datum, and the above-seam closures stay
+// intact, and the trim never leaks onto the decoy bodies.
+#[test]
+fn wave2_overlap_skirt_clips_xy_varying_on_tilted_partial_and_deep_drops() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    for drop in [8.0, 10.5] {
+        let mut doc = document(EnclosureArchitecture::TwoPiece {
+            spec: overlap_spec(drop),
+        });
+        doc.mechanical
+            .as_mut()
+            .unwrap()
+            .exterior_profile
+            .typing_angle_deg = 5.0;
+        let assembly = resolve(&doc, &pcb);
+        assert!(
+            !assembly.generation_blocked,
+            "drop {drop}: {:?}",
+            assembly.diagnostics
+        );
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+        let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
+        // Flat band preserved: the deepest corner still reaches the drop line.
+        let skirt_lo = 3.0 - drop;
+        assert!(
+            top.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::Extrude { id, z_min, z_max, .. }
+                    if id == "overlap-skirt:0" && (*z_min, *z_max) == (skirt_lo, 3.0))),
+            "drop {drop}: skirt band must span {skirt_lo}..3.0"
+        );
+        assert_eq!(top.body.z, Some(skirt_lo));
+        // One trim on the common offset plane, one band, nothing duplicated.
+        let (wedge, trim_origin, trim_normal) = wedge_and_trim(&assembly);
+        assert_eq!(trim_normal, wedge.normal);
+        assert!((trim_origin.x - wedge.origin.x).abs() < 1e-9);
+        assert!((trim_origin.y - wedge.origin.y).abs() < 1e-9);
+        assert!((trim_origin.z - wedge.origin.z - 0.5).abs() < 1e-9);
+        assert_eq!(
+            top.body
+                .ops
+                .iter()
+                .filter(|op| op.id().starts_with("overlap-skirt:"))
+                .count(),
+            1,
+            "drop {drop}: exactly one skirt band"
+        );
+        for decoy in [bottom, body(&assembly, "plate")] {
+            assert!(
+                !decoy
+                    .body
+                    .ops
+                    .iter()
+                    .any(|op| op.id() == "overlap-skirt-clip"),
+                "drop {drop}: {} must not carry the skirt trim",
+                decoy.body.id
+            );
+        }
+        // Structural bottom datum preserved on the tilted boundary.
+        assert!(
+            (bottom.body.z.unwrap() - wedge.min_height_over_contours(&bottom.contours)).abs()
+                < 1e-9
+        );
+        // XY-varying edge: the shallow front clips above the drop line while
+        // the deep rear reaches it.
+        let spec = overlap_spec(drop).overlap.unwrap();
+        let (lo, hi) = crate::geometry2d::contour_bounds(&bottom.contours);
+        let mid_x = (lo.x + hi.x) / 2.0;
+        let edge_at =
+            |p: Vec2| crate::mechanical::tilt::clipped_skirt_edge_z_at(p, &wedge, 3.0, &spec);
+        let front = edge_at(Vec2 { x: mid_x, y: lo.y });
+        let rear = edge_at(Vec2 { x: mid_x, y: hi.y });
+        assert!(
+            front > skirt_lo + 1.0,
+            "drop {drop}: front edge {front} must clip above {skirt_lo}"
+        );
+        assert!(
+            (rear - skirt_lo).abs() < 1e-9,
+            "drop {drop}: rear edge {rear} must reach {skirt_lo}"
+        );
+        // The trim stays below the seam over the whole shell, so blind
+        // receivers and seats above it are provably untouched.
+        for corner in [
+            Vec2 { x: lo.x, y: lo.y },
+            Vec2 { x: hi.x, y: lo.y },
+            Vec2 { x: lo.x, y: hi.y },
+            Vec2 { x: hi.x, y: hi.y },
+        ] {
+            assert!(
+                wedge.height_at(corner) + 0.5 < 3.0,
+                "drop {drop}: trim must stay below the seam at {corner:?}"
+            );
+        }
+    }
+}
+
+// Wave 2 (skirt clipping): flat parity — without tilt the skirt band is exact
+// and no ClipPlane exists anywhere in the assembly.
+#[test]
+fn wave2_overlap_flat_skirt_carries_no_clip_plane() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    for drop in [4.0, 6.0] {
+        let assembly = resolve(
+            &document(EnclosureArchitecture::TwoPiece {
+                spec: overlap_spec(drop),
+            }),
+            &pcb,
+        );
+        assert!(
+            !assembly.generation_blocked,
+            "drop {drop}: {:?}",
+            assembly.diagnostics
+        );
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+        let top = body(&assembly, "top-case");
+        assert!(
+            top.body
+                .ops
+                .iter()
+                .any(|op| matches!(op, BodyOp::Extrude { id, z_min, z_max, .. }
+                    if id == "overlap-skirt:0" && (*z_min, *z_max) == (3.0 - drop, 3.0))),
+            "drop {drop}: flat skirt band must span {}..3.0",
+            3.0 - drop
+        );
+        for entry in &assembly.case.bodies {
+            assert!(
+                !entry
+                    .body
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, BodyOp::ClipPlane { .. })),
+                "drop {drop}: flat build must not clip {}",
+                entry.body.id
+            );
+        }
+    }
+}
+
+// Wave 2 (skirt clipping): opposite tenting corners — the trim plane follows
+// the low side as the deepest corner flips across the shell.
+#[test]
+fn wave2_overlap_skirt_tracks_opposite_tenting_corners() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut trims = Vec::new();
+    for tenting in [8.0, -8.0] {
+        let mut doc = document(EnclosureArchitecture::TwoPiece {
+            spec: overlap_spec(10.0),
+        });
+        doc.mechanical
+            .as_mut()
+            .unwrap()
+            .exterior_profile
+            .tenting_angle_deg = tenting;
+        let assembly = resolve(&doc, &pcb);
+        assert!(
+            !assembly.generation_blocked,
+            "tenting {tenting}: {:?}",
+            assembly.diagnostics
+        );
+        assert!(crate::case::prepare(&assembly.case).is_ok());
+        let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
+        let (wedge, trim_origin, trim_normal) = wedge_and_trim(&assembly);
+        assert_eq!(trim_normal, wedge.normal);
+        assert!((trim_origin.z - wedge.origin.z - 0.5).abs() < 1e-9);
+        // The high side clips above the drop line while the low side reaches
+        // it, mirrored across the shell.
+        let spec = overlap_spec(10.0).overlap.unwrap();
+        let (lo, hi) = crate::geometry2d::contour_bounds(&bottom.contours);
+        let mid_y = (lo.y + hi.y) / 2.0;
+        let edge_at =
+            |p: Vec2| crate::mechanical::tilt::clipped_skirt_edge_z_at(p, &wedge, 3.0, &spec);
+        let (low_x, high_x) = if tenting > 0.0 {
+            (hi.x, lo.x)
+        } else {
+            (lo.x, hi.x)
+        };
+        let low = edge_at(Vec2 { x: low_x, y: mid_y });
+        let high = edge_at(Vec2 {
+            x: high_x,
+            y: mid_y,
+        });
+        assert!(
+            (low - -7.0).abs() < 1e-9,
+            "tenting {tenting}: low edge {low} must reach -7.0"
+        );
+        assert!(
+            high > -7.0 + 1.0,
+            "tenting {tenting}: high edge {high} must clip above -7.0"
+        );
+        assert_eq!(top.body.z, Some(-7.0));
+        trims.push((trim_origin, trim_normal));
+    }
+    // The two trims mirror: opposite anchor sides, opposite X slopes.
+    assert!(trims[0].0.x < trims[1].0.x);
+    assert!(trims[0].1.x < 0.0 && trims[1].1.x > 0.0);
+}
+
+// Wave 2 (skirt clipping): the tilted trim coexists with the bottom seam
+// seat — the groove, the soft seal, and the clip all land, and the seat band
+// stays exact.
+#[test]
+fn wave2_overlap_tilted_skirt_clip_preserves_seam_seat_and_seal() {
+    let pcb = [rectangle(0.0, 0.0, 60.0, 40.0)];
+    let mut spec = overlap_spec(8.0);
+    spec.overlap.as_mut().unwrap().seam_gasket = Some(SeamGasketSpec {
+        thickness_mm: 0.8,
+        width_mm: 1.0,
+    });
+    let mut doc = document(EnclosureArchitecture::TwoPiece { spec });
+    doc.mechanical
+        .as_mut()
+        .unwrap()
+        .exterior_profile
+        .typing_angle_deg = 5.0;
+    let assembly = resolve(&doc, &pcb);
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    assert!(crate::case::prepare(&assembly.case).is_ok());
+    let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
+    let seats: Vec<_> = bottom
+        .body
+        .ops
+        .iter()
+        .filter(|op| op.id().starts_with("seam-gasket-seat:"))
+        .collect();
+    assert!(!seats.is_empty(), "bottom must keep the seam seat");
+    for seat in seats {
+        match seat {
+            BodyOp::SubtractPrism {
+                z_min,
+                z_max,
+                semantic,
+                ..
+            } => {
+                assert!((z_min - 2.2).abs() < 1e-9 && (z_max - 3.0).abs() < 1e-9);
+                assert_eq!(*semantic, Some(FeatureSemantic::GasketSeat));
+            }
+            op => panic!("seat must be a pure subtraction, got {op:?}"),
+        }
+    }
+    let seal = body(&assembly, "gasket:seam");
+    assert!(
+        seal.body.z.is_some_and(|z| (z - 2.2).abs() < 1e-9)
+            && (seal.body.thickness - 0.8).abs() < 1e-9,
+        "seal band drifted: {:?} + {}",
+        seal.body.z,
+        seal.body.thickness
+    );
+    let (wedge, trim_origin, trim_normal) = wedge_and_trim(&assembly);
+    assert_eq!(trim_normal, wedge.normal);
+    assert!((trim_origin.z - wedge.origin.z - 0.5).abs() < 1e-9);
+    assert!(
+        top.body
+            .ops
+            .iter()
+            .any(|op| matches!(op, BodyOp::Extrude { id, z_min, z_max, .. }
+                if id == "overlap-skirt:0" && (*z_min, *z_max) == (-5.0, 3.0))),
+        "skirt band must span -5.0..3.0"
     );
 }

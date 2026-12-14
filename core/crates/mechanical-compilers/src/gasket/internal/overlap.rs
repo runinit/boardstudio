@@ -27,6 +27,7 @@
 use super::super::shared::GasketSettings;
 use super::envelope::InternalEnvelope;
 use crate::compilers::overlap::{ShellSection, skirt_lower_limit_z};
+use crate::mechanical::tilt::ResolvedUnderside;
 use crate::model::*;
 
 /// Resolve the shared overlapping [`ShellSection`] from the preserved
@@ -35,21 +36,25 @@ use crate::model::*;
 /// The structural outer passes through unchanged so interior fit and gasket
 /// geometry never shrink; the shroud expands outward by
 /// `radial_clearance + skirt_thickness` and the skirt drops to
-/// `parting - drop`. Drops driving the skirt past `bottom_z + edge_clearance`
-/// fail with the maximum admissible drop.
+/// `parting - drop`. Drops driving the skirt below the tilted exterior (the
+/// deepest wedge corner from the common shell underside, else the flat
+/// `bottom_z`) plus `edge_clearance` fail with the maximum admissible drop;
+/// sculpting trims the actual skirt stock XY-varying to that offset plane.
 pub(super) fn resolve_shell_section(
     spec: &ShellOverlapSpec,
     bottom_outer: &[Contour],
     parting_z: f64,
     bottom_z: f64,
     revision: u64,
+    underside: Option<ResolvedUnderside>,
 ) -> Result<ShellSection, String> {
+    let exterior = underside.map_or(bottom_z, |resolved| resolved.z_deepest);
     ShellSection::resolve(
         bottom_outer,
         parting_z,
         spec,
         revision,
-        skirt_lower_limit_z(bottom_z, spec.edge_clearance_mm),
+        skirt_lower_limit_z(exterior, spec.edge_clearance_mm),
     )
 }
 
@@ -60,10 +65,11 @@ pub(super) fn skirt_inner_offset(spec: &ShellOverlapSpec) -> f64 {
     spec.radial_clearance_mm
 }
 
-/// Unclipped skirt lower edge: the structural parting minus the drop. Lane C
-/// clips this along tilted wedge undersides to
-/// `min(drop, parting - min_underside - edge_clearance)` (lane E supplies the
-/// underside samples; flat floors never clip).
+/// Unclipped skirt lower edge: the structural parting minus the drop. Under an
+/// underside tilt sculpting trims the band XY-varying to
+/// `max(parting - drop, height_at(xy) + edge_clearance)` via a `ClipPlane` on
+/// the resolved bottom underside offset by the edge clearance; flat floors
+/// never clip.
 pub(super) fn skirt_lower_z(parting_z: f64, drop_mm: f64) -> f64 {
     parting_z - drop_mm
 }

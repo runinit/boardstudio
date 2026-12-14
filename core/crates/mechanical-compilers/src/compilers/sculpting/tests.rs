@@ -2830,6 +2830,102 @@ fn overlap_edge_clearance_blocks_pockets_undercutting_the_skirt_seat() {
 }
 
 #[test]
+fn tilted_overlap_skirt_clips_to_the_common_offset_underside() {
+    // The skirt trim shares the bottom wedge plane exactly (one resolved
+    // underside, trim origin riding +edge_clearance): the lower edge is
+    // max(parting - drop, height_at(xy) + clearance) at every XY while the
+    // flat band and the structural bottom datum stay intact.
+    let mut doc = overlap_two_piece_doc(0.5);
+    let config = doc.mechanical.as_mut().unwrap();
+    config.exterior_profile = angle_profile(5.0);
+    // Flat 2.0 mm slab: front underside -4.1, so drop 8 bites 1.4 mm there.
+    config.bottom_thickness = 2.0;
+    let EnclosureArchitecture::TwoPiece { spec } = &mut config.architecture else {
+        panic!("overlap fixture must stay two-piece");
+    };
+    spec.parting_seam_z = Some(3.0);
+    // Drop 8 over the 5° wedge: the shallow front clips up while the deep
+    // rear still reaches the drop line.
+    spec.overlap.as_mut().unwrap().drop_mm = 8.0;
+    let assembly = resolve(&doc, &pcb());
+    assert!(!assembly.generation_blocked, "{:?}", assembly.diagnostics);
+    let (bottom, top) = (body(&assembly, "bottom"), body(&assembly, "top-case"));
+    // Common plane: the trim base equals the bottom wedge clip exactly.
+    let (wedge_origin, wedge_normal, _) = clip_plane(bottom, "typing-wedge");
+    let wedge = SlopedUnderside::from_plane(*wedge_origin, *wedge_normal).expect("wedge plane");
+    let (clip_origin, clip_normal, semantic) = clip_plane(top, "overlap-skirt-clip");
+    assert_eq!(*semantic, None);
+    assert_eq!(*clip_normal, *wedge_normal);
+    assert_close(clip_origin.x, wedge_origin.x);
+    assert_close(clip_origin.y, wedge_origin.y);
+    assert_close(clip_origin.z, wedge_origin.z + 0.5);
+    // One skirt band (deepest corner reaches the drop line), one trim, and no
+    // duplicate stock or leaked clips on the decoy bodies.
+    let bands: Vec<_> = top
+        .body
+        .ops
+        .iter()
+        .filter(|op| op.id().starts_with("overlap-skirt:"))
+        .collect();
+    assert_eq!(bands.len(), 1);
+    match bands[0] {
+        BodyOp::Extrude { z_min, z_max, .. } => assert_eq!((*z_min, *z_max), (-5.0, 3.0)),
+        op => panic!("expected the skirt ring extrusion, got {op:?}"),
+    }
+    assert_eq!(
+        top.body
+            .ops
+            .iter()
+            .filter(|op| matches!(op, BodyOp::ClipPlane { .. }))
+            .count(),
+        1,
+        "top carries only the skirt trim: {:?}",
+        top.body.ops
+    );
+    for decoy in [bottom, body(&assembly, "plate")] {
+        assert!(
+            !decoy
+                .body
+                .ops
+                .iter()
+                .any(|op| op.id() == "overlap-skirt-clip"),
+            "{} must not carry the skirt trim",
+            decoy.body.id
+        );
+    }
+    // Structural bottom datum preserved: the exterior minimum on the boundary.
+    assert_close(
+        bottom.body.z.unwrap(),
+        wedge.min_height_over_contours(&bottom.contours),
+    );
+    // XY-varying edge: front clips above the drop line, rear reaches it.
+    let overlap = overlap_spec();
+    let (lo, hi) = contour_bounds(&bottom.contours);
+    let mid_x = (lo.x + hi.x) / 2.0;
+    let edge_at =
+        |p: Vec2| crate::mechanical::tilt::clipped_skirt_edge_z_at(p, &wedge, 3.0, &overlap);
+    let front = edge_at(Vec2 { x: mid_x, y: lo.y });
+    let rear = edge_at(Vec2 { x: mid_x, y: hi.y });
+    assert!(
+        front > -5.0 + 1.0,
+        "shallow front edge {front} must clip above the -5.0 drop line"
+    );
+    assert_close(rear, -5.0);
+    assert_close(front, wedge.height_at(Vec2 { x: mid_x, y: lo.y }) + 0.5);
+    assert_prepares(&assembly);
+}
+
+fn overlap_spec() -> ShellOverlapSpec {
+    ShellOverlapSpec {
+        drop_mm: 8.0,
+        skirt_thickness_mm: 2.0,
+        radial_clearance_mm: 0.3,
+        edge_clearance_mm: 0.5,
+        seam_gasket: None,
+    }
+}
+
+#[test]
 fn tilted_overlap_pocket_cuts_cleanly_when_the_seat_web_holds() {
     // Interior wedge pockets keep the seat web, so tilt + drop compose.
     let mut doc = overlap_two_piece_doc(1.0);
