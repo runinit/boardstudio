@@ -848,6 +848,17 @@ fn project_battery_conflict(
                     "Battery cable corridor extends outside the allowed cavity.".to_owned(),
                 );
             }
+            BatteryBlockReason::PocketContainment => {
+                covered_blockers.insert("case-wall".to_owned());
+                push_unique(
+                    &mut headlines,
+                    "CNC pocket outside cavity · move battery".to_owned(),
+                );
+                push_unique(
+                    &mut detail_lines,
+                    "Recessed CNC battery pocket extends outside the allowed cavity.".to_owned(),
+                );
+            }
             BatteryBlockReason::InvalidDimensions => {
                 covered_blockers.insert("battery-dimensions".to_owned());
                 push_unique(&mut headlines, "Invalid battery dimensions".to_owned());

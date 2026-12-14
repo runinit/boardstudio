@@ -1,5 +1,6 @@
 use super::*;
-use crate::geometry2d::{centered_rect, contour_bounds, overlaps};
+use crate::geometry::exact_ring_overlaps_polygon;
+use crate::geometry2d::{centered_rect, contour_bounds};
 use crate::mechanical::tilt::ResolvedUnderside;
 use crate::mechanical::{battery_fit, dfm};
 
@@ -25,6 +26,7 @@ enum BatteryPocketCut {
 fn check_cnc_pocket_access(
     ctx: &CompileContext<'_>,
     body_id: &str,
+    ring: &ExactRing,
     points: &[Vec2],
     depth_mm: f64,
     shell_contours: &[Contour],
@@ -45,6 +47,7 @@ fn check_cnc_pocket_access(
         .collect();
     let mut findings = Vec::new();
     battery_fit::check_recessed_pocket_access(
+        ring,
         points,
         ctx.contours,
         None,
@@ -71,10 +74,11 @@ fn check_cnc_pocket_access(
                     vec!["battery".into(), mount_id.clone()],
                 );
             }
-            battery_fit::BatteryBlockReason::CableContainment => {
+            battery_fit::BatteryBlockReason::CableContainment
+            | battery_fit::BatteryBlockReason::PocketContainment => {
                 push_unique(
                     "mechanical:battery-cable-containment".into(),
-                    "Battery cable or recessed pocket clearance envelope crosses the assembly outline.",
+                    "Recessed CNC battery pocket clearance envelope crosses the assembly outline.",
                     vec!["battery".into()],
                 );
             }
@@ -89,7 +93,7 @@ fn check_cnc_pocket_access(
 fn check_weight_overlaps(
     ctx: &CompileContext<'_>,
     diagnostics: &mut Vec<Finding>,
-    points: &[Vec2],
+    ring: &ExactRing,
     center: Vec2,
     severity: Severity,
 ) -> bool {
@@ -111,7 +115,7 @@ fn check_weight_overlaps(
             y: center.y + spec.offset.y + p.y,
         })
         .collect();
-        if overlaps(points, &weight) {
+        if exact_ring_overlaps_polygon(ring, &weight) {
             overlapped = true;
             let tail = if severity == Severity::Error {
                 " The pocket was not cut."
@@ -291,19 +295,20 @@ pub(super) fn apply_typing_wedge(
         } else if !check_cnc_pocket_access(
             ctx,
             &body_id,
+            &ring,
             &points,
             floor_top - ctx.datums.battery_z,
             &bodies[index].contours,
             diagnostics,
         ) {
             if !sloped_mode {
-                check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Warning);
+                check_weight_overlaps(ctx, diagnostics, &ring, center, Severity::Warning);
                 pocket_to_cut = Some(BatteryPocketCut::Horizontal {
                     ring,
                     z_min: ctx.datums.battery_z,
                     z_max: floor_top,
                 });
-            } else if !check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Error) {
+            } else if !check_weight_overlaps(ctx, diagnostics, &ring, center, Severity::Error) {
                 underside_floor_offset = floor_stock;
                 let floor_origin = Vec3 {
                     x: sloped.origin.x + up.x * floor_stock,
@@ -524,6 +529,7 @@ pub(super) fn apply_flat_floor_battery_pocket(
     let cnc_blocked = check_cnc_pocket_access(
         ctx,
         &body_id,
+        &ring,
         &points,
         depth,
         &bodies[index].contours,
@@ -532,13 +538,13 @@ pub(super) fn apply_flat_floor_battery_pocket(
     let weight_conflicts = battery_fit::flat_floor_weight_conflicts(
         ctx.config,
         ctx.datums,
-        &points,
+        &ring,
         center,
         &bodies[index].contours,
         min_floor,
     );
     let badge_conflicts =
-        battery_fit::flat_floor_badge_conflicts(ctx.config, ctx.datums, &points, center, min_floor);
+        battery_fit::flat_floor_badge_conflicts(ctx.config, ctx.datums, &ring, center, min_floor);
     for conflict in &weight_conflicts {
         let message = if conflict.fastener_overlap {
             format!(

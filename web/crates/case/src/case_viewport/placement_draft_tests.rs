@@ -5849,3 +5849,109 @@ fn non_degrading_raf_drag_probes_do_not_dirty_height_map_signal_and_degraded_ski
     dom.render_immediate_to_vec();
     assert_eq!(renders.get(), post_degrade_renders);
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn mount_moved_into_cnc_pocket_annulus_blocks_commit_and_apply() {
+    use boardstudio_core_mechanical::mechanical::profiles::default_layer_process;
+    use boardstudio_model::model::{ManufacturingProcessProfile, PlateMethod};
+
+    let mut doc = centered_battery_doc();
+    {
+        let mech = doc.mechanical.as_mut().unwrap();
+        mech.exterior_profile.typing_angle_deg = 0.0;
+        mech.method = PlateMethod::Cnc;
+        mech.bottom_thickness = 3.0;
+        mech.clearance = 0.3;
+        let mut proc = default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        mech.part_processes = Some(vec![proc]);
+        mech.mounts = vec![Mount {
+            id: "m1".into(),
+            kind: MountKind::Boss,
+            at: Vec2 { x: 20.0, y: 20.0 },
+            hole_diameter: 2.0,
+            boss_diameter: Some(4.4),
+            height: Some(2.0),
+        }];
+        mech.closure_mounts = None;
+        let bat = mech.battery.as_mut().unwrap();
+        bat.size.z = 6.0;
+        bat.recess_in_floor = true;
+    }
+
+    let runtime = new_native_runtime();
+    runtime.open_project(doc).unwrap();
+    let scope = runtime.scope().unwrap();
+    let accepted = runtime.model().accepted.unwrap();
+    let initial_rev = accepted.document.revision;
+
+    let (_dom, controller, view) = mount_controller_dom();
+    let hole = boardstudio_web_runtime::test_support::block_on(
+        crate::parts::load_mounting_hole_definition(),
+    )
+    .unwrap();
+    controller.set_mounting_hole(Some(hole));
+
+    // 1. Instant drag of ONLY the mount into CNC annulus blocks commit and leaves revision unchanged.
+    controller
+        .begin_instant(&accepted, &scope, "m1", Some(view), None)
+        .expect("begin instant mount drag");
+    controller
+        .set_item_position("m1", Vec2 { x: 50.0, y: 43.7 })
+        .expect("stage mount in CNC pocket annulus");
+    let instant_err = controller
+        .commit_instant(&runtime, Some(view), None)
+        .expect_err("mount in CNC pocket annulus must block instant commit");
+    assert!(
+        instant_err.to_ascii_lowercase().contains("battery pocket"),
+        "{instant_err}"
+    );
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+
+    // 2. Deferred PlacementSession: mount-only move into CNC annulus blocks Apply even with untouched battery.
+    controller
+        .enter_from_snapshot(&accepted, &scope, 1, None)
+        .expect("enter deferred session");
+    controller
+        .set_item_position("m1", Vec2 { x: 50.0, y: 43.7 })
+        .expect("move mount into CNC pocket annulus");
+    controller
+        .with_session(|s| {
+            let reason = s
+                .commit_block_reason()
+                .expect("mount in CNC annulus must block deferred commit");
+            assert!(
+                reason.to_ascii_lowercase().contains("battery pocket"),
+                "{reason}"
+            );
+        })
+        .unwrap();
+    let apply_err = controller
+        .apply(&runtime, Some(view), None, None)
+        .expect_err("Apply must reject mount in CNC pocket annulus");
+    assert!(
+        apply_err.to_ascii_lowercase().contains("battery pocket"),
+        "{apply_err}"
+    );
+    assert_eq!(
+        runtime.model().accepted.as_ref().unwrap().document.revision,
+        initial_rev
+    );
+
+    // 3. Moving the mount outside the CNC pocket clears commit_block_reason and allows Apply.
+    controller
+        .set_item_position("m1", Vec2 { x: 50.0, y: 44.1 })
+        .expect("move mount outside CNC pocket");
+    controller
+        .with_session(|s| assert_eq!(s.commit_block_reason(), None))
+        .unwrap();
+    controller
+        .apply(&runtime, Some(view), None, None)
+        .expect("mount clear of CNC pocket must Apply");
+    assert!(runtime.model().accepted.as_ref().unwrap().document.revision > initial_rev);
+}

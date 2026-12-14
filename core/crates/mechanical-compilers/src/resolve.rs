@@ -522,6 +522,13 @@ fn check_mounts_clearances_and_bosses(
                         vec!["battery".into()],
                     );
                 }
+                BatteryBlockReason::PocketContainment => {
+                    issue_unique(
+                        "battery-cable-containment",
+                        "Recessed CNC battery pocket clearance envelope crosses the assembly outline.",
+                        vec!["battery".into()],
+                    );
+                }
                 _ => {}
             }
         }

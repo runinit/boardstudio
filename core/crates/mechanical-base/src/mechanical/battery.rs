@@ -261,6 +261,13 @@ pub fn mount_hits_battery_access(access: &[Vec2], mount: &Mount) -> bool {
         || crate::geometry2d::point_ring_distance(mount.at, access) < radius
 }
 
+/// Whether a mount's boss (or hole) reaches into an exact arc-preserving ring.
+pub fn mount_hits_exact_ring(ring: &ExactRing, mount: &Mount) -> bool {
+    let radius = mount.boss_diameter.unwrap_or(mount.hole_diameter) / 2.;
+    crate::geometry::exact_ring_contains(ring, mount.at)
+        || crate::geometry::point_exact_ring_distance(mount.at, ring) < radius
+}
+
 /// The cable exit for `battery` resized to `size`, kept on the same cell edge.
 ///
 /// An exit past one edge keeps its stub length beyond that edge and its offset

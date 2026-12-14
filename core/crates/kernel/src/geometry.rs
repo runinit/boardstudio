@@ -25,6 +25,8 @@ pub use projection::{
     board_scene_geometry, outlines, outlines_with_board_reuse,
 };
 pub use rings::{
-    ensure_ccw, ensure_cw, miter_offset_path, miter_offset_shapes, overlay_fixed_scale,
-    overlay_non_zero, part_valid, tessellate_exact_ring, valid_polygon,
+    ensure_ccw, ensure_cw, exact_ring_bounds, exact_ring_contains, exact_ring_contains_strict,
+    exact_ring_overlaps_polygon, exact_ring_within_contours, miter_offset_path,
+    miter_offset_shapes, overlay_fixed_scale, overlay_non_zero, part_valid,
+    point_exact_ring_closest, point_exact_ring_distance, tessellate_exact_ring, valid_polygon,
 };

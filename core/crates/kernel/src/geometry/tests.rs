@@ -945,3 +945,237 @@ fn part_to_world_bit_order() {
         back
     );
 }
+
+#[test]
+fn exact_ring_predicates_resolve_arc_bulges_between_chord_samples() {
+    use crate::model::{Contour, ExactRing, RingSegment};
+
+    // Rounded 30 x 20 rectangle centered at (50, 30) with r = 1.5 mm fillets.
+    let (x0, y0, x1, y1, r) = (35.0, 20.0, 65.0, 40.0, 1.5);
+    let make_rounded = |ccw: bool| -> ExactRing {
+        if ccw {
+            ExactRing {
+                start: Vec2 { x: x0 + r, y: y0 },
+                segments: vec![
+                    RingSegment::Line {
+                        end: Vec2 { x: x1 - r, y: y0 },
+                    },
+                    RingSegment::Arc {
+                        end: Vec2 { x: x1, y: y0 + r },
+                        center: Vec2 {
+                            x: x1 - r,
+                            y: y0 + r,
+                        },
+                        ccw: true,
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: x1, y: y1 - r },
+                    },
+                    RingSegment::Arc {
+                        end: Vec2 { x: x1 - r, y: y1 },
+                        center: Vec2 {
+                            x: x1 - r,
+                            y: y1 - r,
+                        },
+                        ccw: true,
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: x0 + r, y: y1 },
+                    },
+                    RingSegment::Arc {
+                        end: Vec2 { x: x0, y: y1 - r },
+                        center: Vec2 {
+                            x: x0 + r,
+                            y: y1 - r,
+                        },
+                        ccw: true,
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: x0, y: y0 + r },
+                    },
+                    RingSegment::Arc {
+                        end: Vec2 { x: x0 + r, y: y0 },
+                        center: Vec2 {
+                            x: x0 + r,
+                            y: y0 + r,
+                        },
+                        ccw: true,
+                    },
+                ],
+            }
+        } else {
+            ExactRing {
+                start: Vec2 { x: x0 + r, y: y0 },
+                segments: vec![
+                    RingSegment::Arc {
+                        end: Vec2 { x: x0, y: y0 + r },
+                        center: Vec2 {
+                            x: x0 + r,
+                            y: y0 + r,
+                        },
+                        ccw: false,
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: x0, y: y1 - r },
+                    },
+                    RingSegment::Arc {
+                        end: Vec2 { x: x0 + r, y: y1 },
+                        center: Vec2 {
+                            x: x0 + r,
+                            y: y1 - r,
+                        },
+                        ccw: false,
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: x1 - r, y: y1 },
+                    },
+                    RingSegment::Arc {
+                        end: Vec2 { x: x1, y: y1 - r },
+                        center: Vec2 {
+                            x: x1 - r,
+                            y: y1 - r,
+                        },
+                        ccw: false,
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: x1, y: y0 + r },
+                    },
+                    RingSegment::Arc {
+                        end: Vec2 { x: x1 - r, y: y0 },
+                        center: Vec2 {
+                            x: x1 - r,
+                            y: y0 + r,
+                        },
+                        ccw: false,
+                    },
+                    RingSegment::Line {
+                        end: Vec2 { x: x0 + r, y: y0 },
+                    },
+                ],
+            }
+        }
+    };
+
+    // Quarter-circle at CASE_CHORD_ERROR_MM = 0.005 uses 10 steps -> chord midpoint at 40.5 deg has r = 1.495376 mm.
+    let corner_center = Vec2 {
+        x: x1 - r,
+        y: y1 - r,
+    };
+    let theta = (40.5_f64).to_radians();
+    let dir = Vec2 {
+        x: theta.cos(),
+        y: theta.sin(),
+    };
+    let hit_pt = Vec2 {
+        x: corner_center.x + 1.498 * dir.x,
+        y: corner_center.y + 1.498 * dir.y,
+    };
+    let clear_pt = Vec2 {
+        x: corner_center.x + 1.502 * dir.x,
+        y: corner_center.y + 1.502 * dir.y,
+    };
+    let hit_rect = vec![
+        hit_pt,
+        Vec2 {
+            x: hit_pt.x + 4.0,
+            y: hit_pt.y,
+        },
+        Vec2 {
+            x: hit_pt.x + 4.0,
+            y: hit_pt.y + 4.0,
+        },
+        Vec2 {
+            x: hit_pt.x,
+            y: hit_pt.y + 4.0,
+        },
+    ];
+    let clear_rect = vec![
+        clear_pt,
+        Vec2 {
+            x: clear_pt.x + 4.0,
+            y: clear_pt.y,
+        },
+        Vec2 {
+            x: clear_pt.x + 4.0,
+            y: clear_pt.y + 4.0,
+        },
+        Vec2 {
+            x: clear_pt.x,
+            y: clear_pt.y + 4.0,
+        },
+    ];
+    let tangent = Vec2 {
+        x: -dir.y,
+        y: dir.x,
+    };
+    let graze_mid = hit_pt;
+    let g0 = Vec2 {
+        x: graze_mid.x - 1.0 * tangent.x,
+        y: graze_mid.y - 1.0 * tangent.y,
+    };
+    let g1 = Vec2 {
+        x: graze_mid.x + 1.0 * tangent.x,
+        y: graze_mid.y + 1.0 * tangent.y,
+    };
+    let graze_rect = vec![
+        g0,
+        g1,
+        Vec2 {
+            x: g1.x + 2.0 * dir.x,
+            y: g1.y + 2.0 * dir.y,
+        },
+        Vec2 {
+            x: g0.x + 2.0 * dir.x,
+            y: g0.y + 2.0 * dir.y,
+        },
+    ];
+
+    for ccw in [true, false] {
+        let ring = make_rounded(ccw);
+        let sampled = tessellate_exact_ring(&ring, 0.005);
+        assert!(
+            !crate::geometry2d::overlaps(&sampled, &hit_rect),
+            "control premise: chord polygon misses r=1.498 mm corner"
+        );
+        assert!(exact_ring_contains(&ring, hit_pt));
+        assert!(exact_ring_overlaps_polygon(&ring, &hit_rect));
+        assert!(exact_ring_overlaps_polygon(&ring, &graze_rect));
+
+        assert!(!exact_ring_contains(&ring, clear_pt));
+        assert!(!exact_ring_overlaps_polygon(&ring, &clear_rect));
+
+        let chamfer_contour = |dist_mm: f64| -> Vec<Contour> {
+            let m = Vec2 {
+                x: corner_center.x + dist_mm * dir.x,
+                y: corner_center.y + dist_mm * dir.y,
+            };
+            let k = m.x * dir.x + m.y * dir.y;
+            let x_top = (k - 42.0 * dir.y) / dir.x;
+            let y_right = (k - 67.0 * dir.x) / dir.y;
+            vec![Contour {
+                points: vec![
+                    Vec2 { x: 33.0, y: 18.0 },
+                    Vec2 { x: 67.0, y: 18.0 },
+                    Vec2 {
+                        x: 67.0,
+                        y: y_right,
+                    },
+                    Vec2 { x: x_top, y: 42.0 },
+                    Vec2 { x: 33.0, y: 42.0 },
+                ],
+                hole: false,
+            }]
+        };
+        let bulge_clip = chamfer_contour(1.498);
+        assert!(
+            crate::geometry2d::polygon_within_contours(&sampled, &bulge_clip),
+            "chord sample must stay inside slanted contour"
+        );
+        assert!(!exact_ring_within_contours(&ring, &sampled, &bulge_clip));
+        assert!(exact_ring_within_contours(
+            &ring,
+            &sampled,
+            &chamfer_contour(1.502)
+        ));
+    }
+}

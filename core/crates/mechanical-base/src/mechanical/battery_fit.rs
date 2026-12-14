@@ -8,9 +8,13 @@ use super::{
     tilt::{ResolvedUnderside, SlopedUnderside, supports_solid_battery_pocket},
 };
 use crate::{
+    geometry::{
+        exact_ring_contains, exact_ring_overlaps_polygon, exact_ring_within_contours,
+        point_exact_ring_distance,
+    },
     geometry2d::{
-        bounds_min_distance, centered_rect, contour_bounds, inside_outline, overlaps,
-        point_ring_distance, points_bounds, polygon_distance, polygon_within_contours,
+        bounds_min_distance, centered_rect, contour_bounds, inside_outline, point_ring_distance,
+        points_bounds, polygon_distance, polygon_within_contours,
     },
     model::*,
 };
@@ -386,6 +390,7 @@ pub enum BatteryBlockReason {
     Containment,
     ExitContainment,
     CableContainment,
+    PocketContainment,
     InvalidDimensions,
     MountOverlap(String),
     ObstacleIntersection(BatteryObstacleHit),
@@ -803,17 +808,43 @@ pub fn build_battery_pocket_geometry(
     (ring, expanded)
 }
 
+/// Returns `(ring, sampled_points, (battery_z, floor_z))` when `fit` produces a
+/// CNC-filleted recessed pocket (`is_recessed()` and active `cavity_corner_radius`).
+pub fn recessed_cnc_pocket_for_fit(
+    config: &MechanicalConfiguration,
+    outer_contours: &[Contour],
+    battery: &MechanicalBattery,
+    fit: &BatteryFitResult,
+) -> Option<(ExactRing, Vec<Vec2>, (f64, f64))> {
+    if !fit.is_recessed() || fit.floor_z <= fit.datums.battery_z + 1e-6 {
+        return None;
+    }
+    let depth = fit.floor_z - fit.datums.battery_z;
+    dfm::cavity_corner_radius(config, "bottom", depth)?;
+    let slope = fit
+        .sloped
+        .then(|| {
+            fit.resolved_underside_plane
+                .as_ref()
+                .or(fit.underside_tilt.as_ref())
+        })
+        .flatten();
+    let (ring, points) =
+        build_battery_pocket_geometry(config, "bottom", outer_contours, battery, slope, depth);
+    Some((ring, points, (fit.datums.battery_z, fit.floor_z)))
+}
+
 /// Shared flat-bottom weight-bay conflict check used identically by
 /// `solve_battery_fit` and `compilers::sculpting::apply_flat_floor_battery_pocket`.
 pub fn flat_floor_weight_conflicts(
     config: &MechanicalConfiguration,
     datums: &EnclosureDatums,
-    pocket_points: &[Vec2],
+    pocket_ring: &ExactRing,
     frame_center: Vec2,
     outer_contours: &[Contour],
     min_pocket_floor_mm: f64,
 ) -> Vec<FlatFloorWeightConflict> {
-    if pocket_points.is_empty() || !frame_center.is_finite() {
+    if pocket_ring.segments.is_empty() || !frame_center.is_finite() {
         return Vec::new();
     }
     let min_bore_web = dfm::bottom_rules(config).map_or(0.0, |r| r.min_web.0);
@@ -842,7 +873,7 @@ pub fn flat_floor_weight_conflicts(
             y: frame_center.y + spec.offset.y + p.y,
         })
         .collect();
-        let rect_overlaps = overlaps(pocket_points, &weight);
+        let rect_overlaps = exact_ring_overlaps_polygon(pocket_ring, &weight);
         if !spec.exposed {
             if rect_overlaps {
                 conflicts.push(FlatFloorWeightConflict {
@@ -858,8 +889,8 @@ pub fn flat_floor_weight_conflicts(
         let fastener_overlap = weight_fastener_centers(spec, frame_center, outer_contours)
             .into_iter()
             .any(|(_, at)| {
-                polygon_contains(pocket_points, at)
-                    || point_ring_distance(at, pocket_points) < fastener_threshold
+                exact_ring_contains(pocket_ring, at)
+                    || point_exact_ring_distance(at, pocket_ring) < fastener_threshold
             });
         let max_pocket_depth = (datums.bottom_thickness - 0.8).max(0.4);
         let weight_depth = spec.thickness.min(max_pocket_depth);
@@ -888,11 +919,11 @@ pub fn flat_floor_weight_conflicts(
 pub fn flat_floor_badge_conflicts(
     config: &MechanicalConfiguration,
     datums: &EnclosureDatums,
-    pocket_points: &[Vec2],
+    pocket_ring: &ExactRing,
     frame_center: Vec2,
     min_pocket_floor_mm: f64,
 ) -> Vec<FlatFloorBadgeConflict> {
-    if pocket_points.is_empty() || !frame_center.is_finite() {
+    if pocket_ring.segments.is_empty() || !frame_center.is_finite() {
         return Vec::new();
     }
     let mut conflicts = Vec::new();
@@ -915,7 +946,7 @@ pub fn flat_floor_badge_conflicts(
             y: frame_center.y + spec.offset.y + p.y,
         })
         .collect();
-        if !overlaps(pocket_points, &badge) {
+        if !exact_ring_overlaps_polygon(pocket_ring, &badge) {
             continue;
         }
         // Bottom badges cut upward from `bottom_z` across full `spec.thickness`.
@@ -932,9 +963,10 @@ pub fn flat_floor_badge_conflicts(
 }
 
 /// Validates a recessed CNC cutter pocket boundary against enclosure boundaries and
-/// mounts/closures so cutter-radius clearance expansion cannot bypass access checks.
+/// mounts/closures using exact arc geometry so cutter expansion cannot bypass checks.
 #[allow(clippy::too_many_arguments)]
 pub fn check_recessed_pocket_access(
+    pocket_ring: &ExactRing,
     pocket_pts: &[Vec2],
     board_contours: &[Contour],
     base_board_contours: Option<&[Contour]>,
@@ -944,22 +976,27 @@ pub fn check_recessed_pocket_access(
     gasket_mode: bool,
     findings: &mut Vec<BatteryFitFinding>,
 ) {
-    if pocket_pts.len() < 3 {
+    if pocket_ring.segments.is_empty() || pocket_pts.len() < 3 {
         return;
     }
-    let boundary_breach = !polygon_within_contours(pocket_pts, board_contours)
+    let boundary_breach = !exact_ring_within_contours(pocket_ring, pocket_pts, board_contours)
         || (gasket_mode
-            && base_board_contours.is_some_and(|base| !polygon_within_contours(pocket_pts, base)))
-        || (!outer_contours.is_empty() && !polygon_within_contours(pocket_pts, outer_contours));
+            && base_board_contours
+                .is_some_and(|base| !exact_ring_within_contours(pocket_ring, pocket_pts, base)))
+        || (!outer_contours.is_empty()
+            && !exact_ring_within_contours(pocket_ring, pocket_pts, outer_contours));
     if boundary_breach
-        && !findings
-            .iter()
-            .any(|f| matches!(f.reason, BatteryBlockReason::CableContainment))
+        && !findings.iter().any(|f| {
+            matches!(
+                f.reason,
+                BatteryBlockReason::CableContainment | BatteryBlockReason::PocketContainment
+            )
+        })
     {
-        findings.push(BatteryBlockReason::CableContainment.into());
+        findings.push(BatteryBlockReason::PocketContainment.into());
     }
     for m in mounts.iter().chain(closure_mounts) {
-        if mount_hits_battery_access(pocket_pts, m)
+        if mount_hits_exact_ring(pocket_ring, m)
             && !findings
                 .iter()
                 .any(|f| matches!(&f.reason, BatteryBlockReason::MountOverlap(id) if id == &m.id))
@@ -969,14 +1006,14 @@ pub fn check_recessed_pocket_access(
     }
 }
 
-// Use the same sampled cutter path as sculpting/wedge. A strict CNC fillet
+// Use the same CNC cutter path as sculpting/wedge. A strict CNC fillet
 // can change which point first meets the floor, even at identical cell yaw.
-fn pocket_points(
+fn pocket_geometry(
     ctx: &BatteryFitContext<'_>,
     cell: &MechanicalBattery,
     d: &EnclosureDatums,
     plane: &SlopedUnderside,
-) -> Vec<Vec2> {
+) -> (ExactRing, Vec<Vec2>) {
     let slope = d.battery_sloped.then_some(plane);
     build_battery_pocket_geometry(
         ctx.config,
@@ -986,7 +1023,6 @@ fn pocket_points(
         slope,
         d.floor_z - d.battery_z,
     )
-    .1
 }
 
 struct WedgeSolve {
@@ -1005,10 +1041,10 @@ fn wedge(
 ) -> Option<WedgeSolve> {
     let pocket = cell
         .filter(|_| d.battery_recessed && d.floor_z > d.battery_z + 1e-6)
-        .map(|b| (b, pocket_points(ctx, b, d, &zero)));
+        .map(|b| (b, pocket_geometry(ctx, b, d, &zero)));
     let min = ctx.min_pocket_floor_mm;
     let ceiling = d.battery_z + d.battery_height;
-    let limit = pocket.as_ref().map(|(b, p)| {
+    let limit = pocket.as_ref().map(|(b, (_, p))| {
         if d.battery_sloped {
             zero.max_origin_z_for_sloped_pocket(ceiling, d.floor_z, b, p, min)
         } else {
@@ -1028,9 +1064,10 @@ fn wedge(
     let plane = r.plane;
     let mut pose = None;
     let mut pocket_floor_stock_mm = None;
-    if let Some((b, p)) = pocket {
+    if let Some((b, (ring, p))) = pocket {
         if dfm::cavity_corner_radius(ctx.config, "bottom", d.floor_z - d.battery_z).is_some() {
             check_recessed_pocket_access(
+                &ring,
                 &p,
                 ctx.board_contours,
                 ctx.base_board_contours,
@@ -1287,7 +1324,7 @@ pub fn solve_battery_fit(
             dfm::cavity_corner_radius(c, "bottom", d.floor_z - d.battery_z).is_some();
         if needs_cnc_check || !c.attachments.weights.is_empty() || !c.attachments.badges.is_empty()
         {
-            let (_, pocket_pts) = build_battery_pocket_geometry(
+            let (pocket_ring, pocket_pts) = build_battery_pocket_geometry(
                 c,
                 "bottom",
                 ctx.outer_contours,
@@ -1297,6 +1334,7 @@ pub fn solve_battery_fit(
             );
             if needs_cnc_check {
                 check_recessed_pocket_access(
+                    &pocket_ring,
                     &pocket_pts,
                     ctx.board_contours,
                     ctx.base_board_contours,
@@ -1317,7 +1355,7 @@ pub fn solve_battery_fit(
             for conflict in flat_floor_weight_conflicts(
                 c,
                 &d,
-                &pocket_pts,
+                &pocket_ring,
                 frame_center,
                 ctx.outer_contours,
                 ctx.min_pocket_floor_mm,
@@ -1336,7 +1374,7 @@ pub fn solve_battery_fit(
             for conflict in flat_floor_badge_conflicts(
                 c,
                 &d,
-                &pocket_pts,
+                &pocket_ring,
                 frame_center,
                 ctx.min_pocket_floor_mm,
             ) {
@@ -2442,9 +2480,150 @@ mod tests {
             cnc_edge_hit
                 .findings
                 .iter()
-                .any(|f| matches!(&f.reason, BatteryBlockReason::CableContainment)),
+                .any(|f| matches!(&f.reason, BatteryBlockReason::PocketContainment)),
             "{:?}",
             cnc_edge_hit.findings
+        );
+
+        // 8. Sub-chord exact CNC fillet tests: a bottom badge corner or contour clip
+        // between chord samples (between r=1.495376 and r=1.500 mm) must be caught.
+        let (pocket_ring, pocket_sampled) =
+            build_battery_pocket_geometry(&cnc_cfg, "bottom", &board, &cnc_cell, None, 2.0);
+        let (arc_center, arc_r) = pocket_ring
+            .segments
+            .iter()
+            .find_map(|seg| match *seg {
+                RingSegment::Arc { end, center, .. } if center.x > 60.0 && center.y > 35.0 => {
+                    Some((center, crate::geometry2d::distance(center, end)))
+                }
+                _ => None,
+            })
+            .expect("top-right CNC fillet arc");
+        let mut arc_angles: Vec<f64> = pocket_sampled
+            .iter()
+            .filter(|&&p| {
+                p.x >= arc_center.x - 1e-6
+                    && p.y >= arc_center.y - 1e-6
+                    && (crate::geometry2d::distance(arc_center, p) - arc_r).abs() < 1e-2
+            })
+            .map(|p| (p.y - arc_center.y).atan2(p.x - arc_center.x))
+            .collect();
+        arc_angles.sort_by(f64::total_cmp);
+        assert!(arc_angles.len() >= 4, "{arc_angles:?}");
+        let mid_idx = arc_angles.len() / 2 - 1;
+        let mid_theta = 0.5 * (arc_angles[mid_idx] + arc_angles[mid_idx + 1]);
+        let dir = Vec2 {
+            x: mid_theta.cos(),
+            y: mid_theta.sin(),
+        };
+        // `board` center is (60, 35); place 6x6 badge whose lower-left corner is at
+        // `arc_center + d_mm * dir`.
+        let make_corner_badge = |id: &str, d_mm: f64| -> (Vec<Vec2>, BadgeSpec) {
+            let corner = Vec2 {
+                x: arc_center.x + d_mm * dir.x,
+                y: arc_center.y + d_mm * dir.y,
+            };
+            let rect = vec![
+                corner,
+                Vec2 {
+                    x: corner.x + 6.0,
+                    y: corner.y,
+                },
+                Vec2 {
+                    x: corner.x + 6.0,
+                    y: corner.y + 6.0,
+                },
+                Vec2 {
+                    x: corner.x,
+                    y: corner.y + 6.0,
+                },
+            ];
+            let spec = BadgeSpec {
+                id: id.into(),
+                name: id.into(),
+                side: AttachmentSide::Bottom,
+                width: 6.0,
+                height: 6.0,
+                thickness: 1.5, // deeper than 1.0 mm floor stock -> breakthrough if overlapped
+                offset: Vec2 {
+                    x: corner.x + 3.0 - 60.0,
+                    y: corner.y + 3.0 - 35.0,
+                },
+            };
+            (rect, spec)
+        };
+        let (sub_chord_rect, sub_chord_spec) = make_corner_badge("b-subchord", arc_r - 0.002);
+        assert!(
+            !crate::geometry2d::overlaps(&pocket_sampled, &sub_chord_rect),
+            "control premise: chord polygon misses r = {} mm badge corner",
+            arc_r - 0.002
+        );
+        let mut sub_chord_cfg = cnc_cfg.clone();
+        sub_chord_cfg.attachments.badges.push(sub_chord_spec);
+        let sub_chord_hit =
+            solve_battery_fit(&context(&sub_chord_cfg, &board), Some(&cnc_cell), &map);
+        assert!(
+            sub_chord_hit.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::BadgeOverlap { badge_id, .. } if badge_id == "b-subchord"
+            )),
+            "exact arc must catch sub-chord badge breakthrough: {:?}",
+            sub_chord_hit.findings
+        );
+
+        let (_, clear_spec) = make_corner_badge("b-clear", arc_r + 0.002);
+        let mut clear_badge_cfg = cnc_cfg.clone();
+        clear_badge_cfg.attachments.badges.push(clear_spec);
+        let clear_res =
+            solve_battery_fit(&context(&clear_badge_cfg, &board), Some(&cnc_cell), &map);
+        assert!(clear_res.findings.is_empty(), "{:?}", clear_res.findings);
+
+        // Sub-chord slanted contour edge perpendicular to `dir`: chords stay inside, exact arc bulges outside.
+        let chamfer_board = |d_mm: f64| -> Vec<Contour> {
+            let m = Vec2 {
+                x: arc_center.x + d_mm * dir.x,
+                y: arc_center.y + d_mm * dir.y,
+            };
+            let k = m.x * dir.x + m.y * dir.y;
+            let x_top = (k - 70.0 * dir.y) / dir.x;
+            let y_right = (k - 120.0 * dir.x) / dir.y;
+            vec![Contour {
+                points: vec![
+                    Vec2 { x: 0.0, y: 0.0 },
+                    Vec2 { x: 120.0, y: 0.0 },
+                    Vec2 {
+                        x: 120.0,
+                        y: y_right,
+                    },
+                    Vec2 { x: x_top, y: 70.0 },
+                    Vec2 { x: 0.0, y: 70.0 },
+                ],
+                hole: false,
+            }]
+        };
+        let bulge_board = chamfer_board(arc_r - 0.002);
+        assert!(
+            polygon_within_contours(&pocket_sampled, &bulge_board),
+            "control premise: chord polygon fits inside slanted contour"
+        );
+        let bulge_hit = solve_battery_fit(&context(&cnc_cfg, &bulge_board), Some(&cnc_cell), &map);
+        assert!(
+            bulge_hit
+                .findings
+                .iter()
+                .any(|f| matches!(&f.reason, BatteryBlockReason::PocketContainment)),
+            "exact arc must catch sub-chord boundary breach: {:?}",
+            bulge_hit.findings
+        );
+        let bulge_clear = solve_battery_fit(
+            &context(&cnc_cfg, &chamfer_board(arc_r + 0.002)),
+            Some(&cnc_cell),
+            &map,
+        );
+        assert!(
+            bulge_clear.findings.is_empty(),
+            "{:?}",
+            bulge_clear.findings
         );
     }
 }

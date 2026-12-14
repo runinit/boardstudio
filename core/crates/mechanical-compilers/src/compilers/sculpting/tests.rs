@@ -2600,4 +2600,157 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         .count();
     assert_eq!(containment_errors, 1, "{:?}", cnc_edge_asm.diagnostics);
     assert!(battery_pocket(body(&cnc_edge_asm, "bottom")).is_none());
+
+    // 9. Sub-chord CNC fillet badge breakthrough: corner between chord samples blocks resolve and suppresses cut.
+    let mut cnc_clean_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    {
+        let cfg = cnc_clean_doc.mechanical.as_mut().unwrap();
+        cfg.method = PlateMethod::Cnc;
+        cfg.bottom_thickness = 3.0;
+        let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        cfg.part_processes = Some(vec![proc]);
+        let mut cell = flat_bat(true, 6.0);
+        cell.size = Vec3 {
+            x: 20.0,
+            y: 12.0,
+            z: 6.0,
+        };
+        cell.cable_exit = Vec2 { x: 38.0, y: 20.0 };
+        cfg.battery = Some(cell);
+    }
+    let cnc_clean_asm = resolve(&cnc_clean_doc, &pcb());
+    assert!(
+        !cnc_clean_asm.generation_blocked,
+        "{:?}",
+        cnc_clean_asm.diagnostics
+    );
+    let clean_bottom = body(&cnc_clean_asm, "bottom");
+    let (clean_ring, _) = battery_pocket(clean_bottom).expect("clean cnc flat pocket");
+    let clean_sampled = crate::geometry::tessellate_exact_ring(clean_ring, 0.005);
+    let (lo, hi) = contour_bounds(&clean_bottom.contours);
+    let frame_center = Vec2 {
+        x: (lo.x + hi.x) / 2.0,
+        y: (lo.y + hi.y) / 2.0,
+    };
+    let (arc_center, arc_r) = clean_ring
+        .segments
+        .iter()
+        .find_map(|seg| match *seg {
+            RingSegment::Arc { end, center, .. } if center.x > 30.0 && center.y > 20.0 => {
+                Some((center, crate::geometry2d::distance(center, end)))
+            }
+            _ => None,
+        })
+        .expect("top-right CNC fillet arc");
+    let mut arc_angles: Vec<f64> = clean_sampled
+        .iter()
+        .filter(|&&p| {
+            p.x >= arc_center.x - 1e-6
+                && p.y >= arc_center.y - 1e-6
+                && (crate::geometry2d::distance(arc_center, p) - arc_r).abs() < 1e-2
+        })
+        .map(|p| (p.y - arc_center.y).atan2(p.x - arc_center.x))
+        .collect();
+    arc_angles.sort_by(f64::total_cmp);
+    let mid_idx = arc_angles.len() / 2 - 1;
+    let mid_theta = 0.5 * (arc_angles[mid_idx] + arc_angles[mid_idx + 1]);
+    let dir = Vec2 {
+        x: mid_theta.cos(),
+        y: mid_theta.sin(),
+    };
+    let make_corner_badge = |id: &str, d_mm: f64| -> (Vec<Vec2>, BadgeSpec) {
+        let corner = Vec2 {
+            x: arc_center.x + d_mm * dir.x,
+            y: arc_center.y + d_mm * dir.y,
+        };
+        let rect = vec![
+            corner,
+            Vec2 {
+                x: corner.x + 6.0,
+                y: corner.y,
+            },
+            Vec2 {
+                x: corner.x + 6.0,
+                y: corner.y + 6.0,
+            },
+            Vec2 {
+                x: corner.x,
+                y: corner.y + 6.0,
+            },
+        ];
+        let spec = BadgeSpec {
+            id: id.into(),
+            name: id.into(),
+            side: AttachmentSide::Bottom,
+            width: 6.0,
+            height: 6.0,
+            thickness: 1.5,
+            offset: Vec2 {
+                x: corner.x + 3.0 - frame_center.x,
+                y: corner.y + 3.0 - frame_center.y,
+            },
+        };
+        (rect, spec)
+    };
+    let (sub_chord_rect, sub_chord_spec) = make_corner_badge("cnc-subchord-badge", arc_r - 0.002);
+    assert!(
+        !crate::geometry2d::overlaps(&clean_sampled, &sub_chord_rect),
+        "control premise: sampled chords miss corner between arc steps"
+    );
+    let mut sub_chord_doc = cnc_clean_doc.clone();
+    sub_chord_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .attachments
+        .badges
+        .push(sub_chord_spec);
+    let sub_chord_asm = resolve(&sub_chord_doc, &pcb());
+    assert!(sub_chord_asm.generation_blocked);
+    assert!(
+        sub_chord_asm.diagnostics.iter().any(|d| {
+            d.id == "mechanical:battery-badge-overlap" && d.severity == Severity::Error
+        }),
+        "{:?}",
+        sub_chord_asm.diagnostics
+    );
+    assert!(battery_pocket(body(&sub_chord_asm, "bottom")).is_none());
+
+    // Geometric clear control right outside exact arc (0.002 mm clearance): no badge overlap; pocket cut stays active.
+    let (_, clear_arc_spec) = make_corner_badge("cnc-clear-arc-badge", arc_r + 0.002);
+    let mut clear_arc_doc = cnc_clean_doc.clone();
+    clear_arc_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .attachments
+        .badges
+        .push(clear_arc_spec);
+    let clear_arc_asm = resolve(&clear_arc_doc, &pcb());
+    assert!(
+        !clear_arc_asm
+            .diagnostics
+            .iter()
+            .any(|d| d.id == "mechanical:battery-badge-overlap"),
+        "{:?}",
+        clear_arc_asm.diagnostics
+    );
+    assert!(battery_pocket(body(&clear_arc_asm, "bottom")).is_some());
+
+    // DFM-spaced control (>= 0.8 mm web between badge and pocket): resolves and prepares cleanly.
+    let (_, clear_dfm_spec) = make_corner_badge("cnc-clear-dfm-badge", arc_r + 1.0);
+    let mut clear_doc = cnc_clean_doc;
+    clear_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .attachments
+        .badges
+        .push(clear_dfm_spec);
+    let clear_asm = resolve(&clear_doc, &pcb());
+    assert!(!clear_asm.generation_blocked, "{:?}", clear_asm.diagnostics);
+    assert!(battery_pocket(body(&clear_asm, "bottom")).is_some());
+    assert_prepares(&clear_asm);
 }

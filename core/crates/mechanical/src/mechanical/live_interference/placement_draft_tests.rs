@@ -6947,3 +6947,205 @@ fn find_best_battery_placement_uses_fine_grid_fallback_when_all_coarse_finalists
         "fine-grid winner must clear full draft: evals={evals:?}"
     );
 }
+
+#[test]
+fn mount_moved_into_cnc_pocket_annulus_blocks_local_and_mirrored_partner() {
+    use crate::mechanical::profiles::default_layer_process;
+    use boardstudio_model::model::{ManufacturingProcessProfile, PlateMethod};
+
+    let contours = vec![rectangle(0.0, 0.0, 140.0, 70.0)];
+    let cnc_cfg_with = |bat_at: Vec2, cable_exit: Vec2, mount: Mount| {
+        let mut cfg = rigid_configuration("board");
+        cfg.exterior_profile.typing_angle_deg = 0.0;
+        cfg.method = PlateMethod::Cnc;
+        cfg.bottom_thickness = 3.0;
+        cfg.clearance = 0.3;
+        let mut proc = default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        cfg.part_processes = Some(vec![proc]);
+        cfg.mounts = vec![mount];
+        cfg.closure_mounts = None;
+        cfg.battery = Some(MechanicalBattery {
+            at: bat_at,
+            cable_exit,
+            size: Vec3 {
+                x: 20.0,
+                y: 12.0,
+                z: 6.0,
+            },
+            cable_width: Some(2.0),
+            angle_deg: 0.0,
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: true,
+            preset: None,
+        });
+        cfg
+    };
+
+    // 1. Local half: move ONLY mount into CNC annulus (inner edge 41.5: outside 41.3 keepout, inside 41.7213 pocket).
+    let local_mount = Mount {
+        id: "m_local".into(),
+        at: v(20.0, 50.0),
+        kind: MountKind::Boss,
+        hole_diameter: 2.0,
+        boss_diameter: Some(4.4),
+        height: Some(2.0),
+    };
+    let local_cfg = cnc_cfg_with(v(50.0, 35.0), v(62.0, 35.0), local_mount.clone());
+    let mut local_doc = switch_document(vec![], vec![]);
+    local_doc.mechanical = Some(local_cfg.clone());
+    let local_asm = crate::mechanical::resolve(&local_doc, &contours);
+    assert!(!local_asm.generation_blocked, "{:?}", local_asm.diagnostics);
+    let local_snap = build_live_snapshot(
+        &local_doc,
+        &inputs_for_doc(&local_doc, &local_cfg, &contours),
+        &local_asm,
+    );
+    let mut ev = PlacementEvaluator::from_snapshot(local_snap, &local_doc, &local_cfg);
+    let mut draft = PlacementDraft::from_resolved(&local_cfg, &local_asm);
+    let hit_item = PlacementItem::Mount {
+        mount: Mount {
+            at: v(50.0, 43.7),
+            ..local_mount.clone()
+        },
+        collection: MountCollection::Suspension,
+    };
+    draft.place(hit_item.clone());
+    let hit_eval = ev.evaluate_item(&draft, &hit_item);
+    assert!(
+        hit_eval.obstacles.iter().any(|o| !o.near
+            && o.kind == PlacementObstacleKind::Battery
+            && o.blocker_id == BATTERY_ITEM_ID
+            && o.label == "battery pocket"),
+        "expected hard CNC pocket obstacle on mount moved into annulus, got {:?}",
+        hit_eval.obstacles
+    );
+
+    let clear_item = PlacementItem::Mount {
+        mount: Mount {
+            at: v(50.0, 44.1),
+            ..local_mount
+        },
+        collection: MountCollection::Suspension,
+    };
+    draft.place(clear_item.clone());
+    let clear_eval = ev.evaluate_item(&draft, &clear_item);
+    assert!(
+        clear_eval.is_clear(),
+        "mount outside CNC pocket must clear: {:?}",
+        clear_eval.obstacles
+    );
+
+    // 2. Mirrored split partner: move left mount so mirrored partner enters right half's CNC pocket annulus.
+    let m_shared_mount = Mount {
+        id: "m_shared".into(),
+        at: v(20.0, 50.0),
+        kind: MountKind::Boss,
+        hole_diameter: 2.0,
+        boss_diameter: Some(4.4),
+        height: Some(2.0),
+    };
+    let mut left_cfg = rigid_configuration("board");
+    left_cfg.mounts = vec![m_shared_mount.clone()];
+    left_cfg.closure_mounts = None;
+    left_cfg.battery = None;
+    let mut left_doc = switch_document(vec![], vec![]);
+    left_doc.mechanical = Some(left_cfg.clone());
+    let left_asm = crate::mechanical::resolve(&left_doc, &contours);
+    assert!(!left_asm.generation_blocked, "{:?}", left_asm.diagnostics);
+    let left_snap = build_live_snapshot(
+        &left_doc,
+        &inputs_for_doc(&left_doc, &left_cfg, &contours),
+        &left_asm,
+    );
+
+    let right_mount = Mount {
+        at: v(130.0, 50.0),
+        ..m_shared_mount.clone()
+    };
+    let right_cfg = cnc_cfg_with(v(50.0, 35.0), v(62.0, 35.0), right_mount);
+    let mut right_doc = switch_document(vec![], vec![]);
+    right_doc.mechanical = Some(right_cfg.clone());
+    let right_asm = crate::mechanical::resolve(&right_doc, &contours);
+    assert!(!right_asm.generation_blocked, "{:?}", right_asm.diagnostics);
+    let right_snap = build_live_snapshot(
+        &right_doc,
+        &inputs_for_doc(&right_doc, &right_cfg, &contours),
+        &right_asm,
+    );
+
+    let mut pair_doc = empty_document();
+    let mut pair_left_cfg = left_cfg.clone();
+    pair_left_cfg.mounts.clear();
+    let mut pair_right_cfg = right_cfg.clone();
+    pair_right_cfg.mounts.clear();
+    let shared_feature = MechanicalFeature {
+        id: "pair-m-shared".into(),
+        kind: MechanicalFeatureKind::Mount,
+        author: "left".into(),
+        value: MechanicalFeatureValue::Mount {
+            mount: m_shared_mount.clone(),
+        },
+        members: vec![
+            MechanicalFeatureMember {
+                instance_id: "left".into(),
+                feature_id: "m_shared".into(),
+                state: MechanicalFeatureState::Linked,
+            },
+            MechanicalFeatureMember {
+                instance_id: "right".into(),
+                feature_id: "m_shared".into(),
+                state: MechanicalFeatureState::Linked,
+            },
+        ],
+    };
+    pair_doc.hardware = Some(valid_pair_hardware(
+        &pair_left_cfg,
+        &pair_right_cfg,
+        pose(150.0, 0.0, 0.0),
+        vec![shared_feature],
+    ));
+    features::validate(&pair_doc).expect("valid split CNC pair fixture");
+    let left_mirror = MirrorPartner::for_instance(&pair_doc, "left").expect("left mirror");
+
+    let mut ev_pair = PlacementEvaluator::from_snapshot(left_snap, &left_doc, &left_cfg)
+        .with_mirror(Some(left_mirror))
+        .with_mirror_snapshot(Some(right_snap));
+    let mut pair_draft = PlacementDraft::from_resolved(&left_cfg, &left_asm);
+    // Moving left mount to (100, 43.7) projects across x -> 150 - x to right (50, 43.7),
+    // inside right's CNC pocket annulus.
+    let pair_hit = PlacementItem::Mount {
+        mount: Mount {
+            at: v(100.0, 43.7),
+            ..m_shared_mount.clone()
+        },
+        collection: MountCollection::Suspension,
+    };
+    pair_draft.place(pair_hit.clone());
+    let pair_hit_eval = ev_pair.evaluate_item(&pair_draft, &pair_hit);
+    assert!(
+        pair_hit_eval.obstacles.iter().any(|o| !o.near
+            && o.kind == PlacementObstacleKind::Battery
+            && o.blocker_id == BATTERY_ITEM_ID
+            && o.label == "Partner half · battery pocket"),
+        "expected mirrored partner CNC pocket block, got {:?}",
+        pair_hit_eval.obstacles
+    );
+
+    let pair_clear = PlacementItem::Mount {
+        mount: Mount {
+            at: v(100.0, 44.1),
+            ..m_shared_mount
+        },
+        collection: MountCollection::Suspension,
+    };
+    pair_draft.place(pair_clear.clone());
+    let pair_clear_eval = ev_pair.evaluate_item(&pair_draft, &pair_clear);
+    assert!(
+        pair_clear_eval.is_clear(),
+        "{:?}",
+        pair_clear_eval.obstacles
+    );
+}

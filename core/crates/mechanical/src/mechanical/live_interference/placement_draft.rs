@@ -31,7 +31,7 @@ use crate::geometry2d::{add, inside_outline, point_ring_distance, points_bounds,
 use crate::mechanical::battery_fit::{
     BatteryBlockReason, BatteryFitContext, BatteryFitResult, BatteryObstacleQuery,
     ObstaclePurposeVisitor, ObstacleVisitor, format_mm_for_violation,
-    obstacle_horizontal_clearance_mm, solve_battery_fit,
+    obstacle_horizontal_clearance_mm, recessed_cnc_pocket_for_fit, solve_battery_fit,
 };
 use crate::mechanical::battery_height_map::{
     BatteryHeightMapJob, HeightMapResolution, HeightMapSampleKind, classify_fit,
@@ -51,10 +51,11 @@ use crate::mechanical::keepouts::{KeepoutKind, mount_radius};
 use crate::mechanical::pair;
 use crate::mechanical::part_geometry::{
     battery_local_frame, effective_battery_envelope, mount_hits_battery_access,
-    rotated_battery_exit,
+    mount_hits_exact_ring, rotated_battery_exit,
 };
 use crate::model::*;
 use boardstudio_contracts::polygon_contains;
+use boardstudio_core_kernel::geometry::{exact_ring_contains, point_exact_ring_closest};
 use boardstudio_model::mechanical::change::{
     BatteryChange, GasketSupportChange, MagneticRailChange, MechanicalChange, MechanicalEdit,
     MechanicalTarget, MountChange, MountCollection, PairChange,
@@ -2851,8 +2852,12 @@ impl PlacementEvaluator {
         // Moving any active mount onto the battery envelope must attribute the
         // blocking conflict to that moved mount regardless of boss Z span.
         if let PlacementItem::Mount { mount, .. } = eval_item
-            && let Some(hit) =
-                Self::mount_battery_access_obstacle(&self.snapshot, mount, &obstacles)
+            && let Some(hit) = Self::mount_battery_access_obstacle(
+                &self.snapshot,
+                mount,
+                &obstacles,
+                swapped_fit.as_ref(),
+            )
         {
             obstacles.push(hit);
         }
@@ -2939,6 +2944,7 @@ impl PlacementEvaluator {
                             partner_snapshot,
                             mount,
                             &partner_obstacles,
+                            None,
                         )
                     {
                         battery_hit.label = format!("Partner half · {}", battery_hit.label);
@@ -3211,7 +3217,8 @@ impl PlacementEvaluator {
                 }
                 BatteryBlockReason::Containment
                 | BatteryBlockReason::ExitContainment
-                | BatteryBlockReason::CableContainment => {
+                | BatteryBlockReason::CableContainment
+                | BatteryBlockReason::PocketContainment => {
                     if !obstacles.iter().any(|o| {
                         !o.near
                             && matches!(
@@ -3627,6 +3634,7 @@ impl PlacementEvaluator {
         snapshot: &LiveClearanceSnapshot,
         mount: &Mount,
         existing_obstacles: &[PlacementObstacle],
+        cached_fit: Option<&BatteryFitResult>,
     ) -> Option<PlacementObstacle> {
         let battery = snapshot.battery.as_ref()?;
         if existing_obstacles
@@ -3644,25 +3652,65 @@ impl PlacementEvaluator {
                 let (pts, band, _) = battery_keepout_and_band(snapshot, battery);
                 (pts, band)
             });
-        if keepout_points.len() < 3 || !mount_hits_battery_access(&keepout_points, mount) {
-            return None;
+        if keepout_points.len() >= 3 && mount_hits_battery_access(&keepout_points, mount) {
+            let circle = mount_radius(mount).map(|radius| (mount.at, radius));
+            let (gap, marker) = signed_gap(&[], circle, &keepout_points, None);
+            let z = if z_band.0.is_finite() && z_band.1.is_finite() {
+                (z_band.0 + z_band.1) / 2.0
+            } else {
+                snapshot.pcb_bottom
+            };
+            return Some(PlacementObstacle {
+                blocker_id: BATTERY_ITEM_ID.into(),
+                kind: PlacementObstacleKind::Battery,
+                label: "battery".into(),
+                deficit_mm: (-gap).max(1e-3),
+                near: false,
+                qualitative: false,
+                marker_pose: MarkerPose { at: marker, z },
+            });
         }
-        let circle = mount_radius(mount).map(|radius| (mount.at, radius));
-        let (gap, marker) = signed_gap(&[], circle, &keepout_points, None);
-        let z = if z_band.0.is_finite() && z_band.1.is_finite() {
-            (z_band.0 + z_band.1) / 2.0
-        } else {
-            snapshot.pcb_bottom
-        };
-        Some(PlacementObstacle {
-            blocker_id: BATTERY_ITEM_ID.into(),
-            kind: PlacementObstacleKind::Battery,
-            label: "battery".into(),
-            deficit_mm: (-gap).max(1e-3),
-            near: false,
-            qualitative: false,
-            marker_pose: MarkerPose { at: marker, z },
-        })
+        if let Some(config) = snapshot.config.as_ref()
+            && (battery.recess_in_floor || battery.recess_in_wedge)
+        {
+            let fit_owned;
+            let fit = if let Some(cached) = cached_fit {
+                cached
+            } else {
+                fit_owned = snapshot.solve_battery_fit(battery)?;
+                &fit_owned
+            };
+            let outer_contours = if snapshot.outer.is_empty() {
+                &snapshot.base_rings
+            } else {
+                &snapshot.outer
+            };
+            if let Some((pocket_ring, _, pocket_z)) =
+                recessed_cnc_pocket_for_fit(config, outer_contours, battery, fit)
+                && mount_hits_exact_ring(&pocket_ring, mount)
+            {
+                let radius = mount_radius(mount).unwrap_or(0.0);
+                let (dist, marker) = point_exact_ring_closest(mount.at, &pocket_ring);
+                let deficit_mm = if exact_ring_contains(&pocket_ring, mount.at) {
+                    (radius + dist).max(1e-3)
+                } else {
+                    (radius - dist).max(1e-3)
+                };
+                return Some(PlacementObstacle {
+                    blocker_id: BATTERY_ITEM_ID.into(),
+                    kind: PlacementObstacleKind::Battery,
+                    label: "battery pocket".into(),
+                    deficit_mm,
+                    near: false,
+                    qualitative: false,
+                    marker_pose: MarkerPose {
+                        at: marker,
+                        z: (pocket_z.0 + pocket_z.1) / 2.0,
+                    },
+                });
+            }
+        }
+        None
     }
 }
 

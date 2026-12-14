@@ -889,6 +889,6 @@ pub(crate) fn collect_part_geometry_inner(
 pub use super::battery::{
     BatterySpace, battery_edge_exits, battery_envelope, battery_keepout, battery_local_frame,
     effective_battery_envelope, effective_battery_keepout, mount_hits_battery_access,
-    resized_battery_exit, resolve_battery_space, rotated_battery_exit, sloped_battery_envelope,
-    sloped_plane_for_battery,
+    mount_hits_exact_ring, resized_battery_exit, resolve_battery_space, rotated_battery_exit,
+    sloped_battery_envelope, sloped_plane_for_battery,
 };

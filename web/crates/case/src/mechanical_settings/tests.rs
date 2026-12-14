@@ -4184,6 +4184,14 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
             },
             "Bottom badge emblem-thin web too thin · move battery",
         ),
+        (
+            BatteryBlockReason::CableContainment,
+            "Cable corridor blocked",
+        ),
+        (
+            BatteryBlockReason::PocketContainment,
+            "CNC pocket outside cavity · move battery",
+        ),
     ] {
         let mut fit = base_fit.clone();
         fit.findings = vec![reason.into()];
