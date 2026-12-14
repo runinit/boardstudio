@@ -12,7 +12,9 @@ mod types;
 mod usb_passage;
 
 pub use types::*;
-pub use usb_passage::{PreparedStockBlock, verify_prepared_corridor_clear};
+pub use usb_passage::{
+    PreparedStockBlock, verify_prepared_corridor_clear, verify_prepared_fixed_corridor_clear,
+};
 
 pub fn body_mount_drills(body: &CaseBody) -> Vec<MountDrill<'_>> {
     body.ops

@@ -223,8 +223,10 @@ pub fn missing_wall_finding(part_id: &str, max_reach: f64) -> Finding {
 /// bottom, or in gaps between bodies — is not stock and needs no cut.
 /// Ops-level only (trusts `PortCutout` tags); Wave 4 re-proves the same
 /// corridor from finished solids via
-/// `kernel::case::readers::verify_prepared_corridor_clear` in finalization
-/// (`usb-prepared-stock-blocked`), covering both travel extremes.
+/// `kernel::case::readers::verify_prepared_corridor_clear` (moving mounts) or
+/// `verify_prepared_fixed_corridor_clear` (fixed mounts, with moving-stock
+/// sweep) in finalization (`usb-prepared-stock-blocked`), covering both travel
+/// extremes.
 pub fn verify_corridor_clear(
     bodies: &[CaseIR],
     port: &super::AutoPort,
