@@ -308,8 +308,9 @@ fn inventory_production_body_ops() {
                         width: 28.0,
                         depth: 18.0,
                         thickness: 1.6,
-                        // At the centroid the rear wall is 13.2 mm away, beyond USB reach.
-                        offset: Vec2 { x: 20.0, y: 2.0 },
+                        // Put the connector 0.5 mm past the rear edge of the 40 mm board.
+                        // Further inboard the cable would pass through the plate.
+                        offset: Vec2 { x: 20.0, y: 11.5 },
                     }),
                     port_inserts: vec![],
                     side_panels: vec![SidePanelSpec {
@@ -328,6 +329,17 @@ fn inventory_production_body_ops() {
     let mut empty_ops = Vec::new();
     let mut populated_ops = Vec::new();
     for (scenario, doc, contours) in &scenarios {
+        if *scenario == "tray-with-attachments" {
+            let mut inboard = doc.clone();
+            let attachments = &mut inboard.mechanical.as_mut().unwrap().attachments;
+            attachments.daughterboard.as_mut().unwrap().offset.y = 2.0;
+            let blocked = resolve(&inboard, contours);
+            assert!(blocked.generation_blocked);
+            assert!(blocked.diagnostics.iter().any(|finding| {
+                finding.id == "mechanical:usb-prepared-stock-blocked:db1:usb-c"
+                    && finding.target_ids.iter().any(|id| id == "plate")
+            }));
+        }
         let assembly = resolve(doc, contours);
         assert!(
             !assembly.generation_blocked,
