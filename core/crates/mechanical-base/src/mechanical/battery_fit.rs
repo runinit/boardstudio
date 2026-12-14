@@ -166,7 +166,7 @@ impl From<BatteryBlockReason> for BatteryFitFinding {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BatteryFitResult {
     pub datums: EnclosureDatums,
     pub underside_tilt: Option<SlopedUnderside>,
