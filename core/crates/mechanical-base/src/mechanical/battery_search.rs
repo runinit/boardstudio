@@ -1592,4 +1592,87 @@ mod tests {
             best.battery.at
         );
     }
+
+    #[test]
+    fn flat_floor_cnc_search_avoids_cutter_expanded_mount_and_picks_clear_spot() {
+        let mut config = rigid_configuration("board");
+        config.exterior_profile.typing_angle_deg = 0.0;
+        config.method = PlateMethod::Cnc;
+        config.bottom_thickness = 3.0;
+        let mut proc =
+            crate::mechanical::profiles::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        config.part_processes = Some(vec![proc]);
+        // Mount at (70, 52.3): for centered 24x16 cell at (70, 40) with 0.3 mm clearance and
+        // 1.5 mm hole radius -> edge is at 48 + 0.3 = 48.3; mount hole edge is at 52.3 - 1.5 = 50.8
+        // (2.5 mm from unexpanded cell, > 0.3 mm keepout, but inside the ~0.928 mm CNC cutter expansion?
+        // Place mount at y = 50.1 (radius 1.5 -> inner bore edge 48.6, 0.3 mm past unexpanded keepout 48.3
+        // and inside CNC expanded pocket edge ~48.93)).
+        config.mounts.push(Mount {
+            id: "CNC_GUARD".into(),
+            at: Vec2 { x: 70.0, y: 50.1 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.0,
+            boss_diameter: None,
+            height: None,
+        });
+        let board = [rectangle(0.0, 0.0, 140.0, 80.0)];
+        let map = KeepoutMap::from_configuration(&config);
+        let mut ctx = test_ctx(&config, &board, &board);
+        ctx.min_pocket_floor_mm = crate::mechanical::dfm::bottom_rules(&config)
+            .map_or(1.0, |r| r.min_pocket_floor.0)
+            .max(1.0);
+        let options = BatterySearchOptions {
+            size: Vec3 {
+                x: 24.0,
+                y: 16.0,
+                z: 6.0,
+            },
+            cable_width: Some(2.0),
+            reference_pose: Some(BatteryReferencePose {
+                at: Vec2 { x: 70.0, y: 40.0 },
+                angle_deg: 0.0,
+                cable_exit: Vec2 { x: 84.0, y: 40.0 },
+            }),
+            allowed_angles_deg: Some(vec![0.0]),
+            locked_local_exit: Some(Vec2 { x: 14.0, y: 0.0 }),
+            recess_in_wedge: false,
+            follow_underside: false,
+            recess_in_floor: true,
+            search_margin_mm: config.clearance,
+            preset: None,
+            allow_dimension_swap: false,
+        };
+        let blocked_at_center = solve_battery_fit(
+            &ctx,
+            Some(&MechanicalBattery {
+                at: Vec2 { x: 70.0, y: 40.0 },
+                cable_exit: Vec2 { x: 84.0, y: 40.0 },
+                size: options.size,
+                cable_width: options.cable_width,
+                angle_deg: 0.0,
+                recess_in_wedge: false,
+                follow_underside: false,
+                recess_in_floor: true,
+                preset: None,
+            }),
+            &map,
+        );
+        assert!(blocked_at_center.findings.iter().any(|f| matches!(
+            &f.reason,
+            crate::mechanical::battery_fit::BatteryBlockReason::MountOverlap(id) if id == "CNC_GUARD"
+        )));
+        let outcome = search_best_battery_placement(&ctx, &map, &options, &[], None);
+        let best = outcome
+            .best
+            .expect("must skip CNC annulus mount and pick clear recessed placement");
+        assert!(best.fit.recessed_in_floor);
+        assert!(best.fit.findings.is_empty(), "{:?}", best.fit.findings);
+        assert!(
+            (best.battery.at.y - 40.0).abs() > 1.0 || (best.battery.at.x - 70.0).abs() > 1.0,
+            "winner must move away from CNC_GUARD mount: {:?}",
+            best.battery.at
+        );
+    }
 }

@@ -2398,9 +2398,48 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
     );
     assert!(battery_pocket(body(&weight_asm, "bottom")).is_none());
 
+    // Narrow exposed weight whose fasteners fall inside the pocket must block & suppress the cut.
+    let mut fastener_exposed_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    fastener_exposed_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .bottom_thickness = 3.5;
+    fastener_exposed_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 2.0));
+    fastener_exposed_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .attachments
+        .weights
+        .push(WeightBaySpec {
+            id: "flat-exp-fastener".into(),
+            name: "Flat Exposed Fastener Conflict".into(),
+            exposed: true,
+            width: 24.0,
+            depth: 16.0,
+            thickness: 0.8,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+    let fastener_exposed_asm = resolve(&fastener_exposed_doc, &pcb());
+    assert!(fastener_exposed_asm.generation_blocked);
+    assert!(
+        fastener_exposed_asm.diagnostics.iter().any(|d| {
+            d.id == "mechanical:battery-weight-overlap" && d.severity == Severity::Error
+        }),
+        "{:?}",
+        fastener_exposed_asm.diagnostics
+    );
+    assert!(battery_pocket(body(&fastener_exposed_asm, "bottom")).is_none());
+
+    // Wide exposed weight with corner fasteners outside pocket + DFM web margin passes cleanly.
     let mut ok_exposed_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
     ok_exposed_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.5;
-    ok_exposed_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 2.0));
+    let mut small_cell = flat_bat(true, 2.0);
+    small_cell.size.x = 18.0;
+    small_cell.size.y = 12.0;
+    small_cell.cable_exit = Vec2 { x: 40.0, y: 20.0 };
+    ok_exposed_doc.mechanical.as_mut().unwrap().battery = Some(small_cell);
     ok_exposed_doc
         .mechanical
         .as_mut()
@@ -2409,10 +2448,10 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         .weights
         .push(WeightBaySpec {
             id: "flat-exp-ok".into(),
-            name: "Flat Exposed Thick Web".into(),
+            name: "Flat Exposed Wide Thick Web".into(),
             exposed: true,
-            width: 24.0,
-            depth: 16.0,
+            width: 54.0,
+            depth: 34.0,
             thickness: 0.8,
             offset: Vec2 { x: 0.0, y: 0.0 },
         });
@@ -2423,4 +2462,142 @@ fn flat_floor_battery_pocket_compiles_across_solid_architectures_with_clean_dfm_
         ok_exposed_asm.diagnostics
     );
     assert!(battery_pocket(body(&ok_exposed_asm, "bottom")).is_some());
+    assert_prepares(&ok_exposed_asm);
+
+    // 7. Flat-bottom badge conflicts: breakthrough and thin-web bottom badges block & suppress pocket cut;
+    // sufficient-web, disjoint bottom badges, and overlapping top badges pass.
+    for (badge_id, thickness) in [("breakthrough-badge", 1.5), ("thin-web-badge", 0.6)] {
+        let mut badge_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+        badge_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.0;
+        badge_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 6.0));
+        badge_doc
+            .mechanical
+            .as_mut()
+            .unwrap()
+            .attachments
+            .badges
+            .push(BadgeSpec {
+                id: badge_id.into(),
+                name: badge_id.into(),
+                side: AttachmentSide::Bottom,
+                width: 24.0,
+                height: 16.0,
+                thickness,
+                offset: Vec2 { x: 0.0, y: 0.0 },
+            });
+        let badge_asm = resolve(&badge_doc, &pcb());
+        assert!(badge_asm.generation_blocked, "{badge_id}");
+        assert!(
+            badge_asm.diagnostics.iter().any(|d| {
+                d.id == "mechanical:battery-badge-overlap" && d.severity == Severity::Error
+            }),
+            "{badge_id}: {:?}",
+            badge_asm.diagnostics
+        );
+        assert!(battery_pocket(body(&badge_asm, "bottom")).is_none());
+    }
+
+    let mut ok_badge_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    ok_badge_doc.mechanical.as_mut().unwrap().bottom_thickness = 3.5;
+    ok_badge_doc.mechanical.as_mut().unwrap().battery = Some(flat_bat(true, 2.0));
+    ok_badge_doc
+        .mechanical
+        .as_mut()
+        .unwrap()
+        .attachments
+        .badges
+        .extend([
+            BadgeSpec {
+                id: "ok-bottom-badge".into(),
+                name: "Thick-Web Bottom Badge".into(),
+                side: AttachmentSide::Bottom,
+                width: 24.0,
+                height: 16.0,
+                thickness: 0.5,
+                offset: Vec2 { x: 0.0, y: 0.0 },
+            },
+            BadgeSpec {
+                id: "disjoint-bottom-badge".into(),
+                name: "Disjoint Bottom Badge".into(),
+                side: AttachmentSide::Bottom,
+                width: 8.0,
+                height: 8.0,
+                thickness: 1.5,
+                offset: Vec2 { x: 24.0, y: 0.0 },
+            },
+            BadgeSpec {
+                id: "top-badge".into(),
+                name: "Top Badge".into(),
+                side: AttachmentSide::Top,
+                width: 24.0,
+                height: 16.0,
+                thickness: 1.5,
+                offset: Vec2 { x: 0.0, y: 0.0 },
+            },
+        ]);
+    let ok_badge_asm = resolve(&ok_badge_doc, &pcb());
+    assert!(
+        !ok_badge_asm.generation_blocked,
+        "{:?}",
+        ok_badge_asm.diagnostics
+    );
+    assert!(battery_pocket(body(&ok_badge_asm, "bottom")).is_some());
+    assert_prepares(&ok_badge_asm);
+
+    // 8. Strict CNC cutter expansion checks mount & boundary parity across solver and compiler.
+    let mut cnc_doc = tray_doc(ExteriorProfileSpec::default(), vec![]);
+    {
+        let cfg = cnc_doc.mechanical.as_mut().unwrap();
+        cfg.method = PlateMethod::Cnc;
+        cfg.bottom_thickness = 3.0;
+        let mut proc = crate::mechanical::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        cfg.part_processes = Some(vec![proc]);
+        let mut cell = flat_bat(true, 6.0);
+        cell.size = Vec3 {
+            x: 20.0,
+            y: 12.0,
+            z: 6.0,
+        };
+        cell.cable_exit = Vec2 { x: 38.0, y: 20.0 };
+        cfg.battery = Some(cell);
+        // Unexpanded keepout y_max = 26.3; CNC expanded pocket y_max = 26.7213.
+        // Mount at y = 27.5 with r = 1.0 reaches down to 26.5 -> misses keepout, hits CNC pocket.
+        cfg.mounts.push(Mount {
+            id: "M_CNC".into(),
+            at: Vec2 { x: 30.0, y: 27.5 },
+            kind: MountKind::Hole,
+            hole_diameter: 2.0,
+            boss_diameter: None,
+            height: None,
+        });
+    }
+    let cnc_mount_asm = resolve(&cnc_doc, &pcb());
+    assert!(cnc_mount_asm.generation_blocked);
+    let mount_errors = cnc_mount_asm
+        .diagnostics
+        .iter()
+        .filter(|d| d.id == "mechanical:battery-mount:M_CNC" && d.severity == Severity::Error)
+        .count();
+    assert_eq!(mount_errors, 1, "{:?}", cnc_mount_asm.diagnostics);
+    assert!(battery_pocket(body(&cnc_mount_asm, "bottom")).is_none());
+
+    let mut cnc_edge_doc = cnc_doc;
+    {
+        let cfg = cnc_edge_doc.mechanical.as_mut().unwrap();
+        cfg.mounts.clear();
+        let cell = cfg.battery.as_mut().unwrap();
+        cell.at = Vec2 { x: 30.0, y: 33.5 };
+        cell.cable_exit = Vec2 { x: 38.0, y: 33.5 };
+    }
+    let cnc_edge_asm = resolve(&cnc_edge_doc, &pcb());
+    assert!(cnc_edge_asm.generation_blocked);
+    let containment_errors = cnc_edge_asm
+        .diagnostics
+        .iter()
+        .filter(|d| d.id == "mechanical:battery-cable-containment" && d.severity == Severity::Error)
+        .count();
+    assert_eq!(containment_errors, 1, "{:?}", cnc_edge_asm.diagnostics);
+    assert!(battery_pocket(body(&cnc_edge_asm, "bottom")).is_none());
 }

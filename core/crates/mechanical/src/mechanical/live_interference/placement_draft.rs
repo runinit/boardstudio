@@ -3075,19 +3075,52 @@ impl PlacementEvaluator {
                 BatteryBlockReason::WeightOverlap {
                     weight_id,
                     exposed,
+                    fastener_overlap,
                     remaining_web_mm,
                     required_mm,
                 } => {
-                    let measured = *exposed && remaining_web_mm.is_finite();
+                    let measured = *exposed
+                        && !*fastener_overlap
+                        && remaining_web_mm.is_finite()
+                        && *remaining_web_mm < *required_mm;
+                    let deficit_mm = if measured {
+                        (required_mm - remaining_web_mm).max(1e-3)
+                    } else {
+                        required_mm.max(1.0)
+                    };
+                    let label = if *fastener_overlap {
+                        format!("weight bay {weight_id} fasteners")
+                    } else {
+                        format!("weight bay {weight_id}")
+                    };
+                    obstacles.push(PlacementObstacle {
+                        blocker_id: format!("weight:{weight_id}"),
+                        kind: PlacementObstacleKind::CaseWall,
+                        label,
+                        deficit_mm,
+                        near: false,
+                        qualitative: !measured,
+                        marker_pose: MarkerPose {
+                            at: battery.at,
+                            z: fit.floor_z,
+                        },
+                    });
+                }
+                BatteryBlockReason::BadgeOverlap {
+                    badge_id,
+                    remaining_web_mm,
+                    required_mm,
+                } => {
+                    let measured = remaining_web_mm.is_finite();
                     let deficit_mm = if measured {
                         (required_mm - remaining_web_mm).max(1e-3)
                     } else {
                         required_mm.max(1.0)
                     };
                     obstacles.push(PlacementObstacle {
-                        blocker_id: format!("weight:{weight_id}"),
+                        blocker_id: format!("badge:{badge_id}"),
                         kind: PlacementObstacleKind::CaseWall,
-                        label: format!("weight bay {weight_id}"),
+                        label: format!("bottom badge {badge_id}"),
                         deficit_mm,
                         near: false,
                         qualitative: !measured,

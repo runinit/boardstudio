@@ -1,7 +1,4 @@
-use super::{
-    FASTENER_CORNERS, FASTENER_HOLE_DIAMETER, FrameGeometry, body_index_by_role, finite_offset,
-    positive_finite,
-};
+use super::{FrameGeometry, body_index_by_role, finite_offset, positive_finite};
 use crate::compilers::shared::{CompileContext, CompiledEnclosure, push_issue};
 use crate::geometry2d::{add, centered_rect, inside_outline};
 use crate::mechanical::joints::{JointKind, JointSpec};
@@ -10,9 +7,10 @@ use crate::model::{
     BodyRole, Contour, ExactRing, FeatureSemantic, Finding, MechanicalStackLayer, Scope, Severity,
     Vec2, Vec3,
 };
+use boardstudio_core_mechanical_base::mechanical::battery_fit::{
+    WEIGHT_FASTENER_HOLE_DIAMETER_MM, weight_fastener_centers,
+};
 use boardstudio_core_mechanical_base::mechanical::shell_builder::ShellBuilder;
-
-const WEIGHT_FASTENER_INSET: f64 = 4.0;
 
 pub(super) fn compile_weights(
     ctx: &CompileContext<'_>,
@@ -30,7 +28,6 @@ pub(super) fn compile_weights(
             continue;
         }
         let center = add(frame.centroid, spec.offset);
-        let (cx, cy) = (center.x, center.y);
         // Preserve a minimum 0.8 mm structural roof/floor behind weight pockets so
         // exposed weights never punch a through-hole and recessed weights sit in
         // real bottom material rather than floating in empty cavity air (H2).
@@ -156,20 +153,8 @@ pub(super) fn compile_weights(
             );
             continue;
         }
-        let inset_x = WEIGHT_FASTENER_INSET.min(spec.width / 4.0);
-        let inset_y = WEIGHT_FASTENER_INSET.min(spec.depth / 4.0);
-        for (corner, (sx, sy)) in FASTENER_CORNERS.into_iter().enumerate() {
-            let at = Vec2 {
-                x: cx + sx * (spec.width / 2.0 - inset_x),
-                y: cy + sy * (spec.depth / 2.0 - inset_y),
-            };
-            // Fasteners outside the bottom shell would fail `case::prepare`,
-            // so an oversized weight keeps its warning but drops those joints.
-            if let Some(bottom) = bottom
-                && !inside_outline(at, &out.bodies[bottom].contours)
-            {
-                continue;
-            }
+        let bottom_contours = bottom.map_or(&[][..], |idx| &out.bodies[idx].contours);
+        for (corner, at) in weight_fastener_centers(spec, frame.centroid, bottom_contours) {
             out.joints.push(JointSpec {
                 id: format!("weight-fastener:{}:{corner}", spec.id),
                 kind: JointKind::WeightFastener,
@@ -181,7 +166,7 @@ pub(super) fn compile_weights(
                 },
                 z_from,
                 z_to,
-                hole_diameter: FASTENER_HOLE_DIAMETER,
+                hole_diameter: WEIGHT_FASTENER_HOLE_DIAMETER_MM,
                 boss_diameter: None,
                 receiver_body_id: receiver.clone(),
                 pass_through_body_ids: vec![body_id.clone()],

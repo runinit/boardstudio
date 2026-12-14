@@ -20,6 +20,70 @@ enum BatteryPocketCut {
     },
 }
 
+/// Shared check ensuring a CNC cutter-expanded pocket does not breach
+/// assembly contours or clip mounts/closures beyond `config.clearance`.
+fn check_cnc_pocket_access(
+    ctx: &CompileContext<'_>,
+    body_id: &str,
+    points: &[Vec2],
+    depth_mm: f64,
+    shell_contours: &[Contour],
+    diagnostics: &mut Vec<Finding>,
+) -> bool {
+    if dfm::cavity_corner_radius(ctx.config, body_id, depth_mm).is_none() {
+        return false;
+    }
+    let prior_access_error = diagnostics.iter().any(|d| {
+        d.severity == Severity::Error
+            && (d.id == "mechanical:battery-cable-containment"
+                || d.id.starts_with("mechanical:battery-mount:"))
+    });
+    let closures: Vec<_> = ctx
+        .config
+        .active_closure_mounts()
+        .map(|m| m.mount.clone())
+        .collect();
+    let mut findings = Vec::new();
+    battery_fit::check_recessed_pocket_access(
+        points,
+        ctx.contours,
+        None,
+        shell_contours,
+        &ctx.config.mounts,
+        &closures,
+        ctx.config.architecture.is_gasket(),
+        &mut findings,
+    );
+    if findings.is_empty() {
+        return prior_access_error;
+    }
+    let mut push_unique = |id: String, message: &str, targets: Vec<String>| {
+        if !diagnostics.iter().any(|d| d.id == id) {
+            diagnostics.push(case_finding(id, Severity::Error, message, targets));
+        }
+    };
+    for finding in &findings {
+        match &finding.reason {
+            battery_fit::BatteryBlockReason::MountOverlap(mount_id) => {
+                push_unique(
+                    format!("mechanical:battery-mount:{mount_id}"),
+                    "Mount overlaps the battery access or recessed pocket envelope.",
+                    vec!["battery".into(), mount_id.clone()],
+                );
+            }
+            battery_fit::BatteryBlockReason::CableContainment => {
+                push_unique(
+                    "mechanical:battery-cable-containment".into(),
+                    "Battery cable or recessed pocket clearance envelope crosses the assembly outline.",
+                    vec!["battery".into()],
+                );
+            }
+            _ => {}
+        }
+    }
+    prior_access_error || !findings.is_empty()
+}
+
 /// Check whether a recessed pocket overlaps any horizontal internal weight bay,
 /// emitting `mechanical:battery-weight-overlap` at `severity`.
 fn check_weight_overlaps(
@@ -224,38 +288,47 @@ pub(super) fn apply_typing_wedge(
                 ),
                 vec!["battery".into(), body_id.clone()],
             ));
-        } else if !sloped_mode {
-            check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Warning);
-            pocket_to_cut = Some(BatteryPocketCut::Horizontal {
-                ring,
-                z_min: ctx.datums.battery_z,
-                z_max: floor_top,
-            });
-        } else if !check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Error) {
-            underside_floor_offset = floor_stock;
-            let floor_origin = Vec3 {
-                x: sloped.origin.x + up.x * floor_stock,
-                y: sloped.origin.y + up.y * floor_stock,
-                z: sloped.origin.z + up.z * floor_stock,
-            };
-            let floor_z_at_center = sloped.height_at(battery.at) + floor_stock / sloped.cos;
-            battery_pose = Some(sloped.battery_pose_on_floor(battery, floor_z_at_center));
-            pocket_to_cut = Some(BatteryPocketCut::Sloped {
-                ring,
-                z_max: floor_top,
-                floor_origin,
-                floor_normal: sloped.normal,
-            });
-            if pocket_tool {
-                push_warning(
-                    diagnostics,
-                    "battery-sloped-cnc",
-                    "Sloped internal battery pocket follows the underside tilt and requires \
-                         3D printing or 5-axis CNC; uncheck 'Follow underside slope' for a 3-axis \
-                         horizontal pocket."
-                        .into(),
-                    vec!["battery".into(), body_id.clone()],
-                );
+        } else if !check_cnc_pocket_access(
+            ctx,
+            &body_id,
+            &points,
+            floor_top - ctx.datums.battery_z,
+            &bodies[index].contours,
+            diagnostics,
+        ) {
+            if !sloped_mode {
+                check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Warning);
+                pocket_to_cut = Some(BatteryPocketCut::Horizontal {
+                    ring,
+                    z_min: ctx.datums.battery_z,
+                    z_max: floor_top,
+                });
+            } else if !check_weight_overlaps(ctx, diagnostics, &points, center, Severity::Error) {
+                underside_floor_offset = floor_stock;
+                let floor_origin = Vec3 {
+                    x: sloped.origin.x + up.x * floor_stock,
+                    y: sloped.origin.y + up.y * floor_stock,
+                    z: sloped.origin.z + up.z * floor_stock,
+                };
+                let floor_z_at_center = sloped.height_at(battery.at) + floor_stock / sloped.cos;
+                battery_pose = Some(sloped.battery_pose_on_floor(battery, floor_z_at_center));
+                pocket_to_cut = Some(BatteryPocketCut::Sloped {
+                    ring,
+                    z_max: floor_top,
+                    floor_origin,
+                    floor_normal: sloped.normal,
+                });
+                if pocket_tool {
+                    push_warning(
+                        diagnostics,
+                        "battery-sloped-cnc",
+                        "Sloped internal battery pocket follows the underside tilt and requires \
+                             3D printing or 5-axis CNC; uncheck 'Follow underside slope' for a 3-axis \
+                             horizontal pocket."
+                            .into(),
+                        vec!["battery".into(), body_id.clone()],
+                    );
+                }
             }
         }
     }
@@ -448,31 +521,78 @@ pub(super) fn apply_flat_floor_battery_pocket(
         x: (lo.x + hi.x) / 2.0,
         y: (lo.y + hi.y) / 2.0,
     };
-    let conflicts = battery_fit::flat_floor_weight_conflicts(
-        ctx.config, ctx.datums, &points, center, min_floor,
+    let cnc_blocked = check_cnc_pocket_access(
+        ctx,
+        &body_id,
+        &points,
+        depth,
+        &bodies[index].contours,
+        diagnostics,
     );
-    if !conflicts.is_empty() {
-        for conflict in conflicts {
-            let message = if conflict.exposed {
-                format!(
-                    "The recessed battery pocket leaves only {:.2} mm of floor web above \
-                     exposed weight bay '{}'; {:.2} mm is required. The pocket was not cut.",
-                    conflict.remaining_web_mm, conflict.weight_id, conflict.required_mm
-                )
-            } else {
-                format!(
-                    "The recessed battery pocket overlaps weight bay '{}'; review the \
-                     underside layout. The pocket was not cut.",
-                    conflict.weight_id
-                )
-            };
-            diagnostics.push(case_finding(
-                "mechanical:battery-weight-overlap",
-                Severity::Error,
-                message,
-                vec!["battery".into(), format!("weight:{}", conflict.weight_id)],
-            ));
-        }
+    let weight_conflicts = battery_fit::flat_floor_weight_conflicts(
+        ctx.config,
+        ctx.datums,
+        &points,
+        center,
+        &bodies[index].contours,
+        min_floor,
+    );
+    let badge_conflicts =
+        battery_fit::flat_floor_badge_conflicts(ctx.config, ctx.datums, &points, center, min_floor);
+    for conflict in &weight_conflicts {
+        let message = if conflict.fastener_overlap {
+            format!(
+                "Exposed weight bay '{}' fastener bores intersect the recessed battery pocket. \
+                 The pocket was not cut.",
+                conflict.weight_id
+            )
+        } else if conflict.exposed {
+            format!(
+                "The recessed battery pocket leaves only {:.2} mm of floor web above \
+                 exposed weight bay '{}'; {:.2} mm is required. The pocket was not cut.",
+                conflict.remaining_web_mm, conflict.weight_id, conflict.required_mm
+            )
+        } else {
+            format!(
+                "The recessed battery pocket overlaps weight bay '{}'; review the \
+                 underside layout. The pocket was not cut.",
+                conflict.weight_id
+            )
+        };
+        diagnostics.push(case_finding(
+            "mechanical:battery-weight-overlap",
+            Severity::Error,
+            message,
+            vec!["battery".into(), format!("weight:{}", conflict.weight_id)],
+        ));
+    }
+    for conflict in &badge_conflicts {
+        let message = if conflict.remaining_web_mm.is_finite() && conflict.remaining_web_mm <= 0.0 {
+            format!(
+                "Bottom badge '{}' breaks into the recessed battery pocket ({:.2} mm web; \
+                 {:.2} mm is required). The pocket was not cut.",
+                conflict.badge_id, conflict.remaining_web_mm, conflict.required_mm
+            )
+        } else if conflict.remaining_web_mm.is_finite() {
+            format!(
+                "The recessed battery pocket leaves only {:.2} mm of floor web above bottom \
+                 badge '{}'; {:.2} mm is required. The pocket was not cut.",
+                conflict.remaining_web_mm, conflict.badge_id, conflict.required_mm
+            )
+        } else {
+            format!(
+                "Bottom badge '{}' overlaps the recessed battery pocket. The pocket was not cut.",
+                conflict.badge_id
+            )
+        };
+        diagnostics.push(case_finding(
+            "mechanical:battery-badge-overlap",
+            Severity::Error,
+            message,
+            vec!["battery".into(), format!("badge:{}", conflict.badge_id)],
+        ));
+    }
+    if cnc_blocked || !weight_conflicts.is_empty() || !badge_conflicts.is_empty() {
         return;
     }
     let body = &mut bodies[index].body;

@@ -406,6 +406,12 @@ pub enum BatteryBlockReason {
     WeightOverlap {
         weight_id: String,
         exposed: bool,
+        fastener_overlap: bool,
+        remaining_web_mm: f64,
+        required_mm: f64,
+    },
+    BadgeOverlap {
+        badge_id: String,
         remaining_web_mm: f64,
         required_mm: f64,
     },
@@ -710,12 +716,55 @@ pub fn flat_floor_pocket_gain_mm(config: &MechanicalConfiguration) -> f64 {
     (slab - flat_floor_pocket_target_floor_mm(config)).max(0.0)
 }
 
+pub const WEIGHT_FASTENER_INSET_MM: f64 = 4.0;
+pub const WEIGHT_FASTENER_HOLE_DIAMETER_MM: f64 = 2.2;
+pub const WEIGHT_FASTENER_CORNERS: [(f64, f64); 4] =
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlatFloorWeightConflict {
     pub weight_id: String,
     pub exposed: bool,
+    pub fastener_overlap: bool,
     pub remaining_web_mm: f64,
     pub required_mm: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatFloorBadgeConflict {
+    pub badge_id: String,
+    pub remaining_web_mm: f64,
+    pub required_mm: f64,
+}
+
+/// Shared XY centers `(corner_index, center)` for weight-bay fasteners,
+/// filtering corners that fall outside `outer_contours` (matching `compile_weights`).
+pub fn weight_fastener_centers(
+    spec: &WeightBaySpec,
+    frame_center: Vec2,
+    outer_contours: &[Contour],
+) -> Vec<(usize, Vec2)> {
+    let center = Vec2 {
+        x: frame_center.x + spec.offset.x,
+        y: frame_center.y + spec.offset.y,
+    };
+    let inset_x = WEIGHT_FASTENER_INSET_MM.min(spec.width / 4.0);
+    let inset_y = WEIGHT_FASTENER_INSET_MM.min(spec.depth / 4.0);
+    WEIGHT_FASTENER_CORNERS
+        .into_iter()
+        .enumerate()
+        .filter_map(|(corner, (sx, sy))| {
+            let at = Vec2 {
+                x: center.x + sx * (spec.width / 2.0 - inset_x),
+                y: center.y + sy * (spec.depth / 2.0 - inset_y),
+            };
+            if outer_contours.is_empty() || inside_outline(at, outer_contours) {
+                Some((corner, at))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Shared CNC-filleted battery pocket boundary used by solver validation,
@@ -761,11 +810,19 @@ pub fn flat_floor_weight_conflicts(
     datums: &EnclosureDatums,
     pocket_points: &[Vec2],
     frame_center: Vec2,
+    outer_contours: &[Contour],
     min_pocket_floor_mm: f64,
 ) -> Vec<FlatFloorWeightConflict> {
     if pocket_points.is_empty() || !frame_center.is_finite() {
         return Vec::new();
     }
+    let min_bore_web = dfm::bottom_rules(config).map_or(0.0, |r| r.min_web.0);
+    let bore_radius = WEIGHT_FASTENER_HOLE_DIAMETER_MM / 2.0;
+    let fastener_threshold = if min_bore_web > 0.0 {
+        bore_radius + min_bore_web - 1e-6
+    } else {
+        bore_radius + 1e-6
+    };
     let mut conflicts = Vec::new();
     for spec in &config.attachments.weights {
         if ![spec.width, spec.depth, spec.thickness]
@@ -785,31 +842,131 @@ pub fn flat_floor_weight_conflicts(
             y: frame_center.y + spec.offset.y + p.y,
         })
         .collect();
-        if !overlaps(pocket_points, &weight) {
-            continue;
-        }
+        let rect_overlaps = overlaps(pocket_points, &weight);
         if !spec.exposed {
-            conflicts.push(FlatFloorWeightConflict {
-                weight_id: spec.id.clone(),
-                exposed: false,
-                remaining_web_mm: 0.0,
-                required_mm: min_pocket_floor_mm,
-            });
+            if rect_overlaps {
+                conflicts.push(FlatFloorWeightConflict {
+                    weight_id: spec.id.clone(),
+                    exposed: false,
+                    fastener_overlap: false,
+                    remaining_web_mm: 0.0,
+                    required_mm: min_pocket_floor_mm,
+                });
+            }
             continue;
         }
+        let fastener_overlap = weight_fastener_centers(spec, frame_center, outer_contours)
+            .into_iter()
+            .any(|(_, at)| {
+                polygon_contains(pocket_points, at)
+                    || point_ring_distance(at, pocket_points) < fastener_threshold
+            });
         let max_pocket_depth = (datums.bottom_thickness - 0.8).max(0.4);
         let weight_depth = spec.thickness.min(max_pocket_depth);
         let remaining_web_mm = datums.battery_z - (datums.bottom_z + weight_depth);
-        if !remaining_web_mm.is_finite() || remaining_web_mm < min_pocket_floor_mm - 1e-6 {
+        let thin_web = rect_overlaps
+            && (!remaining_web_mm.is_finite() || remaining_web_mm < min_pocket_floor_mm - 1e-6);
+        if fastener_overlap || thin_web {
             conflicts.push(FlatFloorWeightConflict {
                 weight_id: spec.id.clone(),
                 exposed: true,
+                fastener_overlap,
+                remaining_web_mm: if rect_overlaps {
+                    remaining_web_mm
+                } else {
+                    f64::INFINITY
+                },
+                required_mm: min_pocket_floor_mm,
+            });
+        }
+    }
+    conflicts
+}
+
+/// Shared flat-bottom underside badge conflict check used identically by
+/// `solve_battery_fit` and `compilers::sculpting::apply_flat_floor_battery_pocket`.
+pub fn flat_floor_badge_conflicts(
+    config: &MechanicalConfiguration,
+    datums: &EnclosureDatums,
+    pocket_points: &[Vec2],
+    frame_center: Vec2,
+    min_pocket_floor_mm: f64,
+) -> Vec<FlatFloorBadgeConflict> {
+    if pocket_points.is_empty() || !frame_center.is_finite() {
+        return Vec::new();
+    }
+    let mut conflicts = Vec::new();
+    for spec in &config.attachments.badges {
+        if spec.side != AttachmentSide::Bottom
+            || ![spec.width, spec.height, spec.thickness]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0)
+            || !spec.offset.is_finite()
+        {
+            continue;
+        }
+        let badge: Vec<Vec2> = centered_rect(Vec2 {
+            x: spec.width,
+            y: spec.height,
+        })
+        .into_iter()
+        .map(|p| Vec2 {
+            x: frame_center.x + spec.offset.x + p.x,
+            y: frame_center.y + spec.offset.y + p.y,
+        })
+        .collect();
+        if !overlaps(pocket_points, &badge) {
+            continue;
+        }
+        // Bottom badges cut upward from `bottom_z` across full `spec.thickness`.
+        let remaining_web_mm = datums.battery_z - (datums.bottom_z + spec.thickness);
+        if !remaining_web_mm.is_finite() || remaining_web_mm < min_pocket_floor_mm - 1e-6 {
+            conflicts.push(FlatFloorBadgeConflict {
+                badge_id: spec.id.clone(),
                 remaining_web_mm,
                 required_mm: min_pocket_floor_mm,
             });
         }
     }
     conflicts
+}
+
+/// Validates a recessed CNC cutter pocket boundary against enclosure boundaries and
+/// mounts/closures so cutter-radius clearance expansion cannot bypass access checks.
+#[allow(clippy::too_many_arguments)]
+pub fn check_recessed_pocket_access(
+    pocket_pts: &[Vec2],
+    board_contours: &[Contour],
+    base_board_contours: Option<&[Contour]>,
+    outer_contours: &[Contour],
+    mounts: &[Mount],
+    closure_mounts: &[Mount],
+    gasket_mode: bool,
+    findings: &mut Vec<BatteryFitFinding>,
+) {
+    if pocket_pts.len() < 3 {
+        return;
+    }
+    let boundary_breach = !polygon_within_contours(pocket_pts, board_contours)
+        || (gasket_mode
+            && base_board_contours.is_some_and(|base| !polygon_within_contours(pocket_pts, base)))
+        || (!outer_contours.is_empty() && !polygon_within_contours(pocket_pts, outer_contours));
+    if boundary_breach
+        && !findings
+            .iter()
+            .any(|f| matches!(f.reason, BatteryBlockReason::CableContainment))
+    {
+        findings.push(BatteryBlockReason::CableContainment.into());
+    }
+    for m in mounts.iter().chain(closure_mounts) {
+        if mount_hits_battery_access(pocket_pts, m)
+            && !findings
+                .iter()
+                .any(|f| matches!(&f.reason, BatteryBlockReason::MountOverlap(id) if id == &m.id))
+        {
+            findings.push(BatteryBlockReason::MountOverlap(m.id.clone()).into());
+        }
+    }
 }
 
 // Use the same sampled cutter path as sculpting/wedge. A strict CNC fillet
@@ -872,6 +1029,18 @@ fn wedge(
     let mut pose = None;
     let mut pocket_floor_stock_mm = None;
     if let Some((b, p)) = pocket {
+        if dfm::cavity_corner_radius(ctx.config, "bottom", d.floor_z - d.battery_z).is_some() {
+            check_recessed_pocket_access(
+                &p,
+                ctx.board_contours,
+                ctx.base_board_contours,
+                ctx.outer_contours,
+                ctx.mounts,
+                ctx.closure_mounts,
+                ctx.gasket_mode,
+                findings,
+            );
+        }
         let stock = if d.battery_sloped {
             let cap =
                 (ceiling - plane.sloped_battery_top_offset(b) - plane.height_at(b.at)) * plane.cos;
@@ -1114,7 +1283,10 @@ pub fn solve_battery_fit(
                 .into(),
             );
         }
-        if !c.attachments.weights.is_empty() {
+        let needs_cnc_check =
+            dfm::cavity_corner_radius(c, "bottom", d.floor_z - d.battery_z).is_some();
+        if needs_cnc_check || !c.attachments.weights.is_empty() || !c.attachments.badges.is_empty()
+        {
             let (_, pocket_pts) = build_battery_pocket_geometry(
                 c,
                 "bottom",
@@ -1123,6 +1295,18 @@ pub fn solve_battery_fit(
                 None,
                 d.floor_z - d.battery_z,
             );
+            if needs_cnc_check {
+                check_recessed_pocket_access(
+                    &pocket_pts,
+                    ctx.board_contours,
+                    ctx.base_board_contours,
+                    ctx.outer_contours,
+                    ctx.mounts,
+                    ctx.closure_mounts,
+                    ctx.gasket_mode,
+                    &mut findings,
+                );
+            }
             let (lo, hi) = ctx
                 .frame_bounds
                 .unwrap_or_else(|| contour_bounds(ctx.outer_contours));
@@ -1135,12 +1319,30 @@ pub fn solve_battery_fit(
                 &d,
                 &pocket_pts,
                 frame_center,
+                ctx.outer_contours,
                 ctx.min_pocket_floor_mm,
             ) {
                 findings.push(
                     BatteryBlockReason::WeightOverlap {
                         weight_id: conflict.weight_id,
                         exposed: conflict.exposed,
+                        fastener_overlap: conflict.fastener_overlap,
+                        remaining_web_mm: conflict.remaining_web_mm,
+                        required_mm: conflict.required_mm,
+                    }
+                    .into(),
+                );
+            }
+            for conflict in flat_floor_badge_conflicts(
+                c,
+                &d,
+                &pocket_pts,
+                frame_center,
+                ctx.min_pocket_floor_mm,
+            ) {
+                findings.push(
+                    BatteryBlockReason::BadgeOverlap {
+                        badge_id: conflict.badge_id,
                         remaining_web_mm: conflict.remaining_web_mm,
                         required_mm: conflict.required_mm,
                     }
@@ -2032,27 +2234,217 @@ mod tests {
                 if weight_id == "w-exp-thin" && (*remaining_web_mm - 0.2).abs() < 1e-6
         )));
 
-        let mut thick_exposed_cfg = fdm_cfg.clone();
-        thick_exposed_cfg.bottom_thickness = 3.5;
-        thick_exposed_cfg.attachments.weights.push(WeightBaySpec {
-            id: "w-exp-ok".into(),
-            name: "Exposed Thick Web".into(),
+        // Narrow exposed weight whose fasteners hit the pocket must fail even with thick web.
+        let mut narrow_exposed_cfg = fdm_cfg.clone();
+        narrow_exposed_cfg.bottom_thickness = 3.5;
+        narrow_exposed_cfg.attachments.weights.push(WeightBaySpec {
+            id: "w-exp-fastener".into(),
+            name: "Exposed Fastener Hit".into(),
             exposed: true,
             width: 24.0,
             depth: 16.0,
             thickness: 0.8,
             offset: Vec2 { x: 0.0, y: 0.0 },
         });
-        // `floor_z = -2.0`, `pcb_bottom = -1.6`, 2.0 mm cell -> `battery_z = -3.6`,
-        // leaving 3.5 - 1.6 = 1.9 mm floor stock and 1.1 mm web over the 0.8 mm weight.
         let mut partial_cell = cell.clone();
         partial_cell.size.z = 2.0;
+        let fastener_hit = solve_battery_fit(
+            &context(&narrow_exposed_cfg, &board),
+            Some(&partial_cell),
+            &map,
+        );
+        assert!(
+            fastener_hit.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::WeightOverlap {
+                    weight_id,
+                    exposed: true,
+                    fastener_overlap: true,
+                    ..
+                } if weight_id == "w-exp-fastener"
+            )),
+            "{:?}",
+            fastener_hit.findings
+        );
+
+        // Wide exposed weight with corner fasteners outside the pocket and >= 1.0 mm web passes.
+        let mut wide_exposed_cfg = fdm_cfg.clone();
+        wide_exposed_cfg.bottom_thickness = 3.5;
+        wide_exposed_cfg.attachments.weights.push(WeightBaySpec {
+            id: "w-exp-ok".into(),
+            name: "Exposed Thick Web Wide".into(),
+            exposed: true,
+            width: 60.0,
+            depth: 40.0,
+            thickness: 0.8,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        // `floor_z = -2.0`, `pcb_bottom = -1.6`, 2.0 mm cell -> `battery_z = -3.6`,
+        // leaving 3.5 - 1.6 = 1.9 mm floor stock and 1.1 mm web over the 0.8 mm weight,
+        // with corner fasteners at (34|86, 19|51) clear of the centered cell pocket.
         let ok_res = solve_battery_fit(
-            &context(&thick_exposed_cfg, &board),
+            &context(&wide_exposed_cfg, &board),
             Some(&partial_cell),
             &map,
         );
         assert!(ok_res.recessed_in_floor);
         assert!(ok_res.findings.is_empty(), "{:?}", ok_res.findings);
+
+        // 6. Bottom badge breakthrough and thin-web conflict checks; sufficient-web, disjoint, and top badges pass.
+        let mut break_badge_cfg = fdm_cfg.clone();
+        break_badge_cfg.attachments.badges.push(BadgeSpec {
+            id: "b-break".into(),
+            name: "Bottom Breakthrough Badge".into(),
+            side: AttachmentSide::Bottom,
+            width: 24.0,
+            height: 16.0,
+            thickness: 1.5, // leaves 1.2 - 1.5 = -0.3 mm web
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        let break_hit = solve_battery_fit(&context(&break_badge_cfg, &board), Some(&cell), &map);
+        assert!(
+            break_hit.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::BadgeOverlap {
+                    badge_id,
+                    remaining_web_mm,
+                    ..
+                } if badge_id == "b-break" && (*remaining_web_mm - (-0.3)).abs() < 1e-6
+            )),
+            "{:?}",
+            break_hit.findings
+        );
+
+        let mut thin_badge_cfg = fdm_cfg.clone();
+        thin_badge_cfg.attachments.badges.push(BadgeSpec {
+            id: "b-thin".into(),
+            name: "Bottom Thin-Web Badge".into(),
+            side: AttachmentSide::Bottom,
+            width: 24.0,
+            height: 16.0,
+            thickness: 0.6, // leaves 1.2 - 0.6 = 0.6 mm < 1.0 mm required
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        let thin_hit = solve_battery_fit(&context(&thin_badge_cfg, &board), Some(&cell), &map);
+        assert!(
+            thin_hit.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::BadgeOverlap {
+                    badge_id,
+                    remaining_web_mm,
+                    ..
+                } if badge_id == "b-thin" && (*remaining_web_mm - 0.6).abs() < 1e-6
+            )),
+            "{:?}",
+            thin_hit.findings
+        );
+
+        let mut ok_badge_cfg = fdm_cfg.clone();
+        ok_badge_cfg.bottom_thickness = 3.5;
+        ok_badge_cfg.attachments.badges.push(BadgeSpec {
+            id: "b-ok".into(),
+            name: "Bottom Thick-Web Badge".into(),
+            side: AttachmentSide::Bottom,
+            width: 24.0,
+            height: 16.0,
+            thickness: 0.5, // leaves 1.9 - 0.5 = 1.4 mm >= 1.0 mm
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        ok_badge_cfg.attachments.badges.push(BadgeSpec {
+            id: "b-disjoint".into(),
+            name: "Bottom Disjoint Badge".into(),
+            side: AttachmentSide::Bottom,
+            width: 10.0,
+            height: 10.0,
+            thickness: 1.5,
+            offset: Vec2 { x: 45.0, y: 0.0 },
+        });
+        ok_badge_cfg.attachments.badges.push(BadgeSpec {
+            id: "b-top".into(),
+            name: "Top Overlapping Badge".into(),
+            side: AttachmentSide::Top,
+            width: 24.0,
+            height: 16.0,
+            thickness: 1.5,
+            offset: Vec2 { x: 0.0, y: 0.0 },
+        });
+        let badge_ok_res =
+            solve_battery_fit(&context(&ok_badge_cfg, &board), Some(&partial_cell), &map);
+        assert!(
+            badge_ok_res.findings.is_empty(),
+            "{:?}",
+            badge_ok_res.findings
+        );
+
+        // 7. Strict CNC cutter expansion validates mounts & boundaries on flat-floor and wedge pockets.
+        let mut cnc_cell = cell.clone();
+        cnc_cell.size = Vec3 {
+            x: 30.0,
+            y: 20.0,
+            z: 6.0,
+        };
+        cnc_cell.at = Vec2 { x: 60.0, y: 35.0 };
+        cnc_cell.cable_exit = Vec2 { x: 75.0, y: 35.0 };
+        cnc_cell.recess_in_floor = true;
+        cnc_cell.recess_in_wedge = true;
+
+        let mut cnc_cfg = fdm_cfg.clone();
+        cnc_cfg.method = PlateMethod::Cnc;
+        let mut cnc_proc =
+            super::super::profiles::default_layer_process("bottom", PlateMethod::Cnc, 3.0);
+        cnc_proc.profile = Some(ManufacturingProcessProfile::JlcCncMetal);
+        cnc_proc.material = ManufacturingProcessProfile::JlcCncMetal.material_options()[0].into();
+        cnc_cfg.part_processes = Some(vec![cnc_proc]);
+
+        // Unexpanded edge y = 45.3; CNC expanded (r = 1.5 mm -> clearance ~0.7213 mm) y = 45.7213.
+        // Mount at y = 47.0 with r = 1.5 mm reaches down to y = 45.5 -> misses keepout, hits CNC pocket.
+        let annulus_mount = [Mount {
+            id: "cnc-annulus".into(),
+            at: Vec2 { x: 60.0, y: 47.0 },
+            kind: MountKind::Hole,
+            hole_diameter: 3.0,
+            boss_diameter: None,
+            height: None,
+        }];
+        let mut cnc_flat_ctx = context(&cnc_cfg, &board);
+        cnc_flat_ctx.mounts = &annulus_mount;
+        let cnc_flat_hit = solve_battery_fit(&cnc_flat_ctx, Some(&cnc_cell), &map);
+        assert!(
+            cnc_flat_hit.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::MountOverlap(id) if id == "cnc-annulus"
+            )),
+            "{:?}",
+            cnc_flat_hit.findings
+        );
+
+        let mut cnc_wedge_cfg = cnc_cfg.clone();
+        cnc_wedge_cfg.exterior_profile.typing_angle_deg = 6.0;
+        let mut cnc_wedge_ctx = context(&cnc_wedge_cfg, &board);
+        cnc_wedge_ctx.mounts = &annulus_mount;
+        let cnc_wedge_hit = solve_battery_fit(&cnc_wedge_ctx, Some(&cnc_cell), &map);
+        assert!(
+            cnc_wedge_hit.findings.iter().any(|f| matches!(
+                &f.reason,
+                BatteryBlockReason::MountOverlap(id) if id == "cnc-annulus"
+            )),
+            "{:?}",
+            cnc_wedge_hit.findings
+        );
+
+        // Near-edge cell: keepout y_max = 59.5 + 10 + 0.3 = 69.8 <= 70.0 (valid unexpanded),
+        // but CNC pocket y_max = 59.5 + 10 + 0.7213 = 70.2213 > 70.0 (breaches boundary).
+        let mut edge_cell = cnc_cell.clone();
+        edge_cell.at = Vec2 { x: 60.0, y: 59.5 };
+        edge_cell.cable_exit = Vec2 { x: 75.0, y: 59.5 };
+        let cnc_edge_hit = solve_battery_fit(&context(&cnc_cfg, &board), Some(&edge_cell), &map);
+        assert!(
+            cnc_edge_hit
+                .findings
+                .iter()
+                .any(|f| matches!(&f.reason, BatteryBlockReason::CableContainment)),
+            "{:?}",
+            cnc_edge_hit.findings
+        );
     }
 }

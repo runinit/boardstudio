@@ -230,14 +230,18 @@ flowchart TD
     while keeping the exterior bottom surface completely flat.
   - Unsupported flat sheet (`CutSheet`, `PcbFr4`) and `Sandwich` bottoms keep
     a full flat floor and emit `mechanical:battery-floor-pocket-unsupported` (`Info`).
-  - `flat_floor_weight_conflicts` (shared across `solve_battery_fit` and
-    `apply_flat_floor_battery_pocket`) blocks (`BatteryBlockReason::WeightOverlap` /
-    `mechanical:battery-weight-overlap` Error, skipping the pocket cut) whenever a
-    flat-floor pocket overlaps an internal recessed weight or leaves less than
-    `min_pocket_floor_mm` vertical web above an exposed underside weight.
-  - Strict CNC flat-floor pockets use shared `build_battery_pocket_geometry`
-    for `cavity_corner_radius` / `cavity_clearance` arc fillets, and `dfm.rs`
-    measures flat `BatteryPocket` floor stock directly from `opening.z - base`.
+  - `flat_floor_weight_conflicts` and `flat_floor_badge_conflicts` (shared across
+    `solve_battery_fit` and `apply_flat_floor_battery_pocket`) block (`BatteryBlockReason::WeightOverlap` /
+    `BadgeOverlap` -> `mechanical:battery-weight-overlap` / `mechanical:battery-badge-overlap`
+    Error, skipping the pocket cut) whenever a flat-floor pocket overlaps an
+    internal recessed weight, hits exposed-weight fastener bores (shared via
+    `weight_fastener_centers`), or leaves less than `min_pocket_floor_mm` web above
+    an exposed weight or bottom-side badge.
+  - Strict CNC flat-floor and wedge pockets use shared `build_battery_pocket_geometry`
+    for `cavity_corner_radius` / `cavity_clearance` arc fillets, validate the
+    expanded CNC cutter polygon against mounts and outline boundaries via
+    `check_recessed_pocket_access`, and `dfm.rs` measures flat `BatteryPocket` floor
+    stock directly from `opening.z - base`.
 - **Validation & Sculpting Horizontal or Sloped Battery Pocket (`mechanical-base part_geometry.rs`, `resolver.rs`, `mechanical-compilers sculpting/wedge.rs`, `cad/core/src/layered/brep3d/sloped_pocket.rs`)**:
   - `resolve_battery_space` checks positive finite dimensions, outline
     containment (`battery-containment`), cable exit (`battery-exit-containment`),

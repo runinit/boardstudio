@@ -508,6 +508,20 @@ fn check_mounts_clearances_and_bosses(
                         ),
                     }
                 }
+                BatteryBlockReason::MountOverlap(mount_id) => {
+                    issue_unique(
+                        &format!("battery-mount:{mount_id}"),
+                        "Mount overlaps the battery access or recessed pocket envelope.",
+                        vec!["battery".into(), mount_id.clone()],
+                    );
+                }
+                BatteryBlockReason::CableContainment => {
+                    issue_unique(
+                        "battery-cable-containment",
+                        "Battery cable or recessed pocket clearance envelope crosses the assembly outline.",
+                        vec!["battery".into()],
+                    );
+                }
                 _ => {}
             }
         }

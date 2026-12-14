@@ -4142,6 +4142,7 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
             BatteryBlockReason::WeightOverlap {
                 weight_id: "brass".into(),
                 exposed: false,
+                fastener_overlap: false,
                 remaining_web_mm: 0.0,
                 required_mm: 1.0,
             },
@@ -4151,10 +4152,37 @@ fn battery_placement_summary_covers_all_plan_09_1d_states_and_preserves_sandwich
             BatteryBlockReason::WeightOverlap {
                 weight_id: "brass-exp".into(),
                 exposed: true,
+                fastener_overlap: false,
                 remaining_web_mm: 0.4,
                 required_mm: 1.0,
             },
             "Weight bay brass-exp web too thin · move battery",
+        ),
+        (
+            BatteryBlockReason::WeightOverlap {
+                weight_id: "brass-bolt".into(),
+                exposed: true,
+                fastener_overlap: true,
+                remaining_web_mm: 1.4,
+                required_mm: 1.0,
+            },
+            "Weight bay brass-bolt fasteners hit pocket · move battery",
+        ),
+        (
+            BatteryBlockReason::BadgeOverlap {
+                badge_id: "emblem-deep".into(),
+                remaining_web_mm: -0.3,
+                required_mm: 1.2,
+            },
+            "Bottom badge emblem-deep breaks into pocket · move battery",
+        ),
+        (
+            BatteryBlockReason::BadgeOverlap {
+                badge_id: "emblem-thin".into(),
+                remaining_web_mm: 0.4,
+                required_mm: 1.2,
+            },
+            "Bottom badge emblem-thin web too thin · move battery",
         ),
     ] {
         let mut fit = base_fit.clone();

@@ -755,11 +755,19 @@ fn project_battery_conflict(
             BatteryBlockReason::WeightOverlap {
                 weight_id,
                 exposed,
+                fastener_overlap,
                 remaining_web_mm,
                 required_mm,
             } => {
                 covered_blockers.insert(format!("weight:{weight_id}"));
-                let (headline, detail) = if *exposed && remaining_web_mm.is_finite() {
+                let (headline, detail) = if *fastener_overlap {
+                    (
+                        format!("Weight bay {weight_id} fasteners hit pocket · move battery"),
+                        format!(
+                            "Exposed weight bay '{weight_id}' fastener bores intersect the recessed battery pocket."
+                        ),
+                    )
+                } else if *exposed && remaining_web_mm.is_finite() {
                     (
                         format!("Weight bay {weight_id} web too thin · move battery"),
                         format!(
@@ -770,6 +778,36 @@ fn project_battery_conflict(
                     (
                         format!("Weight bay {weight_id} overlaps pocket · move battery"),
                         format!("Recessed battery pocket overlaps weight bay '{weight_id}'."),
+                    )
+                };
+                push_unique(&mut headlines, headline);
+                push_unique(&mut detail_lines, detail);
+            }
+            BatteryBlockReason::BadgeOverlap {
+                badge_id,
+                remaining_web_mm,
+                required_mm,
+            } => {
+                covered_blockers.insert(format!("badge:{badge_id}"));
+                let (headline, detail) = if remaining_web_mm.is_finite() && *remaining_web_mm <= 0.0
+                {
+                    (
+                        format!("Bottom badge {badge_id} breaks into pocket · move battery"),
+                        format!(
+                            "Floor pocket breaks through bottom badge '{badge_id}' (needs {required_mm:.1} mm solid web)."
+                        ),
+                    )
+                } else if remaining_web_mm.is_finite() {
+                    (
+                        format!("Bottom badge {badge_id} web too thin · move battery"),
+                        format!(
+                            "Floor pocket leaves only {remaining_web_mm:.2} mm web above bottom badge '{badge_id}' (needs {required_mm:.1} mm)."
+                        ),
+                    )
+                } else {
+                    (
+                        format!("Bottom badge {badge_id} overlaps pocket · move battery"),
+                        format!("Recessed battery pocket overlaps bottom badge '{badge_id}'."),
                     )
                 };
                 push_unique(&mut headlines, headline);

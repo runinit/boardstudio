@@ -1068,32 +1068,120 @@ fn clip_plane_typing_angle_recessed_rotated_battery_pocket() {
 
 #[test]
 fn flat_floor_recessed_filleted_battery_pocket_roundtrips_stl_and_step() {
-    let model = ops_model(vec![
+    let fine = ExportMeshOptions {
+        deflection_mm: 0.0002,
+        angular_rad: 0.04,
+    };
+    let base_ops = vec![
         extrude("outer", exact_rect(0.0, 0.0, 100.0, 60.0), 0.0, 20.0),
         subtract_prism("cavity", exact_rect(6.0, 6.0, 94.0, 54.0), 3.0, 20.0),
-        boardstudio_contracts::BodyOp::SubtractPrism {
-            id: "battery-pocket".into(),
-            ring: exact_rounded_rect(35.0, 20.0, 65.0, 40.0, 1.5),
-            z_min: 1.2,
-            z_max: 3.0,
-            semantic: Some(FeatureSemantic::BatteryPocket),
-        },
-    ]);
-    let (top, faces) = model.shells().next().expect("flat battery pocket shell");
-    let volume = crate::layered::brep::shell_signed_volume(top, faces).expect("exact volume");
+    ];
+    let base = ops_model(base_ops.clone());
+    let (_, base_stl) = crate::export::export_stl_with_report(&base, fine).unwrap();
+    let (_, base_faces) = base.shells().next().expect("baseline flat tray shell");
+    let base_face_count = base_faces.len();
+    let base_exact_vol = exact_volume(&base);
     assert!(
-        volume > 0.0,
-        "flat-floor battery pocket solid must stay positive"
+        !base_faces.iter().any(|face| {
+            matches!(
+                face.support,
+                crate::layered::brep::Support::Plane { origin, u, v }
+                    if (origin.z - 1.2).abs() < 1e-6 && u.z.abs() < 1e-9 && v.z.abs() < 1e-9
+            )
+        }),
+        "baseline tray must have no planar face at pocket floor z=1.2"
     );
-    let (stl, step, _) = assert_stl_and_step_roundtrip(
-        &model,
-        ExportMeshOptions::default(),
+
+    let mut pocket_ops = base_ops;
+    pocket_ops.push(boardstudio_contracts::BodyOp::SubtractPrism {
+        id: "battery-pocket".into(),
+        ring: exact_rounded_rect(35.0, 20.0, 65.0, 40.0, 1.5),
+        z_min: 1.2,
+        z_max: 3.0,
+        semantic: Some(FeatureSemantic::BatteryPocket),
+    });
+    let with_pocket = ops_model(pocket_ops);
+    let (_, pocket_faces) = with_pocket
+        .shells()
+        .next()
+        .expect("flat battery pocket shell");
+    let pocket_exact_vol = exact_volume(&with_pocket);
+
+    let r = 1.5_f64;
+    let pocket_area = 30.0 * 20.0 - (4.0 - std::f64::consts::PI) * r * r;
+    let expected_removed = pocket_area * (3.0 - 1.2);
+    assert!(
+        ((base_exact_vol - pocket_exact_vol) - expected_removed).abs() < 1e-4,
+        "exact B-rep volume removed {} != {expected_removed}",
+        base_exact_vol - pocket_exact_vol
+    );
+    // 1 pocket floor + 4 planar side walls + 4 cylindrical corner fillets.
+    assert_eq!(pocket_faces.len(), base_face_count + 9);
+    let pocket_floor_faces = pocket_faces
+        .iter()
+        .filter(|face| {
+            matches!(
+                face.support,
+                crate::layered::brep::Support::Plane { origin, u, v }
+                    if (origin.z - 1.2).abs() < 1e-6 && u.z.abs() < 1e-9 && v.z.abs() < 1e-9
+            )
+        })
+        .count();
+    assert_eq!(
+        pocket_floor_faces, 1,
+        "expected exactly one planar pocket floor face at z=1.2"
+    );
+    let fillet_walls = pocket_faces
+        .iter()
+        .filter(|face| {
+            matches!(
+                face.support,
+                crate::layered::brep::Support::Round {
+                    origin,
+                    axis,
+                    lower: [t0, r0],
+                    upper: [t1, r1],
+                    ..
+                } if axis.z.abs() > 0.99
+                    && (origin.z + t0 - 1.2).abs() < 1e-6
+                    && (origin.z + t1 - 3.0).abs() < 1e-6
+                    && (r0 - 1.5).abs() < 1e-6
+                    && (r1 - 1.5).abs() < 1e-6
+            )
+        })
+        .count();
+    assert_eq!(
+        fillet_walls, 4,
+        "expected 4 vertical r=1.5 mm cylindrical corner walls over z=1.2..3.0"
+    );
+
+    let (stl, step, imported) = assert_stl_and_step_roundtrip(
+        &with_pocket,
+        fine,
         1,
         Some([[0.0, 0.0, 0.0], [100.0, 60.0, 20.0]]),
-        None,
+        Some(base_face_count + 9),
     );
-    assert!(stl.volume_cm3 > 0.0);
-    assert!(!step.is_empty(), "STEP export must be non-empty");
+    let actual_removed_stl = (base_stl.volume_cm3 - stl.volume_cm3) * 1000.0;
+    assert!(
+        (actual_removed_stl - expected_removed).abs() < 0.05,
+        "STL removed volume {actual_removed_stl} != {expected_removed}"
+    );
+    assert!(
+        imported.accuracy().mesh_closed_oriented,
+        "re-imported STEP mesh must be closed and oriented"
+    );
+    assert_eq!(
+        imported
+            .source_faces()
+            .iter()
+            .filter(|face| face.support_kind == "CYLINDRICAL_SURFACE")
+            .count(),
+        4,
+        "re-imported STEP must preserve the 4 cylindrical corner fillet walls"
+    );
+    assert!(step.contains("CYLINDRICAL_SURFACE("));
+    assert!(step.contains("CIRCLE("));
 }
 
 #[test]
