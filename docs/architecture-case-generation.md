@@ -133,14 +133,39 @@ flowchart TD
     `boardstudio-core-electronics` (`core/crates/electronics/`).
   - `Stabilizer`, `ExistingHardware` (mounts/bosses/supports), `PortAccessCorridor`,
     `KeycapEnvelope`, and `BatteryAndCable`.
+  - **Typed obstacle purpose classification (`model/mechanical.rs`, `part_geometry.rs`, `keepouts.rs`, `battery_fit.rs`)**:
+    Every `Keepout` and `LiveKeepout` carries `purpose: ObstaclePurpose`
+    (`Stackable`, default `Protected`, or `Unknown(UnknownObstacleReason::{MissingGeometry, AmbiguousPurpose, UnverifiedAccess})`):
+    - `HotswapSocket` and `SwitchPin` default to `Stackable`.
+    - `ComponentBody` with missing 3D height (`courtyard_only`) maps to
+      `Unknown(MissingGeometry)`; known envelopes classify via
+      `classify_component_body_purpose`: `Connector`/`Encoder`/`Utility`,
+      `input_profile`, and physical bottom-facing `TopInterface` entries
+      (`(Front, TopInterfaceFace::Bottom) | (Back, TopInterfaceFace::Top)`,
+      which also register protected `PortAccessCorridor` keepouts) stay
+      `Protected`; explicit `MechanicalPartProfile::underside_purpose` overrides
+      when not already protected; unported `Passive` parts without access interfaces
+      map to `Stackable`; `Controller`/`Switch` default to `Protected`; unclassified
+      `Custom` maps to `Unknown(AmbiguousPurpose)`. Unqualified `ModuleVolume`
+      entries map to `Unknown(UnverifiedAccess)`.
+    - Lowering a battery below `Stackable` undersides (`battery_ceiling_z` + recheck
+      against `collision_z_band`) never bypasses a `Protected` underside obstacle or
+      access corridor (`is_protected_underside_access`), excludes `Unknown` obstacles
+      from placement/evaluation, and stays in parity across `solve_battery_fit`,
+      `PlacementEvaluator`, and `mechanical-compilers/resolve.rs` (including
+      gasket downward travel).
 
 ### 3. Battery Placement, Yaw Rotation & Compound Tilt / Sloped-Bay Accounting (`mechanical-base placement.rs`, `tilt.rs`, `datums.rs`, `mechanical-compilers sculpting/wedge.rs`)
 - **Yaw, tenting & sloped-bay configuration (`model/enclosure.rs`, `model/mechanical.rs`, `part_geometry.rs`)**:
   - `ExteriorProfileSpec` adds `tenting_angle_deg` (valid range `[-20°, 20°]`, `0.0`
-    omitted in v10 JSON): positive values raise the right (`+X`) edge off the desk
+    omitted in v10 JSON) and optional `max_height_mm: Option<f64>` (finite positive
+    millimetres, omitted when `None` under backward-compatible format v10 with no
+    format bump): positive tenting values raise the right (`+X`) edge off the desk
     (underside drops toward `+X`); negative values raise the left (`-X`) edge
     (underside drops toward `-X`). `mirrored-half` negates `tenting_angle_deg` so
-    mirrored split halves tent symmetrically inward.
+    mirrored split halves tent symmetrically inward, while `SharedEnclosureSpec`
+    shares `exterior_profile` (including `max_height_mm`) across `Pair`-owned
+    halves and scopes it per half under `Local` ownership.
   - `MechanicalBattery` stores optional `angle_deg` (`0.0` omitted in v10 JSON),
     `recess_in_wedge` (`true` omitted in v10 JSON), and `follow_underside` (`false`
     omitted in v10 JSON), with yaw normalized into `(-180°, 180°]` by
@@ -258,9 +283,30 @@ flowchart TD
   `renderer/src/wasm/scene.rs` renders the posed (3D rigid `Pose3` `Mat4` with
   world-Z exploded view offset) or yaw-rotated 4-part LiPo pouch, seal strip,
   cable lead, and JST connector.
+  - **Canonical enclosure height & optional `max_height_mm` (`battery_fit.rs`, `resolve.rs`, `edit/height_limit.rs`)**:
+    - `MechanicalAssembly.enclosure_height_mm` and `enclosure_z_span` record total
+      assembled vertical extent `(top - bottom)` in board coordinates across
+      compiled structural shells (`Plate`, `BottomCase`, `TopCase`, `MidLayer`),
+      including sloped wedges while excluding keys, weights, exploded offsets,
+      ghosts, and viewport transforms. `solve_battery_fit` computes the exact same
+      metric during live drags (`solve_battery_free_height_mm` for the battery-free
+      baseline). When resolved shell height diverges from the sum of positive
+      stack rows (`> 0.05 mm`), the Case inspector labels `"Stack thickness"`
+      separately from `"Case height"`.
+    - When `ExteriorProfileSpec::max_height_mm` is set, edits exceeding `limit + 1e-6`
+      on any affected half are rejected by `edit/height_limit.rs` (naming the minimum
+      required height and limiting half on split pairs), `resolve.rs` emits
+      `mechanical:enclosure-max-height` (`Error`, withholding `PreparedCaseAssemblyIR`),
+      and live drags emit `BatteryBlockReason::ExceedsMaxHeight` blocking Apply.
+    - **Partial-repair policy**: imported or loaded over-limit documents stay
+      inspectable and repairable — unrelated non-worsening edits, strict height
+      reductions, and raising/clearing `max_height_mm` are allowed even while still
+      over limit, whereas worsening height or tightening an already-violated cap is
+      rejected (live battery drags remain blocked until `<= limit + 1e-6`).
 - In `web/crates/case`, `ExteriorProfileSection` (`mechanical_settings/exterior_profile.rs`)
   exposes `"Tenting angle"` (`[-20°, 20°]`, presets `-10°`, `-5°`, `Flat 0°`, `+5°`,
-  `+10°`), and `BatteryBody` (`mechanical_settings/sections.rs`) exposes
+  `+10°`) and `"Limit maximum height"` (`max_height_mm` + resolved total and
+  near-boundary violation precision), and `BatteryBody` (`mechanical_settings/sections.rs`) exposes
   `MechanicalDimension::BatteryAngle` (`"°"`), the `"Recess into sloped underside"`
   toggle (`SetBatteryRecessInWedge`) whenever typing or tenting tilt is active, and
   the conditional `"Follow underside slope"` toggle (`SetBatteryFollowUnderside`)
