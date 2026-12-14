@@ -8,9 +8,10 @@ use boardstudio_core_mechanical::mechanical::change::{
     BatteryChange, GasketSupportChange, MountChange, OpeningChange, PartMountingChange,
 };
 use boardstudio_model::model::{
-    BATTERY_PRESETS, CaseClosureSpec, ClosureMount, EnclosureArchitecture, Vec3,
+    BATTERY_PRESETS, BatteryPlacement, CaseClosureSpec, ClosureMount, EnclosureArchitecture, Vec3,
 };
 use boardstudio_web_runtime::MechanicalPreviewPatch;
+use boardstudio_web_ui_shared::inspector_primitives::KeyValueRow;
 
 type SizeAxis = fn(&mut Vec3) -> &mut f64;
 const SIZE_X: SizeAxis = |size| &mut size.x;
@@ -87,11 +88,12 @@ pub(super) fn ConstructionSection(
             }
             Fields { editable,
                 architecture::ConstructionEditor {
-                    config,
+                    config: config.clone(),
                     send,
                     compact: false,
                     hydrated: show_secondary,
                     editable,
+                    mounts: source.part_mounting.clone(),
                 }
             }
             if source.mechanical_state == MechanicalState::Authored {
@@ -303,6 +305,7 @@ pub(super) fn OpeningsHardwareSection(
     fit_parts: Rc<[MechanicalFitPart]>,
     fit_parts_resolved: bool,
     hardware_mounts: Rc<[MountChoice]>,
+    part_mounting: Rc<[part_mounting::PartMountingRow]>,
     on_select_layer: EventHandler<String>,
     wireless_battery: Option<String>,
     editable: bool,
@@ -344,6 +347,7 @@ pub(super) fn OpeningsHardwareSection(
                 finding_key: "opening".to_owned(),
                 CaseOpeningsBody { config: config.clone(), auto_ports, editable, send }
             }
+            part_mounting::ui::PartMountingSection { rows: part_mounting, send }
             if !config.architecture.is_gasket() {
                 MountSection {
                     collection: MountCollection::Suspension,
@@ -500,6 +504,16 @@ fn BatteryBody(
                 SelectField::<Option<String>> { label: "Battery size", value: battery.preset.clone(), options: battery_size_options(),
                     on_commit: move |v| send.send(MechanicalSettingsPatch::Battery(BatteryChange::SetPreset(v))) }
                 Button { variant: ButtonVariant::Secondary, onclick: move |_| send.send(MechanicalSettingsPatch::Battery(BatteryChange::AutoPlace)), "Auto-place" }
+                // Under-controller placement mode has no battery edit yet
+                // (coordinator gap: a `BatteryChange` placement-mode variant);
+                // the accepted mode stays visible until the selector lands.
+                KeyValueRow {
+                    label: "Placement".to_owned(),
+                    value: match &battery.placement {
+                        BatteryPlacement::Manual => "Manual".to_owned(),
+                        BatteryPlacement::UnderController { part_id } => format!("Under controller {part_id}"),
+                    },
+                }
                 for (label, axis) in [("Width", SIZE_X), ("Depth", SIZE_Y), ("Height", SIZE_Z)] {
                     {number(label, "mm", SIZE, *axis(&mut battery.size.clone()), { let size = battery.size; move |value| {
                         let mut next = size;

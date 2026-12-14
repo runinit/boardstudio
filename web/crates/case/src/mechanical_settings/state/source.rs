@@ -137,7 +137,7 @@ fn project_source(
         part_mounting: configuration
             .as_ref()
             .map_or_else(Vec::new, |config| {
-                part_mounting::part_mounting_rows(effective, &config.board_id)
+                part_mounting::part_mounting_rows(effective, &config.board_id, config)
             })
             .into(),
         auto_ports: configuration

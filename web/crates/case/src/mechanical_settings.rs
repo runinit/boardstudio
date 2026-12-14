@@ -64,6 +64,8 @@ mod exterior_profile;
 pub(crate) use exterior_profile::format_cap_summary_mm;
 mod gasket;
 mod part_mounting;
+mod sandwich_top;
+mod shell_joint;
 mod tray;
 mod visual_cards;
 
@@ -441,6 +443,7 @@ fn MechanicalSettingsBody(
                     fit_parts: scene.fit_parts,
                     fit_parts_resolved: scene.fit_parts_resolved,
                     hardware_mounts: scene.hardware_mounts,
+                    part_mounting: source.part_mounting.clone(),
                     on_select_layer: state.on_select_layer,
                     wireless_battery,
                     editable,

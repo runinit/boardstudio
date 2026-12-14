@@ -1,6 +1,7 @@
 //! Parts catalogue, selected-definition editing and placement presentation.
 mod add_object_logic;
 mod assembly_editor;
+pub(crate) mod cable_access;
 use add_object_logic::{add_object_choices, add_object_groups, add_object_search_results};
 pub use boardstudio_web_catalogue::bundled::{
     generator_parameter_schema, is_generator_source, load_all_catalogue_definitions,
@@ -34,6 +35,7 @@ mod modules_catalogue_logic;
 pub use modules_catalogue::module_attachment::AttachedModuleNavigation;
 pub(crate) mod pan_zoom;
 pub(crate) mod preview;
+pub(crate) mod socket_layout;
 pub(crate) mod state;
 pub use assembly_editor::MatrixPresetId;
 use state::AssemblyCreateAction;
