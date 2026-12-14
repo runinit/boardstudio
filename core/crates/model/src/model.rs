@@ -20,10 +20,16 @@ pub use boardstudio_contracts::{
 pub use boardstudio_contracts::{
     BodyOp, BodyRole, CableAccessSpec, CableOvermoldSpec, CaseAssemblyIR, CaseBody, CaseIR,
     CasePcbCircularSupport, CasePcbDrill, CasePcbSlot, CasePcbSource, CasePcbSourceContour,
-    CasePcbSourcePrimitive, Contour, ExactRing, ExplosionGroup, FeatureSemantic, GasketContactZone,
-    McuPinPreset, MountingTabInterface, PartStackSpec, PcbSocketPreset, PortInterface, Pose3,
+    CasePcbSourcePrimitive, Contour, DecodedSocketSpec, ExactRing, ExplosionGroup,
+    FEMALE_CONTACT_MM, FeatureSemantic, GasketContactZone, McuPinPreset, McuPinVisual,
+    MountingBomItem, MountingTabInterface, PartStackSpec, PcbSocketPreset, PortInterface, Pose3,
     PreparedCaseAssemblyIR, PreparedCaseIR, PreparedCaseRegion, RecessSpec, RingSegment,
-    SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace,
+    SOCKET_TAIL_DIAMETER_MM, SocketHardwareKind, SocketHardwareOwner, SocketHardwarePiece,
+    SocketKind, TabKeepoutPolicy, TopInterface, TopInterfaceFace, decode_socket_spec,
+    describe_mcu_pin, describe_pcb_preset, encode_mcu_spec, encode_pcb_spec,
+    is_parametric_socket_asset_id, is_parametric_socket_path, mcu_pin_visual,
+    parametric_socket_asset_id, parametric_socket_path, parametric_socket_spec_from_asset_id,
+    parametric_socket_spec_from_path,
 };
 pub use boardstudio_contracts::{
     KeycapBoardSettings, KeycapConfiguration, KeycapKeySettings, KeycapMatrixSettings, KeycapMount,

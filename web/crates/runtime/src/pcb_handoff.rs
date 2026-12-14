@@ -63,6 +63,30 @@ pub async fn build_handoff(
     let model_ids = model_ids?;
     let (model_paths, mut model_files) =
         load_model_files(document, store, &model_ids, &is_current).await?;
+    // Parametric socket STLs generate from their specs (no stored bytes).
+    let socket_models =
+        boardstudio_core_artifact::artifact::kicad::parametric_socket_models_for_board(
+            document,
+            &scope.board_id,
+        )
+        .map_err(|error| {
+            format!(
+                "Core rejected socket hardware export: {}",
+                error.format_with_diagnostics()
+            )
+        })?;
+    for emission in &socket_models {
+        is_current()?;
+        let bytes = crate::parametric_sockets::stl_bytes_for_path(&emission.path)
+            .ok_or_else(|| {
+                format!(
+                    "Parametric socket model has no generated mesh: {}",
+                    emission.asset_id
+                )
+            })?
+            .map_err(|reason| format!("Parametric socket model failed: {reason}"))?;
+        push_file(&mut model_files, emission.path.clone(), bytes)?;
+    }
 
     let contours = snapshot
         .scene
@@ -116,6 +140,23 @@ pub async fn build_handoff(
     ))
     .map_err(|error| format!("Could not encode the wiring report: {error}"))?;
     push_file(&mut handoff, "wiring-report.json".into(), report)?;
+    // Typed electronic mounting BOM, separate from fabricated case bodies.
+    let socket_bom = boardstudio_core_artifact::artifact::kicad::mounting_bom_for_board(
+        document,
+        &scope.board_id,
+    )
+    .map_err(|error| {
+        format!(
+            "Core rejected socket hardware export: {}",
+            error.format_with_diagnostics()
+        )
+    })?;
+    is_current()?;
+    if !socket_bom.is_empty() {
+        let bom = serde_json::to_vec_pretty(&socket_bom)
+            .map_err(|error| format!("Could not encode the socket hardware BOM: {error}"))?;
+        push_file(&mut handoff, "socket-hardware.json".into(), bom)?;
+    }
     let assemblies = if populations.is_empty() {
         vec![("PCB assembly", &electrical_plan)]
     } else {

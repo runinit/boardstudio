@@ -1,6 +1,9 @@
 //! Pure projections for Case assembly layer controls.
 
-use boardstudio_model::model::{BodyRole, PcbModel};
+use boardstudio_model::model::{
+    BodyRole, PcbModel, SocketHardwareOwner, decode_socket_spec, is_parametric_socket_path,
+    parametric_socket_spec_from_path,
+};
 use boardstudio_web_runtime::model_delivery::ModelDeliveryRows;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +115,57 @@ pub(crate) fn case_display_selection_id(id: &str, selectable_layers: &[String]) 
 }
 
 pub type CaseComponentLayer = CaseAssemblyLayer;
+
+/// Whether a preview row renders parametric socket hardware (Wave 3F).
+pub fn is_socket_hardware_model(model: &PcbModel) -> bool {
+    is_parametric_socket_path(&model.path)
+}
+
+/// Ownership side of a socket hardware row: PCB strips explode with the PCB,
+/// MCU pins/carriers explode with their part. `None` for foreign rows.
+pub fn socket_hardware_owner(model: &PcbModel) -> Option<SocketHardwareOwner> {
+    let spec = parametric_socket_spec_from_path(&model.path)?;
+    decode_socket_spec(spec).ok().map(|decoded| decoded.owner)
+}
+
+/// Explosion group for a socket row: `pcb`, or `mcu:<part_id>` once the
+/// caller maps the row to its part (see `preview_model_part_ids`).
+pub fn socket_explosion_group(model: &PcbModel, part_id: &str) -> Option<String> {
+    socket_hardware_owner(model).map(|owner| owner.explosion_id(part_id))
+}
+
+/// Socket-aware component layers: parametric rows label with their ownership
+/// side and contact count (`U1 · Socket strip ×12 (PCB)`) instead of the raw
+/// spec filename. Preview order is preserved exactly like
+/// `physical_component_layers`; corrupt specs keep their fallback label.
+pub fn socket_component_layers(
+    models: &[PcbModel],
+    delivery: Option<&ModelDeliveryRows>,
+) -> Vec<CaseComponentLayer> {
+    let mut rows = physical_component_layers(models, delivery);
+    for (row, model) in rows.iter_mut().zip(models.iter()) {
+        let Some(spec) = parametric_socket_spec_from_path(&model.path) else {
+            continue;
+        };
+        let Ok(decoded) = decode_socket_spec(spec) else {
+            continue;
+        };
+        let side = match decoded.owner {
+            SocketHardwareOwner::Pcb => "PCB",
+            SocketHardwareOwner::Mcu => "MCU",
+        };
+        let kind = match decoded.owner {
+            SocketHardwareOwner::Pcb => "Socket strip",
+            SocketHardwareOwner::Mcu => "Pins",
+        };
+        row.label = format!(
+            "{} · {kind} ×{} ({side})",
+            model.reference,
+            decoded.contacts.len(),
+        );
+    }
+    rows
+}
 
 /// Project the accepted preview rows into layer controls without changing their
 /// order or substituting references/asset paths for renderer model IDs.
@@ -277,6 +331,61 @@ mod tests {
         let colors: std::collections::BTreeSet<&str> =
             roles.into_iter().map(body_role_color).collect();
         assert_eq!(colors.len(), 11);
+    }
+
+    #[test]
+    fn socket_rows_label_ownership_and_explode_with_their_side() {
+        use boardstudio_model::model::{McuPinPreset, Vec2, encode_mcu_spec, encode_pcb_spec};
+        let contacts = vec![Vec2 { x: -7.62, y: 12.7 }, Vec2 { x: -7.62, y: 10.16 }];
+        let pcb_spec = encode_pcb_spec(
+            &[(
+                [Vec2 { x: -8.89, y: 8.89 }, Vec2 { x: -6.35, y: 13.97 }],
+                0.0,
+                1.8,
+            )],
+            &contacts,
+            (-2.6, 1.0),
+        );
+        let mcu_spec =
+            encode_mcu_spec(McuPinPreset::MachinedRoundPin, (0.0, 5.0), &[], &contacts).unwrap();
+        let models = vec![
+            model(
+                "U1:0",
+                "U1",
+                &format!("${{KIPRJMOD}}/models/parametric/{pcb_spec}.stl"),
+            ),
+            model("U1:1", "U1", &format!("models/parametric/{mcu_spec}.stl")),
+            model("SW1:2", "SW1", "models/switch.step"),
+        ];
+        assert!(is_socket_hardware_model(&models[0]));
+        assert!(is_socket_hardware_model(&models[1]));
+        assert!(!is_socket_hardware_model(&models[2]));
+        assert_eq!(
+            socket_hardware_owner(&models[0]),
+            Some(SocketHardwareOwner::Pcb)
+        );
+        assert_eq!(
+            socket_hardware_owner(&models[1]),
+            Some(SocketHardwareOwner::Mcu)
+        );
+        assert_eq!(socket_hardware_owner(&models[2]), None);
+        assert_eq!(
+            socket_explosion_group(&models[0], "left/U1").as_deref(),
+            Some("pcb")
+        );
+        assert_eq!(
+            socket_explosion_group(&models[1], "left/U1").as_deref(),
+            Some("mcu:left/U1")
+        );
+
+        let rows = socket_component_layers(&models, None);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["U1:0", "U1:1", "SW1:2"]
+        );
+        assert_eq!(rows[0].label, "U1 · Socket strip ×2 (PCB)");
+        assert_eq!(rows[1].label, "U1 · Pins ×2 (MCU)");
+        assert_eq!(rows[2].label, "SW1 · switch.step");
     }
 
     #[test]

@@ -261,6 +261,7 @@ dependencies = [
  "boardstudio-core-artifact",
  "boardstudio-core-kernel",
  "boardstudio-core-kicad-source",
+ "boardstudio-core-mechanical-base",
  "boardstudio-core-mechanical-compilers",
  "boardstudio-core-modules",
  "boardstudio-footprints",

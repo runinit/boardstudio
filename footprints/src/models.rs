@@ -6,10 +6,21 @@ use crate::error::{GeneratorError, Result};
 use crate::number::{decode_uri_component, encode_uri_component, js_to_number};
 use crate::sexpr::{Expr, child, children, scalar_error};
 use crate::types::{ModelBinding, Vec3};
+use boardstudio_contracts::decode_socket_spec;
 
 /// Prefix of bundled model asset IDs; the single place the prefix is spelled.
 pub const BUNDLED_MODEL_PREFIX: &str = "bundled-model:";
 const UNRESOLVED_PREFIX: &str = "unresolved-model:";
+
+/// Parametric socket asset identity (Wave 3F): generated socket geometry
+/// addresses as `parametric-socket:<spec>` / `models/parametric/<spec>.stl`
+/// and never resolves to a static vendor file. Re-exported here so asset-ID
+/// consumers keep one spelling authority.
+pub use boardstudio_contracts::{
+    PARAMETRIC_SOCKET_ASSET_PREFIX, PARAMETRIC_SOCKET_PATH_PREFIX, PARAMETRIC_SOCKET_PATH_SUFFIX,
+    is_parametric_socket_asset_id, is_parametric_socket_path, parametric_socket_asset_id,
+    parametric_socket_path, parametric_socket_spec_from_asset_id, parametric_socket_spec_from_path,
+};
 
 fn plain(text: &str) -> bool {
     !text.is_empty() && !text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
@@ -34,6 +45,13 @@ pub fn model_asset_id(path: &str) -> Option<String> {
         && plain(rest)
     {
         return Some(format!("{BUNDLED_MODEL_PREFIX}infused-kim/{rest}"));
+    }
+    if let Some(rest) = path.strip_prefix("${KIPRJMOD}/models/parametric/")
+        && let Some(spec) = rest.strip_suffix(".stl")
+        && !spec.is_empty()
+        && decode_socket_spec(spec).is_ok()
+    {
+        return Some(parametric_socket_asset_id(spec));
     }
     None
 }
@@ -190,5 +208,33 @@ mod tests {
         );
         assert_eq!(model_asset_id("${KIPRJMOD}/other/c.step"), None);
         assert_eq!(model_asset_id("${KIPRJMOD}/models/boardstudio/"), None);
+    }
+
+    #[test]
+    fn parametric_socket_paths_resolve_without_static_step_files() {
+        use boardstudio_contracts::{McuPinPreset, Vec2, encode_mcu_spec};
+        let spec = encode_mcu_spec(
+            McuPinPreset::MachinedRoundPin,
+            (0.0, 5.0),
+            &[],
+            &[Vec2 { x: -7.62, y: 12.7 }],
+        )
+        .unwrap();
+        let path = format!("${{KIPRJMOD}}/models/parametric/{spec}.stl");
+        let id = model_asset_id(&path).unwrap();
+        assert!(is_parametric_socket_asset_id(&id));
+        assert!(!id.starts_with(BUNDLED_MODEL_PREFIX));
+        assert_eq!(
+            parametric_socket_spec_from_asset_id(&id),
+            Some(spec.as_str())
+        );
+        assert_eq!(
+            model_asset_id("${KIPRJMOD}/models/parametric/bogus.stl"),
+            None
+        );
+        assert_eq!(
+            model_asset_id("${KIPRJMOD}/models/parametric/v1_opcb_t0,1_c0.stl"),
+            None
+        );
     }
 }
